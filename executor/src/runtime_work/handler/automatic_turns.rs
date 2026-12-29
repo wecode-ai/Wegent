@@ -1,4 +1,5 @@
 //! Automatic input stays in the native durable queue until human participation ends.
+use super::stand_in_role_grant::RoleGrant;
 use super::*;
 
 pub(super) fn is_automatic_input(request: &ExecutionRequest) -> bool {
@@ -123,6 +124,81 @@ impl RuntimeWorkRpcHandler {
         self.park_automatic_turn(turn, Some(execution)).await
     }
 
+    // Never carry a cloud grant through a queue wait. Recheck the owner if the
+    // final admission has no fresh account grant to verify the credential.
+    pub(super) async fn lock_automatic_source<'a>(
+        &self,
+        turn: &SpawnTurnRequest,
+        user: i64,
+        gate: &'a tokio::sync::Mutex<()>,
+        grant: Option<RoleGrant>,
+    ) -> Result<(tokio::sync::MutexGuard<'a, ()>, Option<RoleGrant>), AppIpcError> {
+        if let Ok(guard) = gate.try_lock() {
+            return Ok((guard, grant));
+        }
+        let guard = gate.lock().await;
+        let (guard, grant) = if matches!(grant, Some(RoleGrant::Account { .. })) {
+            drop(grant);
+            drop(guard);
+            // Role lookups stay outside the per-user processing gate. A second
+            // collision drops the refreshed grant instead of retrying indefinitely.
+            let fresh = self.role_grant(turn).await?;
+            match gate.try_lock() {
+                Ok(guard) => (guard, fresh),
+                Err(_) => {
+                    drop(fresh);
+                    (gate.lock().await, None)
+                }
+            }
+        } else {
+            (guard, grant)
+        };
+        if !matches!(grant, Some(RoleGrant::Account { .. })) {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                self.revalidate_queued_source_owner(user),
+            )
+            .await
+            .map_err(|_| {
+                AppIpcError::new(
+                    "owner_check_timeout",
+                    "Could not verify the queued work owner",
+                )
+            })??;
+        }
+        Ok((guard, grant))
+    }
+
+    // Verify the owner before fetching a role. A device-owner request can
+    // suspend long enough for the user to revoke the assistant's permissions.
+    pub(super) async fn automatic_source_admission<'a>(
+        &self,
+        turn: &SpawnTurnRequest,
+        gate: &'a tokio::sync::Mutex<()>,
+    ) -> Result<(tokio::sync::MutexGuard<'a, ()>, Option<RoleGrant>), AppIpcError> {
+        if self.turn_role(turn).is_none() {
+            let guard = gate.lock().await;
+            self.validate_automatic_turn(turn).await?;
+            return Ok((guard, None));
+        }
+        let before = self.backend_connection_snapshot()?;
+        let user = self.validate_automatic_owner(turn).await?;
+        let grant = self.role_grant(turn).await?;
+        let (guard, grant) = self.lock_automatic_source(turn, user, gate, grant).await?;
+        // Owner verification can populate account metadata, but the credential
+        // and the selected account must still match at handoff.
+        match (before, self.backend_connection_snapshot()?) {
+            (None, None) => {}
+            (Some(old), Some(current))
+                if old.backend_url == current.backend_url
+                    && old.auth_token == current.auth_token
+                    && current.authenticated_user_id.is_none_or(|id| id == user) => {}
+            _ => return Err(super::stand_in_role_delegation::denied()),
+        }
+        self.validate_automatic_input(turn, user).await?;
+        Ok((guard, grant))
+    }
+
     pub(super) async fn start_automatic_turn(
         &self,
         mut turn: SpawnTurnRequest,
@@ -130,28 +206,40 @@ impl RuntimeWorkRpcHandler {
     ) -> bool {
         let user = turn.request.extra.get("user_id").and_then(Value::as_i64);
         let gate = self.task_send_gate(&format!("stand-in-processing:{}", user.unwrap_or(-1)));
-        let guard = gate.lock().await;
-        if let Err(error) = self.validate_automatic_turn(&turn).await {
-            let _ =
-                self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
-                    self.retain_failed_runtime_task(&turn.local_task_id, &error);
-                });
-            self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
-                .await;
-            return false;
-        }
-        if let Err(error) =
-            self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)
-        {
-            let _ =
-                self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
-                    self.retain_failed_runtime_task(&turn.local_task_id, &error);
-                });
-            self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
-                .await;
-            return false;
-        }
-        match self.begin_authorized_turn(turn, permit) {
+        let (guard, connection) = match self.automatic_source_admission(&turn, &gate).await {
+            Ok(admission) => admission,
+            Err(error) => {
+                let _ = self.with_reservation_owner(
+                    &turn.local_task_id,
+                    turn.reservation_owner(),
+                    || {
+                        self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                    },
+                );
+                self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
+                    .await;
+                return false;
+            }
+        };
+        let source =
+            self.refresh_source_policy(&turn.local_task_id, &turn.runtime, &mut turn.request);
+        let connection = match source {
+            Ok(true) => connection,
+            Ok(false) => None,
+            Err(error) => {
+                let _ = self.with_reservation_owner(
+                    &turn.local_task_id,
+                    turn.reservation_owner(),
+                    || {
+                        self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                    },
+                );
+                self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
+                    .await;
+                return false;
+            }
+        };
+        match self.begin_authorized_turn(turn, permit, connection) {
             super::turns::AuthorizedLaunchAction::Finished(started) => started,
             super::turns::AuthorizedLaunchAction::Async {
                 turn,
@@ -177,6 +265,11 @@ impl RuntimeWorkRpcHandler {
         &self,
         turn: &SpawnTurnRequest,
     ) -> Result<(), AppIpcError> {
+        let user = self.validate_automatic_owner(turn).await?;
+        self.validate_automatic_input(turn, user).await
+    }
+
+    async fn validate_automatic_owner(&self, turn: &SpawnTurnRequest) -> Result<i64, AppIpcError> {
         let user = turn
             .request
             .extra
@@ -207,6 +300,14 @@ impl RuntimeWorkRpcHandler {
                 self.verify_runtime_user(&json!({"userId":user})).await?;
             }
         }
+        Ok(user)
+    }
+
+    async fn validate_automatic_input(
+        &self,
+        turn: &SpawnTurnRequest,
+        user: i64,
+    ) -> Result<(), AppIpcError> {
         if turn.request.extra.get("issueFeedbackId").is_some()
             || turn.request.extra.get("dingtalkInquiryFeedback").is_some()
         {
@@ -414,28 +515,28 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        let (previous, ready, queued) = {
+        let (previous, admitted) = {
             let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
             let previous = scheduler.clone();
             scheduler.release_session(&turn.local_task_id);
             scheduler.enqueue_queued_first(turn.clone());
             scheduler.refresh_automatic_waits(&self.store, None);
-            let ready = scheduler.take_available();
-            (previous, ready, scheduler.queued_turns.snapshot_with_seq())
+            let seqs = scheduler.peek_available_seqs();
+            (previous, scheduler.admit_seqs_with_seq(seqs))
         };
-        if let Err(error) = self
-            .persist_turn_queue(queued, Some(&previous), &ready)
-            .await
-        {
-            *self.turn_scheduler.lock().expect("turn scheduler poisoned") = previous;
-            if issue_preparation.is_some() {
-                // This preparation has no worker once parking fails.
-                drop(operation);
-                self.finish_prepared_command(&turn, command_journal::CommandState::Failed)
-                    .await;
+        let ready = match self.persist_parked_queue(&previous, admitted).await {
+            Ok(ready) => ready,
+            Err(error) => {
+                *self.turn_scheduler.lock().expect("turn scheduler poisoned") = previous;
+                if issue_preparation.is_some() {
+                    // This preparation has no worker once parking fails.
+                    drop(operation);
+                    self.finish_prepared_command(&turn, command_journal::CommandState::Failed)
+                        .await;
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
+        };
         if let Some(execution) = execution {
             // Retire the old publication before any immediately ready command
             // can acquire this task's new execution and publication route.
@@ -462,9 +563,11 @@ impl RuntimeWorkRpcHandler {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-    use crate::runtime_work::handler::tests::isolated_runtime_work_handler;
+    use crate::runtime_work::handler::tests::{
+        isolated_runtime_work_handler, native_history_test_support::install_native_model_discovery,
+    };
 
     fn automatic_turn() -> SpawnTurnRequest {
         let payload = json!({"taskId":"waiting-work","commandId":"automatic-followup","message":"Original source input","automaticStandIn":true});
@@ -490,6 +593,34 @@ mod tests {
             resume_thread_id: None,
             initial_thread_goal: None,
         }
+    }
+
+    pub(in crate::runtime_work::handler) async fn park_unrelated_automatic_turn(
+        handler: &RuntimeWorkRpcHandler,
+    ) {
+        let input = automatic_turn();
+        handler.upsert_local_task(RuntimeTaskLink {
+            local_task_id: input.local_task_id.clone(),
+            status: "active".into(),
+            ..Default::default()
+        });
+        let turn = {
+            let _operation = handler.turn_queue_operation.lock().await;
+            handler
+                .reserve_authorized_turn(
+                    input,
+                    super::super::turns::TurnAdmission::Forced,
+                    false,
+                    None,
+                )
+                .await
+                .unwrap()
+                .0
+                .unwrap()
+        };
+        handler.set_interaction_status(&turn.local_task_id, Some("awaitingUserReply"));
+        assert!(handler.automatic_input_waits(&turn));
+        handler.park_waiting_prepared_turn(turn).await;
     }
 
     #[tokio::test]
@@ -592,6 +723,7 @@ mod tests {
     #[tokio::test]
     async fn immediate_redispatch_retires_old_routes_before_transferring_the_reservation() {
         let (mut handler, root) = isolated_runtime_work_handler("automatic-immediate-redispatch");
+        install_native_model_discovery(&mut handler, &root);
         handler.task_store_path = Arc::new(root.join("tasks.sqlite"));
         handler.restore_startup_semaphore = Arc::new(Semaphore::new(0));
         handler.command_journal.lock().unwrap().clear();
@@ -694,6 +826,7 @@ mod tests {
     #[tokio::test]
     async fn source_input_after_runtime_preparation_requeues_the_same_durable_command() {
         let (mut handler, root) = isolated_runtime_work_handler("source-input-late-question");
+        install_native_model_discovery(&mut handler, &root);
         handler.task_store_path = Arc::new(root.join("tasks.sqlite"));
         handler.command_journal.lock().unwrap().clear();
         handler.upsert_local_task(RuntimeTaskLink {
@@ -858,6 +991,7 @@ mod tests {
     async fn automatic_input_queued_before_a_question_stays_queued_after_the_current_turn_finishes()
     {
         let (mut handler, root) = isolated_runtime_work_handler("automatic-queue-question");
+        install_native_model_discovery(&mut handler, &root);
         handler.task_store_path = Arc::new(root.join("tasks.sqlite"));
         handler.command_journal.lock().unwrap().clear();
         handler.upsert_local_task(RuntimeTaskLink {
@@ -913,6 +1047,7 @@ mod tests {
     #[tokio::test]
     async fn a_question_after_dequeue_parks_the_same_command_before_native_launch() {
         let (mut handler, root) = isolated_runtime_work_handler("automatic-launch-question");
+        install_native_model_discovery(&mut handler, &root);
         handler.task_store_path = Arc::new(root.join("tasks.sqlite"));
         handler.command_journal.lock().unwrap().clear();
         handler.upsert_local_task(RuntimeTaskLink {

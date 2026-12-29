@@ -7,7 +7,7 @@ license.workspace = true
 description = "Remote workspace authorization, status, file transport, and projections"
 
 [dependencies]
-zip = { workspace = true, features = ["deflate"] }
+zip.workspace = true
 wegent-identity = { workspace = true }
 wegent-http-compat = { workspace = true }
 wegent-python-compat = { workspace = true }

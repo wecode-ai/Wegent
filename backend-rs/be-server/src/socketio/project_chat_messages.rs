@@ -10,6 +10,7 @@
 //! `app/api/ws/wework_runtime_namespace.py`.
 
 use brz_mysql::MysqlExecutor;
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlTransaction as _};
 use serde_json::{Map, Value, json};
 use wegent_project_coordination::project_chat_message::{INSERT_MESSAGE_SQL, insert_message_args};
@@ -17,7 +18,6 @@ use wegent_project_coordination::project_chat_message::{INSERT_MESSAGE_SQL, inse
 use super::project_chat_events::ack_error;
 use crate::json_compat::python_json_value;
 use crate::sql_support::StatementArg;
-use crate::state::AppState;
 
 #[cfg(test)]
 pub(crate) use wegent_project_coordination::project_chat_message::utc_isoformat;
@@ -114,11 +114,11 @@ pub(crate) async fn fetch_history(
 
 /// One message by primary key (`db.refresh`).
 pub(crate) async fn load_message_by_id(
-    state: &AppState,
+    mysql: &MysqlService,
     id: i64,
 ) -> Result<Option<MessageRow>, Value> {
     let sql = format!("SELECT {MESSAGE_COLUMNS} FROM project_chat_messages WHERE id = ? LIMIT 1");
-    let handle = &state.mysql;
+    let handle = mysql;
     handle.fetch_optional(&sql, (id,)).await.map_err(|error| {
         tracing::error!(%error, id, "project chat message refresh failed");
         ack_error("INVALID_MESSAGE", "database query failed")
@@ -127,7 +127,7 @@ pub(crate) async fn load_message_by_id(
 
 /// One message by its public id and project.
 pub(crate) async fn load_message_by_message_id(
-    state: &AppState,
+    mysql: &MysqlService,
     project_id: &str,
     message_id: &str,
 ) -> Result<Option<MessageRow>, Value> {
@@ -137,7 +137,7 @@ pub(crate) async fn load_message_by_message_id(
          AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
          LIMIT 1"
     );
-    let handle = &state.mysql;
+    let handle = mysql;
     handle
         .fetch_optional(&sql, (message_id, project_id))
         .await
@@ -163,7 +163,7 @@ pub(super) async fn client_message_on(
 
 /// `_agent_response_for_runtime`.
 pub(crate) async fn existing_agent_response(
-    state: &AppState,
+    mysql: &MysqlService,
     request: &AgentStartRequest,
 ) -> Result<Option<MessageRow>, Value> {
     let (trigger_filter, mut arguments) = match &request.trigger_message_id {
@@ -185,7 +185,7 @@ pub(crate) async fn existing_agent_response(
          AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
          LIMIT 1"
     );
-    let handle = &state.mysql;
+    let handle = mysql;
     handle
         .fetch_optional(&sql, arguments)
         .await
@@ -197,7 +197,7 @@ pub(crate) async fn existing_agent_response(
 
 /// `_active AI response` lookup for `agent:failed`.
 pub(crate) async fn load_active_agent_response(
-    state: &AppState,
+    mysql: &MysqlService,
     request: &AgentFailureRequest,
 ) -> Result<Option<MessageRow>, Value> {
     let task_filter = if request.task_id.is_some() {
@@ -219,7 +219,7 @@ pub(crate) async fn load_active_agent_response(
     if let Some(task_id) = &request.task_id {
         arguments.push(StatementArg::Str(task_id.clone()));
     }
-    let handle = &state.mysql;
+    let handle = mysql;
     handle
         .fetch_optional(&sql, arguments)
         .await
@@ -231,7 +231,7 @@ pub(crate) async fn load_active_agent_response(
 
 /// One user trigger message.
 pub(crate) async fn load_trigger(
-    state: &AppState,
+    mysql: &MysqlService,
     project_id: &str,
     task_id: Option<&str>,
     trigger_id: &str,
@@ -254,7 +254,7 @@ pub(crate) async fn load_trigger(
     if let Some(task_id) = task_id {
         arguments.push(StatementArg::Str(task_id.to_string()));
     }
-    let handle = &state.mysql;
+    let handle = mysql;
     handle
         .fetch_optional(&sql, arguments)
         .await
@@ -266,7 +266,7 @@ pub(crate) async fn load_trigger(
 
 /// One user message by id scoped to the caller.
 pub(crate) async fn load_user_message(
-    state: &AppState,
+    mysql: &MysqlService,
     trigger_id: &str,
     user_id: i64,
 ) -> Result<Option<MessageRow>, Value> {
@@ -274,7 +274,7 @@ pub(crate) async fn load_user_message(
         "SELECT {MESSAGE_COLUMNS} FROM project_chat_messages \
          WHERE message_id = ? AND sender_type = 'user' AND sender_id = ? LIMIT 1"
     );
-    let handle = &state.mysql;
+    let handle = mysql;
     handle
         .fetch_optional(&sql, (trigger_id, user_id.to_string()))
         .await
@@ -330,12 +330,16 @@ pub(super) async fn receipt_for_row_on(
 }
 
 /// `require_cloud_project_role` for the comment executor's task lookup.
-pub(crate) async fn project_task_exists(state: &AppState, project_id: &str, task_id: &str) -> bool {
+pub(crate) async fn project_task_exists(
+    mysql: &MysqlService,
+    project_id: &str,
+    task_id: &str,
+) -> bool {
     let sql = "SELECT 1 FROM loop_items WHERE id = ? AND cloud_project_id = ? \
                AND resource_type = 'task' \
                AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
                LIMIT 1";
-    let handle = &state.mysql;
+    let handle = mysql;
     matches!(
         handle
             .fetch_optional::<_, _, i64>(sql, (task_id, project_id))
@@ -367,7 +371,7 @@ impl AgentRow {
 }
 
 /// `db.get(ProjectChatAgent, agent_id)`.
-pub(crate) async fn load_agent(state: &AppState, agent_id: &str) -> Result<AgentRow, Value> {
+pub(crate) async fn load_agent(mysql: &MysqlService, agent_id: &str) -> Result<AgentRow, Value> {
     #[derive(brz_mysql::FromMysqlRow)]
     struct Row {
         #[mysql(rename = "id")]
@@ -387,7 +391,7 @@ pub(crate) async fn load_agent(state: &AppState, agent_id: &str) -> Result<Agent
         #[mysql(rename = "deleted_at")]
         deleted_at: Option<chrono::NaiveDateTime>,
     }
-    let handle = &state.mysql;
+    let handle = mysql;
     let row: Option<Row> = handle
         .fetch_optional(
             "SELECT id, cloud_project_id, name, title, status, created_by_user_id, metadata, \
@@ -441,11 +445,10 @@ pub(crate) fn validate_agent(
 
 /// `db.add` + flush: insert one message and return its generated id.
 pub(crate) async fn insert_message(
-    state: &AppState,
+    mysql: &MysqlService,
     message: &InsertMessage<'_>,
 ) -> Result<i64, Value> {
-    state
-        .mysql
+    mysql
         .execute(INSERT_MESSAGE_SQL, insert_message_args(message))
         .await
         .map(|execution| execution.last_insert_id as i64)
@@ -457,7 +460,7 @@ pub(crate) async fn insert_message(
 
 /// `_finish_activity`'s message update.
 pub(crate) async fn update_message(
-    state: &AppState,
+    mysql: &MysqlService,
     row: &MessageRow,
     message_type: &str,
     content: Option<&str>,
@@ -468,8 +471,7 @@ pub(crate) async fn update_message(
     let content = content.unwrap_or(row.content.as_str());
     let sql = "UPDATE project_chat_messages SET message_type=?, content=?, metadata=?, \
                status=?, updated_at=now() WHERE id = ?";
-    state
-        .mysql
+    mysql
         .with_transaction(async |transaction| {
             transaction
                 .execute(
@@ -565,7 +567,9 @@ pub(crate) async fn verify_comment_receipt(mysql: &brz_mysql::MysqlService) -> a
     let mut receipt = None;
     for expected_new in [true, false] {
         let result = super::project_chat_comment::enqueue_root(
-            &app,
+            app.execution_queue(),
+            &app.task_store,
+            &app.socketio_rpc,
             8,
             "1001",
             "root",

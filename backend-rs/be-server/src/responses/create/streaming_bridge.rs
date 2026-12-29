@@ -12,22 +12,22 @@ use brz_redis::RedisService;
 use wegent_execution_completion::StoredTerminal;
 use wegent_responses_streaming::streaming_bridge::{
     self as streaming, BridgeHost, CallbackDispatch, CallbackDispatchTarget, CallbackSession,
-    CommittedResult, TerminalUpdate,
+    CommittedResult, DeviceAdmissionFailure, TerminalUpdate,
 };
 
 use crate::executor_manager::ExecutorManager;
 use crate::http_compat::FastApiError;
 use crate::internal_callback::completion::{self, Completion, Tables};
-use crate::state::AppState;
+use crate::responses::dispatch::DispatchResources;
 
 use super::{dispatch::ExecutionRequest, seam};
 
 pub(super) use streaming::BridgeInput;
 
 pub(super) fn stream(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     request: &ExecutionRequest,
-    input: &BridgeInput<'_>,
+    input: BridgeInput<'_>,
 ) -> Result<seam::BodyStream, FastApiError> {
     let mut host = GatewayBridge::new(state);
     // The detached bridge continues persisting images after client disconnect.
@@ -37,18 +37,18 @@ pub(super) fn stream(
     {
         host._stream = Some(state.shutdown.register(request.subtask_id));
     }
-    streaming::stream(Box::new(host), state.redis.clone(), request, input)
+    streaming::stream(Box::new(host), state.requests.redis.clone(), request, input)
 }
 
 pub(super) fn stream_callback(
-    state: &AppState,
-    request: &ExecutionRequest,
-    input: &BridgeInput<'_>,
+    state: &Arc<DispatchResources>,
+    request: ExecutionRequest,
+    input: BridgeInput<'_>,
     device_route: Option<&str>,
-) -> Result<seam::BodyStream, FastApiError> {
+) -> seam::BodyStream {
     streaming::stream_callback(
         Box::new(GatewayBridge::new(state)),
-        state.redis.clone(),
+        state.requests.redis.clone(),
         request,
         input,
         device_route,
@@ -57,7 +57,7 @@ pub(super) fn stream_callback(
 
 struct GatewayBridge {
     _stream: Option<crate::shutdown_state::ActiveStream>,
-    app: Weak<AppState>,
+    app: Weak<DispatchResources>,
     mysql: MysqlService,
     redis: Option<RedisService>,
     tables: Tables,
@@ -65,14 +65,14 @@ struct GatewayBridge {
 }
 
 impl GatewayBridge {
-    fn new(state: &AppState) -> Self {
+    fn new(state: &Arc<DispatchResources>) -> Self {
         Self {
             _stream: None,
-            app: state.completion_app.get().cloned().unwrap_or_default(),
-            mysql: state.mysql.clone(),
-            redis: state.redis.clone(),
-            tables: crate::internal_callback::tables(state),
-            executor_manager: state.executor_manager.clone(),
+            app: Arc::downgrade(state),
+            mysql: state.requests.mysql.clone(),
+            redis: state.requests.redis.clone(),
+            tables: crate::internal_callback::tables(&state.requests.task_store),
+            executor_manager: state.hooks.mutations.executor_manager.clone(),
         }
     }
 }
@@ -91,15 +91,11 @@ impl BridgeHost for GatewayBridge {
         })
     }
 
-    async fn settle_device_admission_failure(
-        &self,
-        request: &ExecutionRequest,
-        error: &str,
-    ) -> bool {
+    async fn settle_device_admission_failure(&self, failure: DeviceAdmissionFailure<'_>) -> bool {
         let Some(app) = self.app.upgrade() else {
             return false;
         };
-        seam::settle_responses_device_failure(&app, request, error, false).await;
+        seam::settle_responses_device_failure(&app, failure, false).await;
         true
     }
 
@@ -117,7 +113,7 @@ impl BridgeHost for GatewayBridge {
             );
         }
         let ctx = Completion {
-            app: app.as_deref(),
+            hooks: app.as_deref().map(|app| app.hooks.as_ref()),
             mysql: &self.mysql,
             redis,
             tables: self.tables,
@@ -148,23 +144,27 @@ impl BridgeHost for GatewayBridge {
         subtask_id: i64,
     ) -> MysqlResult<Option<StoredTerminal>> {
         let app = self.app.upgrade();
-        let (_, subtask_table) = completion::resolve_tables(app.as_deref(), self.tables, task_id)
-            .await
-            .inspect_err(|error| {
-                tracing::warn!(%error, task_id, "terminal result table read failed");
-            })?;
+        let (_, subtask_table) = completion::resolve_tables(
+            app.as_deref().map(|app| app.requests.task_store.as_ref()),
+            self.tables,
+            task_id,
+        )
+        .await
+        .inspect_err(|error| {
+            tracing::warn!(%error, task_id, "terminal result table read failed");
+        })?;
         completion::read_terminal_result(&self.mysql, &subtask_table, task_id, subtask_id).await
     }
 }
 
-struct GatewayCallback(Arc<AppState>);
+struct GatewayCallback(Arc<DispatchResources>);
 
 #[async_trait]
 impl CallbackDispatch for GatewayCallback {
     async fn submit(
         &self,
         target: &CallbackDispatchTarget,
-        request: &mut ExecutionRequest,
+        request: Box<ExecutionRequest>,
         request_id: &str,
     ) -> Result<(), FastApiError> {
         match target {

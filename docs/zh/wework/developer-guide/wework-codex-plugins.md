@@ -12,12 +12,18 @@ Wework 的插件能力兼容 Codex plugin、skill 和 app 机制。插件页负�
 
 - 顶部展示插件市场、已安装插件和搜索入口。
 - 右上角刷新按钮重新读取当前市场。
-- 右上角创建入口进入 Codex plugin creator 风格的创建页。
-- 管理入口进入已安装插件、skill 和 app 的启停与卸载视图。
+- 右上角创建菜单提供创建插件和添加 MCP 服务器等入口。
+- 管理入口用于管理已安装插件、技能、应用和本机自定义 MCP 服务器。
 
 插件市场不是本地模式和云端模式的二选一能力。Wework 默认展示 Codex app-server 返回的 OpenAI 官方市场，并允许用户添加多个命名市场；自定义市场可以来自 GitHub 仓库、远程地址或本地 `marketplace.json`/目录。没有可用市场时展示欢迎页，引导用户添加自定义市场或进入管理页。
 
 Codex 插件运行配置位于“设置 → 集成 → 插件”，当前提供远端 Apps / Connectors 开关。设置区不再提供独立的工作树管理页，也不再提供将 Claude 和 Codex 技能目录迁移为共享软链接的操作面板；工作树生命周期由会话流程管理，技能与插件内容由插件页和 Codex app-server 管理。
+
+### 自定义 MCP 服务器
+
+创建菜单和管理页的 MCP 标签共用[自定义 MCP 编辑器](../plugins-and-skills.md#custom-mcp)。服务器保存在本机 Codex 的用户配置中，独立于插件安装和云端同步。Executor 从 `config/read` 的用户配置层提取列表摘要或指定服务器的详情，排除由宿主管理的服务器。新增时按名称检查占用情况。
+
+写入时，Executor 根据服务器名称构造单个 TOML 键路径，通过 `config/batchWrite` 携带 `expectedVersion` 和 `reloadUserConfig: true` 提交修改。遇到版本冲突时需要重新加载配置，以免覆盖其他编辑。
 
 ### Codex 插件与 Wework 插件的边界
 
@@ -65,7 +71,16 @@ Codex 安装成功但 `plugin/installed` 尚未确认时，安装回执保留原
 
 插件可以在 `connectors[].localAuth` 中声明设备侧授权。`local_qr` 用于二维码登录；`browser_oauth` 用于需要本机 CLI 打开浏览器的 OAuth。两种模式都必须提供相对插件根目录的 `health` 和 `start` 命令，二维码模式还必须提供非阻塞的 `poll` 命令。`authPolicy: on_install` 会在插件包完成本机同步后检查登录状态，未登录时由 Wework 显示授权界面；取消或失败会终止本次安装。首次使用和运行中授权检查继续作为凭据失效后的恢复入口。
 
-选择插件和发送消息不执行授权预检，不读取完整的 `plugin/installed`、`plugin/list` 或插件详情。模型按任务需要使用插件；实际调用报告未登录或凭据失效时，保留 `connector_auth_required`、准确的 `pluginKey` 和 `connectorSlug`，停止该插件操作并结束本轮回复，由 Wework 显示登录卡片。不能把网络故障、缺少业务权限或远程 MCP 的原生授权请求转成本地登录卡。
+选择插件和发送消息时不做授权预检，也不读取完整的 `plugin/installed`、`plugin/list` 或插件详情。托管命令有两种方式可以请求聊天授权。
+
+- 托管命令执行、OAuth 刷新开始或结束时，服务端可通过 `code: "connector_auth_required"` 要求检查登录状态。原有的 HTTP `detail`、设备通道 `error` 和刷新事务结果保持不变。存量插件无需升级。
+- 服务端已放行，但提供方确认当前凭据需要重新登录时，插件可在 Python SDK 的 `execute` 中调用 `require_login()`，或在 Go SDK 的 `Provider.Run` 中返回 `ErrLoginRequired`。SDK 用同一个固定标记结束命令。提供方自己的错误码留在插件内，新增原因无需修改服务端或客户端。
+
+Executor 通过当前聊天进程的 Broker 凭据定位会话，从安装和命令记录取得目标，在本轮的 `response.completed` 或 `response.failed` 中附加 `data.connectorAuth`，包含 `code`、`marketplaceId`、`pluginKey` 和 `connectorSlug`。如果命令指定了账号，或 SDK 报告凭据失效，Executor 会生成不透明的 `sdkRejection` 引用。它只在本机生效，校验当前用户、安装和连接器。指定账号的命令按该账号检查，不改写默认绑定。SDK 拒绝的凭据还会校验连接和凭据版本。插件不能指定其他授权目标。
+
+同一轮只保留最近 8 条尚未恢复的命令。相同命令重试成功后移除对应记录。相同授权目标合并，其他目标放入可选的 `alternatives` 列表。客户端逐个检查最新状态，跳过已断开或已恢复的目标，只为首个可登录的目标弹出一张卡片。后台调用和取消的轮次不会触发通知。
+
+如果连接器正在同步本机登录，先检查其他目标。没有可立即登录的目标时，Executor 等待同步结束后再次检查。同步等待合计最多 45 秒，超时不重复弹出登录。允许重新授权时，状态为 `need_login`、`managedState: "needs_auth"`、`probeOutcome: "reauth_required"` 和 `actionScope: "managed"`。即使平台显示已连接，Executor 也可以在确认仍是 SDK 刚拒绝的同一份凭据时为本次聊天请求登录。换账号或换凭据后旧标记失效。客户端不匹配 `reasonCode`。主动断开、关闭同步、等待恢复、账号不明确、网络故障、业务权限不足和远程 MCP 原生授权均不触发本地登录。绕过 Broker 的脚本仍需保留 `connector_auth_required`、准确的 `pluginKey` 和 `connectorSlug`。
 
 运行中恢复直接将插件和连接器身份传给 Executor，由设备侧解析本地 manifest，并绕过历史成功缓存检查登录状态；缺少完整身份时不猜测插件，也不枚举所有安装项。单次本地健康命令保留 45 秒超时上限，登录交互保留独立超时；健康检查不再阻塞消息发送。登录成功后发送一条从授权阻塞处继续的指令，不重发原始用户请求或重试整个失败轮次。
 
@@ -198,6 +213,16 @@ Wework 会把当前模型类别写入本地运行时请求。Codex 官方模型�
 
 从插件详情或市场列表点击“在对话中试用”时，Wework 会按 Codex 协议写入单条 plugin mention，而不是同时写入 plugin 和 skill 两条 mention。试用内容会进入新对话草稿，相关模板会显示在输入框上方；用户发送后，消息气泡继续把 `plugin://` mention 渲染成 badge，避免把协议字符串作为普通文本展示。
 
+### 原生工具与插件的选择
+
+普通消息和新目标共用同一套回合设置。`PluginSelection` 根据当前路由和模型的原生能力、项目绑定以及消息或目标正文中的插件和技能引用，生成 `disabledPluginIds`。每项可替代的插件通过 `prefer_native` 注册完整插件 ID 和原生能力。运行时保留其他插件的禁用状态及全局配置。
+
+普通消息由 `turn/start` 携带设置。设置新目标时，`thread/goal/set` 会直接启动推理，因此 Executor 先用一次 `thread/settings/update` 同时提交插件选择和协作模式。设置未变化且无需更新协作模式时可省略这次请求。目标自动继续、引导当前回合或空输入恢复中断任务时沿用原选择。
+
+联网搜索优先使用任务的 `web_search` 设置。任务未指定时，运行时复用当前 Codex Home 的配置。项目配置可能生效时，由 Codex 的 `config/read` 按工作目录和信任设置解析。线程重载和插件选择使用同一搜索模式。原生搜索已关闭或能力不明确时保留插件。
+
+支持独立搜索的路由默认优先使用原生搜索。托管搜索需要显式开启搜索，且提供商、传输协议和当前进程的模型配置都须支持托管工具。直连自定义服务可通过 `capabilities.external_web_access = true` 声明托管联网能力。Responses Lite 仅支持客户端工具，因此没有独立搜索端点时会保留插件。
+
 ### 内置联网搜索成功链路回归
 
 内置联网搜索的**协议集成 E2E**复用现有 `builtin-web-search` 桌面 checkpoint。完成现有桌面 E2E 的依赖和应用构建准备后，在仓库根目录运行：
@@ -206,9 +231,11 @@ Wework 会把当前模型类别写入本地运行时请求。Codex 官方模型�
 pnpm --filter wework e2e:desktop --segment builtin-web-search
 ```
 
-[场景实现](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs)覆盖配置检查、未配置服务的失败、成功搜索和继续对话四个阶段。[搜索 API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs)复用现有 `DesktopE2EServer` 的 loopback HTTP 路由，返回符合 SearXNG JSON 协议的测试响应。这个用例模拟搜索 API 和模型服务；Electron、Codex、生产 MCP 工具、HTTP 传输、搜索结果规范化、模型上下文传递及桌面 UI 均执行真实流程。
+[场景实现](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs)先检查未指定插件时模型可见的原生搜索工具，并验证插件技能和工具均未暴露。此步骤不发起搜索请求。随后在同一线程显式选择插件，覆盖配置检查、未配置服务的失败、成功搜索和继续对话。[搜索 API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs)复用现有 `DesktopE2EServer` 的 loopback HTTP 路由，返回符合 SearXNG JSON 协议的测试响应。这个用例模拟搜索 API 和模型服务；Electron、Codex、生产 MCP 工具、HTTP 传输、搜索结果规范化、模型上下文传递及桌面 UI 均执行真实流程。
 
 模型 fixture 在 MCP 调用前确认上下文不含测试响应中的唯一摘要和来源 URL；收到后续模型请求时，读取实际 MCP output，校验查询词、provider、检索时间与预期结果，再从返回的标题、摘要和 URL 生成助手回答。场景等待这些内容和来源链接在助手正文中显示，并检查成功搜索及后续消息继续使用原任务和 Codex thread。
+
+最后移除隔离环境的搜索配置，在新会话中直接创建目标。首轮模型请求必须能使用原生搜索，且看不到搜索插件的技能和工具。目标完成后，搜索 API 的请求总数仍应为一次。
 
 测试沿用既有 checkpoint、HTTP server 和 CI 分片，不新增搜索服务进程、搜索引擎或镜像下载，也不需要外部服务地址或凭据。测试配置写入本次隔离 HOME 的默认配置路径，结束后只清理本次创建的配置。实际通过情况以本次执行和 CI 证据为准。
 

@@ -4,7 +4,14 @@
 
 //! Owner-managed collaboration grants stay separate from Team and project access.
 pub(crate) mod access_groups;
+use brz_mysql::MysqlService;
 pub(crate) use wegent_project_coordination::agent_authorization as authorization;
+mod a2a;
+#[cfg(test)]
+use crate::AppState;
+pub(crate) use a2a::DeliveryResources;
+mod group_assistants;
+pub(crate) mod instance;
 mod profile;
 mod resource_grants;
 mod resource_options;
@@ -16,9 +23,7 @@ use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{
-    auth::SessionUser, cloud_projects::internal_error, http_compat::FastApiError, state::AppState,
-};
+use crate::{auth::SessionUser, cloud_projects::internal_error, http_compat::FastApiError};
 use authorization::{ACTIVE_GROUP, APPROVED_GRANT, EVERYONE_RECIPIENT, GROUP_MEMBER, GROUP_WRITER};
 
 #[derive(Serialize, FromMysqlRow)]
@@ -280,13 +285,12 @@ async fn owns_agent(
 
 #[brz_http_server::get("/api/v1/collaboration-agents/:team_id/access")]
 async fn list_access(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     team_id: i64,
     query: Query<ListQuery>,
 ) -> Result<Grants, FastApiError> {
-    state
-        .mysql
+    mysql
         .with_transaction(async |tx| {
             if !owns_agent(tx, team_id, user.id, false).await? {
                 return Ok(Err(FastApiError::not_found("Agent not found")));
@@ -343,7 +347,7 @@ async fn read_grants(
             let rows = tx
                 .fetch_all(
                     format!(
-                        "SELECT /*+ INDEX(g uniq_resource_members_entity) */ {COLUMNS}
+                        "SELECT {COLUMNS}
                     FROM resource_members g WHERE g.resource_id=? AND {scope}
                       AND (g.entity_type>? OR (g.entity_type=? AND g.entity_id>?))
                     ORDER BY g.entity_type,g.entity_id LIMIT {}",
@@ -426,15 +430,14 @@ async fn approve(
 
 #[brz_http_server::patch("/api/v1/collaboration-agents/:team_id/access")]
 async fn update_access(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     team_id: i64,
     body: AccessPatch,
 ) -> Result<Response, FastApiError> {
     let owner = user.id;
     let batch = body.validate(owner);
-    state
-        .mysql
+    mysql
         .with_transaction(async |tx| {
             if !owns_agent(tx, team_id, owner, true).await? {
                 return Ok(Err(FastApiError::not_found("Agent not found")));

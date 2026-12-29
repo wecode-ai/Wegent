@@ -12,7 +12,7 @@ use crate::{
     board_snapshot::repository::{BoardSnapshotRepository, has_permission},
     cloud_projects::LOOP_ITEMS_COLUMNS,
     loop_item_executions::queue_targets::execution_columns,
-    loop_item_pages::{projection::selected_issue_response, selected_issues},
+    loop_item_pages::{projection::visible_issue_response, selected_issues},
     loop_tasks::{
         item_response::{execution_human_waiting_since, execution_processing_actor},
         loop_repository::{ExecutionFullRow, split_external_item_id},
@@ -62,6 +62,8 @@ pub(super) async fn project(
             groups.push((item.cloud_project_id.clone(), vec![(pos, item)]));
         }
     }
+    let mut positions = Vec::new();
+    let mut items = Vec::new();
     for (project_id, batch) in groups {
         // A failed provider or revoked project drops only that project's views.
         let Ok(projected) = get_many(state, http, user, &project_id, &batch).await else {
@@ -80,8 +82,20 @@ pub(super) async fn project(
                 .unwrap_or_default();
             view.status_history.clear();
             resources.overlay(&mut view);
-            views[*position] = Some(view);
+            // Invitation-only reads already loaded the shadow and cannot execute.
+            if view.invited_only {
+                views[*position] = Some(view);
+                continue;
+            }
+            positions.push(*position);
+            items.push(view);
         }
+    }
+    crate::loop_tasks::enrich_external_list(&state.mysql, &mut items)
+        .await
+        .map_err(HttpError::internal)?;
+    for (position, view) in positions.into_iter().zip(items) {
+        views[position] = Some(view);
     }
     Ok(())
 }
@@ -148,13 +162,15 @@ async fn get_many(
         if !numbers.contains(&issue.number()) {
             continue;
         }
-        let view = selected_issue_response(
+        // Project the visible issue now. Read shadow data once across all providers.
+        let view = visible_issue_response(
             &state.mysql,
             &access.project,
             &access.role,
-            user.id,
-            &user.user_name,
+            (user.id, &user.user_name),
             &issue,
+            false,
+            true,
         )
         .await
         .map_err(HttpError::internal)?;

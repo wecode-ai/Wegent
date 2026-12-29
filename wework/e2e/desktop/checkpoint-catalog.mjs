@@ -12,6 +12,7 @@ const CATALOG_DIRECTORY = pathToFileURL(
 const CI_SHARD_COUNTS = { core: 10, cloud: 8 }
 const CI_ARRAY_NAMES = {
   core: 'core_segments',
+  macos: 'macos_segments',
   cloud: 'cloud_segments',
   plugins: 'plugin_segments',
   release: 'formal_release_segments',
@@ -144,6 +145,7 @@ export function buildDesktopCheckpointCatalog(entries) {
   }
   return {
     DESKTOP_CHECKPOINTS: by('order'),
+    MACOS_ONLY_CHECKPOINTS: new Set(ci.macos_segments),
     PLUGIN_SEGMENTS: by('pluginOrder'),
     DESKTOP_CHECKPOINT_GROUPS: new Map(
       ordered(entries, 'groupOrder').map(entry => [entry.id, entry.members])
@@ -194,7 +196,7 @@ function buildPathTargets(entries) {
     visited.add(id)
     const entry = byId.get(id)
     if (entry.ciHost) return targetsFor(entry.ciHost, visited)
-    const targets = ['core', 'cloud', 'plugins']
+    const targets = ['core', 'cloud', 'plugins', 'macos']
       .filter(lane => entry.ci?.[lane])
       .map(lane => `${lane}:${id}`)
     if (targets.length) return targets
@@ -210,7 +212,8 @@ function buildPathTargets(entries) {
     const patterns = [
       `wework/e2e/desktop/catalog/${entry.id}.json`,
       ...(entry.scenario ? [`wework/e2e/desktop/${entry.scenario.slice(2)}`] : []),
-      ...(entry.paths ?? []),
+      // macOS-only dependencies add a lane without replacing shared desktop coverage.
+      ...(entry.ci?.macos ? [] : (entry.paths ?? [])),
     ]
     for (const pattern of patterns)
       paths.set(pattern, [...new Set([...(paths.get(pattern) ?? []), ...targets])])

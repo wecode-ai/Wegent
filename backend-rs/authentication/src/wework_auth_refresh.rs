@@ -23,11 +23,11 @@ use sha2::{Digest as _, Sha256};
 use crate::auth::{USER_BY_NAME_QUERY, UserRow};
 use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 use crate::wework_auth_tokens::{
     WEWORK_REFRESH_TOKEN_USE, access_claims, create_token, jwt_algorithm,
     wework_access_expire_minutes,
 };
+use brz_mysql::MysqlService;
 
 /// `DEVICE_PROOF_MAX_AGE_SECONDS` (`app.api.endpoints.wework_auth`).
 const DEVICE_PROOF_MAX_AGE_SECONDS: i64 = 5 * 60;
@@ -58,32 +58,33 @@ struct WeworkTokenRefreshResponse {
 /// not a bearer credential, authenticates the caller.
 #[brz_http_server::post("/api/auth/wework/refresh", access = public)]
 async fn refresh_wework_access_token(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(auth_config)] auth: &AuthConfig,
     body: WeworkTokenRefreshRequest,
 ) -> Result<WeworkTokenRefreshResponse, FastApiError> {
-    refresh_access_token(state, &body).await
+    refresh_access_token(mysql, auth, &body).await
 }
 
 /// `refresh_wework_access_token` (`app.api.endpoints.wework_auth`): decode the
 /// refresh token, verify the device proof against its `cnf.jkt` thumbprint,
 /// load the still-valid user, then mint a fresh `wework_access` token.
 async fn refresh_access_token(
-    state: &AppState,
+    mysql: &MysqlService,
+    auth: &AuthConfig,
     body: &WeworkTokenRefreshRequest,
 ) -> Result<WeworkTokenRefreshResponse, FastApiError> {
-    let claims = verify_refresh_request(&state.auth, body, chrono::Utc::now().timestamp())?;
+    let claims = verify_refresh_request(auth, body, chrono::Utc::now().timestamp())?;
     let username = claims["sub"].as_str().expect("validated refresh subject");
 
     // Keep the full source projection and prepared statement unchanged.
-    let user: Option<UserRow> = state
-        .mysql
+    let user: Option<UserRow> = mysql
         .fetch_optional(USER_BY_NAME_QUERY, (username,))
         .await
         .map_err(|error| {
             tracing::warn!(%error, "wework refresh user lookup failed");
             FastApiError::unhandled()
         })?;
-    issue_refreshed_token(&state.auth, &claims, user.as_ref())
+    issue_refreshed_token(auth, &claims, user.as_ref())
 }
 
 fn verify_refresh_request(

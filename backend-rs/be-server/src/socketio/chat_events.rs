@@ -12,6 +12,9 @@
 //! chat_shell `PendingRequestRegistry`, and `device_service.get_device_online_info`
 //! surface used by the close-session room.
 
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::sync::Arc;
 
 use brz_socket_io::{ClientError, Reply};
@@ -23,17 +26,17 @@ use crate::socketio::chat_session::ChatSession;
 use crate::socketio::device_lifecycle::publish_room_event;
 use crate::socketio::runtime::{CHAT_NAMESPACE, EXECUTOR_NAMESPACE, SocketRuntime};
 use crate::sql_support::StatementArg;
-use crate::state::AppState;
+
 use wegent_task_views::task_detail_api::assembly::extract_display_prompt;
-use wegent_task_views::task_detail_api::repository::{
-    get_task_owner_for_caller, list_subtasks_by_task,
-};
+use wegent_task_views::task_detail_api::repository::list_subtasks_after;
 
 use super::chat_support::{access_denied, error_ack, internal_error};
+use super::chat_task_join::accessible_task_route;
 
 /// `on_history_sync`.
 pub(crate) async fn history_sync(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     session: &ChatSession,
     data: Value,
 ) -> Result<Reply<Value>, ClientError> {
@@ -51,10 +54,15 @@ pub(crate) async fn history_sync(
     if user_id == 0 {
         return Ok(Reply::payload(error_ack("Not authenticated")));
     }
-    if let Some(ack) = access_denied(state, session, task_id, "history:sync").await? {
-        return Ok(Reply::payload(ack));
-    }
-    match history_messages(state, user_id, task_id, after_message_id).await {
+    let route = match accessible_task_route(mysql, task_store, user_id, task_id).await {
+        Ok(Some(route)) => route,
+        Ok(None) => return Ok(Reply::payload(error_ack("Access denied"))),
+        Err(error) => {
+            tracing::error!(%error, task_id, "history:sync access read failed");
+            return Err(internal_error());
+        }
+    };
+    match history_messages(mysql, task_store, route, task_id, after_message_id).await {
         Ok(messages) => Ok(Reply::payload(json!({ "messages": messages }))),
         Err(error) => {
             tracing::error!(%error, task_id, "history:sync message load failed");
@@ -66,23 +74,17 @@ pub(crate) async fn history_sync(
 /// `_fetch_history_messages`: the current task's ordered subtasks after the
 /// cursor, rendered in the source's history-message shape.
 async fn history_messages(
-    state: &AppState,
-    user_id: i64,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
+    route: RouteKey,
     task_id: i64,
     after_message_id: i64,
 ) -> Result<Vec<Value>, String> {
-    let owner_id =
-        get_task_owner_for_caller(&state.mysql, state.task_store.as_ref(), task_id, user_id)
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("Task {task_id} not found while resolving fork history"))?;
-    let listing = list_subtasks_by_task(&*state.task_store, task_id, owner_id, true)
+    let rows = list_subtasks_after(mysql, route, task_store.as_ref(), task_id, after_message_id)
         .await
         .map_err(|error| error.to_string())?;
-    Ok(listing
-        .subtasks
+    Ok(rows
         .into_iter()
-        .filter(|subtask| subtask.message_id > after_message_id)
         .map(|subtask| {
             let content = if subtask.role == "USER" {
                 extract_display_prompt(subtask.prompt.as_deref()).map_or(Value::Null, Value::String)
@@ -111,7 +113,9 @@ async fn history_messages(
 
 /// `on_chat_resume`.
 pub(crate) async fn resume(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
     runtime: &Arc<SocketRuntime>,
     session: &ChatSession,
     socket_id: &str,
@@ -128,27 +132,26 @@ pub(crate) async fn resume(
     if user_id == 0 {
         return Ok(Reply::payload(error_ack("Not authenticated")));
     }
-    if let Some(ack) = access_denied(state, session, task_id, "chat:resume").await? {
+    if let Some(ack) = access_denied(mysql, task_store, session, task_id, "chat:resume").await? {
         return Ok(Reply::payload(ack));
     }
-    if !subtask_belongs_to_task(state, subtask_id, task_id).await? {
+    if !subtask_belongs_to_task(task_store, subtask_id, task_id).await? {
         return Ok(Reply::payload(error_ack("Access denied")));
     }
-    emit_cached_suffix(state, runtime, socket_id, subtask_id, offset).await;
+    emit_cached_suffix(redis, runtime, socket_id, subtask_id, offset).await;
     Ok(Reply::payload(json!({"success": true})).join(format!("task:{task_id}")))
 }
 
 /// `_subtask_belongs_to_task`.
 async fn subtask_belongs_to_task(
-    state: &AppState,
+    task_store: &Arc<dyn TaskStore>,
     subtask_id: i64,
     task_id: i64,
 ) -> Result<bool, ClientError> {
     // `get_basic_by_id`: the typed streaming lookup resolves the physical shard
     // and the legacy-ID migration branch, so the decoded `task_id` is the
     // authoritative owner no matter which table supplied the row.
-    let row = state
-        .task_store
+    let row = task_store
         .streaming_subtask_by_id(subtask_id)
         .await
         .map_err(|error| {
@@ -160,13 +163,13 @@ async fn subtask_belongs_to_task(
 
 /// `on_chat_resume`'s cached-content and metrics emissions.
 async fn emit_cached_suffix(
-    state: &AppState,
+    optional_redis: Option<&RedisService>,
     runtime: &Arc<SocketRuntime>,
     socket_id: &str,
     subtask_id: i64,
     offset: i64,
 ) {
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = optional_redis else {
         return;
     };
     let cached = chat_streaming::get_streaming_content(redis, subtask_id).await;
@@ -182,20 +185,27 @@ async fn emit_cached_suffix(
                 "content": remaining,
                 "offset": offset,
             });
-            emit_to_socket(state, runtime, "chat:chunk", socket_id, &payload).await;
+            emit_to_socket(optional_redis, runtime, "chat:chunk", socket_id, &payload).await;
         }
     }
     if let Some(metrics) = chat_streaming::get_context_metrics(redis, subtask_id)
         .await
         .filter(|metrics| metrics.as_object().is_some_and(|map| !map.is_empty()))
     {
-        emit_to_socket(state, runtime, "chat:status_updated", socket_id, &metrics).await;
+        emit_to_socket(
+            optional_redis,
+            runtime,
+            "chat:status_updated",
+            socket_id,
+            &metrics,
+        )
+        .await;
     }
 }
 
 /// Deliver one `self.emit(..., to=sid)` frame locally and through the adapter.
 pub(crate) async fn emit_to_socket(
-    state: &AppState,
+    redis: Option<&RedisService>,
     runtime: &Arc<SocketRuntime>,
     event: &str,
     socket_id: &str,
@@ -214,7 +224,7 @@ pub(crate) async fn emit_to_socket(
     if let Err(error) = local {
         tracing::warn!(%error, event, "chat event local delivery failed");
     }
-    publish_room_event(state, event, payload, CHAT_NAMESPACE, socket_id).await;
+    publish_room_event(redis, event, payload, CHAT_NAMESPACE, socket_id).await;
 }
 
 /// `on_skill_response`.
@@ -251,13 +261,15 @@ pub(crate) async fn skill_response(data: Value) -> Result<Reply<Value>, ClientEr
 
 /// `on_task_close_session`.
 pub(crate) async fn close_session(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
     runtime: &Arc<SocketRuntime>,
     session: &ChatSession,
     socket_id: &str,
     data: Value,
 ) -> Result<Reply<Value>, ClientError> {
-    if let Some(pending) = super::chat_support::expired(session, state, runtime, socket_id) {
+    if let Some(pending) = super::chat_support::expired(session, redis, runtime, socket_id) {
         return Ok(Reply::payload(pending.await));
     }
     let user_id = session.user_id();
@@ -271,7 +283,7 @@ pub(crate) async fn close_session(
     else {
         return Ok(Reply::payload(error_ack("Missing task_id")));
     };
-    let device = match device_info_for_close_session(state, task_id, user_id).await? {
+    let device = match device_info_for_close_session(mysql, task_store, task_id, user_id).await? {
         Ok(device) => device,
         Err(ack) => return Ok(Reply::payload(ack)),
     };
@@ -281,7 +293,7 @@ pub(crate) async fn close_session(
         tracing::warn!(%error, task_id, "task:close-session local delivery failed");
     }
     publish_room_event(
-        state,
+        redis,
         "task:close-session",
         &payload,
         EXECUTOR_NAMESPACE,
@@ -300,12 +312,12 @@ struct CloseSessionDevice {
 
 /// `_get_device_info_for_close_session`.
 async fn device_info_for_close_session(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     user_id: i64,
 ) -> Result<Result<CloseSessionDevice, Value>, ClientError> {
-    let task = state
-        .task_store
+    let task = task_store
         .get_regular_active_task(task_id)
         .await
         .map_err(|error| {
@@ -322,21 +334,19 @@ async fn device_info_for_close_session(
     let is_member = if is_owner {
         true
     } else {
-        wegent_task_views::task_detail_api::repository::is_approved_member(
-            &state.mysql,
-            task_id,
-            user_id,
-        )
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, task_id, "task:close-session membership read failed");
-            internal_error()
-        })?
+        wegent_task_views::task_detail_api::repository::is_approved_member(mysql, task_id, user_id)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, task_id, "task:close-session membership read failed");
+                internal_error()
+            })?
     };
     if !is_member {
         return Ok(Err(error_ack("Access denied")));
     }
-    let Some(executor_name) = latest_device_executor(state, task_id, owner_user_id).await? else {
+    let Some(executor_name) =
+        latest_device_executor(mysql, task_store, task_id, owner_user_id).await?
+    else {
         return Ok(Err(error_ack("No device executor found for this task")));
     };
     let Some(device_id) = executor_name.strip_prefix("device-") else {
@@ -351,7 +361,8 @@ async fn device_info_for_close_session(
 /// `subtask_store.get_latest_device_executor_for_task`: the newest subtask of
 /// the task whose `executor_name` carries the `device-` prefix.
 async fn latest_device_executor(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     owner_user_id: i64,
 ) -> Result<Option<String>, ClientError> {
@@ -360,8 +371,7 @@ async fn latest_device_executor(
         #[mysql(rename = "executor_name")]
         executor_name: Option<String>,
     }
-    let tables = state
-        .task_store
+    let tables = task_store
         .message_edit_tables(task_id)
         .await
         .map_err(|error| {
@@ -375,7 +385,7 @@ async fn latest_device_executor(
          ORDER BY subtasks.id DESC \n LIMIT 1",
         tables.subtasks
     );
-    let mut handle = &state.mysql;
+    let mut handle = mysql;
     let row: Option<Row> = fetch_optional_as(
         &mut handle,
         RouteKey::None,

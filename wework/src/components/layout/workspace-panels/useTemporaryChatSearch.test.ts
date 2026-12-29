@@ -1,6 +1,9 @@
 import { act, fireEvent, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { projectRuntimeConversationTurns } from '@wegent/chat-core/runtime-conversation-turns'
+import {
+  projectRuntimeConversationTurns,
+  reduceRuntimeConversationTurns,
+} from '@wegent/chat-core/runtime-conversation-turns'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type {
   RuntimeConversationTurn,
@@ -9,6 +12,11 @@ import type {
   WorkbenchMessage,
 } from '@/types/workbench'
 import { useConversationFind } from '@/components/chat/useConversationFind'
+import {
+  approvalQueueView,
+  attachExternalApproval,
+  readApprovalAttachment,
+} from '@/features/todo/standInExternalApproval'
 import { conversationOutcomePresentation } from './conversationOutcomePresentation'
 import { useTemporaryChatSearch } from './useTemporaryChatSearch'
 
@@ -78,6 +86,71 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it('keeps an approved recipient visible but excludes the grant from guidance, draft edits and copied text', () => {
+  const project = { id: '9223372036854775807', name: 'Release' }
+  const service = { id: 'window', name: 'Release Window' }
+  const text = 'Review build A-17\n{"kind":"external"}'
+  const draft = 'Check availability'
+  const content = attachExternalApproval(
+    draft,
+    { project, service, text },
+    'External authorization'
+  )
+  const plain = { id: 'plain', content: draft, status: 'queued' as const, createdAt: '' }
+  const approved = { ...plain, id: 'approved', content }
+  const queue = approvalQueueView([approved, plain])
+  expect(queue.canExpedite('approved')).toBe(false)
+  expect(queue.guidance('approved')).toBeUndefined()
+  expect(queue.guidance('plain')).toBe(plain)
+  expect(queue.messages[0].content).toContain(text)
+  expect(readApprovalAttachment(approved.content)?.draft).toBe(draft)
+  const raw = { ...approved, role: 'user' as const, status: 'done' as const }
+  const turn = makeTurn('turn', [{ id: 'approved', type: 'user_message', message: raw }])
+  const view = conversationOutcomePresentation([], [turn]).messages[0].content
+  expect(view).toContain(service.name)
+  expect(view).not.toContain(project.id)
+  expect(
+    raw.content
+      .split('\n')
+      .filter(line => line.startsWith('{'))
+      .map(line => JSON.parse(line))
+  ).toEqual([{ kind: 'external', projectId: project.id, agentId: service.id, approvedText: text }])
+})
+
+it('keeps prior bubbles stable while the next reply streams', () => {
+  const turn = makeTurn(
+    'turn',
+    ['first', 'second'].map(id => ({
+      id,
+      type: 'block',
+      block: {
+        id,
+        subtaskId: 'turn',
+        type: 'text',
+        content: id,
+        status: 'streaming',
+        createdAt: 1,
+      },
+    }))
+  )
+  turn.status = 'streaming'
+  let turns = [turn]
+  const first = conversationOutcomePresentation([], turns).messages[0]
+  let expected = 'second'
+  for (const contentDelta of [' update', '!']) {
+    expected += contentDelta
+    turns = reduceRuntimeConversationTurns(turns, {
+      type: 'block_updated',
+      subtaskId: 'turn',
+      blockId: 'second',
+      updates: { contentDelta },
+    })
+    const { messages } = conversationOutcomePresentation([], turns)
+    expect(messages[0]).toBe(first)
+    expect(messages[1].content).toBe(expected)
+  }
+})
+
 describe('useTemporaryChatSearch', () => {
   it('requests outcomeOnly search and hydrates assistant outcome bubbles without processing blocks', async () => {
     const liveTurns: RuntimeConversationTurn[] = [
@@ -139,7 +212,7 @@ describe('useTemporaryChatSearch', () => {
           block: {
             id: 'commentary-old',
             type: 'text',
-            content: 'Hidden commentary needle',
+            content: 'Update needle',
             status: 'done',
             createdAt: 3,
           },
@@ -205,6 +278,7 @@ describe('useTemporaryChatSearch', () => {
     })
     expect(result.current.search.searchPage?.messages.map(message => message.id)).toEqual([
       'runtime-outcome:turn-old:ack-old',
+      'runtime-outcome:turn-old:commentary-old',
       'runtime-outcome:turn-old:reply-old-1',
       'runtime-outcome:turn-old:reply-old-2',
     ])

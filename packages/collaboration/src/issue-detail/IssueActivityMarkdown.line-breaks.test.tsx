@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, Profiler, StrictMode } from 'react'
 import type { Processor } from 'unified'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -105,18 +105,44 @@ it('keeps streamed list rows mounted when inline Markdown arrives', async () => 
   expect(first.querySelector('p')?.textContent).toBe('First item')
   expect(second.querySelector('p')?.textContent).toBe('Second item')
 
+  const listParses = parses.length
+  await render('- First item\n\n- Second item extended')
+  expect(second.querySelector('p')?.textContent).toBe('Second item extended')
+  expect(parses).toHaveLength(listParses)
   await render('- First item\n\n- Second item **continued**')
   expect(container.querySelectorAll('li')[0]).toBe(first)
   expect(container.querySelectorAll('li')[1]).toBe(second)
   expect(second.querySelector('strong')?.textContent).toBe('continued')
 
+  await render('- First item\n- Second item')
+  expect(first.querySelector('p')).toBeNull()
+  await render('- First item\n- Second item extended')
+  expect(second.textContent).toBe('Second item extended')
+  await render('- First item\n\n- Second item')
+  expect(first.querySelector('p')?.textContent).toBe('First item')
+  await render('- First item\n\n- Revised item')
+  expect(second.querySelector('p')?.textContent).toBe('Revised item')
+  await render('- First item\n\n- **Revised item**')
+  expect(second.querySelector('strong')?.textContent).toBe('Revised item')
+
   await render('- First item\n\n- Second item', true)
   expect(container.querySelector('li')?.getAttribute('data-source-line')).toBe('1')
+  await render('- First item\n\n\n- Second item', true)
+  expect(container.querySelectorAll('li')[1]?.getAttribute('data-source-line')).toBe('4')
 })
 
 it('keeps a streamed list in its Markdown context across appends and rewrites', async () => {
+  const frames: string[] = []
   const render = (content: string) =>
-    act(async () => root.render(<AssistantMarkdown content={content} isStreaming />))
+    act(async () =>
+      root.render(
+        <StrictMode>
+          <Profiler id="list" onRender={() => frames.push(container.textContent ?? '')}>
+            <AssistantMarkdown content={content} isStreaming />
+          </Profiler>
+        </StrictMode>
+      )
+    )
 
   const list = '- First\n\n- Second'
   await render(`~~~text\nExample\n\n${list}`)
@@ -134,6 +160,57 @@ it('keeps a streamed list in its Markdown context across appends and rewrites', 
   await render(`${reply}\n\n- Third\n\nDone.`)
   expect(container.querySelector('li')).toBe(first)
   expect(container.querySelector('ul + p')?.textContent).toBe('Done.')
+
+  const repeated = `${list}\n\nFollow-up.\n\n${list}`
+  await render(repeated)
+  await render(`${repeated} extended`)
+  const items = () => Array.from(container.querySelectorAll('li'), item => item.textContent?.trim())
+  expect(items()).toEqual(['First', 'Second', 'First', 'Second extended'])
+  await render(`${repeated} extended\n\n- Third`)
+  expect(items()).toEqual(['First', 'Second', 'First', 'Second extended', 'Third'])
+  const extended = `${repeated} extended\n\n- Third item`
+  await render(`${extended}\n\n- Fourth`)
+  frames.length = 0
+  const revised = `${extended}\n\n- Revised`
+  await render(revised)
+  expect(items().at(-1)).toBe('Revised')
+  await render(`${revised}\n\n## Next`)
+  expect(container.querySelector('h2')?.textContent).toBe('Next')
+  for (const text of frames) expect(text).toContain('Third item')
+})
+
+it('opens workspace files at the lines linked in an assistant reply', async () => {
+  const onOpenFile = vi.fn()
+  const content = [
+    '[source](src/runtime/mcp.rs#L583)',
+    '[range](./src/a%20b.rs#L2-L4)',
+    '[literal](src/name%23L5)',
+    '[heading](docs/a%23b.md#功能演示)',
+    '[absolute](file:///workspace/main.rs#L9)',
+    '[legacy](src/main.rs:12-14)',
+    '[web](https://example.com/src/main.rs#L7)',
+  ].join(' ')
+  await act(async () =>
+    root.render(<AssistantMarkdown content={content} onOpenFile={onOpenFile} />)
+  )
+
+  const links = container.querySelectorAll<HTMLButtonElement>(
+    'button[data-testid="assistant-markdown-link"]'
+  )
+  await act(async () => {
+    for (const link of links) link.click()
+  })
+  expect(onOpenFile.mock.calls).toEqual([
+    ['src/runtime/mcp.rs', { lineStart: 583 }],
+    ['./src/a b.rs', { lineStart: 2, lineEnd: 4 }],
+    ['src/name#L5'],
+    ['docs/a#b.md', { fragment: '功能演示' }],
+    ['/workspace/main.rs', { lineStart: 9 }],
+    ['src/main.rs', { lineStart: 12, lineEnd: 14 }],
+  ])
+  expect(container.querySelector('a')?.getAttribute('href')).toBe(
+    'https://example.com/src/main.rs#L7'
+  )
 })
 
 it('filters link protocols when a streamed plain list gains links', async () => {
@@ -239,6 +316,21 @@ it.each([
     expect(container.textContent).toContain('Actual new content.')
   }
 )
+
+it('preserves a half-open range when a streamed reply becomes final', async () => {
+  const content = 'Delivered in [2026-12-14, 2026-12-21) UTC.\n\nSee [report](https://example.test/)'
+  for (const isStreaming of [true, false]) {
+    await act(() =>
+      root.render(
+        <MarkdownServicesProvider value={browserMarkdownServices}>
+          <AssistantMarkdown content={content} isStreaming={isStreaming} />
+        </MarkdownServicesProvider>
+      )
+    )
+  }
+  expect(container.textContent).toContain('[2026-12-14, 2026-12-21) UTC.')
+  expect(container.textContent).not.toContain('streamdown:incomplete-link')
+})
 
 it('does not remeasure a single visible Markdown chunk when its stream ends', async () => {
   const content = 'First paragraph.\n\nSecond paragraph.'
@@ -369,4 +461,31 @@ it.each([
   await act(async () => root.render(<AssistantMarkdown content={content} />))
   expect(parses).toHaveLength(parsed)
   expect(container.innerHTML).toBe(rendered)
+})
+
+it('resolves local document fragments against GitHub heading slugs', async () => {
+  const onOpenFile = vi.fn()
+  const headingIndex = { current: new Map<string, HTMLHeadingElement>() }
+  const content = '[jump](#功能演示-1)\n\n## 功能演示\n\n::codex-inline-vis{file="chart.html"}\n\n## **功能演示**'
+  await act(async () =>
+    root.render(
+      <AssistantMarkdown
+        content={content}
+        variant="document"
+        sourceLineAnchors
+        headingIndex={headingIndex}
+        renderVisualization={() => <figure />}
+        onOpenFile={onOpenFile}
+      />
+    )
+  )
+  expect(container.querySelector('figure')).not.toBeNull()
+  expect(headingIndex.current.get('功能演示-1')).toBe(container.querySelectorAll('h2')[1])
+  expect(headingIndex.current.get('功能演示-1')?.textContent).toBe('功能演示')
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('button[data-testid="assistant-markdown-link"]')
+      ?.click()
+  )
+  expect(onOpenFile).toHaveBeenCalledWith('', { fragment: '功能演示-1' })
 })

@@ -12,7 +12,6 @@ async-trait = { workspace = true }
 brz-http-server = { workspace = true, features = ["macros"] }
 brz-json = { workspace = true }
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
-brz-schedule = { workspace = true }
 chrono = { workspace = true, features = ["clock", "serde"] }
 chrono-tz = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
@@ -24,7 +23,6 @@ wegent-http-compat = { workspace = true }
 wegent-identity = { workspace = true }
 wegent-project-coordination = { workspace = true }
 wegent-project-polling = { workspace = true }
-wegent-protocol = { workspace = true }
 wegent-python-compat = { workspace = true }
 wegent-storage = { workspace = true }
 

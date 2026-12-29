@@ -162,7 +162,7 @@ COPY wework/dsh ./dsh
 COPY wework/collectors ./collectors
 COPY packages/collaboration/src /build/packages/collaboration/src
 COPY packages/smart-app-sdk/integration.js /build/packages/smart-app-sdk/integration.js
-RUN node scripts/package-connection-runtime.mjs \
+RUN node scripts/package-connection-runtime.mjs --shell-only \
       /build/runtime-cache/harness-runtime-dev /usr/local/bin/node /opt/wegent/connection-runtime
 
 FROM scratch AS connection-runtime-export

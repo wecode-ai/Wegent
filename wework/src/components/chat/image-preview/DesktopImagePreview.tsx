@@ -1,7 +1,6 @@
 import { Button } from '@ui-sdk/react/button'
-import { useCallback, useContext, useMemo, useRef, useState } from 'react'
-import { createPortal, flushSync } from 'react-dom'
-import { useDOMEvent, useElementGeometry } from '@wegent/collaboration/dom-events'
+import { useContext, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ChevronDown,
   Download,
@@ -16,8 +15,7 @@ import {
 } from 'lucide-react'
 import type { AttachmentImageLightboxProps } from '@wegent/collaboration'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
-import { SelectContent, SelectItem, SelectRoot } from '@wegent/collaboration/controls/SelectParts'
-import { SelectTrigger } from '@ui-sdk/react/select'
+import { ZoomableImage } from './ZoomableImage'
 import type { Attachment } from '@/types/api'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { ActionMenu } from '@/components/common/ActionMenu'
@@ -43,7 +41,6 @@ import { publishSavedImageMarkup } from './savedImageMarkupStore'
 import type { ImageEdit } from './imageEdit'
 import { Tooltip } from '@/components/ui/tooltip'
 
-const zoomLevels = [25, 50, 100, 150, 200]
 const buttonClass =
   'flex min-h-9 shrink-0 items-center gap-2 rounded-full border border-border bg-background px-3 text-sm shadow-sm hover:bg-muted focus-visible:outline focus-visible:outline-2 disabled:opacity-50 max-md:min-h-11 max-md:min-w-11'
 
@@ -112,15 +109,6 @@ function ImagePreviewDialog({
       availableEditor.hasDraftAttachment?.(composerAttachmentId) !== false)
       ? availableEditor
       : null
-  const [zoom, setZoom] = useState<number | null>(null)
-  const [imageSize, setImageSize] = useState<{ width: number; height: number } | null>(null)
-  const viewport = useRef<HTMLDivElement>(null)
-  const [viewportElement, setViewportElement] = useState<HTMLDivElement | null>(null)
-  const setViewport = useCallback((element: HTMLDivElement | null) => {
-    viewport.current = element
-    setViewportElement(element)
-  }, [])
-  const imageElement = useRef<HTMLImageElement>(null)
   const [menuContainer, setMenuContainer] = useState<HTMLDivElement | null>(null)
   const [openWith, setOpenWith] = useState(false)
   const openerSnapshot = useLocalWorkspaceOpeners(Boolean(localPath && openWith))
@@ -142,60 +130,8 @@ function ImagePreviewDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const request = useRef<AbortController | null>(null)
-  const viewportGeometry = useElementGeometry([viewport], Boolean(imageSize))?.elements[0]
-  const viewportSize = useMemo(() => {
-    const element = viewport.current
-    if (!element || !viewportGeometry) return null
-    const style = getComputedStyle(element)
-    const padding = (name: 'paddingLeft' | 'paddingRight' | 'paddingTop' | 'paddingBottom') =>
-      Number.parseFloat(style[name]) || 0
-    return {
-      width: Math.max(0, viewportGeometry.width - padding('paddingLeft') - padding('paddingRight')),
-      height: Math.max(
-        0,
-        viewportGeometry.height - padding('paddingTop') - padding('paddingBottom')
-      ),
-    }
-  }, [viewportGeometry])
-  const fitZoom =
-    imageSize && viewportSize && viewportSize.width > 0 && viewportSize.height > 0
-      ? Math.min(
-          100,
-          (100 * viewportSize.width) / imageSize.width,
-          (100 * viewportSize.height) / imageSize.height
-        )
-      : 100
-
-  const scale = (zoom ?? fitZoom) / 100
-  useDOMEvent<WheelEvent>(
-    viewportElement,
-    'wheel',
-    event => {
-      if (!event.ctrlKey) return
-      event.preventDefault()
-      event.stopPropagation()
-      const image = imageElement.current
-      if (!image) return
-      const zoomPercent = scale * 100
-      const next = Math.min(
-        400,
-        Math.max(10, Math.round(zoomPercent * Math.exp(-event.deltaY * 0.01)))
-      )
-      if (next === zoomPercent) return
-
-      const before = image.getBoundingClientRect()
-      if (!before.width || !before.height) return
-      const x = Math.min(1, Math.max(0, (event.clientX - before.left) / before.width))
-      const y = Math.min(1, Math.max(0, (event.clientY - before.top) / before.height))
-      flushSync(() => setZoom(next))
-      const after = image.getBoundingClientRect()
-      const element = viewport.current
-      if (!element) return
-      element.scrollLeft += after.left + x * after.width - event.clientX
-      element.scrollTop += after.top + y * after.height - event.clientY
-    },
-    { enabled: Boolean(url && imageSize && viewportElement), passive: false }
-  )
+  const [controls, setControls] = useState<HTMLDivElement | null>(null)
+  const [imageSize, setImageSize] = useState<{ width: number; height: number } | null>(null)
 
   async function runEdit(edit: ImageEdit, resetEditor: () => void) {
     if (!editSubmission || request.current) return
@@ -319,32 +255,7 @@ function ImagePreviewDialog({
           </span>
         </Tooltip>
         <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
-          <SelectRoot
-            value={zoom === null ? 'fit' : String(zoom)}
-            onValueChange={value => setZoom(value && value !== 'fit' ? Number(value) : null)}
-          >
-            <SelectTrigger
-              data-testid="attachment-image-zoom-value"
-              aria-label={t('image_preview.zoom')}
-              className={buttonClass}
-            >
-              {zoom === null ? `${Math.round(fitZoom)}% · ${t('image_preview.fit')}` : `${zoom}%`}
-              <ChevronDown className="size-3.5" />
-            </SelectTrigger>
-            <SelectContent container={inline ? undefined : menuContainer}>
-              <SelectItem value="fit">
-                {Math.round(fitZoom)}% · {t('image_preview.fit')}
-              </SelectItem>
-              {(zoom === null || zoomLevels.includes(zoom)
-                ? zoomLevels
-                : [...zoomLevels, zoom].sort((a, b) => a - b)
-              ).map(level => (
-                <SelectItem key={level} value={String(level)}>
-                  {level}%
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </SelectRoot>
+          <div ref={setControls} />
           {localPath && (
             <div className="flex items-center rounded-full border border-border bg-background shadow-sm">
               <Button
@@ -465,54 +376,28 @@ function ImagePreviewDialog({
           )}
         </div>
       </header>
-      <div
-        ref={setViewport}
-        data-testid="attachment-image-viewport"
-        className={cn('flex min-h-0 flex-1 overflow-auto pb-10', inline ? 'px-2' : 'px-10')}
-        onClick={event => {
-          if (!inline && event.target === event.currentTarget) requestClose()
-        }}
-      >
-        {url ? (
-          <div className="relative m-auto w-fit shrink-0">
-            <img
-              ref={imageElement}
-              data-testid="attachment-image-lightbox-image"
-              src={url}
-              alt={filename}
-              data-context-image-filename={filename}
-              data-context-image-local-path={localPath ?? undefined}
-              className="block max-w-none select-none object-contain shadow-lg"
-              style={
-                imageSize
-                  ? { width: imageSize.width * scale, height: imageSize.height * scale }
-                  : undefined
-              }
-              draggable={false}
-              onLoad={event => {
-                const { naturalWidth, naturalHeight } = event.currentTarget
-                if (naturalWidth > 0 && naturalHeight > 0) {
-                  setImageSize({ width: naturalWidth, height: naturalHeight })
-                }
-              }}
-              onError={onError}
-            />
-            {editSubmission && editor.surface}
-          </div>
-        ) : (
-          <div
-            className="m-auto flex items-center gap-2 text-sm text-muted-foreground"
-            role="status"
-          >
-            {loading ? (
-              <Loader2 className="size-4 animate-spin" />
-            ) : (
-              <ImageIcon className="size-4" />
-            )}
-            {t(loading ? 'image_preview.loading' : 'image_preview.load_failed')}
-          </div>
-        )}
-      </div>
+      {url ? (
+        <ZoomableImage
+          key={url}
+          src={url}
+          alt={filename}
+          controls={controls}
+          imageTestId="attachment-image-lightbox-image"
+          localPath={localPath}
+          className={cn('pb-10', inline ? 'px-2' : 'px-10')}
+          imageClassName="shadow-lg"
+          onLoad={setImageSize}
+          onError={onError}
+          onBackdropClick={inline ? undefined : requestClose}
+        >
+          {editSubmission && editor.surface}
+        </ZoomableImage>
+      ) : (
+        <div className="m-auto flex items-center gap-2 text-sm text-muted-foreground" role="status">
+          {loading ? <Loader2 className="size-4 animate-spin" /> : <ImageIcon className="size-4" />}
+          {t(loading ? 'image_preview.loading' : 'image_preview.load_failed')}
+        </div>
+      )}
       {onPrevious && onNext && !editor.mode && !busy && (
         <ImageNavigationButtons onPrevious={onPrevious} onNext={onNext} />
       )}

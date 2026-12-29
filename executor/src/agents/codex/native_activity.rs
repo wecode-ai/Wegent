@@ -2,15 +2,92 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::plugin_account_auth::broker::chat::{self, ShellKey};
 
 /// Native work can outlive the local request that originally admitted it.
 #[derive(Default)]
 pub(super) struct CodexNativeActivity {
     loaded_threads: HashSet<String>,
+    chat_shells: HashMap<String, ChatShell>,
     turns: HashMap<String, HashSet<String>>,
     settled_turns: HashMap<String, HashSet<String>>,
     goals: HashMap<String, GoalActivity>,
     models: HashMap<String, (Option<String>, Option<String>)>,
+}
+
+// Observe native events before fan-out. A Goal can run even before the
+// resume response arrives. Exposure is sticky until this thread unloads.
+enum ChatShell {
+    Waiting(Arc<ShellKey>),
+    Running(Arc<ShellKey>, String),
+    Unused(Arc<ShellKey>),
+    Exposed,
+}
+
+impl ChatShell {
+    fn observe(&mut self, method: &str, params: &Value) {
+        match (&*self, method) {
+            (Self::Waiting(key), "turn/started") => {
+                if let Some(id) = turn_start_response_id(params) {
+                    *self = Self::Running(key.clone(), id);
+                    return;
+                }
+            }
+            // MCP servers use their own process environment, not the native
+            // shell policy. Unknown tools may fork a child, even without a
+            // broker request, so only accept known non-shell items.
+            (Self::Running(_, id), "item/started" | "item/completed")
+                if params["turnId"].as_str() == Some(id)
+                    && matches!(
+                        params["item"]["type"].as_str(),
+                        Some("userMessage" | "agentMessage" | "reasoning" | "plan" | "mcpToolCall")
+                    ) =>
+            {
+                return
+            }
+            (Self::Running(key, id), "turn/completed")
+                if params["turn"]["id"].as_str() == Some(id)
+                    && params["turn"]["status"] == "completed" =>
+            {
+                *self = Self::Unused(key.clone());
+                return;
+            }
+            _ => {}
+        }
+        *self = Self::Exposed;
+    }
+}
+
+impl CodexAppServerClient {
+    pub(super) async fn bind_chat_shell(
+        &self,
+        request: &ExecutionRequest,
+        config: &mut Map<String, Value>,
+        resume_id: Option<&str>,
+    ) -> Option<Arc<ShellKey>> {
+        let Value::String(bearer) =
+            config.get_mut("shell_environment_policy.set.WEGENT_PLUGIN_AUTH_BROKER_TOKEN")?
+        else {
+            return None;
+        };
+        let unused = if let Some(id) = resume_id {
+            let state = self.state.lock().await;
+            let process = state.process.as_ref()?;
+            let mut activity = process
+                .notifications
+                .native_activity
+                .lock()
+                .expect("native activity");
+            activity.take_unused_shell(id)
+        } else {
+            None
+        };
+        chat::bind_shell(
+            crate::agents::task_identity::effective_local_task_id(request),
+            bearer,
+            unused,
+        )
+    }
 }
 
 pub(super) fn model_identity(response: &Value) -> (Option<String>, Option<String>) {
@@ -26,6 +103,36 @@ pub(super) fn model_identity(response: &Value) -> (Option<String>, Option<String
         field(response, "model").or_else(|| field(&response["thread"], "model")),
         field(response, "modelProvider").or_else(|| field(&response["thread"], "modelProvider")),
     )
+}
+
+impl CodexLaunchConfig {
+    pub(super) fn resolve_turn_model(
+        &mut self,
+        process: Option<&CodexAppServerProcess>,
+        thread_id: &str,
+        response_model: Option<(Option<String>, Option<String>)>,
+    ) -> (Option<String>, Option<String>) {
+        let identity = match (response_model, process) {
+            (Some(model), _) => model,
+            (None, Some(process)) => process
+                .notifications
+                .native_activity
+                .lock()
+                .expect("native model registry lock")
+                .model_identity(thread_id),
+            (None, None) => (None, None),
+        };
+        let model = reporting_model_identity(
+            identity,
+            self.thread_model.take(),
+            self.inference_model_provider.as_deref(),
+        );
+        self.thread_model = model.0.clone();
+        self.plugins.model_supports_hosted_tools = process
+            .zip(model.0.as_deref())
+            .is_some_and(|(process, model)| process.child.supports_hosted_tools(model));
+        model
+    }
 }
 
 pub(super) fn reporting_model_identity(
@@ -108,6 +215,30 @@ impl GoalActivity {
 }
 
 impl CodexNativeActivity {
+    fn chat_shell_idle(&self, thread_id: &str) -> bool {
+        !self.has_active_turn(thread_id) && !self.goals.get(thread_id).is_some_and(|g| g.active)
+    }
+
+    fn take_unused_shell(&mut self, thread_id: &str) -> Option<Arc<ShellKey>> {
+        if !self.chat_shell_idle(thread_id) {
+            return None;
+        }
+        let ChatShell::Unused(key) = self.chat_shells.get(thread_id)? else {
+            return None;
+        };
+        let key = key.clone();
+        self.chat_shells.remove(thread_id);
+        Some(key)
+    }
+
+    pub(super) fn watch_chat_shell(&mut self, thread_id: &str, key: Arc<ShellKey>) {
+        if self.chat_shell_idle(thread_id) {
+            self.chat_shells
+                .entry(thread_id.to_owned())
+                .or_insert(ChatShell::Waiting(key));
+        }
+    }
+
     pub(super) fn thread_diagnostics(&self, thread_id: &str) -> Value {
         json!({
             "loaded": self.loaded_threads.contains(thread_id),
@@ -139,6 +270,7 @@ impl CodexNativeActivity {
             self.settled_turns.clear();
             self.goals.clear();
             self.loaded_threads.clear();
+            self.chat_shells.clear();
             self.models.clear();
             return changed;
         }
@@ -146,6 +278,24 @@ impl CodexNativeActivity {
         let Some(thread_id) = stream_thread_id(params) else {
             return false;
         };
+        if matches!(
+            method,
+            "turn/started"
+                | "turn/completed"
+                | "item/started"
+                | "item/completed"
+                | "hook/started"
+                | "hook/completed"
+        ) || method.starts_with("item/commandExecution/")
+        {
+            if let Some(shell) = self.chat_shells.get_mut(&thread_id) {
+                shell.observe(method, params);
+            } else {
+                // Autonomous work may finish before we can attach the user turn.
+                self.chat_shells
+                    .insert(thread_id.clone(), ChatShell::Exposed);
+            }
+        }
         match method {
             "thread/started" => {
                 self.remember_model(&thread_id, params, true);
@@ -155,6 +305,7 @@ impl CodexNativeActivity {
             "thread/status/changed" => {
                 match params.pointer("/status/type").and_then(Value::as_str) {
                     Some("notLoaded") => {
+                        self.chat_shells.remove(&thread_id);
                         self.models.remove(&thread_id);
                         self.loaded_threads.remove(&thread_id);
                         return self.observe_goal(&thread_id, false);
@@ -176,7 +327,12 @@ impl CodexNativeActivity {
                 None => false,
             },
             "thread/goal/cleared" => self.observe_goal(&thread_id, false),
+            "thread/archived" => {
+                self.chat_shells.remove(&thread_id);
+                false
+            }
             "thread/closed" => {
+                self.chat_shells.remove(&thread_id);
                 self.models.remove(&thread_id);
                 self.loaded_threads.remove(&thread_id);
                 let turns = self.turns.remove(&thread_id).is_some();
@@ -256,6 +412,13 @@ impl CodexNativeActivity {
                 }
                 false
             }
+            CodexNativeRequest::Unsubscribe(thread_id) => {
+                // An already unloaded thread emits no further close event.
+                if response["status"] == "notLoaded" {
+                    self.chat_shells.remove(thread_id);
+                }
+                false
+            }
             CodexNativeRequest::Turn { thread_id, model } => {
                 let Some(turn_id) = turn_start_response_id(response) else {
                     return false;
@@ -312,13 +475,25 @@ impl CodexNativeActivity {
         starts_work: bool,
     ) -> bool {
         let turn_running = self.has_active_turn(thread_id);
+        if response.active {
+            self.invalidate_chat_shell(thread_id);
+        }
         self.goals
             .entry(thread_id.to_owned())
             .or_default()
             .observe_response(response, observation, starts_work, turn_running)
     }
 
+    fn invalidate_chat_shell(&mut self, thread_id: &str) {
+        if let Some(shell) = self.chat_shells.get_mut(thread_id) {
+            *shell = ChatShell::Exposed;
+        }
+    }
+
     fn observe_goal(&mut self, thread_id: &str, active: bool) -> bool {
+        if active {
+            self.invalidate_chat_shell(thread_id);
+        }
         let loaded = self.loaded_threads.contains(thread_id);
         self.goals
             .entry(thread_id.to_owned())
@@ -348,6 +523,7 @@ impl CodexNativeActivity {
         let thread_id = stream_thread_id(params)?;
         let observation = self.goal_observation(&thread_id);
         match method {
+            "thread/unsubscribe" => Some(CodexNativeRequest::Unsubscribe(thread_id)),
             "turn/start" => Some(CodexNativeRequest::Turn {
                 model: params
                     .get("model")
@@ -398,6 +574,7 @@ impl CodexNativeActivity {
 pub(super) enum CodexNativeRequest {
     LoadThread,
     ReadThread,
+    Unsubscribe(String),
     Turn {
         thread_id: String,
         model: Option<String>,

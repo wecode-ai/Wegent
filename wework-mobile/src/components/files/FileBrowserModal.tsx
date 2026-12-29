@@ -1,3 +1,4 @@
+import { InlineBack } from '../InlineBack'
 import { resolveMarkdownResource } from '@/services/markdownImages'
 import { showErrorAlert } from '@/services/errorAlerts'
 import * as Clipboard from 'expo-clipboard'
@@ -12,13 +13,16 @@ import {
 } from '../../../../packages/chat-core/src/workspace-file-paths'
 import { canPreviewSource, canSearchPreview, canSwitchPreviewMode } from '../../../preview/protocol'
 import { formatFileSize, mobileFileKey, mobileFileName } from '@/domain/mobileFiles'
+import { mobileTokens } from '@/mobileTokens'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
+import type { MobileVisualizationLocation } from '@/services/mobileVisualization'
 import type { MobileFileStore } from '@/services/mobileFileStore'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { LoadedMobileFile, MobileFileRequest, RecentMobileFile } from '@/types/files'
 import type { WorkspaceGitSelection } from '@/types/workspaceGit'
 import { FileDirectoryBrowser } from './FileDirectoryBrowser'
 import { MobileDocumentPreview } from './MobileDocumentPreview'
+import { MobileVisualizationPreview } from './MobileVisualizationPreview'
 import {
   FileAction,
   FileBrowserHeader,
@@ -30,6 +34,7 @@ import {
 } from './FileBrowserChrome'
 
 export type FileLocation =
+  | MobileVisualizationLocation
   | { kind: 'directory'; target: MobileWorkspaceFileTarget; tab?: 'files' | 'recent' }
   | { kind: 'changes'; target: MobileWorkspaceFileTarget; selection?: WorkspaceGitSelection }
   | { kind: 'file'; request: MobileFileRequest }
@@ -50,54 +55,67 @@ interface FileBrowserModalProps {
 
 export function FileBrowserModal(props: FileBrowserModalProps) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const { location } = props
   return (
     <Modal
       visible
-      presentationStyle="pageSheet"
+      presentationStyle={location.kind === 'visualization' ? 'fullScreen' : 'pageSheet'}
       animationType="slide"
       allowSwipeDismissal
       onRequestClose={Platform.OS === 'ios' ? props.onClose : props.onBack}
     >
       <SafeAreaProvider style={styles.screen}>
-        <Portal.Host>
-          <SafeAreaView
-            testID="file-browser-safe-area"
-            edges={
-              Platform.OS === 'ios'
-                ? ['right', 'bottom', 'left']
-                : ['top', 'right', 'bottom', 'left']
-            }
-            style={[
-              styles.screen,
-              {
-                backgroundColor:
-                  location.kind === 'file' && !theme.dark ? '#f8f8f8' : theme.colors.background,
-              },
-            ]}
-          >
-            {location.kind !== 'file' ? (
-              <FileDirectoryBrowser
-                key={`${location.target.deviceId}:${location.target.path}`}
-                api={props.api}
-                target={location.target}
-                initialTab={location.kind === 'changes' ? 'changes' : location.tab}
-                initialSelection={location.kind === 'changes' ? location.selection : undefined}
-                recent={props.recent}
-                onNavigate={props.onNavigate}
-                onPath={path => props.onLink(path, location.target)}
-                onBack={props.onBack}
-                onClose={props.onClose}
-              />
-            ) : (
-              <FilePreviewContent
-                key={`${mobileFileKey(location.request)}:${location.request.kind === 'workspace' ? (location.request.lineStart ?? '') : ''}`}
-                {...props}
-                request={location.request}
-              />
-            )}
-          </SafeAreaView>
-        </Portal.Host>
+        <InlineBack onBack={props.onBack}>
+          <Portal.Host>
+            <SafeAreaView
+              testID="file-browser-safe-area"
+              edges={
+                Platform.OS === 'ios' && location.kind !== 'visualization'
+                  ? ['right', 'bottom', 'left']
+                  : ['top', 'right', 'bottom', 'left']
+              }
+              style={[
+                styles.screen,
+                {
+                  backgroundColor:
+                    location.kind === 'file' ? theme.colors.background : tokens.canvasMist,
+                },
+              ]}
+            >
+              {location.kind === 'visualization' ? (
+                <>
+                  <FileBrowserHeader
+                    title={location.title}
+                    path={location.path}
+                    onClose={props.onClose}
+                    actions={[]}
+                  />
+                  <MobileVisualizationPreview location={location} />
+                </>
+              ) : location.kind !== 'file' ? (
+                <FileDirectoryBrowser
+                  key={`${location.target.deviceId}:${location.target.path}`}
+                  api={props.api}
+                  target={location.target}
+                  initialTab={location.kind === 'changes' ? 'changes' : location.tab}
+                  initialSelection={location.kind === 'changes' ? location.selection : undefined}
+                  recent={props.recent}
+                  onNavigate={props.onNavigate}
+                  onPath={path => props.onLink(path, location.target)}
+                  onBack={props.onBack}
+                  onClose={props.onClose}
+                />
+              ) : (
+                <FilePreviewContent
+                  key={`${mobileFileKey(location.request)}:${location.request.kind === 'workspace' ? (location.request.lineStart ?? '') : ''}`}
+                  {...props}
+                  request={location.request}
+                />
+              )}
+            </SafeAreaView>
+          </Portal.Host>
+        </InlineBack>
       </SafeAreaProvider>
     </Modal>
   )

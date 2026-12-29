@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 export function writeStoppedRunningHistoryFixtures(
   executorHome,
   tasks,
-  { cachedTask, legacyPresentation } = {}
+  { cachedTask, presentations = [] } = {}
 ) {
   const database = new DatabaseSync(join(executorHome, 'data', 'tasks.sqlite'))
   try {
@@ -42,8 +42,7 @@ export function writeStoppedRunningHistoryFixtures(
         )
       )
     }
-    if (legacyPresentation) {
-      const { taskId, presentation } = legacyPresentation
+    for (const { taskId, presentation } of presentations) {
       database
         .prepare(
           `INSERT INTO runtime_work_presentations (task_id, ordinal, client_id, payload)

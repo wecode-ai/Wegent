@@ -633,61 +633,6 @@ def test_the_agents_declared_order_is_what_gets_recorded(
     ]
 
 
-def test_required_review_accepts_a_legacy_csv_page_order(
-    test_db: Session, knowledge_base: Kind, effects: FakeEffects
-):
-    """Older completed versions stored a comma-separated order as one element."""
-    generation = _generation(test_db, knowledge_base.id)
-    pages = [
-        PageSource(path="index", title="index", content="body"),
-        PageSource(path="quickstart", title="quickstart", content="body"),
-        PageSource(path="architecture", title="architecture", content="body"),
-    ]
-    for path in (page.path for page in pages):
-        _page(test_db, generation, path, "body")
-    fingerprint = pages_fingerprint(pages)
-    generation.ext = {
-        "content_write": {
-            "summary": {"structure_order": ["index,quickstart,architecture"]}
-        },
-        "qualityReview": {
-            "required": True,
-            "policy": "plan_and_qa",
-            "checkpoints": [
-                {
-                    "phase": "plan",
-                    "status": "passed",
-                    "paths": [page.path for page in pages],
-                    "focusPaths": ["index"],
-                    "fingerprint": fingerprint,
-                },
-                {
-                    "phase": "qa",
-                    "status": "passed",
-                    "paths": [page.path for page in pages],
-                    "fingerprint": fingerprint,
-                },
-            ],
-        },
-    }
-    test_db.flush()
-
-    result = publish_generation(
-        test_db,
-        knowledge_base=knowledge_base,
-        generation=generation,
-        user_id=USER_ID,
-        effects=effects.build(),
-    )
-
-    assert result.published is True
-    assert (knowledge_base.json or {})["spec"][PAGE_ORDER_KEY] == [
-        "index",
-        "quickstart",
-        "architecture",
-    ]
-
-
 def test_pages_the_agent_did_not_rank_follow_the_ones_it_did(
     test_db: Session, knowledge_base: Kind, effects: FakeEffects
 ):

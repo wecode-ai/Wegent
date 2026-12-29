@@ -1,9 +1,13 @@
+import type { UnifiedModel } from '@/types/api'
 import type { StandInChannelTaskPolicy, StandInTaskPermissions } from '@/api/personalStandIn'
 import { PermissionModeSelector } from '@/components/chat/composer/PermissionModeSelector'
 import { SettingsRow, SettingsSwitch } from '@/components/settings/settings-ui'
+import { standInPermissionControls } from '@/lib/standInPermissionControls'
 import { useTranslation } from '@/hooks/useTranslation'
 
 export function StandInTaskPermissionSettings({
+  model,
+  protectedModes,
   value,
   channelPolicy,
   permissionsDisabled,
@@ -11,6 +15,8 @@ export function StandInTaskPermissionSettings({
   onChange,
   onChannelPolicyChange,
 }: {
+  model?: UnifiedModel | null
+  protectedModes?: readonly ('read-only' | 'workspace-write')[]
   value?: StandInTaskPermissions
   channelPolicy?: StandInChannelTaskPolicy
   permissionsDisabled: boolean
@@ -19,7 +25,7 @@ export function StandInTaskPermissionSettings({
   onChannelPolicyChange(value: StandInChannelTaskPolicy): void
 }) {
   const { t } = useTranslation('common')
-  const manualReviewLabel = t('standIn.workspace.manual_tool_review')
+  const controls = standInPermissionControls(value)
   const issueCrossDeviceLabel = t('standIn.workspace.issue_cross_device')
   return (
     <>
@@ -30,28 +36,15 @@ export function StandInTaskPermissionSettings({
         description={t('standIn.workspace.task_permissions_help')}
       >
         <PermissionModeSelector
-          value={value?.permissionMode ?? 'read-only'}
+          model={model}
+          protectedModes={protectedModes}
+          value={controls.value}
+          commandApproval={controls.commandApproval}
+          onChange={(mode, approval) => onChange(controls.change(mode, approval))}
+          onCommandApprovalChange={approval => onChange(controls.change(controls.value, approval))}
+          automaticCommandApprovalHelp={t('standIn.workspace.automatic_command_help')}
           disabled={permissionsDisabled}
           showChevron
-          onChange={permissionMode => onChange({ ...value, permissionMode })}
-        />
-      </SettingsRow>
-      <SettingsRow
-        className="px-0"
-        label={manualReviewLabel}
-        description={t('standIn.workspace.manual_tool_review_help')}
-      >
-        <SettingsSwitch
-          data-testid="stand-in-manual-tool-review"
-          aria-label={manualReviewLabel}
-          checked={value?.commandApproval === 'manual'}
-          disabled={permissionsDisabled}
-          onCheckedChange={manual =>
-            onChange({
-              permissionMode: value?.permissionMode ?? 'read-only',
-              commandApproval: manual ? 'manual' : 'ai',
-            })
-          }
         />
       </SettingsRow>
       <SettingsRow

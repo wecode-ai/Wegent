@@ -15,6 +15,15 @@ pub fn stream_request(
     body: &Value,
     request_id: &str,
 ) -> brz_http::Result<brz_http::Request> {
+    stream_request_builder(client, url, body, request_id)?.build()
+}
+
+pub(crate) fn stream_request_builder(
+    client: &HttpClient,
+    url: &str,
+    body: &Value,
+    request_id: &str,
+) -> brz_http::Result<brz_http::RequestBuilder> {
     let request = client
         .post(url)?
         .header("content-type", "application/json")
@@ -23,11 +32,10 @@ pub fn stream_request(
         .json(body);
     // The Source client identity (`AsyncOpenAI`) on the streaming path; the
     // executor-manager dispatch applies the same shared set.
-    super::package_runtime::authorize(
+    Ok(super::package_runtime::authorize(
         super::openai_client::apply_openai_client_headers(request),
         url,
-    )
-    .build()
+    ))
 }
 
 /// `_drain_terminal_stream`: finish the HTTP response framing after a

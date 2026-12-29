@@ -28,6 +28,7 @@
 //!
 //! The post-commit `users` reload reproduces SQLAlchemy's `expire_on_commit`:
 //! the response path re-reads the caller by primary key before its first read.
+mod archive_project;
 mod create;
 pub use create::create_for_user;
 mod fields;
@@ -57,6 +58,17 @@ use super::{
 };
 use request::CloudProjectUpdate;
 
+pub fn prepare_workspace_environment(
+    input: &Value,
+    previous: Option<&Value>,
+) -> Result<Value, FastApiError> {
+    let definition = fields::execution_environment_value(input)?;
+    Ok(metadata::preparing_execution_environment(
+        &definition,
+        previous,
+    ))
+}
+
 /// `ROLE_HIERARCHY`: lower number is the higher privilege.
 fn role_level(role: &str) -> i32 {
     match role {
@@ -85,6 +97,16 @@ async fn update_cloud_project(
     body: Value,
 ) -> Result<CollaborativeProject, FastApiError> {
     update_project(state, project_id, &current_user.0, &body).await
+}
+
+#[brz_http_server::patch("/api/v1/projects/:project_id", group = project_coordination)]
+async fn update_cloud_project_alias(
+    #[inject(state)] state: &ProjectState,
+    project_id: &str,
+    #[auth] current_user: SessionUser,
+    body: Value,
+) -> Result<CollaborativeProject, FastApiError> {
+    update_cloud_project(state, project_id, current_user, body).await
 }
 
 /// Marker carried on the sentinel error that ends a rejected transaction.
@@ -146,10 +168,7 @@ pub async fn update_project(
         .await
         .map_err(internal_error)?
         .ok_or_else(cloud_project_not_found)?;
-    let role = role_for_priority(target.priority).unwrap_or("RestrictedAnalyst");
-    if !has_permission(role, "Maintainer") {
-        return Err(FastApiError::forbidden("Insufficient permission"));
-    }
+    require_maintainer(target.priority)?;
 
     let jwt_key = provider::jwt_key();
     let (pending, project) = state
@@ -197,6 +216,14 @@ pub async fn update_project(
     .await
     .map_err(internal_error)?
     .ok_or_else(cloud_project_not_found)
+}
+
+fn require_maintainer(priority: i64) -> Result<(), FastApiError> {
+    let role = role_for_priority(priority).unwrap_or("RestrictedAnalyst");
+    if !has_permission(role, "Maintainer") {
+        return Err(FastApiError::forbidden("Insufficient permission"));
+    }
+    Ok(())
 }
 
 /// `require_cloud_project_role`'s row: the requested project id, its stored

@@ -1,3 +1,4 @@
+import { useDialogRequests } from '@/components/common/useDialogRequests'
 import { RefreshButton } from '@/components/common/RefreshButton'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -15,9 +16,8 @@ import { useCallback, useImperativeHandle, useMemo, useSyncExternalStore, type R
 import { createFileWorkspacePanelState } from './fileWorkspacePanelState'
 import { useWorkspaceMarkdownFileNavigation } from './useWorkspaceFileNavigation'
 import { WorkspaceAttachmentPreview } from './WorkspaceAttachmentPreview'
-import { WorkspaceFilePreview } from './WorkspaceFilePreview'
+import { WorkspaceFilePreview, WorkspaceFileTree } from './WorkspacePanelViews'
 import { WorkspaceFileRootSelector, WorkspaceFileToolbar } from './WorkspaceFileToolbar'
-import { WorkspaceFileTree } from './WorkspaceFileTree'
 import type { OpenWorkspaceFileTab } from './workspaceFileTabs'
 import { isPreviewableTextFile } from './workspaceFileTypes'
 
@@ -60,6 +60,9 @@ export function FileWorkspacePanel({
   documentTab,
 }: FileWorkspacePanelProps) {
   const { t } = useTranslation('common')
+  const { confirm, dialogs } = useDialogRequests((key, fallback) =>
+    String(t(key, { defaultValue: fallback }))
+  )
   const targetDeviceId = target?.deviceId
   const targetPath = target?.path
   const targetSource = target?.source
@@ -76,26 +79,11 @@ export function FileWorkspacePanel({
     }
   }, [targetDeviceId, targetPath, targetSource, targetTaskId, targetWorkspaceSource])
   const rootPath = stableTarget?.path ?? ''
-  const listWorkspaceEntries = workspaceFileApi.listWorkspaceEntries
-  const readWorkspaceTextFile = workspaceFileApi.readWorkspaceTextFile
-  const readWorkspaceFileChunk = workspaceFileApi.readWorkspaceFileChunk
-  const writeWorkspaceTextFile = workspaceFileApi.writeWorkspaceTextFile
   const source = useMemo(
-    () =>
-      createFileWorkspacePanelState(stableTarget, {
-        listWorkspaceEntries,
-        readWorkspaceTextFile,
-        readWorkspaceFileChunk,
-        writeWorkspaceTextFile,
-      }),
-    [
-      stableTarget,
-      listWorkspaceEntries,
-      readWorkspaceTextFile,
-      readWorkspaceFileChunk,
-      writeWorkspaceTextFile,
-    ]
+    () => createFileWorkspacePanelState(stableTarget, workspaceFileApi),
+    [stableTarget, workspaceFileApi]
   )
+  const { writeWorkspaceTextFile } = workspaceFileApi
   const subscribe = useCallback(
     (notify: () => void) =>
       source.subscribe(notify, {
@@ -112,15 +100,15 @@ export function FileWorkspacePanel({
     editedContent,
     loadVersion,
     binaryPreview,
-    previewLineTarget,
+    previewTarget,
     previewLoading,
     previewTransitionVisible,
-    previewLoadingProgress,
     previewError,
     editing,
     previewMode,
     saving,
     saveError,
+    saveConflict,
     directoryTreeVisible,
     selectedFilePath,
     selectedPathIsDirectory,
@@ -135,12 +123,12 @@ export function FileWorkspacePanel({
     loadingPaths,
     error: treeError,
   } = directory
-  const { setPreviewMode, setEditing, setSaveError, navigate: navigateWithDirtyGuard } = source
+  const { setPreviewMode, setEditing, navigate: navigateWithDirtyGuard } = source
   const { openFile: openMarkdownFile, navigationError } = useWorkspaceMarkdownFileNavigation({
     documentPath: preview?.path,
     onOpenFile: source.openFilePath,
-    onOpenFileTab:
-      stableTarget && onOpenFileTab ? path => onOpenFileTab(stableTarget, path) : undefined,
+    target: stableTarget,
+    onOpenFileTab,
     navigateWithDirtyGuard,
   })
   const canEditPreview = Boolean(preview?.editable && writeWorkspaceTextFile)
@@ -165,8 +153,8 @@ export function FileWorkspacePanel({
     )
   }
 
-  const activePreviewLineTarget =
-    previewLineTarget && previewLineTarget.filePath === preview?.path ? previewLineTarget : null
+  const activePreviewTarget =
+    previewTarget && previewTarget.filePath === preview?.path ? previewTarget : null
   const displayPath = selectedFilePath ?? stableTarget.path
   const directoryTreeToggleLabel = directoryTreeVisible
     ? t('workbench.workspace_file_hide_tree')
@@ -177,11 +165,7 @@ export function FileWorkspacePanel({
     selectedFilePath !== null &&
     retainedPreview.path !== selectedFilePath
   const displayedPreview =
-    previewMode === 'preview' && preview?.htmlContent !== undefined
-      ? { ...preview, content: preview.htmlContent, truncated: false }
-      : preview && canEditPreview && !editing
-        ? { ...preview, content: editedContent }
-        : preview
+    preview && canEditPreview && !editing ? { ...preview, content: editedContent } : preview
 
   return (
     <div
@@ -290,13 +274,11 @@ export function FileWorkspacePanel({
         <WorkspaceFilePreview
           onOpenFile={openMarkdownFile}
           file={displayedPreview}
-          binaryFile={binaryPreview}
+          source={preview?.source ?? binaryPreview}
           loading={previewLoading}
-          loadingProgress={previewLoadingProgress}
           error={previewError}
           onRetry={source.refreshFile}
-          targetLineStart={activePreviewLineTarget?.lineStart}
-          targetLineEnd={activePreviewLineTarget?.lineEnd}
+          target={activePreviewTarget ?? undefined}
           onAddCodeComment={onAddCodeComment}
           editing={editing}
           editedContent={editedContent}
@@ -350,35 +332,47 @@ export function FileWorkspacePanel({
           className="flex items-center justify-between gap-3 border-t border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive wework:border-red-200 wework:bg-red-50 wework:text-red-700"
         >
           <span>{saveError}</span>
-          {saveError.toLowerCase().includes('changed on disk') && selectedFilePath && (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid="workspace-file-conflict-reload-button"
-              className="shrink-0 underline"
-              onClick={() => {
-                source.reload()
-              }}
-            >
-              {t('workbench.workspace_file_reload')}
-            </ControlButton>
-          )}
-          {!saveError.toLowerCase().includes('changed on disk') && (
+          {saveConflict ? (
+            <span className="flex shrink-0 gap-3">
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid="workspace-file-conflict-reload-button"
+                className="underline"
+                onClick={async () => {
+                  if (await confirm(t('workbench.workspace_file_conflict_reload_confirm')))
+                    source.reload()
+                }}
+              >
+                {t('workbench.workspace_file_reload')}
+              </ControlButton>
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid="workspace-file-conflict-overwrite-button"
+                className="underline"
+                onClick={async () => {
+                  if (await confirm(t('workbench.workspace_file_conflict_overwrite_confirm')))
+                    await source.overwriteConflict()
+                }}
+              >
+                {t('workbench.workspace_file_conflict_overwrite')}
+              </ControlButton>
+            </span>
+          ) : (
             <ControlButton
               variant="unstyled"
               type="button"
               data-testid="workspace-file-save-retry-button"
               className="shrink-0 underline"
-              onClick={() => {
-                setSaveError(null)
-                void source.saveFile()
-              }}
+              onClick={() => void source.saveFile()}
             >
               {t('workbench.workspace_file_retry')}
             </ControlButton>
           )}
         </div>
       )}
+      {dialogs}
     </div>
   )
 }

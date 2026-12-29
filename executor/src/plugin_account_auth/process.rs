@@ -391,7 +391,17 @@ async fn invoke_inner(
         {
             child.group_id = None;
         }
-        if let Some(failure) = failure::parse(&stdout).filter(|_| !status.success()) {
+        let failure = if status.success() {
+            None
+        } else {
+            failure::parse(&stdout)
+        };
+        if let Some(failure) = failure {
+            if failure.error.0 == super::broker::chat::AUTH_REQUIRED
+                && (frame.is_err() || arguments.first().map(String::as_str) != Some("run"))
+            {
+                return Err(AuthError("plugin_auth_execution_failed"));
+            }
             crate::logging::log_executor_event(
                 "plugin auth adapter rejected operation",
                 &[

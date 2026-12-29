@@ -218,6 +218,8 @@ fn quota_wait_releases_capacity_and_preserves_the_original_request_on_disk() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("queue.json");
     let mut original = queued_wait("waiting", now_ms() + 3_600_000);
+    original.request.direct_owner_id = Some(7);
+    original.queue_direct_owner();
     let worktrees = WorktreeManager::new(root.path().join("worktrees.json"));
     let managed_root = root.path().join("worktrees");
     worktrees
@@ -238,13 +240,19 @@ fn quota_wait_releases_capacity_and_preserves_the_original_request_on_disk() {
     super::super::turns::write_runtime_turn_queue(&path, &queue).unwrap();
     let mut restored = super::super::turns::read_runtime_turn_queue(&path).unwrap();
     assert_eq!(
-        super::super::turns::remove_worktree_turns_after_restart(&worktrees, &mut restored),
+        super::super::turns::remove_worktree_turns_after_restart(
+            &worktrees,
+            &mut restored,
+            &mut Default::default()
+        ),
         0
     );
     assert_eq!(
         restored[0].request.model_config,
         original.request.model_config
     );
+    restored[0].restore_direct_owner();
+    assert_eq!(restored[0].request.direct_owner_id, Some(7));
     assert_eq!(restored[0].request.prompt, json!(""));
     assert_eq!(wait(&restored[0]).unwrap().recovery.turn_id, "failed");
     let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(1), restored);
@@ -358,70 +366,66 @@ fn quota_wait_can_be_cancelled_between_dequeue_and_preflight() {
     .into_iter()
     .map(|key| ScalarEnv::set(key, home.path().to_str().unwrap()))
     .collect();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let (handler, root) =
-                super::super::tests::isolated_runtime_work_handler("quota-dispatch-cancel");
-            let turn = queued_wait("waiting", 0);
-            let mut link =
-                RuntimeTaskLink::new_pending("waiting".into(), "/work".into(), "Wait".into());
-            link.thread_id = Some("thread".into());
-            handler.store.upsert_task(link);
-            let operation = handler.turn_queue_operation.lock().await;
-            handler
-                .park_quota_turn_locked(turn.clone(), None)
-                .await
-                .unwrap();
-            let previous = handler.turn_scheduler.lock().unwrap().clone();
-            let turn = {
-                let mut scheduler = handler.turn_scheduler.lock().unwrap();
-                scheduler.queued_turns.clear();
-                scheduler.enqueue_forced(turn)
-            };
-            handler
-                .commit_reserved_turns(previous, VecDeque::new(), std::slice::from_ref(&turn))
-                .await
-                .unwrap();
-            let restored = || turns::read_runtime_turn_state(&handler.turn_queue_path).unwrap();
-            let state = restored();
-            assert!(state.commands.is_empty());
-            assert_eq!(state.queued_turns.len(), 1);
-            assert_eq!(
-                wait(&state.queued_turns[0]).unwrap().recovery.turn_id,
-                "failed"
-            );
-            handler
-                .persist_turn_queue(VecDeque::new(), None, &[])
-                .await
-                .unwrap();
-            assert_eq!(restored().queued_turns.len(), 1);
-            drop(operation);
-            assert_eq!(
-                tokio::time::timeout(
-                    Duration::from_secs(2),
-                    handler.cancel_task(json!({"taskId":"waiting"})),
-                )
-                .await
-                .expect("Cancellation must not wait for the provider query")
-                .unwrap()["accepted"],
-                true
-            );
-            assert!(restored().queued_turns.is_empty());
-            handler.start_quota_turn(turn).await;
-            assert!(!handler.is_active_local_task("waiting"));
-            let scheduler = handler.turn_scheduler.lock().unwrap();
-            assert!(scheduler.queued_turns.is_empty());
-            assert!(!scheduler.active_task_ids.contains_key("waiting"));
-            assert!(!handler
-                .preparing_turns
-                .lock()
-                .unwrap()
-                .contains_key("waiting"));
-            fs::remove_dir_all(root).unwrap();
-        });
+    crate::test_env::runtime().block_on(async {
+        let (handler, root) =
+            super::super::tests::isolated_runtime_work_handler("quota-dispatch-cancel");
+        let turn = queued_wait("waiting", 0);
+        let mut link =
+            RuntimeTaskLink::new_pending("waiting".into(), "/work".into(), "Wait".into());
+        link.thread_id = Some("thread".into());
+        handler.store.upsert_task(link);
+        let operation = handler.turn_queue_operation.lock().await;
+        handler
+            .park_quota_turn_locked(turn.clone(), None)
+            .await
+            .unwrap();
+        let previous = handler.turn_scheduler.lock().unwrap().clone();
+        let turn = {
+            let mut scheduler = handler.turn_scheduler.lock().unwrap();
+            scheduler.queued_turns.clear();
+            scheduler.enqueue_forced(turn)
+        };
+        handler
+            .commit_reserved_turns(previous, VecDeque::new(), std::slice::from_ref(&turn))
+            .await
+            .unwrap();
+        let restored = || turns::read_runtime_turn_state(&handler.turn_queue_path).unwrap();
+        let state = restored();
+        assert!(state.commands.is_empty());
+        assert_eq!(state.queued_turns.len(), 1);
+        assert_eq!(
+            wait(&state.queued_turns[0]).unwrap().recovery.turn_id,
+            "failed"
+        );
+        handler
+            .persist_turn_queue(VecDeque::new(), None, &[])
+            .await
+            .unwrap();
+        assert_eq!(restored().queued_turns.len(), 1);
+        drop(operation);
+        assert_eq!(
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                handler.cancel_task(json!({"taskId":"waiting"})),
+            )
+            .await
+            .expect("Cancellation must not wait for the provider query")
+            .unwrap()["accepted"],
+            true
+        );
+        assert!(restored().queued_turns.is_empty());
+        handler.start_quota_turn(turn).await;
+        assert!(!handler.is_active_local_task("waiting"));
+        let scheduler = handler.turn_scheduler.lock().unwrap();
+        assert!(scheduler.queued_turns.is_empty());
+        assert!(!scheduler.active_task_ids.contains_key("waiting"));
+        assert!(!handler
+            .preparing_turns
+            .lock()
+            .unwrap()
+            .contains_key("waiting"));
+        fs::remove_dir_all(root).unwrap();
+    });
 }
 
 #[test]
@@ -437,59 +441,54 @@ fn quota_wait_cancellation_is_durable_and_cannot_be_woken() {
     .into_iter()
     .map(|key| ScalarEnv::set(key, home.path().to_str().unwrap()))
     .collect();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let (handler, root) =
-                super::super::tests::isolated_runtime_work_handler("quota-cancel");
-            let turn = queued_wait("waiting", now_ms() + 3_600_000);
-            let mut link =
-                RuntimeTaskLink::new_pending("waiting".into(), "/work".into(), "Wait".into());
-            link.thread_id = Some("thread".into());
-            handler.store.upsert_task(link);
-            let operation = handler.turn_queue_operation.lock().await;
-            handler.park_quota_turn_locked(turn, None).await.unwrap();
-            drop(operation);
-            assert!(
-                handler.local_task_link("waiting").unwrap().runtime_handle["quotaWait"].is_object()
-            );
-            // Replaying the saved failed turn after restart cannot complete a
-            // task whose continuation still belongs to the durable queue.
-            handler.store.update_task("waiting", |link| {
-                settle_native_execution(link, "failed");
-            });
-            let public = handler.get_task(&json!({"taskId":"waiting"})).unwrap();
-            assert_eq!(public["task"]["status"], "queued");
-            assert_eq!(public["task"]["running"], false);
-            assert_eq!(public["task"]["executionState"]["phase"], "queued");
-            assert!(public["task"]["runtimeHandle"]["quotaWait"]["resumeAt"].is_number());
-            assert!(!public.to_string().contains("original@example.com"));
-            assert!(
-                handler
-                    .cancel_task(json!({"taskId":"waiting"}))
-                    .await
-                    .unwrap()["accepted"]
-                    == true
-            );
-            let restored =
-                super::super::turns::read_runtime_turn_queue(&handler.turn_queue_path).unwrap();
-            assert!(restored.is_empty());
-            assert!(handler
-                .local_task_link("waiting")
-                .unwrap()
-                .runtime_handle
-                .get("quotaWait")
-                .is_none());
-            assert!(handler
-                .turn_scheduler
-                .lock()
-                .unwrap()
-                .take_available()
-                .is_empty());
-            fs::remove_dir_all(root).unwrap();
+    crate::test_env::runtime().block_on(async {
+        let (handler, root) = super::super::tests::isolated_runtime_work_handler("quota-cancel");
+        let turn = queued_wait("waiting", now_ms() + 3_600_000);
+        let mut link =
+            RuntimeTaskLink::new_pending("waiting".into(), "/work".into(), "Wait".into());
+        link.thread_id = Some("thread".into());
+        handler.store.upsert_task(link);
+        let operation = handler.turn_queue_operation.lock().await;
+        handler.park_quota_turn_locked(turn, None).await.unwrap();
+        drop(operation);
+        assert!(
+            handler.local_task_link("waiting").unwrap().runtime_handle["quotaWait"].is_object()
+        );
+        // Replaying the saved failed turn after restart cannot complete a
+        // task whose continuation still belongs to the durable queue.
+        handler.store.update_task("waiting", |link| {
+            settle_native_execution(link, "failed");
         });
+        let public = handler.get_task(&json!({"taskId":"waiting"})).unwrap();
+        assert_eq!(public["task"]["status"], "queued");
+        assert_eq!(public["task"]["running"], false);
+        assert_eq!(public["task"]["executionState"]["phase"], "queued");
+        assert!(public["task"]["runtimeHandle"]["quotaWait"]["resumeAt"].is_number());
+        assert!(!public.to_string().contains("original@example.com"));
+        assert!(
+            handler
+                .cancel_task(json!({"taskId":"waiting"}))
+                .await
+                .unwrap()["accepted"]
+                == true
+        );
+        let restored =
+            super::super::turns::read_runtime_turn_queue(&handler.turn_queue_path).unwrap();
+        assert!(restored.is_empty());
+        assert!(handler
+            .local_task_link("waiting")
+            .unwrap()
+            .runtime_handle
+            .get("quotaWait")
+            .is_none());
+        assert!(handler
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .take_available()
+            .is_empty());
+        fs::remove_dir_all(root).unwrap();
+    });
 }
 
 #[test]
@@ -505,50 +504,46 @@ fn quota_wait_goal_pause_cancels_the_exact_durable_wait() {
     .into_iter()
     .map(|key| ScalarEnv::set(key, home.path().to_str().unwrap()))
     .collect();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let (handler, root) =
-                super::super::tests::isolated_runtime_work_handler("quota-goal-pause");
-            let mut turn = queued_wait("waiting", now_ms() + 3_600_000);
-            let mut state = wait(&turn).unwrap();
-            state.recovery.goal = Some(json!({"status":"usageLimited","objective":"finish"}));
-            set_wait(&mut turn, &state);
-            let mut link =
-                RuntimeTaskLink::new_pending("waiting".into(), "/work".into(), "Wait".into());
-            link.thread_id = Some("thread".into());
-            handler.store.upsert_task(link);
-            let operation = handler.turn_queue_operation.lock().await;
-            handler.park_quota_turn_locked(turn, None).await.unwrap();
-            drop(operation);
-            handler.cancel_quota_wait_for_goal_change(
-                "waiting",
-                Some(&json!({"status":"paused","objective":"finish"})),
-            );
-            tokio::time::timeout(Duration::from_secs(2), async {
-                while handler.is_queued_local_task("waiting") {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-            // Wait for the queue transaction, not only its in-memory mutation.
-            let _operation = handler.turn_queue_operation.lock().await;
-            assert!(
-                super::super::turns::read_runtime_turn_queue(&handler.turn_queue_path)
-                    .unwrap()
-                    .is_empty()
-            );
-            assert!(handler
-                .local_task_link("waiting")
+    crate::test_env::runtime().block_on(async {
+        let (handler, root) =
+            super::super::tests::isolated_runtime_work_handler("quota-goal-pause");
+        let mut turn = queued_wait("waiting", now_ms() + 3_600_000);
+        let mut state = wait(&turn).unwrap();
+        state.recovery.goal = Some(json!({"status":"usageLimited","objective":"finish"}));
+        set_wait(&mut turn, &state);
+        let mut link =
+            RuntimeTaskLink::new_pending("waiting".into(), "/work".into(), "Wait".into());
+        link.thread_id = Some("thread".into());
+        handler.store.upsert_task(link);
+        let operation = handler.turn_queue_operation.lock().await;
+        handler.park_quota_turn_locked(turn, None).await.unwrap();
+        drop(operation);
+        handler.cancel_quota_wait_for_goal_change(
+            "waiting",
+            Some(&json!({"status":"paused","objective":"finish"})),
+        );
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while handler.is_queued_local_task("waiting") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        // Wait for the queue transaction, not only its in-memory mutation.
+        let _operation = handler.turn_queue_operation.lock().await;
+        assert!(
+            super::super::turns::read_runtime_turn_queue(&handler.turn_queue_path)
                 .unwrap()
-                .runtime_handle
-                .get("quotaWait")
-                .is_none());
-            fs::remove_dir_all(root).unwrap();
-        });
+                .is_empty()
+        );
+        assert!(handler
+            .local_task_link("waiting")
+            .unwrap()
+            .runtime_handle
+            .get("quotaWait")
+            .is_none());
+        fs::remove_dir_all(root).unwrap();
+    });
 }
 
 #[cfg(unix)]
@@ -635,10 +630,7 @@ done
     )
     .unwrap();
     fs::write(home.path().join("goal.json"), r#"{"goal":null}"#).unwrap();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let (mut handler, root) =
                 super::super::tests::isolated_runtime_work_handler("quota-protocol");
@@ -945,10 +937,7 @@ fn replaced_quota_check_cannot_settle_or_remove_the_current_execution() {
     .into_iter()
     .map(|key| ScalarEnv::set(key, home.path().to_str().unwrap()))
     .collect();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
           for provider_finished in [false, true] {
             let (mut handler, root) =
@@ -1098,59 +1087,55 @@ fn interrupt_stop_cannot_cancel_a_replacement_execution() {
     .into_iter()
     .map(|key| ScalarEnv::set(key, home.path().to_str().unwrap()))
     .collect();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let (handler, root) =
-                super::super::tests::isolated_runtime_work_handler("interrupt-new-owner");
-            handler.store.upsert_task(RuntimeTaskLink::new_pending(
-                "task".into(),
-                root.to_string_lossy().into(),
-                "Wait".into(),
-            ));
-            let (cancel, cancelled) = oneshot::channel();
-            let (_old_stopped, stopped) = oneshot::channel();
-            handler.start_local_task_execution("task".into(), cancel, stopped);
-            let worker = handler.clone();
-            let interrupt = tokio::spawn(async move {
-                worker
-                    .interrupt_and_send(json!({"taskId":"task","message":"replacement"}))
-                    .await
-            });
-            tokio::time::timeout(Duration::from_secs(2), cancelled)
+    crate::test_env::runtime().block_on(async {
+        let (handler, root) =
+            super::super::tests::isolated_runtime_work_handler("interrupt-new-owner");
+        handler.store.upsert_task(RuntimeTaskLink::new_pending(
+            "task".into(),
+            root.to_string_lossy().into(),
+            "Wait".into(),
+        ));
+        let (cancel, cancelled) = oneshot::channel();
+        let (_old_stopped, stopped) = oneshot::channel();
+        handler.start_local_task_execution("task".into(), cancel, stopped);
+        let worker = handler.clone();
+        let interrupt = tokio::spawn(async move {
+            worker
+                .interrupt_and_send(json!({"taskId":"task","message":"replacement"}))
                 .await
-                .unwrap()
-                .unwrap();
-            let gate = handler.task_send_gate("task");
-            let guard = tokio::time::timeout(Duration::from_secs(2), gate.lock())
-                .await
-                .expect("Interrupt must release admission while waiting for the old execution");
-            let (cancel, mut cancelled) = oneshot::channel();
-            let (_new_stopped, stopped) = oneshot::channel();
-            let execution = handler.start_local_task_execution("task".into(), cancel, stopped);
-            let state = handler.local_task_link("task").unwrap().execution_state;
-            drop(guard);
-            let result = tokio::time::timeout(Duration::from_secs(2), interrupt)
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            assert_eq!(result["success"], false, "{result}");
-            assert_eq!(result["error"], "runtime task is already running");
-            assert!(handler.is_current_local_task_execution("task", execution));
-            assert!(matches!(
-                cancelled.try_recv(),
-                Err(oneshot::error::TryRecvError::Empty)
-            ));
-            assert_eq!(
-                handler.local_task_link("task").unwrap().execution_state,
-                state
-            );
-            handler.finish_local_task_execution("task", execution);
-            let _ = fs::remove_dir_all(root);
         });
+        tokio::time::timeout(Duration::from_secs(2), cancelled)
+            .await
+            .unwrap()
+            .unwrap();
+        let gate = handler.task_send_gate("task");
+        let guard = tokio::time::timeout(Duration::from_secs(2), gate.lock())
+            .await
+            .expect("Interrupt must release admission while waiting for the old execution");
+        let (cancel, mut cancelled) = oneshot::channel();
+        let (_new_stopped, stopped) = oneshot::channel();
+        let execution = handler.start_local_task_execution("task".into(), cancel, stopped);
+        let state = handler.local_task_link("task").unwrap().execution_state;
+        drop(guard);
+        let result = tokio::time::timeout(Duration::from_secs(2), interrupt)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(result["success"], false, "{result}");
+        assert_eq!(result["error"], "runtime task is already running");
+        assert!(handler.is_current_local_task_execution("task", execution));
+        assert!(matches!(
+            cancelled.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert_eq!(
+            handler.local_task_link("task").unwrap().execution_state,
+            state
+        );
+        handler.finish_local_task_execution("task", execution);
+        let _ = fs::remove_dir_all(root);
+    });
 }
 
 #[tokio::test]
@@ -1285,74 +1270,68 @@ done
     )
     .unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let (mut handler, root) =
-                super::super::tests::isolated_runtime_work_handler("quota-force-start-no-deadlock");
-            handler.codex_app_server = CodexAppServerClient::isolated_for_test(
-                binary.to_str().unwrap(),
-                home.path().to_path_buf(),
-            );
-            let workspace = root.join("workspace");
-            fs::create_dir_all(&workspace).unwrap();
-            let mut link = RuntimeTaskLink::new_pending(
-                "waiting".into(),
-                workspace.to_string_lossy().into(),
-                "Wait".into(),
-            );
-            link.thread_id = Some("thread".into());
-            handler.store.upsert_task(link);
+    crate::test_env::runtime().block_on(async {
+        let (mut handler, root) =
+            super::super::tests::isolated_runtime_work_handler("quota-force-start-no-deadlock");
+        handler.codex_app_server = CodexAppServerClient::isolated_for_test(
+            binary.to_str().unwrap(),
+            home.path().to_path_buf(),
+        );
+        let workspace = root.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let mut link = RuntimeTaskLink::new_pending(
+            "waiting".into(),
+            workspace.to_string_lossy().into(),
+            "Wait".into(),
+        );
+        link.thread_id = Some("thread".into());
+        handler.store.upsert_task(link);
 
-            let mut turn = queued_wait("waiting", 0);
-            turn.request.project_workspace_path = Some(workspace.to_string_lossy().into());
-            let mut state = wait(&turn).unwrap();
-            state.auth_identity = codex_accounts::quota_account_identity(&turn.request).unwrap();
-            state.account = account_identity(&json!({
-                "account": {"type": "chatgpt", "email": "original@example.com"}
-            }));
-            set_wait(&mut turn, &state);
-            let reserved = handler.turn_scheduler.lock().unwrap().enqueue_forced(turn);
-            let owner = reserved.reservation_owner();
-            handler.reserve_turn_preparation(&reserved);
-            handler
-                .preparing_turns
-                .lock()
-                .unwrap()
-                .get_mut("waiting")
-                .expect("quota turn should reserve preparation")
-                .issue_grant_owner = owner;
+        let mut turn = queued_wait("waiting", 0);
+        turn.request.project_workspace_path = Some(workspace.to_string_lossy().into());
+        let mut state = wait(&turn).unwrap();
+        state.auth_identity = codex_accounts::quota_account_identity(&turn.request).unwrap();
+        state.account = account_identity(&json!({
+            "account": {"type": "chatgpt", "email": "original@example.com"}
+        }));
+        set_wait(&mut turn, &state);
+        let reserved = handler.turn_scheduler.lock().unwrap().enqueue_forced(turn);
+        let owner = reserved.reservation_owner();
+        handler.reserve_turn_preparation(&reserved);
+        handler
+            .preparing_turns
+            .lock()
+            .unwrap()
+            .get_mut("waiting")
+            .expect("quota turn should reserve preparation")
+            .issue_grant_owner = owner;
 
-            // Quota is recovered (usedPercent=0), so check_quota_turn returns Ok(None) and
-            // start_quota_turn_with_mode(_, true) awaits launch_turn_with_restore_permit.
-            // Because issue_grant_owner is set, finish_authorized_turn_async acquires
-            // task_send_gate; without dropping send first, this deadlocks and times out.
-            let started = tokio::time::timeout(
-                Duration::from_secs(5),
-                handler.start_quota_turn_with_mode(reserved, true),
-            )
-            .await
-            .expect(
-                "force-starting quota recovery must release task_send_gate before async launch",
-            );
-            assert!(
-                started,
-                "recovered quota turn should register launch without deadlocking"
-            );
-            let archived = tokio::time::timeout(
-                Duration::from_secs(5),
-                handler.archive_task(json!({
-                    "taskId": "waiting",
-                    "workspacePath": workspace.to_string_lossy(),
-                })),
-            )
-            .await
-            .expect("archiving after quota force start must not deadlock on task_send_gate")
-            .unwrap();
-            assert_eq!(archived["accepted"], true, "{archived}");
-            handler.codex_app_server.restart().await;
-            let _ = fs::remove_dir_all(root);
-        });
+        // Quota is recovered (usedPercent=0), so check_quota_turn returns Ok(None) and
+        // start_quota_turn_with_mode(_, true) awaits launch_turn_with_restore_permit.
+        // Because issue_grant_owner is set, finish_authorized_turn_async acquires
+        // task_send_gate; without dropping send first, this deadlocks and times out.
+        let started = tokio::time::timeout(
+            Duration::from_secs(5),
+            handler.start_quota_turn_with_mode(reserved, true),
+        )
+        .await
+        .expect("force-starting quota recovery must release task_send_gate before async launch");
+        assert!(
+            started,
+            "recovered quota turn should register launch without deadlocking"
+        );
+        let archived = tokio::time::timeout(
+            Duration::from_secs(5),
+            handler.archive_task(json!({
+                "taskId": "waiting",
+                "workspacePath": workspace.to_string_lossy(),
+            })),
+        )
+        .await
+        .expect("archiving after quota force start must not deadlock on task_send_gate")
+        .unwrap();
+        assert_eq!(archived["accepted"], true, "{archived}");
+        handler.codex_app_server.restart().await;
+        let _ = fs::remove_dir_all(root);
+    });
 }

@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use std::ffi::{OsStr, OsString};
 use std::sync::{Mutex, MutexGuard};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -100,14 +101,19 @@ pub fn with_codex_bundled_catalog(script: &str) -> String {
 
 /// Install a shell fixture that supports the native model catalog command.
 pub fn write_codex_fixture(path: &std::path::Path, script: &str) {
+    install_codex_script(path, script);
+    #[cfg(target_os = "macos")]
+    verify_codex_fixture_catalog(path);
+}
+
+/// Write a Codex test binary without launching it during setup.
+pub fn install_codex_script(path: &std::path::Path, script: &str) {
     std::fs::write(path, with_codex_bundled_catalog(script)).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    #[cfg(target_os = "macos")]
-    verify_codex_fixture_catalog(path);
 }
 
 /// Keep macOS first-launch validation of the generated script outside the RPC deadline.
@@ -125,16 +131,31 @@ pub fn verify_codex_fixture_catalog(path: &std::path::Path) {
 }
 
 /// Restores one environment variable when a test finishes.
+/// Callers must serialize changes to the process environment.
+#[must_use = "keep the guard alive for the duration of the override"]
 pub struct ScalarEnv {
     key: &'static str,
-    previous: Option<String>,
+    previous: Option<OsString>,
 }
 
 impl ScalarEnv {
-    pub fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
+    fn capture(key: &'static str) -> Self {
+        Self {
+            key,
+            previous: std::env::var_os(key),
+        }
+    }
+
+    pub fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
+        let guard = Self::capture(key);
         std::env::set_var(key, value);
-        Self { key, previous }
+        guard
+    }
+
+    pub fn remove(key: &'static str) -> Self {
+        let guard = Self::capture(key);
+        std::env::remove_var(key);
+        guard
     }
 }
 

@@ -1,19 +1,68 @@
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Code2, ShieldCheck } from 'lucide-react'
 import { Button } from '../markdown/Button'
-import type { Binding } from './contract'
+import type { Binding, IntegrationDevice, Source } from './contract'
+import { checkSource } from './definition'
+import { actionTargets } from './browserPost'
 import { mcpGroups, McpSummary } from './McpAuthorization'
+
+function OpenSource({
+  source,
+  open,
+  busy,
+  zh,
+}: {
+  source: Extract<Source, { kind: 'browser' | 'table' }>
+  open: NonNullable<IntegrationDevice['openBrowserSource']>
+  busy: boolean
+  zh: boolean
+}) {
+  const [failed, setFailed] = useState(false)
+  function openDeclaredPage() {
+    try {
+      checkSource(source)
+      setFailed(!open(source.url))
+    } catch {
+      setFailed(true)
+    }
+  }
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-2 break-normal">
+      <Button
+        size="sm"
+        variant="outline"
+        data-testid={`integration-open-source-${source.id}`}
+        onClick={openDeclaredPage}
+        disabled={busy}
+      >
+        {zh ? '在本机内置浏览器打开来源' : 'Open source in the built-in browser'}
+      </Button>
+      {failed && (
+        <span role="alert" className="text-sm text-destructive">
+          {zh
+            ? '无法打开来源。请检查网址和本机 Wework 的连接状态。'
+            : 'Could not open the source. Check its URL and the connection on this device.'}
+        </span>
+      )}
+    </div>
+  )
+}
 
 export function Access({
   binding,
   zh,
+  openBrowserSource,
+  busy,
   children,
 }: {
   binding: Binding
   zh: boolean
+  openBrowserSource?: IntegrationDevice['openBrowserSource']
+  busy: boolean
   children?: ReactNode
 }) {
   const def = binding.definition
+  const targets = useMemo(() => actionTargets(def), [def])
   const [expanded, setExpanded] = useState(false)
   const program = def.program
   return (
@@ -91,6 +140,9 @@ export function Access({
             {source.kind === 'table'
               ? ' · ' + (source.columns?.join(' / ') || (zh ? '全部可见列' : 'All visible columns'))
               : ''}
+            {openBrowserSource && (source.kind === 'browser' || source.kind === 'table') && (
+              <OpenSource source={source} open={openBrowserSource} busy={busy} zh={zh} />
+            )}
           </div>
         )
       )}
@@ -117,7 +169,7 @@ export function Access({
         )}
         {def.actions?.map(action => (
           <div className="break-all" key={action.id}>
-            {action.id} · POST · {action.url} ·{' '}
+            {action.id} · POST · {targets.get(action.id)?.url} ·{' '}
             {action.review === 'required'
               ? zh
                 ? '必须逐次人工确认'
@@ -129,6 +181,28 @@ export function Access({
                 : zh
                   ? '人工确认'
                   : 'Manual confirmation'}
+            {action.kind === 'browserPost' && (
+              <p>
+                {zh ? '使用本机内置浏览器登录态' : 'Uses the signed-in browser session'} ·{' '}
+                {action.encoding} · {zh ? '站点账号' : 'Site account'}{' '}
+                {binding.postValues?.[action.account.fromBinding] ?? action.account.fromBinding}
+                {' · '}
+                {zh ? '提交字段' : 'Request fields'}{' '}
+                {Object.entries(action.fields)
+                  .map(([key, field]) =>
+                    'fromBinding' in field
+                      ? key + '=' + (binding.postValues?.[field.fromBinding] ?? field.fromBinding)
+                      : key
+                  )
+                  .join(', ')}
+                {!!action.resultFields?.length && (
+                  <>
+                    {' '}
+                    · {zh ? '回执字段' : 'Receipt fields'} {action.resultFields.join(', ')}
+                  </>
+                )}
+              </p>
+            )}
           </div>
         ))}
       </div>

@@ -17,11 +17,14 @@ import { cn } from '@/lib/utils'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   buildDingTalkDocContext,
-  collectDescendants,
+  visitDingTalkNodes,
   getDingTalkSelectedIds,
   getDingTalkSelectionKey,
-} from './DingTalkDocContextSelector'
-import { KnowledgeSelectionControl } from './KnowledgeSelectionControl'
+} from './dingtalkDocContext'
+import {
+  KnowledgeSelectionControl,
+  type KnowledgeSelectionState,
+} from './KnowledgeSelectionControl'
 
 export function countDingTalkNodes(nodes: DingtalkDocNode[]): number {
   return nodes.reduce((count, node) => count + 1 + countDingTalkNodes(node.children ?? []), 0)
@@ -46,13 +49,32 @@ function filterDingTalkNodes(nodes: DingtalkDocNode[], query: string): DingtalkD
   }, [])
 }
 
-function getDingTalkNodeState(nodes: DingtalkDocNode[], selectedIds: Set<string>) {
-  const allIds = nodes.flatMap(collectDescendants)
-  const selectedCount = allIds.filter(id => selectedIds.has(id)).length
-  return {
-    selected: allIds.length > 0 && selectedCount === allIds.length,
-    partiallySelected: selectedCount > 0 && selectedCount < allIds.length,
+// Cache by node identity so search results aggregate only their visible descendants.
+function createDingTalkSelection(selectedIds: Set<string>) {
+  const branches = new WeakMap<DingtalkDocNode, KnowledgeSelectionState>()
+
+  function isSelected(node: DingtalkDocNode) {
+    return selectedIds.has(getDingTalkSelectionKey(node.source, node.dingtalk_node_id))
   }
+
+  function nodeState(node: DingtalkDocNode): KnowledgeSelectionState {
+    if (!selectedIds.size) return 'unchecked'
+    const cached = branches.get(node)
+    if (cached) return cached
+    const own = isSelected(node) ? 'checked' : 'unchecked'
+    if (!node.children?.length) return own
+    const state = node.children.every(child => nodeState(child) === own) ? own : 'mixed'
+    branches.set(node, state)
+    return state
+  }
+
+  function groupState(nodes: DingtalkDocNode[]): KnowledgeSelectionState {
+    if (!selectedIds.size || !nodes.length) return 'unchecked'
+    const first = nodeState(nodes[0])
+    return nodes.every(node => nodeState(node) === first) ? first : 'mixed'
+  }
+
+  return { isSelected, nodeState, groupState }
 }
 
 function DingTalkPickerLoading({ label }: { label: string }) {
@@ -217,62 +239,31 @@ export function useDingTalkKnowledgeSelection({
     [onDeselect, onDeselectMultiple]
   )
 
-  const collectContexts = useCallback(
-    (node: DingtalkDocNode, currentSelectedIds: Set<string>, workspace?: DingtalkDocNode) => {
-      const contexts: DingTalkDocContext[] = []
-      const visit = (item: DingtalkDocNode) => {
-        const selectionKey = getDingTalkSelectionKey(item.source, item.dingtalk_node_id)
-        if (!currentSelectedIds.has(selectionKey)) {
-          contexts.push(buildDingTalkDocContext(item, workspace))
-        }
-        item.children?.forEach(visit)
-      }
-      visit(node)
-      return contexts
+  const toggleNodeList = useCallback(
+    (nodes: DingtalkDocNode[], workspace?: DingtalkDocNode) => {
+      const selected: string[] = []
+      const additions: DingTalkDocContext[] = []
+      visitDingTalkNodes(nodes, (node, key) => {
+        if (selectedIds.has(key)) selected.push(key)
+        else additions.push(buildDingTalkDocContext(node, workspace))
+      })
+      if (additions.length) selectMultiple(additions)
+      else if (selected.length) deselectMultiple(selected)
     },
-    []
+    [deselectMultiple, selectMultiple, selectedIds]
   )
 
   const toggleNode = useCallback(
     (node: DingtalkDocNode, workspace?: DingtalkDocNode) => {
-      const selectionKey = getDingTalkSelectionKey(node.source, node.dingtalk_node_id)
       if (node.node_type === 'folder') {
-        const allIds = collectDescendants(node)
-        const allSelected = allIds.every(id => selectedIds.has(id))
-        if (allSelected) {
-          deselectMultiple(allIds)
-          return
-        }
-        const contexts = collectContexts(node, selectedIds, workspace)
-        if (contexts.length > 0) {
-          selectMultiple(contexts)
-        }
+        toggleNodeList([node], workspace)
         return
       }
-
-      if (selectedIds.has(selectionKey)) {
-        onDeselect(selectionKey)
-      } else {
-        onSelect(buildDingTalkDocContext(node, workspace))
-      }
+      const key = getDingTalkSelectionKey(node.source, node.dingtalk_node_id)
+      if (selectedIds.has(key)) onDeselect(key)
+      else onSelect(buildDingTalkDocContext(node, workspace))
     },
-    [collectContexts, deselectMultiple, onDeselect, onSelect, selectMultiple, selectedIds]
-  )
-
-  const toggleNodeList = useCallback(
-    (nodes: DingtalkDocNode[], workspace?: DingtalkDocNode) => {
-      const allIds = nodes.flatMap(collectDescendants)
-      const allSelected = allIds.length > 0 && allIds.every(id => selectedIds.has(id))
-      if (allSelected) {
-        deselectMultiple(allIds)
-        return
-      }
-      const contexts = nodes.flatMap(node => collectContexts(node, selectedIds, workspace))
-      if (contexts.length > 0) {
-        selectMultiple(contexts)
-      }
-    },
-    [collectContexts, deselectMultiple, selectMultiple, selectedIds]
+    [onDeselect, onSelect, selectedIds, toggleNodeList]
   )
 
   return {
@@ -321,7 +312,7 @@ export function DingTalkDocsRootRow({
       />
     )
 
-  const state = getDingTalkNodeState(nodes, selectedIds)
+  const state = createDingTalkSelection(selectedIds).groupState(nodes)
   return (
     <div>
       <DingTalkSyncToolbar syncing={syncing} lastSyncedAt={lastSyncedAt} onSync={onSync} />
@@ -342,7 +333,7 @@ export function DingTalkDocsRootRow({
             </span>
           </span>
           <KnowledgeSelectionControl
-            state={state.selected ? 'checked' : state.partiallySelected ? 'mixed' : 'unchecked'}
+            state={state}
             onToggle={onToggle}
             label={t('chat:dingtalkDocs.allDocs')}
             testId="knowledge-picker-dingtalk-all-docs-select"
@@ -397,6 +388,7 @@ export function DingTalkWikispaceRows({
       />
     )
 
+  const selection = createDingTalkSelection(selectedIds)
   const visibleNodes = nodes.filter(node => dingTalkNodeMatchesSearch(node, query))
   if (visibleNodes.length === 0)
     return <DingTalkPickerEmpty label={t('chat:dingtalkDocs.wikispaceEmpty')} />
@@ -406,7 +398,6 @@ export function DingTalkWikispaceRows({
       <DingTalkSyncToolbar syncing={syncing} lastSyncedAt={lastSyncedAt} onSync={onSync} />
       <div className="space-y-1 p-2">
         {visibleNodes.map(node => {
-          const nodeState = getDingTalkNodeState([node], selectedIds)
           const active = activeNode?.dingtalk_node_id === node.dingtalk_node_id
           return (
             <div
@@ -439,13 +430,7 @@ export function DingTalkWikispaceRows({
                 </span>
               </button>
               <KnowledgeSelectionControl
-                state={
-                  nodeState.selected
-                    ? 'checked'
-                    : nodeState.partiallySelected
-                      ? 'mixed'
-                      : 'unchecked'
-                }
+                state={selection.nodeState(node)}
                 onToggle={() => onToggle(node)}
                 label={node.name}
                 testId={`knowledge-picker-dingtalk-space-select-${node.dingtalk_node_id}`}
@@ -533,13 +518,13 @@ export function DingTalkDocumentColumn({
 }) {
   const { t } = useTranslation('chat')
   const visibleNodes = filterDingTalkNodes(nodes, query)
-  const state = getDingTalkNodeState(nodes, selectedIds)
+  const selection = createDingTalkSelection(selectedIds)
   return (
     <div className="flex h-full min-h-0 flex-col">
       <DingTalkDocumentHeader
         title={title}
         documentCount={totalCount}
-        selected={state.selected}
+        selected={selection.groupState(nodes) === 'checked'}
         disabled={visibleNodes.length === 0 || loading || Boolean(error) || !configured}
         onToggleAll={() => onToggleAll(nodes)}
       />
@@ -560,7 +545,7 @@ export function DingTalkDocumentColumn({
               key={getDingTalkSelectionKey(node.source, node.dingtalk_node_id)}
               node={node}
               depth={0}
-              selectedIds={selectedIds}
+              selection={selection}
               forceOpen={Boolean(query.trim())}
               onToggle={onToggle}
             />
@@ -574,13 +559,13 @@ export function DingTalkDocumentColumn({
 function DingTalkDocumentNode({
   node,
   depth,
-  selectedIds,
+  selection,
   forceOpen,
   onToggle,
 }: {
   node: DingtalkDocNode
   depth: number
-  selectedIds: Set<string>
+  selection: ReturnType<typeof createDingTalkSelection>
   forceOpen: boolean
   onToggle: (node: DingtalkDocNode) => void
 }) {
@@ -593,9 +578,7 @@ function DingTalkDocumentNode({
       setOpen(true)
     }
   }, [forceOpen])
-  const selectionKey = getDingTalkSelectionKey(node.source, node.dingtalk_node_id)
-  const nodeState = getDingTalkNodeState([node], selectedIds)
-  const selected = isFolder ? nodeState.selected : selectedIds.has(selectionKey)
+  const selected = !isFolder && selection.isSelected(node)
 
   return (
     <div>
@@ -659,7 +642,7 @@ function DingTalkDocumentNode({
         {isFolder ? (
           <span className="flex h-11 w-11 shrink-0 items-center justify-center">
             <KnowledgeSelectionControl
-              state={selected ? 'checked' : nodeState.partiallySelected ? 'mixed' : 'unchecked'}
+              state={selection.nodeState(node)}
               onToggle={() => onToggle(node)}
               label={node.name}
               testId={`knowledge-picker-dingtalk-node-select-${node.source}-${node.dingtalk_node_id}`}
@@ -673,7 +656,7 @@ function DingTalkDocumentNode({
               key={getDingTalkSelectionKey(child.source, child.dingtalk_node_id)}
               node={child}
               depth={depth + 1}
-              selectedIds={selectedIds}
+              selection={selection}
               forceOpen={forceOpen}
               onToggle={onToggle}
             />

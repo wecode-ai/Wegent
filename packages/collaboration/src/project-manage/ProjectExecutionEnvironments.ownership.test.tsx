@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { beforeEach, afterEach, expect, test, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { expect, test, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import type { SharedWorkspaceApi, WorkspaceGitRepository } from '../ports/SharedWorkspaceApi'
 import type { CollaborationProject } from '../types'
@@ -9,17 +9,7 @@ import { ProjectExecutionEnvironments } from './ProjectExecutionEnvironments'
 
 const prefix = 'collaboration-project-execution-environment'
 const translate = createCollaborationTranslator('zh-CN')
-let root: Root, container: HTMLDivElement
-beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
-})
+const view = setupTestRoot()
 function source() {
   const list = vi.fn().mockResolvedValue([])
   const api = {
@@ -45,18 +35,18 @@ function project(id: string): CollaborationProject {
 }
 async function render(api: SharedWorkspaceApi, id: string) {
   await act(async () =>
-    root.render(
+    view.root.render(
       <ProjectExecutionEnvironments api={api} project={project(id)} translate={translate} />
     )
   )
 }
 const preparationToggle = () =>
-  container.querySelector<HTMLButtonElement>(`[data-testid="${prefix}-preparation-toggle"]`)!
+  view.container.querySelector<HTMLButtonElement>(`[data-testid="${prefix}-preparation-toggle"]`)!
 async function togglePreparation() {
   await act(async () => preparationToggle().click())
 }
 const field = (suffix: string) =>
-  container.querySelector<HTMLInputElement>(`[data-testid="${prefix}-${suffix}-0"]`)!
+  view.container.querySelector<HTMLInputElement>(`[data-testid="${prefix}-${suffix}-0"]`)!
 
 test('project changes reset configuration drafts even when their version numbers match', async () => {
   const f = source()

@@ -63,6 +63,7 @@ Code uses CRD terms. In Chinese UI, `Team` is “智能体” and `Bot` is “�
 - Avoid repeated JSON serialization and deserialization, especially in hot paths. Reuse parsed data and convert to or from JSON only where required.
 - Every algorithm must have time complexity of `O(log n)` or better per operation.
 - Budget MySQL statements and rows examined per user operation. Reuse fetched rows, batch related keys, and verify query counts at different input sizes. An indexed lookup inside a per-item loop still incurs one database round trip per item.
+- Do not use `FORCE INDEX` or equivalent SQL hints to force a specific index. Let the database optimizer choose the index.
 - Favor cohesive modules, explicit interfaces, and standard practices. Split files over 1000 lines.
 - Delete dead code. Do not add compatibility shims or fallback paths without agreement; correct the primary path.
 - Fix defects discovered while working when they are in scope or block correctness.
@@ -148,6 +149,16 @@ cd backend && uv run pytest
 cd executor && uv run pytest
 pnpm --dir frontend test
 ```
+
+### User-facing verification reports
+
+When asked to verify a feature, follow the execution rules above and write for a first-time user in their language.
+
+- Open with one sentence explaining who can do what and what worked. State the prerequisites, tested build and environment, and what failed or remains unverified.
+- Walk through each requested user story from entry point to final result. Group steps by role and stage, such as administrator setup, user configuration, and task use. Number every step in order. Give one short action per step with the exact control label, example input, and visible outcome.
+- For UI flows, pair each key step with a legible screenshot from the running product. Show the request and result in the actual user interface. Review each image against its caption. Clearly label missing screenshots and steps performed through scripts or APIs.
+- Compare expected and actual results using concrete evidence. Include relevant failures and recovery. For account isolation, show what each user could access. For change detection, show the baseline, a change, and a repeat check for duplicates. Label test data, simulations, real integrations, and evidence from earlier builds.
+- Default to a self-contained HTML walkthrough and a ZIP with the report, full-resolution screenshots, and supporting evidence. Redact credentials, personal paths, private sites, and business data throughout. Keep these files out of Git and public PRs. Verify the report opens offline and the ZIP extracts, then link both in the final reply.
 
 ## Git workflow
 

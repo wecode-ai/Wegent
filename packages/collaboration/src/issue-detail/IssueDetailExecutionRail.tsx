@@ -1,3 +1,4 @@
+import { ChildIssueStatus } from './ChildIssueStatus'
 import { Button as ControlButton } from '../markdown/Button'
 import { ChevronRight, FileText, Link2, ListTodo } from 'lucide-react'
 import { taskDeviceLabel } from './taskBindingPresentation'
@@ -15,7 +16,7 @@ export function IssueDetailExecutionRail({ model }: { model: IssueDetailViewMode
     editProps,
     editable,
     item,
-    statusOptions,
+    project,
     deliveries,
     openDelivery,
     attachmentBusy,
@@ -100,7 +101,7 @@ export function IssueDetailExecutionRail({ model }: { model: IssueDetailViewMode
                         </span>
                         <span className="subtask-title">{child.title}</span>
                         <span className="who">
-                          {statusOptions.find(option => option.id === child.status)?.name}
+                          <ChildIssueStatus child={child} project={project} translate={t} />
                         </span>
                       </div>
                     ))}

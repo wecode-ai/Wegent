@@ -15,7 +15,10 @@ The open-source core ships with no implementations. Internal deployments
 
 import logging
 from abc import ABC, abstractmethod
-from typing import Optional
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import Iterator, Optional
 
 from sqlalchemy.orm import Session
 
@@ -23,10 +26,58 @@ from app.models.resource_member import MemberStatus, ResourceMember
 from app.models.share_link import ResourceType
 
 logger = logging.getLogger(__name__)
+_read_only_resolution = ContextVar("read_only_entity_resolution", default=False)
+
+
+def read_only_entity_resolution_active() -> bool:
+    return _read_only_resolution.get()
+
+
+@contextmanager
+def read_only_entity_resolution(enabled: bool = True) -> Iterator[None]:
+    """Prevent extension identity/cache writes during explicit read-only inspection."""
+    token = _read_only_resolution.set(_read_only_resolution.get() or enabled)
+    try:
+        yield
+    finally:
+        _read_only_resolution.reset(token)
+
 
 # Module-level resolver registry
 _external_entity_resolvers: dict[str, type["IExternalEntityResolver"]] = {}
 _resolver_instances: dict[str, "IExternalEntityResolver"] = {}
+ENTITY_RESOLUTION_CACHE_KEY = "external_entity_resolution_cache"
+
+
+@dataclass
+class EntityResolutionContext:
+    facts: dict[str, object] = field(default_factory=dict)
+    read_only: bool = False
+
+
+def get_entity_resolution_context(db: Session) -> EntityResolutionContext | None:
+    context = db.info.get(ENTITY_RESOLUTION_CACHE_KEY)
+    return context if isinstance(context, EntityResolutionContext) else None
+
+
+@contextmanager
+def entity_resolution_scope(db: Session, *, read_only: bool = False) -> Iterator[None]:
+    """Reuse external results, including failures, only within one request."""
+    read_only = read_only or read_only_entity_resolution_active()
+    existing = get_entity_resolution_context(db)
+    if existing is not None:
+        previous = existing.read_only
+        existing.read_only = previous or read_only
+        try:
+            yield
+        finally:
+            existing.read_only = previous
+        return
+    db.info[ENTITY_RESOLUTION_CACHE_KEY] = EntityResolutionContext(read_only=read_only)
+    try:
+        yield
+    finally:
+        db.info.pop(ENTITY_RESOLUTION_CACHE_KEY, None)
 
 
 def register_entity_resolver(

@@ -9,9 +9,8 @@ struct Fixture {
     _environment: LaunchEnvironment,
 }
 
-#[tokio::test]
-async fn mcp_startup_failure_preserves_turn_completion() {
-    let fixture = Fixture::with_script(
+fn mcp_turn_fixture() -> Fixture {
+    Fixture::with_script(
         r#"#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -30,15 +29,28 @@ while IFS= read -r line; do
   esac
 done
 "#,
-    );
-    let result = timeout(Duration::from_secs(5), fixture.client.run_turn_with_cancel(
-        ExecutionRequest {
-            task_id: "mcp-turn".into(),
-            bot: json!([{ "shell_type": "Codex" }]),
-            model_config: json!({"model_id":"gpt-test","base_url":"http://synthetic.invalid/v1","api_key":"synthetic-key"}),
-            ..ExecutionRequest::default()
-        }, CodexAppServerTurnOptions::default()
-    )).await;
+    )
+}
+
+fn mcp_turn_request() -> ExecutionRequest {
+    ExecutionRequest {
+        task_id: "mcp-turn".into(),
+        bot: json!([{ "shell_type": "Codex" }]),
+        model_config: json!({"model_id":"gpt-test","base_url":"http://synthetic.invalid/v1","api_key":"synthetic-key"}),
+        ..ExecutionRequest::default()
+    }
+}
+
+#[tokio::test]
+async fn mcp_startup_failure_preserves_turn_completion() {
+    let fixture = mcp_turn_fixture();
+    let result = timeout(
+        Duration::from_secs(5),
+        fixture
+            .client
+            .run_turn_with_cancel(mcp_turn_request(), Default::default()),
+    )
+    .await;
     fixture.client.restart().await;
     assert_eq!(
         result.unwrap().unwrap().outcome,
@@ -46,6 +58,73 @@ done
             content: "continued".into()
         }
     );
+}
+
+#[tokio::test]
+async fn supervisor_turns_keep_notifications_private_without_muting_other_isolated_turns() {
+    use crate::runtime_work::supervisor_review::{
+        REVIEW_MODE_DEEP, REVIEW_MODE_FAST, SUPERVISOR_REVIEW_EXTRA_KEY,
+    };
+
+    let fixture = mcp_turn_fixture();
+    let _catalog = crate::test_env::ScalarEnv::set("CODEX_BINARY_PATH", &fixture.client.binary);
+    let mut runtime = fixture
+        .client
+        .subscribe_runtime_notifications()
+        .await
+        .unwrap();
+    for mode in [Some(REVIEW_MODE_FAST), Some(REVIEW_MODE_DEEP), None] {
+        let mut request = ExecutionRequest {
+            project_workspace_path: Some(fixture._directory.path().to_str().unwrap().into()),
+            new_session: true,
+            ephemeral: true,
+            ..mcp_turn_request()
+        };
+        if let Some(mode) = mode {
+            let route = CodexAppServerClient::supervisor_route(&request.model_config).unwrap();
+            request.extra.insert(
+                SUPERVISOR_REVIEW_EXTRA_KEY.into(),
+                json!({
+                    "mode": mode, "codexRoute": route,
+                    "mcpUrl": "http://127.0.0.1:9999/review/readonly-mcp",
+                    "mcpBearer": uuid::Uuid::new_v4().to_string()
+                }),
+            );
+        } else {
+            request.extra.insert("enable_tools".into(), json!(false));
+        }
+        let turn = timeout(
+            Duration::from_secs(5),
+            fixture
+                .client
+                .run_turn_with_cancel(request, Default::default()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            turn.outcome,
+            ExecutionOutcome::Completed {
+                content: "continued".into()
+            }
+        );
+        // The hub publishes to runtime subscribers before the private turn's mailbox.
+        let mut forwarded = Vec::new();
+        while let Ok(event) = runtime.try_recv() {
+            if event["method"] == "item/completed" {
+                forwarded.push(event["params"]["item"]["id"].clone());
+            }
+        }
+        if mode.is_some() {
+            assert!(
+                forwarded.is_empty(),
+                "review events reached the runtime: {forwarded:?}"
+            );
+        } else {
+            assert_eq!(forwarded, vec![json!("tool-1"), json!("message-1")]);
+        }
+    }
+    fixture.client.restart().await;
 }
 
 #[tokio::test]
@@ -1154,4 +1233,46 @@ wait
     }
     assert!(!fixture._directory.path().join("overlap.log").exists());
     fixture.client.restart().await;
+}
+
+#[tokio::test]
+async fn cold_thread_policy_uses_skills_installed_during_startup() {
+    use crate::local::bundled_plugins::{
+        publish_runtime_skill_revision, runtime_skill_revision,
+        BUNDLED_PLUGIN_MARKETPLACE_SOURCE_ENV,
+    };
+    let fixture = Fixture::new();
+    let marketplace = fixture._directory.path().join("marketplace");
+    let _restore = EnvRestore::capture(BUNDLED_PLUGIN_MARKETPLACE_SOURCE_ENV);
+    env::set_var(BUNDLED_PLUGIN_MARKETPLACE_SOURCE_ENV, &marketplace);
+    let source = marketplace.join("plugins/wework-runtime");
+    let current = wework_codex_home().join("plugins/cache/wework-personal/wework-runtime/local");
+    fs::create_dir_all(source.join(".codex-plugin")).unwrap();
+    fs::write(
+        source.join(".codex-plugin/plugin.json"),
+        r#"{"name":"wework-runtime","version":"local"}"#,
+    )
+    .unwrap();
+    publish_runtime_skill_revision(&source).unwrap();
+    crate::local::plugin_cache::replace_cache(&source, &current, || Ok(())).unwrap();
+    let references = source.join("skills/conversations/references");
+    fs::create_dir_all(&references).unwrap();
+    fs::write(references.join("feedback.md"), "New workflow").unwrap();
+    publish_runtime_skill_revision(&source).unwrap();
+    let revision = runtime_skill_revision(&source).unwrap();
+    assert_ne!(runtime_skill_revision(&current).unwrap(), revision);
+
+    let mut client = CodexAppServerClient::new(fixture.client.binary.clone());
+    client.detach_shutdown_state_for_test();
+    let request = ExecutionRequest::default();
+    let mut launch = build_codex_launch_config(&request).unwrap();
+    launch.feedback_includes_diagnostics = Some(false);
+    client
+        .prepare_thread_policy(&request, &mut launch)
+        .await
+        .unwrap();
+    client.simulate_executor_shutdown_for_test().await;
+    let policy = effective_instructions::text(&request, &launch);
+    assert!(policy.contains(&revision));
+    assert!(policy.contains("references/feedback.md"));
 }

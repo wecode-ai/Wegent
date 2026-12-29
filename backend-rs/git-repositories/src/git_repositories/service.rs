@@ -42,6 +42,10 @@ pub struct GitRepositoriesService {
 }
 
 impl GitRepositoriesService {
+    pub(super) async fn clear_user_cache(&self, user: &UserRow) -> Vec<String> {
+        super::maintenance::clear_user_cache(self.cache.as_ref(), user.id, &user.git_info.0).await
+    }
+
     /// Refresh every configured domain directly, rather than reading cached pages.
     pub async fn refresh_user_repositories(
         &self,

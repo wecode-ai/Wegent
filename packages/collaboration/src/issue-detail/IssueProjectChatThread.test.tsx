@@ -9,9 +9,10 @@ import {
   IssueActivityThread,
   groupIssueTimelineThreads,
 } from "./IssueActivityThread";
+import { issueDiscussionCards } from './issueDiscussionCards'
+import { issueActivityTimeline } from './issueActivityTimeline'
 import { IssueProjectChatThread } from "./IssueProjectChatThread";
 import { IssueActivityMarkdown } from "./IssueActivityMarkdown";
-import { PlatformTaskConnection } from "../platform-task-continuation";
 import { IssueChatMessage } from "./IssueChatMessage";
 import {
   backendTaskExecution,
@@ -124,7 +125,7 @@ describe("shared Issue threads", () => {
             canComment={false}
             send={vi.fn()}
             translate={translate}
-            executions={[]}
+            executionsById={new Map()}
             requireNativeHistoryGrant
             onOpenExecution={open}
           />,
@@ -140,36 +141,36 @@ describe("shared Issue threads", () => {
     },
   );
 
-  it("reopens collapsed replies for either disclosure request", () => {
-    const thread = {
-      root: message,
-      replies: [{ ...message, messageId: "reply", sequenceNumber: 2 }],
-    };
-    const render = (reveal: boolean, revealRevision: number) =>
-      act(() =>
-        root.render(
-          <IssueActivityThread
-            thread={thread}
-            renderMessage={(entry) => <span key={entry.messageId}>{entry.messageId}</span>}
-            replyDisclosure={{ label: "Replies", reveal, revealRevision }}
-          />,
-        ),
-      );
-    render(false, 1);
-    const trigger = container.querySelector<HTMLButtonElement>(
-      '[data-testid="issue-thread-show-replies-root"]',
-    )!;
-    expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    act(() => trigger.click());
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    render(true, 1);
-    expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    render(false, 1);
-    act(() => trigger.click());
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    render(false, 2);
-    expect(trigger.getAttribute("aria-expanded")).toBe("true");
-  });
+  it('renders replies independently and removes a deleted parent from the quote', () => {
+    const parent = { ...message, content: 'Original comment' }
+    const reply = {
+      ...message,
+      messageId: 'reply',
+      sequenceNumber: 2,
+      rootMessageId: parent.messageId,
+      replyToMessageId: parent.messageId,
+      content: 'Response',
+    }
+    const render = (items: ProjectChatMessage[]) =>
+      act(() => root.render(
+        <>
+          {issueDiscussionCards(items, '').cards.map(thread => (
+            <IssueActivityThread
+              key={thread.root.messageId}
+              thread={thread}
+              renderMessage={entry => <span>{entry.content}</span>}
+            />
+          ))}
+        </>
+      ))
+    render([reply, parent])
+    const response = () => container.querySelector('[data-testid="cloud-task-activity-card-reply"]')
+    expect(response()?.querySelector('blockquote')?.textContent).toContain('Original comment')
+    expect(container.querySelector('[data-testid="cloud-task-activity-card-root"]')?.textContent).not.toContain('Response')
+    render([reply])
+    expect(response()?.textContent).toBe('Response')
+    expect(response()?.querySelector('blockquote')).toBeNull()
+  })
 
   it("groups shuffled events under the actual root and keeps replies chronological", () => {
     const reply = {
@@ -184,6 +185,47 @@ describe("shared Issue threads", () => {
       { root: latest, replies: [] },
     ]);
   });
+
+  it('retains redacted progress sequences and quotes the task for a human assignment', () => {
+    const progress = { ...message, type: 'agent_status' as const, content: '', metadata: {} }
+    const assignment = { ...message, messageId: 'work', sequenceNumber: 2, content: '',
+      metadata: { activity_type: 'manager_assignment', dispatch_assignments: [
+        { assignee_type: 'human', human_user_name: 'Ada', task_title: 'Check result' },
+      ] } }
+    const reply = { ...message, messageId: 'ack', rootMessageId: 'work', replyToMessageId: 'work',
+      sequenceNumber: 3, sender: { type: 'user' as const, name: 'Ada', id: 'ada' } }
+    const { cards } = issueDiscussionCards([reply, progress, assignment], '')
+    expect(cards.map(card => card.root.messageId)).toEqual(['root', 'work', 'ack'])
+    expect(cards[2].quote?.text).toBe('Check result')
+  })
+
+  it('keeps a running native task reachable before its first response and after completion', () => {
+    const running = { ...message, runtimeAddress: { deviceId: 'device', taskId: 'run' }, status: 'streaming' as const, content: '' }
+    for (const run of [running, { ...message, runtimeAddress: running.runtimeAddress }]) {
+      const { cards, executions } = issueDiscussionCards([run], '')
+      expect(cards).toEqual([])
+      expect(executions.map(card => card.root)).toEqual([run])
+    }
+  })
+
+  it('orders individual comments by creation, quoting only visible parents and ignoring automatic receipts', () => {
+    const post = { ...message, sender: { type: 'user' as const, id: 'me', name: 'Ada' }, content: 'Retry' }
+    const start = { ...message, messageId: 'start', content: 'Started', sequenceNumber: 2,
+      metadata: { collaboration_turn_start: true } }
+    const update = { ...message, metadata: { execution_dispatch: 'comment_only' }, messageId: 'update', sequenceNumber: 3, content: 'Offline',
+      createdAt: '2026-09-17T00:01:00Z', updatedAt: '2026-09-17T00:05:00Z' }
+    const result = { ...post, messageId: 'reply', sequenceNumber: 4, content: 'Passed',
+      rootMessageId: post.messageId, replyToMessageId: post.messageId, createdAt: '2026-09-17T00:02:00Z' }
+    const receipt = { ...message, messageId: 'receipt', sequenceNumber: 5,
+      metadata: { activity_type: 'manager_assignment', dispatch_assignments: [{ assignee_type: 'agent' }] } }
+    const empty = { ...message, messageId: 'empty', content: '', sequenceNumber: 6 }
+    const { cards, executions } = issueDiscussionCards([result, receipt, empty, update, start, post], '')
+    expect(executions.map(card => card.root)).toEqual([receipt])
+    const timeline = issueActivityTimeline({ cards, enabled: true, statusHistory: [], assignmentHistory: [] })
+    expect(timeline.map(row => row.kind === 'comment' && row.card.root.messageId)).toEqual(['root', 'update', 'reply'])
+    expect(cards.find(card => card.root === result)?.quote).toEqual({ targetId: 'root', author: 'Ada', text: 'Retry' })
+    expect(issueDiscussionCards([result], '').cards[0].quote).toBeUndefined()
+  })
 
   it("places comment-triggered execution separately and keeps replies with their addressed card", () => {
     const discussion: ProjectChatMessage = {
@@ -234,7 +276,7 @@ describe("shared Issue threads", () => {
               canComment={false}
               send={vi.fn()}
               translate={translate}
-              executions={[]}
+              executionsById={new Map()}
             />
           ))}
         </>,
@@ -259,6 +301,7 @@ describe("shared Issue threads", () => {
   it.each([
     { activity_type: "member_execution" },
     { dispatch_role: "member", execution_id: 17 },
+    { dispatch_role: "manager", execution_id: 18 },
   ])("opens the authorized task from its public start for %j", (identity) => {
     const runtimeAddress = { deviceId: "executor", taskId: "member-task" };
     const execution: ProjectChatMessage = {
@@ -290,6 +333,22 @@ describe("shared Issue threads", () => {
       rootMessageId: start.messageId,
       replyToMessageId: start.messageId,
     };
+    const open = vi.fn()
+    const show = (messages: ProjectChatMessage[]) =>
+      act(() => root.render(
+        <IssueProjectChatThread
+          thread={groupIssueTimelineThreads(messages)[0]}
+          canComment={false}
+          send={vi.fn()}
+          translate={translate}
+          executionsById={new Map()}
+          requireNativeHistoryGrant
+          onOpenExecution={open}
+        />
+      ))
+    show([start])
+    expect(container.textContent).toContain('状态待核实')
+    expect(container.textContent).not.toContain('已完成')
     const threads = groupIssueTimelineThreads([result, start, execution]);
     expect(threads).toHaveLength(1);
     expect(threads[0].root).toMatchObject({
@@ -297,27 +356,49 @@ describe("shared Issue threads", () => {
       runtimeAddress,
       traceState: "available",
       traceRef: "member-trace",
-      metadata: { workflow_task_title: "Task" },
+      content: "",
+      metadata: { ...identity, workflow_task_title: "Task" },
     });
     expect(threads[0].replies).toEqual([result]);
+    const discussion = issueDiscussionCards([result, start, execution], '').cards
+    expect(discussion.map(card => card.root.messageId)).toEqual([result.messageId])
+    expect(discussion[0].replyContext?.replies[0].runtimeAddress).toEqual(runtimeAddress)
+    expect(discussion[0].quote).toBeUndefined()
 
-    const open = vi.fn();
-    act(() =>
-      root.render(
-        <IssueProjectChatThread
-          thread={threads[0]}
-          canComment={false}
-          send={vi.fn()}
-          translate={translate}
-          executions={[]}
-          requireNativeHistoryGrant
-          onOpenExecution={open}
-        />,
-      ),
-    );
+    // A manual continuation shares the dispatch but starts its own discussion.
+    const followup = { ...start, messageId: 'followup', sequenceNumber: 4 }
+    for (const rows of [[start, followup], [followup, start]]) {
+      const [original, next] = groupIssueTimelineThreads([execution, result, ...rows])
+      expect(original.root.runtimeAddress).toEqual(runtimeAddress)
+      expect(original.replies).toEqual([result])
+      expect(next.root.messageId).toBe(followup.messageId)
+      expect(next.root.metadata.run_status).toBe('unknown')
+    }
+
+    const turn = (row: ProjectChatMessage, status: string) => ({
+      ...row, metadata: { ...row.metadata, collaboration_turn_status: status },
+    })
+    const failed = turn(start, 'failed')
+    const done = turn(followup, 'completed')
+    const cancelled = turn({ ...start, messageId: 'cancel', sequenceNumber: 5 }, 'cancelled')
+    for (const rows of [[failed, done, cancelled], [cancelled, done, failed]]) {
+      const history = groupIssueTimelineThreads([execution, ...rows, result])
+      expect(history.map(card => card.root.status)).toEqual(['failed', 'completed', 'cancelled'])
+      expect(history.map(card => card.root.runtimeAddress)).toEqual(Array(3).fill(runtimeAddress))
+      expect(history[0].replies).toEqual([result])
+    }
+    expect(issueDiscussionCards([done], '').executions.map(card => card.root.status)).toEqual(['completed'])
+    show([done])
+    expect(container.textContent).toContain('已完成')
+    show([turn(start, 'running'), execution])
+    expect(container.textContent).toContain('执行中')
+    show([result, start, execution])
+    expect(container.textContent).toContain('已完成')
+    expect(container.textContent).not.toContain('状态待核实')
     const badge = container.querySelector<HTMLButtonElement>(
       '[data-testid="cloud-task-activity-execution-badge-start"]',
     )!;
+    expect(container.textContent).not.toContain("开始处理");
     expect(badge.disabled).toBe(false);
     act(() => badge.click());
     expect(open).toHaveBeenCalledWith(
@@ -373,6 +454,25 @@ describe("shared Issue threads", () => {
     },
   );
 
+  it("suppresses a clipped task preview only for the same verified delivery", () => {
+    const preview = "🔍".repeat(500)
+    const activity = {
+      ...message,
+      content: preview + "…",
+      metadata: { dispatch_role: "member" },
+    }
+    const result = {
+      ...message,
+      messageId: "output",
+      content: preview + "verified",
+      metadata: { collaboration_execution_activity_id: message.messageId, collaboration_turn_output: true },
+    }
+    const user = { ...result, messageId: "human", sender: { ...result.sender, type: "user" as const } }
+    const roots = (rows: ProjectChatMessage[]) => groupIssueTimelineThreads(rows).map(row => row.root.content)
+    expect(roots([activity, result, user])).toEqual(["", result.content, user.content])
+    expect(roots([activity, user])).toEqual([activity.content, user.content])
+  })
+
   it("renders a linked public execution summary only in the dedicated Issue comment", () => {
     const summary = "Both discussion threads were answered.";
     const execution: ProjectChatMessage = {
@@ -411,7 +511,7 @@ describe("shared Issue threads", () => {
               canComment={false}
               send={vi.fn()}
               translate={translate}
-              executions={[]}
+              executionsById={new Map()}
             />
           ))}
         </>,
@@ -435,7 +535,7 @@ describe("shared Issue threads", () => {
           canComment
           send={vi.fn()}
           translate={translate}
-          executions={[]}
+          executionsById={new Map()}
         />,
       ),
     );
@@ -486,7 +586,7 @@ describe("shared Issue threads", () => {
           canComment
           send={vi.fn()}
           translate={translate}
-          executions={[]}
+          executionsById={new Map()}
           taskSummaryForMessage={() => ({
             title: "检查协作任务的工作树配置",
             stageName: "实现",
@@ -507,6 +607,30 @@ describe("shared Issue threads", () => {
       aside?.querySelector(".task-detail-thread-message-time")?.textContent,
     ).toBe("09-17 08:00");
   });
+
+  it('uses only the matching Issue execution when the queue page is absent', () => {
+    const show = (executionId: number) => act(() =>
+      root.render(
+        <IssueProjectChatThread
+          thread={{
+            root: {
+              ...message, content: '', status: 'pending',
+              metadata: { dispatch_role: 'manager', execution_id: 697, run_status: 'starting' },
+            }, replies: [],
+          }}
+          canComment
+          send={vi.fn()}
+          translate={translate}
+          executionsById={new Map()}
+          currentExecution={{ execution_id: executionId, execution_state: 'unknown' }}
+        />
+      )
+    )
+    show(697)
+    expect(container.textContent).toContain('状态待核实')
+    show(698)
+    expect(container.textContent).not.toContain('状态待核实')
+  })
 
   it("preserves the activity identity for a compact manager dispatch event", () => {
     act(() =>
@@ -537,7 +661,7 @@ describe("shared Issue threads", () => {
           canComment
           send={vi.fn()}
           translate={translate}
-          executions={[]}
+          executionsById={new Map()}
         />,
       ),
     );
@@ -599,7 +723,7 @@ describe("shared Issue threads", () => {
           canComment
           send={vi.fn()}
           translate={translate}
-          executions={[]}
+          executionsById={new Map()}
         />,
       ),
     );
@@ -633,7 +757,7 @@ describe("shared Issue threads", () => {
           canComment
           send={vi.fn()}
           translate={translate}
-          executions={[]}
+          executionsById={new Map()}
         />,
       ),
     );
@@ -667,7 +791,7 @@ describe("shared Issue threads", () => {
           canComment
           send={vi.fn()}
           translate={translate}
-          executions={[]}
+          executionsById={new Map()}
         />,
       ),
     );
@@ -697,7 +821,7 @@ describe("shared Issue threads", () => {
           canComment
           send={send}
           translate={translate}
-          executions={[]}
+          executionsById={new Map()}
         />,
       ),
     );
@@ -736,7 +860,7 @@ describe("shared Issue threads", () => {
           canComment={false}
           send={vi.fn()}
           translate={translate}
-          executions={[]}
+          executionsById={new Map()}
         />,
       ),
     );
@@ -759,11 +883,13 @@ describe("shared Issue threads", () => {
   });
 
   it.each([
-    { actorDisplayName: "Ada", memberNames: undefined },
-    { actorDisplayName: null, memberNames: new Map([["7", "Ada"]]) },
+    { actorDisplayName: "Ada", memberNames: undefined, viewerUserId: 8 },
+    { actorDisplayName: null, memberNames: new Map([["7", "Ada"]]), viewerUserId: undefined },
+    { actorDisplayName: "Ada", memberNames: undefined, viewerUserId: 7 },
   ])("shows a stand-in owner from public authorship or local members", ({
     actorDisplayName,
     memberNames,
+    viewerUserId,
   }) => {
     act(() =>
       root.render(
@@ -776,6 +902,7 @@ describe("shared Issue threads", () => {
             metadata: { execution_dispatch: "comment_only" },
           }}
           memberNames={memberNames}
+          viewerUserId={viewerUserId}
           mine={false}
           compact
           plain
@@ -786,7 +913,8 @@ describe("shared Issue threads", () => {
     );
     expect(
       container.querySelector(".task-detail-thread-message-author")?.textContent,
-    ).toBe("Ada (Reviewer)");
+    ).toBe(viewerUserId === 7 ? "Ada (Reviewer)" : "Ada (助理代办)");
+    if (viewerUserId !== 7) expect(container.innerHTML).not.toContain("Reviewer");
   });
 
   it("does not infer agent receipt from a saved mention", () => {
@@ -889,40 +1017,23 @@ describe("shared Issue threads", () => {
     ).toEqual({ taskId: "7", executionUrl: "https://example.com/task/7" });
   });
 
-  it.each([
-    [new Map([[7, { task_user_id: 42, device_id: "device" }]]), true],
-    [new Map([[7, { task_user_id: 43, device_id: "device" }]]), false],
-    [new Map([[7, { task_user_id: 42, device_id: "" }]]), false],
-    [new Map([[8, { task_user_id: 42, device_id: "device" }]]), false],
-    [undefined, false],
-  ] as const)("keeps the web task accessible and scopes desktop continuation %#", (bindings, eligible) => {
+  it("opens the web task without a desktop conversation link", () => {
     const open = vi.fn();
     const url = "https://web.example/chat?taskId=7";
     act(() =>
       root.render(
-        <PlatformTaskConnection.Provider
-          value={{ apiBaseUrl: "https://backend.example/api", userId: 42 }}
-        >
-          <IssueChatMessage
-            message={{
-              ...message,
-              metadata: { backend_task_id: 7, execution_url: url },
-            }}
-            platformTaskBindings={bindings}
-            mine={false}
-            translate={translate}
-            onOpenUrl={open}
-          />
-        </PlatformTaskConnection.Provider>,
+        <IssueChatMessage
+          message={{
+            ...message,
+            metadata: { backend_task_id: 7, execution_url: url },
+          }}
+          mine={false}
+          translate={translate}
+          onOpenUrl={open}
+        />,
       ),
     );
-    expect(
-      container
-        .querySelector(
-          '[data-testid="cloud-task-activity-continue-in-wework-root"]',
-        )
-        ?.getAttribute("href"),
-    ).toBe(eligible ? "wework://platform-tasks/https%3A%2F%2Fbackend.example%2Fapi/42/7" : undefined);
+    expect(container.querySelector('a[href^="wework://platform-tasks/"]')).toBeNull();
     act(() =>
       container
         .querySelector<HTMLButtonElement>(

@@ -6,9 +6,6 @@ import type { MessageSequenceMenu } from '@wegent/collaboration/composer/QuickPh
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
-  restrictedRuntimePermissionModes,
-  runtimeCommandApprovalAiHelp,
-  supportedRuntimeCommandApprovals,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
 } from '@/features/workbench/runtimePermissionMode'
@@ -111,6 +108,7 @@ interface CompactChatComposerProps {
   workspaceTarget?: WorkspaceTarget | null
   workspaceFileApi?: WorkspaceFileApi
   cloudMentionCandidates?: ComposerCloudMentionCandidate[]
+  externalMentionCandidates?: import('./composerTextareaTypes').ComposerExternalMentionSource
   getConversationMentionCandidates?: () => ComposerConversationMentionCandidate[]
   cloudProjectCandidates?: ComposerCloudMentionCandidate[]
   cloudSpaceEnabled?: boolean
@@ -129,6 +127,7 @@ interface CompactChatComposerProps {
   models?: UnifiedModel[]
   selectedModel?: UnifiedModel | null
   activeModel?: UnifiedModel | null
+  hasConversationContext?: boolean
   selectedModelOptions?: ModelOptions
   permissionControls?: ComposerPermissionControls | null
   onSelectModel?: (model: UnifiedModel | null) => boolean | void
@@ -175,6 +174,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       workspaceFileApi,
       cloudMentionCandidates,
       getConversationMentionCandidates,
+      externalMentionCandidates,
       cloudProjectCandidates,
       cloudSpaceEnabled,
       onSelectCloudProject,
@@ -192,6 +192,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       models = [],
       selectedModel,
       activeModel,
+      hasConversationContext,
       selectedModelOptions = {},
       permissionControls,
       onSelectModel,
@@ -235,10 +236,6 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       setTextState({ external: value, hasText: value.trim().length > 0 })
     const hasText = textState.hasText
     const [phraseError, setPhraseError] = useState<string | null>(null)
-    const permissionModel = selectedModel ?? activeModel
-    const supportedPermissionModes = restrictedRuntimePermissionModes(permissionModel)
-    const commandApprovals = supportedRuntimeCommandApprovals(permissionModel)
-    const aiCommandApprovalHelp = runtimeCommandApprovalAiHelp(permissionModel, t)
     const selectedPermissionControls: ComposerPermissionControls | null | undefined =
       permissionControls === undefined && onSelectModelOption
         ? {
@@ -381,6 +378,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
 
     const renderModelSelector = (control: ReturnType<typeof useComposerModelSelector>) => (
       <ModelSelector
+        hasConversationContext={hasConversationContext}
         openSignal={control.openSignal}
         onOpenChange={control.onOpenChange}
         models={models}
@@ -541,6 +539,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               workspaceFileApi={workspaceFileApi}
               cloudMentionCandidates={cloudMentionCandidates}
               getConversationMentionCandidates={getConversationMentionCandidates}
+              externalMentionCandidates={externalMentionCandidates}
               cloudProjectCandidates={cloudProjectCandidates}
               cloudSpaceEnabled={cloudSpaceEnabled}
               onSelectCloudProject={onSelectCloudProject}
@@ -746,16 +745,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                   </span>
                   <PermissionModeSelector
                     {...selectedPermissionControls}
-                    supportedModes={
-                      supportedPermissionModes ?? selectedPermissionControls.supportedModes
-                    }
-                    supportedCommandApprovals={commandApprovals}
-                    aiCommandApprovalHelp={aiCommandApprovalHelp}
-                    onCommandApprovalChange={
-                      commandApprovals?.length === 0
-                        ? undefined
-                        : selectedPermissionControls.onCommandApprovalChange
-                    }
+                    model={selectedModel ?? activeModel}
                     disabled={disabled || selectedPermissionControls.disabled}
                   />
                 </div>
@@ -807,6 +797,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 workspaceFileApi={workspaceFileApi}
                 cloudMentionCandidates={cloudMentionCandidates}
                 getConversationMentionCandidates={getConversationMentionCandidates}
+                externalMentionCandidates={externalMentionCandidates}
                 cloudProjectCandidates={cloudProjectCandidates}
                 cloudSpaceEnabled={cloudSpaceEnabled}
                 onSelectCloudProject={onSelectCloudProject}

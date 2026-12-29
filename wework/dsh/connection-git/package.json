@@ -21,6 +21,7 @@
       "providers": [
         {
           "id": "github",
+          "channel": "git",
           "collectionPagination": "staged",
           "displayName": "GitHub",
           "uses": [],
@@ -293,6 +294,7 @@
         },
         {
           "id": "gitlab",
+          "channel": "git",
           "collectionPagination": "staged",
           "displayName": "GitLab",
           "uses": [],

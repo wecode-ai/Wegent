@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from 'react'
+import { useEffect, type RefObject } from 'react'
 import { withPhoneLocalDevice } from '@/domain/withPhoneLocalDevice'
 import { mobileOperableDevices, selectedOnlineDeviceId } from '@/domain/deviceOrdering'
 import { runtimeWorkForDevices } from '@/domain/work'
@@ -30,7 +30,6 @@ interface CacheRefs {
 export function useRuntimeCacheHydration({
   cache,
   cacheHydration,
-  backendIdentity,
   local,
   refs,
   applyModels,
@@ -46,13 +45,15 @@ export function useRuntimeCacheHydration({
 }: {
   cache: RuntimeSessionCache
   cacheHydration: { ready: boolean }
-  backendIdentity: string | null
   local?: LocalRuntime
   refs: CacheRefs
   applyModels: (models: UnifiedModel[]) => void
   setDevices: (devices: DeviceInfo[]) => void
   publishAllDevices: () => RuntimeWorkListResponse
-  publishSelectedDevice: (id: string | null) => RuntimeWorkListResponse | undefined
+  publishSelectedDevice: (
+    id: string | null,
+    preferred?: string | null
+  ) => RuntimeWorkListResponse | undefined
   setError: (error: string) => void
   setLoading: (loading: boolean) => void
   persistCache: () => Promise<void>
@@ -72,8 +73,6 @@ export function useRuntimeCacheHydration({
     allDevicesSelectedRef,
     cloudConnectedRef,
   } = refs
-  const hydratedBackendIdentity = useRef(backendIdentity)
-  const hasHydratedCache = useRef(false)
   useEffect(() => {
     let cancelled = false
     const diagnostic = beginMobileDiagnostic('cache-hydration')
@@ -88,10 +87,6 @@ export function useRuntimeCacheHydration({
       if (cancelled) return
       diagnostic.step('publish-cache')
       if (cached) {
-        const backendTransition =
-          hasHydratedCache.current && hydratedBackendIdentity.current !== backendIdentity
-        hasHydratedCache.current = true
-        hydratedBackendIdentity.current = backendIdentity
         // A storage snapshot must not replace a choice the user has already made.
         const selectionUnchanged = selectionRevision === selectionRevisionRef.current
         const inventory =
@@ -123,15 +118,13 @@ export function useRuntimeCacheHydration({
         )
         const retainedLocalSelection =
           local?.ownsDevice(selectedDeviceIdRef.current ?? undefined) &&
-          (backendTransition ||
-            selectionRevision > 0 ||
-            local?.ownsDevice(currentAddressRef.current?.deviceId))
+          (selectionRevision > 0 || local?.ownsDevice(currentAddressRef.current?.deviceId))
         const cachedWork =
           !selectionUnchanged || retainedLocalSelection
             ? workRef.current
             : cached.allDevicesSelected
               ? publishAllDevices()
-              : publishSelectedDevice(cachedDeviceId)
+              : publishSelectedDevice(cachedDeviceId, cached.selectedDeviceId)
         const hasCachedWork = allDevicesSelectedRef.current
           ? cachedDevices.some(device => Boolean(workByDeviceRef.current[device.device_id]))
           : Boolean(
@@ -160,7 +153,6 @@ export function useRuntimeCacheHydration({
   }, [
     cache,
     cacheHydration,
-    backendIdentity,
     local,
     refs,
     applyModels,

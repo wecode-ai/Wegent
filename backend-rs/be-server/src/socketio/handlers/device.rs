@@ -4,7 +4,16 @@
 
 //! `app/api/ws/device_namespace.py::DeviceNamespace` inbound event exports.
 
+use crate::config::AuthConfig;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::EntityResolvers;
+use crate::permissions::ResourceLookup;
+use crate::socketio_rpc::SocketIoRpc;
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::sync::Arc;
+use wegent_project_notifications::IssueImRecipientResolver;
 
 use brz_socket_io::__private::AckContext;
 use brz_socket_io::adapter::LocalAdapter;
@@ -21,14 +30,20 @@ use crate::socketio::runtime::SocketRuntime;
 use crate::socketio::runtime_event_order::Turn;
 use crate::socketio::session::{DeviceSession, SessionSnapshot};
 use crate::socketio::terminal_transport::SocketTerminalTransport;
-use crate::state::AppState;
 
 #[brz_socket_io::event("runtime:request", namespace = "/local-executor")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn role_request(
     #[payload] data: (Box<serde_json::value::RawValue>,),
     #[session] session: &DeviceSession,
     #[context] context: &ConnectionContext,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(erp)] erp: &Arc<dyn ErpProvider + Send + Sync>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
 ) -> Result<Reply<Value>, ClientError> {
     let session = session.snapshot();
     if !matches!(session.auth_type, "jwt" | "api_key") {
@@ -50,9 +65,51 @@ async fn role_request(
     };
     let data: Value = serde_json::from_str(data.0.get())
         .map_err(|_| ClientError::new("INVALID_PAYLOAD", "Invalid event payload"))?;
+    if data["method"] == "runtime.collaboration.model_turn" {
+        let result = crate::socketio::device_model::turn(
+            ResourceLookup {
+                mysql,
+                redis: redis.as_ref(),
+                entity_resolvers: resolvers,
+            },
+            auth_config,
+            &session,
+            context.id(),
+            &data,
+        )
+        .await;
+        return Ok(Reply::payload(
+            serde_json::json!({"id":data["id"],"ok":true,"result":result}),
+        ));
+    }
+    if data["method"] == "runtime.collaboration.manager_profiles" {
+        let result = crate::socketio::device_manager_refresh::refresh(
+            ResourceLookup {
+                mysql,
+                redis: redis.as_ref(),
+                entity_resolvers: resolvers,
+            },
+            auth_config,
+            erp,
+            &session,
+            context.id(),
+            &data,
+        )
+        .await;
+        return Ok(Reply::payload(
+            serde_json::json!({"id":data["id"],"ok":true,"result":result}),
+        ));
+    }
     if data["method"] == "runtime.stand_in.execution_placement" {
-        let result =
-            assistant_execution_placement(app, &session, device, context.id(), &data).await?;
+        let result = assistant_execution_placement(
+            mysql,
+            redis.as_ref(),
+            &session,
+            device,
+            context.id(),
+            &data,
+        )
+        .await?;
         return Ok(Reply::payload(
             serde_json::json!({"id":data["id"],"ok":true,"result":result}),
         ));
@@ -65,7 +122,13 @@ async fn role_request(
         personal_device_read: false,
     };
     let result = wegent_runtime_work::handle_device_role_request(
-        &crate::runtime_work::request_services(app),
+        &crate::runtime_work::request_services(
+            mysql,
+            redis.as_ref(),
+            auth_config,
+            socketio_rpc,
+            socketio_redis.as_ref(),
+        ),
         identity,
         [
             device,
@@ -83,7 +146,8 @@ async fn role_request(
 }
 
 async fn assistant_execution_placement(
-    app: &AppState,
+    mysql: &MysqlService,
+    optional_redis: Option<&RedisService>,
     session: &SessionSnapshot,
     device: &str,
     socket: &str,
@@ -99,7 +163,7 @@ async fn assistant_execution_placement(
         .filter(|id| *id == "@primary" || valid_role_id(id))
         .ok_or_else(|| ClientError::new("INVALID_PAYLOAD", "Valid assistant role is required"))?;
     let internal = || ClientError::new("INTERNAL_ERROR", "Assistant placement is unavailable");
-    let redis = app.redis.as_ref().ok_or_else(internal)?;
+    let redis = optional_redis.ok_or_else(internal)?;
     let online = crate::device_online_state::read_online_state_with(redis, session.user_id, device)
         .await
         .map_err(|_| internal())?;
@@ -112,7 +176,7 @@ async fn assistant_execution_placement(
     {
         return Ok(json!({"success":false,"code":"permission_denied"}));
     }
-    match record(&app.mysql, session.user_id, role, device)
+    match record(mysql, session.user_id, role, device)
         .await
         .map_err(|error| {
             tracing::error!(%error, "Assistant execution placement failed");
@@ -127,35 +191,67 @@ async fn assistant_execution_placement(
 
 /// `on_device_register` -> `_register_device_session`.
 #[brz_socket_io::event("device:register", namespace = "/local-executor")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn register(
     #[payload] data: Value,
     #[session] session: &DeviceSession,
     #[context] context: &ConnectionContext,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
-    device_lifecycle::register(app, runtime, session, context.id(), data).await
+    device_lifecycle::register(
+        mysql,
+        redis.as_ref(),
+        task_store,
+        socketio_rpc,
+        runtime,
+        session,
+        context.id(),
+        data,
+    )
+    .await
 }
 
 /// `on_device_heartbeat`.
 #[brz_socket_io::event("device:heartbeat", namespace = "/local-executor")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn heartbeat(
     #[payload] data: Value,
     #[session] session: &DeviceSession,
     #[context] context: &ConnectionContext,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
-    device_heartbeat::heartbeat(app, runtime, session, context.id(), data).await
+    device_heartbeat::heartbeat(
+        mysql,
+        redis.as_ref(),
+        task_store,
+        socketio_rpc,
+        runtime,
+        session,
+        context.id(),
+        data,
+    )
+    .await
 }
 
 /// `on_device_status`.
 #[brz_socket_io::event("device:status", namespace = "/local-executor")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn status(
     #[payload] data: Value,
     #[session] session: &DeviceSession,
     #[context] context: &ConnectionContext,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
     let Some(_online_write) = session.online_write().await else {
@@ -165,7 +261,10 @@ async fn status(
     };
     Ok(Reply::payload(
         crate::socketio::device_status::status(
-            app,
+            mysql,
+            redis.as_ref(),
+            task_store,
+            socketio_rpc,
             runtime,
             &session.snapshot(),
             context.id(),
@@ -177,16 +276,23 @@ async fn status(
 
 /// `on_device_upgrade_status`.
 #[brz_socket_io::event("device:upgrade_status", namespace = "/local-executor")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn upgrade_status(
     #[payload] data: Value,
     #[session] session: &DeviceSession,
     #[context] context: &ConnectionContext,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
     Ok(Reply::payload(
         crate::socketio::device_status::upgrade_status(
-            app,
+            mysql,
+            redis.as_ref(),
+            task_store,
+            socketio_rpc,
             runtime,
             &session.snapshot(),
             context.id(),
@@ -206,10 +312,9 @@ async fn upgrade_status(
 async fn runtime_event(
     data: Value,
     session: &DeviceSession,
-    app: &Arc<AppState>,
+    projection: device_runtime_event::Projection<'_>,
     runtime: &Arc<SocketRuntime>,
-    turn: Turn,
-    cache: &device_runtime_event::MirrorCache,
+    turn: device_runtime_event::EventTurn,
 ) -> Result<Reply<Value>, ClientError> {
     let snapshot = session.snapshot();
     let Some(device_id) = snapshot.device.device_id.clone() else {
@@ -218,14 +323,7 @@ async fn runtime_event(
     let Value::Object(data) = data else {
         return Ok(Reply::payload(device_runtime_event::invalid_payload()));
     };
-    // `_forward_runtime_event` runs under `_get_runtime_event_lock(sid)`.
-    turn.wait().await;
-    let forwarded = device_runtime_event::forward(app, runtime, &snapshot, &data, cache).await;
-    // Release the session's next frame as soon as this frame's whole forward
-    // settled; the framework ACK stays outside the serialised region, exactly
-    // as it was outside the source lock.
-    drop(turn);
-    match forwarded {
+    match device_runtime_event::forward(projection, runtime, &snapshot, data, turn).await {
         Ok(reply) => Ok(Reply::payload(reply)),
         Err(error) => {
             tracing::error!(%error, user_id = snapshot.user_id, device_id, "runtime:event failed");
@@ -262,10 +360,7 @@ const _: () = {
                     session: Some(brz_socket_io::__private::state_type::<DeviceSession>()),
                 },
                 register: |socket, dependencies, metrics| {
-                    // One session identity per connection, so the FIFO key does
-                    // not allocate per frame.
-                    let session: Arc<str> = socket.id.to_string().into();
-                    let cache = Arc::new(device_runtime_event::MirrorCache::default());
+                    let stream = Arc::new(device_runtime_event::EventStream::default());
                     let role_result_in_flight = Arc::new(tokio::sync::Semaphore::new(1));
                     socket.on(
                         device_runtime_event::RUNTIME_EVENT,
@@ -282,10 +377,7 @@ const _: () = {
                             let role_result = raw.0.as_ref().is_ok_and(|data| {
                                 data["event"] == device_runtime_event::ROLE_RESULT_READY_EVENT
                             });
-                            let turn = (!role_result).then(|| {
-                                dependencies.runtime.runtime_event_order().enter(&session)
-                            });
-                            let cache = cache.clone();
+                            let turn = (!role_result).then(|| stream.enter());
                             let accepted_session = brz_socket_io::__private::session::<
                                 DeviceSession,
                                 _,
@@ -310,7 +402,10 @@ const _: () = {
                                             && let Value::Object(data) = data
                                         {
                                             device_runtime_event::forward_role_result_ready(
-                                                &dependencies.app, &snapshot, &data,
+                                                crate::runtime_work::request_services(
+                                                    &dependencies.mysql, dependencies.redis.as_ref(), &dependencies.auth_config,
+                                                    &dependencies.socketio_rpc, dependencies.socketio_redis.as_ref(),
+                                                ), &snapshot, &data,
                                             ).await;
                                         }
                                         return Ok(Reply::payload(serde_json::json!({"success":true})));
@@ -318,10 +413,14 @@ const _: () = {
                                     runtime_event(
                                         data,
                                         &session,
-                                        &dependencies.app,
+                                        device_runtime_event::Projection {
+                                            mysql: &dependencies.mysql,
+                                            redis: dependencies.redis.as_ref(),
+                                            task_store: &dependencies.task_store,
+                                            recipient: dependencies.issue_im_recipient.as_deref(),
+                                        },
                                         &dependencies.runtime,
                                         turn.expect("ordinary Runtime event has a turn"),
-                                        &cache,
                                     )
                                     .await
                                 }
@@ -341,7 +440,8 @@ const _: () = {
 use wegent_plugin_runtime::plugin_account_auth;
 
 async fn plugin_auth_reply(
-    app: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
     session: &DeviceSession,
     socket_id: &str,
     operation: &str,
@@ -354,15 +454,7 @@ async fn plugin_auth_reply(
         runtime_instance_id: session.device.runtime_instance_id.as_deref(),
     };
     Reply::payload(
-        plugin_account_auth::exchange(
-            &app.mysql,
-            app.redis.as_ref(),
-            identity,
-            socket_id,
-            operation,
-            data,
-        )
-        .await,
+        plugin_account_auth::exchange(mysql, redis, identity, socket_id, operation, data).await,
     )
 }
 
@@ -374,9 +466,18 @@ macro_rules! plugin_auth {
             #[payload] data: Value,
             #[session] session: &DeviceSession,
             #[context] context: &ConnectionContext,
-            #[inject(app)] app: &Arc<AppState>,
+            #[inject(mysql)] mysql: &brz_mysql::MysqlService,
+            #[inject(redis)] redis: &Option<brz_redis::RedisService>,
         ) -> Result<Reply<Value>, ClientError> {
-            Ok(plugin_auth_reply(app, session, context.id(), $operation, &data).await)
+            Ok(plugin_auth_reply(
+                mysql,
+                redis.as_ref(),
+                session,
+                context.id(),
+                $operation,
+                &data,
+            )
+            .await)
         }
     };
 }
@@ -392,10 +493,12 @@ async fn automatic(
     #[payload] data: Value,
     #[session] session: &DeviceSession,
     #[context] context: &ConnectionContext,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
 ) -> Result<Reply<Value>, ClientError> {
     Ok(plugin_auth_reply(
-        app,
+        mysql,
+        redis.as_ref(),
         session,
         context.id(),
         plugin_account_auth::AUTOMATIC,
@@ -446,10 +549,12 @@ async fn oauth_revocations(
     #[payload] data: Value,
     #[session] session: &DeviceSession,
     #[context] context: &ConnectionContext,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
 ) -> Result<Reply<Value>, ClientError> {
     Ok(plugin_auth_reply(
-        app,
+        mysql,
+        redis.as_ref(),
         session,
         context.id(),
         plugin_account_auth::OAUTH_REVOCATIONS,
@@ -477,13 +582,31 @@ plugin_auth!(
 /// `on_runtime_tasks_pull`: one Executor-owned execution claim plus its due
 /// workspace cleanup intents.
 #[brz_socket_io::event("runtime.tasks.pull", namespace = "/local-executor")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn pull_tasks(
     #[payload] data: Value,
     #[session] session: &DeviceSession,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(erp)] erp: &Arc<dyn ErpProvider + Send + Sync>,
+    #[inject(issue_im_recipient)] issue_im_recipient: &Option<Arc<dyn IssueImRecipientResolver>>,
 ) -> Result<Reply<Value>, ClientError> {
     Ok(Reply::payload(
-        crate::socketio::device_pull::pull(app, &session.snapshot(), &data).await?,
+        crate::socketio::device_pull::pull(
+            ResourceLookup {
+                mysql,
+                redis: redis.as_ref(),
+                entity_resolvers: resolvers,
+            },
+            auth_config,
+            erp.as_ref(),
+            issue_im_recipient.as_deref(),
+            &session.snapshot(),
+            &data,
+        )
+        .await?,
     ))
 }
 /// `on_runtime_tasks_accept`: record the Executor's response to a pulled run.
@@ -491,12 +614,19 @@ async fn pull_tasks(
 async fn accept_tasks(
     #[payload] data: Value,
     #[session] session: &DeviceSession,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
     Ok(Reply::payload(
-        crate::socketio::device_runtime_tasks::accept(app, runtime, &session.snapshot(), &data)
-            .await?,
+        crate::socketio::device_runtime_tasks::accept(
+            mysql,
+            redis.as_ref(),
+            runtime,
+            &session.snapshot(),
+            &data,
+        )
+        .await?,
     ))
 }
 /// `on_runtime_workspace_cleanup_claim`: claim one cleanup desired-state
@@ -505,10 +635,11 @@ async fn accept_tasks(
 async fn claim_cleanup(
     #[payload] data: Value,
     #[session] session: &DeviceSession,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
 ) -> Result<Reply<Value>, ClientError> {
     Ok(Reply::payload(
-        crate::socketio::workspace_cleanup_intents::claim(app, &session.snapshot(), &data).await?,
+        crate::socketio::workspace_cleanup_intents::claim(mysql, &session.snapshot(), &data)
+            .await?,
     ))
 }
 /// `on_runtime_workspace_cleanup_accept`: acknowledge one applied cleanup
@@ -517,10 +648,11 @@ async fn claim_cleanup(
 async fn accept_cleanup(
     #[payload] data: Value,
     #[session] session: &DeviceSession,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
 ) -> Result<Reply<Value>, ClientError> {
     Ok(Reply::payload(
-        crate::socketio::workspace_cleanup_intents::accept(app, &session.snapshot(), &data).await?,
+        crate::socketio::workspace_cleanup_intents::accept(mysql, &session.snapshot(), &data)
+            .await?,
     ))
 }
 /// `on_runtime_task_updated`: project a terminal watcher update into the
@@ -529,12 +661,25 @@ async fn accept_cleanup(
 async fn tasks_updated(
     #[payload] data: Value,
     #[session] session: &DeviceSession,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    #[inject(issue_im_recipient)] issue_im_recipient: &Option<Arc<dyn IssueImRecipientResolver>>,
     #[inject(runtime)] runtime: &Arc<crate::socketio::runtime::SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
     Ok(Reply::payload(
-        crate::socketio::device_runtime_tasks::updated(app, runtime, &session.snapshot(), &data)
-            .await?,
+        crate::socketio::device_runtime_tasks::updated(
+            device_runtime_event::Projection {
+                mysql,
+                redis: redis.as_ref(),
+                task_store,
+                recipient: issue_im_recipient.as_deref(),
+            },
+            runtime,
+            &session.snapshot(),
+            &data,
+        )
+        .await?,
     ))
 }
 /// `on_terminal_output`: forward executor PTY output to the browser terminal
@@ -544,11 +689,13 @@ async fn terminal_output(
     #[payload] data: Value,
     #[session] session: &DeviceSession,
     #[context] context: &ConnectionContext,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
     #[inject(runtime)] runtime: &Arc<crate::socketio::runtime::SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
     Ok(Reply::payload(
-        SocketTerminalTransport::new(app, runtime)
+        SocketTerminalTransport::new(redis, socketio_rpc, socketio_redis, runtime)
             .relay_device_event(&session.snapshot(), context.id(), &data, true)
             .await?,
     ))
@@ -560,11 +707,13 @@ async fn terminal_exit(
     #[payload] data: Value,
     #[session] session: &DeviceSession,
     #[context] context: &ConnectionContext,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
     #[inject(runtime)] runtime: &Arc<crate::socketio::runtime::SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
     Ok(Reply::payload(
-        SocketTerminalTransport::new(app, runtime)
+        SocketTerminalTransport::new(redis, socketio_rpc, socketio_redis, runtime)
             .relay_device_event(&session.snapshot(), context.id(), &data, false)
             .await?,
     ))
@@ -607,8 +756,8 @@ const _: () = {
                                     Ok((session, input, turn)) => {
                                         let reply = in_response_turn(
                                             turn,
-                                            device_responses::handle(
-                                                &dependencies.app, &dependencies.runtime,
+                                            || device_responses::handle(
+                                                &dependencies.dispatch.hooks, &dependencies.dispatch.interactive_form, &dependencies.runtime,
                                                 &session, &name, input,
                                             ),
                                         ).await;
@@ -629,14 +778,14 @@ const _: () = {
     }
 };
 
-async fn in_response_turn<T>(
+async fn in_response_turn<T, F: std::future::Future<Output = T>>(
     turn: Option<Turn<i64>>,
-    work: impl std::future::Future<Output = T>,
+    work: impl FnOnce() -> F,
 ) -> T {
     if let Some(turn) = &turn {
         turn.wait().await;
     }
-    work.await
+    work().await
 }
 
 fn reserve_response_turn(
@@ -695,7 +844,7 @@ mod tests {
         let input = json!({"task_id":41,"subtask_id":42,"data":{}});
         let turn = reserve_response_turn(&runtime, &session, "response.completed", &input).unwrap();
         assert_eq!(runtime.response_event_order().tracked_sessions(), 1);
-        let reply = in_response_turn(turn, async { json!({"success":true}) }).await;
+        let reply = in_response_turn(turn, || async { json!({"success":true}) }).await;
         assert_eq!(reply, json!({"success":true}));
         assert_eq!(runtime.response_event_order().tracked_sessions(), 0);
     }

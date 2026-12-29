@@ -2,8 +2,53 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-.compactScope {
-  display: none;
+.start {
+  container-type: inline-size;
+  display: grid;
+  gap: 1rem;
+  max-width: 42rem;
+  margin-top: 1rem;
+}
+
+.entry {
+  display: grid;
+  justify-items: start;
+  align-items: center;
+  gap: 0.375rem 1rem;
+}
+
+@container (min-width: 30rem) {
+  .entry {
+    grid-template-columns: 10rem minmax(0, 1fr);
+    justify-items: stretch;
+  }
+}
+
+.scopes,
+.order {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.scopes {
+  column-gap: 0.875rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+.scopes button {
+  min-height: 44px;
+  outline-offset: -2px;
+}
+.order {
+  margin-inline-start: auto;
+}
+@media (min-width: 768px) and (hover: hover) {
+  .scopes button {
+    min-height: 2.25rem;
+  }
 }
 
 .region .composer {
@@ -12,6 +57,23 @@
 
 .region .list {
   padding-block-start: 0;
+}
+
+.header.docked {
+  container: personal-home / inline-size;
+  flex: 1 1 0;
+  flex-wrap: nowrap;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 0 0.75rem;
+  border-bottom: 0;
+}
+
+.header.docked > :last-child {
+  flex: none;
+  flex-wrap: nowrap;
+  -webkit-app-region: no-drag;
 }
 
 /* The list owns scrolling on desktop. Keep both rows in flow so that pinning
@@ -54,7 +116,6 @@
   }
 
   .filters .scopes {
-    --count-width: 1.75rem;
     --count-gap: 0.375rem;
     align-items: stretch;
     flex-wrap: nowrap;
@@ -72,15 +133,6 @@
     outline-offset: -2px;
   }
 
-  /* Reserve the count outside the underline until a total is available. */
-  .scopes button:not(:last-child):has(> :only-child) {
-    margin-inline-end: calc(var(--count-width) + var(--count-gap));
-  }
-
-  .scopes button > span + span {
-    min-width: var(--count-width);
-  }
-
   .filters .order {
     align-self: center;
     flex: none;
@@ -95,21 +147,23 @@
       min-block-size: 100%;
     }
 
-    .header .search {
+    .header .search,
+    .header .projectWork {
       width: 2rem;
       padding-inline: 0;
     }
 
-    .search > span {
+    .search > span,
+    .projectWork > span {
       display: none;
     }
 
-    .region .filters {
+    .header ~ .list .filters {
       margin-inline-end: max(0px, var(--actions-width) - var(--content-start));
     }
   }
 
-  @container personal-home (width < 45rem) {
+  @container personal-home (width < 56rem) {
     .order .sort,
     .order button[aria-pressed] {
       justify-content: center;
@@ -125,16 +179,31 @@
   }
 
   @container personal-home (width < 37rem) {
-    .filters .scopes {
+    .header .projectWork,
+    .header .search {
+      width: 2rem;
+      padding-inline: 0;
+    }
+
+    .projectWork > span,
+    .search > span {
       display: none;
     }
 
-    .compactScope {
-      display: flex;
-      min-width: 0;
-      align-items: center;
+    .filters .scopes {
+      column-gap: 0.625rem;
     }
-
+    .scopes button > span + span {
+      display: none;
+    }
+    .order .status {
+      justify-content: center;
+      padding-inline: 0;
+    }
+    .status > :not(:first-child) {
+      display: none;
+    }
+    .order .status,
     .order .sort,
     .order button[aria-pressed] {
       width: 1.75rem;

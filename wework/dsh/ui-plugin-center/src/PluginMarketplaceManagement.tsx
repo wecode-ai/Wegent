@@ -81,12 +81,7 @@ export function PluginMarketplaceManagement({
   }
 
   return (
-    <section
-      id="plugin-management-marketplaces-panel"
-      role="tabpanel"
-      aria-labelledby="plugin-management-marketplaces-tab"
-      data-testid="plugin-management-marketplaces-panel"
-    >
+    <>
       {failure && (
         <p className="mb-3 text-sm text-destructive" role="alert">
           {failure}
@@ -235,6 +230,6 @@ export function PluginMarketplaceManagement({
           onConfirm={() => void remove(confirmation)}
         />
       )}
-    </section>
+    </>
   )
 }

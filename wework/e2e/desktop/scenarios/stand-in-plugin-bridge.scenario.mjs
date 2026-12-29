@@ -9,13 +9,16 @@ import { waitForBundledMarketplaceRegistration } from '../modules/plugin-flows.m
 import { verifyStandInEventVersions } from '../modules/stand-in-event-versions.mjs'
 import { createProjectVersionStory } from '../modules/stand-in-project-version-story.mjs'
 import { createSourceArchiveRegression } from '../modules/stand-in-source-archive.mjs'
+import { createConnectionPermissionsStory } from '../modules/stand-in-connection-permissions.mjs'
 import {
   verifyStandInResourceScopes,
+  verifyStandInListProviderRetry,
   verifyStandInCalendarPolicy,
 } from '../modules/stand-in-resource-scope-flows.mjs'
 
 const PACKAGE = '@test/connection-source'
 const PROVIDER = `${PACKAGE}/records`
+const LIST_PROVIDER = `${PACKAGE}/feeds`
 const MARKET = 'connection-fixture'
 const PLUGIN = `source@${MARKET}`
 const ASSISTANCE = {
@@ -25,7 +28,10 @@ const ASSISTANCE = {
   confirmBefore: ['Changing a record requires native authorization'],
 }
 
-export function createDesktopScenario(options, { versionedEventTypes = [] } = {}) {
+export function createDesktopScenario(
+  options,
+  { versionedEventTypes = [], includeListProvider = true, includeRecordAction = true } = {}
+) {
   const {
     resultDir,
     electronUserDataDirectory,
@@ -35,12 +41,14 @@ export function createDesktopScenario(options, { versionedEventTypes = [] } = {}
   } = options
   const story = createProjectVersionStory(options, PROVIDER)
   const archiveRegression = createSourceArchiveRegression(options, PROVIDER)
+  const permissions = createConnectionPermissionsStory(options, PROVIDER)
   const root = join(resultDir, 'connection-marketplace')
   const source = join(root, 'source')
   const records = join(resultDir, 'records.json')
   const audit = join(resultDir, 'calls.jsonl')
   let modelRequests = 0
   let codexHome
+  let accountRequest
   const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   const codex = (control, method, params) =>
     rpc(control, 'runtime.codex.app_server.request', { method, params })
@@ -63,7 +71,22 @@ export function createDesktopScenario(options, { versionedEventTypes = [] } = {}
   }
   return {
     reviewApproval: story.model.reviewApproval,
+    setCloudEnvironment(environment, ownerToken) {
+      const { backendUrl } = environment
+      accountRequest = async (path, body, token = ownerToken, method = body ? 'POST' : 'GET') => {
+        const response = await fetch(`${backendUrl}/api${path}`, {
+          method,
+          headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+          signal: AbortSignal.timeout(uiTimeoutMs),
+        })
+        assert.ok(response.ok, `${path}: HTTP ${response.status}`)
+        return response.json()
+      }
+      permissions.setCloudEnvironment(environment, ownerToken, accountRequest)
+    },
     async handleHttp(req, _response, url) {
+      if (permissions.active) return permissions.handleHttp(req, _response, url)
       if (archiveRegression.active) return archiveRegression.handleHttp(req, _response, url)
       if (story.model.active) return story.model.handleHttp(req, _response, url)
       if (req.method === 'POST' && ['/responses', '/v1/responses'].includes(url.pathname))
@@ -135,10 +158,38 @@ export function createDesktopScenario(options, { versionedEventTypes = [] } = {}
                   resourceKinds: ['record'],
                   allResourceKinds: ['record'],
                   resourceLabels: { record: 'Records' },
+                  ...(includeRecordAction && {
+                    actions: [
+                      {
+                        id: 'acknowledge_record',
+                        resourceKinds: ['record'],
+                        inputSchema: { type: 'object', additionalProperties: false },
+                        resultSchema: {
+                          type: 'object',
+                          properties: { accepted: { type: 'boolean' } },
+                        },
+                      },
+                    ],
+                  }),
                   eventTypes: ['record.received', 'message.received', ...versionedEventTypes],
                   versionedEventTypes: ['record.received', ...versionedEventTypes],
                   assistance: ASSISTANCE,
                 },
+                ...(includeListProvider
+                  ? [
+                      {
+                        id: 'feeds',
+                        displayName: 'Connection list source',
+                        resourceSelection: 'list',
+                        uses: [],
+                        collectionModes: ['poll'],
+                        resourceKinds: ['feed', 'archive'],
+                        resourceLabels: { feed: 'Feeds', archive: 'Archives' },
+                        eventTypes: ['record.received'],
+                        versionedEventTypes: [],
+                      },
+                    ]
+                  : []),
               ],
             },
           },
@@ -211,7 +262,34 @@ export function createDesktopScenario(options, { versionedEventTypes = [] } = {}
           { id: 'record-2', value: 'second-record' },
         ])
       )
-      await verifyStandInResourceScopes(control, rpc, PROVIDER)
+      const originalPersonalSettings = await rpc(control, 'runtime.stand_in.personal.get', {
+        userId: 9001,
+      })
+      try {
+        await verifyStandInResourceScopes(control, rpc, PROVIDER, accountRequest, {
+          restore: false,
+        })
+        await verifyStandInListProviderRetry(
+          control,
+          rpc,
+          LIST_PROVIDER,
+          join(
+            electronUserDataDirectory,
+            'dsh-core/profiles/wework-core/node_modules',
+            ...PACKAGE.split('/')
+          ),
+          uiTimeoutMs,
+          { restore: false }
+        )
+      } finally {
+        const currentPersonalSettings = await rpc(control, 'runtime.stand_in.personal.get', {
+          userId: 9001,
+        })
+        await rpc(control, 'runtime.stand_in.personal.save', {
+          userId: 9001,
+          settings: { ...originalPersonalSettings, version: currentPersonalSettings.version },
+        })
+      }
       await verifyStandInCalendarPolicy(control, rpc)
       await assert.rejects(
         codex(control, 'plugin/uninstall', { pluginId: PLUGIN }),
@@ -263,6 +341,7 @@ export function createDesktopScenario(options, { versionedEventTypes = [] } = {}
           (method, params) => rpc(control, method, params),
           records
         )
+        await permissions.verify(control, (method, params) => rpc(control, method, params), records)
       } catch (error) {
         storyFailure = error
         throw error

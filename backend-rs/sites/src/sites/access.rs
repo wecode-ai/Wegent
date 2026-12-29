@@ -3,8 +3,12 @@
 
 //! Project access policies and owner-managed collaborators.
 
-use std::collections::BTreeMap;
-use std::num::NonZeroU64;
+mod update;
+
+use std::{
+    collections::{BTreeMap, HashSet},
+    num::NonZeroU64,
+};
 
 use brz_http_server::{HttpResponse, StatusCode};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
@@ -33,6 +37,21 @@ enum Audience {
     Custom,
 }
 
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+enum DepartmentKind {
+    Namespace,
+    OrgDepartment,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DepartmentTarget {
+    entity_type: DepartmentKind,
+    entity_id: String,
+    display_name: String,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct AccessPolicy {
@@ -42,9 +61,7 @@ struct AccessPolicy {
     audience: Audience,
     subjects: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    department_ids: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    department_names: Option<BTreeMap<String, String>>,
+    department_targets: Option<Vec<DepartmentTarget>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     department_sharing: Option<bool>,
     revision_number: NonZeroU64,
@@ -80,6 +97,63 @@ fn validated<T: DeserializeOwned>(
         .ok_or_else(|| SitesError::UpstreamUnavailable.into_fastapi_error())
 }
 
+// Some v2 upstreams still return namespace IDs with a separate label map.
+fn validated_policy(
+    mut response: Result<Option<Value>, SitesError>,
+) -> Result<AccessPolicy, FastApiError> {
+    if let Ok(Some(Value::Object(fields))) = &mut response
+        && (fields.contains_key("department_ids") || fields.contains_key("department_names"))
+    {
+        let invalid = || SitesError::UpstreamUnavailable.into_fastapi_error();
+        let ids_value = fields.remove("department_ids").unwrap_or(Value::Null);
+        let names_value = fields.remove("department_names").unwrap_or(Value::Null);
+        let legacy_present = !ids_value.is_null() || !names_value.is_null();
+        let typed_value = fields.remove("department_targets");
+        let typed_present = typed_value.as_ref().is_some_and(|value| !value.is_null());
+        if legacy_present && typed_present {
+            return Err(invalid());
+        }
+        if let Some(value) = typed_value.filter(|value| !value.is_null()) {
+            fields.insert("department_targets".into(), value);
+        }
+        if legacy_present {
+            let ids: Vec<String> = if ids_value.is_null() {
+                Vec::new()
+            } else {
+                serde_json::from_value(ids_value).map_err(|_| invalid())?
+            };
+            let names: BTreeMap<String, String> = if names_value.is_null() {
+                BTreeMap::new()
+            } else {
+                serde_json::from_value(names_value).map_err(|_| invalid())?
+            };
+            if ids.len() > 100
+                || ids.iter().any(|id| !valid_namespace(id))
+                || ids.iter().collect::<HashSet<_>>().len() != ids.len()
+            {
+                return Err(invalid());
+            }
+            let targets = ids
+                .iter()
+                .map(|id| {
+                    let display_name = names
+                        .get(id)
+                        .filter(|name| !name.trim().is_empty())
+                        .map_or(id.as_str(), String::as_str);
+                    json!({"entity_type":"namespace","entity_id":id,"display_name":display_name})
+                })
+                .collect();
+            fields.insert("department_targets".into(), Value::Array(targets));
+        }
+    }
+    validated(response)
+}
+
+fn valid_namespace(id: &str) -> bool {
+    id.parse::<i64>()
+        .is_ok_and(|n| n > 0 && n.to_string() == id)
+}
+
 #[brz_http_server::get("/api/sites/:siteid/access")]
 async fn get_access_policy(
     #[inject(sites)] client: &SitesClient,
@@ -95,7 +169,7 @@ async fn fetch_policy(
     username: &str,
 ) -> Result<AccessPolicy, FastApiError> {
     let path = format!("/api/v1/projects/{}/access", quote(siteid));
-    validated(
+    validated_policy(
         client
             .get_json(ACCESS, &path, &[("target", "inner".into())], username)
             .await,
@@ -213,7 +287,11 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let client = Arc::new(SitesClient::with_settings(url, "", Duration::from_secs(3)).unwrap());
-        let _router = crate::routes(client.clone()).expect("all site methods coexist");
+        let mysql =
+            brz_mysql::MysqlService::connect_lazy("mysql://unused@127.0.0.1/unused").unwrap();
+        let resolvers = wegent_access::permissions::EntityResolvers::public(mysql.clone());
+        let _router =
+            crate::routes(client.clone(), mysql, resolvers).expect("all site methods coexist");
         let serve = async {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut bytes = [0; 4096];
@@ -224,8 +302,8 @@ mod tests {
                 size += n;
             }
             let mut snapshot = policy();
-            snapshot["department_ids"] = json!(["7"]);
-            snapshot["department_names"] = json!({"7": "Engineering"});
+            snapshot["department_targets"] =
+                json!([{"entity_type":"namespace","entity_id":"7","display_name":"Engineering"}]);
             snapshot["department_sharing"] = json!(true);
             let body = snapshot.to_string();
             let response = format!(
@@ -238,15 +316,90 @@ mod tests {
                 .to_ascii_lowercase();
             assert!(head.starts_with("get /api/v1/projects/a%2fb/access?target=inner http/1.1"));
             assert!(head.contains("\r\nx-wegent-username: reader\r\n"));
-            assert!(head.contains("\r\nx-site-access-policy-version: 2\r\n"));
+            assert!(head.contains("\r\nx-site-access-policy-version: 3\r\n"));
         };
         let ((), response) = tokio::join!(serve, fetch_policy(&client, "a/b", "reader"));
         let mut expected = policy();
-        expected["department_ids"] = json!(["7"]);
-        expected["department_names"] = json!({"7": "Engineering"});
+        expected["department_targets"] =
+            json!([{"entity_type":"namespace","entity_id":"7","display_name":"Engineering"}]);
         expected["department_sharing"] = json!(true);
         expected["created_at"] = json!("2025-02-03T04:05:06.100000Z");
         assert_eq!(serde_json::to_value(response.unwrap()).unwrap(), expected);
+    }
+
+    #[test]
+    fn v2_policies_upgrade_without_losing_namespace_grants() {
+        for count in [0, 21, 100] {
+            let mut input = policy();
+            input["department_ids"] = json!((1..=count).map(|n| n.to_string()).collect::<Vec<_>>());
+            input["department_names"] = json!({"1":"Team"});
+            let result = validated_policy(Ok(Some(input.clone())))
+                .unwrap()
+                .department_targets
+                .unwrap();
+            assert_eq!(result.len(), count);
+            if count > 0 {
+                assert_eq!(result[0].display_name, "Team");
+            }
+            input["department_targets"] = json!([]);
+            assert!(validated_policy(Ok(Some(input))).is_err());
+        }
+        let mut blank = policy();
+        blank["department_ids"] = json!(["7"]);
+        blank["department_names"] = json!({"7": "  "});
+        let targets = validated_policy(Ok(Some(blank)))
+            .unwrap()
+            .department_targets
+            .unwrap();
+        assert_eq!(targets[0].display_name, "7");
+    }
+
+    #[test]
+    fn v2_policies_accept_explicit_null_department_fields() {
+        let mut input = policy();
+        input["department_ids"] = Value::Null;
+        input["department_names"] = Value::Null;
+        input["department_sharing"] = json!(true);
+        let parsed = validated_policy(Ok(Some(input.clone()))).unwrap();
+        assert!(parsed.department_targets.is_none());
+        assert_eq!(parsed.department_sharing, Some(true));
+
+        input["department_targets"] = Value::Null;
+        let parsed = validated_policy(Ok(Some(input))).unwrap();
+        assert!(parsed.department_targets.is_none());
+
+        let mut ids_only = policy();
+        ids_only["department_ids"] = json!(["7"]);
+        ids_only["department_names"] = Value::Null;
+        let targets = validated_policy(Ok(Some(ids_only)))
+            .unwrap()
+            .department_targets
+            .unwrap();
+        assert_eq!(targets[0].entity_id, "7");
+        assert_eq!(targets[0].display_name, "7");
+
+        let mut empty_ids = policy();
+        empty_ids["department_ids"] = json!([]);
+        empty_ids["department_names"] = Value::Null;
+        assert!(
+            validated_policy(Ok(Some(empty_ids)))
+                .unwrap()
+                .department_targets
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut typed = policy();
+        typed["department_ids"] = Value::Null;
+        typed["department_names"] = Value::Null;
+        typed["department_targets"] = json!([
+            {"entity_type":"org_department","entity_id":"eng","display_name":"Engineering"}
+        ]);
+        let targets = validated_policy(Ok(Some(typed)))
+            .unwrap()
+            .department_targets
+            .unwrap();
+        assert_eq!(targets[0].entity_id, "eng");
     }
 
     #[test]
@@ -261,7 +414,7 @@ mod tests {
     fn policy_rejects_unknown_fields_invalid_targets_and_invalid_revisions() {
         for (field, value) in [
             ("extra", json!(true)),
-            ("department_ids", json!([7])),
+            ("department_targets", json!([7])),
             ("revision_number", json!(0)),
             ("target", json!("outer")),
             ("audience", json!("other")),

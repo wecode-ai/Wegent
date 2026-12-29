@@ -18,10 +18,11 @@ import type {
   ProjectCreateCollaborationGroupGenerationEvent,
   ProjectCreateGenerationModelCatalog,
   ProjectCreateGenerationProgressPhase,
+  ProjectCreateResourceSetup,
 } from "../project-create/types";
 
 export type InitialIssueAssignee =
-  | import("./personalIssuesApi").IssueResourceInvitation
+  | (import("./personalIssuesApi").IssueResourceInvitation & { instanceId?: string })
   | { kind: "human"; id: number; name: string };
 export type CollaborationPlatformView = "spaces" | "resources";
 export type CollaborationDomain = "local" | "cloud";
@@ -63,10 +64,21 @@ export interface CollaborationPlatformLocation {
   issueId: string | null;
 }
 
+export interface PersonalHomeActions {
+  createIssue?(): void
+  browseTemplates?(): void
+}
+
 export interface CollaborationPlatformHostAdapter {
   onInvitedIssueViewed?(): void;
+  onProjectCreationStep?: ProjectCreateResourceSetup["onCreationStep"];
   sidebarHeaderActions?: ReactNode;
-  mainRef?: React.Ref<HTMLElement>;
+  SidebarHeader?: ComponentType<{
+    actions?: ReactNode;
+    createIssue?: () => void;
+    createIssueLabel: string;
+  }>;
+  SidebarList?: ComponentType<{ primary: ReactNode; children: ReactNode }>;
   renderProjectWorkbench?(project: CollaborationProject, native: ReactNode): ReactNode;
   workbenchSettings?(project: CollaborationProject): { label: string; content: ReactNode };
   settingsPages?: ComponentType<ProjectSettingsPagesProps>;
@@ -79,6 +91,7 @@ export interface CollaborationPlatformHostAdapter {
   };
   templateStore?: import("../templates/store").CollaborationTemplateStore;
   templateNavigation?: boolean;
+  canOpenProject?(project: CollaborationProject): boolean;
   issueHomeDraft?: {
     value: string;
     subscribe?(listener: () => void): () => void;
@@ -90,6 +103,7 @@ export interface CollaborationPlatformHostAdapter {
   renderPersonalHome?(props: {
     contentVisible: boolean;
     projects: CollaborationProject[];
+    actions: PersonalHomeActions
     createIssue: ReactNode;
     createdIssue?: {
       key: string;
@@ -103,6 +117,7 @@ export interface CollaborationPlatformHostAdapter {
     ): void;
   }): ReactNode;
   createIndependentIssue?(): void;
+  agentInstances?: import("./agentInstance").AgentInstances;
   delegateIssue?(assignee: InitialIssueAssignee, projectId?: string): void;
   renderIssueList?(props: {
     scope: "assigned" | "created" | "participating";
@@ -132,7 +147,7 @@ export interface CollaborationPlatformHostAdapter {
   };
   cloudAccess?: {
     authenticated: boolean;
-    requestLogin(): void;
+    requestLogin(templateKey?: string): void;
   };
   renderIssueComposer?(
     props: import("./IssueHomeComposer").IssueHomeTaskComposerProps,

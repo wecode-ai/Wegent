@@ -5,8 +5,10 @@
 pub(crate) mod api;
 mod project;
 
-use crate::{issue_write_schema::json_literal, state::AppState};
+use crate::issue_write_schema::json_literal;
+use brz_mysql::MysqlService;
 use brz_mysql::{MysqlResult, MysqlRow, MysqlTransaction};
+use brz_redis::RedisService;
 use chrono::{NaiveDateTime, Utc};
 use wegent_backend_persistence::{
     sql_support::quote_sql_literal as mysql_literal,
@@ -41,13 +43,38 @@ impl Notification {
         Ok(())
     }
 
+    const INSERT: &'static str = "INSERT INTO wework_notifications (id, user_id, actor_user_id, kind, title, body, url, payload, created_at, is_read, read_status_changed_at) VALUES ";
+
     fn insert_statement(&self) -> String {
+        format!("{}{}", Self::INSERT, self.insert_values())
+    }
+
+    pub(crate) async fn flush_many(
+        tx: &mut impl MysqlTransaction,
+        notices: &[Self],
+    ) -> MysqlResult<()> {
+        let rows: Vec<_> = notices
+            .iter()
+            .filter(|n| n.pending.stored())
+            .map(Self::insert_values)
+            .collect();
+        if !rows.is_empty() {
+            tx.execute(format!("{}{}", Self::INSERT, rows.join(",")), ())
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn into_pending(self) -> Pending {
+        self.pending
+    }
+
+    fn insert_values(&self) -> String {
         let fields = self.pending.fields();
         let value = |field: &str| mysql_literal(fields[field].as_str().unwrap_or_default());
         let created = self.created.format("%Y-%m-%d %H:%M:%S%.6f");
         format!(
-            "INSERT INTO wework_notifications (id, user_id, actor_user_id, kind, title, body, url, payload, \
-             created_at, is_read, read_status_changed_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, '{created}', 0, '{created}')",
+            "({}, {}, {}, {}, {}, {}, {}, {}, '{created}', 0, '{created}')",
             value("id"),
             fields["user_id"],
             self.actor,
@@ -60,11 +87,16 @@ impl Notification {
     }
 }
 
-pub(crate) fn deliver(state: &AppState, notices: Vec<Notification>) {
+pub(crate) fn deliver(
+    pool: &MysqlService,
+    optional_redis: Option<&RedisService>,
+    socketio_redis: Option<&RedisService>,
+    notices: Vec<Notification>,
+) {
     for notice in notices {
-        let mysql = state.mysql.clone();
-        let redis = state.redis.clone();
-        let socketio = state.socketio_redis.clone();
+        let mysql = pool.clone();
+        let redis = optional_redis.cloned();
+        let socketio = socketio_redis.cloned();
         tokio::spawn(async move {
             let result = transaction_outcome::run(
                 &mysql,

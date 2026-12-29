@@ -1,5 +1,7 @@
 import { ActionMenu } from '@/components/common/ActionMenu'
+import { browserAgentApprovalSource } from '@/features/notifications/browserAgentApprovalSource'
 import { useTranslation } from '@/hooks/useTranslation'
+import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import {
   deleteEmbeddedBrowserDownload,
   openEmbeddedBrowserDownload,
@@ -26,7 +28,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import {
   formatDownloadBytes,
   type BrowserDownload,
@@ -214,6 +216,13 @@ export function BrowserDownloads({
 }: DownloadsProps) {
   const { t, i18n } = useTranslation('common')
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
+  // Automatic download notices share the top-right corner with background approvals.
+  // Keep the original preview timeout and unread indicator while the decision is visible.
+  const preview = peek && active && !open && anchor
+  const approvalVisible = useSyncExternalStore(
+    preview ? browserAgentApprovalSource.subscribe : subscribeIdleResource,
+    () => Boolean(preview && browserAgentApprovalSource.getSnapshot().activeNotice)
+  )
   const title = t('workbench.browser_downloads')
   const readyLabel = unreadCount
     ? t('workbench.browser_downloads_ready', { count: unreadCount })
@@ -336,7 +345,7 @@ export function BrowserDownloads({
           </div>
         </PopoverContent>
       </Popover>
-      {peek && active && !open && anchor ? (
+      {preview && !approvalVisible ? (
         <Popover
           open
           onOpenChange={next => {
@@ -344,7 +353,7 @@ export function BrowserDownloads({
           }}
         >
           <PopoverContent
-            anchor={anchor}
+            anchor={preview}
             data-embedded-browser-occlusion
             aria-label={title}
             align="end"

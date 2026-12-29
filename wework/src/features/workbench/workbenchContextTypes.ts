@@ -1,3 +1,5 @@
+import type { ProjectEditingSave } from '@/lib/project-editing-save'
+import type { RuntimeProjectUpdate } from '@/lib/runtime-project-update'
 import type { HarnessAppLaunchRequest } from '@/features/harness-apps/harnessAppLaunchActor'
 import type { EnvironmentDiffMode, EnvironmentInfoLoadOptions } from '@/api/environment'
 import type { PersonalHomeTaskDraftStore } from '../todo/personalHomeTaskDrafts'
@@ -41,14 +43,13 @@ import type {
   RuntimeSendResponse,
   RuntimeSupervisorCreateInput,
   RuntimeTaskAddress,
+  RuntimeProjectWork,
   RuntimeTaskSummary,
   RuntimeTranscriptSearchResponse,
   RuntimeTaskQueueReorderRequest,
   RuntimeTaskCreateRequest,
   RuntimeTaskForkTarget,
   RuntimeProjectAppearanceRequest,
-  RuntimeProjectAiSettings,
-  RuntimeProjectSpaceRef,
   RuntimeProjectPinRequest,
   RuntimeProjectReorderRequest,
   RuntimeProjectTaskReorderRequest,
@@ -86,8 +87,17 @@ export interface WorkbenchSelectionOptions {
   navigate?: boolean
 }
 
+// A sidebar can belong to a different tab from the composer it opens.
+export type ProjectInventory = Pick<WorkbenchState, 'projects' | 'runtimeWork'>
+
 export type ArchiveRuntimeTaskOptions = {
   force?: boolean
+}
+
+export type ConfirmedProjectArchive = {
+  verifyOwner(): void
+  work: RuntimeProjectWork
+  cloudTasks: ReadonlySet<string>
 }
 
 export type ArchiveRuntimeTaskResult = {
@@ -95,6 +105,7 @@ export type ArchiveRuntimeTaskResult = {
 }
 
 export type RefreshWorkLists = (options?: {
+  onRuntimeWorkRefreshed?: () => void
   syncCloud?: boolean
   refreshDevices?: boolean
   unarchivedTasks?: RuntimeTaskAddress[]
@@ -236,7 +247,11 @@ export interface RuntimePaneGuidanceResult {
 }
 
 export interface RuntimeTaskModelSelectionControls {
+  billingModelUnavailable?: boolean
   fixedModelName?: string
+  /** Task-local edits and handoff commits advance this revision, catalog refreshes do not. */
+  selectionRevision?: number
+  activeSegmentId?: string | null
   /** Whether the conversation's persisted selection has been loaded, even when it has none. */
   selectionResolved: boolean
   /** Whether the resolved selection can be used to send, i.e. its model is available. */
@@ -311,8 +326,9 @@ export interface WorkbenchContextValue {
     setRuntimeTaskSelectedModel: (address: RuntimeTaskAddress, model: UnifiedModel | null) => void
     setRuntimeTaskSelectedModelAndOptions: (
       address: RuntimeTaskAddress,
-      model: UnifiedModel,
-      options: ModelOptions
+      model: UnifiedModel | null,
+      options: ModelOptions,
+      origin?: 'handoff'
     ) => void
     setRuntimeTaskSelectedModelOption: (
       address: RuntimeTaskAddress,
@@ -400,8 +416,8 @@ export interface WorkbenchContextValue {
     skillNames: string[],
     options?: { allowLocalSkills?: boolean; initialText?: string }
   ) => Promise<boolean>
-  startStandaloneChat: () => void
-  startNewProjectChat: (projectId: number) => void
+  startStandaloneChat: (deviceId?: string) => void
+  startNewProjectChat: (projectId: number, inventory?: ProjectInventory) => void
   openRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
   cancelRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
   forceStartRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
@@ -424,7 +440,7 @@ export interface WorkbenchContextValue {
   ) => Promise<ArchiveRuntimeTaskResult>
   archiveProjectConversations: (
     runtimeProjectKey: string,
-    options?: ArchiveRuntimeTaskOptions
+    options?: ArchiveRuntimeTaskOptions & { confirmedProject?: ConfirmedProjectArchive }
   ) => Promise<ArchiveRuntimeConversationsResult>
   archiveProjectsConversations: (
     runtimeProjectKeys: string[],
@@ -478,14 +494,10 @@ export interface WorkbenchContextValue {
   listGitRepositories: () => Promise<GitRepoInfo[]>
   listGitBranches: (repo: GitRepoInfo) => Promise<GitBranch[]>
   updateProjectName: (projectId: number, name: string) => Promise<void>
-  updateLocalRuntimeProject: (data: {
-    deviceId: string
-    projectKey: string
-    name: string
-    roots: string[]
-    defaultProjectSpace?: RuntimeProjectSpaceRef | null
-    aiSettings?: RuntimeProjectAiSettings | null
-  }) => Promise<void>
+  updateLocalRuntimeProject: (
+    data: ProjectEditingSave,
+    onConfirmed?: (project: RuntimeProjectUpdate) => void
+  ) => Promise<void>
   removeProject: (projectId: number) => Promise<void>
   reorderRuntimeProjects: (data: RuntimeProjectReorderRequest) => Promise<void>
   setRuntimeProjectPinned: (data: RuntimeProjectPinRequest) => Promise<void>
@@ -590,14 +602,13 @@ export type WorkbenchPaneState = Pick<
   | 'projects'
   | 'devices'
   | 'runtimeWork'
-  | 'runtimeWorkLoad'
   | 'standaloneDeviceId'
   | 'standaloneWorkspacePath'
   | 'selectedDeviceWorkspaceId'
   | 'pendingProjectWorkspaceProjectId'
   | 'user'
   | 'error'
->
+> & { initialWorkLoadSettled: boolean }
 
 export type WorkbenchPaneContextValue = Omit<
   WorkbenchContextValue,
@@ -623,5 +634,6 @@ export interface WorkbenchProviderProps {
   publishDebugSnapshots?: boolean
   syncCoreDshModels?: boolean
   syncRemoteProjects?: boolean
+  temporaryProjectSession?: boolean
   syncRuntimeTaskLifecycle?: boolean
 }

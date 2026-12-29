@@ -807,8 +807,8 @@ test.describe('Collaboration group Executor coordination', () => {
 
       const completed = await waitForIssueStatus(request, model.token, fixture.issueId, 'in_review')
       expect(completed.execution_state).not.toBe('failed')
-      expect(completed.assignee_group_id).toBeNull()
-      // The manager takes ownership again after evaluating the delivered rounds.
+      // The manager resumes the work while the original group still owns the Issue.
+      expect(completed.assignee_group_id).toBe(groupId)
       expect(completed.assignee_agent_id).toBe(leader.id)
 
       // The status tool commits before the manager's final model response.
@@ -880,10 +880,10 @@ test.describe('Collaboration group Executor coordination', () => {
       await expect(page.getByText(collectorTask, { exact: false }).first()).toBeVisible()
       await expect(page.getByText(reviewerTask, { exact: false }).first()).toBeVisible()
       await expect(page.getByText(synthesisTask, { exact: false }).first()).toBeVisible()
-      await expect(page.getByTestId('cloud-todo-detail-assignee')).toHaveAttribute(
-        'data-value',
-        `agent:${leader.id}`
-      )
+      const owner = page.getByTestId('cloud-todo-detail-assignee')
+      await expect(owner).toHaveAttribute('data-value', `group:${groupId}`)
+      await expect(owner).toContainText(groupName)
+      await expect(owner).toContainText(leader.name)
       await expect(page.getByText(finalComment, { exact: false }).first()).toBeVisible()
       await captureEvidence(page, testInfo, '03-manager-reviewed-two-rounds')
     } finally {

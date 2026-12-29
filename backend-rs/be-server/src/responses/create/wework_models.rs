@@ -5,12 +5,16 @@
 //! Wework model selection and the cloud gateway `model_config`
 //! (`app/services/wework_api/models.py`,
 //! `app/services/chat/trigger/request_preparation.py:475-575`).
+use crate::config::AuthConfig;
+use crate::permissions::EntityResolvers;
+use crate::permissions::ResourceLookup;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use serde_json::{Map, Value, json};
 
 use crate::background_jobs::project::runtime_rpc;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 
 use super::WeworkResponseCreate;
 
@@ -76,12 +80,12 @@ pub(super) fn model_identifier(model: &crate::models_unified::models::UnifiedMod
 /// the recorded model keeps working after an admin hides it from new
 /// selections. New conversations keep the visible catalog.
 pub(super) async fn model_selection(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     user: &crate::models_unified::mysql::UserRow,
     body: &WeworkResponseCreate,
     allow_hidden: bool,
 ) -> Result<ModelSelection, FastApiError> {
-    let models = catalog(state, user).await?;
+    let models = catalog(lookup, user).await?;
     let model_type_filter = body
         .execution
         .as_ref()
@@ -99,7 +103,7 @@ pub(super) async fn model_selection(
     if !allow_hidden {
         return Err(unavailable());
     }
-    persisted_selection(state, user, body).await
+    persisted_selection(lookup, user, body).await
 }
 
 /// The source's unavailable/ambiguous response for a named Wework model.
@@ -167,7 +171,7 @@ pub(super) fn model_type_from_row(
 /// `isVisible` filter. Activation, group membership and the public-model user
 /// whitelist remain execution requirements.
 async fn exact_persisted_model(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     user: &crate::models_unified::mysql::UserRow,
     model_type: &str,
     namespace: &str,
@@ -182,9 +186,9 @@ async fn exact_persisted_model(
         "user" if namespace == "default" && owner == user_id => {}
         "group" if namespace != "default" => {
             let groups = crate::permissions::user_groups(
-                &state.mysql,
-                &state.entity_resolvers,
-                state.redis.as_ref(),
+                lookup.mysql,
+                lookup.entity_resolvers,
+                lookup.redis,
                 user_id,
             )
             .await
@@ -203,7 +207,7 @@ async fn exact_persisted_model(
          AND kinds.kind = 'Model' AND kinds.namespace = ? AND kinds.name = ? \
          AND kinds.is_active = true LIMIT 1"
     );
-    let row: Option<crate::responses::create::resolution::KindRow> = state
+    let row: Option<crate::responses::create::resolution::KindRow> = lookup
         .mysql
         .fetch_optional(sql.as_str(), (owner, namespace, name))
         .await
@@ -226,18 +230,18 @@ async fn exact_persisted_model(
 
 /// Resolve a model identity that is absent from the visible catalog.
 async fn persisted_selection(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     user: &crate::models_unified::mysql::UserRow,
     body: &WeworkResponseCreate,
 ) -> Result<ModelSelection, FastApiError> {
     let identity = parse_model_identifier(&body.model);
     let row = if let Some((model_type, namespace, owner, name)) = identity {
-        exact_persisted_model(state, user, model_type, namespace, owner, name).await?
+        exact_persisted_model(lookup, user, model_type, namespace, owner, name).await?
     } else {
         crate::responses::create::resolution::resolve_model_for_bot(
-            &state.mysql,
-            &state.entity_resolvers,
-            state.redis.as_ref(),
+            lookup.mysql,
+            lookup.entity_resolvers,
+            lookup.redis,
             i64::from(user.id),
             &body.model,
         )
@@ -445,17 +449,18 @@ pub(super) fn catalog_model_id_from_spec(spec: &Value) -> Option<String> {
 /// executor forwards to, with the Model CRD token budgets, request policy and
 /// the user's Codex runtime status.
 pub(super) async fn cloud_model_config(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
     user_id: i64,
     selection: &ModelSelection,
 ) -> Result<Value, FastApiError> {
     // `_runtime_model_override_values` passes `_get_user(db, user_id)` as the
     // cloud config's `creator`, a second read after the compile's own
     // `_get_user` (`runtime_work_service.py:4670`).
-    let user = super::runtime::user_row(state, user_id).await?;
-    let mut model_config = base_cloud_model_config(state, &user, selection).await?;
+    let user = super::runtime::user_row(lookup.mysql, user_id).await?;
+    let mut model_config = base_cloud_model_config(lookup, auth_config, &user, selection).await?;
     crate::responses::create::runtime_config::apply_user_runtime_config(
-        &state.mysql,
+        lookup.mysql,
         &mut model_config,
         i64::from(user.id),
         Some(&user.preferences),
@@ -467,7 +472,8 @@ pub(super) async fn cloud_model_config(
 
 // The Team compiler attaches the user's runtime settings after compiling its Bots.
 pub(super) async fn base_cloud_model_config(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
     user: &crate::auth::UserRow,
     selection: &ModelSelection,
 ) -> Result<Value, FastApiError> {
@@ -483,7 +489,7 @@ pub(super) async fn base_cloud_model_config(
         .unwrap_or(0);
     let preferred = "openai-responses";
     let (config, spec, _) = crate::llm_proxy::resolve_model_config_with_spec(
-        &state.llm_model_lookup(),
+        &lookup,
         user,
         &selection.model_name,
         &selection.model_type,
@@ -510,7 +516,7 @@ pub(super) async fn base_cloud_model_config(
         }
         crate::llm_proxy::model_config::Protocol::AnthropicMessages => "anthropic-messages",
     };
-    let base = Some(wegent_attachment_links::public_base_url())
+    let base = Some(wegent_backend_config::public_base_url())
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| {
             FastApiError::detail(
@@ -521,8 +527,8 @@ pub(super) async fn base_cloud_model_config(
     let issued = chrono::Utc::now().timestamp();
     let claims = json!({"sub": user.user_name, "user_id": user.id, "exp": issued + 30 * 60});
     let access = crate::wework_auth_tokens::sign_ordered_jwt(
-        &state.auth.jwt_key,
-        &state.auth.algorithm,
+        &auth_config.jwt_key,
+        &auth_config.algorithm,
         &claims.to_string(),
     )?;
     let catalog_model_id =
@@ -622,7 +628,7 @@ pub(crate) fn reasoning_from_model_options(
 }
 
 async fn catalog(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     user: &crate::models_unified::mysql::UserRow,
 ) -> Result<
     Vec<(
@@ -643,9 +649,9 @@ async fn catalog(
     // endpoint already holds (the post-commit reload), not a new read.
     let catalog_user = user;
     crate::models_unified::aggregation::list_available_model_resources(
-        &state.mysql,
-        state.redis.as_ref(),
-        &state.entity_resolvers,
+        lookup.mysql,
+        lookup.redis,
+        lookup.entity_resolvers,
         catalog_user,
         &query,
     )
@@ -658,12 +664,14 @@ async fn catalog(
 
 #[brz_http_server::get("/api/v1/models", access = public)]
 async fn wework_catalog(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
     #[header("x-api-key")] key: Option<&str>,
     #[header("authorization")] auth: Option<&str>,
     execution: Option<String>,
 ) -> Result<Value, FastApiError> {
-    let user = wegent_identity::flexible_auth::wework_api_user(&state.mysql, key, auth).await?;
+    let user = wegent_identity::flexible_auth::wework_api_user(mysql, key, auth).await?;
     if let Some(value) = execution.filter(|v| v != "wework") {
         return Err(FastApiError::request_validation(json!([{
             "type":"literal_error","loc":["query","execution"],"msg":"Input should be 'wework'",
@@ -680,7 +688,7 @@ async fn wework_catalog(
         auth_source: user.auth_source,
         preferences: Some(user.preferences),
     };
-    let data:Vec<_>=catalog(state,&user).await?.into_iter().map(|(model,_)|json!({
+    let data:Vec<_>=catalog(ResourceLookup { mysql, redis: redis.as_ref(), entity_resolvers: resolvers },&user).await?.into_iter().map(|(model,_)|json!({
         "id":model_identifier(&model),"object":"model","created":0,"owned_by":model.model_type,"name":model.name
     })).collect();
     Ok(json!({"object":"list","data":data}))

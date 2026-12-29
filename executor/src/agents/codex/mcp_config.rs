@@ -40,7 +40,8 @@ pub(super) fn configure_task_mcp(
     // Saved MCP definitions are validated and rebound through thread RPC.
     // Prevent their unbound or malformed table from being loaded at child startup.
     launch.config_overrides.push("mcp_servers={}".to_owned());
-    configure_managed_wework_mcp(request, launch)?;
+    let approvals = CodexApprovalPolicy::resolve(request);
+    configure_managed_wework_mcp(request, approvals, launch)?;
     let member_request;
     let request = if launch.manager.is_some() {
         // Bot connectors bind only their own credentials. Host-owned manager
@@ -64,13 +65,12 @@ pub(super) fn configure_task_mcp(
     );
     launch.config_overrides.extend(computer_overrides);
     launch.env.extend(computer_environment);
-    let (overrides, environment) = cdp_browser_mcp_config_overrides(request)?;
+    let (overrides, environment) = cdp_browser_mcp_config_overrides(request, approvals)?;
     launch.config_overrides.extend(overrides);
     launch.env.extend(environment);
     configure_diagnostics_mcp(request, launch);
     launch.mcp_unavailable |=
         runtime_capabilities::configure_request_mcps(request, &mut launch.thread_config)?;
-    super::stand_in_approval::configure_identity_review(request, launch);
     Ok(())
 }
 
@@ -80,14 +80,17 @@ fn configure_diagnostics_mcp(request: &ExecutionRequest, launch: &mut CodexLaunc
     {
         return;
     }
-    let Some((address, _)) = diagnostics_mcp_endpoint() else {
+    let Some(endpoint) = diagnostics_mcp_endpoint() else {
         return;
     };
+    launch.feedback_includes_diagnostics = endpoint
+        .feedback_includes_diagnostics
+        .filter(|_| crate::workbench_control::direct_configuration_request(request));
     let key = toml_key_path(&["mcp_servers", "wework_diagnostics"]);
     launch.config_overrides.extend([
         format!("{key}.enabled=true"),
         format!("{key}.required=false"),
-        format!("{key}.url={}", toml_value(&address)),
+        format!("{key}.url={}", toml_value(&endpoint.address)),
         format!("{key}.tool_timeout_sec=120"),
         format!(
             "{key}.env_http_headers.Authorization={}",
@@ -99,7 +102,13 @@ fn configure_diagnostics_mcp(request: &ExecutionRequest, launch: &mut CodexLaunc
 
 pub(super) const DIAGNOSTICS_MCP_AUTH_ENV: &str = "WEGENT_CODEX_DIAGNOSTICS_MCP_AUTHORIZATION";
 
-pub(in crate::agents) fn diagnostics_mcp_endpoint() -> Option<(String, String)> {
+pub(in crate::agents) struct DiagnosticsEndpoint {
+    pub(in crate::agents) address: String,
+    pub(in crate::agents) token: String,
+    feedback_includes_diagnostics: Option<bool>,
+}
+
+pub(in crate::agents) fn diagnostics_mcp_endpoint() -> Option<DiagnosticsEndpoint> {
     let path = env::var_os("WEWORK_DIAGNOSTICS_MCP_FILE")?;
     let bytes = std::fs::read(path).ok()?;
     let record: Value = serde_json::from_slice(&bytes).ok()?;
@@ -113,7 +122,11 @@ pub(in crate::agents) fn diagnostics_mcp_endpoint() -> Option<(String, String)> 
     {
         return None;
     }
-    Some((address.to_owned(), token.to_owned()))
+    Some(DiagnosticsEndpoint {
+        address: address.to_owned(),
+        token: token.to_owned(),
+        feedback_includes_diagnostics: record["feedbackIncludesDiagnostics"].as_bool(),
+    })
 }
 
 impl CodexAppServerClient {
@@ -139,6 +152,7 @@ impl CodexAppServerClient {
         };
         configure_task_mcp(request, &mut launch)?;
         super::memory_review::configure(request, &mut launch)?;
+        super::supervisor_review::configure(request, &mut launch)?;
         // Cold resume may immediately continue an active Goal. Its MCP pool must
         // be task-scoped before resume, without replacing persisted model settings.
         append_thread_launch_params(&mut params, &launch);

@@ -2,6 +2,14 @@
   "resourceBudget": "local",
   "order": 83030,
   "scenario": "./scenarios/consecutive-task-archive.scenario.mjs",
+  "paths": [
+    "executor/src/runtime_work/handler/archives.rs",
+    "executor/src/runtime_work/handler/collection.rs",
+    "executor/src/runtime_work/handler/lifecycle.rs",
+    "wework/e2e/desktop/modules/codex-protocol-gate.mjs",
+    "wework/e2e/desktop/modules/codex-stdio-gate-process.mjs",
+    "wework/e2e/desktop/modules/delegated-task-archive.mjs"
+  ],
   "scenarioOnly": true,
   "ci": {
     "core": {

@@ -29,7 +29,13 @@ async function historyState<T>(account: Account, operation: 'seed' | 'cleanup', 
   }
   const child = execFileAsync(
     'uv',
-    ['run', '--no-sync', '--no-env-file', 'python', 'tests/e2e/personal_task_history_state.py'],
+    [
+      'run',
+      '--no-sync',
+      '--no-env-file',
+      'python',
+      '../backend-rs/tests/e2e/personal_task_history_state.py',
+    ],
     {
       cwd: resolve(repository, 'backend'),
       env: { ...process.env, PYTHONPATH: '.:..' },

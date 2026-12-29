@@ -22,6 +22,8 @@ use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction, RequestMysql}
 use serde_json::{Value, json};
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
 
+mod edit;
+
 struct Input {
     user_id: i32,
     role: &'static str,
@@ -303,6 +305,17 @@ async fn add_project_member(
         lease.hold(serde_json::to_vec(&view?).map_err(|_| FastApiError::internal())?),
     )
     .content_type("application/json"))
+}
+
+#[brz_http_server::post("/api/v1/projects/:project_id/members",group=project_coordination)]
+async fn add_project_member_alias(
+    #[inject(state)] state: &ProjectState,
+    #[inject(mysql)] mysql: RequestMysql<'_>,
+    project_id: &str,
+    #[auth] principal: TransactionSessionUser,
+    body: Value,
+) -> Result<Response, FastApiError> {
+    add_project_member(state, mysql, project_id, principal, body).await
 }
 
 async fn reload(

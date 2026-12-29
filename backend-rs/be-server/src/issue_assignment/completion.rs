@@ -8,10 +8,14 @@ mod request;
 pub(super) mod tags;
 use super::*;
 use crate::issue_write_schema::json_literal;
+use crate::user_reader::UserByIdReader;
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlRow, MysqlTransaction, MysqlTransactionService};
+use brz_redis::RedisService;
 pub(super) use request::Request;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use wegent_backend_persistence::{
     sql_support::quote_sql_literal,
     transaction_outcome::{Completion, run},
@@ -57,7 +61,9 @@ enum ClaimOutcome {
 }
 
 pub(super) async fn complete(
-    state: &Arc<AppState>,
+    scan: &Arc<QueueScan>,
+    automation: &AutomationGateway,
+    user_reader: &Arc<dyn UserByIdReader>,
     id: &str,
     actor: &UserRow,
     request: Request,
@@ -71,22 +77,23 @@ pub(super) async fn complete(
         assignment,
         refresh,
     } = run(
-        &state.mysql,
-        async |tx| complete_on(tx, state, id, actor, &request, unlocked).await,
+        &scan.queue.mysql,
+        async |tx| complete_on(tx, scan, user_reader, id, actor, &request, unlocked).await,
         FastApiError::internal,
     )
     .await?;
     if let Some(refresh) = refresh {
-        refresh.publish(state).await;
+        refresh.publish(scan).await;
     }
-    let mut item = repository::refresh_on(&mut &state.mysql, id)
+    let mut item = repository::refresh_on(&mut &scan.queue.mysql, id)
         .await
         .map_err(assignment_write_error)?;
     let mut projected = None;
     if let Some(event) = event {
         // Commit expires both mapped entities. Read the event identity again
         // before dispatching it and refresh the Issue after processing.
-        let row: Option<MysqlRow> = state
+        let row: Option<MysqlRow> = scan
+            .queue
             .mysql
             .fetch_optional(
                 format!(
@@ -103,20 +110,26 @@ pub(super) async fn complete(
                 .get_required("loop_items_id")
                 .map_err(assignment_write_error)?;
             let claim = run(
-                &state.mysql,
+                &scan.queue.mysql,
                 async |tx| match wegent_project_scheduler::claim_on(tx, &id).await? {
                     Completion::Commit(event) => Ok(Completion::Commit(ClaimOutcome::Committed(
                         event.map(Box::new),
                     ))),
                     Completion::Rollback(_) => {
-                        let view = TransactionView::new(tx, &state.mysql);
+                        let view = TransactionView::new(tx, &scan.queue.mysql);
                         let snapshot = async {
                             let refreshed = repository::refresh_on(&mut &view, &item.id)
                                 .await
                                 .map_err(assignment_write_error)?;
-                            let response =
-                                completion_view(state, &view, &refreshed, actor.id, &mut access)
-                                    .await?;
+                            let response = completion_view(
+                                scan.queue.redis.as_ref(),
+                                user_reader,
+                                &view,
+                                &refreshed,
+                                actor.id,
+                                &mut access,
+                            )
+                            .await?;
                             Ok::<_, FastApiError>((refreshed, response))
                         }
                         .await;
@@ -136,11 +149,11 @@ pub(super) async fn complete(
                 }
                 Ok(ClaimOutcome::Committed(claimed)) => {
                     if let Some(event) = claimed
-                        && let Err(error) = state.process_claimed_issue(*event).await
+                        && let Err(error) = automation.process_claimed_issue(*event).await
                     {
                         tracing::warn!(%error,"Issue status automation deferred to pending event scan");
                     } else {
-                        item = repository::refresh_on(&mut &state.mysql, &item.id)
+                        item = repository::refresh_on(&mut &scan.queue.mysql, &item.id)
                             .await
                             .map_err(assignment_write_error)?;
                     }
@@ -152,15 +165,25 @@ pub(super) async fn complete(
         }
     }
     if let Some(id_tag) = tag_event {
-        tags::dispatch(state, &id_tag).await;
+        tags::dispatch(automation, &id_tag).await;
         projected = None;
-        item = repository::refresh_on(&mut &state.mysql, id)
+        item = repository::refresh_on(&mut &scan.queue.mysql, id)
             .await
             .map_err(assignment_write_error)?;
     }
     let result = match projected {
         Some(value) => value,
-        None => completion_view(state, &state.mysql, &item, actor.id, &mut access).await?,
+        None => {
+            completion_view(
+                scan.queue.redis.as_ref(),
+                user_reader,
+                &scan.queue.mysql,
+                &item,
+                actor.id,
+                &mut access,
+            )
+            .await?
+        }
     };
     let previous = assignment
         .as_ref()
@@ -168,31 +191,45 @@ pub(super) async fn complete(
     let assigned = assignment.is_some();
     if let Some(effects) = assignment {
         if let Some(notice) = effects.human_notice {
-            crate::issue_notification::deliver(state, vec![notice]);
+            crate::issue_notification::deliver(
+                &scan.queue.mysql,
+                scan.queue.redis.as_ref(),
+                scan.queue.socketio_redis.as_ref(),
+                vec![notice],
+            );
         }
         if let Some(notice) = effects.notification {
-            let state = Arc::clone(state);
-            tokio::spawn(async move {
-                notifications::deliver(&state, notice).await;
-            });
+            notifications::spawn_delivery(&scan.queue, notice);
         }
         if let Some(execution) = effects.queued {
-            crate::background_jobs::robot::wake_after_enqueue(state, execution).await;
+            crate::background_jobs::robot::wake_after_enqueue(&scan.queue, execution).await;
         }
         if let Some((user, agent)) = effects.robot_creator {
-            push::robot_creator(state, &item.cloud_project_id, user, &agent).await;
+            push::robot_creator(
+                scan.queue.redis.as_ref(),
+                scan.queue.socketio_redis.as_ref(),
+                &item.cloud_project_id,
+                user,
+                &agent,
+            )
+            .await;
         }
     }
     if transitioned || assigned {
-        let state = Arc::clone(state);
+        let scan = Arc::clone(scan);
         let assignee = item.assignee_user_id;
         let context = brz_http_server::Context::current();
         tokio::spawn(async move {
             context
                 .scope(async {
-                    push::assignments_changed(&state, [assignee, previous]).await;
+                    push::assignments_changed(
+                        scan.queue.redis.as_ref(),
+                        scan.queue.socketio_redis.as_ref(),
+                        [assignee, previous],
+                    )
+                    .await;
                     if let Err(error) =
-                        crate::background_jobs::robot::consume_queues_background(&state).await
+                        crate::background_jobs::robot::consume_queues_background(&scan).await
                     {
                         tracing::warn!(%error,"failed to refresh queues after completion");
                     }
@@ -204,7 +241,8 @@ pub(super) async fn complete(
 }
 
 async fn completion_view(
-    state: &AppState,
+    redis: Option<&RedisService>,
+    user_reader: &Arc<dyn UserByIdReader>,
     mut mysql: &impl brz_mysql::Mysql,
     item: &TaskSnapshot,
     actor_id: i32,
@@ -232,7 +270,7 @@ async fn completion_view(
     )
     .await
     .map_err(assignment_write_error)?;
-    queue_item_changes(state.redis.clone(), id, recipients, "user_update");
+    queue_item_changes(redis.cloned(), id, recipients, "user_update");
     let project_id = parse_project_id(&item.cloud_project_id)?;
     use wegent_project_coordination::cloud_projects::WORKSPACE_ID_COLUMN;
     access.project = mysql
@@ -246,12 +284,13 @@ async fn completion_view(
         .await
         .map_err(assignment_write_error)?
         .ok_or_else(HttpError::cloud_project_not_found)?;
-    project_response_on(state, mysql, item, &user, access).await
+    project_response_on(user_reader, mysql, item, &user, access).await
 }
 
 async fn select_status_automation(
     tx: &mut MysqlTransactionService,
-    state: &AppState,
+    mysql: &MysqlService,
+    user_reader: &Arc<dyn UserByIdReader>,
     item: &Item,
     actor: &UserRow,
     access: &ItemReadAccess,
@@ -262,8 +301,8 @@ async fn select_status_automation(
     // Both projections belong to the writer's snapshot. A pooled reader
     // would not see the assignment comments flushed before enqueue.
     let view = project_response_on(
-        state,
-        &TransactionView::new(tx, &state.mysql),
+        user_reader,
+        &TransactionView::new(tx, mysql),
         &item.entity,
         actor,
         &view_access,
@@ -388,7 +427,8 @@ async fn enqueue(
 
 async fn complete_on(
     tx: &mut MysqlTransactionService,
-    state: &Arc<AppState>,
+    scan: &QueueScan,
+    user_reader: &Arc<dyn UserByIdReader>,
     id: &str,
     actor: &UserRow,
     request: &Request,
@@ -402,7 +442,16 @@ async fn complete_on(
     let access =
         repository::require_access(&mut &mut *tx, &unlocked, actor.id, Some(&access)).await?;
     let rule = if unlocked.entity.status.as_deref() != Some(request.status.as_str()) {
-        select_status_automation(tx, state, &unlocked, actor, &access, &request.status).await?
+        select_status_automation(
+            tx,
+            &scan.queue.mysql,
+            user_reader,
+            &unlocked,
+            actor,
+            &access,
+            &request.status,
+        )
+        .await?
     } else {
         None
     };
@@ -421,25 +470,8 @@ async fn complete_on(
         .extra
         .get("tags")
         .map(|_| item.metadata["tags"].clone());
-    let mut extra = Vec::new();
-    let mut changed =
-        patch::fields::apply(tx, &mut item, actor.id, &access, &request.extra, &mut extra).await?;
-    if let Some(Some(text)) = content::text_field(&request.extra, "description")? {
-        changed |= item.entity.description.as_deref() != Some(text);
-        extra.push(format!("description={}", quote_sql_literal(text)));
-        item.entity.description = Some(text.to_owned());
-    }
-    if request.extra.get("title").is_some() || request.extra.get("description").is_some() {
-        project_issues::update_change_request_source(
-            &mut item.metadata,
-            "issue",
-            &format!(
-                "{}\n{}",
-                item.entity.title.as_deref().unwrap_or_default(),
-                item.entity.description.as_deref().unwrap_or_default()
-            ),
-        );
-    }
+    let (mut extra, mut changed) =
+        apply_transition_fields(tx, &mut item, actor, &access, request, None).await?;
     let mut assignment = None;
     if request.extra.get("assignee_group_id").is_some()
         || request.extra.get("assignee_user_id").is_some()
@@ -463,7 +495,8 @@ async fn complete_on(
         assignment = Some(
             Box::pin(patch::assignment::apply(
                 tx,
-                state,
+                scan.queue.resource_lookup(),
+                &scan.queue.erp,
                 actor,
                 &item,
                 &access,
@@ -482,13 +515,14 @@ async fn complete_on(
             previous,
             &board_metadata(&access),
         ) {
-        Box::pin(execution::refresh(tx, state, id, actor.id)).await?
+        Box::pin(execution::refresh(tx, scan, id, actor.id)).await?
     } else {
         None
     };
     let tag_event = Box::pin(tags::stage(
         tx,
-        state,
+        &scan.queue.mysql,
+        user_reader,
         id,
         actor,
         &access,
@@ -515,8 +549,8 @@ async fn complete_on(
         .map_err(assignment_write_error)?;
     let access = repository::require_access(&mut &mut *tx, &item, actor.id, Some(&access)).await?;
     let response = project_response_on(
-        state,
-        &TransactionView::new(tx, &state.mysql),
+        user_reader,
+        &TransactionView::new(tx, &scan.queue.mysql),
         &current,
         actor,
         &access,
@@ -551,14 +585,42 @@ async fn complete_on(
     }))
 }
 
-async fn transition(
+async fn apply_transition_fields(
     tx: &mut MysqlTransactionService,
-    item: &Item,
+    item: &mut Item,
     actor: &UserRow,
     access: &ItemReadAccess,
     request: &Request,
-) -> Result<Option<(LoopNodeSchema, cleanup::Pending)>, FastApiError> {
-    transition_with_fields(tx, item, actor, access, request, vec![], false).await
+    schema: Option<&LoopNodeSchema>,
+) -> Result<(Vec<String>, bool), FastApiError> {
+    let mut extra = Vec::new();
+    let mut changed = patch::fields::apply(
+        tx,
+        item,
+        actor.id,
+        access,
+        &request.extra,
+        schema,
+        &mut extra,
+    )
+    .await?;
+    if let Some(Some(text)) = content::text_field(&request.extra, "description")? {
+        changed |= item.entity.description.as_deref() != Some(text);
+        extra.push(format!("description={}", quote_sql_literal(text)));
+        item.entity.description = Some(text.to_owned());
+    }
+    if request.extra.get("title").is_some() || request.extra.get("description").is_some() {
+        project_issues::update_change_request_source(
+            &mut item.metadata,
+            "issue",
+            &format!(
+                "{}\n{}",
+                item.entity.title.as_deref().unwrap_or_default(),
+                item.entity.description.as_deref().unwrap_or_default()
+            ),
+        );
+    }
+    Ok((extra, changed))
 }
 
 async fn transition_with_fields(

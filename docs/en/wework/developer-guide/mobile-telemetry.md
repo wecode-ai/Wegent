@@ -4,7 +4,7 @@ sidebar_position: 18
 
 # Wework Mobile telemetry
 
-Wework Mobile uses the PostHog React Native SDK for anonymous product and stability metrics. Collection is disabled by default. The first launch asks the user to opt in, and the choice can be changed later in **Settings → Privacy → Help improve WeWork**.
+Wework Mobile uses the PostHog React Native SDK for anonymous product and stability metrics. Collection is disabled by default. The first launch asks the user to opt in, and the choice can be changed later in **Settings → General → Privacy → Help improve WeWork**.
 
 ## Architecture
 

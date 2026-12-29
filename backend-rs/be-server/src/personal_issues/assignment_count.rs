@@ -1,6 +1,8 @@
 //! Lightweight badge for outstanding human Issue assignments.
 use super::*;
+use brz_mysql::MysqlService;
 use brz_redis::Redis;
+use brz_redis::RedisService;
 
 #[derive(Deserialize, Default)]
 pub(super) struct CountQuery {
@@ -10,7 +12,7 @@ pub(super) struct CountQuery {
 
 #[brz_http_server::get("/api/v1/me/issue-assignment-count")]
 pub(super) async fn assignment_count(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     query: Query<CountQuery>,
 ) -> Result<Value, FastApiError> {
@@ -23,7 +25,7 @@ pub(super) async fn assignment_count(
         format!("OR issue.cloud_project_id IN (SELECT loop_items_id FROM ({visible}) AS visible)")
     };
     let invited = collaborator_exists("issue.id", "?");
-    let (count,): (i64,) = state.mysql.fetch_one(
+    let (count,): (i64,) = mysql.fetch_one(
         format!(
             "SELECT COUNT(*) AS count FROM loop_items AS issue
              WHERE issue.assignee_user_id=? AND issue.resource_type='task'
@@ -46,7 +48,7 @@ pub(super) async fn assignment_count(
     })
 }
 
-pub(super) async fn invalidate(state: &AppState, user_id: i32) {
+pub(super) async fn invalidate(optional_redis: Option<&RedisService>, user_id: i32) {
     use crate::socketio_emit::SOCKETIO_CHANNEL;
 
     let room = format!("wework-runtime:user:{user_id}");
@@ -59,7 +61,7 @@ pub(super) async fn invalidate(state: &AppState, user_id: i32) {
         &frame,
     )
     .await;
-    if let Some(redis) = &state.redis {
+    if let Some(redis) = optional_redis {
         let message = crate::socketio_emit::emit_message(
             "runtime:event",
             &serde_json::to_string(&json!([frame])).expect("JSON value"),

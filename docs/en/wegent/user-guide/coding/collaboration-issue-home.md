@@ -22,7 +22,7 @@ When a project has no execution environment, the New Issue page and creation dia
 
 ## Web collaboration home
 
-Open **Collaboration → Home** on the web to see **My work**. In **Record issue**, pick the collaboration project and record the Issue. Switching to **Create task** keeps the text and attachments and lets you select an available device workspace and model. Recording opens the Issue details beside the list. In a narrow window, select **Back to issues** to return to the same list. The list defaults to **Needs my action**. You can switch to **Participating** or change its sort and completion filter.
+Open **Collaboration → Home** on the web to see **My work**. In **Record issue**, pick the collaboration project and record the Issue. Switching to **Create task** keeps the text and attachments and lets you select an available device workspace and model. Recording opens the Issue details beside the list. In a narrow window, select **Back to issues** to return to the same list. The list defaults to **Assigned to me**. You can switch to **Participating** or change its sort and completion filter.
 
 ## Create a collaboration project
 

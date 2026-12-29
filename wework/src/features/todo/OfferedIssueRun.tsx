@@ -1,11 +1,7 @@
-import {
-  createAsyncResource,
-  getIdleResourceSnapshot,
-  subscribeIdleResource,
-} from '@wegent/chat-core/async-resource'
+import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ApiError } from '@/api/http'
-import type { AgentRun, IssueAgentOffers } from '@/api/agentResources'
+import type { IssueAgentOffers } from '@/api/agentResources'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
 import { Button } from '@/components/ui/button'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
@@ -16,6 +12,8 @@ import { StandInDeviceSelect } from './StandInDeviceSelect'
 import { StandInModelPicker } from './StandInComposer'
 import { useStandInModels } from './useStandInModels'
 import {
+  observeAgentRun,
+  terminalAgentRun as terminal,
   offeredRunInput,
   selectedIssueOffers,
   type IssueRunSettingsDraft,
@@ -30,10 +28,6 @@ interface Props {
   busy: boolean
   onChange(value: IssueRunSettingsDraft): void
   composer?: { issueId: string; team: number; initialInput: string }
-}
-
-function terminal(run: AgentRun) {
-  return ['completed', 'failed', 'cancelled'].includes(run.status)
 }
 
 const labels = {
@@ -63,33 +57,6 @@ function executionFailure(error: unknown): Failure {
   return 'taskFailed'
 }
 
-function observeRun(
-  key: string,
-  read: (run: string | undefined, signal: AbortSignal) => Promise<AgentRun | null>
-) {
-  // Recover the latest receipt once, then follow only that execution until it settles.
-  let active: string | undefined
-  const receipt = createAsyncResource(key, signal => read(active, signal), {
-    refreshOnSubscribe: true,
-    refreshIntervalMs: 2000,
-    refreshIntervalMode: 'after-settle',
-    refreshEnabled: () => Boolean(active),
-    success: next => {
-      active = next && !terminal(next) ? next.run_id : undefined
-    },
-    failure: () => {
-      active = undefined
-    },
-  })
-  return {
-    ...receipt,
-    follow(run: AgentRun) {
-      active = run.run_id
-      receipt.update(() => run)
-    },
-  }
-}
-
 export function OfferedIssueRun(props: Props) {
   const { offers, local, devices, composer } = props
   const { t } = useTranslation('common')
@@ -111,14 +78,7 @@ export function OfferedIssueRun(props: Props) {
   const issue = composer?.issueId
   const team = composer?.team
   const receipt = useMemo(
-    () =>
-      api && issue && team
-        ? observeRun(issue + ':' + team, (id, signal) =>
-            id
-              ? api.getIssueAgentRun(issue, team, id, signal)
-              : api.latestIssueAgentRun(issue, team, signal)
-          )
-        : undefined,
+    () => (api && issue && team ? observeAgentRun(api, issue, team) : undefined),
     [api, issue, team]
   )
   const state = useSyncExternalStore(

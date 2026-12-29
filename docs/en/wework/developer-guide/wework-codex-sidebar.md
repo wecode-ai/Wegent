@@ -36,7 +36,7 @@ A task UI identity combines the state-owning device with the task ID. Live-list 
 
 New project tasks that have not entered the manual order appear before existing manually ordered tasks; multiple unordered tasks are sorted by their latest activity. Tasks with a manual order continue to follow `sidebarOrder`. This keeps an optimistic task without `sidebarOrder` at the top immediately, then preserves its position after Executor returns the persisted order instead of dropping it to the bottom.
 
-The project list must not depend on the array order of any individual local, cloud, or cached response. Executor derives `projectSidebarOrder` from `project-order`; Wework preserves it in project summaries and the offline cache, then reapplies it after merging runtime work sources. Projects without persisted order keep their relative merge order, while ordered projects do not move because of task activity, request completion timing, or device reconnection.
+Executor derives `projectSidebarOrder` from `project-order`. Wework keeps this field in project summaries and the offline cache. The merge restores saved positions and resolves tied or missing positions by project identity. The desktop sidebar partitions unpinned projects by owner device, resolving device aliases and preserving relative positions within each group. Device names, connection status and task activity do not affect order.
 
 ## Project model
 
@@ -165,6 +165,8 @@ Wework sends semantic mutations such as “move project A before B” or “pin 
 The Executor serializes updates with a device-local file lock, then flushes and atomically replaces the project state. On first access, if the project state file is absent, the Executor imports project fields from `.codex-global-state.json` in the legacy `CODEX_HOME` and replays pending project operations from the Executor home. The published file takes ownership and the legacy files stay intact. An import failure prevents project mutations while the workbench stays open.
 
 The owning device writes its own project state for both local and remote projects. The Backend routes remote requests.
+
+Opening a workspace, saving a project and synchronizing full or incremental batches add new entries at the front. Existing projects keep their relative order until an explicit reorder.
 
 When Wework synchronizes remote-project descriptors into the local Executor, an initial full batch is authoritative for the remote hosts represented in that batch: Executor updates the listed projects and removes stale projects for those hosts, including their order, pin, appearance, and task-assignment metadata. Subsequent incremental updates with `incremental: true` update only changed projects while keeping existing `project-order` positions, and remove only explicitly listed `removedProjectIds` or confirmed deleted hosts (`removedHostIds`), preserving unchanged sibling projects on the same device. Hosts absent from the batch remain unchanged, and an empty batch does not clear remote projects, preventing a temporarily incomplete local view from deleting offline-device state.
 

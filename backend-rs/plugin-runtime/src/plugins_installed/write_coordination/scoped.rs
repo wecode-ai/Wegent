@@ -354,10 +354,14 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         revisions: Vec<PluginRevision>,
     ) -> MysqlResult<()> {
         self.verify_owned().await?;
-        // `_guard_flush` updates each dirty row by its expected identity; the
-        // source never re-reads the row before the write-revision CAS.
+        // All revision CAS writes share one transaction. Fence the entire batch
+        // before and after the writes so a lost lease rolls back every row
+        // without reading every Redis token again for each installation.
         for expected in &revisions {
-            self.commit_plugin_revision(tx, expected).await?;
+            self.advance_plugin_revision(tx, expected).await?;
+        }
+        if !revisions.is_empty() {
+            self.verify_owned().await?;
         }
         Ok(())
     }
@@ -541,17 +545,7 @@ pub(in crate::plugins_installed) async fn installation_scope<T: MysqlTransaction
                 .await?,
             );
         }
-        if rows.is_empty() && ids.is_empty() {
-            // SQLAlchemy renders an empty `IN` expansion as this always-false
-            // predicate instead of omitting the statement.
-            tx.fetch_all::<_, _, InstallationId>(
-                format!("{ids_query} AND kinds.id IN (NULL) AND (1 != 1)"),
-                (),
-            )
-            .await?
-        } else {
-            rows
-        }
+        rows
     } else {
         tx.fetch_all(ids_query, ()).await?
     };

@@ -116,7 +116,7 @@ async fn remote_sync_process(control_address: &str) -> anyhow::Result<()> {
     }
     let (runtime, workers) = SocketRuntime::new();
     runtime
-        .install(state.clone(), &server, workers)
+        .install(&state, &server, workers)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?.to_string();

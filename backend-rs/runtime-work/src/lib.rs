@@ -30,6 +30,7 @@ mod runtime_settings;
 mod runtime_transcript_search;
 mod runtime_work;
 mod runtime_work_goal;
+mod runtime_work_guidance;
 mod runtime_work_http;
 pub use runtime_work_http::ContinuationContext;
 mod runtime_work_im_notification_sessions;
@@ -41,6 +42,7 @@ mod runtime_work_transcript_access;
 mod runtime_work_transcript_request;
 mod runtime_work_transcript_response;
 mod runtime_work_transcript_transfer;
+mod workspace_open;
 mod workspace_prepare;
 
 pub use mcp_app_ownership::Ownership;
@@ -141,13 +143,4 @@ pub fn routes(
     brz_http_server::handlers!(state = state)
 }
 
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_http_apis::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_http_apis);

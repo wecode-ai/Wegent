@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Durable external assistant messages and their executor delivery inbox.
+use crate::config::AuthConfig;
+use crate::socketio_rpc::SocketIoRpc;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
+use std::sync::Arc;
 use std::time::Duration;
 
 use brz_http_server::{Query, Response, StatusCode};
@@ -14,7 +19,7 @@ use wegent_responses_api::auth::ResponsesUser;
 
 use crate::{
     auth::RuntimeAccount, background_jobs::project::runtime_rpc, http_compat::FastApiError,
-    stand_in_account, state::AppState,
+    stand_in_account,
 };
 
 const INBOX_KIND: &str = "assistant_message_inbox";
@@ -80,12 +85,15 @@ struct ResolvedDevice {
 /// named by `wegent-username` (or the `wg-key#username` form).
 #[brz_http_server::post("/api/v1/assistant-messages")]
 async fn create_assistant_message(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mut mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
     #[auth] user: ResponsesUser,
     #[header("authorization")] authorization: Option<&str>,
     body: CreateAssistantMessage,
 ) -> Result<Response, FastApiError> {
-    if wegent_identity::task_token::verify(&state.auth, authorization).is_some() {
+    if wegent_identity::task_token::verify(auth_config, authorization).is_some() {
         return Err(FastApiError::unauthorized(
             "Task tokens cannot post assistant messages",
         ));
@@ -99,23 +107,26 @@ async fn create_assistant_message(
             .map_err(|_| FastApiError::internal())?,
     };
     let target = event_target(body.role_id.as_deref(), &body.conversation_scope);
-    if let Some(existing) = read_event_on(&mut &state.mysql, user_id, &target, &client_message_id)
+    if let Some(existing) = read_event_on(&mut mysql, user_id, &target, &client_message_id)
         .await
         .map_err(internal)?
     {
         let mut status = existing.status.clone();
         if status != "delivered" {
-            match deliver(state, user_id, &existing.payload.0).await {
+            match deliver(
+                mysql,
+                redis.as_ref(),
+                socketio_rpc,
+                user_id,
+                &existing.payload.0,
+            )
+            .await
+            {
                 Ok(_) => {
                     if let Some(device) = existing.payload.0["runtimeDeviceId"].as_str()
-                        && mark_delivered_on(
-                            &mut &state.mysql,
-                            user_id,
-                            existing.sequence,
-                            Some(device),
-                        )
-                        .await
-                        .map_err(internal)?
+                        && mark_delivered_on(&mut mysql, user_id, existing.sequence, Some(device))
+                            .await
+                            .map_err(internal)?
                     {
                         status = "delivered".into();
                     }
@@ -137,12 +148,12 @@ async fn create_assistant_message(
         );
     }
     let role = body.role_id.as_deref();
-    let role_device = stand_in_account::role_device(&state.mysql, user_id, role)
+    let role_device = stand_in_account::role_device(mysql, user_id, role)
         .await
         .map_err(internal)?
         .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Assistant role not found"))?;
     let device = resolve_device(
-        state,
+        mysql,
         user_id,
         body.device_id
             .as_deref()
@@ -162,8 +173,7 @@ async fn create_assistant_message(
         "apiKeyName":api_key_name,
         "createdAt":Utc::now().timestamp_millis()
     });
-    let enqueued = state
-        .mysql
+    let enqueued = mysql
         .with_transaction(async |tx| {
             enqueue_on(tx, user_id, &target, &client_message_id, payload.clone()).await
         })
@@ -171,10 +181,18 @@ async fn create_assistant_message(
         .map_err(internal)?;
     let mut status = enqueued.status.clone();
     if status != "delivered" {
-        match deliver(state, user_id, &enqueued.payload).await {
+        match deliver(
+            mysql,
+            redis.as_ref(),
+            socketio_rpc,
+            user_id,
+            &enqueued.payload,
+        )
+        .await
+        {
             Ok(_) => {
                 if mark_delivered_on(
-                    &mut &state.mysql,
+                    &mut mysql,
                     user_id,
                     enqueued.sequence,
                     Some(&device.runtime_device_id),
@@ -248,7 +266,7 @@ fn accepted_response(
 
 #[brz_http_server::get("/api/v1/assistant-messages")]
 async fn list_assistant_messages(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mut mysql: &MysqlService,
     #[auth] user: RuntimeAccount,
     query: Query<ListQuery>,
 ) -> Result<Value, FastApiError> {
@@ -260,7 +278,7 @@ async fn list_assistant_messages(
         }])));
     }
     read_inbox_on(
-        &mut &state.mysql,
+        &mut mysql,
         i64::from(user.id),
         query.after,
         query
@@ -274,7 +292,7 @@ async fn list_assistant_messages(
 
 #[brz_http_server::post("/api/v1/assistant-messages/ack")]
 async fn ack_assistant_message(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mut mysql: &MysqlService,
     #[auth] user: RuntimeAccount,
     body: AckMessage,
 ) -> Result<Value, FastApiError> {
@@ -286,7 +304,7 @@ async fn ack_assistant_message(
         }])));
     }
     let acknowledged = mark_delivered_on(
-        &mut &state.mysql,
+        &mut mysql,
         i64::from(user.id),
         body.sequence,
         body.device_id
@@ -382,21 +400,21 @@ fn normalized_source(source: &Value) -> Value {
 }
 
 async fn resolve_device(
-    state: &AppState,
+    mysql: &MysqlService,
     user: i64,
     requested: Option<&str>,
     configured: Option<&str>,
 ) -> Result<ResolvedDevice, FastApiError> {
     let requested_provided = requested.is_some();
     let configured_provided = configured.is_some();
-    let requested = resolve_device_route(state, user, requested).await?;
+    let requested = resolve_device_route(mysql, user, requested).await?;
     if requested_provided && requested.is_none() {
         return Err(FastApiError::detail(
             StatusCode::NOT_FOUND,
             "Device not found or access denied",
         ));
     }
-    let configured = resolve_device_route(state, user, configured).await?;
+    let configured = resolve_device_route(mysql, user, configured).await?;
     match (requested, configured) {
         (Some(requested), Some(configured))
             if requested.runtime_device_id != configured.runtime_device_id =>
@@ -420,14 +438,14 @@ async fn resolve_device(
 }
 
 async fn resolve_device_route(
-    state: &AppState,
+    mysql: &MysqlService,
     user: i64,
     alias: Option<&str>,
 ) -> Result<Option<ResolvedDevice>, FastApiError> {
     let Some(alias) = alias else {
         return Ok(None);
     };
-    let route = crate::device_identity::resolve_runtime_route_identity(&state.mysql, user, alias)
+    let route = crate::device_identity::resolve_runtime_route_identity(mysql, user, alias)
         .await
         .map_err(|error| {
             tracing::error!(%error, "Assistant message device route read failed");
@@ -442,7 +460,13 @@ async fn resolve_device_route(
     }))
 }
 
-async fn deliver(state: &AppState, user: i64, payload: &Value) -> anyhow::Result<Value> {
+async fn deliver(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    user: i64,
+    payload: &Value,
+) -> anyhow::Result<Value> {
     let device = payload["runtimeDeviceId"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("Assistant message device is missing"))?;
@@ -455,7 +479,9 @@ async fn deliver(state: &AppState, user: i64, payload: &Value) -> anyhow::Result
         "source":payload["source"]
     });
     let result = runtime_rpc::call(
-        state,
+        mysql,
+        redis,
+        socketio_rpc,
         user,
         device,
         "runtime.stand_in.assistant_message",

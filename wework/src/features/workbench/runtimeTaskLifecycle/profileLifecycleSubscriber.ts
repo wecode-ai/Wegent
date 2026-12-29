@@ -1,7 +1,4 @@
-import {
-  logRuntimeTaskCreateStage,
-  runtimeSubscriberSources,
-} from '@/lib/runtime-create-diagnostics'
+import { logSlowRuntimeSubscriber } from '@/lib/runtime-create-diagnostics'
 
 export function createLifecycleProfiler<Args extends unknown[]>() {
   type Subscriber = (...args: Args) => void
@@ -17,14 +14,12 @@ export function createLifecycleProfiler<Args extends unknown[]>() {
     const notify = (...args: Args) => {
       const startedAt = performance.now()
       listener(...args)
-      const durationMs = performance.now() - startedAt
-      if (durationMs >= 16) {
-        logRuntimeTaskCreateStage('runtime-slow-lifecycle-subscriber', {
-          startedAt,
-          durationMs,
-          sources: runtimeSubscriberSources(registration),
-        })
-      }
+      logSlowRuntimeSubscriber(
+        'runtime-slow-lifecycle-subscriber',
+        registration,
+        startedAt,
+        performance.now() - startedAt
+      )
     }
     profiled.set(listener, notify)
     return notify

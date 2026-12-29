@@ -12,6 +12,10 @@ import { FileChangesView } from './FileChangesView'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
+vi.mock('react-native-reanimated', () => ({
+  default: { View: 'AnimatedView' },
+  ZoomIn: { duration: () => ({ withInitialValues: () => ({}) }) },
+}))
 vi.mock('../LiquidGlass', () => ({
   LiquidGlassButton: 'GlassButton',
   LiquidGlassSurface: 'GlassSurface',
@@ -40,7 +44,9 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-keyboard-controller', () => ({
   KeyboardAvoidingView: 'KeyboardAvoidingView',
 }))
+vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: 'SafeAreaView' }))
 vi.mock('react-native-paper', () => ({
+  Portal: 'Portal',
   ActivityIndicator: 'ActivityIndicator',
   Text: 'Text',
   Menu: Object.assign(
@@ -214,6 +220,23 @@ describe('FileChangesView', () => {
     await act(() => element('file-preview-close')!.props.onPress())
     expect(onFiles).toHaveBeenCalledOnce()
     expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('dismisses the project menu without changing mode and reopens on the current selection', async () => {
+    await render()
+    for (const dismiss of [true, false]) {
+      await act(() => element('file-preview-more')!.props.onPress())
+      expect(element('file-preview-full-path')!.props.children).toBe(target.path)
+      expect(element('files-changes-mode-unstaged')!.props.accessibilityState.checked).toBe(true)
+      if (dismiss) {
+        await act(() => element('file-menu-dismiss')!.props.onPress())
+        expect(onSelectionChange).not.toHaveBeenCalled()
+      } else {
+        await act(() => element('files-changes-mode-branch')!.props.onPress())
+        expect(onSelectionChange).toHaveBeenCalledExactlyOnceWith({ mode: 'branch' })
+      }
+      expect(element('file-title-menu')).toBeUndefined()
+    }
   })
 
   it.each(['branch', 'unstaged', 'staged', 'commit'] as const)(

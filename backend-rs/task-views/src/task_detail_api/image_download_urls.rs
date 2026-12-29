@@ -15,8 +15,9 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 
 use brz_json::raw_json;
-use wegent_attachment_links::{build_public_attachment_download_url, public_base_url};
+use wegent_attachment_links::build_public_attachment_download_url;
 use wegent_backend_config::AuthConfig;
+use wegent_backend_config::public_base_url;
 
 /// `IMAGE_DOWNLOAD_URL_EXPIRES_SECONDS`.
 const IMAGE_DOWNLOAD_URL_EXPIRES_SECONDS: i64 = 3600;

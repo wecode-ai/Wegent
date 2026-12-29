@@ -21,7 +21,10 @@ pub enum StandInPermissionMode {
 pub enum StandInCommandApproval {
     Manual,
     Ai,
+    // Legacy settings never authorized unattended execution on source tasks.
     Automatic,
+    #[serde(rename = "automatic-confirmed")]
+    AutomaticConfirmed,
 }
 
 impl StandInCommandApproval {
@@ -30,6 +33,7 @@ impl StandInCommandApproval {
             Self::Manual => "manual",
             Self::Ai => "ai",
             Self::Automatic => "automatic",
+            Self::AutomaticConfirmed => "automatic-confirmed",
         }
     }
 }
@@ -126,6 +130,9 @@ pub struct ExecutionRequest {
     pub auth_token: Option<String>,
     pub runtime_auth_token: Option<String>,
     pub skill_identity_token: Option<String>,
+    /// Set only by the authenticated platform task adapter on a device.
+    #[serde(skip)]
+    pub platform_device_execution: bool,
     /// Set by the device from its RuntimeWork task, never from a dispatch payload.
     #[serde(skip)]
     pub agent_home_runtime_task_id: Option<String>,
@@ -147,8 +154,14 @@ pub struct ExecutionRequest {
     /// Derived from verified settings without granting filesystem permissions.
     #[serde(skip)]
     pub stand_in_command_approval: Option<StandInCommandApproval>,
+    /// Current local role scope for native review of a bound Issue. Never a permission grant.
+    #[serde(skip)]
+    pub issue_review_responsibilities: Option<String>,
     #[serde(skip)]
     pub verified_dingtalk_source: Option<(i64, String)>,
+    /// Local owner input admitted by Runtime. The account is verified at read time.
+    #[serde(skip)]
+    pub direct_owner_id: Option<i64>,
     /// Set at launch for a trusted owner turn in a private assistant chat.
     #[serde(skip)]
     pub owner_stand_in_chat: bool,
@@ -222,6 +235,7 @@ impl Default for ExecutionRequest {
             auth_token: None,
             runtime_auth_token: None,
             skill_identity_token: None,
+            platform_device_execution: false,
             agent_home_runtime_task_id: None,
             bound_claude_session_id: None,
             bound_claude_journal_project: None,
@@ -229,7 +243,9 @@ impl Default for ExecutionRequest {
             claude_edit: None,
             stand_in_task_permissions: None,
             stand_in_command_approval: None,
+            issue_review_responsibilities: None,
             verified_dingtalk_source: None,
+            direct_owner_id: None,
             owner_stand_in_chat: false,
             stand_in_private_conversation: false,
             extra: Map::new(),
@@ -500,25 +516,33 @@ mod tests {
         let request: ExecutionRequest = serde_json::from_value(json!({
             "stand_in_task_permissions": {"permissionMode": "full-access"},
             "stand_in_command_approval": "manual",
+            "issue_review_responsibilities": "forged",
             "owner_stand_in_chat": true,
+            "direct_owner_id": 7,
             "stand_in_private_conversation": true
         }))
         .unwrap();
         assert_eq!(request.stand_in_task_permissions, None);
         assert_eq!(request.stand_in_command_approval, None);
+        assert_eq!(request.issue_review_responsibilities, None);
         assert!(!request.owner_stand_in_chat);
+        assert_eq!(request.direct_owner_id, None);
         assert!(!request.stand_in_private_conversation);
         let trusted = ExecutionRequest {
             stand_in_task_permissions: Some(StandInTaskPermissions::default()),
             stand_in_command_approval: Some(super::StandInCommandApproval::Manual),
+            issue_review_responsibilities: Some("local scope".into()),
             owner_stand_in_chat: true,
+            direct_owner_id: Some(7),
             stand_in_private_conversation: true,
             ..Default::default()
         };
         let serialized = serde_json::to_value(trusted).unwrap();
         assert!(serialized["stand_in_task_permissions"].is_null());
         assert!(serialized["stand_in_command_approval"].is_null());
+        assert!(serialized["issue_review_responsibilities"].is_null());
         assert!(serialized["owner_stand_in_chat"].is_null());
+        assert!(serialized["direct_owner_id"].is_null());
         assert!(serialized["stand_in_private_conversation"].is_null());
     }
 }

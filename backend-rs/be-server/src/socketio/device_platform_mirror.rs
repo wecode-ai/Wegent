@@ -4,8 +4,9 @@
 
 //! Select the business event producer from the persisted platform dispatch.
 
-use crate::state::AppState;
+use crate::task_store::TaskStore;
 use serde_json::Value;
+use std::sync::Arc;
 
 #[derive(Debug, PartialEq)]
 struct ProjectionBinding {
@@ -89,7 +90,7 @@ impl VerifiedMirror {
 /// A marked frame is a display copy of a dispatched platform turn. Unmarked
 /// frames (including older protocols) retain their native Runtime behavior.
 pub(crate) async fn platform_mirror(
-    state: &AppState,
+    task_store: &Arc<dyn TaskStore>,
     session: &super::super::session::SessionSnapshot,
     payload: &Value,
     cache: Option<&MirrorCache>,
@@ -108,16 +109,14 @@ pub(crate) async fn platform_mirror(
         return Ok(true);
     }
     let (task, subtask) = (binding.task, binding.subtask);
-    let row = state
-        .task_store
+    let row = task_store
         .streaming_subtask_by_id(subtask)
         .await?
         .ok_or("unknown projection subtask")?;
     if !binding.matches_dispatch(row.task_id, row.executor_name.as_deref(), &session.device) {
         return Err("projection dispatch device mismatch".into());
     }
-    let parent = state
-        .task_store
+    let parent = task_store
         .get_active_task_owned(task, session.user_id.try_into()?)
         .await?
         .ok_or("projection task owner mismatch")?;
@@ -225,28 +224,34 @@ mod tests {
         let mut payload = json!({"taskId":"local", "localTaskId":"local", "status":"completed",
             "event_type":"response.completed", "data":{"value":"finished"},
             "source":{"source":"platform_projection","task_id":32,"subtask_id":93,"execution_attempt_id":"retry"}});
+        let projection = super::super::Projection {
+            mysql: &app.mysql,
+            redis: app.redis.as_ref(),
+            task_store: &app.task_store,
+            recipient: app.issue_im_recipient.as_deref(),
+        };
         let frame = json!({"event":"response.completed","payload":payload});
         assert_eq!(
             super::super::forward(
-                &app,
+                projection,
                 &runtime,
                 &session,
-                frame.as_object().unwrap(),
-                &MirrorCache::default()
+                frame.as_object().unwrap().clone(),
+                Arc::new(super::super::EventStream::default()).enter()
             )
             .await
             .unwrap(),
             json!({"success":true})
         );
         assert_eq!(
-            device_runtime_tasks::updated(&app, &runtime, &session, &payload)
+            device_runtime_tasks::updated(projection, &runtime, &session, &payload)
                 .await
                 .unwrap(),
             json!({"success":true,"notified":0})
         );
         payload["source"]["execution_attempt_id"] = json!("stale");
         assert!(
-            platform_mirror(&app, &session, &payload, None)
+            platform_mirror(&app.task_store, &session, &payload, None)
                 .await
                 .is_err()
         );

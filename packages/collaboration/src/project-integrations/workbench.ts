@@ -118,15 +118,24 @@ function advances(current: unknown, change: DocumentChange) {
 export async function saveDocuments(
   session: Pick<ReturnType<typeof sessionData>, 'put' | 'separateSnapshot'> | undefined,
   plan: Pick<Plan, 'data' | 'incomplete'>,
-  report?: Pick<RunReport, 'records'>
+  report?: Pick<RunReport, 'records'>,
+  issues: readonly { key: string; issueId?: string }[] = []
 ) {
   // A claim checks its output's existence on the next attempt. A partial
   // snapshot there would suppress the retry, even with a failed cursor.
   if (plan.incomplete && session)
     for (const change of plan.data) requireValue(session.separateSnapshot(change), 'invalidOutput')
+  let ids: Map<string, string | undefined> | undefined
   for (const change of plan.data) {
     requireValue(session, 'permission')
-    if ((await session.put(change)) && report) report.records++
+    let document = change
+    if (change.issueKey !== undefined) {
+      ids ??= new Map(issues.map(item => [item.key, item.issueId]))
+      const issueId = ids.get(change.issueKey)
+      requireValue(issueId && record(change.value), 'invalidOutput')
+      document = { ...change, value: { ...change.value, issueId } }
+    }
+    if ((await session.put(document)) && report) report.records++
   }
   // The caller releases claims as failed and keeps the previous checkpoint.
   if (plan.incomplete) throw new IntegrationError(plan.incomplete)

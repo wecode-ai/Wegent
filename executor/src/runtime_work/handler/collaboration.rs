@@ -12,11 +12,14 @@ use crate::task_runtime::{
 
 #[path = "collaboration_manager.rs"]
 mod manager;
+#[path = "collaboration_recovery.rs"]
+mod recovery;
 #[cfg(test)]
 use manager::{
     apply_fresh_cloud_manager_profiles, fresh_cloud_manager_payload, fresh_cloud_manager_task_id,
     fresh_cloud_manager_task_started,
 };
+use recovery::Stage;
 
 use crate::runtime_work::store::collaboration_rounds::KEY as CLOUD_COLLABORATION_ROUND_KEY;
 
@@ -205,6 +208,7 @@ impl RuntimeWorkRpcHandler {
             self.run_legacy_round(&command).await
         };
         match outcomes {
+            _ if self.ensure_current_round(&command).is_err() => {}
             Ok(outcomes) => {
                 log_executor_event(
                     "cloud collaboration round outcomes ready",
@@ -214,6 +218,9 @@ impl RuntimeWorkRpcHandler {
                     ],
                 );
                 if let Err(error) = self.launch_fresh_cloud_manager(&command, outcomes).await {
+                    if self.ensure_current_round(&command).is_ok() {
+                        self.report_round_blocked(&command, Stage::Continuation, false);
+                    }
                     log_executor_event(
                         "fresh cloud collaboration manager launch failed",
                         &[
@@ -225,6 +232,7 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             Err(error) => {
+                self.report_round_blocked(&command, Stage::Outcomes, false);
                 log_executor_event(
                     "cloud collaboration round wait failed",
                     &[
@@ -239,35 +247,6 @@ impl RuntimeWorkRpcHandler {
             .lock()
             .expect("collaboration round registry lock should not be poisoned")
             .remove(&key);
-    }
-
-    async fn wait_for_server_round(
-        &self,
-        command: &CloudCollaborationRoundCommand,
-    ) -> Result<Vec<Value>, String> {
-        let query = json!({
-            "loop_item_id": command.item_id,
-            "human_assignment_ids": command.human_assignment_ids,
-            "dispatch_id": command.dispatch_id,
-            "round_id": command.round_id,
-            "execution_ids": command.assignments.iter().filter_map(|a| a["execution_id"].as_i64()).collect::<Vec<_>>(),
-        });
-        loop {
-            match self
-                .backend_assignment_outcomes(&command.project_id, &query)
-                .await
-            {
-                Ok(outcomes) if cloud_collaboration_round_is_complete(command, &outcomes) => {
-                    return Ok(outcomes);
-                }
-                Ok(_) => {}
-                Err(error) => log_executor_event(
-                    "cloud collaboration status unavailable",
-                    &[("error", error)],
-                ),
-            }
-            sleep(CLOUD_COLLABORATION_POLL_INTERVAL).await;
-        }
     }
 
     async fn run_legacy_round(
@@ -556,7 +535,7 @@ impl RuntimeWorkRpcHandler {
                             &[
                                 ("dispatch_id", command.dispatch_id.clone()),
                                 ("round_id", command.round_id.clone()),
-                                ("error", error),
+                                ("error", error.message),
                             ],
                         );
                         sleep(CLOUD_COLLABORATION_POLL_INTERVAL).await;
@@ -620,6 +599,7 @@ impl RuntimeWorkRpcHandler {
                 ),
             )?)
             .bearer_auth(&connection.auth_token)
+            .timeout(Duration::from_secs(30))
             .json(payload)
             .send()
             .await
@@ -628,11 +608,8 @@ impl RuntimeWorkRpcHandler {
         if response_status.is_success() {
             return Ok(response);
         }
-        let body = response.text().await.unwrap_or_default();
         Err(CollaborationReportError {
-            message: format!(
-                "Collaboration assignment status report failed ({response_status}): {body}"
-            ),
+            message: format!("Collaboration assignment status report failed ({response_status})"),
             retryable: !response_status.is_client_error()
                 || matches!(response_status.as_u16(), 408 | 429),
         })
@@ -724,7 +701,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         project_id: &str,
         query: &Value,
-    ) -> Result<Vec<Value>, String> {
+    ) -> Result<Vec<Value>, CollaborationReportError> {
         let connection = self
             .backend_connection_snapshot()
             .map_err(|error| error.message)?
@@ -738,15 +715,17 @@ impl RuntimeWorkRpcHandler {
                 &format!("/api/v1/cloud-projects/{project_id}/executions/statuses"),
             )?)
             .bearer_auth(&connection.auth_token)
+            .timeout(Duration::from_secs(30))
             .json(query)
             .send()
             .await
             .map_err(|error| error.to_string())?;
         let status = response.status();
         if !status.is_success() {
-            return Err(format!(
-                "Collaboration human assignment status request failed ({status})"
-            ));
+            return Err(CollaborationReportError {
+                message: format!("Collaboration assignment status request failed ({status})"),
+                retryable: !status.is_client_error() || matches!(status.as_u16(), 408 | 429),
+            });
         }
         response
             .json::<Value>()
@@ -755,7 +734,11 @@ impl RuntimeWorkRpcHandler {
             .get("items")
             .and_then(Value::as_array)
             .cloned()
-            .ok_or_else(|| "Collaboration human assignment response is invalid".to_owned())
+            .ok_or_else(|| {
+                "Collaboration assignment response is invalid"
+                    .to_owned()
+                    .into()
+            })
     }
 }
 

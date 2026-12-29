@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { waitForValue } from './wait.mjs'
+import { assertWorkbenchLauncher } from './workbench-navigation.mjs'
 
 const PRIMARY = process.platform === 'win32' ? 'Control' : 'Meta'
 const NATIVE_PRIMARY = process.platform === 'darwin' ? 'Meta' : 'Control'
@@ -234,18 +235,84 @@ export async function verifyEmptyConversationFind(control, composerSelector, res
   assert.equal(await control.command('getValue', composerSelector), draft)
 }
 
+// The rail owns the sidebar toggle. Pane controls hidden by the unified header
+// still exist in the DOM while the sidebar is collapsed.
+const rail = '[data-testid="workspace-rail-header"]'
+const railToggle = id => `${rail} [data-testid="${id}"]`
+
+async function assertCollapsedConversationToolbar(control) {
+  const header = '[data-testid="workbench-main-header"]:not([inert] *, [aria-hidden="true"] *)'
+  const buttons = [
+    'conversation-project-button',
+    'toggle-bottom-workspace-panel-button',
+    'toggle-right-workspace-panel-button',
+  ]
+  const toggle = railToggle('expand-sidebar-button')
+  const selectors = [
+    toggle,
+    `${toggle} svg`,
+    railToggle('workbench-launcher'),
+    '[data-testid="workspace-tab-strip-container"] [data-testid="workspace-tab-add"]',
+    header,
+  ]
+  for (const id of buttons) {
+    const button = `${header} [data-testid="${id}"]`
+    selectors.push(button, `${button} svg`)
+  }
+  selectors.push(
+    '[data-testid="titlebar-notifications"] [data-testid="wework-notifications-button"]'
+  )
+  const boxes = JSON.parse(await control.command('getElementMetrics', selectors.join(', ')))
+  assert.equal(boxes.length, selectors.length, 'Expected a single collapsed project toolbar')
+  const [
+    expand,
+    expandIcon,
+    launcher,
+    addTab,
+    bar,
+    folder,
+    folderIcon,
+    bottom,
+    bottomIcon,
+    right,
+    rightIcon,
+    bell,
+  ] = boxes
+  for (const target of [expand, addTab, folder, bottom, right]) {
+    assert.equal(target.width, 28, 'Toolbar buttons must be 28px wide')
+    assert.equal(target.height, 28, 'Toolbar buttons must be 28px tall')
+  }
+  assert.equal(expandIcon.left - expand.left, 6, 'Center the sidebar icon in its target')
+  assert.equal(folderIcon.left - folder.left, 6, 'Center the project icon in its target')
+  assert.equal(expandIcon.top, folderIcon.top, 'Align sidebar and project icons on one row')
+  assertWorkbenchLauncher(launcher, expand, addTab)
+  assert.equal(addTab.top, expand.top, 'Center New tab on the collapsed toolbar')
+  assert.ok(
+    addTab.hitTestVisible && addTab.right <= bar.left,
+    'Keep New tab clear of the project header'
+  )
+  assert.ok(folder.left >= expand.right + 4, 'Separate the project target from the sidebar toggle')
+  assert.ok(right.right + 4 <= bell.left, 'Keep panel controls clear of notifications')
+  assert.equal(folderIcon.left - bar.left, 8, 'Inset the project icon in the collapsed pane header')
+  assert.equal(right.left - bottom.right, 4, 'Separate panel toggles by 4px')
+  assert.equal(rightIcon.left - bottomIcon.right, 16, 'Keep 16px between peer icons')
+  assert.equal(bar.right - rightIcon.right, 12, 'Inset the last panel icon by 12px')
+}
+
 export async function verifyConversationShortcuts(control, composerSelector, searchQuery) {
   const originalDraft = await control.command('getValue', composerSelector)
   await control.command('fill', composerSelector, { value: DRAFT })
 
   const collapsed =
-    Number(await control.command('getElementCount', '[data-testid="expand-sidebar-button"]')) > 0
+    Number(await control.command('getElementCount', railToggle('expand-sidebar-button'))) > 0
   const toggledSidebar = collapsed ? 'collapse-sidebar-button' : 'expand-sidebar-button'
   const restoredSidebar = collapsed ? 'expand-sidebar-button' : 'collapse-sidebar-button'
   await control.command('nativePress', composerSelector, { key: `${PRIMARY}+B` })
-  await control.command('waitFor', `[data-testid="${toggledSidebar}"]`)
+  await control.command('waitFor', railToggle(toggledSidebar))
+  if (!collapsed) await assertCollapsedConversationToolbar(control)
   await control.command('nativePress', composerSelector, { key: `${PRIMARY}+B` })
-  await control.command('waitFor', `[data-testid="${restoredSidebar}"]`)
+  await control.command('waitFor', railToggle(restoredSidebar))
+  if (collapsed) await assertCollapsedConversationToolbar(control)
 
   await control.command('nativePress', composerSelector, { key: 'Control+Shift+M' })
   await control.command('waitFor', '[data-testid="model-selector-menu"]')

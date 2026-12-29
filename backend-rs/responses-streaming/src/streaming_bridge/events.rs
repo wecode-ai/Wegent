@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use brz_http_server::Bytes;
 use serde_json::{Map, Value, json};
 
+use super::super::response_object::ResponseObject;
 use super::super::streaming::format_sse_event;
 
 /// One reasoning summary segment (`create_streaming_response`).
@@ -66,10 +67,7 @@ pub(super) enum Chunk {
 
 /// `create_streaming_response`'s response-side state machine.
 pub(super) struct ResponseState {
-    response_id: String,
-    model: String,
-    created_at: i64,
-    previous_response_id: Option<String>,
+    response: ResponseObject,
     sequence_number: i64,
     message_id: String,
     accumulated_text: String,
@@ -87,17 +85,9 @@ pub(super) struct ResponseState {
 }
 
 impl ResponseState {
-    pub(super) fn new(
-        response_id: String,
-        model: String,
-        created_at: i64,
-        previous: Option<String>,
-    ) -> Self {
+    pub(super) fn new(response: ResponseObject) -> Self {
         Self {
-            response_id,
-            model,
-            created_at,
-            previous_response_id: previous,
+            response,
             sequence_number: 2,
             message_id: message_id(),
             accumulated_text: String::new(),
@@ -193,7 +183,7 @@ impl ResponseState {
                     queue,
                     vec![
                         ("type", json!("response.output_item.added")),
-                        ("response_id", json!(self.response_id)),
+                        ("response_id", json!(self.response.id)),
                         ("output_index", json!(index)),
                         ("sequence_number", self.sequence()),
                         ("item", item),
@@ -219,7 +209,7 @@ impl ResponseState {
                     queue,
                     vec![
                         ("type", json!("response.function_call_arguments.done")),
-                        ("response_id", json!(self.response_id)),
+                        ("response_id", json!(self.response.id)),
                         ("item_id", json!(call_id)),
                         ("call_id", json!(call_id)),
                         ("output_index", json!(index)),
@@ -231,7 +221,7 @@ impl ResponseState {
                     queue,
                     vec![
                         ("type", json!("response.output_item.done")),
-                        ("response_id", json!(self.response_id)),
+                        ("response_id", json!(self.response.id)),
                         ("output_index", json!(index)),
                         ("sequence_number", self.sequence()),
                         ("item", item),
@@ -250,7 +240,7 @@ impl ResponseState {
                     queue,
                     vec![
                         ("type", json!("response.output_item.added")),
-                        ("response_id", json!(self.response_id)),
+                        ("response_id", json!(self.response.id)),
                         ("output_index", json!(index)),
                         ("sequence_number", self.sequence()),
                         ("item", item),
@@ -271,7 +261,7 @@ impl ResponseState {
                     queue,
                     vec![
                         ("type", json!("response.output_item.done")),
-                        ("response_id", json!(self.response_id)),
+                        ("response_id", json!(self.response.id)),
                         ("output_index", json!(index)),
                         ("sequence_number", self.sequence()),
                         ("item", item),
@@ -296,7 +286,7 @@ impl ResponseState {
                     queue,
                     vec![
                         ("type", json!("response.output_item.added")),
-                        ("response_id", json!(self.response_id)),
+                        ("response_id", json!(self.response.id)),
                         ("output_index", json!(index)),
                         ("sequence_number", self.sequence()),
                         ("item", item),
@@ -306,7 +296,7 @@ impl ResponseState {
                     queue,
                     vec![
                         ("type", json!("response.mcp_call.in_progress")),
-                        ("response_id", json!(self.response_id)),
+                        ("response_id", json!(self.response.id)),
                         ("item_id", json!(item_id)),
                         ("output_index", json!(index)),
                         ("sequence_number", self.sequence()),
@@ -345,7 +335,7 @@ impl ResponseState {
                     queue,
                     vec![
                         ("type", json!("response.mcp_call_arguments.done")),
-                        ("response_id", json!(self.response_id)),
+                        ("response_id", json!(self.response.id)),
                         ("item_id", json!(item_id)),
                         ("output_index", json!(index)),
                         ("sequence_number", self.sequence()),
@@ -361,7 +351,7 @@ impl ResponseState {
                             "response.mcp_call.completed"
                         }),
                     ),
-                    ("response_id", json!(self.response_id)),
+                    ("response_id", json!(self.response.id)),
                     ("item_id", json!(item_id)),
                     ("output_index", json!(index)),
                     ("sequence_number", self.sequence()),
@@ -377,7 +367,7 @@ impl ResponseState {
                     queue,
                     vec![
                         ("type", json!("response.output_item.done")),
-                        ("response_id", json!(self.response_id)),
+                        ("response_id", json!(self.response.id)),
                         ("output_index", json!(index)),
                         ("sequence_number", self.sequence()),
                         ("item", Value::Object(item)),
@@ -490,7 +480,7 @@ impl ResponseState {
             queue,
             vec![
                 ("type", json!("response.block.created")),
-                ("response_id", json!(self.response_id)),
+                ("response_id", json!(self.response.id)),
                 ("sequence_number", self.sequence()),
                 ("block", block),
             ],
@@ -510,7 +500,7 @@ impl ResponseState {
             queue,
             vec![
                 ("type", json!("response.block.updated")),
-                ("response_id", json!(self.response_id)),
+                ("response_id", json!(self.response.id)),
                 ("sequence_number", self.sequence()),
                 ("block_id", json!(block_id)),
                 ("updates", updates),
@@ -586,30 +576,27 @@ impl ResponseState {
         error: Option<Value>,
     ) {
         if status == "failed" {
-            let mut response = self.base_response("failed");
+            let mut response = self.terminal_response("failed");
             if let Some(error) = error {
-                response.insert("error".into(), error);
+                response["error"] = error;
             }
             if !self.accumulated_text.is_empty() {
-                response.insert(
-                    "output".into(),
-                    json!([{
-                        "type": "message",
-                        "id": self.message_id,
-                        "status": "incomplete",
-                        "role": "assistant",
-                        "content": [{
-                            "type": "output_text",
-                            "text": self.accumulated_text,
-                            "annotations": [],
-                        }],
-                    }]),
-                );
+                response["output"] = json!([{
+                    "type": "message",
+                    "id": self.message_id,
+                    "status": "incomplete",
+                    "role": "assistant",
+                    "content": [{
+                        "type": "output_text",
+                        "text": self.accumulated_text,
+                        "annotations": [],
+                    }],
+                }]);
             }
             self.emit(
                 queue,
                 vec![
-                    ("response", Value::Object(response)),
+                    ("response", response),
                     ("sequence_number", self.sequence()),
                     ("type", json!("response.failed")),
                 ],
@@ -706,43 +693,24 @@ impl ResponseState {
             );
         }
 
-        let mut response = self.base_response("completed");
-        response.insert(
-            "output".into(),
-            Value::Array(output.into_values().collect()),
-        );
+        let mut response = self.terminal_response("completed");
+        response["output"] = Value::Array(output.into_values().collect());
         if !self.response_blocks.is_empty() {
-            response.insert(
-                "blocks".into(),
-                Value::Array(self.response_blocks.values().cloned().collect()),
-            );
+            response["blocks"] = Value::Array(self.response_blocks.values().cloned().collect());
         }
         self.emit(
             queue,
             vec![
-                ("response", Value::Object(response)),
+                ("response", response),
                 ("sequence_number", self.sequence()),
                 ("type", json!("response.completed")),
             ],
         );
     }
 
-    fn base_response(&self, status: &str) -> Map<String, Value> {
-        let mut response = Map::new();
-        response.insert("id".into(), json!(self.response_id));
-        response.insert("object".into(), json!("response"));
-        response.insert("created_at".into(), json!(self.created_at));
-        response.insert("status".into(), json!(status));
-        response.insert("error".into(), Value::Null);
-        response.insert("model".into(), json!(self.model));
-        response.insert("output".into(), json!([]));
-        response.insert("pending_user_input".into(), Value::Null);
-        response.insert("pending_user_input_payload".into(), Value::Null);
-        response.insert(
-            "previous_response_id".into(),
-            json!(self.previous_response_id),
-        );
-        response
+    fn terminal_response(&mut self, status: &'static str) -> Value {
+        self.response.status = status;
+        serde_json::to_value(&self.response).expect("the response object serializes")
     }
 }
 
@@ -811,11 +779,9 @@ mod tests {
     /// completed event.
     #[test]
     fn text_stream_matches_the_source_event_sequence() {
-        let mut state = ResponseState::new("resp_1".into(), "m".into(), 1_792_479_719, None);
-        let mut queue = VecDeque::new();
-        for event in framing_events(1, 1_792_479_719, "m", None) {
-            queue.push_back(event);
-        }
+        let response = ResponseObject::in_progress(1, 1_792_479_719, "m", None, Some(2584));
+        let mut queue = framing_events(&response).into();
+        let mut state = ResponseState::new(response);
         state.handle_chunk(&mut queue, Chunk::Text("he".into()));
         state.handle_chunk(&mut queue, Chunk::Text("llo".into()));
         state.result_blocks(
@@ -842,6 +808,7 @@ mod tests {
         let last = std::str::from_utf8(queue.back().unwrap())
             .unwrap()
             .to_string();
+        assert!(last.contains("\"project_id\": 2584"));
         assert!(last.contains("\"text\": \"hello\""));
         assert!(last.contains("\"blocks\": [{\"id\": \"b1\", \"type\": \"text\"}]"));
     }
@@ -851,11 +818,9 @@ mod tests {
         // An empty or failed block read leaves the collected result without a
         // `blocks` member; the source then emits no `response.block.created`
         // frame and the completed event carries no `blocks`.
-        let mut state = ResponseState::new("resp_1".into(), "m".into(), 1_792_479_719, None);
-        let mut queue = VecDeque::new();
-        for event in framing_events(1, 1_792_479_719, "m", None) {
-            queue.push_back(event);
-        }
+        let response = ResponseObject::in_progress(1, 1_792_479_719, "m", None, None);
+        let mut queue = framing_events(&response).into();
+        let mut state = ResponseState::new(response);
         state.handle_chunk(&mut queue, Chunk::Text("hello".into()));
         state.result_blocks(&mut queue, Some(&json!({"value": "hello"})));
         state.result_blocks(&mut queue, None);
@@ -868,12 +833,14 @@ mod tests {
         let last = std::str::from_utf8(queue.back().unwrap())
             .unwrap()
             .to_string();
+        assert!(!last.contains("\"project_id\""));
         assert!(!last.contains("\"blocks\""), "{last}");
     }
 
     #[test]
     fn failed_stream_emits_response_failed() {
-        let mut state = ResponseState::new("resp_1".into(), "m".into(), 1, None);
+        let mut state =
+            ResponseState::new(ResponseObject::in_progress(1, 1, "m", None, Some(2584)));
         let mut queue = VecDeque::new();
         state.finish(
             &mut queue,
@@ -881,5 +848,7 @@ mod tests {
             Some(json!({"code": "stream_error", "message": "boom"})),
         );
         assert_eq!(event_types(&queue), ["response.failed"]);
+        let last = std::str::from_utf8(queue.back().unwrap()).unwrap();
+        assert!(last.contains("\"project_id\": 2584"));
     }
 }

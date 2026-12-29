@@ -42,14 +42,10 @@ fn connection_replacement_preserves_runtime_event_delivery_progress() {
     let previous_home = env::var_os("WEGENT_EXECUTOR_HOME");
     env::set_var("WEGENT_EXECUTOR_HOME", home.path());
     let result = std::panic::catch_unwind(|| {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                verify_connection_replacement("local").await;
-                verify_connection_replacement("app").await;
-            })
+        crate::test_env::runtime().block_on(async {
+            verify_connection_replacement("local").await;
+            verify_connection_replacement("app").await;
+        })
     });
     restore_env("WEGENT_EXECUTOR_HOME", previous_home);
     if let Err(error) = result {

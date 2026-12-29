@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use crate::device_identity::resolve_runtime_route_identity;
 use crate::task_pipeline_stage_info_repo::get_active_task;
-use crate::{http_compat::FastApiError, state::AppState, task_routing::ByTaskId};
+use crate::{http_compat::FastApiError, task_routing::ByTaskId};
 use wegent_identity::runtime_model_auth::RuntimeModelUser;
 use wegent_task_views::task_detail_api::SubtaskMessage;
 
@@ -47,21 +50,17 @@ struct ContinuationQuery {
 
 #[brz_http_server::get("/api/tasks/:task_id/wework-continuation")]
 async fn task_continuation(
-    #[inject(state)] state: &AppState,
+    #[inject(task_views)] views: &wegent_task_views::TaskViewsState,
     task_id: i64,
     #[auth] owner: RuntimeModelUser,
     query: brz_http_server::Query<ContinuationQuery>,
 ) -> Result<Value, FastApiError> {
     let owner = i64::from(owner.0.id);
-    let mut context = continuation_for(state, task_id, owner).await?;
+    let mut context = continuation_for(&views.mysql, &views.task_store, task_id, owner).await?;
     // Platform turns may use a named Bot Home outside the standalone workbench.
     if query.include_history {
         let detail = wegent_task_views::task_detail_api::assembly::build_task_detail(
-            &crate::task_view_state::build(state),
-            task_id,
-            owner,
-            None,
-            false,
+            views, task_id, owner, None, false,
         )
         .await
         .map_err(|_| FastApiError::internal())?
@@ -115,12 +114,13 @@ fn continuation_messages(
 }
 
 pub(crate) async fn continuation_for(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     user_id: i64,
 ) -> Result<Value, FastApiError> {
     let missing = || FastApiError::not_found("Task continuation unavailable");
-    let task = get_active_task(&*state.task_store, task_id)
+    let task = get_active_task(task_store.as_ref(), task_id)
         .await
         .map_err(dependency)?
         .filter(|task| task.user_id == user_id)
@@ -131,14 +131,13 @@ pub(crate) async fn continuation_for(
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or_else(missing)?;
-    let device = resolve_runtime_route_identity(&state.mysql, user_id, bound)
+    let device = resolve_runtime_route_identity(mysql, user_id, bound)
         .await
         .map_err(dependency)?
         .ok_or_else(missing)?;
-    let table = state.task_store.table_templates().subtasks;
+    let table = task_store.table_templates().subtasks;
     // Only this owner's device-dispatched assistant turns carry native session evidence.
-    let row: SessionEvidence = state
-        .mysql
+    let row: SessionEvidence = mysql
         .route(ByTaskId(task_id as u64))
         .fetch_optional(
             format!(

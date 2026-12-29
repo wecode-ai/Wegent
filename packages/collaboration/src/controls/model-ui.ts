@@ -1,8 +1,10 @@
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
+  restrictedRuntimePermissionModes,
   runtimeCommandApprovalMode,
 } from "@wegent/chat-core/runtime-permission";
 import { normalizeModelOptionValue } from "@wegent/chat-core/local-runtime-model";
+import { modelRunnerRuntime } from "@wegent/chat-core/runtime-model-selection";
 export {
   normalizeModelOptionValue,
   normalizeModelOptionAliases,
@@ -247,15 +249,27 @@ export function isModelInterfaceModel(model: UnifiedModel | null): boolean {
   return kind === "model-interface" || kind.startsWith("model-interface:");
 }
 
-export function modelSelectionKey(model: UnifiedModel): string {
-  return JSON.stringify([
+function modelIdentity(model: UnifiedModel): string[] {
+  return [
     model.type,
     modelConfigString(model, "providerModelFamilyId") || model.name,
     modelConfigString(model, "codexProviderId") ||
       (model.type === "runtime" ? (model.runtime?.provider ?? "") : ""),
     model.namespace ?? "",
     String(model.resourceUserId ?? ""),
-  ]);
+  ];
+}
+
+/** Per-tool preferences already include the tool in their storage key. */
+export function modelSelectionKeyWithinTool(model: UnifiedModel): string {
+  return JSON.stringify(modelIdentity(model));
+}
+
+export function modelSelectionKey(model: UnifiedModel): string {
+  const identity = modelIdentity(model);
+  const runtime = modelRunnerRuntime(model);
+  if (runtime) identity.push(runtime);
+  return JSON.stringify(identity);
 }
 
 export function isSameModelSelection(
@@ -740,6 +754,7 @@ export function getSelectedModelDisplayLabel(
   model: UnifiedModel | null,
   options: ModelOptions = {},
   resolveLabel?: LabelResolver,
+  includeProvider = true,
 ): string {
   if (!model) return "";
 
@@ -766,7 +781,9 @@ export function getSelectedModelDisplayLabel(
     })
     .filter(Boolean);
 
-  const providerLabel = modelConfigString(model, "harnessProviderLabel");
+  const providerLabel = includeProvider
+    ? modelConfigString(model, "harnessProviderLabel")
+    : "";
   const modelLabel = formatModelName(metadata)
   return [
     providerLabel ? `${providerLabel} · ${modelLabel}` : modelLabel,
@@ -817,7 +834,13 @@ export function normalizeModelOptions(
     permissionMode === "workspace-write" ||
     permissionMode === "full-access"
   ) {
-    normalized.permissionMode = permissionMode;
+    const supportedPermissionModes = restrictedRuntimePermissionModes(model);
+    if (
+      !supportedPermissionModes ||
+      supportedPermissionModes.includes(permissionMode)
+    ) {
+      normalized.permissionMode = permissionMode;
+    }
   }
   if (options[RUNTIME_COMMAND_APPROVAL_OPTION] !== undefined) {
     normalized[RUNTIME_COMMAND_APPROVAL_OPTION] =
@@ -889,7 +912,7 @@ function compareCodexPickerModels(
   );
 }
 
-export function groupModelsByFamily(models: UnifiedModel[]) {
+export function groupModelsByFamily(models: UnifiedModel[], includeHidden = false) {
   const groups = new Map<
     string,
     { models: UnifiedModel[]; familyLabel?: string }
@@ -897,7 +920,7 @@ export function groupModelsByFamily(models: UnifiedModel[]) {
   for (const model of models) {
     const metadata = getModelUiMetadata(model);
     const family = metadata.family;
-    if (HIDDEN_MODEL_FAMILIES.has(family)) continue;
+    if (!includeHidden && HIDDEN_MODEL_FAMILIES.has(family)) continue;
     const group = groups.get(family);
     if (group) {
       group.models.push(model);

@@ -1,3 +1,4 @@
+import { AssistantInitiative, type AssistantPlanning } from './AssistantInitiative'
 import { usesReadOnlyModelBinding } from '@/providers'
 import type { PersonalStandInSettings, StandInRole } from '@/api/personalStandIn'
 import { assistantPortableSettings } from '@/api/personalAssistantAccount'
@@ -40,8 +41,9 @@ import { StandInRequirements } from './StandInRequirements'
 import { StandInSelfLearningSetting } from './StandInSelfLearningSetting'
 import { StandInTaskPermissionSettings } from './StandInTaskPermissionSettings'
 import {
-  connectionConfigurationChanges,
+  ASSISTANT_MARKET_VIEW,
   hasConnectionDraft,
+  planRoleSave,
   rebaseConnectionDraft,
 } from './standInConnectionSettingsModel'
 import { editedReferencedTeam } from './standInRoleDraft'
@@ -84,6 +86,7 @@ interface StandInSettingsPageProps {
   onDeleted?(): void
   onSavingChange?(saving: boolean): void
   inDrawer?: boolean
+  planning?: AssistantPlanning
   initialCalendar?: boolean
   onCalendarViewChange?(open: boolean): void
   ref?: Ref<StandInSettingsHandle>
@@ -112,6 +115,7 @@ function StandInSettingsEditor({
   onDeleted,
   onSavingChange,
   inDrawer = false,
+  planning,
   initialCalendar = false,
   onCalendarViewChange,
   ref,
@@ -171,7 +175,7 @@ function StandInSettingsEditor({
   const role = selectedRoleId
     ? draft?.roles.find(role => role.id === selectedRoleId)
     : draft?.roles[0]
-  const previousRole = saved?.roles.find(row => row.id === role?.id)
+  const savedRole = saved?.roles.find(row => row.id === role?.id)
   const createdRoleSaved = Boolean(
     initialCreate &&
     initialRoleCreation &&
@@ -185,13 +189,13 @@ function StandInSettingsEditor({
     services.standInApi,
     userId,
     state.loadedDeviceId,
-    previousRole?.id,
-    previousRole?.teamRef
+    savedRole?.id,
+    savedRole?.teamRef
   )
   const changingDevice =
     role &&
-    (previousRole
-      ? role.executionDeviceId !== previousRole.executionDeviceId
+    (savedRole
+      ? role.executionDeviceId !== savedRole.executionDeviceId
       : role.executionDeviceId !== draft?.executionDeviceId &&
         role.executionDeviceId !== state.loadedDeviceId)
   const executionDeviceId = role?.executionDeviceId ?? draft?.executionDeviceId
@@ -313,7 +317,6 @@ function StandInSettingsEditor({
     requestEscape: close,
     requestLeave,
   }))
-  const savedRole = saved?.roles.find(row => row.id === role?.id)
   const [permissionEdit, setPermissionEdit] = useState<{
     roleId: string
     before: StandInRole['taskPermissions']
@@ -323,7 +326,10 @@ function StandInSettingsEditor({
     setPermissionEdit(undefined)
     state.reload()
   }
-  const scopeView = view === 'connections' && connectionScopeTitle ? connectionView : null
+  const marketplace =
+    view === 'connections' && connectionView === ASSISTANT_MARKET_VIEW && !!savedRole
+  const scopeView =
+    marketplace || (view === 'connections' && connectionScopeTitle) ? connectionView : null
   const [pendingTeamCopy, setPendingTeamCopy] = useState(false)
   const save = async (copyTeam = false) => {
     if (!draft || !role || moving || connectionDraftDirty) return
@@ -333,28 +339,16 @@ function StandInSettingsEditor({
       return
     }
     setRoleNameError(false)
-    const scopeSettings =
-      scopeView && savedRole && saved && !changingDevice
-        ? {
-            ...savedRole,
-            ...connectionConfigurationChanges(savedRole, role, scopeView),
-          }
-        : null
+    const submission = planRoleSave(savedRole, role, scopeView, Boolean(changingDevice))
+    const scopeOnly = submission.kind === 'scope'
     let value =
-      scopeSettings && saved
+      scopeOnly && saved
         ? {
             ...saved,
-            roles: saved.roles.map(row =>
-              row.id === role.id
-                ? {
-                    ...scopeSettings,
-                    enabled: row.enabled || connectionChangeEnablesIdentity(row, scopeSettings),
-                  }
-                : row
-            ),
+            roles: saved.roles.map(row => (row.id === role.id ? submission.role : row)),
           }
         : draft
-    const editedPrompt = !scopeSettings && teamPrompt.edited ? teamPrompt.prompt : undefined
+    const editedPrompt = !scopeOnly && teamPrompt.edited ? teamPrompt.prompt : undefined
     if (editedPrompt !== undefined)
       value = {
         ...value,
@@ -368,7 +362,7 @@ function StandInSettingsEditor({
       return
     }
     const selectedPermissionEdit =
-      !scopeSettings &&
+      !scopeOnly &&
       savedRole &&
       permissionEdit?.roleId === role.id &&
       !dequal(permissionEdit.before, changedRole.taskPermissions)
@@ -377,7 +371,7 @@ function StandInSettingsEditor({
             revision: permissionEdit.revision,
             only:
               !copyTeam &&
-              !changingDevice &&
+              submission.kind !== 'move' &&
               dequal(
                 { ...changedRole, taskPermissions: savedRole.taskPermissions },
                 { ...savedRole, taskPermissions: savedRole.taskPermissions }
@@ -394,7 +388,7 @@ function StandInSettingsEditor({
         assistantPortableSettings(changedRole)
       ),
     }
-    if (changingDevice) {
+    if (submission.kind === 'move') {
       if (!services.standInApi || !saved) return
       setMoving(true)
       try {
@@ -418,7 +412,7 @@ function StandInSettingsEditor({
     }
     const result = await state.save(value, definitionChange)
     if (!result) return
-    if (!scopeSettings || dequal(permissionEdit?.before, role.taskPermissions)) {
+    if (!scopeOnly || dequal(permissionEdit?.before, role.taskPermissions)) {
       setPermissionEdit(undefined)
     }
     const savedRootView: View =
@@ -431,7 +425,7 @@ function StandInSettingsEditor({
     } else if (scopeView) {
       const accepted = result.roles.find(row => row.id === role.id)
       let remainingDraft = result
-      if (scopeSettings && savedRole && accepted) {
+      if (scopeOnly && savedRole && accepted) {
         const remaining = {
           ...rebaseConnectionDraft(role, savedRole, accepted, scopeView),
           version: accepted.version,
@@ -560,11 +554,13 @@ function StandInSettingsEditor({
             ? 'standIn.saving'
             : view === 'create'
               ? 'standIn.personal.create_title'
-              : scopeView
-                ? 'standIn.personal.save_receive_scope'
-                : view === 'connections'
-                  ? 'standIn.personal.save_connections'
-                  : 'standIn.save'
+              : marketplace
+                ? 'standIn.market.saveWatches'
+                : scopeView
+                  ? 'standIn.personal.save_receive_scope'
+                  : view === 'connections'
+                    ? 'standIn.personal.save_connections'
+                    : 'standIn.save'
         )}
       >
         {view === 'connections' && !scopeView ? (
@@ -581,7 +577,9 @@ function StandInSettingsEditor({
       onClose={close}
       active={!inDrawer && Boolean(initialCreate || initialProfileId) && !confirmDiscard}
       calendarOpen={calendarOpen}
-      actions={actions}
+      actions={
+        marketplace && role && !hasConnectionDraft(role, savedRole, scopeView) ? null : actions
+      }
     >
       <StandInSettingsHeader
         path={[
@@ -730,6 +728,17 @@ function StandInSettingsEditor({
               </div>
             )}
             {(view === 'main' || view === 'create') && (
+              <AssistantInitiative
+                identity={role}
+                prompt={teamPrompt.linked ? teamPrompt.prompt : role.prompt}
+                planning={planning?.[role.id]}
+                disabled={saving}
+                onChange={initiative =>
+                  updateRole(role.id, current => ({ ...current, initiative }))
+                }
+              />
+            )}
+            {(view === 'main' || view === 'create') && (
               <StandInSettingsEntry
                 label={t('standIn.workspace.connections')}
                 description={t('standIn.workspace.connections_help')}
@@ -844,28 +853,43 @@ function StandInSettingsEditor({
                   runtimeWork={runtimeWork}
                   devices={devices}
                   services={services}
-                />
-                <StandInTaskPermissionSettings
-                  value={role.taskPermissions}
-                  channelPolicy={role.channelTaskPolicy}
-                  permissionsDisabled={saving || Boolean(changingDevice && previousRole)}
-                  channelPolicyDisabled={saving}
-                  onChannelPolicyChange={channelTaskPolicy =>
-                    updateRole(role.id, current => ({ ...current, channelTaskPolicy }))
-                  }
-                  onChange={taskPermissions => {
-                    setPermissionEdit(current =>
-                      current?.roleId === role.id
-                        ? current
-                        : {
-                            roleId: role.id,
-                            before: role.taskPermissions,
-                            revision: draft?.cloudDefinitionRevision,
-                          }
-                    )
-                    updateRole(role.id, current => ({ ...current, taskPermissions }))
-                  }}
-                />
+                >
+                  {model => (
+                    <StandInTaskPermissionSettings
+                      model={model}
+                      protectedModes={
+                        usesReadOnlyModelBinding({
+                          model: role.model,
+                          taskPermissions: {
+                            permissionMode: 'read-only',
+                            commandApproval: 'manual',
+                          },
+                        })
+                          ? ['read-only']
+                          : undefined
+                      }
+                      value={role.taskPermissions}
+                      channelPolicy={role.channelTaskPolicy}
+                      permissionsDisabled={saving || Boolean(changingDevice && savedRole)}
+                      channelPolicyDisabled={saving}
+                      onChannelPolicyChange={channelTaskPolicy =>
+                        updateRole(role.id, current => ({ ...current, channelTaskPolicy }))
+                      }
+                      onChange={taskPermissions => {
+                        setPermissionEdit(current =>
+                          current?.roleId === role.id
+                            ? current
+                            : {
+                                roleId: role.id,
+                                before: role.taskPermissions,
+                                revision: draft?.cloudDefinitionRevision,
+                              }
+                        )
+                        updateRole(role.id, current => ({ ...current, taskPermissions }))
+                      }}
+                    />
+                  )}
+                </StandInComposer>
                 <p className="text-xs text-text-secondary">
                   {t('standIn.personal.device_change_help')}
                 </p>

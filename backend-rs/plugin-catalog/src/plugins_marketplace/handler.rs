@@ -200,13 +200,7 @@ mod tests {
     }
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AccessTarget {
-    entity_type: String,
-    entity_id: String,
-    display_name: String,
-}
+use super::grants::{self, Target as AccessTarget};
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -215,14 +209,21 @@ pub struct PluginAccess {
     scope: &'static str,
     targets: Vec<AccessTarget>,
     allow_copy: bool,
+    access_revision: String,
     revocation_pending_count: usize,
 }
 
-fn access_view(plugin_id: i64, allow_copy: bool, targets: Vec<AccessTarget>) -> PluginAccess {
+fn access_view(
+    plugin_id: i64,
+    allow_copy: bool,
+    targets: Vec<AccessTarget>,
+    revision: String,
+) -> PluginAccess {
     let restricted = !targets.is_empty();
     PluginAccess {
         plugin_id,
         scope: if restricted { "restricted" } else { "private" },
+        access_revision: revision,
         targets,
         allow_copy: restricted && allow_copy,
         revocation_pending_count: 0,
@@ -246,57 +247,36 @@ pub async fn plugin_access(
     revoked: usize,
     request_id: Option<&str>,
 ) -> Result<HttpResponse<PluginAccess>, FastApiError> {
-    use super::db::UserRepository;
-    let plugin = UserRepository::find_plugin_by_id(mysql, plugin_id)
-        .await
-        .map_err(|e| detail_error(e.into()))?
-        .filter(|plugin| plugin.owner_user_id == owner)
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Owned plugin not found"))?;
-    if plugin.status != "published" || plugin.visibility != "personal" {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Plugin is not shareable",
-        ));
-    }
-    let targets = UserRepository::list_plugin_grants_for_plugin(mysql, plugin.id)
-        .await
-        .map_err(|e| detail_error(e.into()))?
-        .into_iter()
-        .map(|grant| AccessTarget {
-            entity_type: grant.entity_type,
-            entity_id: grant.entity_id,
-            display_name: grant.entity_display_name,
-        })
-        .collect();
-    let mut view = access_view(plugin.id, plugin.allow_copy, targets);
+    let current = grants::snapshot(&mut &*mysql, owner, plugin_id).await?;
+    let mut view = access_view(plugin_id, current.copy, current.targets, current.revision);
     view.revocation_pending_count = revoked;
     attach_request_id(HttpResponse::new(view), request_id)
 }
 
 #[test]
 fn private_access_disables_copy_and_grants_preserve_display_order() {
-    let private = access_view(1, true, vec![]);
+    let private = access_view(1, true, vec![], grants::fingerprint(1, true, &[]));
     assert_eq!(private.scope, "private");
     assert!(!private.allow_copy);
-    let shared = access_view(
-        1,
-        true,
-        vec![
-            AccessTarget {
-                entity_type: "org_department".into(),
-                entity_id: "d".into(),
-                display_name: "a".into(),
-            },
-            AccessTarget {
-                entity_type: "user".into(),
-                entity_id: "u".into(),
-                display_name: "z".into(),
-            },
-        ],
-    );
+    let mut targets = vec![
+        AccessTarget {
+            entity_type: "org_department".into(),
+            entity_id: "d".into(),
+            display_name: "a".into(),
+        },
+        AccessTarget {
+            entity_type: "user".into(),
+            entity_id: "u".into(),
+            display_name: "z".into(),
+        },
+    ];
+    let revision = grants::fingerprint(1, true, &targets);
+    let shared = access_view(1, true, targets.clone(), revision);
+    targets.reverse();
     assert_eq!(
         serde_json::to_value(shared).unwrap(),
         json!({
+            "accessRevision":grants::fingerprint(1,true,&targets),
             "pluginId":1,"scope":"restricted","allowCopy":true,"revocationPendingCount":0,
             "targets":[{"entityType":"org_department","entityId":"d","displayName":"a"},
                        {"entityType":"user","entityId":"u","displayName":"z"}]

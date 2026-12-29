@@ -5,7 +5,7 @@
 //! IM commands only consume recognized slash commands. Typed text and attachments
 //! remain available to the normal chat or stand-in routing path.
 use super::conversation::{Conversation, cache_value};
-use crate::AppState;
+use crate::RuntimeResources;
 use anyhow::{Result, ensure};
 use brz_mysql::MysqlService;
 use brz_redis::{Redis, RedisService, SetExpiration, SetOptions};
@@ -27,7 +27,7 @@ pub(super) async fn touch(redis: &RedisService, message: &ResolvedChatbotMessage
 }
 
 struct Commands<'a> {
-    state: &'a AppState,
+    state: &'a RuntimeResources,
     mysql: &'a MysqlService,
     redis: &'a RedisService,
     message: &'a ResolvedChatbotMessage,
@@ -35,7 +35,7 @@ struct Commands<'a> {
 }
 
 pub(super) async fn handle(
-    state: &AppState,
+    state: &RuntimeResources,
     mysql: &MysqlService,
     redis: &RedisService,
     message: &ResolvedChatbotMessage,
@@ -67,7 +67,7 @@ pub(super) async fn handle(
 }
 
 pub(super) async fn resolve_team(
-    state: &AppState,
+    state: &RuntimeResources,
     mysql: &MysqlService,
     redis: &RedisService,
     message: &ResolvedChatbotMessage,
@@ -83,7 +83,7 @@ pub(super) async fn resolve_team(
 }
 
 pub(super) async fn task_model(
-    state: &AppState,
+    state: &RuntimeResources,
     mysql: &MysqlService,
     redis: &RedisService,
     message: &ResolvedChatbotMessage,
@@ -97,7 +97,7 @@ pub(super) async fn task_model(
 
 impl<'a> Commands<'a> {
     fn new(
-        state: &'a AppState,
+        state: &'a RuntimeResources,
         mysql: &'a MysqlService,
         redis: &'a RedisService,
         message: &'a ResolvedChatbotMessage,

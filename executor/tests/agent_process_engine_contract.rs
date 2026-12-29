@@ -10,6 +10,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -63,7 +64,7 @@ fn isolated_environment() -> Vec<EnvGuard> {
     ] {
         let path = root.join(suffix);
         fs::create_dir_all(&path).unwrap();
-        guards.push(EnvGuard::set(key, path.to_str().unwrap()));
+        guards.push(EnvGuard::set(key, &path));
     }
     guards
 }
@@ -94,35 +95,6 @@ fn with_backend_identity(mut request: ExecutionRequest) -> ExecutionRequest {
         request.extra.entry(key.to_owned()).or_insert(value);
     }
     request
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-
-    fn remove(key: &'static str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::remove_var(key);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
 }
 
 #[cfg(unix)]
@@ -273,8 +245,8 @@ async fn agent_process_engine_saves_claude_session_id_for_follow_up_turns() {
     let _environment = isolated_environment();
     let executor_home = unique_dir("claude-session-save-home");
     let workspace_root = unique_dir("claude-session-save-workspace-root");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _mode = EnvGuard::set("EXECUTOR_MODE", "docker");
     let fake_claude = write_fake_executable(
         "fake-claude-session",
@@ -315,7 +287,7 @@ async fn agent_process_engine_creates_workspace_task_dir_before_running_claude()
     let _lock = env_lock().lock().await;
     let _environment = isolated_environment();
     let workspace_root = unique_dir("claude-created-workspace-root");
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let fake_claude = write_fake_executable(
         "fake-claude-cwd",
         r#"#!/bin/sh
@@ -350,8 +322,7 @@ async fn agent_process_engine_uses_unified_workspace_for_local_task_dir() {
     let _lock = env_lock().lock().await;
     let _environment = isolated_environment();
     let executor_home = unique_dir("claude-local-executor-home");
-    let _executor_home =
-        EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _workspace_root = EnvGuard::remove("WORKSPACE_ROOT");
     let _wegent_workspace_root = EnvGuard::remove("WEGENT_WORKSPACE_ROOT");
     let _local_workspace_root = EnvGuard::remove("LOCAL_WORKSPACE_ROOT");
@@ -408,8 +379,8 @@ if [ "$GH_TOKEN" != "ghp_test_token" ]; then exit 35; fi
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$(pwd)"
 "#,
     );
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
-    let _home = EnvGuard::set("HOME", &executor_home.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
+    let _home = EnvGuard::set("HOME", &executor_home);
     let _aes_key = EnvGuard::set("GIT_TOKEN_AES_KEY", "12345678901234567890123456789012");
     let _aes_iv = EnvGuard::set("GIT_TOKEN_AES_IV", "1234567890123456");
     fs::create_dir_all(&source).unwrap();
@@ -589,7 +560,7 @@ printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"text","text
             claude_marker.display(),
         ),
     );
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _timeout = if times_out {
         EnvGuard::set("WEGENT_GIT_CLONE_TIMEOUT_SECONDS", CLONE_TIMEOUT_SECONDS)
     } else {
@@ -709,7 +680,7 @@ touch '{}'
             claude_marker.display(),
         ),
     );
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let planner = AgentCommandPlanner::new(fake_claude.display().to_string(), "codex");
     let engine = AgentProcessEngine::new(planner);
     let request = ExecutionRequest {
@@ -756,10 +727,9 @@ done
 printf '%s\n' "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$payload")}]}}"
 "#,
     );
-    let _executor_home =
-        EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let workspace_root = unique_dir("claude-local-attachment-workspace");
-    let _workspace_root = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _workspace_root = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _wegent_workspace_root = EnvGuard::remove("WEGENT_WORKSPACE_ROOT");
     let _local_workspace_root = EnvGuard::remove("LOCAL_WORKSPACE_ROOT");
     let _mode = EnvGuard::set("EXECUTOR_MODE", "local");
@@ -841,11 +811,8 @@ cat >/dev/null
 printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"continued"}]}}'
 "#,
     );
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
-    let _hook = EnvGuard::set(
-        "WEGENT_HOOK_PRE_EXECUTE",
-        &hook_script.display().to_string(),
-    );
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
+    let _hook = EnvGuard::set("WEGENT_HOOK_PRE_EXECUTE", &hook_script);
     let planner = AgentCommandPlanner::new(fake_claude.display().to_string(), "codex");
     let engine = AgentProcessEngine::new(planner);
     let request = ExecutionRequest {

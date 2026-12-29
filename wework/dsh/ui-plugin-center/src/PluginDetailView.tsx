@@ -1,9 +1,18 @@
+import { usePluginDeviceView } from '@/features/device-management/usePluginDeviceView'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { DesktopTopBar } from '@/components/layout/DesktopTopBar'
 import { Button } from '@/components/ui/button'
 import { useOptionalAppearance } from '@/features/appearance/index'
 import { useTranslation } from '@/hooks/useTranslation'
-import type { PluginPublicationRequestItem } from '@/types/api'
+import { PluginDeviceHeader } from '@/features/device-management/PluginDeviceView'
+import { isLocalMarketplaceItem } from '@/components/plugins/marketplaceCatalogMerge'
+import {
+  resolveMarketplacePluginLock,
+  marketplacePluginLockLabel,
+} from '@/components/plugins/marketplacePluginLock'
+import { PluginDeviceSummary, type PluginDetailDeviceStatus } from './PluginDeviceReceipts'
+import { pluginUninstallScope } from './pluginUninstall'
+import type { PluginMarketplaceItem, PluginPublicationRequestItem } from '@/types/api'
 import type { PluginDetailAuthState } from '@/api/local/localConnectorAuth'
 import { Switch } from '@wegent/collaboration/controls/Switch'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -45,13 +54,15 @@ import {
 } from '@/components/plugins/pluginSourcePresentation'
 
 interface PluginDetailViewProps {
+  listing?: PluginMarketplaceItem
+  onInstallAccount?: () => void
   plugin: InstalledPluginItem
   builtin?: boolean
   detailLoading?: boolean
   onBack: () => void
   backLabel?: string
   onToggle: () => void
-  onComponentToggle: (componentKey: string, enabled: boolean) => void
+  onComponentToggle?: (componentKey: string, enabled: boolean) => void
   autoUpdateEnabled?: boolean
   autoUpdateSaving?: boolean
   autoUpdatePaused?: boolean
@@ -72,7 +83,7 @@ interface PluginDetailViewProps {
   onSyncToAccount?: () => void
   syncToAccountDisabled?: boolean
   onManageConnector?: (slug: string, action?: 'logout') => void
-  connectorAuthBySlug?: Record<string, PluginDetailAuthState>
+  connectorAuthBySlug?: (slug: string) => PluginDetailAuthState | undefined
   connectorAuthBusySlug?: string | null
   onOpenConfiguration?: () => void
   configurationBusy?: boolean
@@ -119,7 +130,103 @@ interface PluginDetailViewProps {
   onOpenOriginPersonalPlugin?: () => void
 }
 
-export function PluginDetailView({
+export function PluginDetailView(props: PluginDetailViewProps) {
+  const view = usePluginDeviceView()
+  const { t } = useTranslation('common')
+  const { plugin, listing, onInstallAccount } = props
+  const accountListing = listing && !isLocalMarketplaceItem(listing)
+  const accountUninstall =
+    (!listing || !!accountListing) && pluginUninstallScope(plugin.raw) === 'account'
+  const freshInstall = accountListing && !listing.installed && !listing.installedLocally
+  if (!view.remote) {
+    return (
+      <PluginDetailContent
+        {...props}
+        accountUninstall={accountUninstall}
+        accountInstall={freshInstall}
+      />
+    )
+  }
+
+  // Only account operations and actions bound to the selected runtime cross this boundary.
+  const {
+    plugin: actual,
+    label,
+    state,
+    localOnly,
+    accountInstalled,
+    report,
+  } = view.status(listing ?? plugin.raw)
+  const lock = listing && resolveMarketplacePluginLock(listing)
+  const install = freshInstall && !localOnly && !accountInstalled && !actual && onInstallAccount
+  const canTry =
+    actual &&
+    state === 'installed' &&
+    !view.loading &&
+    !view.error &&
+    (view.access === 'peer' || view.access === 'remote')
+  const trial = canTry ? (prompt?: string) => view.trial(actual, prompt) : undefined
+  return (
+    <PluginDetailContent
+      plugin={
+        actual
+          ? {
+              ...plugin,
+              version: actual.spec.version,
+              enabled: actual.spec.enabled,
+              raw: {
+                ...plugin.raw,
+                spec: {
+                  ...plugin.raw.spec,
+                  version: actual.spec.version,
+                  enabled: actual.spec.enabled,
+                  componentStates: actual.spec.componentStates,
+                },
+              },
+            }
+          : plugin
+      }
+      detailLoading={props.detailLoading}
+      actionError={listing ? props.actionError : undefined}
+      onRetryAction={listing ? props.onRetryAction : undefined}
+      onSkillRun={trial ? name => trial('/' + name) : undefined}
+      builtin={props.builtin}
+      isExternalSource={props.isExternalSource}
+      usableOnThisDevice={Boolean(actual)}
+      remoteStatus={{
+        label,
+        state,
+        deviceId: view.device?.device_id,
+        actualVersion: actual?.spec.version,
+        receipts: report?.plugin ?? plugin.raw,
+      }}
+      accountUninstall={accountUninstall}
+      accountInstall={Boolean(install)}
+      showUninstall={props.showUninstall !== false && accountUninstall && accountInstalled}
+      onUninstall={props.onUninstall}
+      onBack={props.onBack}
+      backLabel={props.backLabel}
+      onToggle={install || (() => trial?.())}
+      onPromptSelect={trial}
+      primaryActionDisabled={
+        install ? Boolean(lock || props.primaryActionDisabled || view.busy) : !trial
+      }
+      primaryActionIcon={install ? 'install' : 'try'}
+      primaryActionLabel={
+        install
+          ? lock
+            ? marketplacePluginLockLabel(lock, t)
+            : t('workbench.plugin_detail_account_install')
+          : undefined
+      }
+    />
+  )
+}
+
+function PluginDetailContent({
+  remoteStatus,
+  accountUninstall,
+  accountInstall,
   plugin,
   builtin,
   detailLoading = false,
@@ -180,7 +287,12 @@ export function PluginDetailView({
   onDeleteAction,
   originPersonalActionLabel,
   onOpenOriginPersonalPlugin,
-}: PluginDetailViewProps) {
+}: PluginDetailViewProps & {
+  remoteStatus?: PluginDetailDeviceStatus
+  accountUninstall: boolean
+  accountInstall?: boolean
+}) {
+  const remote = remoteStatus !== undefined
   const { t } = useTranslation('common')
   const appearanceMode = useOptionalAppearance()?.resolvedMode ?? 'light'
   const [selectedSkill, setSelectedSkill] = useState<DetailComponentItem | null>(null)
@@ -325,7 +437,7 @@ export function PluginDetailView({
       </section>
     )
   const logo = installedPluginLogo(plugin, appearanceMode)
-  const version = formatPluginVersion(plugin.version)
+  const version = remote && !isInstalled ? undefined : formatPluginVersion(plugin.version)
   const description = pluginDisplayDescription(plugin)
   const guideExamples = pluginGuideExamples(plugin)
   const PrimaryActionIcon =
@@ -341,6 +453,8 @@ export function PluginDetailView({
 
   const actionMenu = showActionMenu ? (
     <ActionMenu
+      triggerClassName="electron-titlebar-interactive-region"
+      itemClassName="electron-titlebar-interactive-region"
       ariaLabel={t('workbench.plugins_actions', '插件操作')}
       testId={`plugin-detail-actions-${plugin.id}`}
       menuTestId={`plugin-detail-actions-menu-${plugin.id}`}
@@ -358,7 +472,7 @@ export function PluginDetailView({
           ? [
               {
                 testId: `plugin-detail-sync-account-${plugin.id}`,
-                label: t('workbench.plugins_sync_to_current_account', '同步到当前账号'),
+                label: t('workbench.plugins_sync_to_current_account', '重新同步到当前账号'),
                 disabled: syncToAccountDisabled,
                 onSelect: onSyncToAccount,
               },
@@ -378,7 +492,9 @@ export function PluginDetailView({
           ? [
               {
                 testId: `plugin-detail-uninstall-${plugin.id}`,
-                label: t('workbench.plugins_uninstall', '卸载'),
+                label: accountUninstall
+                  ? t('workbench.plugin_device_uninstall_all')
+                  : t('workbench.plugins_uninstall', '卸载'),
                 danger: true,
                 onSelect: onUninstall,
               },
@@ -429,7 +545,7 @@ export function PluginDetailView({
     ) : null
 
   const capabilityItems = componentItems.filter(item => item.type !== 'connector')
-  const guideTemplateSection = guideExamples.length > 0 && (
+  const guideTemplateSection = (!remote || isInstalled) && guideExamples.length > 0 && (
     <section className="mt-7 space-y-3" data-testid="plugin-detail-get-started">
       <div>
         <h2 className="text-base font-medium leading-5 text-text-primary">
@@ -515,6 +631,9 @@ export function PluginDetailView({
         }
       />
       <div className="mx-auto flex w-full max-w-[1060px] flex-col px-5 pb-14 pt-7 sm:px-8">
+        <div className="mb-5">
+          <PluginDeviceHeader />
+        </div>
         <header className="grid gap-4 sm:grid-cols-[60px_minmax(0,1fr)_auto] sm:items-center">
           <PluginSourceAvatar
             className={[
@@ -569,10 +688,15 @@ export function PluginDetailView({
           <div className="plugin-detail-actions" data-testid="plugin-detail-actions-bar">
             {shareActionButton}
             {actionMenu}
-            {primaryActionButton}
+            {(!remote || isInstalled || accountInstall) && primaryActionButton}
           </div>
         </header>
-
+        <PluginDeviceSummary
+          remoteStatus={remoteStatus}
+          accountInstall={accountInstall}
+          accountUninstall={accountUninstall && showUninstall}
+          plugin={raw}
+        />
         {versionSubmission && accessRole === 'owner' && pluginVisibility === 'personal' ? (
           <div
             data-testid="plugin-version-submit-notice"
@@ -610,7 +734,7 @@ export function PluginDetailView({
               {description}
             </p>
 
-            {installedPluginMarketplaceId(raw) === 'wework-personal' && (
+            {!remote && installedPluginMarketplaceId(raw) === 'wework-personal' && (
               <BundledPluginUpdateNotice name={raw.spec.source.pluginKey} />
             )}
             {actionError && (
@@ -633,6 +757,23 @@ export function PluginDetailView({
               </div>
             )}
 
+            {!remote && (
+              <PluginConnectorSection
+                key={plugin.id}
+                connectors={plugin.raw.spec.components.connectors ?? []}
+                installed={isInstalled}
+                authBySlug={connectorAuthBySlug}
+                busySlug={connectorAuthBusySlug}
+                onManage={onManageConnector}
+              />
+            )}
+            {remote &&
+            (raw.spec.components.configuration || raw.spec.components.connectors?.length) ? (
+              <p className="mt-4 text-sm text-text-secondary">
+                {t('workbench.plugin_detail_account_local_hint')}
+              </p>
+            ) : null}
+
             {guideTemplateSection}
 
             {accessScopeSection}
@@ -651,16 +792,7 @@ export function PluginDetailView({
 
             {autoUpdateSection}
 
-            <PluginConnectorSection
-              key={plugin.id}
-              connectors={plugin.raw.spec.components.connectors ?? []}
-              installed={isInstalled}
-              authBySlug={connectorAuthBySlug}
-              busySlug={connectorAuthBusySlug}
-              onManage={onManageConnector}
-            />
-
-            {raw.spec.components.configuration && (
+            {!remote && raw.spec.components.configuration && (
               <section className="mt-7 space-y-3" data-testid="plugin-configuration-section">
                 <h2 className="text-base font-medium leading-5 text-text-primary">
                   {t('workbench.plugin_configuration_title')}
@@ -731,6 +863,11 @@ export function PluginDetailView({
                     {capabilityItems.length}
                   </span>
                 </h2>
+                {remote && (
+                  <p className="text-xs text-text-secondary">
+                    {t('workbench.plugin_view_capabilities')}
+                  </p>
+                )}
                 <div className="overflow-hidden rounded-xl border border-border/30">
                   {capabilityItems.map(item => {
                     const Icon = componentIcon(item.type)
@@ -774,7 +911,7 @@ export function PluginDetailView({
                             {rowBody}
                           </div>
                         )}
-                        {item.toggleable && isInstalled && !shareRecipient && (
+                        {item.toggleable && isInstalled && !shareRecipient && onComponentToggle && (
                           <Switch
                             checked={enabled}
                             aria-label={item.name}
@@ -844,6 +981,7 @@ export function PluginDetailView({
       </div>
       {selectedSkill && (
         <SkillDetailDialog
+          runDisabled={actionDisabled}
           skill={{
             name: selectedSkill.name,
             pluginName: plugin.name,
@@ -852,7 +990,7 @@ export function PluginDetailView({
             invocation: `/${selectedSkill.name}`,
             installed: isInstalled,
             enabled: (componentStates[selectedSkill.componentKey] ?? true) && plugin.enabled,
-            canToggle: isInstalled && !shareRecipient,
+            canToggle: Boolean(onComponentToggle) && isInstalled && !shareRecipient,
           }}
           onClose={() => setSelectedSkill(null)}
           onRun={() => {
@@ -863,7 +1001,7 @@ export function PluginDetailView({
             }
             onToggle()
           }}
-          onToggle={enabled => onComponentToggle(selectedSkill.componentKey, enabled)}
+          onToggle={enabled => onComponentToggle?.(selectedSkill.componentKey, enabled)}
         />
       )}
     </main>

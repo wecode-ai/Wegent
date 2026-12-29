@@ -13,10 +13,10 @@
       "expected": 30968,
       "max": 46452
     },
-    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work. An isolated macOS sample covering A2A setup, two turns, replay, retirement and background work measured 328 statements, 1340 rows and 1682 Redis commands. Keep the original CI thresholds."
   },
   "order": 23025,
-  "scenario": "./scenarios/collaboration-personal-issues.scenario.mjs",
+  "scenario": "./scenarios/collaboration-personal-a2a.scenario.mjs",
   "scenarioOnly": true,
   "ci": {
     "core": {
@@ -26,6 +26,11 @@
     }
   },
   "paths": [
+    "wework/e2e/desktop/scenarios/collaboration-personal-issues.scenario.mjs",
+    "backend-rs/be-server/src/collaboration_agent_access/a2a.rs",
+    "backend-rs/be-server/src/collaboration_agent_access/a2a/**",
+    "executor/src/runtime_work/handler/a2a.rs",
+    "executor/src/runtime_work/handler/stand_in_issue_follow/operations/collaboration/a2a*",
     "wework/e2e/desktop/modules/independent-issue-draft.mjs",
     "wework/e2e/desktop/modules/agent-sharing-story.mjs",
     "wework/e2e/desktop/modules/agent-project-grant.mjs",

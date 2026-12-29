@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { openComposerPluginPicker } from './conversation-layout.mjs'
 import { lifecyclePluginSlug, publishLifecycleRelease } from './plugin-lifecycle-package.mjs'
 import {
   assertInventory,
   assertSurfaces,
+  closeComposerPluginPicker,
   installFixture,
   materializedPlugin,
+  openComposerPluginPicker,
   openPlugin,
   testId,
   until,
@@ -258,7 +259,7 @@ export async function verifyPluginSyncDisconnect({
     await control.command('click', testId('new-chat-button'))
     await openComposerPluginPicker(control)
     await assertInventory(control, slug, true)
-    await control.command('click', testId('composer-plugin-picker-button'))
+    await closeComposerPluginPicker(control)
     await openPlugin(control, item)
     await assertSurfaces(control, item, true)
     await openComposerPluginPicker(control)

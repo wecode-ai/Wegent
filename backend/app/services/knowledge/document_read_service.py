@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional
 from sqlalchemy.orm import Session
 
 from app.models.knowledge import DocumentStatus, KnowledgeDocument
+from app.services.knowledge import subtask_contexts
 from app.services.knowledge.document_text_sources import (
     DocumentTextSources,
     load_document_text_sources,
@@ -103,9 +104,7 @@ class DocumentReadService:
         if not document_ids_by_kb:
             return
 
-        from app.services.context.context_service import context_service
-
-        existing_contexts = context_service.get_knowledge_base_context_map_by_subtask(
+        existing_contexts = subtask_contexts.get_knowledge_base_context_map_by_subtask(
             db=db,
             subtask_id=user_subtask_id,
             knowledge_ids=list(document_ids_by_kb.keys()),
@@ -116,7 +115,7 @@ class DocumentReadService:
 
             if context is None:
                 created_context = (
-                    context_service.create_knowledge_base_context_with_result(
+                    subtask_contexts.create_knowledge_base_context_with_result(
                         db=db,
                         subtask_id=user_subtask_id,
                         knowledge_id=kb_id,
@@ -132,7 +131,7 @@ class DocumentReadService:
                 existing_contexts[kb_id] = created_context
                 continue
 
-            context_service.update_knowledge_base_kb_head_result(
+            subtask_contexts.update_knowledge_base_kb_head_result(
                 db=db,
                 context_id=context.id,
                 document_ids=document_ids,

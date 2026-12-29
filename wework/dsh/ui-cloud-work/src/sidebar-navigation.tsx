@@ -1,27 +1,35 @@
 import type { WeworkDshSidebarNavigationModuleProps } from '@/features/dsh-runtime/dshSidebarNavigation'
 import { isCloudConnectionUiAvailable } from '@/features/cloud-connection/cloudConnectionAvailability'
 import { CloudConnectionSidebarButton } from './CloudConnectionSidebarButton'
+import { SidebarDevicePopover } from './SidebarDevicePopover'
 
-export default function CloudWorkSidebarNavigation({
-  cloudWorkStatus,
-  devices,
-  item,
-  onAddRemoteDevice,
-  onNavigate,
-  onOpenSettings,
-  onSelectStandaloneDevice,
-  selected,
-}: WeworkDshSidebarNavigationModuleProps) {
+export default function CloudWorkSidebarNavigation(props: WeworkDshSidebarNavigationModuleProps) {
   if (!isCloudConnectionUiAvailable()) return null
-  return (
+  const { devices, deviceSummary, cloudWorkStatus, item, presentation, selected } = props
+  const entry = (close?: () => void) => (
     <CloudConnectionSidebarButton
-      devices={devices}
+      deviceSummary={deviceSummary}
       cloudWorkStatus={cloudWorkStatus}
       selected={selected}
-      onOpenCloudWork={() => onNavigate(item.path)}
-      onOpenSettings={() => onOpenSettings('connections')}
-      onSelectCloudDevice={deviceId => onSelectStandaloneDevice?.(deviceId)}
-      onAddDevice={onAddRemoteDevice}
+      deviceMenuRoute={close ? item.path : undefined}
+      onOpenCloudWork={() => props.onNavigate(item.path)}
+      onOpenDialog={props.onOpenDialog}
+      onOpenSettings={() => props.onOpenSettings('connections')}
+      onSelectCloudDevice={id => props.onSelectStandaloneDevice?.(id)}
+      onAddDevice={props.onAddRemoteDevice}
+      onLeave={close}
     />
+  )
+  return presentation === 'account' ? (
+    <SidebarDevicePopover
+      devices={devices}
+      count={deviceSummary.onlineCount}
+      cloudWorkStatus={cloudWorkStatus}
+      onAddDevice={props.onAddRemoteDevice}
+      onOpenCloudWork={() => props.onNavigate(item.path)}
+      renderEntry={entry}
+    />
+  ) : (
+    entry()
   )
 }

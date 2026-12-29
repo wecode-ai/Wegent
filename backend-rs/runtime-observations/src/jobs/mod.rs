@@ -28,7 +28,7 @@ pub fn register_jobs(
                 &context,
                 "wegent:lock:runtime_observation_deliveries",
                 Duration::from_secs(30),
-                check(&state, &context),
+                || check(&state, &context),
             )
             .await?
             .unwrap_or_else(|| json!({"skipped":"lock_busy"})))

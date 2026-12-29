@@ -207,7 +207,7 @@ struct ProjectIdRow {
 
 /// `WorkspaceMemberResponse` (`app.schemas.workspace`): `id`, `user_id`,
 /// `user_name`, `email`, `role`.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, FromMysqlRow)]
 struct WorkspaceMemberBody {
     id: i64,
     user_id: i32,
@@ -280,8 +280,22 @@ fn parse(body: &Value) -> Result<Input, FastApiError> {
         },
     };
 
+    let role = parse_role(body, object.get("role"), errors)?;
+    Ok(Input {
+        user_id: user_id.expect("validated user_id"),
+        role,
+    })
+}
+
+mod edit;
+
+fn parse_role(
+    body: &Value,
+    input: Option<&Value>,
+    mut errors: Vec<Value>,
+) -> Result<CollaborationRole, FastApiError> {
     let mut restricted = false;
-    let role = match object.get("role") {
+    let role = match input {
         None => Some(CollaborationRole::Developer),
         Some(input) => match input {
             Value::String(name) => match name.as_str() {
@@ -316,10 +330,7 @@ fn parse(body: &Value) -> Result<Input, FastApiError> {
             "ctx": {"error": "Only collaboration member roles may be assigned"},
         }])));
     }
-    Ok(Input {
-        user_id: user_id.expect("validated user_id"),
-        role: role.expect("validated role"),
-    })
+    Ok(role.expect("validated role"))
 }
 
 /// FastAPI's unhandled-exception response for a failed transaction.

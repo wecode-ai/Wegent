@@ -25,23 +25,39 @@
 //!    "preload_skills", "skill_refs", "preload_skill_refs"}` with sorted
 //!    name lists and insertion-ordered ref maps.
 use brz_http_server::{EphemeralBytesArena, IntoHttpError, Response, StatusCode};
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
+use std::sync::Arc;
+use wegent_directory::erp_provider::ErpProvider;
+use wegent_task_store::task_store::TaskStore;
 
 use super::auth;
 use super::auth_error::AuthError;
 use super::kinds::KindCacheStore;
 use super::repository as repo;
 use super::resolver::{self, TaskContext};
-use crate::state::AppState;
 
-/// GET /api/tasks/{task_id}/skills: the task-skills free function, injecting
-/// the process-lifetime application state.
+/// GET /api/tasks/{task_id}/skills.
 #[brz_http_server::get("/api/tasks/:task_id/skills")]
 async fn get_task_skills(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    #[inject(erp)] erp: &Arc<dyn ErpProvider + Send + Sync>,
+    #[inject(entity_resolvers)] entity_resolvers: &wegent_access::permissions::EntityResolvers,
     task_id: i64,
     #[auth] user: auth::AuthenticatedUser,
 ) -> Result<resolver::TaskSkills, HttpError> {
-    run(state, task_id, user.id).await
+    run(
+        mysql,
+        redis,
+        task_store,
+        erp,
+        entity_resolvers,
+        task_id,
+        user.id,
+    )
+    .await
 }
 
 // Note (recording re-verification): this route was re-opened for re-verification
@@ -51,12 +67,16 @@ async fn get_task_skills(
 
 /// The endpoint flow after authentication.
 async fn run(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: &Option<RedisService>,
+    task_store: &Arc<dyn TaskStore>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
+    entity_resolvers: &wegent_access::permissions::EntityResolvers,
     task_id: i64,
     user_id: i64,
 ) -> Result<resolver::TaskSkills, HttpError> {
     // `task_store.get_active_task`.
-    let Some(task) = repo::get_active_task(&*state.task_store, task_id)
+    let Some(task) = repo::get_active_task(task_store.as_ref(), task_id)
         .await
         .map_err(HttpError::dependency)?
     else {
@@ -65,20 +85,15 @@ async fn run(
 
     // `task_member_service.is_member`: the accessible task re-query; the
     // owner match short-circuits without further statements.
-    if !is_member(state, task_id, task.user_id, user_id).await? {
+    if !is_member(mysql, task_store, task_id, task.user_id, user_id).await? {
         return Err(HttpError::not_found("Task not found"));
     }
 
     let context = TaskContext::from_task_row(task_id, &task);
-    let kinds_cache = KindCacheStore::new(
-        &state.mysql,
-        state.redis.as_ref(),
-        state.erp.as_ref(),
-        &state.entity_resolvers,
-    );
+    let kinds_cache = KindCacheStore::new(mysql, redis.as_ref(), erp.as_ref(), entity_resolvers);
     let raw_kinds = kinds_cache.kind_store();
     let resolved =
-        resolver::resolve_task_skills(&state.mysql, &kinds_cache, &raw_kinds, &context, user_id)
+        resolver::resolve_task_skills(mysql, &kinds_cache, &raw_kinds, &context, user_id)
             .await
             .map_err(HttpError::dependency)?;
 
@@ -88,12 +103,13 @@ async fn run(
 /// `task_access_store.is_member`: re-load the accessible task, then the
 /// approved member-row check for non-owners.
 async fn is_member(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     owner_user_id: i64,
     user_id: i64,
 ) -> Result<bool, HttpError> {
-    if repo::get_accessible_task(&*state.task_store, task_id)
+    if repo::get_accessible_task(task_store.as_ref(), task_id)
         .await
         .map_err(HttpError::dependency)?
         .is_none()
@@ -108,8 +124,7 @@ async fn is_member(
         #[allow(dead_code)]
         resource_members_id: i64,
     }
-    let member: Option<MemberId> = state
-        .mysql
+    let member: Option<MemberId> = mysql
         .fetch_optional(
             "SELECT resource_members.id AS resource_members_id \nFROM resource_members \n\
              WHERE resource_members.resource_type = 'Task' \

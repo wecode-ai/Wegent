@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+pub(crate) mod a2a;
 mod hook;
 mod protocol;
 mod queue;
@@ -13,10 +14,21 @@ use sha2::Sha256;
 
 use crate::http_compat::FastApiError;
 
-pub(crate) use queue::{enqueue, register_jobs};
+pub(crate) use a2a::resume;
+pub(crate) use queue::{enqueue, publish, register_jobs};
 
 const AGENT_KIND: &str = "external_agent";
 const INVOCATION_KIND: &str = "external_invocation";
+
+// Share connections, never credentials. Both outbound transports validate
+// their specific approved origin before every call and disallow redirects.
+static CLIENT: std::sync::LazyLock<brz_http::Result<brz_http::Client>> =
+    std::sync::LazyLock::new(|| {
+        brz_http::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .configure(|builder| builder.redirect(brz_http::reqwest::redirect::Policy::none()))
+            .build()
+    });
 
 fn invalid(message: impl Into<String>) -> FastApiError {
     FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, message)

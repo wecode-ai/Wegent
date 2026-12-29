@@ -22,6 +22,7 @@ import { EMAIL_PROVIDER } from './StandInEmailConnections'
 import { GIT_CONNECTION_PREFIX } from './StandInGitConnections'
 import { hasAllDingTalkMessages, isManagedCloudAuthInProgress } from './sourceConnectionsModel'
 import {
+  ASSISTANT_MARKET_VIEW,
   hasConnectionDraft,
   type PendingConnectionOperation,
 } from './standInConnectionSettingsModel'
@@ -76,13 +77,14 @@ export function StandInConnectionCatalog({
   )
   const connections = role.connections ?? []
   const savedConnections = savedConfiguration?.connections ?? []
-  const providerIds = [
-    ...new Set([
-      ...providers.map(item => item.id),
-      ...connections.map(row => row.providerId),
-      ...savedConnections.map(row => row.providerId),
-    ]),
-  ]
+  const sourceIds = new Set([
+    ...providers.map(item => item.id),
+    ...connections.map(row => row.providerId),
+    ...savedConnections.map(row => row.providerId),
+  ])
+  // The marketplace manages watches for both installed and removed connectors.
+  sourceIds.delete(ASSISTANT_MARKET_VIEW)
+  const providerIds = [...sourceIds]
   const allProjectsLabel = source.excludedProjects.length
     ? t('standIn.workspace.all_projects_with_exclusions', { count: source.excludedProjects.length })
     : t(
@@ -211,9 +213,9 @@ export function StandInConnectionCatalog({
         id,
         testId: `stand-in-add-${prefix}-connection`,
         icon:
-          id === EMAIL_PROVIDER
+          provider?.channel === 'email' || id === EMAIL_PROVIDER
             ? Mail
-            : id.startsWith(GIT_CONNECTION_PREFIX)
+            : provider?.channel === 'git' || id.startsWith(GIT_CONNECTION_PREFIX)
               ? GitBranch
               : MessageSquare,
         name:
@@ -245,7 +247,7 @@ export function StandInConnectionCatalog({
           t(
             isDingTalk
               ? 'standIn.workspace.message_connection_help'
-              : id === EMAIL_PROVIDER
+              : provider?.channel === 'email' || id === EMAIL_PROVIDER
                 ? 'standIn.workspace.connection_email_help'
                 : 'standIn.workspace.connection_select_help'
           )
@@ -354,7 +356,7 @@ export function StandInConnectionCatalog({
   )
 }
 
-function ConnectionRow({
+export function ConnectionRow({
   testId,
   icon: Icon,
   name,

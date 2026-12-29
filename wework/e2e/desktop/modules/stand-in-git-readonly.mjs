@@ -177,7 +177,7 @@ child.on('exit', (code, signal) => {
             !result.includes('canonicalEventId'),
             'A denied write must not produce an outgoing receipt'
           )
-          events = [assistantMessage('【已处理】只读验证完成；已取消外部写入。')]
+          events = [assistantMessage('【已处理】【无需接手】只读验证完成；已取消外部写入。')]
         } else if (requestContainsToolOutput(body, 'git-live-read')) {
           const result = JSON.parse(readMcpToolOutput(body, 'git-live-read'))
           assert.equal(result.data.full_name, live.repository)

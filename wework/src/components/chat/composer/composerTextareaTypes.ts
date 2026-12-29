@@ -7,7 +7,10 @@ export {
   type ComposerSubmitOptions,
   type ComposerFollowUpBehavior,
 } from '@wegent/collaboration/composer'
-export type { ComposerExternalMentionCandidate } from '@wegent/collaboration/composer/composerAutocompleteInputTypes'
+export type {
+  ComposerExternalMentionCandidate,
+  ComposerExternalMentionSource,
+} from '@wegent/collaboration/composer/composerAutocompleteInputTypes'
 export type ComposerTextareaProps = Omit<
   ComposerAutocompleteInputProps<CloudProject, ConversationMentionCandidate>,
   'translate' | 'workspaceTarget' | 'workspaceFileApi'

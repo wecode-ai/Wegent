@@ -322,11 +322,6 @@ function scopePluginCloudLinks(links: LocalPluginCloudLink[]): ScopedLocalPlugin
   }
 }
 
-export interface PluginIdentityReference {
-  marketplaceName: string
-  pluginName: string
-}
-
 export function codexMarketplaceManifestSource(source: string): string {
   const normalized = source.trim().replace(/\\/g, '/')
   if (/\.json$/i.test(normalized)) return normalized
@@ -531,7 +526,6 @@ const diskInventoryRequests = createRequestCache(() => installedReadRevision)
 const inflightLocalDiskInventory = new Map<string, Promise<LocalPluginInventoryRead>>()
 let inflightWegentStoreList: { key: string; pending: Promise<InstalledPlugin[]> } | null = null
 let didHydrateReadStateSession = false
-let warmupReadStatePromise: Promise<LocalCodexPluginsState> | null = null
 const appCatalog = createSharedCodexAppCatalog(codexAppServerRequest)
 const pluginDetails = createPluginDetailCache<CodexPluginDetail>(
   detail => detail.configuration?.errorCode !== 'plugin_configuration_read_failed'
@@ -574,7 +568,6 @@ function invalidateReadState(deviceId: string | null = null): void {
   inflightReadState.clear()
   inflightWegentStoreList = null
   didHydrateReadStateSession = false
-  warmupReadStatePromise = null
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.removeItem(READ_STATE_LOCAL_STORAGE_KEY)
@@ -934,7 +927,6 @@ function resetInMemoryReadStateForDevice(deviceId: string): void {
   inflightReadState.clear()
   inflightWegentStoreList = null
   didHydrateReadStateSession = false
-  warmupReadStatePromise = null
 }
 
 function hydrateReadStateCacheFromSession(deviceId: string): void {
@@ -1064,33 +1056,6 @@ export function isLocalCodexPluginsReadStateFresh(
   const peeked = peekLocalCodexPluginsReadState(params)
   if (!peeked) return false
   return Date.now() - cachedStateAt < READ_STATE_FRESH_TTL_MS
-}
-
-/**
- * Optionally warms Codex plugin/list into the durable cache.
- * Do not call this during app startup or chat: plugin/list (~10s) shares the Codex
- * app-server with turns and will stall send/response. Prefer localStorage peek +
- * loading the marketplace only when the Plugins page opens.
- */
-export function warmLocalCodexPluginsReadState(): Promise<LocalCodexPluginsState> | null {
-  if (!isDesktopRuntime()) return null
-  resetInMemoryReadStateForDevice(getKnownLocalExecutorDeviceId()?.trim() ?? '')
-  if (!warmupReadStatePromise) {
-    warmupReadStatePromise = readState({ mergeAllMarketplaces: true })
-      .then(state => {
-        console.info('[Wework] warmed local Codex plugin catalog', {
-          marketplaceCount: state.marketplaces.length,
-          itemCount: state.marketplaceItems.length,
-        })
-        return state
-      })
-      .catch(error => {
-        console.warn('[Wework] warm local Codex plugin catalog failed', error)
-        warmupReadStatePromise = null
-        throw error
-      })
-  }
-  return warmupReadStatePromise
 }
 
 function withFilteredMarketplaceItems(
@@ -1223,9 +1188,11 @@ function requestPluginInstalled(scope: AccountInstalledCatalogScope, reuseRecent
 
 export async function codexAppServerRequest<T>(
   method: string,
-  params: Record<string, unknown> = {}
+  params: Record<string, unknown> = {},
+  assertCurrent?: () => void
 ): Promise<T> {
   await ensureLocalExecutorStarted()
+  assertCurrent?.()
   const startedAt = Date.now()
   try {
     const result = await requestLocalExecutor<T>('codex.app_server_request', {
@@ -1302,22 +1269,27 @@ function matchesInstalledPluginTrialLookup(
 
 export async function writeCodexPluginEnabled(
   id: string | number,
-  enabled: boolean
+  enabled: boolean,
+  assertCurrent?: () => void
 ): Promise<void> {
-  await writeCodexPluginEnabledConfig(id, enabled)
+  await writeCodexPluginEnabledConfig(id, enabled, assertCurrent)
   clearLocalCodexPluginsReadStateCache()
 }
 
-async function writeCodexPluginEnabledConfig(id: string | number, enabled: boolean): Promise<void> {
-  await codexAppServerRequest('config/value/write', {
-    keyPath: pluginEnabledConfigKeyPath(id),
-    value: enabled,
-    mergeStrategy: 'upsert',
-  })
+async function writeCodexPluginEnabledConfig(
+  id: string | number,
+  enabled: boolean,
+  assertCurrent?: () => void
+): Promise<void> {
+  await codexAppServerRequest('config/value/write', pluginEnabledConfig(id, enabled), assertCurrent)
 }
 
-export function pluginEnabledConfigKeyPath(id: string | number): string {
-  return `plugins.${JSON.stringify(String(id))}.enabled`
+export function pluginEnabledConfig(id: string | number, enabled: boolean) {
+  return {
+    keyPath: `plugins.${JSON.stringify(String(id))}.enabled`,
+    value: enabled,
+    mergeStrategy: 'upsert',
+  }
 }
 
 export function installedPluginConfigId(
@@ -1334,62 +1306,6 @@ export function installedPluginConfigId(
     (typeof plugin.metadata.namespace === 'string' && plugin.metadata.namespace.trim()) ||
     plugin.spec.source.providerKey
   return `${plugin.spec.source.pluginKey}@${marketplace}`
-}
-
-function normalizedPluginIdentity(value: unknown): string {
-  return typeof value === 'string' ? value.trim().toLowerCase() : ''
-}
-
-export function installedPluginMatchesReference(
-  plugin: InstalledPlugin,
-  reference: PluginIdentityReference
-): boolean {
-  if (plugin.spec.installState !== 'installed') return false
-  const payload =
-    plugin.spec.sourcePayload && typeof plugin.spec.sourcePayload === 'object'
-      ? (plugin.spec.sourcePayload as Record<string, unknown>)
-      : {}
-  const pluginNames = [
-    plugin.metadata.name,
-    plugin.spec.source.pluginKey,
-    plugin.spec.manifest.name,
-    payload.pluginName,
-  ]
-  const marketplaceNames = [
-    plugin.metadata.namespace,
-    plugin.spec.source.providerKey,
-    plugin.spec.source.marketplace,
-    payload.marketplaceName,
-  ]
-
-  return (
-    pluginNames.some(
-      name => normalizedPluginIdentity(name) === normalizedPluginIdentity(reference.pluginName)
-    ) &&
-    marketplaceNames.some(
-      name => normalizedPluginIdentity(name) === normalizedPluginIdentity(reference.marketplaceName)
-    )
-  )
-}
-
-export function installedPluginMatchesImportedPersonalPlugin(
-  plugin: InstalledPlugin,
-  pluginName: string
-): boolean {
-  const payload =
-    plugin.spec.sourcePayload && typeof plugin.spec.sourcePayload === 'object'
-      ? plugin.spec.sourcePayload
-      : {}
-  const marketplaceNames = [
-    plugin.metadata.namespace,
-    plugin.spec.source.marketplace,
-    plugin.spec.source.providerKey,
-    typeof payload.marketplaceName === 'string' ? payload.marketplaceName : '',
-  ]
-  return (
-    plugin.spec.source.pluginKey === pluginName &&
-    marketplaceNames.some(name => name === WEWORK_PERSONAL_MARKETPLACE_ID)
-  )
 }
 
 interface EnsurePersonalPluginResult {

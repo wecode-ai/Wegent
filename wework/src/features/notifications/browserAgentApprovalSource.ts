@@ -211,6 +211,7 @@ export function createBrowserAgentApprovalSource() {
     pausedByLabel.delete(label)
     publishLabel(label)
     if (publish && (removedPending || removedExpired)) recomputeSnapshot()
+    return removedPending || removedExpired
   }
 
   const startListening = () => {
@@ -232,6 +233,15 @@ export function createBrowserAgentApprovalSource() {
     }
     const agentEvents = listenEmbeddedBrowserAgentState(event => {
       if (!isCurrent()) return
+      if ('labels' in event) {
+        let changed = false
+        for (const label of event.labels) {
+          observedLabels?.add(label)
+          if (handleClose(label, false)) changed = true
+        }
+        if (changed) recomputeSnapshot()
+        return
+      }
       observedLabels?.add(event.label)
       handleAgentState(event)
     })

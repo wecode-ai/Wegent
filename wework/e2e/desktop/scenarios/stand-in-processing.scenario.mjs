@@ -416,7 +416,7 @@ export function createDesktopScenario({
         await control.command('clickWhenEnabled', '[data-testid="permission-mode-full-access"]')
         await control.command(
           'waitFor',
-          '[data-testid="stand-in-manual-tool-review"][aria-checked="false"]'
+          '[data-testid="command-approval-confirm-option-ai"][aria-checked="true"]'
         )
         await control.command('clickWhenEnabled', '[data-testid="full-access-confirm-submit"]')
         await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')

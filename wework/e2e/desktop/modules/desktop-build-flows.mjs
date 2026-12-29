@@ -1,3 +1,5 @@
+import { openSidebarTools, closeSidebarTools } from './sidebar-tools.mjs'
+import { verifyDeviceManagementScope } from './device-management.mjs'
 import {
   openProjectConversation,
   submitProjectConversation,
@@ -1347,10 +1349,16 @@ export async function verifyCloudWorkDeviceRenames(control, cloudEnvironment, re
     await control.command('waitFor', `${card(id)} h3`, { text: name })
     assert.equal(await readName(id), name, `The registered name was not persisted for ${id}`)
   }
+  await verifyDeviceManagementScope(control, {
+    remote: remoteDeviceId,
+    local: appDevice.app_device_id,
+    offline: REMOTE_DOCKER_DEVICE_ID,
+  })
   await control.command('navigate', 'body', { value: '/' })
 }
 
 async function verifyFailedCloudConnectionCanDisconnect(control) {
+  await openSidebarTools(control)
   await control.command('waitFor', '[data-testid="sidebar-cloud-connection-button"]', {
     text: '云端工作',
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
@@ -1511,11 +1519,13 @@ async function verifyCloudProjectFlow(
   await control.command('waitFor', '[data-testid="plugins-workspace"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  await openSidebarTools(control)
   await control.command('waitFor', '[data-testid="sidebar-cloud-connection-button"]', {
     text: '云端工作',
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await captureVerificationScreenshot(control, 'cloud-work-01-plugin-entry.png')
+  await closeSidebarTools(control)
   await control.command('navigate', 'body', { value: '/cloud-work' })
   await control.command('waitFor', '[data-testid="cloud-work-page"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,

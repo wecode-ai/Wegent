@@ -23,6 +23,7 @@ interface OverviewObservation {
   initialProfileId?: string
   entryRequestKey?: number
   entryRoute: string
+  assigning?: boolean
   primaryDeviceId?: string
   devices?: DeviceInfo[]
   onBindPrimaryDevice?(deviceId: string): Promise<void>
@@ -30,6 +31,7 @@ interface OverviewObservation {
   onOpenTask?(address: RuntimeTaskAddress): Promise<void> | void
   requestLeave(action: () => void): void
   reload(): void
+  refreshIfBehind(reference: PersonalStandInSettings): void
   refreshInbox(): void
   rememberProfileTrigger(): void
   closeReview(): void
@@ -183,22 +185,24 @@ export function createStandInOverviewSource(initial: {
     const poll = async () => {
       try {
         const proposal = await next.api!.proposal(next.userId, next.deviceId!, next.roleId)
-        if (generation === revision && listeners.size)
+        if (generation === revision && listeners.size) {
+          const pending = proposal && !settled.has(proposal.id) ? proposal : null
+          if (pending) observation?.refreshIfBehind(pending.settings)
           publish({
-            proposal:
-              proposal && !settled.has(proposal.id)
-                ? {
-                    ...proposal,
-                    createdAt:
-                      proposal.createdAt ??
-                      (snapshot.proposal?.id === proposal.id
-                        ? snapshot.proposal.createdAt
-                        : undefined) ??
-                      new Date().toISOString(),
-                  }
-                : null,
+            proposal: pending
+              ? {
+                  ...pending,
+                  createdAt:
+                    pending.createdAt ??
+                    (snapshot.proposal?.id === pending.id
+                      ? snapshot.proposal.createdAt
+                      : undefined) ??
+                    new Date().toISOString(),
+                }
+              : null,
             proposalError: null,
           })
+        }
       } catch (cause) {
         if (generation === revision && listeners.size) {
           reportStandInError('load_proposal', cause, next.deviceId)
@@ -239,6 +243,7 @@ export function createStandInOverviewSource(initial: {
     const [pathname, search] = route.split('?')
     if (pathname !== '/stand-in') return
     if (!search) {
+      if (owner.assigning) return
       owner.requestLeave(() => {
         if (!ownsScope(owner)) return
         const current = observation!

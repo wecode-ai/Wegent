@@ -37,11 +37,24 @@ body {
 }
 #interaction-shell {
   display: flow-root;
+  overflow-wrap: anywhere;
+}
+/* Nested blocks can collapse their margins through the fragment root. Follow
+   only the outer edges, ignoring non-rendered siblings and retaining author styles. */
+@scope (#interaction-content) to (:nth-child(n + 2 of :not(script, style, template, [hidden]))) {
+  :where(*) {
+    margin-block-start: 0;
+  }
+}
+@scope (#interaction-content) to (:nth-last-child(n + 2 of :not(script, style, template, [hidden]))) {
+  :where(*) {
+    margin-block-end: 0;
+  }
 }
 #interaction-error {
   color: var(--destructive);
   white-space: pre-wrap;
-  margin: 12px;
+  margin: 0;
 }
 [hidden] {
   display: none !important;

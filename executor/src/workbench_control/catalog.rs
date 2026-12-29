@@ -56,6 +56,16 @@ pub(crate) fn capabilities() -> &'static [Value] {
 
 fn build_capabilities() -> Vec<Value> {
     let id = || json!({"conversation_id":text()});
+    let settings = || {
+        json!({
+            "scope":{"type":"string","enum":["desktop","runtime","worktree","project","project_management","workspace_tabs","task_sidebar","task_project","project_sidebar","hook","keyboard","quick_phrase","notifications","app_package","app_lifecycle","app_market","smart_app","plugin"],"default":"desktop"},
+            "offset":{"type":"integer","minimum":0,"description":"For workspace_tabs, quick_phrase, app_market, app_lifecycle, smart_app, hook and plugin lists, continue with settings.nextOffset until null."},
+            "target":{"type":"string","minLength":1,"maxLength":256,"description":"For workspace_tabs use a returned tab ID. For project_management omit target to create or use a local project_id for other actions. For quick_phrase use an existing ID or a unique new ID. For app_package or app_lifecycle use a smart_app ID (manifest name for local ZIP installation). Read app_lifecycle without a target for model keys. For app_market omit to list or supply a numeric marketplace ID as a string. For task_sidebar or task_project use a local conversation_id. For project or project_sidebar use a project_id from list_projects. For smart_app, hook or plugin, omit on read to list IDs."}
+        })
+    };
+    let mut change = settings();
+    change.as_object_mut().unwrap().remove("offset");
+    change["patch"] = json!({"type":"object","additionalProperties":{"type":["boolean","string","integer","null","object","array"],"maxLength":16384,"maxItems":100}});
     let mut ops = vec![
         operation("get_control_context", "Get the calling conversation, owning device and available control scope.", json!({}), &[], true),
         operation("list_devices", "List the current user's personal execution devices. Returns identity, status, type and runtime capability. Defaults to online devices. Pass status explicitly to select other states, for example [\"online\",\"busy\"] for reachable devices.", json!({"status":{"type":"array","minItems":1,"items":text(),"default":["online"]},"device_type":text(),"name":text()}), &[], true),
@@ -92,11 +102,22 @@ fn build_capabilities() -> Vec<Value> {
         operation("delete_automation", "Delete a saved schedule.", json!({"automation_id":text()}), &["automation_id"], false),
         operation("run_automation", "Start a saved schedule immediately and return its actual run state.", json!({"automation_id":text()}), &["automation_id"], false),
         operation("list_automation_runs", "Read schedule run history.", json!({"automation_id":text()}), &[], true),
+        operation("get_workbench_settings", "Discover this device's effective settings and writable fields. Choose desktop for preferences, runtime for concurrency, worktree for Git workspaces, project for a local code project’s AI defaults, project_management for local project creation, rename, root directories, default project space, permanent Git worktrees, archiving all project conversations and removal, workspace_tabs for pinned tabs, ordering and startup, task_sidebar or project_sidebar for pinning and ordering, project_sidebar for colors, task_project for explicit Codex task moves, keyboard for shortcut overrides, quick_phrase for global phrases, notifications for delivery channels, app_lifecycle for start/stop/uninstall and local ZIP install, app_market for marketplace discovery and installation, app_package for linked verification status and local export, hook for installed lifecycle hooks, smart_app for installed apps or plugin for DSH plugins.", settings(), &[], true),
+        operation("update_workbench_settings", "Directly persist requested changes. Read the same scope first. Supply a non-empty patch and a target for quick_phrase, app_package, project, task_sidebar, task_project, project_sidebar, hook, smart_app or plugin. Adding folders, creating a permanent worktree and archiving all project conversations require confirmation on the owning device. Removing a project keeps its files. Use app actions only on explicit owner request. Uninstall requires local confirmation and keeps instance data. Disabling collaboration or general in_app also marks that inbox read. Enabling hooks allows their installed commands to run. Worktree cleanup can prune archived worktrees. Verify the returned settings.", change, &["patch"], false),
         operation("get_runtime_settings", "Read user-visible Runtime settings.", json!({}), &[], true),
         operation("get_runtime_capacity", "Read Runtime execution capacity and queues.", json!({}), &[], true),
         operation("list_models", "Read the owning device's safe model catalog.", json!({}), &[], true),
     ];
+    ops.push(operation("set_conversation_goal", "Set or replace a writable local Codex or Claude Code conversation goal on explicit owner request. Active (default) may continue work automatically. Use paused to store without activation.", json!({
+        "conversation_id":text(),"objective":text(),"status":{"type":"string","enum":["active","paused"]},
+        "token_budget":integer(1,9_007_199_254_740_991)
+    }), &["conversation_id","objective"],false));
+    ops.push(operation("set_conversation_supervisor", "Configure supervision for a writable local conversation. Use a unique selectable model name or the desktop model key. Auto mode can send guidance; use only when explicitly requested.", json!({
+        "conversation_id":text(),"model":text(),"mode":{"type":"string","enum":["suggest","auto"]},
+        "instructions":{"type":"string"},"interval_seconds":{"type":"integer","enum":[10,30,60,300]}
+    }), &["conversation_id","model","mode","interval_seconds"],false));
     for (name, description) in [
+        ("run_conversation_supervisor_now","Request an immediate check on a ready, supervised local conversation that is not already checking."),
         ("get_conversation_goal", "Read the conversation's goal."),
         ("clear_conversation_goal", "Clear the conversation's goal."),
         (
@@ -157,7 +178,7 @@ fn validate_schema(schema: &Value, arguments: &Value) -> Result<(), AppIpcError>
 }
 
 // Validate the schema vocabulary used by this fixed application catalog.
-pub(super) fn matches_schema(schema: &Value, value: &Value) -> bool {
+pub(crate) fn matches_schema(schema: &Value, value: &Value) -> bool {
     if schema
         .get("const")
         .is_some_and(|expected| expected != value)

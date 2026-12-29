@@ -461,8 +461,10 @@ incremental builds. A running renderer may still request hashed assets from the
 previous generation, and deleting them while the next generation is being
 written can leave the window blank.
 
-Each build publishes `.wework-build-id` only after Vite finishes the bundle,
-the build result is closed, and file-viewer metadata is normalized. Core DSH
+The watcher runs each Vite build in a fresh child process, one at a time.
+When the child exits, the OS reclaims bundler and plugin memory. The watcher
+publishes `.wework-build-id` only after the child exits successfully and
+file-viewer metadata is normalized. Core DSH
 uses this marker as the published build ID, so the page reloads only after the
 marker changes instead of treating an intermediate `index.html` write as a
 loadable generation.

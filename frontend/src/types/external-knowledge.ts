@@ -83,28 +83,3 @@ export interface ExternalKnowledgePreview {
   url: string
   preview_mode: ExternalPreviewMode
 }
-
-export interface ExternalKnowledgeHealth {
-  provider: ExternalKnowledgeProvider
-  status?: string
-  healthy?: boolean
-  warnings?: string[]
-}
-
-export interface ExternalSearchRecord {
-  content: string
-  title?: string | null
-  score?: number | null
-  knowledge_base_id: string
-  knowledge_base_name?: string | null
-  document_id?: string | null
-}
-
-export interface ExternalSearchResult {
-  query: string
-  total: number
-  records: ExternalSearchRecord[]
-  searched_knowledge_base_ids?: string[]
-  ignored_knowledge_base_ids?: string[]
-  warnings?: string[]
-}

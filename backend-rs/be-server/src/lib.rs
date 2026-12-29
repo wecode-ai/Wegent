@@ -28,7 +28,21 @@
 //!
 #[cfg(test)]
 extern crate self as wegent_backend_rs;
+use crate::background_jobs::BackgroundJobsClient;
+use crate::background_jobs::project::AutomationGateway;
+use crate::background_jobs::robot::QueueContext;
+use crate::background_jobs::robot::QueueScan;
+use crate::config::AuthConfig;
+use crate::erp_provider::ErpProvider;
+use crate::executor_manager::ExecutorManager;
+use crate::permissions::EntityResolvers;
+use crate::socketio_rpc::SocketIoRpc;
+use crate::task_store::TaskStore;
+use crate::user_reader::UserByIdReader;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::sync::Arc;
+use wegent_project_coordination::loop_item_pages::IssuePageCache;
 
 pub use application::Application;
 pub use attachments::context_store::{SubtaskContextRow, get_context_optional_with_user};
@@ -60,12 +74,12 @@ pub use config::{init_env, init_env_file};
 pub use filters::RequestIdFilter;
 pub use git_repositories::GitRepositoriesService;
 pub use hybrid::{
-    HybridConfig, run_hybrid, run_hybrid_with_gateway, run_hybrid_with_services, serve_hybrid,
+    HybridConfig, run_hybrid, run_hybrid_with_fallback, run_hybrid_with_gateway, serve_hybrid,
     serve_hybrid_application, serve_hybrid_application_with_gateway,
-    serve_hybrid_application_with_services,
 };
 pub use knowledge_documents_content::access::is_organization_namespace;
 pub use repository_tokens::{RepositoryTokenResolver, StoredRepositoryTokens};
+pub use responses::dispatch::DispatchResources;
 pub use startup::app::{
     build as build_app_state, build_prepared as build_prepared_app_state,
     build_with_clients as build_app_state_with_clients, clients as build_database_clients,
@@ -129,9 +143,28 @@ use wegent_executor_manager::executor_manager;
 mod experimental_dag_probe;
 mod filters;
 pub(crate) use wegent_git_repositories::git_repositories;
-mod groups;
 use wegent_http_compat::fallback as http_fallback;
 pub(crate) use wegent_identity::headers;
+#[cfg(unix)]
+mod ipc;
+#[cfg(unix)]
+brz_http_server::registry!(
+    group = ipc,
+    dependencies(
+        mysql: MysqlService,
+        redis: Option<RedisService>,
+        resolvers: EntityResolvers,
+        auth_config: AuthConfig,
+        task_store: Arc<dyn TaskStore>,
+        user_reader: Arc<dyn UserByIdReader>,
+        attachment_http: brz_http::Client,
+        erp: Arc<dyn ErpProvider + Send + Sync>,
+        kind_cache_redis: Option<RedisService>,
+        task_mutations: Arc<wegent_task_mutations::TaskMutationsState>,
+        execution_requests: Arc<wegent_execution_request::RequestServices>,
+        dispatch: Arc<DispatchResources>,
+    )
+);
 mod hybrid;
 mod im_private_sessions;
 mod im_stand_in_bindings;
@@ -171,14 +204,13 @@ mod runner_cloud_models;
 pub use wegent_task_store::task_store_background;
 pub use wegent_task_store::task_store_maintenance;
 
-pub use mcp::cards::CardTools;
-pub use mcp::interactive_form_question::{
-    InteractiveFormQuestionNormalizer, InteractiveFormRegistry,
-};
+pub use wegent_mcp_apis::{CardTools, InteractiveFormQuestionNormalizer, InteractiveFormRegistry};
 #[cfg(test)]
 mod app_test_support;
+#[cfg(test)]
+#[path = "../tests/support/assignments_fixture.rs"]
+pub mod assignments_fixture;
 mod external_connector_authorization;
-mod mcp_authorization;
 mod mcp_identity;
 #[cfg(test)]
 pub(crate) use wegent_mcp_providers::user_mcp_oauth;
@@ -187,16 +219,13 @@ pub use wegent_mcp_transport::tools as mcp_tools;
 pub use wegent_media::media_policy;
 mod method_call_anon;
 mod method_login;
-mod model_primary_group_icons;
 mod model_runtime;
 mod models_available;
-mod models_error_recommendations;
-use wegent_models as models_unified;
-pub use wegent_onboarding::new_user_resources;
-mod oauth_clients;
 pub use wegent_access::permissions;
+use wegent_models as models_unified;
 pub use wegent_oidc::oidc_callback;
 pub use wegent_oidc::oidc_service;
+pub use wegent_onboarding::new_user_resources;
 mod pet;
 mod plugins_capabilities_probe;
 mod prompt_drafts;
@@ -210,6 +239,7 @@ mod responses;
 use wegent_runtime_check as runtime_check;
 mod runtime_model_auth;
 mod runtime_work;
+pub use runtime_work::RuntimeResources;
 mod sessions;
 mod shutdown_state;
 pub(crate) use wegent_sites::sites;
@@ -252,7 +282,6 @@ use wegent_capabilities::task_skills;
 pub(crate) use wegent_execution_runtime::task_run_metrics;
 pub(crate) use wegent_protocol::chat_errors;
 mod task_source_group;
-use wegent_identity::task_token;
 pub use wegent_task_store::message_pair;
 pub use wegent_task_store::owned_statements as tasks_search_statements;
 pub use wegent_task_store::task_store;
@@ -296,7 +325,6 @@ mod stand_in_account;
 mod stand_in_comment_events;
 mod stand_in_issue_events;
 mod wework_runtime_downloads;
-mod wizard;
 mod work_queues;
 mod workspace_archive;
 mod workspace_collaboration_groups;
@@ -306,14 +334,66 @@ mod workspace_team_access;
 // Public routes are composed by startup::routes.
 brz_http_server::registry!(
     dependencies(
-        state: Arc<AppState>,
+        mysql: MysqlService,
+        redis: Option<RedisService>,
+        resolvers: EntityResolvers,
+        auth_config: AuthConfig,
+        task_store: Arc<dyn TaskStore>,
+        user_reader: Arc<dyn UserByIdReader>,
         attachment_http: brz_http::Client,
-        mysql: brz_mysql::MysqlService,
+        model_discovery_http: brz_http::Client,
+        shutdown: Arc<crate::shutdown_state::ShutdownState>,
+        socketio_rpc: Option<Arc<SocketIoRpc>>,
+        external_playback: Arc<dyn crate::ExternalPlaybackResolver>,
+        internal_chat: crate::config::InternalChatConfig,
+        erp: Arc<dyn ErpProvider + Send + Sync>,
+        background_jobs: BackgroundJobsClient,
+        socketio_redis: Option<RedisService>,
+        repository_tokens: Arc<dyn RepositoryTokenResolver>,
+        token_issuer_extra_claims: Arc<dyn crate::token_issuers::OutboundTokenExtraClaims>,
+        oidc_config: crate::config::OidcConfig,
+        cloud_device_destroyer: Option<Arc<dyn crate::cloud_device_deletion::CloudDeviceDestroyer>>,
+        attachment_upload: Arc<dyn crate::attachments::upload::AttachmentUploadBackend>,
+        jwt_secret_keys: Vec<Arc<str>>,
+        dingtalk_channels: Arc<std::sync::OnceLock<crate::dingtalk_chatbot_runtime::ChannelStatus>>,
+        executor_manager: ExecutorManager,
+        issue_page_cache: IssuePageCache,
+        onboarding: Arc<wegent_onboarding::OnboardingResources>,
+        issue_im_recipient: Option<Arc<dyn IssueImRecipientResolver>>,
+        automation: Arc<AutomationGateway>,
+        public_feedback_channel: bool,
+        issue_notices: crate::cloud_projects::issue_creation::delivery::Queue,
+        issue_events: crate::cloud_projects::issue_creation::delivery::Queue<String>,
+        task_views: Arc<wegent_task_views::TaskViewsState>,
+        task_mutations: Arc<wegent_task_mutations::TaskMutationsState>,
+        execution_requests: Arc<wegent_execution_request::RequestServices>,
+        dispatch: Arc<DispatchResources>,
+        execution_queue: Arc<QueueContext>,
+        queue_scan: Arc<QueueScan>,
+        board_resources: Arc<crate::mcp::BoardResources>,
+        a2a_delivery: Arc<crate::collaboration_agent_access::DeliveryResources>,
     ),
     auth = auth::AppAuthenticator
 );
 brz_socket_io::registry!(
-    dependencies(app: Arc<AppState>, runtime: Arc<crate::socketio::runtime::SocketRuntime>)
+    dependencies(
+        dispatch: Arc<DispatchResources>,
+        execution_queue: Arc<QueueContext>,
+        runtime: Arc<crate::socketio::runtime::SocketRuntime>,
+        mysql: MysqlService,
+        redis: Option<RedisService>,
+        resolvers: EntityResolvers,
+        auth_config: AuthConfig,
+        task_store: Arc<dyn TaskStore>,
+        attachment_http: brz_http::Client,
+        shutdown: Arc<crate::shutdown_state::ShutdownState>,
+        socketio_rpc: Option<Arc<SocketIoRpc>>,
+        socketio_redis: Option<RedisService>,
+        issue_im_recipient: Option<Arc<dyn IssueImRecipientResolver>>,
+        task_views: Arc<wegent_task_views::TaskViewsState>,
+        task_mutations: Arc<wegent_task_mutations::TaskMutationsState>,
+        erp: Arc<dyn ErpProvider + Send + Sync>,
+    )
 );
 
 #[cfg(test)]

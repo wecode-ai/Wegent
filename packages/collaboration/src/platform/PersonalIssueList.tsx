@@ -13,6 +13,7 @@ import {
   invitedIssuesGroupKey,
   usePersonalHomeGroups,
   type PersonalHomeGroupList,
+  type PersonalHomeGroupConfig,
 } from './personalHomeGroups'
 export { personalHomeGroupKey } from './personalHomeGroups'
 import { Button as ControlButton } from '../markdown/Button'
@@ -34,7 +35,7 @@ import { useState, type ReactNode } from 'react'
 import { useClock } from '../clock'
 import { personalHomeAssignmentAt, personalHomeAssignmentDuration } from './personalHomeAssignment'
 import type { PersonalHomeIssueOrder, usePersonalHomeIssues } from './usePersonalHomeIssues'
-import { issueNeedsUser, pendingIssueHumanRequests } from '../issueParticipation'
+import { hasPendingIssueInput, issueNeedsUser } from '../issueParticipation'
 import { Tooltip } from '../controls/Tooltip'
 
 type IssueActivityProps = {
@@ -285,6 +286,8 @@ type PersonalIssueListProps = {
   state: ReturnType<typeof usePersonalHomeIssues>
   unassignedUserId?: number
   showUnassignedEmpty?: boolean
+  status?: PersonalHomeGroupConfig['status']
+  excludeAssigned?: boolean
   projects: CollaborationProject[]
   showCompleted: boolean
   assignedOnly: boolean
@@ -518,9 +521,7 @@ function PersonalIssueListContent({
                                 : (unassignedUserId ?? userId),
                             ]
                       const assignedAt = personalHomeAssignmentAt(item, viewerIds)
-                      const waiting =
-                        pendingIssueHumanRequests(item).length > 0 &&
-                        issueNeedsUser(item, viewerIds)
+                      const waiting = hasPendingIssueInput(item) && issueNeedsUser(item, viewerIds)
                       const parsedSummary = getCachedIssueSummary(summaryCache, item)
                       const summary = parsedSummary.cleaned ? (
                         <p className="line-clamp-1 whitespace-pre-wrap text-xs text-text-secondary">

@@ -259,7 +259,7 @@ function StandInEmailConnectionsContent({
                         variant="unstyled"
                         type="button"
                         disabled={disabled || busy}
-                        aria-label={t('standIn.load_more')}
+                        aria-label={t('standIn.workspace.load_more')}
                         data-testid="stand-in-email-next-window"
                         className="inline-flex min-h-9 items-center text-text-secondary"
                         onClick={() => model.showNextWindow()}
@@ -275,7 +275,7 @@ function StandInEmailConnectionsContent({
                         className="min-h-9 text-sm text-text-secondary underline"
                         onClick={() => void model.loadMore()}
                       >
-                        {t('standIn.load_more')}
+                        {t('standIn.workspace.load_more')}
                       </ControlButton>
                     ) : null}
                   </CollapsiblePanel>
@@ -568,7 +568,7 @@ function StandInEmailConnectionsContent({
                     variant="unstyled"
                     type="button"
                     disabled={disabled || busy}
-                    aria-label={t('standIn.load_more')}
+                    aria-label={t('standIn.workspace.load_more')}
                     data-testid="stand-in-email-next-window-scopes"
                     className="inline-flex min-h-9 items-center text-text-secondary"
                     onClick={() => model.showNextWindow()}
@@ -584,7 +584,7 @@ function StandInEmailConnectionsContent({
                     className="min-h-9 text-sm text-text-secondary underline"
                     onClick={() => void model.loadMore()}
                   >
-                    {t('standIn.load_more')}
+                    {t('standIn.workspace.load_more')}
                   </ControlButton>
                 ) : null}
               </>

@@ -1,47 +1,26 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { RuntimeTaskAddress } from '@/types/api'
 import {
+  EMPTY_HANDOFF_SEGMENTS,
   EMPTY_RUNTIME_CONVERSATION_SNAPSHOT,
-  EMPTY_RUNTIME_CONVERSATION_METADATA,
-  EMPTY_RUNTIME_QUEUED_MESSAGES,
-  getRuntimeConversationMetadata,
-  getRuntimeConversationQueuedMessages,
-  getRuntimeConversationQueuePaused,
+  getRuntimeConversationHandoffSegments,
   getRuntimeConversationSnapshot,
   isLocalComposerAction,
   subscribeRuntimeConversation,
+  subscribeRuntimeConversationMetadata,
 } from './runtimeConversationCache'
 
-function useRuntimeConversationValue<T>(
-  address: RuntimeTaskAddress | null,
-  read: (address: RuntimeTaskAddress) => T,
-  empty: T
-) {
+export function useRuntimeConversationHandoffSegments(address: RuntimeTaskAddress | null) {
   const subscribe = useCallback(
     (listener: () => void) =>
-      address ? subscribeRuntimeConversation(address, listener) : () => {},
+      address ? subscribeRuntimeConversationMetadata(address, listener) : () => {},
     [address]
   )
-  const getSnapshot = useCallback(() => (address ? read(address) : empty), [address, empty, read])
+  const getSnapshot = useCallback(
+    () => (address ? getRuntimeConversationHandoffSegments(address) : EMPTY_HANDOFF_SEGMENTS),
+    [address]
+  )
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-}
-
-export function useRuntimeConversationMetadata(address: RuntimeTaskAddress | null) {
-  return useRuntimeConversationValue(
-    address,
-    getRuntimeConversationMetadata,
-    EMPTY_RUNTIME_CONVERSATION_METADATA
-  )
-}
-
-export function useRuntimeConversationQueue(address: RuntimeTaskAddress | null) {
-  const messages = useRuntimeConversationValue(
-    address,
-    getRuntimeConversationQueuedMessages,
-    EMPTY_RUNTIME_QUEUED_MESSAGES
-  )
-  const paused = useRuntimeConversationValue(address, getRuntimeConversationQueuePaused, false)
-  return { messages, paused }
 }
 
 /** A pane reads the shared conversation; it never owns another transcript copy. */

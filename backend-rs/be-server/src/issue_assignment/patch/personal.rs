@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::fields::reject;
 use super::*;
+use crate::user_reader::UserByIdReader;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use chrono::Datelike;
+use std::sync::Arc;
 use wegent_project_coordination::{
     loop_tasks::item_response::unlinked_detail, project_issues::issue_status_event,
 };
@@ -22,28 +26,32 @@ fn title(value: &str) -> Result<&str, FastApiError> {
         Ok(name)
     }
 }
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn edit(
-    state: &Arc<AppState>,
+    mut mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    user_reader: &Arc<dyn UserByIdReader>,
+    socketio_redis: Option<&RedisService>,
     id: &str,
     actor: &UserRow,
     version: i64,
     body: &Value,
 ) -> Result<Value, FastApiError> {
     let affected = run(
-        &state.mysql,
+        mysql,
         async |tx| save(tx, id, actor, version, body).await,
         FastApiError::internal,
     )
     .await?;
     if affected.iter().any(Option::is_some) {
-        push::assignments_changed(state, affected).await;
+        push::assignments_changed(redis, socketio_redis, affected).await;
     }
-    let item = repository::refresh_on(&mut &state.mysql, id)
+    let item = repository::refresh_on(&mut mysql, id)
         .await
         .map_err(assignment_write_error)?;
     let reads = LoopItemReads {
-        mysql: &state.mysql,
-        user_reader: state.user_reader.as_ref(),
+        mysql,
+        user_reader: user_reader.as_ref(),
     };
     serialize(unlinked_detail(&reads, &item, actor).await?)
 }

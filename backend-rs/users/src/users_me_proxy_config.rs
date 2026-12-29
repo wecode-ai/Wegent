@@ -16,6 +16,7 @@ mod update;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use brz_mysql::MysqlService;
 use serde::Deserialize;
 
 use wegent_crypto::decrypt_cbc;
@@ -24,7 +25,6 @@ use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 
 use crate::auth::{SessionUser, UserRow};
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 use brz_json::OpaqueJson;
 
 /// `app.services.user_runtime_config.USER_PROXY_CONFIG_KIND`.
@@ -92,27 +92,24 @@ struct ProxyCredential {
     updated_at: Option<String>,
 }
 
-/// GET /api/users/me/proxy-config: the proxy-status free function, injecting
-/// the process-lifetime application state.
+/// GET /api/users/me/proxy-config.
 #[brz_http_server::get("/api/users/me/proxy-config")]
 async fn get_user_proxy_config(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] current_user: SessionUser,
 ) -> Result<UserProxyConfigResponse, FastApiError> {
-    user_proxy_config(state, current_user.0).await
+    user_proxy_config(mysql, current_user.0).await
 }
 
 /// Handler body for `GET /api/users/me/proxy-config`.
 async fn user_proxy_config(
-    state: &AppState,
+    mysql: &MysqlService,
     current_user: UserRow,
 ) -> Result<UserProxyConfigResponse, FastApiError> {
-    let row = proxy_kind(&state.mysql, current_user.id)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "user proxy-config read failed");
-            FastApiError::unhandled()
-        })?;
+    let row = proxy_kind(mysql, current_user.id).await.map_err(|error| {
+        tracing::error!(%error, "user proxy-config read failed");
+        FastApiError::unhandled()
+    })?;
 
     proxy_response(row.map(|row| row.kinds_json.0))
 }

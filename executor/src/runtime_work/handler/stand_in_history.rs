@@ -3,7 +3,7 @@ use super::*;
 use crate::task_runtime::mcp::StandInMcpIdentity;
 use crate::task_runtime::personal_stand_in::{connection_memory_scope, stand_in_connection};
 use crate::task_runtime::stand_in_projection::{
-    project_visible_work, source_bindings_visible, VisibleWork,
+    project_visible_work, source_bindings_visible, VisibleWork, SOURCE_IDENTITY_FIELDS,
 };
 use std::collections::BTreeSet;
 
@@ -612,16 +612,16 @@ impl RuntimeWorkRpcHandler {
             source[key] = work["source"][key].clone();
         }
         source.as_object_mut().ok_or_else(denied)?.remove("scope");
+        // Only the live binding selects a resource. Caller fields can only constrain it.
         if source["id"] == "*"
             || (!requested.is_null()
                 && (!requested.is_object()
-                    || ["providerId", "profile", "kind", "id"]
-                        .iter()
-                        .any(|key| requested[*key] != source[*key])
                     || requested.get("scope").is_some()
-                    || requested
-                        .get("transport")
-                        .is_some_and(|transport| transport != &source["transport"])))
+                    || SOURCE_IDENTITY_FIELDS.iter().any(|key| {
+                        requested
+                            .get(*key)
+                            .is_some_and(|value| value != &source[*key])
+                    })))
         {
             return Err(denied());
         }
@@ -1542,6 +1542,20 @@ mod tests {
         assert!(handler
             .authorize_work_source_read(&identity, &source)
             .is_ok());
+        for field in ["providerId", "profile", "kind", "id", "transport"] {
+            let mut hint = source.clone();
+            hint.as_object_mut().unwrap().remove(field);
+            assert_eq!(
+                handler
+                    .authorize_work_source_read(&identity, &hint)
+                    .unwrap(),
+                bound
+            );
+            hint[field] = json!("foreign");
+            assert!(handler
+                .authorize_work_source_read(&identity, &hint)
+                .is_err());
+        }
         assert!(handler
             .authorize_work_source_read(&identity, &other)
             .is_err());

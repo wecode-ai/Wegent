@@ -15,6 +15,7 @@ import {
 } from '@wegent/chat-core/runtime-user-message'
 import {
   Braces,
+  CircleCheck,
   ChevronDown,
   ChevronUp,
   File as FileIcon,
@@ -57,6 +58,7 @@ import { useConversationTranslation } from './ConversationTranslation'
 import { ImSourceBadge } from './ImSourceBadge'
 import { MessageHoverActions } from './MessageHoverActions'
 import { isStandInActivityMessage } from './standInActivity'
+import { isConnectorAuthContinuation } from './connectorAuth'
 import { UserMessageEditForm } from './UserMessageEditForm'
 
 import type { ComposerEditorServices } from '../composer/ComposerEditorServices'
@@ -181,6 +183,17 @@ export function UserMessage({
     message.runtimeGuidance === true && documentAttachments.length + imageAttachments.length > 0
 
   if (isStandInActivityMessage(message)) return null
+  if (isConnectorAuthContinuation(message)) {
+    return (
+      <div
+        data-testid="connector-auth-completed"
+        className="flex w-full min-w-0 items-center gap-2 text-sm text-text-secondary"
+      >
+        <CircleCheck className="size-4 shrink-0" aria-hidden="true" />
+        {t('connector_auth_completed')}
+      </div>
+    )
+  }
   if (message.source?.source === 'connection_event') {
     return (
       <div

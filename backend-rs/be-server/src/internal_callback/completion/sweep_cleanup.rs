@@ -126,12 +126,14 @@ pub(crate) async fn cleanup_inline_execution<M: Mysql, R: Redis>(
         return Ok(false);
     }
     // The subscription, store routing checks and runtime rows share one snapshot.
-    let lookup = ctx.app.and_then(|app| app.task_store.task_lookup(id));
+    let lookup = ctx
+        .hooks
+        .and_then(|hooks| hooks.mutations.views.task_store.task_lookup(id));
     let mysql = ctx.mysql.route(crate::task_routing::ByTaskId(id as u64));
     let (mut tasks, mut subtasks) = if lookup.is_some() {
         (ctx.tables.tasks.into(), ctx.tables.subtasks.into())
     } else {
-        super::resolve_tables(ctx.app, ctx.tables, id).await?
+        super::resolve_tables(ctx.storage().task_store, ctx.tables, id).await?
     };
     let mut rows = mysql
         .with_transaction(async |tx| {
@@ -246,7 +248,7 @@ mod tests {
         })
         .await;
         let ctx = Completion {
-            app: None,
+            hooks: None,
             mysql: &fixture.mysql,
             redis: &NoRedis::default(),
             tables: Tables {

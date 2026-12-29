@@ -87,6 +87,7 @@ impl LocalTaskStore {
                     item.deleted_at
              FROM loop_items item
              LEFT JOIN loop_items parent ON parent.id = item.parent_id
+                 AND parent.cloud_project_id = item.cloud_project_id
              WHERE item.resource_type = 'task' AND item.cloud_project_id = ?1
                AND item.deleted_at IS NOT NULL
                AND (
@@ -131,6 +132,7 @@ impl LocalTaskStore {
                 "SELECT item.deleted_at, item.parent_id
                  FROM loop_items item
                  LEFT JOIN loop_items parent ON parent.id = item.parent_id
+                     AND parent.cloud_project_id = item.cloud_project_id
                  WHERE item.id = ?1 AND item.resource_type = 'task'
                    AND item.cloud_project_id = ?2 AND item.deleted_at IS NOT NULL
                    AND (

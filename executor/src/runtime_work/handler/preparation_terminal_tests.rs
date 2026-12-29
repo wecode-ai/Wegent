@@ -183,7 +183,7 @@ fn control_launch_uses_the_connection_that_authorized_the_queued_turn() {
         ..Default::default()
     });
 
-    handler.apply_backend_connection_with_snapshot(&mut request, pinned, true);
+    RuntimeWorkRpcHandler::apply_backend_connection_with_snapshot(&mut request, pinned, true);
 
     assert_eq!(
         request.backend_url.as_deref(),
@@ -278,5 +278,85 @@ async fn preparation_failure_survives_refresh_and_replaces_a_previous_success() 
     let mut older_page = json!({"threadId":"thread","messages":[],"turns":[],"hasMoreAfter":true});
     append_preparation_failure(&mut older_page, &restored);
     assert!(older_page["messages"].as_array().unwrap().is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn non_codex_preparation_failure_surfaces_in_transcript_and_clears_on_next_launch() {
+    let (handler, root) = isolated_runtime_work_handler("non-codex-preparation-failure");
+    for runtime in ["acp", "claude_code"] {
+        let task_id = format!("task-{runtime}");
+        let mut link = RuntimeTaskLink::new_pending_with_runtime(
+            task_id.clone(),
+            "/workspace".into(),
+            "Task".into(),
+            runtime,
+        );
+        link.runtime_handle["messages"] = json!([{
+            "id": format!("{task_id}:user:turn-1"),
+            "role": "user",
+            "content": "Check this issue",
+            "status": "done",
+            "turnId": "turn-1",
+            "createdAt": 1_700_000_000_000_i64,
+        }]);
+        handler.store.upsert_task(link);
+        let request = ExecutionRequest {
+            task_id: task_id.clone(),
+            subtask_id: "turn-1".into(),
+            ..Default::default()
+        };
+        handler.fail_session_shell_preparation(
+            SpawnTurnRequest::new(task_id.clone(), runtime.into(), request),
+            AppIpcError::new(
+                "unsupported_execution_policy",
+                "This ACP agent cannot enforce the selected workspace restrictions",
+            ),
+        );
+
+        let response = handler
+            .transcript(json!({"taskId": task_id}))
+            .await
+            .unwrap();
+        let messages = response["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2, "{runtime}");
+        assert_eq!(messages[1]["role"], "assistant", "{runtime}");
+        assert_eq!(messages[1]["status"], "failed", "{runtime}");
+        assert_eq!(
+            messages[1]["error"],
+            "This ACP agent cannot enforce the selected workspace restrictions",
+            "{runtime}"
+        );
+        let turns = response["turns"].as_array().unwrap();
+        assert_eq!(turns.len(), 1, "{runtime}");
+        assert_eq!(turns[0]["id"], "turn-1", "{runtime}");
+        assert_eq!(turns[0]["status"], "failed", "{runtime}");
+        assert_eq!(
+            turns[0]["error"], "This ACP agent cannot enforce the selected workspace restrictions",
+            "{runtime}"
+        );
+        assert_eq!(turns[0]["items"][0]["type"], "user_message", "{runtime}");
+        assert_eq!(turns[0]["messageIndex"], 0, "{runtime}");
+
+        let context = handler
+            .transcript(json!({"taskId": task_id, "conversationContextOnly": true}))
+            .await
+            .unwrap();
+        assert_eq!(
+            context["messages"].as_array().unwrap().len(),
+            1,
+            "{runtime}"
+        );
+
+        let (cancel_tx, _cancel_rx) = oneshot::channel();
+        let (_stop_tx, stop_rx) = oneshot::channel();
+        let execution_id = handler.start_local_task_execution(task_id.clone(), cancel_tx, stop_rx);
+        let launched = handler.store.get_task(&task_id).unwrap();
+        assert!(
+            launched.runtime_handle["startupFailure"].is_null(),
+            "{runtime}"
+        );
+        assert!(handler.finish_local_task_execution(&task_id, execution_id));
+    }
     fs::remove_dir_all(root).unwrap();
 }

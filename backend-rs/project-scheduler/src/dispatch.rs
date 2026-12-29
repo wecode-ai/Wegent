@@ -15,7 +15,7 @@ use wegent_backend_persistence::sql_support::StatementArg;
 use wegent_device_identity as devices;
 use wegent_project_coordination::{project_authority as authority, project_issues as issues};
 
-pub(super) async fn run(state: &Scheduler<'_>, rule: &Node, run: &Node) -> Result<()> {
+pub async fn run(state: &Scheduler<'_>, rule: &Node, run: &Node) -> Result<()> {
     if !matches!(run.status.as_str(), "pending" | "queued") {
         return Ok(());
     }
@@ -51,15 +51,14 @@ async fn dispatch(state: &Scheduler<'_>, rule: &Node, run: &Node) -> Result<()> 
         } else {
             "existing_issue"
         });
+        // A redelivered event may predate an external provider write intent.
+        // Change only the field owned here, preserving the current run journal.
+        state.mysql.execute(
+            "UPDATE loop_items SET metadata=JSON_SET(COALESCE(metadata,JSON_OBJECT()),'$.task_origin',?) WHERE id=?",
+            (metadata["task_origin"].as_str().unwrap_or_default(), run.id.as_str()),
+        ).await?;
+        run.metadata = Json(metadata);
     }
-    state
-        .mysql
-        .execute(
-            "UPDATE loop_items SET metadata=? WHERE id=?",
-            (Json(metadata.clone()), run.id.as_str()),
-        )
-        .await?;
-    run.metadata = Json(metadata);
     if run.task_id.is_empty() {
         let scheduled = run.metadata.0["scheduled_for"]
             .as_str()

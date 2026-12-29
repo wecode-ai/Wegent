@@ -9,11 +9,7 @@ import { act, render, screen } from '@testing-library/react'
 
 import StreamingWaitIndicator from '@/features/tasks/components/message/StreamingWaitIndicator'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 const readGlobalCss = () => fs.readFileSync(path.join(process.cwd(), 'src/app/globals.css'), 'utf8')
 

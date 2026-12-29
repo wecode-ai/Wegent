@@ -1,4 +1,5 @@
 import type { RuntimeWorkListResponse } from '@/types/api'
+import { findRuntimeProjectWorkByUiId } from '@wegent/chat-core/runtime-task-lookup'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   buildRuntimeTaskTitle,
@@ -77,6 +78,7 @@ describe('workbenchRuntimeHelpers', () => {
 
   test('updates every matching inventory entry through an alias without rereading other task identities', () => {
     const otherTaskId = vi.fn(() => 'shared')
+    const otherProjectId = vi.fn(() => 19)
     const workspace = (deviceId: string, remoteHostId?: string) => ({
       deviceId,
       remoteHostId,
@@ -86,11 +88,17 @@ describe('workbenchRuntimeHelpers', () => {
     })
     const chat = workspace('local', 'local-alias')
     const project = {
-      project: { key: 'project', name: 'Project' },
+      project: { key: 'project', name: 'Project', id: 17 },
       deviceWorkspaces: [workspace('local', 'local-alias')],
     }
     const otherProject = {
-      project: { key: 'other', name: 'Other' },
+      project: {
+        key: 'other',
+        name: 'Other',
+        get id() {
+          return otherProjectId()
+        },
+      },
       deviceWorkspaces: [
         {
           ...workspace('other'),
@@ -114,7 +122,13 @@ describe('workbenchRuntimeHelpers', () => {
     const address = { deviceId: 'local-alias', taskId: 'shared' }
 
     expect(findRuntimeTask(inventory, address)).toBe(chat.tasks[0])
+    expect(otherProjectId).toHaveBeenCalled()
+    otherProjectId.mockClear()
     expect(findRuntimeTaskProjectWork(inventory, address)).toBe(project)
+    expect(findRuntimeProjectWorkByUiId(inventory, 17)).toBe(project)
+    expect(findRuntimeProjectWorkByUiId(inventory, 19)).toBe(otherProject)
+    expect(findRuntimeProjectWorkByUiId(inventory, 21)).toBeNull()
+    expect(otherProjectId).not.toHaveBeenCalled()
     otherTaskId.mockClear()
 
     const updated = updateRuntimeWorkTask(inventory, address, { title: 'Accepted' })
@@ -123,6 +137,9 @@ describe('workbenchRuntimeHelpers', () => {
       'Accepted'
     )
     expect(updated.projects[1]).toBe(otherProject)
+    expect(findRuntimeProjectWorkByUiId(updated, 17)).toBe(updated.projects[0])
+    expect(findRuntimeProjectWorkByUiId(updated, 19)).toBe(otherProject)
+    expect(otherProjectId).not.toHaveBeenCalled()
     expect(findRuntimeTask(inventory, address)?.title).toBe('Original')
     expect(otherTaskId).not.toHaveBeenCalled()
 

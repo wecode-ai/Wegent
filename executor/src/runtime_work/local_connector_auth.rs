@@ -57,15 +57,18 @@ pub(crate) use interactive_configuration::{
 mod resolution;
 pub(crate) use resolution::resolve_installed_plugin_root;
 use resolution::resolve_request;
+mod account_auth_bridge;
 mod connection_tools;
 pub(crate) mod diagnostics;
 mod dingtalk_account_auth;
 #[cfg(test)]
 pub(crate) use connection_tools::run_connection_tool;
-pub(in crate::runtime_work) use connection_tools::run_connection_tool_with_installation;
 pub(crate) use connection_tools::{
     connection_auth_target, run_declared_plugin_tool, run_declared_plugin_tool_checked,
     ToolAdmission,
+};
+pub(in crate::runtime_work) use connection_tools::{
+    list_connection_accounts, run_connection_tool_checked, run_connection_tool_with_installation,
 };
 mod github_cli;
 pub(crate) mod gitlab_cli;
@@ -330,8 +333,10 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
     )
     .await?;
     drop(_profile);
-    let qr_image = read_qr_image(&result, &spec.qr_field)?;
-    let response = normalize_status_response(&result, &spec, qr_image);
+    let mut response = normalize_status_response(&result, &spec);
+    if let Some(image) = read_qr_image(&response)? {
+        response["qrImage"] = image;
+    }
     if response["status"] == "ok" {
         return Ok(
             complete_registration(&plugin_root, &spec, &payload, None, response, "", sync).await,
@@ -363,8 +368,10 @@ pub async fn poll(payload: Value) -> Result<Value, AppIpcError> {
     )
     .await?;
     drop(_profile);
-    let qr_image = read_qr_image(&result, &spec.qr_field).ok().flatten();
-    let response = normalize_status_response(&result, &spec, qr_image);
+    let mut response = normalize_status_response(&result, &spec);
+    if let Ok(Some(image)) = read_qr_image(&response) {
+        response["qrImage"] = image;
+    }
     if response["status"] == "ok" {
         return Ok(
             complete_registration(&plugin_root, &spec, &payload, None, response, "", sync).await,
@@ -701,7 +708,7 @@ async fn start_browser_auth_prepared(
         )
         .await;
         let started = match started {
-            Ok(result) => normalize_status_response(&result, &spec, None),
+            Ok(result) => normalize_status_response(&result, &spec),
             Err(error) => {
                 *task_state.lock().await = browser_session_state(
                     "error",
@@ -737,7 +744,7 @@ async fn start_browser_auth_prepared(
         drop(_profile);
         let mut final_state = match verified {
             Ok(result) => {
-                let normalized = normalize_status_response(&result, &spec, None);
+                let normalized = normalize_status_response(&result, &spec);
                 if normalized["status"] == "ok" {
                     if let Some(attempt) = authorization_context.as_ref() {
                         match crate::plugin_account_auth::authorization::authorized(

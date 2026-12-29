@@ -633,7 +633,7 @@ mod tests {
             json!({"board_config":{"statuses":[{"id":"custom","extra":null}],"default_status":null},"card_display":{},"ai_automation":null,"workflow_definition":null}),
             json!({"workflow_definition":{"version":2,"nodes":[{"x":null}],"edges":[{}]},"pull_request_automation":{"trigger_events":["a","a",null]}})
         ].into_iter().map(|metadata| project_response(&row(metadata), 1, "user", "Owner")).collect();
-        crate::json_contract_tests::assert_fixture("cloud_project", output);
+        crate::json_contract_tests::assert_fixture_variants("cloud_project", output);
     }
 
     fn project_response(
@@ -1010,6 +1010,6 @@ mod round_two_config_contracts {
                 ]));
             }
         }
-        crate::json_contract_tests::assert_fixture("round_two_cloud_configs", outputs);
+        crate::json_contract_tests::assert_fixture_variants("round_two_cloud_configs", outputs);
     }
 }

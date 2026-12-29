@@ -26,7 +26,7 @@ export async function requestExecutor(
   method,
   params,
   timeoutMs,
-  { origin, requestId = `desktop-e2e-${method}-${randomUUID()}` } = {}
+  { origin, runtimeBurst, requestId = `desktop-e2e-${method}-${randomUUID()}` } = {}
 ) {
   const runtimeOrigin = origin ?? (await control.command('getLocationOrigin', 'body'))
   const startedAt = Date.now()
@@ -39,6 +39,7 @@ export async function requestExecutor(
       headers: { accept: 'application/json', 'content-type': 'application/json' },
       body: JSON.stringify({ id: requestId, method, params }),
       timeoutMs,
+      runtimeBurst,
     })
     stage = 'response-body'
     payload = await response.json()

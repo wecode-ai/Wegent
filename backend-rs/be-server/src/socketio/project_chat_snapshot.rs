@@ -10,9 +10,11 @@
 //! whose terminal turn matches a forwarded activity row, and returns the changed
 //! activity views. Nothing in the report is trusted beyond identity + outcome.
 
-use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
+use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlService, MysqlTransaction};
+use brz_redis::RedisService;
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use serde_json::{Map, Value, json};
+use wegent_project_notifications::IssueImRecipientResolver;
 
 use crate::background_jobs::project::completion::Message;
 use crate::device_identity::{device_identity_ids, resolve_owned_device_alias_on};
@@ -26,16 +28,11 @@ use super::runtime_projection::{
 
 /// Snapshot turn statuses accepted by the schema.
 const TURN_STATUSES: [&str; 5] = ["done", "failed", "cancelled", "running", "unknown"];
-/// `TASK_AI_STATE_KEY`.
 const TASK_AI_STATE_KEY: &str = "ai_state";
-/// `EXECUTION_STATE_KEY`.
 const EXECUTION_STATE_KEY: &str = "execution_state";
-/// `EXECUTION_UPDATED_AT_KEY`.
 const EXECUTION_UPDATED_AT_KEY: &str = "execution_updated_at";
-/// `CONTENT_REVISION_KEY` / `READ_REVISIONS_KEY`.
 const CONTENT_REVISION_KEY: &str = "content_revision";
 const READ_REVISIONS_KEY: &str = "read_revisions";
-/// `INITIAL_CONTENT_REVISION`.
 const INITIAL_CONTENT_REVISION: i64 = 1;
 /// `_EXECUTION_STATE_FROM_AI_STATUS`.
 const EXECUTION_STATE_FROM_AI_STATUS: [(&str, &str); 5] = [
@@ -329,7 +326,7 @@ pub(crate) struct Reconciled {
 
 /// `reconcile_execution_snapshot`.
 pub(crate) async fn reconcile(
-    state: &crate::state::AppState,
+    mysql: &MysqlService,
     transaction: &mut brz_mysql::MysqlTransactionService,
     user_id: i64,
     snapshot: &Snapshot,
@@ -364,7 +361,7 @@ pub(crate) async fn reconcile(
             continue;
         }
         require_project_chat_scope(
-            &state.mysql,
+            mysql,
             user_id,
             &row.project_id,
             Some(row.task_id.as_str()).filter(|value| !value.is_empty()),
@@ -925,7 +922,9 @@ fn decode_snapshot_error(reason: &str) -> Option<SnapshotError> {
 
 /// `on_project_chat_execution_snapshot`: validate, reconcile and answer.
 pub(crate) async fn handle(
-    state: &crate::state::AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     runtime: &std::sync::Arc<super::runtime::SocketRuntime>,
     user_id: i64,
     data: &Value,
@@ -934,10 +933,9 @@ pub(crate) async fn handle(
         Ok(snapshot) => snapshot,
         Err(error) => return error.ack(),
     };
-    let outcome = state
-        .mysql
+    let outcome = mysql
         .with_transaction(async |transaction| {
-            reconcile(state, transaction, user_id, &snapshot)
+            reconcile(mysql, transaction, user_id, &snapshot)
                 .await
                 .map_err(as_mysql_error)
         })
@@ -966,7 +964,7 @@ pub(crate) async fn handle(
             tracing::warn!(%error, room, "project chat snapshot local delivery failed");
         }
         super::device_lifecycle::publish_room_event(
-            state,
+            redis,
             super::device_runtime_event::PROJECT_CHAT_CREATED_EVENT,
             message,
             super::device_runtime_event::RUNTIME_NAMESPACE,
@@ -975,10 +973,10 @@ pub(crate) async fn handle(
         .await;
     }
     for item_id in &reconciled.changed_items {
-        publish_item_change(state, runtime, item_id, 0).await;
+        publish_item_change(mysql, redis, runtime, item_id, 0).await;
     }
     for effect in reconciled.effects {
-        super::runtime_projection::deliver(effect, state, runtime).await;
+        super::runtime_projection::deliver(effect, mysql, redis, issue_im_recipient, runtime).await;
     }
     json!({"ok": true, "result": reconciled.messages})
 }

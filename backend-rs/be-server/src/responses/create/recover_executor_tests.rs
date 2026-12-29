@@ -72,9 +72,17 @@ async fn explicit_device_placement_skips_managed_executor_recovery() {
         ..ExecutionRequest::default()
     };
 
-    let recovered = recover_executor_if_needed(&app, &mut request, Some("device-route"), false)
-        .await
-        .unwrap();
+    let recovered = recover_executor_if_needed(
+        &app.mysql,
+        &app.task_store,
+        &app.attachment_http,
+        &app.executor_manager,
+        &mut request,
+        Some("device-route"),
+        false,
+    )
+    .await
+    .unwrap();
 
     assert!(!recovered);
     assert_eq!(
@@ -307,7 +315,6 @@ async fn run_executor_recovery(
     let url = format!("http://{}", listener.local_addr().unwrap());
     Arc::get_mut(&mut app).unwrap().executor_manager =
         crate::executor_manager::ExecutorManager::new(&url).unwrap();
-    app.completion_app.set(Arc::downgrade(&app)).unwrap();
     let manager = tokio::spawn(async move {
         let mut paths = vec![
             "/executor-manager/executor/address",
@@ -414,7 +421,7 @@ async fn run_executor_recovery(
             );
             use crate::responses::dispatch::{ConsumerState, DispatchJob, ExecutorDispatchBody};
             let (accepted, dispatched) = tokio::sync::oneshot::channel();
-            let consumer = ConsumerState::from_app(&app);
+            let consumer = ConsumerState::from_dispatch(app.dispatch_resources());
             let job = DispatchJob::Executor {
                 consumer: Box::new(ConsumerState {
                     mysql: consumer.mysql,
@@ -448,14 +455,22 @@ async fn run_executor_recovery(
             );
             Ok(())
         } else if prepare_fails {
-            recover_executor_if_needed(&app, &mut request, None, false)
-                .await
-                .map(|_| ())
+            recover_executor_if_needed(
+                &app.mysql,
+                &app.task_store,
+                &app.attachment_http,
+                &app.executor_manager,
+                &mut request,
+                None,
+                false,
+            )
+            .await
+            .map(|_| ())
         } else {
             crate::responses::create::seam::enqueue_executor_dispatch(
-                &app,
+                app.dispatch_resources(),
                 &format!("{url}/executor-manager"),
-                &request,
+                Box::new(request.clone()),
                 None,
             );
             Ok(())
@@ -545,7 +560,7 @@ async fn detached_device_chat_checks_only_the_assistant_binding() {
         bot: json!([{"shell_type": "Codex"}]),
         ..ExecutionRequest::default()
     };
-    super::verify_device_chat_binding(&app, &request)
+    super::verify_device_chat_binding(&app.mysql, &app.task_store, &request)
         .await
         .unwrap();
     let queries = fixture.queries();
@@ -554,13 +569,13 @@ async fn detached_device_chat_checks_only_the_assistant_binding() {
     assert!(!queries[0].contains("subtask_contexts"));
     request.task_id = 102;
     assert!(
-        super::verify_device_chat_binding(&app, &request)
+        super::verify_device_chat_binding(&app.mysql, &app.task_store, &request)
             .await
             .is_err()
     );
     assert_eq!(fixture.queries().len(), 2);
     request.fork_runtime = Some(json!({"workspaceArchive":{"storageKey":"archive"}}));
-    super::verify_device_chat_binding(&app, &request)
+    super::verify_device_chat_binding(&app.mysql, &app.task_store, &request)
         .await
         .unwrap();
     assert_eq!(fixture.queries().len(), 2);

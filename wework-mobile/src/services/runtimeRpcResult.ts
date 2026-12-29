@@ -1,7 +1,9 @@
-import { base64 } from '@scure/base'
-import { decodeMobileTranscriptGzip } from './mobileTranscriptTransfer'
+import { decodeMobileGzipJson } from './mobileTranscriptTransfer'
 
-export async function unwrapLocalRuntimeResponse<T>(frame: unknown): Promise<T> {
+export async function unwrapLocalRuntimeResponse<T>(
+  frame: unknown,
+  assertCurrent?: () => void
+): Promise<T> {
   if (
     !frame ||
     typeof frame !== 'object' ||
@@ -22,11 +24,14 @@ export async function unwrapLocalRuntimeResponse<T>(frame: unknown): Promise<T> 
     )
   }
   if (!('result' in frame)) throw new Error('本机执行器响应缺少 result')
-  return decodeRuntimeResult(frame.result as T)
+  return decodeRuntimeResult(frame.result as T, assertCurrent)
 }
 
 /** App IPC and Backend relay use the same canonical compressed-result envelope. */
-export async function decodeRuntimeResult<T>(result: T | undefined): Promise<T> {
+export async function decodeRuntimeResult<T>(
+  result: T | undefined,
+  assertCurrent?: () => void
+): Promise<T> {
   if (
     !result ||
     typeof result !== 'object' ||
@@ -36,6 +41,5 @@ export async function decodeRuntimeResult<T>(result: T | undefined): Promise<T> 
     typeof result.payload !== 'string'
   )
     return result as T
-  const json = await decodeMobileTranscriptGzip([base64.decode(result.payload)])
-  return JSON.parse(json) as T
+  return (await decodeMobileGzipJson(result.payload, assertCurrent)) as T
 }

@@ -2,13 +2,14 @@
 
 use crate::repository_tokens::{RepositoryCredential, RepositoryTokenResolver};
 use anyhow::{Context, Result};
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json};
+use brz_redis::RedisService;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use wegent_identity::repository_credentials::{decrypt_git_token, is_token_encrypted};
 
 use super::BackgroundJobRegistry;
-use crate::AppState;
 
 const ISSUE_SHARE_CLEANUP: &str = "issue_share_cleanup";
 pub(super) const COMMENT_RETENTION: &str = "stand_in_comment_retention";
@@ -34,24 +35,35 @@ impl RepositoryUser {
 // Share cleanup and comment retention are independent of repository updates.
 pub(super) fn register_native(
     registry: &mut BackgroundJobRegistry,
-    state: Arc<AppState>,
+    mysql: MysqlService,
+    redis: Option<RedisService>,
+    background_jobs: super::BackgroundJobsClient,
+    http: brz_http::Client,
 ) -> Result<()> {
-    let cleanup_state = state.clone();
+    let cleanup_mysql = mysql.clone();
     registry.register(ISSUE_SHARE_CLEANUP, move |_, _| {
-        let state = cleanup_state.clone();
-        async move { crate::personal_issues::share::retry_deleted_shares(&state).await }
+        let mysql = cleanup_mysql.clone();
+        let http = http.clone();
+        async move { crate::personal_issues::share::retry_deleted_shares(&mysql, &http).await }
     })?;
     registry.interval(ISSUE_SHARE_CLEANUP, Duration::from_secs(600), false)?;
-    let retention_state = state;
     registry.register(COMMENT_RETENTION, move |context, _| {
-        let state = retention_state.clone();
+        let mysql = mysql.clone();
+        let redis = redis.clone();
+        let background_jobs = background_jobs.clone();
         async move {
             Ok(super::with_lock_watchdog(
-                &state.background_jobs,
+                &background_jobs,
                 &context,
                 "wegent:lock:stand_in_comment_retention",
                 Duration::from_secs(60),
-                crate::stand_in_comment_events::retention::prune(&state, &context),
+                || {
+                    crate::stand_in_comment_events::retention::prune(
+                        &mysql,
+                        redis.as_ref(),
+                        &context,
+                    )
+                },
             )
             .await?
             .unwrap_or_else(|| json!({"skipped":"lock_busy"})))
@@ -61,20 +73,39 @@ pub(super) fn register_native(
     Ok(())
 }
 
-pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState>) -> Result<()> {
+pub(super) fn register(
+    registry: &mut BackgroundJobRegistry,
+    mysql: MysqlService,
+    redis: Option<RedisService>,
+    background_jobs: super::BackgroundJobsClient,
+    repository_tokens: Arc<dyn RepositoryTokenResolver>,
+    git_repositories: Arc<crate::GitRepositoriesService>,
+) -> Result<()> {
     let interval = crate::config::env_or_dotenv("REPO_UPDATE_INTERVAL_SECONDS")
         .map(|value| value.parse::<u64>())
         .transpose()?
         .unwrap_or(3600);
     registry.register(REPOSITORY_UPDATE, move |context, _| {
-        let state = state.clone();
+        let mysql = mysql.clone();
+        let redis = redis.clone();
+        let background_jobs = background_jobs.clone();
+        let repository_tokens = repository_tokens.clone();
+        let git_repositories = git_repositories.clone();
         async move {
             Ok(super::with_lock_watchdog(
-                &state.background_jobs,
+                &background_jobs,
                 &context,
                 "repository_update_lock",
                 Duration::from_secs(interval.saturating_sub(10).max(10)),
-                refresh_repositories(&state, context.clone()),
+                || {
+                    refresh_repositories(
+                        &mysql,
+                        redis.as_ref(),
+                        &repository_tokens,
+                        &git_repositories,
+                        context.clone(),
+                    )
+                },
             )
             .await?
             .unwrap_or_else(|| json!({"skipped":"lock_busy"})))
@@ -87,21 +118,20 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState
 }
 
 async fn refresh_repositories(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    repository_tokens: &Arc<dyn RepositoryTokenResolver>,
+    git_repositories: &Arc<crate::git_repositories::GitRepositoriesService>,
     context: brz_schedule::JobContext,
 ) -> Result<Value> {
-    state
-        .redis
-        .as_ref()
-        .context("repository maintenance requires durable Redis cache")?;
+    redis.context("repository maintenance requires durable Redis cache")?;
     // Read snapshots without holding a transaction during provider HTTP calls.
     let sql = "SELECT id, user_name, git_info FROM users WHERE is_active = true";
-    let mut users: Vec<RepositoryUser> = state
-        .mysql
+    let mut users: Vec<RepositoryUser> = mysql
         .fetch_all(sql, ())
         .await
         .context("failed to load repository users")?;
-    prepare_snapshots(&mut users, state.repository_tokens.as_ref(), || {
+    prepare_snapshots(&mut users, repository_tokens.as_ref(), || {
         context.cancellation.is_cancelled()
     })
     .await?;
@@ -112,8 +142,7 @@ async fn refresh_repositories(
         if context.cancellation.is_cancelled() {
             anyhow::bail!("repository refresh cancelled");
         }
-        let result = state
-            .git_repositories
+        let result = git_repositories
             .refresh_user_repositories(
                 user.id,
                 &user.user_name,

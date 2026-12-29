@@ -109,7 +109,6 @@ fn catalog_query(shell_type: &str) -> String {
          WHERE NOT (JSON_EXTRACT(kinds.json, '$.spec.isVisible') <=> CAST('false' AS JSON)) \
          AND {eligible} \
          UNION ALL SELECT kinds.name, {MODEL_METADATA} AS model FROM resource_members AS member \
-         USE INDEX (idx_resource_members_entity_lookup, idx_resource_members_resource_status) \
          INNER JOIN kinds ON kinds.id = member.resource_id \
          WHERE {active} AND kinds.user_id != 0 AND member.resource_type = 'Model' \
          AND member.status = 'approved' \

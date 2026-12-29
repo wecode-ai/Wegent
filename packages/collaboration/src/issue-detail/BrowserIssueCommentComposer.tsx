@@ -13,6 +13,7 @@ import {
   supportedRuntimeCommandApprovals,
 } from '@wegent/chat-core/runtime-permission'
 import { ModelSelector } from '../controls/ModelSelector'
+import { normalizeModelOptions } from '../controls/model-ui'
 import { PermissionModeSelector } from '../controls/PermissionModeSelector'
 import { ProjectWorkBar } from '../controls/ProjectWorkBar'
 import { resolveAutomaticModel } from '../controls/runtimeModelSelection'
@@ -333,7 +334,12 @@ export function BrowserIssueCommentComposer({
                 selectedModel={selectedModel}
                 selectedModelOptions={options}
                 disabled={draft.busy || !execution.modelsReady}
-                onSelectModel={model => draft.setSelection({ model, options })}
+                onSelectModel={model =>
+                  draft.setSelection({
+                    model,
+                    options: model ? normalizeModelOptions(model, options) : options,
+                  })
+                }
                 onSelectModelOption={setOption}
                 onOpenModelSettings={runtime.openModelSettings}
                 onBlockedModelSelect={(_, message) =>

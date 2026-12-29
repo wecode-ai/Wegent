@@ -9,7 +9,7 @@ test('IM question protocol coverage runs in the existing cloud CI checkpoint', (
     'wework/e2e/desktop/modules/runtime-im-question-understanding.mjs',
     'backend/app/services/im/question_context.py',
     'executor/src/task_runtime/mcp/stand_in_questions.rs',
-    'backend/tests/e2e/runtime_question_reply_fixture.py',
+    'backend-rs/tests/e2e/runtime_question_reply_fixture.py',
     'backend-rs/src/socketio/device_runtime_questions.rs',
     'backend/app/services/im/runtime_questions.py',
   ]) {

@@ -4,25 +4,30 @@
 
 //! Issue-room delivery revalidation for authenticated Runtime connections.
 
+use crate::config::AuthConfig;
+use brz_mysql::MysqlService;
 use brz_socket_io::extract::SocketRef;
 use wegent_socket_adapter::IssueRoomAccess;
 
 use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectRow, has_permission};
 use crate::loop_item_pages::{PageIssue, projection::issue_response};
-use crate::loop_tasks::assignments;
-use crate::state::AppState;
+use wegent_project_coordination::loop_tasks::item_access::item_number;
+use wegent_project_participation::issue_access::get_issue;
+use wegent_task_views::TaskViewsState;
 
 /// After revocation an independent project grant can still permit delivery.
 /// Share only the provider document for this emission, never a user's decision.
 async fn member_can_read(
-    state: &AppState,
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    attachment_http: &brz_http::Client,
     project: &ProjectRow,
     issue_id: &str,
     user_id: i32,
     document: &tokio::sync::OnceCell<Option<PageIssue>>,
 ) -> Option<bool> {
     // None suppresses this emission without dropping a potentially valid subscription.
-    let Some(access) = BoardSnapshotRepository::new(&state.mysql)
+    let Some(access) = BoardSnapshotRepository::new(mysql)
         .require_cloud_project_role(project.id.parse().ok()?, user_id)
         .await
         .ok()?
@@ -32,21 +37,25 @@ async fn member_can_read(
     if !has_permission(&access.role, "Viewer") {
         return Some(false);
     }
-    let number = assignments::item_number(issue_id)?;
+    let number = item_number(issue_id)?;
     let issue = document
-        .get_or_init(|| async { assignments::get_issue(state, project, number).await.ok() })
+        .get_or_init(|| async {
+            get_issue(attachment_http, &auth_config.jwt_key, project, number)
+                .await
+                .ok()
+        })
         .await
         .as_ref()?;
     if issue.number() != number {
         return Some(false);
     }
-    issue_response(&state.mysql, project, &access.role, user_id, issue)
+    issue_response(mysql, project, &access.role, user_id, issue)
         .await
         .ok()
         .map(|view| view.can_view_detail())
 }
 
-pub(super) struct ProjectIssueRoomAccess(pub(super) std::sync::Weak<AppState>);
+pub(super) struct ProjectIssueRoomAccess(pub(super) std::sync::Weak<TaskViewsState>);
 
 pub(super) fn invitation_room(room: &str) -> String {
     format!("invitation:{room}")
@@ -124,11 +133,25 @@ impl IssueRoomAccess for ProjectIssueRoomAccess {
                 *permitted
             } else {
                 let permitted = if let Some(project) = &external {
-                    member_can_read(&state, project, issue_id, user_id as i32, &document).await
+                    member_can_read(
+                        &state.mysql,
+                        &state.auth,
+                        &state.attachment_http,
+                        project,
+                        issue_id,
+                        user_id as i32,
+                        &document,
+                    )
+                    .await
                 } else {
                     Some(
                         crate::socketio::project_chat_events::permits_comment(
-                            &state, user_id, project_id, issue_id,
+                            &state.mysql,
+                            &state.auth,
+                            &state.attachment_http,
+                            user_id,
+                            project_id,
+                            issue_id,
                         )
                         .await,
                     )

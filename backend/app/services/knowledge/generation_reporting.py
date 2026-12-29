@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 from shared.event_reporting.catalogs.knowledge import loaded_scalar, observe
 
 if TYPE_CHECKING:
-    from app.services.background_chat_executor import (
+    from app.schemas.background_task import (
         BackgroundTaskConfig,
         BackgroundTaskResult,
     )

@@ -29,7 +29,7 @@ jest.mock('@/features/common/UserContext', () => ({
 }))
 
 jest.mock('@/features/tasks/hooks/useErrorRecommendations', () => ({
-  useErrorRecommendations: () => mockUseErrorRecommendations(),
+  useErrorRecommendations: (enabled?: boolean) => mockUseErrorRecommendations(enabled),
 }))
 
 function getRecommendedModel() {
@@ -54,6 +54,15 @@ function createErrorMessage(timestamp: number, error: string): Message {
   }
 }
 
+function renderErrorCard(
+  props: Partial<React.ComponentProps<typeof ErrorCard>> &
+    Pick<React.ComponentProps<typeof ErrorCard>, 'message'>
+) {
+  return render(
+    <ErrorCard error="original model failed" timestamp={1000} isLastErrorMessage {...props} />
+  )
+}
+
 describe('ErrorCard', () => {
   beforeEach(() => {
     localStorage.clear()
@@ -73,38 +82,57 @@ describe('ErrorCard', () => {
       isLoading: true,
     })
 
-    render(
-      <ErrorCard
-        error="rate limit exceeded"
-        errorType="rate_limit"
-        subtaskId={42}
-        taskId={100}
-        timestamp={1000}
-        message={{
-          ...createErrorMessage(1000, 'rate limit exceeded'),
-          errorType: 'rate_limit',
-        }}
-        isLastErrorMessage={true}
-        onRetry={jest.fn()}
-      />
-    )
+    renderErrorCard({
+      error: 'rate limit exceeded',
+      errorType: 'rate_limit',
+      subtaskId: 42,
+      taskId: 100,
+      message: {
+        ...createErrorMessage(1000, 'rate limit exceeded'),
+        errorType: 'rate_limit',
+      },
+      onRetry: jest.fn(),
+    })
 
     expect(screen.queryByTestId('error-card-retry')).not.toBeInTheDocument()
     expect(mockGetRecommendedModels).toHaveBeenCalledWith('rate_limit')
   })
 
+  it.each([
+    [
+      'runtime_error',
+      'ClaudeCode native subagents cannot isolate distinct Bot tool grants (member: unnamed-2, field: mcp_servers)',
+      'team_tool_permissions_conflict_hint',
+    ],
+    [
+      'team_tool_permissions_conflict',
+      'ClaudeCode Coordinate MCP roles require ClaudeCode 2.1.310 or later',
+      'team_claude_version_hint',
+    ],
+  ])(
+    'explains %s without suggesting a model change or immediate retry',
+    (errorType, error, hint) => {
+      mockGetRecommendedModels.mockReturnValue([getRecommendedModel()])
+      renderErrorCard({
+        error,
+        errorType,
+        message: createErrorMessage(1000, error),
+        onRetry: jest.fn(),
+      })
+      expect(screen.getByText('errors.team_tool_permissions_conflict')).toBeInTheDocument()
+      expect(screen.getByText('errors.' + hint)).toBeInTheDocument()
+      expect(mockUseErrorRecommendations).toHaveBeenCalledWith(false)
+      expect(screen.queryByTestId('error-card-retry')).not.toBeInTheDocument()
+      expect(
+        screen.queryByTestId('error-card-model-recommend-gemini-2.5-pro')
+      ).not.toBeInTheDocument()
+    }
+  )
+
   it('offers a current-model retry when the Agent Home is busy', () => {
     mockGetRecommendedModels.mockReturnValue([getRecommendedModel()])
     const error = 'Agent Home already has an active execution'
-    render(
-      <ErrorCard
-        error={error}
-        timestamp={1000}
-        message={createErrorMessage(1000, error)}
-        isLastErrorMessage
-        onRetry={jest.fn()}
-      />
-    )
+    renderErrorCard({ error, message: createErrorMessage(1000, error), onRetry: jest.fn() })
 
     expect(screen.getByText('errors.agent_home_busy')).toBeInTheDocument()
     expect(screen.getByTestId('error-card-retry')).toBeInTheDocument()
@@ -117,18 +145,13 @@ describe('ErrorCard', () => {
     const user = userEvent.setup()
     const onRetryWithModel = jest.fn().mockResolvedValue(true)
 
-    const { rerender } = render(
-      <ErrorCard
-        error="original model failed"
-        errorType="model_unavailable"
-        subtaskId={42}
-        taskId={100}
-        timestamp={1000}
-        message={createErrorMessage(1000, 'original model failed')}
-        isLastErrorMessage={true}
-        onRetryWithModel={onRetryWithModel}
-      />
-    )
+    const { rerender } = renderErrorCard({
+      errorType: 'model_unavailable',
+      subtaskId: 42,
+      taskId: 100,
+      message: createErrorMessage(1000, 'original model failed'),
+      onRetryWithModel,
+    })
 
     await user.click(screen.getByTestId('error-card-model-recommend-gemini-2.5-pro'))
 
@@ -156,17 +179,12 @@ describe('ErrorCard', () => {
   })
 
   it('uses the backend error type when looking up model recommendations', () => {
-    render(
-      <ErrorCard
-        error="original model failed"
-        errorType="model_unavailable"
-        subtaskId={42}
-        taskId={100}
-        timestamp={1000}
-        message={createErrorMessage(1000, 'original model failed')}
-        isLastErrorMessage={true}
-      />
-    )
+    renderErrorCard({
+      errorType: 'model_unavailable',
+      subtaskId: 42,
+      taskId: 100,
+      message: createErrorMessage(1000, 'original model failed'),
+    })
 
     expect(mockGetRecommendedModels).toHaveBeenCalledWith('model_unavailable')
     expect(screen.getByTestId('error-card-model-recommend-gemini-2.5-pro')).toBeInTheDocument()
@@ -176,18 +194,13 @@ describe('ErrorCard', () => {
     const user = userEvent.setup()
     const onRetry = jest.fn().mockResolvedValue(false)
 
-    render(
-      <ErrorCard
-        error="original model failed"
-        errorType="model_unavailable"
-        subtaskId={42}
-        taskId={100}
-        timestamp={1000}
-        message={createErrorMessage(1000, 'original model failed')}
-        isLastErrorMessage={true}
-        onRetry={onRetry}
-      />
-    )
+    renderErrorCard({
+      errorType: 'model_unavailable',
+      subtaskId: 42,
+      taskId: 100,
+      message: createErrorMessage(1000, 'original model failed'),
+      onRetry,
+    })
 
     expect(screen.getByText('errors.retry_with_current_model')).toBeInTheDocument()
     expect(screen.queryByText('errors.wait_and_retry')).not.toBeInTheDocument()
@@ -218,19 +231,15 @@ describe('ErrorCard', () => {
       const user = userEvent.setup()
       const onRetry = jest.fn().mockResolvedValue(false)
 
-      render(
-        <ErrorCard
-          error={error}
-          errorType={errorType}
-          errorInfo={errorInfo}
-          subtaskId={42}
-          taskId={100}
-          timestamp={1000}
-          message={createErrorMessage(1000, error)}
-          isLastErrorMessage={true}
-          onRetry={onRetry}
-        />
-      )
+      renderErrorCard({
+        error,
+        errorType,
+        errorInfo,
+        subtaskId: 42,
+        taskId: 100,
+        message: createErrorMessage(1000, error),
+        onRetry,
+      })
 
       expect(screen.getByText('errors.skills_unmanaged_entries')).toBeInTheDocument()
       expect(screen.getByText('errors.skills_unmanaged_entries_hint')).toBeInTheDocument()
@@ -253,17 +262,12 @@ describe('ErrorCard', () => {
       value: execCommand,
     })
 
-    render(
-      <ErrorCard
-        error="original model failed"
-        errorType="model_unavailable"
-        subtaskId={42}
-        taskId={100}
-        timestamp={1000}
-        message={createErrorMessage(1000, 'original model failed')}
-        isLastErrorMessage={true}
-      />
-    )
+    renderErrorCard({
+      errorType: 'model_unavailable',
+      subtaskId: 42,
+      taskId: 100,
+      message: createErrorMessage(1000, 'original model failed'),
+    })
 
     await user.click(screen.getByTestId('error-card-copy-developer'))
 

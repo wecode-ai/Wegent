@@ -15,7 +15,7 @@ rustpython-parser = { workspace = true, features = ["num-bigint"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2.workspace = true
 unicode-normalization.workspace = true
-zip = { workspace = true, features = ["deflate"] }
+zip.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"

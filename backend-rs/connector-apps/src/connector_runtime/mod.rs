@@ -26,8 +26,8 @@
 mod auth;
 mod handler;
 pub(crate) mod loading;
-mod models;
-mod service;
+pub(crate) mod models;
+pub(crate) mod service;
 mod token;
 
 pub(crate) use service::list_connected_tools;

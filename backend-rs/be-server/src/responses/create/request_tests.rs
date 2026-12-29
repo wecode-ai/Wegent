@@ -28,6 +28,10 @@ fn an_unresolved_model_is_a_400_with_the_source_message() {
     // `get_model_config_for_bot`: `model_name` with no Model raises
     // `Model {model_name} not found`.
     let error = flat_model_config_error(Some("sample-model（国内）"), "示例机器人");
+    assert_eq!(
+        error.body_json(),
+        json!({"detail": "Model sample-model（国内） not found"})
+    );
     assert_eq!(error.status(), brz_http_server::StatusCode::BAD_REQUEST);
     assert_eq!(
         error.detail_message(),
@@ -183,6 +187,7 @@ fn chat_agent() -> (KindRow, KindRow) {
 fn chat_input<'a>(team: &'a KindRow, bot: &'a KindRow) -> BuildExecutionRequestInput<'a> {
     BuildExecutionRequestInput {
         user_id: 7,
+        task_owner_user_id: 7,
         user_name: "user",
         user_git_info: &Value::Null,
         user_preferences: None,
@@ -225,14 +230,22 @@ async fn chat_preserves_configured_skills_with_legacy_shell_metadata() {
         let fixture =
             MysqlRows::start_results(move |sql| skill_fixture(sql, automatic, preload)).await;
         let state = crate::app_test_support::app(fixture.mysql.clone());
-        let request = build_chat_execution_request(&state, &input, false, &[], None, None, None)
-            .await
-            .unwrap_or_else(|error| {
-                panic!(
-                    "automatic={automatic}, preload={preload}: {error:?}; queries: {:?}",
-                    fixture.queries()
-                )
-            });
+        let request = build_chat_execution_request(
+            state.execution_requests(),
+            &input,
+            false,
+            &[],
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_or_else(|error| {
+            panic!(
+                "automatic={automatic}, preload={preload}: {error:?}; queries: {:?}",
+                fixture.queries()
+            )
+        });
 
         assert_eq!(request.git_url.as_deref(), Some(""));
         assert_eq!(request.bot[0]["shell_type"], "Chat");
@@ -279,9 +292,17 @@ async fn unproven_chat_continuation_carries_the_explicit_fallback_marker() {
     })
     .await;
     let state = crate::app_test_support::app(fixture.mysql.clone());
-    let request = build_chat_execution_request(&state, &input, false, &[], None, None, None)
-        .await
-        .expect("unproven continuation request");
+    let request = build_chat_execution_request(
+        state.execution_requests(),
+        &input,
+        false,
+        &[],
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("unproven continuation request");
 
     assert!(request.new_session);
     assert!(request.legacy_session_fallback);
@@ -291,6 +312,23 @@ async fn unproven_chat_continuation_carries_the_explicit_fallback_marker() {
             .iter()
             .any(|sql| sql.contains("FROM subtasks"))
     );
+
+    input.is_group_chat = true;
+    input.task_owner_user_id = 9;
+    let member_request = build_chat_execution_request(
+        state.execution_requests(),
+        &input,
+        false,
+        &[],
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("group member continuation request");
+    assert_eq!(member_request.user_id, input.user_id);
+    assert!(!member_request.new_session);
+    assert!(!member_request.legacy_session_fallback);
 }
 
 fn pipeline_leader() -> KindRow {
@@ -337,11 +375,17 @@ async fn web_chat_dispatches_coordinate_workers_and_keeps_pipeline_on_its_curren
         );
         let mut input = chat_input(&team, &leader);
         input.bot_ids = &[2, 3, 4];
-        let request = build_chat_execution_request(&state, &input, false, &[], None, None, None)
-            .await
-            .unwrap_or_else(|error| {
-                panic!("mode={mode}: {error:?}; queries: {:?}", fixture.queries())
-            });
+        let request = build_chat_execution_request(
+            state.execution_requests(),
+            &input,
+            false,
+            &[],
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("mode={mode}: {error:?}; queries: {:?}", fixture.queries()));
         let configs = request.bot.as_array().expect("Bot configs");
         assert_eq!(configs[0]["id"], 2);
         assert_eq!(configs[0]["shell_type"], "ClaudeCode");
@@ -608,7 +652,7 @@ async fn first_git_chat_dispatch_uses_written_workspace_while_replica_is_missing
     .await;
     let state = crate::app_test_support::app(fixture.mysql.clone());
     let first = build_chat_execution_request(
-        &state,
+        state.execution_requests(),
         &input,
         false,
         &[],
@@ -627,18 +671,29 @@ async fn first_git_chat_dispatch_uses_written_workspace_while_replica_is_missing
     );
 
     replica_caught_up.store(true, Ordering::Relaxed);
+    input.is_group_chat = true;
+    input.task_owner_user_id = 9;
     input.assistant_subtask_id = 7;
     input.user_subtask_id = 6;
     input.message_id = 4;
-    let followup = build_chat_execution_request(&state, &input, false, &[], None, None, None)
-        .await
-        .expect("follow-up reads the persisted repository");
-    assert!(
-        fixture
-            .queries()
-            .iter()
-            .any(|sql| sql.contains("kind = 'Workspace'"))
-    );
+    let followup = build_chat_execution_request(
+        state.execution_requests(),
+        &input,
+        false,
+        &[],
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("follow-up reads the persisted repository");
+    let workspace_reads: Vec<_> = fixture
+        .requests()
+        .into_iter()
+        .filter(|query| query.sql.contains("kind = 'Workspace'"))
+        .map(|query| query.first_integer)
+        .collect();
+    assert_eq!(workspace_reads, [Some(input.task_owner_user_id)]);
     for request in [first, followup] {
         assert_eq!(
             request.workspace["repository"],
@@ -662,10 +717,17 @@ async fn a_new_git_chat_without_a_repository_url_fails_before_dispatch() {
     let fixture = MysqlRows::start_results(|sql| skill_fixture(sql, false, false)).await;
     let state = crate::app_test_support::app(fixture.mysql.clone());
     let repository = json!({"gitRepo": "team/demo", "gitUrl": " "});
-    let error =
-        build_chat_execution_request(&state, &input, false, &[], None, None, Some(&repository))
-            .await
-            .expect_err("missing Git URL must fail");
+    let error = build_chat_execution_request(
+        state.execution_requests(),
+        &input,
+        false,
+        &[],
+        None,
+        None,
+        Some(&repository),
+    )
+    .await
+    .expect_err("missing Git URL must fail");
     assert_eq!(error.status(), brz_http_server::StatusCode::BAD_REQUEST);
     assert_eq!(
         error.detail_message(),
@@ -675,21 +737,37 @@ async fn a_new_git_chat_without_a_repository_url_fails_before_dispatch() {
 
 #[tokio::test]
 async fn an_invalid_flat_model_fails_before_reading_skills_or_shell() {
-    for (model_ref, message) in [
-        (Value::Null, "Bot analysis-bot has no model configured"),
+    for (model_ref, task, message, reason) in [
+        (
+            Value::Null,
+            Value::Null,
+            "Bot analysis-bot has no model configured",
+            Some("invalid_model_binding"),
+        ),
         (
             json!({"name":"missing-model"}),
+            Value::Null,
             "Model missing-model not found",
+            Some("model_not_found"),
+        ),
+        (
+            json!({"name":"allowed"}),
+            json!({"metadata":{"labels":{"modelId":"denied", "forceOverrideBotModel":"true"}}}),
+            "Model 'denied' is not in the allowed models list for bot 'analysis-bot'",
+            Some("invalid_model_binding"),
         ),
     ] {
         let (team, mut bot) = chat_agent();
         bot.json.0["spec"]["modelRef"] = model_ref;
         bot.json.0["spec"]["shellRef"] = json!({"name":"missing-shell"});
+        bot.json.0["spec"]["agent_config"] = json!({"allowed_models":[{"name":"allowed"}]});
+        let mut input = chat_input(&team, &bot);
+        input.task_json = &task;
         let fixture = MysqlRows::start_results(|_| (vec![("id", SqlValue::I64(0))], vec![])).await;
         let state = crate::app_test_support::app(fixture.mysql.clone());
         let error = build_chat_execution_request(
-            &state,
-            &chat_input(&team, &bot),
+            state.execution_requests(),
+            &input,
             false,
             &[],
             None,
@@ -701,6 +779,7 @@ async fn an_invalid_flat_model_fails_before_reading_skills_or_shell() {
 
         assert_eq!(error.status(), brz_http_server::StatusCode::BAD_REQUEST);
         assert_eq!(error.detail_message(), Some(message));
+        assert_eq!(error.detail_reason(), reason);
         for query in fixture.queries() {
             assert!(
                 !["'Skill'", "'SkillBinding'", "'Shell'"]
@@ -716,19 +795,41 @@ async fn an_invalid_flat_model_fails_before_reading_skills_or_shell() {
 /// reuses that Bot row for the team-member lookup. The `/chat` trigger already
 /// performs that read to resolve the member role/prompt, so it marks the input
 /// resolved and the builder must not issue the identical second `kinds` read.
-#[test]
-fn a_resolved_subtask_bot_skips_the_builder_reread() {
-    let source = include_str!("../../../../execution-request/src/request/compile.rs");
-    let guard = source
-        .find("if input.subtask_bot_resolved {")
-        .expect("the resolved-bot guard");
-    let read = source
-        .find("crate::subtask_bot::bot_by_id(state.mysql, input.bot_ids.first().copied())")
-        .expect("the bot-by-id read");
-    assert!(
-        guard < read,
-        "the builder must skip its bot re-read when the caller resolved it"
-    );
+#[tokio::test]
+async fn a_resolved_subtask_bot_skips_the_builder_reread() {
+    let (team, bot) = chat_agent();
+    for (resolved, expected_reads) in [(true, 0), (false, 1)] {
+        let fixture = MysqlRows::start_results(|sql| {
+            if sql.contains("kinds.kind = 'Bot'") && sql.contains("WHERE kinds.id =") {
+                return kind_result(chat_agent().1);
+            }
+            skill_fixture(sql, false, false)
+        })
+        .await;
+        let state = crate::app_test_support::app(fixture.mysql.clone());
+        let mut input = chat_input(&team, &bot);
+        input.subtask_bot_resolved = resolved;
+        let request = build_chat_execution_request(
+            state.execution_requests(),
+            &input,
+            false,
+            &[],
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("chat execution request");
+        assert_eq!(request.bot[0]["shell_type"], "Chat");
+        let reads = fixture
+            .requests()
+            .into_iter()
+            .filter(|query| {
+                query.sql.contains("kinds.kind = 'Bot'") && query.sql.contains("WHERE kinds.id =")
+            })
+            .count();
+        assert_eq!(reads, expected_reads, "resolved={resolved}");
+    }
     let trigger = include_str!("../../socketio/chat_trigger.rs");
     assert!(
         trigger.contains("subtask_bot_resolved: fallback.is_none(),"),

@@ -27,6 +27,12 @@ Codex 命令可以在 AI 轮次结束后继续运行。会话的环境摘要在�
 
 前端通过当前任务的设备地址调用 `runtime.tasks.background_terminals.clean`。对应 executor 调用 Codex `thread/backgroundTerminals/clean`。不支持该能力的运行时不能展示有效的停止按钮；设备或执行失败必须传回 UI，不能假报停止成功。
 
+## 停止轮次
+
+Codex 的 `turn/interrupt` 会保留超过等待时间的后台命令。如果被停止的轮次有运行中的命令（包括停止期间启动的命令），或上次清理仍待重试，执行器会调用 `thread/backgroundTerminals/clean`。这会停止同一线程的全部后台终端，包括之前轮次启动的开发服务器。没有运行中的命令且没有待重试的清理时，停止轮次会保留之前的后台终端。
+
+取得任务发送锁后，轮次中断、等待清理锁和终端清理共用一个截止时间。若无法确认停止，执行器返回 `cleanupPending: true`，工作台会提醒用户检查环境摘要中的“后台进程”。若仍有命令运行，可选择“停止全部后台终端”。执行器会记录未完成的终端清理，以便下次停止时重试。
+
 ## 验证
 
 定向单元测试覆盖轮次结束、增量输出、部分元数据合并、退出、旧快照合并、停止失败及设备路由。桌面 checkpoint `background-terminals` 已注册到现有 CI runner，使用真实 Electron、executor、Codex 和持续运行的 shell 进程，仅模型响应使用测试服务。

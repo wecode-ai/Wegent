@@ -1,7 +1,8 @@
-import { useContext, useMemo, useState, type ReactNode } from 'react'
+import { useContext, useId, useMemo, useState, type ReactNode } from 'react'
 import { ArrowUpRight } from 'lucide-react'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { isRequestUserInputBlock } from '@wegent/chat-core/runtime-user-input'
+import { formatIssueTimestamp } from '@wegent/collaboration'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import {
   CollapsiblePanel,
@@ -32,6 +33,7 @@ type Props = {
   content: string
   truncated?: boolean
   original?: ReactNode
+  createdAt?: string
   expected: number
   readOnly?: boolean
   onOpenTask?(address: RuntimeTaskAddress): void | Promise<void>
@@ -85,13 +87,14 @@ export function StandInActivityResult({
       content={message.content}
       truncated={message.contentTruncated}
       original={original}
+      createdAt={message.createdAt}
       onOpenTask={onOpenTask}
       readOnly={readOnly}
     />
   )
 }
 
-const hit = 'min-h-11 md:min-h-8'
+const hit = 'max-md:min-w-11'
 
 export function StandInHandoff({
   item,
@@ -99,6 +102,7 @@ export function StandInHandoff({
   content,
   truncated,
   original,
+  createdAt,
   onOpenTask,
   readOnly,
 }: Props) {
@@ -166,38 +170,79 @@ export function StandInHandoff({
     }
     update({ draft, delivery: 'failed' })
   }
+  const previewContent = original ? content : null
+  const preview = useMemo(() => previewContent && handoffPreview(previewContent), [previewContent])
+  const waiting = status === 'waiting'
+  const taskLabel = t(waiting ? 'standIn.handoff.pending' : 'standIn.handoff.open')
+  const statusId = useId()
+  const statusLabel =
+    pending && busy
+      ? t(`standIn.handoff.${delivery}`)
+      : !current
+        ? t('standIn.handoff.updated')
+        : t(`standIn.report.${status}`)
+  const metadata = (
+    <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-text-secondary">
+      <span
+        aria-hidden="true"
+        className={pending || waiting ? 'font-medium text-text-primary' : undefined}
+      >
+        {statusLabel}
+      </span>
+      {createdAt && (
+        <time dateTime={createdAt} className="tabular-nums">
+          {formatIssueTimestamp(createdAt)}
+        </time>
+      )}
+      <span className="min-w-0 flex-auto basis-24 truncate" title={item.task.title}>
+        {item.task.title}
+      </span>
+    </span>
+  )
   return (
-    <div
-      className="my-2 space-y-2 rounded-xl border border-border bg-background p-3 text-sm"
-      data-testid="stand-in-handoff"
-      data-status={status}
-    >
-      <div className="flex flex-wrap items-center gap-2" role="status">
-        <strong>
-          {pending && busy
-            ? t(`standIn.handoff.${delivery}`)
-            : !current && status !== 'running' && status !== 'waiting' && status !== 'completed'
-              ? t('standIn.handoff.updated')
-              : t(`standIn.report.${status}`)}
-        </strong>
-        <span className="min-w-0 truncate text-text-secondary">{item.task.title}</span>
-      </div>
-      {original && (
-        <>
-          {pending && !busy && (
-            <p className="line-clamp-3 break-words text-text-primary">{handoffPreview(content)}</p>
-          )}
-          <CollapsibleRoot>
+    <div className="space-y-2 text-sm" data-testid="stand-in-handoff" data-status={status}>
+      <CollapsibleRoot>
+        <div className="flex items-center gap-2">
+          <span id={statusId} className="sr-only" role="status">
+            {statusLabel}
+          </span>
+          {original ? (
             <CollapsibleTrigger
-              className="cursor-pointer text-text-secondary hover:underline"
+              aria-describedby={statusId}
+              className="min-w-0 flex-1 cursor-pointer py-1 hover:bg-muted"
               data-testid="stand-in-handoff-details"
             >
-              {t('standIn.handoff.details')}
+              {({ open }) => (
+                <span className="block min-w-0 flex-1 space-y-1">
+                  {!open && (
+                    <span className="line-clamp-3 text-chat text-text-primary [overflow-wrap:anywhere]">
+                      {preview || t('standIn.handoff.details')}
+                    </span>
+                  )}
+                  {metadata}
+                </span>
+              )}
             </CollapsibleTrigger>
-            <CollapsiblePanel>{original}</CollapsiblePanel>
-          </CollapsibleRoot>
-        </>
-      )}
+          ) : (
+            <div className="min-w-0 flex-1">{metadata}</div>
+          )}
+          {onOpenTask && (
+            <Button
+              type="button"
+              variant={waiting ? 'primary' : 'ghost'}
+              className={hit + ' shrink-0'}
+              size="sm"
+              title={taskLabel}
+              data-testid={original ? 'stand-in-handoff-open' : 'stand-in-report-open'}
+              onClick={() => void open(() => onOpenTask(item.address))}
+            >
+              <span className={waiting ? undefined : 'sr-only md:not-sr-only'}>{taskLabel}</span>
+              <ArrowUpRight aria-hidden />
+            </Button>
+          )}
+        </div>
+        {original && <CollapsiblePanel className="pt-2">{original}</CollapsiblePanel>}
+      </CollapsibleRoot>
       {pending && later ? (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-text-secondary">{t('standIn.handoff.kept')}</span>
@@ -251,7 +296,7 @@ export function StandInHandoff({
           {delivery === 'failed' && <span role="alert">{t('standIn.handoff.failed')}</span>}
         </div>
       ) : (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 empty:hidden">
           {canSend && !busy && (
             <>
               {choices.map((choice, index) => (
@@ -306,19 +351,6 @@ export function StandInHandoff({
               onClick={() => void open(() => openWeworkScheme(issue))}
             >
               {t('standIn.workspace.open_issue')}
-              <ArrowUpRight aria-hidden />
-            </Button>
-          )}
-          {onOpenTask && (
-            <Button
-              type="button"
-              variant={status === 'waiting' ? 'primary' : 'outline'}
-              className={hit}
-              size="sm"
-              data-testid={original ? 'stand-in-handoff-open' : 'stand-in-report-open'}
-              onClick={() => void open(() => onOpenTask(item.address))}
-            >
-              {t(status === 'waiting' ? 'standIn.handoff.pending' : 'standIn.handoff.open')}
               <ArrowUpRight aria-hidden />
             </Button>
           )}

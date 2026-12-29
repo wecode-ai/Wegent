@@ -13,7 +13,7 @@ import {
   baseBoardStatusGroupingFlag,
   isBaseBoardStatusGroupingEnabled,
 } from './baseBoardStatusGrouping'
-import { savedBoardColumns, type ProjectBoardViews } from './projectBoardViews'
+import type { ProjectBoardViews } from './projectBoardViews'
 import { useSavedBoardViews } from './useSavedBoardViews'
 import {
   createStandardCloudBoardColumns,
@@ -97,10 +97,8 @@ function useFixtureBoard(data: ReturnType<typeof fixture>, config?: ProjectBoard
     extensions: { getSearchText: item => item.id },
     tagLimitError: '标签过多',
     onMove: data.onMove,
-    createColumns: groupBy =>
-      views.view
-        ? savedBoardColumns(views.view, data.boardConfig.statuses, createColumns('status'))
-        : createColumns(groupBy),
+    createColumns,
+    statuses: data.boardConfig.statuses,
   })
   return { views, board }
 }
@@ -136,6 +134,32 @@ afterEach(() => {
 })
 
 describe('base board status grouping', () => {
+  it('keeps a matching subtree reachable when the saved view omits its parent lane', () => {
+    const data = fixture()
+    const parent = { ...data.items[0], id: 'parent', status: 'completed', tags: [] }
+    const child = { ...data.items[0], parent_id: parent.id }
+    const grandchild = { ...child, id: 'grandchild', parent_id: child.id }
+    data.items = [grandchild, child, parent]
+    const current = mount(data, data.views)
+    const cards = (value: string) => {
+      const { board } = current()
+      const column = board.columns.find(column => column.groupValue === value)!
+      return board.getColumnItems(column, board.state)
+    }
+
+    expect(current().board.layerCount).toBe(1)
+    expect(cards('质量验收')).toEqual([child])
+    act(() => current().board.setCurrentParentId(child.id))
+    expect(cards('质量验收')).toEqual([grandchild])
+    act(() => current().board.setCurrentParentId(null))
+    act(() => current().views.select('default'))
+    expect(cards('completed')).toEqual([parent])
+    expect(cards('in_progress')).toEqual([])
+    act(() => current().board.state.setGroupFilter('in_progress'))
+    expect(cards('in_progress')).toEqual([child])
+    expect(current().board.layerCount).toBe(1)
+  })
+
   it('projects the same issue into status and stage lanes without changing project data or preferences', () => {
     const data = fixture()
     const original = structuredClone({

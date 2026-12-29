@@ -3,8 +3,12 @@
 
 //! Reconcile credentials for one authenticated user's managed executor.
 use super::*;
-use crate::{AppState, RepositoryTokenResolver};
+use crate::RepositoryTokenResolver;
+use crate::socketio_rpc::SocketIoRpc;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::Duration;
 use wegent_devices::device_command::{
     DeviceCommandServices, require_git_target, sync_git_accounts,
@@ -325,22 +329,74 @@ async fn guarded<T>(
 
 #[brz_http_server::put("/api/devices/:device_id/git-accounts")]
 async fn sync_device_git_accounts(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    #[inject(repository_tokens)] repository_tokens: &Arc<dyn RepositoryTokenResolver>,
     device_id: String,
     body: Options,
     #[auth] user: SessionUser,
 ) -> Result<Summary, FastApiError> {
+    sync_owner(
+        mysql,
+        redis.as_ref(),
+        socketio_rpc,
+        repository_tokens,
+        &user.0,
+        device_id,
+        body.allow_empty,
+    )
+    .await
+}
+
+pub(super) async fn sync_configured(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    repository_tokens: &Arc<dyn RepositoryTokenResolver>,
+    owner: i64,
+    device_id: &str,
+) -> Result<bool, FastApiError> {
+    let row: Option<UserRow> = mysql
+        .fetch_optional(wegent_identity::user_reader::USER_BY_ID_QUERY, (owner,))
+        .await
+        .map_err(|_| FastApiError::internal())?;
+    let Some(user) = row else { return Ok(false) };
+    if git_accounts(&user.git_info.0).is_empty() {
+        return Ok(false);
+    }
+    sync_owner(
+        mysql,
+        redis,
+        socketio_rpc,
+        repository_tokens,
+        &user,
+        device_id.into(),
+        false,
+    )
+    .await?;
+    Ok(true)
+}
+
+async fn sync_owner(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    repository_tokens: &Arc<dyn RepositoryTokenResolver>,
+    user: &UserRow,
+    device_id: String,
+    allow_empty: bool,
+) -> Result<Summary, FastApiError> {
     let services = DeviceCommandServices {
-        mysql: &state.mysql,
-        redis: state.redis.as_ref(),
-        socketio_rpc: state.socketio_rpc.as_deref(),
+        mysql,
+        redis,
+        socketio_rpc: socketio_rpc.as_deref(),
     };
-    let owner = i64::from(user.0.id);
+    let owner = i64::from(user.id);
     require_git_target(&services, owner, &device_id).await?;
-    let (payload, duplicates) =
-        effective(state.repository_tokens.as_ref(), &user.0, body.allow_empty).await?;
+    let (payload, duplicates) = effective(repository_tokens.as_ref(), user, allow_empty).await?;
     let payload = serde_json::to_string(&payload).map_err(|_| FastApiError::internal())?;
-    let locks = state.redis.as_ref().map(wegent_job_runtime::request_locks);
+    let locks = redis.map(wegent_job_runtime::request_locks);
     let key = format!("wegent:lock:device-git-credentials:{owner}:{device_id}");
     let result = guarded(
         locks.as_ref().map(|l| l as &dyn brz_schedule::LockProvider),

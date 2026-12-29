@@ -10,7 +10,8 @@ mod filters;
 mod queries;
 
 struct Reader<'a> {
-    state: &'a AppState,
+    projects: &'a wegent_project_coordination::ProjectState,
+    scan: &'a QueueScan,
     user: &'a UserRow,
     context: &'a Context,
 }
@@ -54,14 +55,16 @@ pub(super) fn casefold(value: &str) -> String {
 }
 
 pub(super) async fn execute(
-    state: &AppState,
+    projects: &wegent_project_coordination::ProjectState,
+    scan: &QueueScan,
     user: &UserRow,
     context: &Context,
     name: &str,
     args: &Value,
 ) -> ToolResult<Value> {
     let reader = Reader {
-        state,
+        projects,
+        scan,
         user,
         context,
     };
@@ -92,14 +95,18 @@ pub(super) async fn execute(
         "get_board_item" | "list_board_item_comments" => {
             let id = context.project_id(text_field(args, "space_id"))?;
             let target = reader.resolve_item(text_field(args, "item_id"))?;
-            let item = reader.authorized_item(id, target).await?;
+            let item = reader
+                .authorized_item(id, target, name == "get_board_item")
+                .await?;
             if name == "get_board_item" {
                 return Ok(item);
             }
             let after = args["after_sequence"].as_i64().unwrap_or_default().max(0);
             Ok(json!(
                 crate::project_activity_comments::board_comments(
-                    state,
+                    &projects.mysql,
+                    &scan.queue.auth,
+                    &projects.attachment_http,
                     user,
                     &id.to_string(),
                     target,
@@ -142,30 +149,38 @@ impl Reader<'_> {
             .filter(|id| !id.is_empty())
             .ok_or("item_id is required")
     }
-    async fn authorized_item(&self, id: i64, target: &str) -> ToolResult<Value> {
-        let permission = access(self.state, id, self.user.id).await?;
+    async fn authorized_item(&self, id: i64, target: &str, detail: bool) -> ToolResult<Value> {
+        let permission = access(&self.projects.mysql, id, self.user.id).await?;
         if self.context.executor {
             let bound = self.resolve_item("")?;
-            if bound != target && self.item(&permission, id, bound).await?["parent_id"] != target {
+            if bound != target
+                && self.item(&permission, id, bound, false).await?["parent_id"] != target
+            {
                 return Err(NOT_FOUND);
             }
         }
-        self.item(&permission, id, target).await
+        self.item(&permission, id, target, detail).await
     }
-    async fn item(&self, permission: &ProjectAccess, id: i64, target: &str) -> ToolResult<Value> {
+    async fn item(
+        &self,
+        permission: &ProjectAccess,
+        id: i64,
+        target: &str,
+        detail: bool,
+    ) -> ToolResult<Value> {
         let project = &permission.project;
         let user = self.user;
-        let state = self.state;
+        let projects = self.projects;
         if matches!(project.task_provider().as_str(), "github" | "gitlab") {
             let ctx = brz_http_server::Context::current();
-            let http = state.attachment_http.with_context(&ctx);
+            let http = projects.attachment_http.with_context(&ctx);
             let reads = wegent_project_coordination::ExternalIssueReads {
-                mysql: &state.mysql,
+                mysql: &projects.mysql,
                 attachment_http: &http,
-                jwt_key: &state.auth.jwt_key,
+                jwt_key: &projects.jwt_key,
             };
             return Ok(json!(
-                loop_tasks::external_item(&reads, project, target, user, true)
+                loop_tasks::external_item(&reads, project, target, user, detail)
                     .await
                     .map_err(|_| NOT_FOUND)?
             ));
@@ -174,18 +189,18 @@ impl Reader<'_> {
         let sql = format!(
             "SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items WHERE loop_items.id=? AND loop_items.cloud_project_id=? AND loop_items.resource_type='task' AND {live}"
         );
-        let row: TaskItemFullRow = state
+        let row: TaskItemFullRow = projects
             .mysql
             .fetch_optional(sql, (target, project.id.as_str()))
             .await
             .map_err(unavailable)?
             .ok_or(NOT_FOUND)?;
-        let access = loop_tasks::item_access::require_item_access(&state.mysql, &row, user.id)
+        let access = loop_tasks::item_access::require_item_access(&projects.mysql, &row, user.id)
             .await
             .map_err(|_| NOT_FOUND)?;
         let reads = LoopItemReads {
-            mysql: &state.mysql,
-            user_reader: state.user_reader.as_ref(),
+            mysql: &projects.mysql,
+            user_reader: projects.user_reader.as_ref(),
         };
         let visibility = project.visibility();
         let facts = ProjectFacts {
@@ -211,10 +226,10 @@ impl Reader<'_> {
     }
 
     async fn candidates(&self, id: i64, types: &[Value]) -> ToolResult<Value> {
-        let permission = access(self.state, id, self.user.id).await?;
+        let permission = access(&self.projects.mysql, id, self.user.id).await?;
         let mut result = json!({});
         let selected = |kind: &str| types.is_empty() || types.iter().any(|x| x == kind);
-        let mysql = &self.state.mysql;
+        let mysql = &self.projects.mysql;
         if selected("user") {
             let members =
                 wegent_project_coordination::board_snapshot::members::list_project_members(
@@ -353,7 +368,7 @@ impl Reader<'_> {
         let key = text_field(target, "item_id");
         if name == "batch_list_board_item_comments" {
             if matches!(
-                access(self.state, id, self.user.id)
+                access(&self.projects.mysql, id, self.user.id)
                     .await?
                     .project
                     .task_provider()
@@ -362,10 +377,10 @@ impl Reader<'_> {
             ) {
                 return Err("This source does not provide complete Issue activity history");
             }
-            self.authorized_item(id, key).await?;
+            self.authorized_item(id, key, false).await?;
             return self.comments(id, key, entry).await;
         }
-        let item = self.authorized_item(id, key).await?;
+        let item = self.authorized_item(id, key, true).await?;
         let mut sections = json!({});
         let file_args = json!({"space_id":id.to_string(),"item_id":key});
         for section in array(&args["include"]).iter().filter_map(Value::as_str) {
@@ -380,7 +395,15 @@ impl Reader<'_> {
                     } else {
                         "list_deliveries"
                     };
-                    files::execute(self.state, self.user, self.context, action, &file_args).await
+                    files::execute(
+                        self.projects,
+                        self.scan,
+                        self.user,
+                        self.context,
+                        action,
+                        &file_args,
+                    )
+                    .await
                 }
                 _ => Err(NOT_FOUND),
             };
@@ -406,7 +429,9 @@ impl Reader<'_> {
             after
         };
         let mut rows = crate::project_activity_comments::board_comments(
-            self.state,
+            &self.projects.mysql,
+            &self.scan.queue.auth,
+            &self.projects.attachment_http,
             self.user,
             &id.to_string(),
             key,
@@ -427,7 +452,7 @@ impl Reader<'_> {
                 AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) LIMIT 1";
             after > 0
                 && self
-                    .state
+                    .projects
                     .mysql
                     .fetch_optional::<_, _, (i64,)>(sql, (id.to_string(), key, after))
                     .await
@@ -464,7 +489,8 @@ fn comment_cursor(entry: &Value, binding: &str) -> ToolResult<(i64, bool)> {
 }
 
 pub(super) async fn get_item(
-    state: &AppState,
+    projects: &wegent_project_coordination::ProjectState,
+    scan: &QueueScan,
     user: &UserRow,
     context: &Context,
     id: i64,
@@ -472,10 +498,11 @@ pub(super) async fn get_item(
 ) -> ToolResult<Value> {
     context.project_id(&id.to_string())?;
     Reader {
-        state,
+        projects,
+        scan,
         user,
         context,
     }
-    .authorized_item(id, key)
+    .authorized_item(id, key, true)
     .await
 }

@@ -96,6 +96,8 @@ PODS:
     - ExpoModulesCore
   - ExpoSpeechRecognition (57.1.1):
     - ExpoModulesCore
+  - ExpoSymbols (57.0.3):
+    - ExpoModulesCore
   - ExpoSystemUI (57.0.3):
     - ExpoModulesCore
   - ExpoUI (57.0.26):
@@ -2394,6 +2396,10 @@ PODS:
     - Yoga
   - WeworkLocalRuntime (0.1.0):
     - ExpoModulesCore
+  - WeworkRowMenu (0.1.0):
+    - ExpoModulesCore
+  - WeworkTranscript (0.1.0):
+    - ExpoModulesCore
   - Yoga (0.0.0)
 
 DEPENDENCIES:
@@ -2419,7 +2425,8 @@ DEPENDENCIES:
   - "ExpoModulesWorkletsAdapter (from `../node_modules/.pnpm/expo-modules-core@57.0.14_react-native-worklets@0.10.1_@babel+core@7.29.7_@react-native_17a2cad48a923d4842f382ddad174a3d/node_modules/expo-modules-core`)"
   - "ExpoSecureStore (from `../node_modules/.pnpm/expo-secure-store@57.0.2_expo@57.0.18/node_modules/expo-secure-store/ios`)"
   - "ExpoSharing (from `../node_modules/.pnpm/expo-sharing@57.0.26_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@react-native+_c3ba0f1e994976bd18fbd740b8a691c9/node_modules/expo-sharing/ios`)"
-  - "ExpoSpeechRecognition (from `../node_modules/.pnpm/expo-speech-recognition@57.1.1_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@rea_922ce08c7bcd3c66cb387818eb85b611/node_modules/expo-speech-recognition/ios`)"
+  - "ExpoSpeechRecognition (from `../node_modules/.pnpm/expo-speech-recognition@57.1.1_patch_hash=f3c319cdbfe558f699d73fe19aecb1ea75bac1b838288_0ea3d568facd47234960dbda13f7bd5e/node_modules/expo-speech-recognition/ios`)"
+  - "ExpoSymbols (from `../node_modules/.pnpm/expo-symbols@57.0.3_expo-font@57.0.2_expo@57.0.18_react-native@0.86.3_@babel+core@7.29._dcf225cb377640188dbff9a231421a5d/node_modules/expo-symbols/ios`)"
   - "ExpoSystemUI (from `../node_modules/.pnpm/expo-system-ui@57.0.3_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@react-native_c03046ec31acd4d975e9172a3e26bfa7/node_modules/expo-system-ui/ios`)"
   - "ExpoUI (from `../node_modules/.pnpm/@expo+ui@57.0.26_@babel+core@7.29.7_@types+react@19.2.18_expo@57.0.18_react-dom@19.2.3__410be5233cdaae15ece6fa18aba7c8b4/node_modules/@expo/ui/ios`)"
   - "ExpoWebBrowser (from `../node_modules/.pnpm/expo-web-browser@57.0.2_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@react-nati_39bbaaec15a7fee835eb03542612b65b/node_modules/expo-web-browser/ios`)"
@@ -2509,6 +2516,8 @@ DEPENDENCIES:
   - "RNSVG (from `../node_modules/.pnpm/react-native-svg@15.15.4_react-native@0.86.3_@babel+core@7.29.7_@react-native+metro-con_069d94e9d53d05b35753e986f3321bae/node_modules/react-native-svg`)"
   - "RNWorklets (from `../node_modules/.pnpm/react-native-worklets@0.10.1_@babel+core@7.29.7_@react-native+metro-config@0.86.3_@babe_5760b641820d279cc4a4136da6c2b9db/node_modules/react-native-worklets`)"
   - WeworkLocalRuntime (from `../modules/wework-local-runtime`)
+  - WeworkRowMenu (from `../modules/wework-row-menu`)
+  - WeworkTranscript (from `../modules/wework-transcript`)
   - "Yoga (from `../node_modules/.pnpm/react-native@0.86.3_@babel+core@7.29.7_@react-native+metro-config@0.86.3_@babel+core@7._dcc1ba86c4f0f476b4029bc2604f6bbc/node_modules/react-native/ReactCommon/yoga`)"
 
 EXTERNAL SOURCES:
@@ -2557,7 +2566,9 @@ EXTERNAL SOURCES:
   ExpoSharing:
     :path: "../node_modules/.pnpm/expo-sharing@57.0.26_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@react-native+_c3ba0f1e994976bd18fbd740b8a691c9/node_modules/expo-sharing/ios"
   ExpoSpeechRecognition:
-    :path: "../node_modules/.pnpm/expo-speech-recognition@57.1.1_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@rea_922ce08c7bcd3c66cb387818eb85b611/node_modules/expo-speech-recognition/ios"
+    :path: "../node_modules/.pnpm/expo-speech-recognition@57.1.1_patch_hash=f3c319cdbfe558f699d73fe19aecb1ea75bac1b838288_0ea3d568facd47234960dbda13f7bd5e/node_modules/expo-speech-recognition/ios"
+  ExpoSymbols:
+    :path: "../node_modules/.pnpm/expo-symbols@57.0.3_expo-font@57.0.2_expo@57.0.18_react-native@0.86.3_@babel+core@7.29._dcf225cb377640188dbff9a231421a5d/node_modules/expo-symbols/ios"
   ExpoSystemUI:
     :path: "../node_modules/.pnpm/expo-system-ui@57.0.3_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@react-native_c03046ec31acd4d975e9172a3e26bfa7/node_modules/expo-system-ui/ios"
   ExpoUI:
@@ -2735,6 +2746,10 @@ EXTERNAL SOURCES:
     :path: "../node_modules/.pnpm/react-native-worklets@0.10.1_@babel+core@7.29.7_@react-native+metro-config@0.86.3_@babe_5760b641820d279cc4a4136da6c2b9db/node_modules/react-native-worklets"
   WeworkLocalRuntime:
     :path: "../modules/wework-local-runtime"
+  WeworkRowMenu:
+    :path: "../modules/wework-row-menu"
+  WeworkTranscript:
+    :path: "../modules/wework-transcript"
   Yoga:
     :path: "../node_modules/.pnpm/react-native@0.86.3_@babel+core@7.29.7_@react-native+metro-config@0.86.3_@babel+core@7._dcc1ba86c4f0f476b4029bc2604f6bbc/node_modules/react-native/ReactCommon/yoga"
 
@@ -2755,13 +2770,14 @@ SPEC CHECKSUMS:
   ExpoKeepAwake: c26f14275017370cc8a4b7b43a0e23361f2053a5
   ExpoLinearGradient: 903b3f5fe566c666ff78b2599add51d094483613
   ExpoLogBox: 80957303325cd4439137765c90a87d7f22aaf2ff
-  ExpoModulesCore: bb85a33d9a73f396c2a80459aa03bc61a0dc0fe9
+  ExpoModulesCore: 724fb0e8488741426a515791bc50e80fc0469285
   ExpoModulesJSI: 1529d4289b9a3647d8901a27b41f1af173598b45
   ExpoModulesWorklets: 57a11e6ae984c2680e7967b785ded96199caed8c
   ExpoModulesWorkletsAdapter: 16dfa0c0242f837e41d3beec85169508e744e1ba
   ExpoSecureStore: cc7c4f560528e7a644b1342b0cc2790576e677e1
   ExpoSharing: 082c55b5fa86485659ef51d3dd21d5bbf4d8af16
   ExpoSpeechRecognition: 7884a8c8a8ecfaa493d7173740ecb9a835358edf
+  ExpoSymbols: 37a3a6e5847edb08b83a5ee04d3b46525e205f00
   ExpoSystemUI: e5f9a81b45481222f6b8b45b86fa37b18d0a86c9
   ExpoUI: 162ba2d970e9fba2d53d819945c41ed6b529a73f
   ExpoWebBrowser: 9b98d939d5f1c5dd8f523f0a0683056fb1204434
@@ -2850,6 +2866,8 @@ SPEC CHECKSUMS:
   RNSVG: 3fe8590403ac9f107b4d14591bc6e54da4894e5c
   RNWorklets: 808d0799bb07c31d3b8e60ae149314cdc6a370b5
   WeworkLocalRuntime: e5c47c2b66b2c60962cc3d6758d32ac7bc63ad8b
+  WeworkRowMenu: e79fe48479944a892a56de224a78e54f9f31ee94
+  WeworkTranscript: bd7f6b1a9b980435033e44cc6d2493d39cc7e578
   Yoga: 18b74b3ade30bebc1904004dfaceae1dd02a330a
 
 PODFILE CHECKSUM: 37f690f38531f543a7270b54316ae224344fc408

@@ -6,6 +6,9 @@ use serde_json::json;
 
 use super::*;
 
+mod model_recovery;
+mod subscription_binding;
+
 #[test]
 fn native_policy_accepts_sdk_and_custom_cards_and_honors_disabled_cards() {
     let mut config = json!({"chat_card":{"template_id":"test","follow_up_enabled":false}});

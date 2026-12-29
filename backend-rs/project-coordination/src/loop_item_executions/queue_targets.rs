@@ -99,7 +99,9 @@ pub(crate) async fn project_devices(
                 mysql,
                 id,
                 w,
-                p.metadata.as_ref(),
+                p.metadata
+                    .as_ref()
+                    .and_then(|m| m.0.legacy_device_revocations.as_deref()),
                 agent.unwrap_or_default(),
             )
             .await?,

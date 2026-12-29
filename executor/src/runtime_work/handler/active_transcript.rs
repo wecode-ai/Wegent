@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::super::codex_timeline::next_open_timeline_turn_id;
-use super::command_items::{merge_codex_command_item, merge_codex_turn_items};
+use super::command_items::{command_has_exited, merge_codex_command_item, merge_codex_turn_items};
 use super::*;
 
 impl ActiveCodexTranscriptItems {
@@ -200,6 +200,7 @@ impl RuntimeWorkRpcHandler {
                 unfinished_response_id: None,
                 user_input_requests: HashMap::new(),
                 guidance_references,
+                running_commands: Arc::default(),
             },
         );
         if let Some(active) = active_items.get(local_task_id) {
@@ -270,14 +271,12 @@ impl RuntimeWorkRpcHandler {
         if messages.is_empty() {
             return;
         }
-        self.store.append_completed_codex_messages(
+        self.store.record_completed_codex_output(
             local_task_id,
-            |link| {
-                link.updated_at = link.updated_at.max(completed_at);
-                Some((active.thread_id, messages))
-            },
+            completed_at,
+            &active.thread_id,
+            messages,
             |_, _| {},
-            |_| (),
         );
         drop(active_items);
     }
@@ -341,14 +340,12 @@ impl RuntimeWorkRpcHandler {
         })
         .collect::<Vec<_>>();
         if !messages.is_empty() {
-            self.store.append_completed_codex_messages(
+            self.store.record_completed_codex_output(
                 local_task_id,
-                |link| {
-                    link.updated_at = link.updated_at.max(completed_at);
-                    Some((thread_id, messages))
-                },
+                completed_at,
+                &thread_id,
+                messages,
                 |incoming, cached| merge_completed_transcript_message(incoming, cached.clone()),
-                |_| (),
             );
         }
         if let Some(active_items) = active_items.as_mut() {
@@ -482,6 +479,7 @@ impl RuntimeWorkRpcHandler {
         if transcript.turn_id != turn_id {
             return;
         }
+        transcript.running_commands.record_transcript_item(&item);
         if let Some(existing) = transcript.item_mut(&item_id) {
             let created_at = existing
                 .get("createdAt")
@@ -493,7 +491,7 @@ impl RuntimeWorkRpcHandler {
             ) {
                 super::super::mcp_elicitation::merge(existing, item)
             } else {
-                merge_codex_command_item(existing, item)
+                merge_codex_command_item(existing.take(), item)
             };
             if existing.get("createdAt").is_none() && existing.get("created_at").is_none() {
                 if let (Some(object), Some(created_at)) = (existing.as_object_mut(), created_at) {
@@ -544,7 +542,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         // The lifecycle is published before its transcript buffer is created.
         // Preserve that native identity across a concurrent historical read.
-        let link = self.store.get_task_summary(local_task_id);
+        let link = self.store.task_overview(local_task_id);
         let state = link
             .as_ref()
             .and_then(crate::runtime_work::lifecycle::native_execution_state);
@@ -652,8 +650,7 @@ impl RuntimeWorkRpcHandler {
                         .flatten()
                         .find(|native| native["id"] == item["id"]);
                     existing.is_none_or(|native| {
-                        item_type(native) == "commandexecution"
-                            && !matches!(native["status"].as_str(), Some("completed" | "failed"))
+                        item_type(native) == "commandexecution" && !command_has_exited(native)
                     })
                 })
                 .collect();

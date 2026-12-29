@@ -59,12 +59,7 @@ async fn materialize_auth_and_native_compile() {
     .await;
 
     let state = crate::app_test_support::app(fixture.mysql.clone());
-    let routes = brz_http_server::handlers!(
-        state = state.clone(),
-        mysql = state.mysql.clone(),
-        attachment_http = state.attachment_http.clone()
-    )
-    .unwrap();
+    let routes = crate::app_test_support::server_routes(state.clone()).unwrap();
     let server = crate::http_server::Server::bind_with_authenticator(
         "127.0.0.1:0".parse().unwrap(),
         routes,

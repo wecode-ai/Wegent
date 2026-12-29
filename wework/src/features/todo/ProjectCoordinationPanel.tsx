@@ -1,8 +1,20 @@
-import type { ProjectCoordinationBinding, StandInExecutorApi } from '@/api/standIn'
+import type {
+  ProjectCoordinationBinding,
+  ProjectCoordinationProcessing,
+  StandInExecutorApi,
+} from '@/api/standIn'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import type { ProjectChatClient } from '@wegent/chat-core'
+import { formatIssueTimestamp } from '@wegent/collaboration'
+import { defaultInitiativePolicy, type InitiativePolicy } from '@wegent/collaboration/automation'
+import {
+  CollapsiblePanel,
+  CollapsibleRoot,
+  CollapsibleTrigger,
+} from '@wegent/collaboration/controls/Collapsible'
+import { InitiativeSettings } from './InitiativeSettings'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { createProjectCoordinationResource } from './projectCoordinationResource'
@@ -49,10 +61,13 @@ function ProjectCoordinationPanelContent({
   onOpenIssue,
 }: ProjectCoordinationPanelProps) {
   const { t } = useTranslation('common')
+  const { t: initiative } = useTranslation('initiative')
   const [error, setError] = useState<{ receipt: unknown; message: string }>()
   const [actionError, setActionError] = useState<string>()
   const [pending, setPending] = useState(false)
   const [takeover, setTakeover] = useState<ProjectCoordinationBinding | null>(null)
+  const [draft, setDraft] = useState<{ generation: string | null; policy: InitiativePolicy }>()
+  const [expanded, setExpanded] = useState(false)
   const target = useMemo(
     () => ({ projectId, projectStore, groupId }),
     [projectId, projectStore, groupId]
@@ -77,6 +92,32 @@ function ProjectCoordinationPanelContent({
         : undefined
   const binding = state?.binding
   const mine = snapshot.data?.mine
+  const generation = binding?.generation ?? null
+  const saved = binding?.initiative ?? defaultInitiativePolicy(binding ? 'reactive' : 'autonomous')
+  const editing = draft && draft.generation === generation
+  const policy = editing
+    ? draft.policy
+    : binding && !mine && (binding.enabled || binding.userId !== userId)
+      ? defaultInitiativePolicy()
+      : saved
+  const planning = mine && saved.mode !== 'reactive'
+  const scope = [
+    initiative(policy.mode),
+    policy.mode !== 'reactive' &&
+      t(
+        policy.includeExistingIssues
+          ? 'standIn.project_coordinator.existing'
+          : 'standIn.project_coordinator.new_only'
+      ),
+    policy.mode === 'autonomous' &&
+      t(
+        policy.allowCreateIssue
+          ? 'standIn.project_coordinator.create_allowed'
+          : 'standIn.project_coordinator.create_disabled'
+      ),
+  ]
+    .filter(Boolean)
+    .join(' · ')
   const deviceName = (id: string) =>
     id === localDeviceId
       ? t('standIn.current_device')
@@ -104,6 +145,7 @@ function ProjectCoordinationPanelContent({
     try {
       const result = await api.projectCoordination(userId, deviceId, target, {
         enabled,
+        ...(enabled ? { initiative: policy } : {}),
         expectedGeneration: takingOver
           ? (takeover?.generation ?? null)
           : (binding?.generation ?? null),
@@ -111,6 +153,8 @@ function ProjectCoordinationPanelContent({
       })
       resource.update(() => ({ state: result, mine: enabled }))
       setTakeover(null)
+      setDraft(undefined)
+      setExpanded(false)
       void resource.reload()
     } catch (cause) {
       setActionError(getStandInErrorMessage(cause))
@@ -123,7 +167,7 @@ function ProjectCoordinationPanelContent({
 
   return (
     <div
-      className="shrink-0 border-b border-border px-5 py-3 text-sm"
+      className="max-h-[45dvh] shrink-0 overflow-y-auto border-b border-border px-5 py-3 text-sm"
       data-testid="project-coordination-panel"
       aria-busy={pending}
     >
@@ -191,25 +235,88 @@ function ProjectCoordinationPanelContent({
               }
             }}
           >
-            {t('standIn.project_coordinator.check_coordination')}
+            {t(
+              planning
+                ? 'standIn.project_coordinator.plan_now'
+                : 'standIn.project_coordinator.check_coordination'
+            )}
           </ControlButton>
         )}
       </div>
-      <p className="mt-1 text-xs text-text-muted">
-        {t('standIn.project_coordinator.coordination_help')}
-      </p>
-      {processing && !processing.error && !processing.dispatchFailed && (
-        <p className="mt-1 text-xs text-text-muted">
-          {t(
-            processing.running
-              ? 'standIn.project_coordinator.coordination_running'
-              : 'standIn.project_coordinator.coordination_waiting'
-          )}
-        </p>
+      {state?.canEnable && (
+        <CollapsibleRoot open={expanded} onOpenChange={setExpanded}>
+          <CollapsibleTrigger data-testid="project-coordination-settings">
+            <span className="shrink-0">{initiative('mode')}</span>
+            <span className="text-xs text-text-muted">{scope}</span>
+            {editing && <span className="text-xs">{t('standIn.project_coordinator.unsaved')}</span>}
+          </CollapsibleTrigger>
+          <CollapsiblePanel keepMounted={false}>
+            <InitiativeSettings
+              scope="project"
+              value={policy}
+              disabled={pending}
+              onChange={value => setDraft({ generation, policy: value })}
+            />
+            <p className="mt-1 text-xs text-text-muted">
+              {t('standIn.project_coordinator.coordination_help')}
+            </p>
+            {editing && (
+              <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+                <ControlButton
+                  type="button"
+                  size="sm"
+                  variant="unstyled"
+                  disabled={pending}
+                  className="min-h-11 px-2 md:min-h-8"
+                  data-testid="project-coordination-discard"
+                  onClick={() => setDraft(undefined)}
+                >
+                  {t('standIn.project_coordinator.discard')}
+                </ControlButton>
+                {mine ? (
+                  <ControlButton
+                    type="button"
+                    size="sm"
+                    variant="primary"
+                    disabled={pending}
+                    className="min-h-11 md:min-h-8"
+                    data-testid="project-coordination-save"
+                    onClick={() => void update(true)}
+                  >
+                    {t('standIn.project_coordinator.save')}
+                  </ControlButton>
+                ) : (
+                  <span className="text-xs text-text-muted">
+                    {t('standIn.project_coordinator.apply_on_enable')}
+                  </span>
+                )}
+              </div>
+            )}
+          </CollapsiblePanel>
+        </CollapsibleRoot>
       )}
+      {processing && planning && !expanded && (
+        <PlanningReview processing={processing} onOpenIssue={onOpenIssue} />
+      )}
+      {processing &&
+        (!planning || processing.running) &&
+        !processing.error &&
+        !processing.dispatchFailed && (
+          <p className="mt-1 text-xs text-text-muted">
+            {t(
+              processing.running
+                ? 'standIn.project_coordinator.coordination_running'
+                : 'standIn.project_coordinator.coordination_waiting'
+            )}
+          </p>
+        )}
       {processing?.dispatchFailed && (
         <p role="alert" className="mt-2 text-error">
-          {t('standIn.project_coordinator.coordination_dispatch_failed')}
+          {t(
+            planning
+              ? 'standIn.project_coordinator.planning_failed'
+              : 'standIn.project_coordinator.coordination_dispatch_failed'
+          )}
         </p>
       )}
       {(actionError || displayedError || processing?.error) && (
@@ -248,6 +355,7 @@ function ProjectCoordinationPanelContent({
         description={
           takeover
             ? t('standIn.project_coordinator.takeover_help', {
+                scope,
                 current: ownerStatus(takeover, false),
                 device: selectedDeviceName,
               })
@@ -259,6 +367,78 @@ function ProjectCoordinationPanelContent({
         onClose={() => setTakeover(null)}
         onConfirm={() => void update(true, true)}
       />
+    </div>
+  )
+}
+
+function PlanningReview({
+  processing,
+  onOpenIssue,
+}: {
+  processing: ProjectCoordinationProcessing
+  onOpenIssue(issueId: string): void
+}) {
+  const { t } = useTranslation('common')
+  const { t: initiative } = useTranslation('initiative')
+  const { lastReview: review, lastReviewAt, nextReviewAt } = processing
+  const issueId = review?.issueId
+  return (
+    <div
+      aria-live="polite"
+      className="mt-2 space-y-1.5 break-words border-t border-border pt-2"
+      data-testid="project-coordination-review"
+    >
+      {!review && !processing.running && !processing.error && (
+        <p className="text-xs text-text-muted">{t('standIn.project_coordinator.goals_hint')}</p>
+      )}
+      {review && (
+        <>
+          <p>
+            <span className="text-xs text-text-secondary">
+              {issueId && review.kind === 'create_issue'
+                ? t('standIn.project_coordinator.issue_created')
+                : t(`standIn.project_coordinator.review_${review.kind}`)}
+            </span>
+            {review.title && <span className="ml-2 font-medium">{review.title}</span>}
+            {issueId && (
+              <ControlButton
+                type="button"
+                variant="unstyled"
+                className="ml-2 min-h-11 underline md:min-h-8"
+                data-testid="project-coordination-open-issue"
+                onClick={() => onOpenIssue(issueId)}
+              >
+                {t('standIn.project_coordinator.open_issue')}
+              </ControlButton>
+            )}
+          </p>
+          <p>{review.reason}</p>
+          {review.description && (
+            <p className="whitespace-pre-wrap text-text-secondary">{review.description}</p>
+          )}
+          {review.acceptance && (
+            <p className="whitespace-pre-wrap">
+              {t('standIn.project_coordinator.acceptance', { value: review.acceptance })}
+            </p>
+          )}
+        </>
+      )}
+      <div className="flex flex-wrap gap-x-3 text-xs text-text-muted">
+        {lastReviewAt && (
+          <time dateTime={lastReviewAt}>
+            {initiative('last', {
+              time: formatIssueTimestamp(lastReviewAt),
+            })}
+          </time>
+        )}
+        {nextReviewAt && (
+          <time dateTime={nextReviewAt}>
+            {initiative('next', {
+              time: formatIssueTimestamp(nextReviewAt),
+            })}
+          </time>
+        )}
+      </div>
     </div>
   )
 }

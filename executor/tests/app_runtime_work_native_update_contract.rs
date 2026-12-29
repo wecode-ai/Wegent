@@ -2,47 +2,28 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "support/runtime_rpc.rs"]
+mod runtime_rpc;
+use runtime_rpc::{temp_path, RuntimeRpc};
+
+#[path = "support/codex_state.rs"]
+mod codex_state;
+use codex_state::{write_codex_state_db_thread, CodexStateDbThread};
+
 use std::{
     fs,
     path::{Path, PathBuf},
     sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-
-use rusqlite::Connection;
 use serde_json::json;
 use tokio::sync::{Mutex, MutexGuard};
-use wegent_executor::{local::app_ipc::RuntimeWorkHandler, runtime_work::RuntimeWorkRpcHandler};
+use wegent_executor::runtime_work::RuntimeWorkRpcHandler;
 
 async fn env_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(())).lock().await
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
 }
 
 #[tokio::test]
@@ -50,18 +31,14 @@ async fn runtime_task_list_uses_provider_turn_status_without_inheriting_stale_th
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-native-status-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-native-status-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-native-status-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-native-status-codex-home", "dir"),
     );
     let sqlite_home = temp_path("runtime-native-status-sqlite", "dir");
-    let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home.display().to_string());
+    let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home);
     let active_rollout = temp_path("runtime-native-active-rollout", "jsonl");
     fs::write(
         &active_rollout,
@@ -79,36 +56,24 @@ async fn runtime_task_list_uses_provider_turn_status_without_inheriting_stale_th
         &sqlite_home,
         CodexStateDbThread {
             id: "thread-running-rollout",
-            cwd: "/tmp/project",
-            title: "Running rollout",
-            preview: "run",
             rollout_path: &active_rollout.display().to_string(),
-            created_at_ms: 1780000000000,
             updated_at_ms: 1780000062000,
-            archived: false,
+            ..CodexStateDbThread::new("Running rollout", "run")
         },
     );
     write_codex_state_db_thread(
         &sqlite_home,
         CodexStateDbThread {
             id: "thread-idle",
-            cwd: "/tmp/project",
-            title: "Idle",
-            preview: "idle",
             rollout_path: "/tmp/codex/idle.jsonl",
-            created_at_ms: 1780000000000,
-            updated_at_ms: 1780000060000,
-            archived: false,
+            ..CodexStateDbThread::new("Idle", "idle")
         },
     );
     let fake_codex = write_fake_codex(&temp_path("runtime-native-status-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {}
-        }))
+        .rpc("runtime.tasks.list", json!({}))
         .await
         .expect("task list should succeed");
 
@@ -154,26 +119,19 @@ async fn runtime_task_list_uses_provider_turn_status_without_inheriting_stale_th
 async fn runtime_task_list_ignores_persisted_running_state_when_thread_is_idle() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-local-running-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-local-running-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-local-running-codex-home", "dir"),
     );
     let sqlite_home = temp_path("runtime-local-running-sqlite", "dir");
-    let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home.display().to_string());
+    let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home);
     write_codex_state_db_thread(
         &sqlite_home,
         CodexStateDbThread {
             id: "thread-idle",
-            cwd: "/tmp/project",
-            title: "Idle",
-            preview: "idle",
             rollout_path: "/tmp/codex/idle.jsonl",
-            created_at_ms: 1780000000000,
-            updated_at_ms: 1780000060000,
-            archived: false,
+            ..CodexStateDbThread::new("Idle", "idle")
         },
     );
     let index_path = executor_home.join("runtime-work").join("index.json");
@@ -206,10 +164,7 @@ async fn runtime_task_list_ignores_persisted_running_state_when_thread_is_idle()
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {}
-        }))
+        .rpc("runtime.tasks.list", json!({}))
         .await
         .expect("task list should succeed");
 
@@ -228,12 +183,10 @@ async fn runtime_task_list_ignores_persisted_running_state_when_thread_is_idle()
 async fn runtime_task_list_ignores_persisted_running_state_when_thread_is_missing() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-local-missing-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-local-missing-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-local-missing-codex-home", "dir"),
     );
     let index_path = executor_home.join("runtime-work").join("index.json");
     fs::create_dir_all(index_path.parent().unwrap()).unwrap();
@@ -265,10 +218,7 @@ async fn runtime_task_list_ignores_persisted_running_state_when_thread_is_missin
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {}
-        }))
+        .rpc("runtime.tasks.list", json!({}))
         .await
         .expect("task list should succeed");
 
@@ -285,12 +235,10 @@ async fn runtime_task_list_ignores_persisted_running_state_when_thread_is_missin
 async fn runtime_task_list_ignores_persisted_failed_state_when_codex_thread_is_idle() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-local-failed-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-local-failed-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-local-failed-codex-home", "dir"),
     );
     let index_path = executor_home.join("runtime-work").join("index.json");
     fs::create_dir_all(index_path.parent().unwrap()).unwrap();
@@ -322,10 +270,7 @@ async fn runtime_task_list_ignores_persisted_failed_state_when_codex_thread_is_i
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {}
-        }))
+        .rpc("runtime.tasks.list", json!({}))
         .await
         .expect("task list should succeed");
 
@@ -379,103 +324,6 @@ done
         log_path.display(),
         active_rollout.display()
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
-}
-
-struct CodexStateDbThread<'a> {
-    id: &'a str,
-    cwd: &'a str,
-    title: &'a str,
-    preview: &'a str,
-    rollout_path: &'a str,
-    created_at_ms: i64,
-    updated_at_ms: i64,
-    archived: bool,
-}
-
-fn write_codex_state_db_thread(sqlite_home: &Path, thread: CodexStateDbThread<'_>) {
-    fs::create_dir_all(sqlite_home).unwrap();
-    let connection = Connection::open(sqlite_home.join("state_5.sqlite")).unwrap();
-    connection
-        .execute_batch(
-            r#"
-            CREATE TABLE IF NOT EXISTS threads (
-                id TEXT PRIMARY KEY,
-                rollout_path TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL,
-                source TEXT NOT NULL,
-                model_provider TEXT NOT NULL,
-                cwd TEXT NOT NULL,
-                title TEXT NOT NULL,
-                sandbox_policy TEXT NOT NULL DEFAULT '',
-                approval_mode TEXT NOT NULL DEFAULT '',
-                tokens_used INTEGER NOT NULL DEFAULT 0,
-                has_user_event INTEGER NOT NULL DEFAULT 0,
-                archived INTEGER NOT NULL DEFAULT 0,
-                archived_at INTEGER,
-                git_sha TEXT,
-                git_branch TEXT,
-                git_origin_url TEXT,
-                cli_version TEXT NOT NULL DEFAULT '',
-                first_user_message TEXT NOT NULL DEFAULT '',
-                agent_nickname TEXT,
-                agent_role TEXT,
-                memory_mode TEXT NOT NULL DEFAULT 'enabled',
-                model TEXT,
-                reasoning_effort TEXT,
-                agent_path TEXT,
-                created_at_ms INTEGER,
-                updated_at_ms INTEGER,
-                thread_source TEXT,
-                preview TEXT NOT NULL DEFAULT ''
-            );
-            "#,
-        )
-        .unwrap();
-    connection
-        .execute(
-            r#"
-            INSERT INTO threads (
-                id, rollout_path, created_at, updated_at, source, model_provider,
-                cwd, title, archived, cli_version, created_at_ms, updated_at_ms, preview
-            )
-            VALUES (?1, ?2, ?3, ?4, 'vscode', 'openai', ?5, ?6, ?7, 'test', ?8, ?9, ?10)
-            "#,
-            (
-                thread.id,
-                thread.rollout_path,
-                thread.created_at_ms / 1000,
-                thread.updated_at_ms / 1000,
-                thread.cwd,
-                thread.title,
-                if thread.archived { 1_i64 } else { 0_i64 },
-                thread.created_at_ms,
-                thread.updated_at_ms,
-                thread.preview,
-            ),
-        )
-        .unwrap();
-}
-
-fn temp_path(prefix: &str, extension: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    std::env::temp_dir().join(format!(
-        "{prefix}-{}-{nanos}.{extension}",
-        std::process::id(),
-    ))
 }

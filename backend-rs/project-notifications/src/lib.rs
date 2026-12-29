@@ -11,6 +11,7 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use wegent_project_coordination::{
     board_snapshot::external_provider::url_encode_path,
+    loop_tasks::human_task_binding::direct_human_assignment_id,
     project_store::{Node, status_name},
 };
 use wegent_socket_events::socketio_emit;
@@ -155,6 +156,9 @@ pub async fn create_with_preferences_on(
     let pending = prepare(user, kind, title, body, payload, preferences);
     if pending.stored {
         let id = pending.id();
+        let title = pending.notification["title"]
+            .as_str()
+            .expect("notification title");
         let url = pending.notification["url"].as_str().unwrap_or_default();
         let now = Utc::now().naive_utc();
         tx.execute("INSERT INTO wework_notifications (id,user_id,actor_user_id,kind,title,body,url,payload,created_at,is_read,read_status_changed_at) VALUES (?,?,?,?,?,?,?,?,?,false,?)",(id,user,actor,kind,title,body,url,Json(pending.notification["payload"].clone()),now,now)).await?;
@@ -235,6 +239,12 @@ pub fn prepare_with_id(
         url.push_str("/comments/");
         url.push_str(&encode(comment));
     }
+    // The Issue title can already span 255 characters before adding an
+    // assignment prefix. Truncate the preview only, preserving the payload.
+    let title = title
+        .char_indices()
+        .nth(256)
+        .map_or(title, |(end, _)| &title[..end]);
     Pending {
         notification: json!({"id":id,"user_id":user,"kind":kind,"title":title,"body":body,"url":url,"payload":payload}),
         channels,
@@ -264,10 +274,7 @@ pub async fn stand_in_start_failure_on(
             "助理未能启动。请检查助理的运行环境后重试。",
         ),
     };
-    let notification_title = format!("助理启动失败：{title}")
-        .chars()
-        .take(256)
-        .collect::<String>();
+    let notification_title = format!("助理启动失败：{title}");
     create_on(
         tx,
         user,
@@ -298,6 +305,14 @@ pub async fn target(
             .fetch_optional("SELECT user_name FROM users WHERE id=?", (assignee,))
             .await?
     };
+    Ok(target_with_name(
+        project,
+        issue,
+        name.as_ref().map(|user| user.user_name.as_str()),
+    ))
+}
+
+fn target_with_name(project: &Node, issue: &Node, name: Option<&str>) -> Value {
     let key = if !issue.name.trim().is_empty() {
         Some(issue.name.trim())
     } else if regex::Regex::new(r"^[A-Za-z0-9]+-\d+$")
@@ -309,12 +324,12 @@ pub async fn target(
         None
     };
     let status = status_name(project, &issue.status);
-    let mut payload = json!({"projectId":project.id,"projectName":project.name,"itemId":issue.id,"itemKey":key,"itemTitle":issue.title,"itemStatus":if status.is_empty(){issue.status.as_str()}else{status.as_str()},"itemPriority":issue.priority,"itemDueAt":issue.due_at.filter(|value|value.and_utc().timestamp()>86400).map(|value|value.format("%Y-%m-%dT%H:%M:%S%.f").to_string()),"assigneeName":name.map(|user|user.user_name)});
+    let mut payload = json!({"projectId":project.id,"projectName":project.name,"itemId":issue.id,"itemKey":key,"itemTitle":issue.title,"itemStatus":if status.is_empty(){issue.status.as_str()}else{status.as_str()},"itemPriority":issue.priority,"itemDueAt":issue.due_at.filter(|value|value.and_utc().timestamp()>86400).map(|value|value.format("%Y-%m-%dT%H:%M:%S%.f").to_string()),"assigneeName":name});
     payload
         .as_object_mut()
         .unwrap()
         .retain(|_, value| !value.is_null() && value.as_str() != Some(""));
-    Ok(payload)
+    payload
 }
 
 fn detail_preview(text: &str) -> String {
@@ -324,64 +339,62 @@ fn detail_preview(text: &str) -> String {
     }
 }
 
-fn direct_human_id(issue: &str, assignment: &str) -> String {
-    use sha1::{Digest, Sha1};
-    let namespace = [
-        0x6b, 0xa7, 0xb8, 0x11, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30,
-        0xc8,
-    ];
-    let mut hash = Sha1::new();
-    hash.update(namespace);
-    hash.update(format!("wegent:direct-human:{issue}:{assignment}").as_bytes());
-    let digest = hash.finalize();
-    let mut bytes: [u8; 16] = digest[..16].try_into().expect("UUID bytes");
-    bytes[6] = (bytes[6] & 15) | 0x50;
-    bytes[8] = (bytes[8] & 63) | 0x80;
-    let hex = bytes
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
+/// The caller has just inserted this assignment under the Issue lock. Replays
+/// reuse its ID and never enter the notification path.
 pub async fn direct_human_on(
     tx: &mut impl MysqlTransaction,
-    mysql: &MysqlService,
     project: &Node,
     issue: &Node,
     user: i64,
     actor: i64,
     assignee: &str,
     assignment: &str,
-) -> MysqlResult<Option<Pending>> {
-    let human_id = direct_human_id(&issue.id, assignment);
-    let existing:Option<(i64,)>=tx.fetch_optional("SELECT 1 FROM wework_notifications WHERE user_id=? AND kind='issue_dispatch_assignment' AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.humanAssignmentId'))=? LIMIT 1",(user,human_id.as_str())).await?;
-    if existing.is_some() {
-        return Ok(None);
-    }
-    #[derive(FromMysqlRow)]
-    struct User {
-        user_name: String,
-    }
-    let actor_name: Option<User> = tx
+) -> MysqlResult<Pending> {
+    let actor_name: Option<(String,)> = tx
         .fetch_optional("SELECT user_name FROM users WHERE id=?", (actor,))
         .await?;
-    let mut payload = target(mysql, project, issue, user).await.map_err(|error| {
-        brz_mysql::MysqlError::InvalidQuery {
-            reason: error.to_string(),
-        }
-    })?;
-    if let Some(actor) = actor_name {
-        payload["actorName"] = json!(actor.user_name);
+    let mut payload = target_with_name(project, issue, Some(assignee));
+    if let Some((name,)) = actor_name {
+        payload["actorName"] = json!(name);
     }
+    enrich_assignment(&mut payload, issue, assignee, assignment);
+    create_on(
+        tx,
+        user,
+        actor,
+        "issue_dispatch_assignment",
+        &format!("新任务：{}", issue.title.trim()),
+        &detail_preview(issue.description.trim()),
+        payload,
+    )
+    .await
+}
+
+/// The Issue and first assignment were created under the same intent lock.
+/// Use the resolved members instead of querying notification history and
+/// both accounts again for every child.
+pub fn initial_assignment(
+    project: &Node,
+    issue: &Node,
+    actor: &wegent_project_coordination::cloud_projects::members::DispatchMember,
+    assignee: &wegent_project_coordination::cloud_projects::members::DispatchMember,
+    assignment: &str,
+) -> Pending {
+    let mut payload = target_with_name(project, issue, Some(&assignee.user_name));
+    payload["actorName"] = json!(actor.user_name);
+    enrich_assignment(&mut payload, issue, &assignee.user_name, assignment);
+    prepare(
+        i64::from(assignee.id),
+        "issue_dispatch_assignment",
+        &format!("新任务：{}", issue.title.trim()),
+        &detail_preview(issue.description.trim()),
+        payload,
+        assignee.preferences.as_deref(),
+    )
+}
+
+fn enrich_assignment(payload: &mut Value, issue: &Node, assignee: &str, assignment: &str) {
+    let human_id = direct_human_assignment_id(&issue.id, assignment);
     let title = issue.title.trim();
     let instructions = if issue.description.trim().is_empty() {
         title
@@ -407,18 +420,6 @@ pub async fn direct_human_on(
     ] {
         payload[key] = value;
     }
-    Ok(Some(
-        create_on(
-            tx,
-            user,
-            actor,
-            "issue_dispatch_assignment",
-            &format!("新任务：{title}"),
-            &detail_preview(issue.description.trim()),
-            payload,
-        )
-        .await?,
-    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -465,18 +466,11 @@ pub async fn execution_on(
         &issue.title
     };
     let tail = execution_tail(status);
-    let body = if detail.trim().is_empty() {
-        match status {
-            "pending_approval" => "机器人任务已进入队列，需要你确认后才会开始执行。".into(),
-            "waiting_runtime" => "任务已就绪，选择设备和模型后即可开始执行。".into(),
-            "queued" | "claimed" | "running" => format!("{item} 已进入执行，完成后会再次通知你。"),
-            "completed" => "任务已完成，请打开任务查看结果。".into(),
-            "failed" => "任务执行失败，请打开 Wework 查看原因。".into(),
-            _ => "任务已取消。".into(),
-        }
-    } else {
-        detail.trim().into()
-    };
+    let detail = detail.trim();
+    if matches!(status, "failed" | "cancelled") {
+        payload["hasReason"] = json!(!detail.is_empty());
+    }
+    let body = execution_body(status, item, detail);
     Ok(Some(
         create_on(
             tx,
@@ -491,12 +485,48 @@ pub async fn execution_on(
     ))
 }
 
+pub fn notification_detail<'a>(status: &str, note: &str, detail: &'a str) -> &'a str {
+    use wegent_project_coordination::project_execution::{STALL_NOTE, stop_reason};
+    if status != "cancelled" {
+        return detail;
+    }
+    // Execution notes can contain private diagnostics. Only publish known reasons.
+    match note {
+        STALL_NOTE => "AI 已超过 20 分钟没有输出，系统自动停止了本次执行。",
+        stop_reason::ARCHIVED => "任务已归档，系统停止了本次执行。",
+        stop_reason::REASSIGNED => "任务负责人已变更，系统停止了原负责人的 AI 执行。",
+        stop_reason::RECONFIGURED => "任务的执行配置已变更，系统停止了按原配置运行的 AI。",
+        stop_reason::STOPPED => "有人在自动化队列中手动停止了本次执行。",
+        stop_reason::RUN_CANCELLED => "用户取消了本次自动化运行。",
+        stop_reason::PROJECT_ARCHIVED => "项目已归档，系统停止了本次执行。",
+        _ => detail,
+    }
+}
+
+fn execution_body(status: &str, item: &str, detail: &str) -> String {
+    // Execution results stay on the task. All notification channels share
+    // the same bounded preview, even for reports larger than a MySQL TEXT.
+    match (status, detail) {
+        ("pending_approval", "") => "机器人任务已进入队列，需要你确认后才会开始执行。".into(),
+        ("waiting_runtime", "") => "任务已就绪，选择设备和模型后即可开始执行。".into(),
+        ("queued" | "claimed" | "running", "") => {
+            format!("{item} 已进入执行，完成后会再次通知你。")
+        }
+        ("completed", "") => "任务已完成，请打开任务查看结果。".into(),
+        ("failed", "") => "暂时无法确认失败原因。请打开任务查看执行记录，确认进度后再重试。".into(),
+        ("cancelled", "") => {
+            "暂时无法确认取消原因。请打开任务查看执行记录，确认是否需要重试。".into()
+        }
+        _ => detail_preview(detail),
+    }
+}
+
 fn execution_tail(status: &str) -> &str {
     match status {
         "pending_approval" => "等待你审批",
         "waiting_runtime" => "需要选择运行设备",
-        "failed" | "FAILED" => "执行未成功",
-        "cancelled" | "CANCELLED" => "已取消",
+        "failed" | "FAILED" => "本次 AI 执行失败",
+        "cancelled" | "CANCELLED" => "本次 AI 执行已取消",
         "completed" => "已完成",
         "queued" | "claimed" | "running" => "已开始执行",
         _ => "有新的 AI 回复",
@@ -772,6 +802,24 @@ mod tests {
         assert!(!selected.im);
     }
     #[test]
+    fn a_full_issue_title_still_fits_the_prefixed_inbox_notice() {
+        let title = "审".repeat(255);
+        let notice = prepare(
+            7,
+            "issue_dispatch_assignment",
+            &format!("新任务：{title}"),
+            "",
+            json!({"taskTitle": title}),
+            None,
+        );
+        assert_eq!(
+            notice.fields()["title"],
+            format!("新任务：{}", "审".repeat(252))
+        );
+        assert_eq!(notice.fields()["payload"]["taskTitle"], title);
+    }
+
+    #[test]
     fn notification_ids_are_uuid4() {
         let id = uuid();
         assert_eq!(id.len(), 36);
@@ -813,7 +861,7 @@ mod tests {
     #[test]
     fn human_work_identity_matches_the_source_uuid5_and_uses_collaboration_preferences() {
         assert_eq!(
-            direct_human_id("issue-1", "assignment-1"),
+            direct_human_assignment_id("issue-1", "assignment-1"),
             "0c1524ed-5607-54bc-b2fe-313d54d26484"
         );
         for kind in [

@@ -1,4 +1,4 @@
-import { mergeIssueReadConfirmation } from '@wegent/collaboration'
+import { mergeIssueReadConfirmation, mergeIssueRelations } from '@wegent/collaboration'
 import type {
   CollaborationIssue,
   CollaborationIssueDetailRenderContext,
@@ -92,7 +92,7 @@ export class PersonalHomeIssueDetail {
     this.notify()
     const current = () => generation === this.generation && this.observers.size > 0
     try {
-      const item = await this.api.issues.get(this.issueId)
+      const item = await this.api.issues.get(this.issueId, undefined, this.projectId)
       if (!current()) return
       if (
         item.id !== this.issueId ||
@@ -120,18 +120,26 @@ export class PersonalHomeIssueDetail {
   }
 
   save = (issue: CollaborationIssue) => {
-    if (!this.observers.size || !this.snapshot.detail) return
+    const detail = this.snapshot.detail
+    if (!this.observers.size || !detail || issue.cloud_project_id !== this.projectId) return
+    if (issue.id !== this.issueId) {
+      const allIssues = detail.allIssues.map(row => (row.id === issue.id ? issue : row))
+      this.snapshot = { ...this.snapshot, detail: { ...detail, allIssues } }
+      this.notify()
+      return
+    }
     this.generation += 1
     this.pending = false
-    this.snapshot = { ...this.snapshot, detail: { ...this.snapshot.detail, issue } }
-    this.publish(issue)
+    const updated = mergeIssueRelations(detail.issue, issue)
+    this.snapshot = { ...this.snapshot, detail: { ...detail, issue: updated } }
+    this.publish(updated)
     this.notify()
   }
 
   confirmRead = (updated: CollaborationIssue) => {
     if (!this.observers.size || !this.snapshot.detail) return
     const issue = mergeIssueReadConfirmation(this.snapshot.detail.issue, updated)
-    this.confirmed = issue
+    this.confirmed = updated
     this.snapshot = { ...this.snapshot, detail: { ...this.snapshot.detail, issue } }
     this.publish(issue)
     this.notify()

@@ -26,7 +26,7 @@ export function createDesktopScenario({ uiTimeoutMs }) {
       assert.ok(issue.id)
       await control.command(
         'clickWhenEnabled',
-        `${CONTENT} [data-testid="collaboration-issue-search-open"]`
+        `${CONTENT} [data-testid="desktop-sidebar-header-actions"] [data-testid="collaboration-issue-search-open"]`
       )
       await control.command('fill', `${CONTENT} [data-testid="cloud-global-search-input"]`, {
         value: issue.id,

@@ -19,10 +19,16 @@ use crate::apps_installed::{
     models::ConnectionResponse,
     service::{self, ConnectorApp},
 };
-use crate::{ConnectorState, config, http_compat::FastApiError};
+use crate::{
+    ConnectorState, config,
+    http_compat::FastApiError,
+    profiles::{self, OAuthClient},
+};
 
+mod configured;
 pub(crate) mod grant;
 mod page;
+pub(crate) mod personal;
 mod provider;
 pub(crate) mod registration;
 mod session;
@@ -91,58 +97,45 @@ async fn begin_session(
     ticket: Option<&str>,
     desktop: bool,
 ) -> Result<Created, FastApiError> {
-    let app = db::find_connector_app_by_slug(&services.mysql, slug)
-        .await
-        .map_err(internal)?
-        .map(|row| service::row_to_app(&row))
-        .ok_or_else(app_not_found)?;
-    let rows = db::list_connector_app_kinds(&services.mysql)
-        .await
-        .map_err(internal)?;
-    if !rows
-        .iter()
-        .any(|row| row.kinds_id == app.id && service::is_visible(&service::row_to_app(row), &user))
-    {
-        return Err(app_not_found());
-    }
-    ensure_oauth(&app)?;
     let app_row = db::find_connector_app_by_slug(&services.mysql, slug)
         .await
         .map_err(internal)?
         .ok_or_else(app_not_found)?;
     let app = service::row_to_app(&app_row);
+    if app.slug != slug || !service::is_visible(&app, &user) {
+        return Err(app_not_found());
+    }
     ensure_oauth(&app)?;
     let user_id = user.users_id;
     if let Some(ticket) = ticket {
         session::authorize_ticket(&services.state.auth, ticket, &app, user_id)?;
     }
-    let (disconnect_id, preferred) = if ticket.is_some() || slug != "github" {
-        let (marker, preferred) =
-            grant::previous_grant(&services.mysql, &app_row, user_id, ticket.is_some()).await?;
-        (Some(marker), preferred)
-    } else {
-        (None, None)
-    };
-    let dynamic = if slug == "github" {
+    let (disconnect_id, preferred) =
+        grant::previous_grant(&services.mysql, &app_row, user_id, ticket.is_some()).await?;
+    let client = OAuthClient::for_authorization(&app).await?;
+    let configured = client.as_deref();
+    let registered = if slug == "github" {
         None
     } else {
-        let metadata = provider::discover(&app.mcp_url).await?;
         let redirect = config::env_or_dotenv("CONNECTOR_OAUTH_REDIRECT_URI")
             .unwrap_or_else(|| DEFAULT_CALLBACK.to_owned());
-        let registration = dynamic_client(services, &app, &metadata, &redirect, preferred).await?;
-        Some((metadata, registration))
-    };
-    let (github_id, github_redirect, github_scopes) = if dynamic.is_none() {
-        let (id, _) = provider::github_config()?;
-        (
-            id,
-            config::env_or_dotenv("GITHUB_OAUTH_REDIRECT_URI")
-                .unwrap_or_else(|| DEFAULT_CALLBACK.to_owned()),
-            config::env_or_dotenv("GITHUB_OAUTH_SCOPES")
-                .unwrap_or_else(|| "repo read:org workflow".into()),
-        )
-    } else {
-        (String::new(), String::new(), String::new())
+        Some(if let Some(client) = configured {
+            configured::bind(
+                &services.mysql,
+                &app_row,
+                &app,
+                client,
+                &redirect,
+                preferred,
+            )
+            .await?
+        } else {
+            let caller = personal::custom(&app.slug).then_some((services.state, user_id));
+            let metadata = provider::discover(&app.mcp_url, caller).await?;
+            let registration =
+                dynamic_client(services, &app, &metadata, &redirect, preferred).await?;
+            (metadata, registration)
+        })
     };
     let now = session::now();
     let ttl = session::ttl()?;
@@ -152,7 +145,16 @@ async fn begin_session(
     let id = session::session_id()?;
     let poll_token = session::opaque_token::<32>()?;
     let nonce = session::opaque_token::<24>()?;
-    let verifier = session::opaque_token::<64>()?;
+    let verifier = configured
+        .is_none_or(|client| client.pkce)
+        .then(session::opaque_token::<64>)
+        .transpose()?;
+    // Keep the configured client discriminator in the shared Redis format.
+    let (app_epoch, configured_epoch) = if configured.is_some() {
+        (None, Some(app.oauth_epoch))
+    } else {
+        (Some(app.oauth_epoch), None)
+    };
     let mut session = Session {
         status: State::Pending,
         app_id: app.id,
@@ -160,52 +162,38 @@ async fn begin_session(
         user_id,
         poll_token: poll_token.clone(),
         nonce,
-        code_verifier: Some(verifier.clone()),
+        code_verifier: verifier,
         oauth: "github".to_owned(),
         wework_desktop: desktop,
         external: ticket.is_some(),
-        oauth_disconnect_id: disconnect_id,
-        resource: None,
+        oauth_disconnect_id: Some(disconnect_id),
+        resource: Some(app.mcp_url),
         authorization_endpoint: None,
         token_endpoint: None,
         redirect_uri: None,
         client_id: None,
         oauth_registration_id: None,
+        app_epoch,
+        configured_epoch,
         expires_at,
         error: None,
         completed_at: None,
     };
     let state = session::sign(&services.state.auth, &id, &session, now)?;
-    let challenge = session::pkce_challenge(&verifier);
-    let authorize_url = if let Some((metadata, registration)) = dynamic {
-        session.oauth_registration_id = Some(registration.id);
-        let client = registration.client;
-        let redirect = client.redirect_uri.clone();
-        let scope = client
-            .oauth_scope
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .unwrap_or(&metadata.scope);
-        session.oauth = "dynamic".to_owned();
-        session.resource = Some(metadata.resource.clone());
-        session.authorization_endpoint = Some(metadata.authorization_endpoint.clone());
-        session.token_endpoint = Some(metadata.token_endpoint.clone());
-        session.redirect_uri = Some(redirect.clone());
-        session.client_id = Some(client.client_id.clone());
-        authorize_url(
-            &metadata.authorization_endpoint,
-            &[
-                ("response_type", "code"),
-                ("client_id", &client.client_id),
-                ("redirect_uri", &redirect),
-                ("scope", scope),
-                ("resource", &metadata.resource),
-                ("state", &state),
-                ("code_challenge", &challenge),
-                ("code_challenge_method", "S256"),
-            ],
-        )?
+    let authorize_url = if let Some((metadata, registration)) = registered {
+        registered_authorization(&mut session, metadata, registration, configured, &state)?
     } else {
+        let (github_id, _) = provider::github_config()?;
+        let github_redirect = config::env_or_dotenv("GITHUB_OAUTH_REDIRECT_URI")
+            .unwrap_or_else(|| DEFAULT_CALLBACK.to_owned());
+        let github_scopes = config::env_or_dotenv("GITHUB_OAUTH_SCOPES")
+            .unwrap_or_else(|| "repo read:org workflow".into());
+        let challenge = session::pkce_challenge(
+            session
+                .code_verifier
+                .as_deref()
+                .ok_or_else(FastApiError::internal)?,
+        );
         authorize_url(
             provider::GITHUB_AUTHORIZE,
             &[
@@ -228,14 +216,75 @@ async fn begin_session(
     })
 }
 
+fn registered_authorization(
+    session: &mut Session,
+    metadata: Metadata,
+    registration: Registration,
+    configured: Option<&OAuthClient>,
+    state: &str,
+) -> Result<String, FastApiError> {
+    let client = registration.client;
+    let mut params = vec![
+        ("response_type", "code"),
+        ("client_id", client.client_id.as_str()),
+        ("redirect_uri", client.redirect_uri.as_str()),
+    ];
+    if let Some(config) = configured {
+        if !config.scope.is_empty() {
+            params.push(("scope", &config.scope));
+        }
+        params.extend(
+            config
+                .authorization_params
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        );
+    } else {
+        let scope = client
+            .oauth_scope
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .unwrap_or(&metadata.scope);
+        params.extend([("scope", scope), ("resource", metadata.resource.as_str())]);
+    }
+    params.push(("state", state));
+    let challenge = session
+        .code_verifier
+        .as_deref()
+        .map(session::pkce_challenge);
+    if let Some(challenge) = challenge.as_deref() {
+        params.extend([
+            ("code_challenge", challenge),
+            ("code_challenge_method", "S256"),
+        ]);
+    }
+    let url = authorize_url(&metadata.authorization_endpoint, &params)?;
+    session.oauth = "dynamic".to_owned();
+    session.oauth_registration_id = Some(registration.id);
+    session.resource = Some(metadata.resource);
+    session.authorization_endpoint = Some(metadata.authorization_endpoint);
+    session.token_endpoint = Some(metadata.token_endpoint);
+    session.redirect_uri = Some(client.redirect_uri);
+    session.client_id = Some(client.client_id);
+    Ok(url)
+}
+
 fn authorize_url(endpoint: &str, parameters: &[(&str, &str)]) -> Result<String, FastApiError> {
     let mut url = Url::parse(endpoint).map_err(internal)?;
-    let mut pairs = Vec::<(String, String)>::new();
-    for (key, value) in url.query_pairs() {
-        assign_pair(&mut pairs, &key, &value);
-    }
-    for &(key, value) in parameters {
-        assign_pair(&mut pairs, key, value);
+    // Keep the first position and last value for duplicate query parameters.
+    let mut positions = std::collections::BTreeMap::new();
+    let mut pairs = Vec::with_capacity(parameters.len());
+    for (key, value) in url.query_pairs().chain(
+        parameters
+            .iter()
+            .map(|&(key, value)| (key.into(), value.into())),
+    ) {
+        let position = *positions.entry(key.clone()).or_insert(pairs.len());
+        if position == pairs.len() {
+            pairs.push((key, value));
+        } else {
+            pairs[position].1 = value;
+        }
     }
     let encoded = url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs(&pairs)
@@ -245,14 +294,6 @@ fn authorize_url(endpoint: &str, parameters: &[(&str, &str)]) -> Result<String, 
         .replace('*', "%2A");
     url.set_query((!encoded.is_empty()).then_some(&encoded));
     Ok(url.into())
-}
-
-fn assign_pair(pairs: &mut Vec<(String, String)>, key: &str, value: &str) {
-    if let Some((_, saved)) = pairs.iter_mut().find(|(name, _)| name == key) {
-        *saved = value.to_owned();
-    } else {
-        pairs.push((key.to_owned(), value.to_owned()));
-    }
 }
 
 fn ensure_oauth(app: &ConnectorApp) -> Result<(), FastApiError> {
@@ -355,7 +396,13 @@ async fn register_under_lock(
     {
         return Ok(reg);
     }
-    let client = provider::register(metadata, profile.scope.as_deref(), redirect).await?;
+    let client = provider::register(
+        metadata,
+        profile.scope.as_deref(),
+        redirect,
+        personal::custom(&app.slug),
+    )
+    .await?;
     profile.publish(&services.mysql, metadata, client).await
 }
 
@@ -476,15 +523,23 @@ async fn complete(
         return Ok(Outcome::Declined);
     }
 
-    if session.is_dynamic() && session.oauth_registration_id.is_none() {
-        save_failure(services, id, session, "Connector app is unavailable").await?;
-        return Err(detail(
-            StatusCode::CONFLICT,
-            "Connector authorization must be restarted",
-        ));
-    }
+    let configured = match configured::for_callback(&services.mysql, &session).await {
+        Ok(client) => client,
+        Err(error) => {
+            save_failure(services, id, session, "Connector app is unavailable").await?;
+            if error.status() == StatusCode::NOT_FOUND {
+                return Err(error);
+            }
+            return Err(detail(
+                StatusCode::CONFLICT,
+                "Connector authorization must be restarted",
+            ));
+        }
+    };
     let code = code.expect("a code is required without a provider error");
-    let Ok((tokens, login)) = provider::exchange(&session, code).await else {
+    let exchange = provider::exchange(&session, code, configured.as_deref()).await;
+    drop(configured);
+    let Ok((tokens, login)) = exchange else {
         let message = "Connector authorization could not be completed";
         save_failure(services, id, session, message).await?;
         return Err(detail(StatusCode::BAD_GATEWAY, message));
@@ -530,6 +585,9 @@ async fn cache_authorized_tools(services: &Services<'_>, session: &Session) {
             .await
             .map_err(internal)?;
         if let Some((app, user)) = app.zip(user) {
+            if app.tool_loading_mode == "lazy" {
+                return Ok(());
+            }
             let (summaries, expected_access) =
                 crate::apps_installed::refresh_endpoint::discover_authorized_tools(
                     &services.mysql,

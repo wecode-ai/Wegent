@@ -1,4 +1,5 @@
 import {
+  ComposerPreferencesContext,
   RuntimeTaskRemindersContext,
   WorkbenchOwnerLeaseContext,
   WorkbenchQueueActionsContext,
@@ -24,6 +25,9 @@ import type { WorkbenchSessionOperations } from './workbenchSessionOperations'
 import { memo, useCallback, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 
 interface WorkbenchReminderProps {
+  cloudInventoryReady: boolean
+  devices: WorkbenchContextValue['state']['devices']
+  userId: number | undefined
   runtimeWork: WorkbenchContextValue['state']['runtimeWork']
   lifecycleStore: RuntimeTaskLifecycleStore
   services: WorkbenchPaneContextValue['services']
@@ -62,7 +66,10 @@ function useReminderSnapshot() {
 }
 
 const WorkbenchReminderProvider = memo(function WorkbenchReminderProvider({
+  cloudInventoryReady,
   runtimeWork,
+  devices,
+  userId,
   lifecycleStore,
   services,
   publish,
@@ -70,18 +77,20 @@ const WorkbenchReminderProvider = memo(function WorkbenchReminderProvider({
 }: WorkbenchReminderProps) {
   const lifecycleSnapshot = useReminderSnapshot()
   const runtimeTaskReminders = useRuntimeTaskReminders({
+    cloudInventoryReady,
     runtimeWork,
+    devices,
+    userId,
     lifecycleStore,
     lifecycleSnapshot,
-    standInApi: services.standInApi,
-    runtimeApi: services.runtimeWorkApi,
+    services,
     publish,
   })
-  const { unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead, unreadKeySource } =
+  const { unreadTaskKeys, standInUnreadCount, markRuntimeTaskRead, unreadKeySource } =
     runtimeTaskReminders
   const sidebarReminders = useMemo(
-    () => ({ unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead, unreadKeySource }),
-    [unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead, unreadKeySource]
+    () => ({ unreadTaskKeys, standInUnreadCount, markRuntimeTaskRead, unreadKeySource }),
+    [unreadTaskKeys, standInUnreadCount, markRuntimeTaskRead, unreadKeySource]
   )
   return (
     <RuntimeTaskRemindersContext.Provider value={runtimeTaskReminders}>
@@ -112,6 +121,11 @@ export function WorkbenchContextProviders({
   children: ReactNode
 }) {
   recordComponentRenderDiagnostic('workbench-context-providers')
+  const { send_key, follow_up_behavior } = value.state.user?.preferences ?? {}
+  const composerPreferences = useMemo(
+    () => ({ send_key, follow_up_behavior }),
+    [send_key, follow_up_behavior]
+  )
   const { forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError } = value
   const queueActions = useMemo(
     () => ({ forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError }),
@@ -151,14 +165,22 @@ export function WorkbenchContextProviders({
                     <WorkbenchQueueActionsContext.Provider value={queueActions}>
                       <WorkbenchTaskStatusContext.Provider value={taskStatusActions}>
                         <WorkbenchReminderProvider
+                          cloudInventoryReady={
+                            !paneValue.services.cloudBackgroundApi?.listRuntimeWork ||
+                            value.cloudWorkStatus.checks.runtimeWork === 'available'
+                          }
                           runtimeWork={value.state.runtimeWork}
+                          devices={value.state.devices}
+                          userId={value.state.user?.id}
                           lifecycleStore={lifecycleStore}
                           services={paneValue.services}
                           publish={publishTaskReminders}
                         >
-                          <AttachmentPreviewProvider>
-                            <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
-                          </AttachmentPreviewProvider>
+                          <ComposerPreferencesContext.Provider value={composerPreferences}>
+                            <AttachmentPreviewProvider>
+                              <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
+                            </AttachmentPreviewProvider>
+                          </ComposerPreferencesContext.Provider>
                         </WorkbenchReminderProvider>
                       </WorkbenchTaskStatusContext.Provider>
                     </WorkbenchQueueActionsContext.Provider>

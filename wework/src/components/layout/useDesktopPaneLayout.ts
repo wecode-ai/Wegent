@@ -344,7 +344,7 @@ export function useDesktopPaneLayout({
     : rightPanelTargetPx
       ? `${rightPanelTargetPx}px`
       : '100%'
-  // Each 28px button occupies a 32px slot. The trailing gutter adds another 4px.
+  // Reserve 2px before the group, 28px per button, 4px between peers and 6px at the edge.
   const rightTitlebarActionsWidth = rightPanelOpen && rightPanelSlideOpen ? '6.25rem' : '4.25rem'
   const temporaryChatExpanded =
     temporaryChatAvailable && rightPanelExpanded && rightPanelView.startsWith('chat:')

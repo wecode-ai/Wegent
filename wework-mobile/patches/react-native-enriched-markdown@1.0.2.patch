@@ -1,0 +1,128 @@
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeBackgroundSpan.kt b/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeBackgroundSpan.kt
+index cbda855f33ae7e7dd25fd7b36f9805be6a1ebd56..8da4559d1307c4bc211faf52072732abdef1ae52 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeBackgroundSpan.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeBackgroundSpan.kt
+@@ -17,7 +17,8 @@ class CodeBackgroundSpan(
+   private val styleConfig: StyleConfig,
+ ) : LineBackgroundSpan {
+   companion object {
+-    private const val CORNER_RADIUS = 6.0f
++    private const val CORNER_RADIUS = 11.0f
++    private const val HORIZONTAL_PADDING = 5.0f
+     private const val BORDER_WIDTH = 1.0f
+ 
+     private val sharedBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+@@ -63,7 +64,10 @@ class CodeBackgroundSpan(
+     val startX = if (isFirst) getHorizontalOffset(text, start, end, spanStart, p, leadingMargin) + left else left.toFloat() + leadingMargin
+     val endX = if (isLast) getHorizontalOffset(text, start, end, spanEnd, p, leadingMargin) + left else right.toFloat()
+ 
+-    rect.set(min(startX, endX), top.toFloat(), max(startX, endX), finalBottom.toFloat())
++    val fm = p.fontMetrics
++    val pillTop = max(top.toFloat(), baseline.toFloat() + fm.ascent - 1.5f)
++    val pillBottom = min(finalBottom.toFloat(), baseline.toFloat() + fm.descent + 1.5f)
++    rect.set(min(startX, endX) - HORIZONTAL_PADDING, pillTop, max(startX, endX) + HORIZONTAL_PADDING, pillBottom)
+ 
+     // 3. Apply Style
+     val codeStyle = styleConfig.codeStyle
+@@ -148,32 +152,16 @@ class CodeBackgroundSpan(
+   private fun createRadii(
+     isFirst: Boolean,
+     isLast: Boolean,
+-  ) = when {
+-    isFirst && isLast -> {
+-      floatArrayOf(
+-        CORNER_RADIUS,
+-        CORNER_RADIUS,
+-        CORNER_RADIUS,
+-        CORNER_RADIUS,
+-        CORNER_RADIUS,
+-        CORNER_RADIUS,
+-        CORNER_RADIUS,
+-        CORNER_RADIUS,
+-      )
+-    }
+-
+-    isFirst -> {
+-      floatArrayOf(CORNER_RADIUS, CORNER_RADIUS, 0f, 0f, 0f, 0f, CORNER_RADIUS, CORNER_RADIUS)
+-    }
+-
+-    isLast -> {
+-      floatArrayOf(0f, 0f, CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS, 0f, 0f)
+-    }
+-
+-    else -> {
+-      floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+-    }
+-  }
++  ) = floatArrayOf(
++    CORNER_RADIUS,
++    CORNER_RADIUS,
++    CORNER_RADIUS,
++    CORNER_RADIUS,
++    CORNER_RADIUS,
++    CORNER_RADIUS,
++    CORNER_RADIUS,
++    CORNER_RADIUS,
++  )
+ 
+   private fun leadingMarginAt(
+     text: Spanned,
+diff --git a/ios/utils/CodeBackground.m b/ios/utils/CodeBackground.m
+index 5e5d5bf06370c9a94ed5645ccba4436894fe2bdb..9bf969c2cf4966ed4f7aa8472fc5ccd9830305ed 100644
+--- a/ios/utils/CodeBackground.m
++++ b/ios/utils/CodeBackground.m
+@@ -4,8 +4,9 @@
+ 
+ NSString *const CodeAttributeName = @"Code";
+ 
+-static const CGFloat kCodeBackgroundCornerRadius = 2.0;
++static const CGFloat kCodeBackgroundCornerRadius = 5.5;
+ static const CGFloat kCodeBackgroundBorderWidth = 0.5;
++static const CGFloat kCodeBackgroundHorizontalPadding = 3.0;
+ 
+ @implementation CodeBackground {
+   StyleConfig *_config;
+@@ -95,10 +96,24 @@ static const CGFloat kCodeBackgroundBorderWidth = 0.5;
+                                                           usedRect.size.width, usedRect.size.height);
+                                  }
+ 
+-                                 // Ensure consistent height and no gaps
+-                                 if (finalRect.size.height < referenceHeight) {
+-                                   finalRect.size.height = referenceHeight;
++                                 // Center pill vertically around actual glyph baseline rather than paragraph line-height leading
++                                 UIFont *codeFont = [layoutManager.textStorage attribute:NSFontAttributeName
++                                                                                 atIndex:range.location
++                                                                          effectiveRange:NULL];
++                                 if (codeFont) {
++                                   CGPoint glyphLoc = [layoutManager locationForGlyphAtIndex:intersect.location];
++                                   CGFloat baselineY = rect.origin.y + origin.y + glyphLoc.y;
++                                   CGFloat topY = baselineY - codeFont.capHeight - 3.5;
++                                   CGFloat bottomY = MAX(baselineY + 4.2, baselineY - codeFont.descender + 1.0);
++                                   finalRect.origin.y = topY;
++                                   finalRect.size.height = bottomY - topY;
++                                 } else {
++                                   if (finalRect.size.height < referenceHeight) {
++                                     finalRect.size.height = referenceHeight;
++                                   }
++                                   finalRect = CGRectInset(finalRect, 0.0, 2.5);
+                                  }
++                                 finalRect = CGRectInset(finalRect, -kCodeBackgroundHorizontalPadding, 0.0);
+ 
+                                  [self drawBackgroundAndBorders:finalRect
+                                                 backgroundColor:backgroundColor
+@@ -133,14 +148,8 @@ static const CGFloat kCodeBackgroundBorderWidth = 0.5;
+ - (UIBezierPath *)pathForRect:(CGRect)rect isFirst:(BOOL)isFirst isLast:(BOOL)isLast
+ {
+ #if !TARGET_OS_OSX
+-  UIRectCorner corners = 0;
+-  if (isFirst)
+-    corners |= (UIRectCornerTopLeft | UIRectCornerBottomLeft);
+-  if (isLast)
+-    corners |= (UIRectCornerTopRight | UIRectCornerBottomRight);
+-
+   return [UIBezierPath bezierPathWithRoundedRect:rect
+-                               byRoundingCorners:corners
++                               byRoundingCorners:UIRectCornerAllCorners
+                                      cornerRadii:CGSizeMake(kCodeBackgroundCornerRadius, kCodeBackgroundCornerRadius)];
+ #else
+   // NSBezierPath doesn't support per-corner rounding — use uniform corner radius

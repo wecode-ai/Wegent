@@ -62,6 +62,29 @@ describe('runtimePermissionMode', () => {
     expect(normalizeModelOptions(model, { permissionMode: 'full-access' })).toMatchObject({
       permissionMode: 'full-access',
     })
+
+    const antigravityModel: UnifiedModel = {
+      name: 'acp:["antigravity","gemini-4"]',
+      type: 'runtime',
+      runtime: { family: 'acp', provider: 'antigravity' },
+    }
+    expect(
+      normalizeModelOptions(antigravityModel, {
+        permissionMode: 'workspace-write',
+        commandApproval: 'automatic',
+      })
+    ).toEqual({
+      commandApproval: 'automatic',
+    })
+    expect(
+      normalizeModelOptions(antigravityModel, {
+        permissionMode: 'full-access',
+        commandApproval: 'automatic',
+      })
+    ).toEqual({
+      permissionMode: 'full-access',
+      commandApproval: 'automatic',
+    })
   })
 
   test('resolves ACP command approvals from model capabilities with Antigravity fallback', () => {
@@ -79,6 +102,14 @@ describe('runtimePermissionMode', () => {
         name: 'acp:["antigravity","catalog"]',
         type: 'public',
         runtime: { family: 'acp', provider: 'antigravity' },
+      })
+    ).toEqual(['manual', 'ai', 'automatic'])
+
+    expect(
+      supportedRuntimeCommandApprovals({
+        name: 'acp:["antigravity_app","native"]',
+        type: 'runtime',
+        runtime: { family: 'acp', provider: 'antigravity_app' },
       })
     ).toEqual(['manual', 'ai', 'automatic'])
 
@@ -113,6 +144,23 @@ describe('runtimePermissionMode', () => {
       },
     ])
     expect(supportedRuntimeCommandApprovals(projected[0])).toEqual(['manual', 'automatic'])
+    const projectedFromAppKey = antigravityCatalogModels([
+      {
+        name: 'cloud-openai-app',
+        type: 'public',
+        config: { interfaceProtocols: ['openai-chat-completions'] },
+      },
+      {
+        name: 'acp:["antigravity_app","native"]',
+        type: 'runtime',
+        runtime: { family: 'acp', provider: 'antigravity_app' },
+        config: { supportedCommandApprovals: ['manual', 'automatic'] },
+      },
+    ])
+    expect(supportedRuntimeCommandApprovals(projectedFromAppKey[0])).toEqual([
+      'manual',
+      'automatic',
+    ])
     const singleRestored = projectAntigravityCatalogModel(
       {
         name: 'cloud-openai-restored',

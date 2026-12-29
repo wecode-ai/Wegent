@@ -8,6 +8,7 @@ import {
 } from '../runtimeConversationCacheStore'
 import { synchronizeRuntimeConversation } from '../runtimeConversationSynchronization'
 import { hasSettledRuntimeReply } from '@wegent/chat-core/runtime-stream-handlers'
+import { isOtherRuntimeTurn } from '@wegent/chat-core/conversation-queue'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import { isRuntimeChatStreamDebugEnabled } from '@/stream/runtimeStreamDiagnostics'
 import { isStandInIdentityTask } from '@/lib/runtime-task-visibility'
@@ -24,6 +25,7 @@ import {
   isRuntimeGoalSnapshotCurrent,
   reconcileRuntimeConversationQueueAfterTransportReplacement,
   runtimeConversationKey,
+  setRuntimeConversationHandoffSegments,
 } from '../runtimeConversationCache'
 import { subscribeSystemResume } from '@/desktop/systemResume'
 import {
@@ -62,7 +64,7 @@ const RECOVERY_MAX_RETRY_DELAY_MS = 30_000
 const ACTIVE_TURN_SETTLEMENT_CHECK_MS = 5_000
 
 interface LifecycleEventPayload {
-  task?: import('@/types/api').RuntimeTaskSummary
+  task?: import('@/types/api').RuntimeTaskSummary | null
   taskId?: string
   subtaskId?: string
   deviceId?: string
@@ -388,7 +390,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       return store.batch(() => {
         if (payload.task && !terminalTurnIsPrior) store.syncRuntimeTask(address, payload.task)
         const activeTurnId = store.getTask(address)?.turn.id
-        if (terminalTurnId && activeTurnId && terminalTurnId !== activeTurnId) {
+        if (isOtherRuntimeTurn(activeTurnId, terminalTurnId)) {
           return { address, settled: false, terminalTurnId }
         }
         store.turnSettled(address, terminalTurnId, outcome)
@@ -661,6 +663,16 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       onRuntimeSupervisorUpdated: payload => {
         const address = matchingLifecycleAddress(store, payload)
         if (address && payload.task) store.syncRuntimeTask(address, payload.task)
+      },
+      onRuntimeTaskHandoff: payload => {
+        const address = matchingLifecycleAddress(store, payload)
+        if (!address) return
+        if (payload.task) store.syncRuntimeTask(address, payload.task)
+        if (payload.segments && payload.segments.length > 0) {
+          setRuntimeConversationHandoffSegments(address, payload.segments)
+        } else if (payload.segment) {
+          setRuntimeConversationHandoffSegments(address, [payload.segment])
+        }
       },
       onRuntimeTurnUpdated: payload => {
         const address = matchingLifecycleAddress(store, payload)

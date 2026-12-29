@@ -378,9 +378,7 @@ async fn list(
 ) -> Result<Value, FastApiError> {
     let issue = read_issue(state, item_id, user.id).await?;
     let access = require_cloud_project_role(&state.mysql, &issue.cloud_project_id, user.id).await?;
-    Ok(
-        json!({"items": requests(&issue).into_iter().map(|request| capabilities(&issue,request,user.id,&access.role)).collect::<Vec<_>>()}),
-    )
+    Ok(issue_access::list_response(&issue, user.id, &access.role))
 }
 
 #[brz_http_server::get("/api/v1/wework-human-requests", group = project_participation)]
@@ -400,7 +398,14 @@ async fn inbox(
         ) {
             continue;
         }
-        if let Err(failure) = state.support.require_issue_read(&issue.id, user.id).await {
+        if let Err(failure) = crate::issue_access::require_project_issue_read(
+            state.issues(),
+            &state.attachment_http,
+            &issue.id,
+            user.id,
+        )
+        .await
+        {
             // Permission revocation removes the question from this user's inbox.
             if matches!(
                 failure.status(),
@@ -515,7 +520,14 @@ async fn report(
         .await
         .map_err(internal)?;
     let notify_responsible = match i32::try_from(responsible) {
-        Ok(recipient) => match state.support.require_issue_read(item_id, recipient).await {
+        Ok(recipient) => match crate::issue_access::require_project_issue_read(
+            state.issues(),
+            &state.attachment_http,
+            item_id,
+            recipient,
+        )
+        .await
+        {
             Ok(()) => true,
             Err(failure)
                 if matches!(

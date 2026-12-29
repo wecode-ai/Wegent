@@ -4,9 +4,11 @@
 
 //! Mutations of a project-owned collaboration group. The project lock is
 //! shared with Agent removal and the group lock protects its version check.
+mod bindings;
 mod input;
 #[cfg(test)]
 mod tests;
+mod workspace;
 
 use brz_http_server::{Response, StatusCode};
 use brz_mysql::{
@@ -169,7 +171,7 @@ async fn save_on(
         check_available(&db, project, name, id).await?;
     }
     let rename = rename.is_some();
-    let doc = input.merge(item.as_ref(), &previous, version)?;
+    let mut doc = input.merge(item.as_ref(), &previous, version)?;
     if doc.validate_roster {
         validate_members(
             &db,
@@ -182,6 +184,7 @@ async fn save_on(
         )
         .await?;
     }
+    doc.capture_template_source();
     drop(db);
     let saved = if let Some(id) = id {
         update(tx, id, rename, &doc).await.map_err(internal_error)?;
@@ -197,7 +200,7 @@ async fn save_on(
             pending,
         }
     } else {
-        let id = insert(tx, project, caller.id, &doc)
+        let id = insert(tx, "project", project, caller.id, &doc)
             .await
             .map_err(internal_error)?;
         Saved {
@@ -544,6 +547,7 @@ async fn available_agents(
 
 async fn insert(
     tx: &mut MysqlTransactionService,
+    scope: &'static str,
     project: i64,
     user: i32,
     doc: &Document,
@@ -556,7 +560,7 @@ async fn insert(
                 Int(user.into()),
                 Str("CollaborationGroup".into()),
                 Str(doc.name.clone()),
-                Str(format!("projects/{project}")),
+                Str(format!("{scope}s/{project}")),
                 Str(python_json_value(&doc.payload)),
             ],
         )
@@ -566,20 +570,31 @@ async fn insert(
             reason: "Invalid collaboration group id".into(),
         }
     })?;
+    grant_group(tx, id, scope, project, user).await?;
+    Ok(id)
+}
+
+async fn grant_group(
+    tx: &mut MysqlTransactionService,
+    id: i64,
+    scope: &'static str,
+    project: i64,
+    user: i32,
+) -> MysqlResult<()> {
     let requested = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S%.6f");
     tx.execute(
         format!(
             "INSERT INTO resource_members (resource_type, resource_id, entity_type, entity_id, \
          entity_display_name, user_id, `role`, status, invited_by_user_id, share_link_id, \
          reviewed_by_user_id, reviewed_at, copied_resource_id, requested_at, created_at, \
-         updated_at) VALUES ('CollaborationGroup', {id}, 'project', '{project}', '', 0, \
+         updated_at) VALUES ('CollaborationGroup', {id}, '{scope}', '{project}', '', 0, \
          'Developer', 'approved', {user}, 0, 0, '1970-01-01 00:00:00', 0, '{requested}', now(), \
          now())"
         ),
         (),
     )
     .await?;
-    Ok(id)
+    Ok(())
 }
 
 async fn update(

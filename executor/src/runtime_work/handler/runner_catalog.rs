@@ -21,6 +21,7 @@ fn unavailable_local_runner_model() -> AppIpcError {
 pub(super) struct LocalRunnerModels {
     models: Vec<Value>,
     by_id: BTreeMap<(String, String), (usize, uuid::Uuid)>,
+    default_interface: Option<usize>,
     acp_by_id: BTreeMap<String, usize>,
 }
 
@@ -38,12 +39,25 @@ impl LocalRunnerModels {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn default_local_interface(&self) -> Result<Value, AppIpcError> {
+        let registry = self
+            .local_runner_models
+            .lock()
+            .expect("local runner models lock");
+        let position = registry
+            .default_interface
+            .ok_or_else(unavailable_local_runner_model)?;
+        let model = &registry.models[position];
+        Ok(json!({"runtime":"codex","model_id":model["model_id"],"provider":model["provider"]}))
+    }
+
     pub(super) fn replace_local_runner_models(&self, payload: Value) -> Result<Value, AppIpcError> {
         let models = payload["models"]
             .as_array()
             .ok_or_else(|| AppIpcError::new("bad_request", "Local runner models are required"))?;
         let mut by_id = BTreeMap::new();
         let mut acp_by_id = BTreeMap::new();
+        let mut defaults = Vec::new();
         for (position, model) in models.iter().enumerate() {
             let id = model["model_id"].as_str().unwrap_or_default();
             let provider = model["provider"].as_str().unwrap_or_default();
@@ -53,12 +67,17 @@ impl RuntimeWorkRpcHandler {
                 || !model["modelConfig"].is_object()
                 || model["modelConfig"]["model_provider"] != provider
                 || match model["runtime"].as_str() {
-                    Some("codex") => by_id
-                        .insert(
-                            (id.to_owned(), provider.to_owned()),
-                            (position, uuid::Uuid::nil()),
-                        )
-                        .is_some(),
+                    Some("codex") => {
+                        if model["is_default"] == true && defaults.len() < 2 {
+                            defaults.push(position);
+                        }
+                        by_id
+                            .insert(
+                                (id.to_owned(), provider.to_owned()),
+                                (position, uuid::Uuid::nil()),
+                            )
+                            .is_some()
+                    }
                     Some("acp") => {
                         model["modelConfig"]["upstream_api_format"] != "openai-chat-completions"
                             || acp_by_id.insert(id.to_owned(), position).is_some()
@@ -99,9 +118,16 @@ impl RuntimeWorkRpcHandler {
                 })
                 .map_or_else(uuid::Uuid::new_v4, |(_, generation)| *generation);
         }
+        // Index a unique default when models change, never choose by catalog order.
+        let default_interface = match defaults.as_slice() {
+            [position] => Some(*position),
+            [] if by_id.len() == 1 => by_id.values().next().map(|(position, _)| *position),
+            _ => None,
+        };
         *registry = LocalRunnerModels {
             models,
             by_id,
+            default_interface,
             acp_by_id,
         };
         Ok(json!({"updated":true}))
@@ -439,12 +465,15 @@ fn with_request_model_options(authoritative: &Value, requested: &Value) -> Value
     config
 }
 
+pub(in crate::runtime_work) fn claude_explicit_provider(env: &Value) -> Option<&str> {
+    env.get("WEGENT_CLAUDE_PROVIDER_ID")
+        .and_then(Value::as_str)
+        .filter(|provider| !provider.trim().is_empty())
+}
+
 fn claude_runner_models(settings: &Value) -> Result<Vec<Value>, AppIpcError> {
     let env = settings.get("env").unwrap_or(&Value::Null);
-    let explicit_provider = env
-        .get("WEGENT_CLAUDE_PROVIDER_ID")
-        .and_then(Value::as_str)
-        .filter(|provider| !provider.trim().is_empty());
+    let explicit_provider = claude_explicit_provider(env);
     let provider = match explicit_provider {
         Some(provider) => provider.to_owned(),
         None => claude_endpoint_provider(env)?,
@@ -485,16 +514,19 @@ fn claude_runner_models(settings: &Value) -> Result<Vec<Value>, AppIpcError> {
 }
 
 fn claude_endpoint_provider(env: &Value) -> Result<String, AppIpcError> {
-    let Some(endpoint) = env
-        .get("ANTHROPIC_BASE_URL")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|endpoint| !endpoint.is_empty())
-    else {
-        return Ok("anthropic".to_owned());
-    };
+    claude_service_endpoint(env).map(|(_, provider)| provider)
+}
+
+pub(in crate::runtime_work) fn claude_service_endpoint(
+    env: &Value,
+) -> Result<(url::Url, String), AppIpcError> {
     let invalid_endpoint =
         || AppIpcError::new("claude_catalog_invalid", "Invalid Claude service URL");
+    let endpoint = match env.get("ANTHROPIC_BASE_URL") {
+        Some(Value::String(value)) if !value.trim().is_empty() => value.trim(),
+        None | Some(Value::String(_)) => "https://api.anthropic.com",
+        Some(_) => return Err(invalid_endpoint()),
+    };
     let mut url = url::Url::parse(endpoint).map_err(|_| invalid_endpoint())?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return Err(invalid_endpoint());
@@ -502,14 +534,18 @@ fn claude_endpoint_provider(env: &Value) -> Result<String, AppIpcError> {
     let path = url.path().trim_end_matches('/').to_owned();
     url.set_path(&path);
     url.set_fragment(None);
+    let base = url.clone();
     url.set_username("").map_err(|_| invalid_endpoint())?;
     url.set_password(None).map_err(|_| invalid_endpoint())?;
     let endpoint = url.as_str();
     if endpoint == "https://api.anthropic.com/" {
-        return Ok("anthropic".to_owned());
+        return Ok((base, "anthropic".to_owned()));
     }
     // Keep endpoint details out of the reported model identity and account label.
-    Ok(format!("claude:{:x}", Sha256::digest(endpoint.as_bytes())))
+    Ok((
+        base,
+        format!("claude:{:x}", Sha256::digest(endpoint.as_bytes())),
+    ))
 }
 
 #[cfg(test)]

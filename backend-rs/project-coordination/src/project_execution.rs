@@ -4,6 +4,23 @@ use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde_json::{Value, json};
 
+pub mod dispatch;
+pub mod manager_reply;
+pub mod progress;
+
+pub const STALL_NOTE: &str = "AI 执行超过 20 分钟未产生任何输出，已自动停止（疑似卡死）";
+
+/// Stable execution notes shared by cancellation writers and readers.
+/// User-facing copy can change independently of persisted values.
+pub mod stop_reason {
+    pub const ARCHIVED: &str = "Issue was archived while the Run was active";
+    pub const REASSIGNED: &str = "Assignee changed before the run finished";
+    pub const RECONFIGURED: &str = "Execution configuration changed before the Run finished";
+    pub const STOPPED: &str = "Stopped from the automation queue";
+    pub const RUN_CANCELLED: &str = "Automation run cancelled by user";
+    pub const PROJECT_ARCHIVED: &str = "Project archived";
+}
+
 pub const COLUMNS: &str = "id,COALESCE(loop_item_id,'') AS loop_item_id,COALESCE(cloud_project_id,'') AS cloud_project_id,COALESCE(executor_owner_user_id,0) AS executor_owner_user_id,COALESCE(assigner_user_id,0) AS assigner_user_id,COALESCE(agent_id,'') AS agent_id,COALESCE(team_id,0) AS team_id,COALESCE(automation_run_id,'') AS automation_run_id,COALESCE(execution_environment,'') AS execution_environment,COALESCE(execution_device_id,'') AS execution_device_id,COALESCE(runtime_device_id,'') AS runtime_device_id,COALESCE(runtime_task_id,'') AS runtime_task_id,COALESCE(status,'') AS status,observed_state,COALESCE(approval_status,'') AS approval_status,COALESCE(execution_payload,'') AS execution_payload,COALESCE(error_message,'') AS error_message,COALESCE(execution_note,'') AS execution_note,COALESCE(version,0) AS version,lease_expires_at,start_requested_at,started_at,completed_at";
 
 #[derive(Clone, Debug, FromMysqlRow)]
@@ -68,6 +85,14 @@ pub fn revoked_cancellation(status: &str, note: &str) -> bool {
         && note.starts_with(crate::loop_item_executions::REVOCATION_NOTE_PREFIX)
 }
 
+/// Borrow either the nested selection or the legacy top-level selection.
+pub fn runtime_selection(intent: &Value) -> &Value {
+    intent
+        .get("runtime_selection")
+        .filter(|s| s.is_object())
+        .unwrap_or(intent)
+}
+
 impl Execution {
     pub fn intent(&self) -> Value {
         serde_json::from_str::<Value>(&self.execution_payload)
@@ -77,9 +102,9 @@ impl Execution {
     }
 
     pub fn selection(&self) -> Value {
-        let intent = self.intent();
+        let mut intent = self.intent();
         if intent["runtime_selection"].is_object() {
-            intent["runtime_selection"].clone()
+            intent["runtime_selection"].take()
         } else {
             intent
         }
@@ -87,9 +112,9 @@ impl Execution {
 
     pub fn context(&self) -> Value {
         self.intent()
-            .get("origin_context")
+            .get_mut("origin_context")
             .filter(|value| value.is_object())
-            .cloned()
+            .map(Value::take)
             .unwrap_or_else(|| json!({}))
     }
 
@@ -121,7 +146,15 @@ impl Execution {
     }
 
     pub fn conversation_id(&self) -> String {
-        if self.selection()["executor_kind"] == "collaboration_group_dispatch" {
+        self.conversation_id_for(&self.intent())
+    }
+
+    pub fn conversation_id_for(&self, intent: &Value) -> String {
+        let selection = intent
+            .get("runtime_selection")
+            .filter(|v| v.is_object())
+            .unwrap_or(intent);
+        if selection["executor_kind"] == "collaboration_group_dispatch" {
             format!("{}-manager-initial", self.runtime_task_id)
         } else {
             self.runtime_task_id.clone()
@@ -189,34 +222,38 @@ impl Cancellation {
         note: &str,
         now: NaiveDateTime,
     ) -> MysqlResult<u64> {
-        use crate::sql_support::StatementArg::{DateTime, Int, Str};
-
-        let (changes, mut args) = match self {
-            Self::BeforeStart => (
-                "status='cancelled', completed_at=?, lease_expires_at='1970-01-01 00:00:01',
-                 observed_state='cancelled', observed_at=?, sync_state='in_sync',
-                 termination_reason='cancelled_before_start', error_message='',",
-                vec![DateTime(now), DateTime(now)],
-            ),
-            Self::RequestStop => (
-                "status='cancel_requested', cancel_requested_at=?, sync_state='pending',",
-                vec![DateTime(now)],
-            ),
-            Self::RevokeStop => ("", vec![]),
-        };
-        args.push(Str(note.chars().take(500).collect()));
-        // A tuple IN, or a dense batch without an index hint, lets MySQL scan
-        // and lock other projects' rows. Keep guarded point lookups on the PK.
-        let guard = vec!["(id=? AND status=? AND version=?)"; rows.len()].join(" OR ");
-        for row in rows {
-            args.extend([Int(row.id), Str(row.status.clone()), Int(row.version)]);
-        }
-        let sql = format!(
-            "UPDATE loop_item_executions FORCE INDEX (PRIMARY)
-             SET {changes} execution_note=?, version=version+1,
-             updated_at=UTC_TIMESTAMP(6) WHERE {guard}"
+        // Match the locked snapshots by key. Binary status avoids a dependency on
+        // the connection collation when comparing JSON_TABLE with persisted rows.
+        let targets = brz_mysql::Json(
+            rows.iter()
+                .map(|row| (row.id, row.status.as_str(), row.version))
+                .collect::<Vec<_>>(),
         );
-        Ok(tx.execute(sql, args).await?.rows_affected)
+        let note = note.chars().take(500).collect::<String>();
+        let update = |changes: &str| {
+            format!(
+                "UPDATE JSON_TABLE(?, '$[*]' COLUMNS(
+                target_id BIGINT PATH '$[0]', expected_status VARBINARY(96) PATH '$[1]',
+                expected_version BIGINT PATH '$[2]'
+             )) targets STRAIGHT_JOIN loop_item_executions
+             ON id=target_id AND status=expected_status AND version=expected_version
+             SET {changes} execution_note=?, version=version+1, updated_at=UTC_TIMESTAMP(6)"
+            )
+        };
+        let result = match self {
+            Self::BeforeStart => tx.execute(
+                update("status='cancelled', completed_at=?, lease_expires_at='1970-01-01 00:00:01',
+                 observed_state='cancelled', observed_at=?, sync_state='in_sync',
+                 termination_reason='cancelled_before_start', error_message='',"),
+                (targets, now, now, note),
+            ).await?,
+            Self::RequestStop => tx.execute(
+                update("status='cancel_requested', cancel_requested_at=?, sync_state='pending', next_dispatch_at=UTC_TIMESTAMP(6),"),
+                (targets, now, note),
+            ).await?,
+            Self::RevokeStop => tx.execute(update(""), (targets, note)).await?,
+        };
+        Ok(result.rows_affected)
     }
 }
 

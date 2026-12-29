@@ -4,8 +4,12 @@
 //! The assignee and content belong to one optimistic write.
 use super::*;
 use crate::background_jobs::project::assignments;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
+use crate::user_reader::UserByIdReader;
 use brz_mysql::MysqlTransactionService as Tx;
 use fields::reject;
+use std::sync::Arc;
 use wegent_project_coordination::project_store as store;
 
 fn resource(metadata: &Value, body: &Value) -> Result<(Value, Option<String>), FastApiError> {
@@ -120,7 +124,6 @@ pub(super) async fn personal(
         if let Some(user) = human {
             let status = body["status"].as_str().or(item.entity.status.as_deref());
             let notify = body["notify_assignee"] != false
-                && user != actor
                 && item.metadata["archived"] != true
                 && status != Some("completed");
             let id = assignments::record_manual_human(tx, &row, actor, user, notify, false)
@@ -243,8 +246,11 @@ fn status_request(body: &Value) -> Result<completion::Request, FastApiError> {
     Ok(request)
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn combined(
-    state: &Arc<AppState>,
+    scan: &Arc<QueueScan>,
+    automation: &AutomationGateway,
+    user_reader: &Arc<dyn UserByIdReader>,
     id: &str,
     actor: UserRow,
     version: i64,
@@ -253,32 +259,57 @@ pub(super) async fn combined(
 ) -> Result<LoopItemResponse, FastApiError> {
     if body.get("status").is_some() {
         let request = status_request(body)?;
-        return Box::pin(completion::complete(state, id, &actor, request, initial)).await;
+        return Box::pin(completion::complete(
+            scan,
+            automation,
+            user_reader,
+            id,
+            &actor,
+            request,
+            initial,
+        ))
+        .await;
     }
     let (assignment, edit) = split(body)?;
     if let Some(input) = assignment {
         let (access, effects, event) = run(
-            &state.mysql,
+            &scan.queue.mysql,
             async |tx| {
-                general_edit_on(tx, state, &actor, version, &edit, initial, Some(&input)).await
+                general_edit_on(
+                    tx,
+                    &scan.queue,
+                    user_reader,
+                    &actor,
+                    version,
+                    &edit,
+                    initial,
+                    Some(&input),
+                )
+                .await
             },
             FastApiError::internal,
         )
         .await?;
         if let Some(id) = event {
-            completion::tags::dispatch(state, &id).await;
+            completion::tags::dispatch(automation, &id).await;
         }
         let saved = SavedAssignment {
             access,
             actor,
             effects: effects.ok_or_else(FastApiError::internal)?,
         };
-        finish_assignment(state, id, saved, false, true).await
+        finish_assignment(scan, user_reader, id, saved, true).await
     } else {
         let previous = initial.entity.assignee_user_id;
-        let result = general_edit(state, id, &actor, version, edit, initial).await?;
+        let result =
+            general_edit(automation, user_reader, id, &actor, version, edit, initial).await?;
         if result.assignee_user_id != previous {
-            push::assignments_changed(state, [previous, result.assignee_user_id]).await;
+            push::assignments_changed(
+                scan.queue.redis.as_ref(),
+                scan.queue.socketio_redis.as_ref(),
+                [previous, result.assignee_user_id],
+            )
+            .await;
         }
         Ok(result)
     }
@@ -329,9 +360,11 @@ pub(in crate::issue_assignment) async fn clear(
     Ok(true)
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(in crate::issue_assignment) async fn apply(
     tx: &mut Tx,
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     actor: &UserRow,
     item: &Item,
     access: &ItemReadAccess,
@@ -383,7 +416,8 @@ pub(in crate::issue_assignment) async fn apply(
     } else {
         Box::pin(runner::assign(
             tx,
-            state,
+            lookup,
+            erp,
             &scope,
             &current,
             input,

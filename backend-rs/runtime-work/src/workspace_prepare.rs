@@ -21,6 +21,14 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+pub(crate) async fn require_active_project(
+    mysql: &brz_mysql::MysqlService,
+    user: i64,
+    id: i64,
+) -> Result<(), Error> {
+    store::project(mysql, user, id).await.map(|_| ())
+}
+
 struct Request {
     project: i64,
     device: String,
@@ -194,7 +202,7 @@ async fn prepare(
             detail(&result, &["error"], "Runtime workspace registration failed"),
         ));
     }
-    store::project(mysql, owner, request.project).await?;
+    require_active_project(mysql, owner, request.project).await?;
     let mapping = store::save(mysql, owner, &request, repo).await?;
     Ok(json!({"mapping":mapping,"preparedAction":action.name()}))
 }

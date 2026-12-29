@@ -191,6 +191,7 @@ class TestSyncDingtalkDocs:
             ValueError("Database rejected write"),
         )
         with (
+            patch.object(DingTalkDocService, "is_configured", return_value=True),
             patch.object(
                 DingTalkDocService,
                 "get_user_dingtalk_mcp_url",

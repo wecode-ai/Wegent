@@ -1,3 +1,4 @@
+import { projectDirectoryName } from '@/domain/runtimeConversationWorkspace'
 import * as Crypto from 'expo-crypto'
 import { useCallback, type RefObject } from 'react'
 import { mobileProjectCreatableDevices } from '@/domain/deviceOrdering'
@@ -38,7 +39,7 @@ export function useMobileProjectCreation({
           deviceId: input.deviceId,
           projectKey: Crypto.randomUUID(),
           roots: [path],
-          name: input.name.trim() || path.split(/[/\\]/u).filter(Boolean).at(-1) || path,
+          name: input.name.trim() || projectDirectoryName(path),
         })
         if (!result.accepted) throw new Error(result.error || '项目创建失败')
         publishSelectedDevice(input.deviceId)

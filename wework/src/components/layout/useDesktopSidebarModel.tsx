@@ -1,3 +1,5 @@
+import { useWorkspaceTools } from '@/features/workspace-tabs/workspaceTools'
+import { createSidebarProjectArchives } from './sidebarProjectArchives'
 import { useDesktopSidebarSectionArchives } from './useDesktopSidebarSectionArchives'
 import { useDesktopSidebarProjectEditor } from './useDesktopSidebarProjectEditor'
 import { useDesktopSidebarCatalog } from './useDesktopSidebarCatalog'
@@ -10,10 +12,7 @@ import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 're
 import type { MouseEvent as ReactMouseEvent } from 'react'
 
 import { useOptionalAppUpdate } from '@/features/app-update/app-update-context'
-import type { WeworkDshSidebarNavigationItem } from '@/features/dsh-runtime/dshSidebarNavigation'
 
-import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
-import { useDshSlotEntries } from '@/features/dsh-runtime/useDshSlotEntries'
 import {
   getRuntimeTaskReminderItemKey,
   getRuntimeTaskReminderKey,
@@ -62,6 +61,7 @@ import {
   getRuntimeSidebarTaskItems,
   isRuntimeTaskSelected,
 } from './runtimeTaskSidebarHelpers'
+import { useDesktopSidebarDelegation } from './useSidebarDelegationExpansion'
 import {
   debugRuntimeSidebarState,
   runtimeSidebarScrollMetrics,
@@ -94,10 +94,8 @@ export function useDesktopSidebarModel({
   splitGroupMemberships = EMPTY_SPLIT_GROUP_MEMBERSHIPS,
   standaloneDeviceId,
   standaloneWorkspacePath,
-  imNotificationSettings,
   unreadRuntimeTaskKeys,
   unreadKeySource,
-  standInUnreadCount = 0,
   preferredDeviceId,
   activeItem = 'chat',
   taskView = 'workbench',
@@ -113,12 +111,10 @@ export function useDesktopSidebarModel({
   onStartNewProjectChat,
   onOpenRuntimeTask,
   onMarkRuntimeTaskRead,
-  onRenameRuntimeTask,
   onArchiveRuntimeTask,
   onArchiveProjectConversations,
   onArchiveProjectsConversations,
   onArchiveChatConversations,
-  onToggleRuntimeTaskNotification,
   onRefreshDevices,
   onOpenStandaloneFolderProject,
   onOpenStandaloneWorkspace,
@@ -162,24 +158,17 @@ export function useDesktopSidebarModel({
   const sidebarWidth = sidebarWidthProp ?? internalResizable.sidebarWidth
   const resizing = resizingProp ?? internalResizable.resizing
   const handleResizeStart = onResizeStartProp ?? internalResizable.handleResizeStart
-  const usesOverlayTitlebar = false
   const appUpdate = useOptionalAppUpdate()
   const installedReleaseNotes = appUpdate?.installedReleaseNotes ?? null
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
-  const registeredSidebarNavigation = useDshSlotEntries<WeworkDshSidebarNavigationItem>(
-    WEWORK_DSH_SLOTS.sidebarNavigation
-  )
-  const sidebarNavigation = useMemo(
-    () =>
-      [...registeredSidebarNavigation]
-        .filter(item => !item.experimental || experimentalFeaturesEnabled)
-        .sort((left, right) => (left.order ?? 100) - (right.order ?? 100)),
-    [experimentalFeaturesEnabled, registeredSidebarNavigation]
-  )
+  const sidebarNavigation = useWorkspaceTools(experimentalFeaturesEnabled)
 
   const storageScope = getDesktopSidebarStorageScope(user)
-  const sidebarPreferences = useMemo(
-    () => createDesktopSidebarPreferences(storageScope),
+  const { sidebarPreferences, projectArchives } = useMemo(
+    () => ({
+      sidebarPreferences: createDesktopSidebarPreferences(storageScope),
+      projectArchives: createSidebarProjectArchives(),
+    }),
     [storageScope]
   )
   const {
@@ -187,6 +176,8 @@ export function useDesktopSidebarModel({
     chatsExpanded,
     priorityShowPinned,
     showOfflineDeviceItems,
+    groupProjectsByDevice,
+    groupTasksByDevice,
     expandedProjectIds,
   } = useSyncExternalStore(sidebarPreferences.subscribe, sidebarPreferences.getSnapshot)
   const {
@@ -194,6 +185,8 @@ export function useDesktopSidebarModel({
     setChatsExpanded,
     setPriorityShowPinned,
     setShowOfflineDeviceItems,
+    setGroupProjectsByDevice,
+    setGroupTasksByDevice,
     setExpandedProjectIds,
   } = sidebarPreferences
   const [releaseNotesDialogOpen, setReleaseNotesDialogOpen] = useState(false)
@@ -212,6 +205,14 @@ export function useDesktopSidebarModel({
     useState<StandaloneWorkspaceDialogMode | null>(null)
   const [standaloneRemoteDialogIntent, setStandaloneRemoteDialogIntent] =
     useState<StandaloneRemoteDialogIntent>('project')
+  const onAddRemoteDevice = useStableEvent(() => {
+    if (onOpenStandaloneFolderProject) {
+      onOpenStandaloneFolderProject('remote', 'add-device')
+    } else {
+      setStandaloneRemoteDialogIntent('add-device')
+      setStandaloneWorkspaceDialogMode('remote')
+    }
+  })
   const {
     renamingProject,
     setRenamingProject,
@@ -268,6 +269,7 @@ export function useDesktopSidebarModel({
     runtimeWorkByProjectId,
     pinnedProjects,
     regularSortableProjects,
+    projectGroups,
     standaloneLocalHarnessSessions,
     localHarnessSessionsByProjectId,
     chatTaskItems,
@@ -637,6 +639,23 @@ export function useDesktopSidebarModel({
       session => session.sessionId === activeLocalHarnessSessionId
     )
   const {
+    regularChatDelegationGroups,
+    hasDelegatedChatGroups,
+    projectDelegationGroupsById,
+    expandedDelegationKeys,
+    onToggleDelegationParent,
+    onActivateDelegationParent,
+    onActivateDelegationChild,
+  } = useDesktopSidebarDelegation({
+    storageScope,
+    devices,
+    regularChatTaskItems,
+    sidebarRuntimeProjects,
+    visibleExpandedProjectIds,
+    collapsedReadTaskKeys,
+    currentRuntimeTask,
+  })
+  const {
     archiveSectionMode,
     setArchiveSectionMode,
     forceArchiveSectionMode,
@@ -787,7 +806,6 @@ export function useDesktopSidebarModel({
     onPointerLeave,
     resizing,
     sidebarWidth,
-    usesOverlayTitlebar,
     onToggleSidebar,
     onOpenSearch,
     t,
@@ -805,7 +823,6 @@ export function useDesktopSidebarModel({
     expandReadTaskView,
     onNewChat,
     onOpenStandIn,
-    standInUnreadCount,
     activeItem,
     sidebarWorklistsScrollRef,
     sidebarScrolled,
@@ -822,9 +839,7 @@ export function useDesktopSidebarModel({
     cloudWorkStatus,
     onOpenSettings,
     onSelectStandaloneDevice,
-    onOpenStandaloneFolderProject,
-    setStandaloneRemoteDialogIntent,
-    setStandaloneWorkspaceDialogMode,
+    onAddRemoteDevice,
     runtimeWorkLoadStatus,
     priorityView,
     priorityShowPinned,
@@ -838,12 +853,9 @@ export function useDesktopSidebarModel({
     splitGroupMemberships,
     visibleUnreadRuntimeTaskKeys,
     getRuntimeProjectStatus,
-    imNotificationSettings,
     onOpenRuntimeTask,
-    onRenameRuntimeTask,
     onSetRuntimeTaskPinned,
     setRuntimeTaskPinnedOptimistically,
-    onToggleRuntimeTaskNotification,
     pinnedTaskItems,
     pinnedProjects,
     visiblePinnedTaskItems,
@@ -861,6 +873,7 @@ export function useDesktopSidebarModel({
     onSetRuntimeProjectAppearance,
     onReorderRuntimeProjectTasks,
     openProjectEditor,
+    projectArchives,
     onArchiveProjectConversations,
     onOpenLocalHarnessSession,
     onCloseLocalHarnessSession,
@@ -872,12 +885,17 @@ export function useDesktopSidebarModel({
     isArchivingProjectSection,
     setArchiveSectionMode,
     showOfflineDeviceItems,
+    groupProjectsByDevice,
+    groupTasksByDevice,
     setShowOfflineDeviceItems,
+    setGroupProjectsByDevice,
+    setGroupTasksByDevice,
     openProjectCreateDialog,
     projectCreateDialogOpen,
 
     showEmptyProjectCreateAction,
     regularSortableProjects,
+    projectGroups,
     displayedChatsExpanded,
     standaloneLocalHarnessSessions,
     chatTaskItemsWithPinState,
@@ -887,6 +905,13 @@ export function useDesktopSidebarModel({
     isArchivingChatSection,
     onStartStandaloneChat,
     regularChatTaskItems,
+    regularChatDelegationGroups,
+    hasDelegatedChatGroups,
+    projectDelegationGroupsById,
+    expandedDelegationKeys,
+    onToggleDelegationParent,
+    onActivateDelegationParent,
+    onActivateDelegationChild,
     installedReleaseNotes,
     setReleaseNotesDialogOpen,
     appUpdate,

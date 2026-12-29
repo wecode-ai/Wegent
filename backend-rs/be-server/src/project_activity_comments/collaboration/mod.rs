@@ -2,12 +2,19 @@
 
 //! Native collaboration public replies. Persist the reply and its Issue effects atomically.
 mod author;
-pub(crate) use author::manager_session;
+use crate::permissions::ResourceLookup;
+pub(crate) use author::{manager_session, next_manager};
+use brz_redis::RedisService;
 mod authority;
+mod manager_reply;
+pub(crate) use manager_reply::{manager_resume_id, manager_round_turn};
+mod member_reply;
+mod reply;
+pub(crate) use reply::{MANAGER_TURN_LIMIT, ReplyRoute};
 mod publication;
 
 use super::{
-    ActivityCommentCreate, Saved,
+    ActivityCommentCreate, CommentBody, Saved,
     automation::{CommentScope, authorize_scope_on},
     automation_journal, bounded, finish_publication, internal_detail, mentions,
     repository::{
@@ -17,7 +24,7 @@ use super::{
     validation_error,
     write::WriteError,
 };
-use crate::{http_compat::FastApiError, issue_notification::Notification, state::AppState};
+use crate::{config::AuthConfig, http_compat::FastApiError, issue_notification::Notification};
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction, MysqlTransactionService};
 use serde::Deserialize;
@@ -25,8 +32,10 @@ use serde_json::Value;
 
 use wegent_identity::flexible_auth::DeferredFlexibleUser;
 use wegent_project_coordination::{
-    cloud_projects::parse_project_id, loop_item_executions::CommentExecution,
+    cloud_projects::parse_project_id,
+    loop_item_executions::CommentExecution,
     loop_tasks::loop_columns::CLOUD_CONTEXT_COLUMNS,
+    project_execution::progress::{self, member_output},
 };
 
 #[derive(Deserialize, PartialEq)]
@@ -34,10 +43,13 @@ use wegent_project_coordination::{
 enum Phase {
     Start,
     Output,
+    Terminal,
 }
 
 #[derive(Deserialize)]
 struct Identity {
+    #[serde(default)]
+    wait_for_reply: bool,
     device_id: String,
     task_id: String,
     dispatch_id: String,
@@ -46,9 +58,41 @@ struct Identity {
     execution_trigger_comment_id: Option<String>,
     turn_id: Option<String>,
     phase: Option<Phase>,
+    turn_status: Option<String>,
+    turn_start_id: Option<String>,
+    output_sha256: Option<String>,
 }
 
 impl Identity {
+    fn public_body<'a>(
+        &self,
+        input: &'a ActivityCommentCreate,
+    ) -> Result<CommentBody<'a>, FastApiError> {
+        let automatic = self.phase == Some(Phase::Output)
+            && !self.wait_for_reply
+            && self.trigger_comment_id.is_none()
+            && self.execution_trigger_comment_id.is_none()
+            && input.reply_to_comment_id.is_none()
+            && input.mentions.is_empty();
+        let mut body = CommentBody::prepare(&input.body, automatic)?;
+        if let Some(digest) = &self.output_sha256 {
+            // A digest only identifies an already shortened output. It never
+            // replaces the body comparison, authority or turn checks.
+            if !automatic
+                || body.text != input.body
+                || !input.body.ends_with('…')
+                || digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
+                return Err(invalid("Invalid collaboration output preview"));
+            }
+            body.digest = Some(digest.clone());
+        }
+        Ok(body)
+    }
+
     fn decode(value: &Value) -> Result<Self, FastApiError> {
         let who: Self = serde_json::from_value(value.clone())
             .map_err(|e| validation_error("collaboration", &e.to_string()))?;
@@ -63,11 +107,37 @@ impl Identity {
                 who.execution_trigger_comment_id.as_ref(),
                 64,
             ),
-            ("turn_id", who.turn_id.as_ref(), 64),
+            (
+                "turn_id",
+                who.turn_id.as_ref(),
+                if who.wait_for_reply {
+                    MANAGER_TURN_LIMIT
+                } else {
+                    64
+                },
+            ),
         ] {
             if let Some(id) = id {
                 bounded(id, 1, limit, &format!("collaboration.{field}"))?
             }
+        }
+        if who.turn_start_id.is_some() != (who.phase == Some(Phase::Terminal)) {
+            return Err(invalid("Invalid turn start reference"));
+        }
+        if let Some(id) = &who.turn_start_id {
+            bounded(id, 1, 64, "collaboration.turn_start_id")?;
+        }
+        match (&who.phase, who.turn_status.as_deref()) {
+            (Some(Phase::Start), Some("running"))
+            | (Some(Phase::Terminal), Some("completed" | "failed" | "cancelled"))
+                if who.turn_id.as_ref() == Some(&who.message_id)
+                    && !who.wait_for_reply
+                    && who.trigger_comment_id.is_none()
+                    && who.execution_trigger_comment_id.is_none() => {}
+            (Some(Phase::Terminal), _) | (_, Some(_)) => {
+                return Err(invalid("Invalid turn receipt"));
+            }
+            _ => {}
         }
         Ok(who)
     }
@@ -113,38 +183,56 @@ impl Message {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn publish(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth: &AuthConfig,
+    socketio_redis: Option<&RedisService>,
     http: &brz_http::RequestHttp<'_>,
     project_id: &str,
     item_id: &str,
     principal: DeferredFlexibleUser,
+    header: Option<&str>,
     input: &ActivityCommentCreate,
 ) -> Result<Value, FastApiError> {
     let who = Identity::decode(input.collaboration.as_ref().ok_or_else(internal_detail)?)?;
+    // Normalize legacy output once before locking the Issue, even on retry.
+    let body = who.public_body(input)?;
     let scope = CommentScope {
         project_id,
         item_id,
         project_number: parse_project_id(project_id)?,
     };
     let (saved, notifications) =
-        super::write::persist!(&state.mysql, principal, async |tx, user| {
-            write_on(tx, (state, http), &scope, user, input, &who).await
+        super::write::persist!(lookup.mysql, principal, async |tx, user| {
+            write_on(
+                tx,
+                lookup,
+                (auth, http),
+                &scope,
+                user,
+                input,
+                (&who, header),
+                &body,
+            )
+            .await
         })
         .await?;
-    crate::issue_notification::deliver(state, notifications);
-    finish_publication(state, item_id, saved).await
+    crate::issue_notification::deliver(lookup.mysql, lookup.redis, socketio_redis, notifications);
+    finish_publication(lookup.mysql, lookup.redis, socketio_redis, item_id, saved).await
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 async fn write_on(
     tx: &mut MysqlTransactionService,
-    provider: (&AppState, &brz_http::RequestHttp<'_>),
+    lookup: ResourceLookup<'_>,
+    provider: (&AuthConfig, &brz_http::RequestHttp<'_>),
     scope: &CommentScope<'_>,
     user: &wegent_identity::auth::UserRow,
     input: &ActivityCommentCreate,
-    who: &Identity,
+    (who, header): (&Identity, Option<&str>),
+    body: &CommentBody<'_>,
 ) -> Result<(Saved, Vec<Notification>), WriteError> {
-    let state = provider.0;
     let project = scope.project_id;
     let item_id = scope.item_id;
     let access = authorize_scope_on(tx, scope, user, provider).await??;
@@ -181,13 +269,23 @@ async fn write_on(
         .and_then(|v| v.0.as_object())
         .cloned()
         .unwrap_or_default();
-    let runs = CommentExecution::for_issue(tx, project, item_id).await?;
-    let dispatch = authority::dispatch(
-        state,
+    let start = if let Some(id) = &who.turn_start_id {
+        Some(publication::load_start(tx, project, item_id, id).await?)
+    } else {
+        None
+    };
+    let runs = if let Some(start) = &start {
+        CommentExecution::for_turn(tx, project, item_id, start.dispatch, start.member).await?
+    } else {
+        CommentExecution::for_issue(tx, project, item_id).await?
+    };
+    let (dispatch, answer) = authority::dispatch(
+        lookup,
+        provider.0,
         tx,
         &runs,
-        who,
-        user.id,
+        (who, header),
+        user,
         item.metadata.as_ref().map(|m| &m.0).unwrap_or(&Value::Null),
     )
     .await?;
@@ -196,7 +294,16 @@ async fn write_on(
         lit(project),
         lit(item_id)
     );
-    let author = author::resolve(state, tx, &runs, dispatch, who, &filter).await?;
+    let author = author::resolve(
+        lookup.mysql,
+        lookup.redis,
+        tx,
+        &runs,
+        dispatch,
+        who,
+        &filter,
+    )
+    .await?;
     let mentions = &input.mentions;
     if who.trigger_comment_id.is_some() && input.reply_to_comment_id.is_some() {
         return Err(invalid("Choose one Issue reply target").into());
@@ -206,26 +313,65 @@ async fn write_on(
         identity: who,
         author: &author,
         scope: &filter,
-        body: &input.body,
+        body,
         mentions,
         target: who
             .trigger_comment_id
             .as_deref()
             .or(input.reply_to_comment_id.as_deref()),
     };
-    let key = publication.key(&who.message_id);
+    if let Some(start) = start {
+        let id = publication.settle_turn(tx, start).await?;
+        return Ok((Saved::Existing { id }, Vec::new()));
+    }
     let mirror = publication.mirror(tx, &runs).await?;
+    let mut reply_meta = publication.metadata(mirror);
+    let question = if who.wait_for_reply {
+        reply_meta["wait_for_reply"] = Value::Bool(true);
+        if author.member().is_none()
+            && author.id == dispatch.execution.agent_id
+            && dispatch.origin()["manager_agent_id"] == author.id
+            && who.phase.is_none()
+        {
+            reply_meta["manager_dispatch_execution_id"] = dispatch.execution.id.into();
+            Some(dispatch)
+        } else {
+            Some(
+                author
+                    .execution
+                    .filter(|r| {
+                        member_output(&reply_meta, &publication.body.text) == Some(r.execution.id)
+                    })
+                    .ok_or_else(|| {
+                        invalid("A blocking question requires an active collaboration turn")
+                    })?,
+            )
+        }
+    } else {
+        None
+    };
+    let key = match question {
+        Some(run) if run.is_dispatch() => publication.key(&format!(
+            "manager-question:{}:{}",
+            who.turn_id.as_deref().unwrap_or_default(),
+            who.message_id
+        )),
+        Some(member) => publication.key(&format!(
+            "question:{}:{}",
+            member.execution.id, who.message_id
+        )),
+        None => publication.key(&who.message_id),
+    };
     let reply = publication.reply(tx).await?;
     if let Some(id) = publication.previous(tx, &key, &reply).await? {
         return Ok((Saved::Existing { id }, Vec::new()));
     }
     let message_id = crate::wework_auth_tokens::uuid4_hex()?;
     mentions::validate_agents(tx, project, item_id, user.id, mentions, access.external).await??;
-    let reply_meta = publication.metadata(mirror);
     publication.close_guidance(tx, &reply).await?;
     automation_journal::enqueue_on(tx, project, item_id, &message_id, true).await?;
     let external = access.external.then_some(super::external::ExternalIssue {
-        state,
+        auth: provider.0,
         http: provider.1,
         project_id: project,
         item_id,
@@ -236,8 +382,13 @@ async fn write_on(
         item_id,
         user,
         &author.name,
-        &input.body,
+        &publication.body.text,
         mentions,
+        if question.is_some() {
+            mentions::Audience::Blocking
+        } else {
+            mentions::Audience::Discussion
+        },
         reply.preview.as_deref(),
         &message_id,
         Some(&issue),
@@ -245,16 +396,70 @@ async fn write_on(
         external.as_ref(),
     )
     .await??;
+    if let Some(source) = question {
+        reply::authorize_recipients(tx, dispatch, source, &pending.recipients).await?;
+    }
     advance_content_revision(&mut metadata);
     protect_runner_binding(tx, item_id, &mut metadata).await?;
     update_item(tx, &item, item_id, &metadata, false, None, None).await?;
-    pending.advance(tx).await?;
+    pending.advance(tx, item_id).await?;
     let saved = tx
         .execute(
             publication.insert(&message_id, &key, &reply, &reply_meta),
             (),
         )
         .await?;
+    if let Some(source) = question {
+        // The outbox may still be publishing the start card. A question can
+        // anchor its own discussion in the same transaction as the assignment.
+        let thread = if reply.root_id.is_empty() {
+            &message_id
+        } else {
+            &reply.root_id
+        };
+        let question_id = saved.last_insert_id as i64;
+        reply::ask(
+            tx,
+            source,
+            (who, answer),
+            thread,
+            &message_id,
+            question_id,
+            &pending,
+        )
+        .await?;
+    }
+    // Only the authenticated member activity can attest to progress. Keep public
+    // replies unbound so Runtime deltas cannot overwrite the conversation.
+    if let Some(execution) = member_output(&reply_meta, &publication.body.text)
+        && !author.execution.is_some_and(|r| {
+            r.execution.id == execution && progress::has_output(r.origin(), execution)
+        })
+    {
+        // Lock the current attempt so a simultaneous ACK cannot be overwritten.
+        // JSON_SET re-formats the entire TEXT column and can exceed its byte limit.
+        let current: Option<(brz_mysql::Json<Value>, i64)> = tx
+            .fetch_optional(
+                "SELECT execution_payload, OCTET_LENGTH(execution_payload) FROM loop_item_executions \
+             WHERE id=? AND loop_item_id=? AND cloud_project_id=? AND runtime_task_id=? \
+             AND status IN ('claimed','running') FOR UPDATE",
+                (execution, item_id, project, who.task_id.as_str()),
+            )
+            .await?;
+        if let Some((brz_mysql::Json(mut intent), bytes)) = current
+            && !progress::has_output(&intent["origin_context"], execution)
+            && progress::can_record_output(&intent, bytes as usize)
+        {
+            intent["origin_context"]["public_output_execution_id"] = serde_json::json!(execution);
+            let encoded =
+                wegent_project_coordination::project_execution::dispatch::encode(&intent)?;
+            tx.execute(
+                "UPDATE loop_item_executions SET execution_payload=?, version=version+1 WHERE id=?",
+                (encoded, execution),
+            )
+            .await?;
+        }
+    }
     let notices = pending.flush(tx).await?;
     Ok((
         Saved::Inserted {
@@ -268,6 +473,20 @@ async fn write_on(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn terminal_receipt_requires_a_matching_native_turn_and_start() {
+        let mut receipt = json!({"device_id":"d","dispatch_id":"g","task_id":"t","message_id":"m","phase":"terminal","turn_status":"completed","turn_id":"m","turn_start_id":"root"});
+        assert!(Identity::decode(&receipt).is_ok());
+        receipt["turn_status"] = json!("running");
+        assert!(Identity::decode(&receipt).is_err());
+        receipt["turn_status"] = json!("failed");
+        receipt["turn_id"] = json!("other");
+        assert!(Identity::decode(&receipt).is_err());
+        receipt["turn_id"] = json!("m");
+        receipt["turn_start_id"] = Value::Null;
+        assert!(Identity::decode(&receipt).is_err());
+    }
+
     #[test]
     fn identity_requires_bounded_device_dispatch_and_turn_fields() {
         let mut identity = json!({"device_id":"d","dispatch_id":"g","task_id":"t","message_id":"m","phase":"start"});

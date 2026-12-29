@@ -1,8 +1,12 @@
 //! Expire offline registrations without deleting tasks, histories or cloud infrastructure.
+use crate::task_store::TaskStore;
 use anyhow::{Context, Result};
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
+use brz_redis::RedisService;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use super::*;
 
@@ -24,18 +28,17 @@ fn expired(document: &Value, now: DateTime<Utc>) -> bool {
 }
 
 pub(crate) async fn prune(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
     context: &crate::background_jobs::JobContext,
 ) -> Result<usize> {
-    let redis = state
-        .redis
-        .as_ref()
-        .context("Device retention requires authoritative online state")?;
-    let tables = state.task_store.subtask_tables();
+    let redis = redis.context("Device retention requires authoritative online state")?;
+    let tables = task_store.subtask_tables();
     let mut cursor = 0;
     let mut removed = 0;
     loop {
-        let candidates: Vec<Candidate> = state.mysql.fetch_all(
+        let candidates: Vec<Candidate> = mysql.fetch_all(
             "SELECT id,user_id FROM kinds WHERE kind='Device' AND namespace='default' AND is_active=true AND id>? ORDER BY id LIMIT 200", (cursor,)
         ).await?;
         if candidates.is_empty() {
@@ -51,7 +54,7 @@ pub(crate) async fn prune(
             };
             let result = tokio::time::timeout(
                 IDENTITY_LOCK_BODY_TIMEOUT,
-                state.mysql.with_transaction(async |tx| {
+                mysql.with_transaction(async |tx| {
                     prune_record(
                         tx,
                         redis,

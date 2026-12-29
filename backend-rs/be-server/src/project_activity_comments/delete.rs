@@ -7,7 +7,9 @@ use super::{
     repository::{lock_scope_task, mysql_literal, update_item},
     write,
 };
-use crate::state::AppState;
+use crate::config::AuthConfig;
+use brz_mysql::MysqlService;
+
 use brz_mysql::MysqlTransaction;
 use serde_json::{Value, json};
 use wegent_identity::flexible_auth::DeferredFlexibleUser;
@@ -16,7 +18,8 @@ use wegent_identity::flexible_auth::DeferredFlexibleUser;
     "/api/v1/cloud-projects/:project_id/loop-items/:item_id/activity-comments/:message_id"
 )]
 async fn delete_activity_comment(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(auth_config)] auth_config: &AuthConfig,
     #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     project_id: &str,
     item_id: &str,
@@ -24,9 +27,9 @@ async fn delete_activity_comment(
     #[auth] principal: DeferredFlexibleUser,
 ) -> Result<Value, FastApiError> {
     let number = parse_project_id(project_id)?;
-    write::persist!(&state.mysql, principal, async |tx, user| {
+    write::persist!(mysql, principal, async |tx, user| {
         let access = authorize_comments(
-            &mut &mut *tx, state, &http, number, project_id, item_id, user,
+            &mut &mut *tx, auth_config, &http, number, project_id, item_id, user,
         ).await?;
         let source = format!("activity:{message_id}");
         let check_source = match access.badges {

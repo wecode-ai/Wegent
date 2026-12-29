@@ -20,7 +20,7 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
         }
         let quoted = item_ids
             .iter()
-            .map(|id| format!("'{id}'"))
+            .map(|id| wegent_backend_persistence::sql_support::quote_sql_literal(id))
             .collect::<Vec<_>>()
             .join(", ");
         #[derive(Debug, FromMysqlRow)]

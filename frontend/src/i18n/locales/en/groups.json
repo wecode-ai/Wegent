@@ -31,7 +31,6 @@
     "actions": {
       "addMember": "Add Member",
       "removeMember": "Remove Member",
-      "updateRole": "Update Role",
       "inviteAll": "Sync All Users",
       "leave": "Leave Group",
       "transferOwnership": "Transfer Ownership",
@@ -72,7 +71,6 @@
     "manageMembers": "Manage members",
     "viewMembers": "View members",
     "deleteGroup": "Delete group",
-    "enterGroup": "Enter group",
     "targetLoading": "Loading the requested group…",
     "targetForbidden": "You do not have permission to view this group.",
     "targetMissing": "This group does not exist or has been removed.",
@@ -103,7 +101,6 @@
       "authorizations": "Authorizations"
     },
     "addUserTab": "Add User",
-    "selectUser": "Select user...",
     "selectMaintainer": "Select maintainer...",
     "username": "Username",
     "invitedBy": "Invited By",

@@ -6,11 +6,16 @@ mod provider;
 mod search;
 mod store;
 
+use crate::permissions::EntityResolvers;
 use crate::socketio_emit::{SOCKETIO_CHANNEL, emit_message};
-use crate::{auth::SessionUser, http_compat::FastApiError, state::AppState};
+use crate::task_store::TaskStore;
+use crate::{auth::SessionUser, http_compat::FastApiError};
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_redis::Redis;
+use brz_redis::RedisService;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use wegent_python_compat::json_compat::python_json_value;
 
 #[derive(serde::Deserialize)]
@@ -37,8 +42,8 @@ const IMPROVED_ANSWER_CHUNK_CHARS: usize = 30;
 const CHUNK_DELAY: std::time::Duration = std::time::Duration::from_millis(20);
 
 impl CorrectionRequest {
-    async fn emit(&self, state: &AppState, event: &str, extra: Value) {
-        let Some(redis) = state.socketio_redis.as_ref() else {
+    async fn emit(&self, socketio_redis: Option<&RedisService>, event: &str, extra: Value) {
+        let Some(redis) = socketio_redis else {
             return;
         };
         let mut data = json!({"task_id":self.task_id,"subtask_id":self.message_id});
@@ -60,7 +65,7 @@ impl CorrectionRequest {
     /// 20-code-point chunks, then `improved_answer` in 30-code-point chunks,
     /// each as `correction:chunk` with its code-point offset and a short
     /// typing pause.
-    async fn emit_result_chunks(&self, state: &AppState, result: &Value) {
+    async fn emit_result_chunks(&self, socketio_redis: Option<&RedisService>, result: &Value) {
         for (field, width) in [
             ("summary", SUMMARY_CHUNK_CHARS),
             ("improved_answer", IMPROVED_ANSWER_CHUNK_CHARS),
@@ -70,7 +75,7 @@ impl CorrectionRequest {
             };
             for (offset, content) in chunks(text, width) {
                 self.emit(
-                    state,
+                    socketio_redis,
                     "correction:chunk",
                     json!({"field":field,"content":content,"offset":offset}),
                 )
@@ -100,14 +105,19 @@ fn cached(id: i64, c: &Value) -> Value {
 }
 
 #[brz_http_server::post("/api/chat/correct")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn correct(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
     #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     #[auth] user: SessionUser,
     body: CorrectionRequest,
 ) -> Result<Value, FastApiError> {
     let uid = i64::from(user.id);
-    let message = store::load(state, &body, uid).await?;
+    let message = store::load(mysql, task_store, &body, uid).await?;
     if !body.force_retry
         && message.result["correction"]
             .as_object()
@@ -116,9 +126,9 @@ async fn correct(
         return Ok(cached(body.message_id, &message.result["correction"]));
     }
     let model = wegent_execution_preparation::resolution::resolve_session_model(
-        &state.mysql,
-        &state.entity_resolvers,
-        state.redis.as_ref(),
+        mysql,
+        resolvers,
+        redis.as_ref(),
         uid,
         &user.user_name,
         &body.correction_model_id,
@@ -137,7 +147,7 @@ async fn correct(
         uid,
         &user.user_name,
     )?;
-    let history = message.history(state, body.task_id).await?;
+    let history = message.history(mysql, body.task_id).await?;
     let protocol = crate::llm_proxy::model_config::resolve_llm_proxy_protocol(
         &body.correction_model_id,
         &config,
@@ -146,25 +156,38 @@ async fn correct(
         .as_u64()
         .unwrap_or(4096);
     body.emit(
-        state,
+        socketio_redis.as_ref(),
         "correction:start",
         json!({"correction_model":body.correction_model_id}),
     )
     .await;
     body.emit(
-        state,
+        socketio_redis.as_ref(),
         "correction:progress",
         json!({"stage":"evaluating","tool_name":null}),
     )
     .await;
-    let mut result =
-        provider::evaluate(state, http, &body, &config, protocol, max_tokens, &history).await;
-    body.emit_result_chunks(state, &result).await;
-    message
-        .save(state, &body, &config.model_id, &result)
-        .await?;
-    body.emit(state, "correction:done", json!({"result":result}))
+    let mut result = provider::evaluate(
+        socketio_redis.as_ref(),
+        http,
+        &body,
+        &config,
+        protocol,
+        max_tokens,
+        &history,
+    )
+    .await;
+    body.emit_result_chunks(socketio_redis.as_ref(), &result)
         .await;
+    message
+        .save(mysql, &body, &config.model_id, &result)
+        .await?;
+    body.emit(
+        socketio_redis.as_ref(),
+        "correction:done",
+        json!({"result":result}),
+    )
+    .await;
     result["message_id"] = json!(body.message_id);
     Ok(result)
 }

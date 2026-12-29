@@ -8,19 +8,24 @@ impl RuntimeWorkRpcHandler {
         if matches!(path.try_exists(), Ok(false)) {
             return Ok(());
         }
-        event_store::update(&path, event_store::Scope::Observers, |state| {
-            validate_observer_map(state)?;
-            let Some(rows) = state.get_mut("observers").and_then(Value::as_object_mut) else {
-                return Ok(());
-            };
-            for record in rows.values_mut().filter(|row| {
-                row["status"] != "stopped"
-                    && row["expires_at"].as_i64().unwrap_or_default() <= now_ms()
-            }) {
-                mark_stopped(record, "expired");
-            }
-            Ok(())
-        })?;
+        let now = now_ms();
+        event_store::update(
+            &path,
+            event_store::Scope::Maintenance(now, &self.store),
+            |state| {
+                validate_observer_map(state)?;
+                let Some(rows) = state.get_mut("observers").and_then(Value::as_object_mut) else {
+                    return Ok(());
+                };
+                for record in rows.values_mut().filter(|row| {
+                    row["status"] != "stopped"
+                        && row["expires_at"].as_i64().unwrap_or_default() <= now
+                }) {
+                    mark_stopped(record, "expired");
+                }
+                Ok(())
+            },
+        )?;
         if let Err(error) = self.reclaim_event_observations() {
             log_executor_event("Observation reclamation deferred", &[("code", error.code)]);
         }

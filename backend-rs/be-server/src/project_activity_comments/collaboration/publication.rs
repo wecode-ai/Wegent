@@ -2,6 +2,7 @@
 
 //! Validate the turn, reuse already published messages, and close streaming guidance.
 use super::super::{
+    CommentBody,
     automation::{ReplyContext, reply_context_on},
     repository::{mysql_literal as lit, public_reply_key, sha256_hex},
     write::WriteError,
@@ -17,12 +18,52 @@ use wegent_project_coordination::loop_item_executions::CommentExecution;
 pub(super) struct Publication<'a> {
     pub dispatch: &'a CommentExecution,
     pub identity: &'a Identity,
-    pub author: &'a Author,
+    pub author: &'a Author<'a>,
     pub scope: &'a str,
-    pub body: &'a str,
+    pub body: &'a CommentBody<'a>,
     pub mentions: &'a [Value],
     pub target: Option<&'a str>,
 }
+pub(super) struct TurnStart {
+    pub dispatch: i64,
+    pub member: Option<i64>,
+    id: i64,
+    sender: String,
+    key: String,
+    metadata: Value,
+}
+
+// Only the server-recorded execution IDs select authority rows. A client
+// reference never substitutes for dispatch, device or speaker verification.
+pub(super) async fn load_start(
+    tx: &mut impl MysqlTransaction,
+    project: &str,
+    item: &str,
+    id: &str,
+) -> Result<TurnStart, WriteError> {
+    let sql = format!(
+        "SELECT id,sender_id,client_message_id,metadata FROM project_chat_messages \
+         WHERE project_id=? AND task_id=? AND message_id=? AND sender_type='agent' \
+         AND {LIVE} FOR UPDATE"
+    );
+    let row: Option<(i64, String, String, brz_mysql::Json<Value>)> =
+        tx.fetch_optional(sql, (project, item, id)).await?;
+    let (id, sender, key, brz_mysql::Json(metadata)) =
+        row.ok_or_else(|| conflict("Missing Issue turn start"))?;
+    let dispatch = metadata["turn_dispatch_execution_id"]
+        .as_i64()
+        .filter(|_| metadata["collaboration_turn_start"] == true)
+        .ok_or_else(|| conflict("Missing Issue turn binding"))?;
+    Ok(TurnStart {
+        dispatch,
+        member: metadata["turn_member_execution_id"].as_i64(),
+        id,
+        sender,
+        key,
+        metadata,
+    })
+}
+
 fn status_key() -> String {
     let field =
         r#"JSON_EXTRACT(project_chat_messages.metadata, '$.\"collaboration_public_reply_key\"')"#;
@@ -41,20 +82,37 @@ async fn first(
         .await
         .map_err(WriteError::from)
 }
+fn matches_decision(row: &Message, body: &CommentBody<'_>) -> bool {
+    let Some(digest) = row.meta()["collaboration_output_sha256"].as_str() else {
+        return body.decision_digest().is_none() && row.content == body.normalized;
+    };
+    body.decision_digest() == Some(digest)
+        && (row.content == body.text
+            || wegent_protocol::collaboration::activity_preview(&row.content) == body.text)
+}
+
 fn verify(
     row: &Message,
     key: &str,
-    body: &str,
+    body: &CommentBody<'_>,
     mentions: &[Value],
     target: &str,
     explicit: bool,
 ) -> Result<(), FastApiError> {
-    if row.content != body {
+    let alias = row.meta()["collaboration_public_reply_key"] == key;
+    // Existing, non-summarized comments still require an exact body match.
+    let matches = if alias {
+        matches_decision(row, body)
+    } else if let Some(digest) = row.meta()["collaboration_output_sha256"].as_str() {
+        body.digest.as_deref() == Some(digest) && row.content == body.text
+    } else {
+        row.content == body.original
+    };
+    if !matches {
         return Err(conflict(
             "The public message identity already has different content",
         ));
     }
-    let alias = row.meta()["collaboration_public_reply_key"] == key;
     let expected = if alias && !explicit { "" } else { target };
     if row.reply != expected {
         return Err(conflict(
@@ -128,6 +186,41 @@ impl Publication<'_> {
         let found = first(tx, &filter).await?;
         Ok(found.map(|m| m.message_id).or_else(fallback))
     }
+    // The Issue lock serializes this transition with starts, duplicates and late replies.
+    pub(super) async fn settle_turn(
+        &self,
+        tx: &mut impl MysqlTransaction,
+        start: TurnStart,
+    ) -> Result<i64, WriteError> {
+        let who = self.identity;
+        let status = who
+            .turn_status
+            .as_deref()
+            .ok_or_else(|| invalid("Missing turn outcome"))?;
+        let meta = &start.metadata;
+        if start.sender != self.author.id
+            || start.key != self.key(&who.message_id)
+            || meta["dispatch_id"] != who.dispatch_id
+            || self.target.is_some()
+            || !self.mentions.is_empty()
+        {
+            return Err(conflict("Turn receipt does not match the original dispatch").into());
+        }
+        match meta["collaboration_turn_status"].as_str() {
+            Some(previous) if previous == status => return Ok(start.id),
+            Some("running") => {}
+            _ => return Err(conflict("Invalid Issue turn transition").into()),
+        }
+        // The start has no stream revision. Its single terminal revision wins
+        // over a stale start even when both timestamps have the same precision.
+        tx.execute(
+            "UPDATE project_chat_messages SET metadata=JSON_SET(metadata,\
+             '$.collaboration_turn_status',?,'$.runtime_event_sequence','1'), updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",
+            (status, start.id),
+        ).await?;
+        Ok(start.id)
+    }
+
     pub async fn reply(&self, tx: &mut impl MysqlTransaction) -> Result<ReplyContext, WriteError> {
         let who = self.identity;
         let mut target = self.target.map(str::to_owned);
@@ -186,7 +279,8 @@ impl Publication<'_> {
             )?;
             return Ok(Some(row.id));
         }
-        if self.author.member().is_some() {
+        // A question has its own retry key and can never mirror a status decision.
+        if self.identity.wait_for_reply || self.author.member().is_some() {
             return Ok(None);
         }
         let filter = format!(
@@ -197,7 +291,7 @@ impl Publication<'_> {
             verify(
                 &row,
                 key,
-                self.body.trim(),
+                self.body,
                 self.mentions,
                 &reply.message_id,
                 self.target.is_some(),
@@ -210,6 +304,19 @@ impl Publication<'_> {
         {
             return Ok(None);
         }
+        // A large decision was stored as a preview. Match the original
+        // digest, never a shared prefix or a case-insensitive SQL match.
+        let content = if let Some(digest) = self.body.decision_digest() {
+            format!(
+                "project_chat_messages.metadata->>'$.collaboration_output_sha256' = {}",
+                lit(digest)
+            )
+        } else {
+            format!(
+                "project_chat_messages.content = {} AND project_chat_messages.metadata->>'$.collaboration_output_sha256' IS NULL",
+                lit(self.body.normalized)
+            )
+        };
         let boundary = self
             .author
             .activity
@@ -218,17 +325,19 @@ impl Publication<'_> {
             .unwrap_or_default();
         let filter = format!(
             "{filter} AND project_chat_messages.runtime_task_id = {} AND \
-             project_chat_messages.content = {} AND {LIVE} AND {} IS NULL AND \
+             {content} AND {LIVE} AND {} IS NULL AND \
              JSON_UNQUOTE(JSON_EXTRACT(project_chat_messages.metadata, '$.activity_type')) = \
              'manager_status_comment' AND JSON_UNQUOTE(JSON_EXTRACT(project_chat_messages.metadata, \
              '$.dispatch_id')) = {}{boundary} ORDER BY project_chat_messages.id DESC",
             lit(&self.identity.task_id),
-            lit(self.body.trim()),
             status_key(),
             lit(&self.identity.dispatch_id)
         );
         let status = first(tx, &filter).await?;
         let Some(row) = status else { return Ok(None) };
+        if !matches_decision(&row, self.body) {
+            return Ok(None);
+        }
         let mut meta = row.meta().clone();
         meta["collaboration_public_reply_key"] = json!(key);
         tx.execute(
@@ -244,7 +353,15 @@ impl Publication<'_> {
         Ok(Some(row.id))
     }
     pub fn metadata(&self, mirror: Option<String>) -> Value {
-        metadata(self.identity, self.author, self.mentions, mirror)
+        let mut meta = metadata(self.identity, self.author, self.mentions, mirror);
+        if self.identity.turn_status.is_some() && self.identity.phase == Some(Phase::Start) {
+            meta["turn_dispatch_execution_id"] = json!(self.dispatch.execution.id);
+            if let Some(run) = self.author.execution {
+                meta["turn_member_execution_id"] = json!(run.execution.id);
+            }
+        }
+        self.body.record_digest(&mut meta);
+        meta
     }
 
     pub async fn close_guidance(
@@ -299,7 +416,7 @@ impl Publication<'_> {
             lit(&row.cloud_project_id),
             lit(&row.loop_item_id),
             lit(&self.author.name),
-            lit(self.body),
+            lit(&self.body.text),
             lit(&python_json_value(meta)),
             lit(root),
             lit(&sha256_hex(format!("message\0{id}").as_bytes()))
@@ -309,7 +426,7 @@ impl Publication<'_> {
 
 fn metadata(
     identity: &Identity,
-    author: &Author,
+    author: &Author<'_>,
     mentions: &[Value],
     mirror: Option<String>,
 ) -> Value {
@@ -318,7 +435,12 @@ fn metadata(
         meta["mentions"] = json!(mentions)
     }
     if identity.phase == Some(Phase::Start) {
-        meta["collaboration_turn_start"] = json!(true)
+        meta["collaboration_turn_start"] = json!(true);
+        if identity.turn_status.is_some() {
+            meta["collaboration_turn_status"] = json!("running");
+        }
+    } else if identity.phase == Some(Phase::Output) {
+        meta["collaboration_turn_output"] = json!(true)
     }
     if let Some(id) = mirror {
         meta["collaboration_execution_activity_id"] = json!(id)
@@ -337,21 +459,157 @@ fn metadata(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_output_is_bounded_without_losing_retry_identity() {
+        let identity = Identity::decode(&json!({
+            "device_id":"d","task_id":"t","dispatch_id":"g","message_id":"m","phase":"output"
+        }))
+        .unwrap();
+        let mut input = crate::project_activity_comments::decode_body(json!({
+            "body":format!("定位完成\n{}甲", "证据".repeat(12000))
+        }))
+        .unwrap();
+        let body = identity.public_body(&input).unwrap();
+        assert!(body.original.len() > usize::from(u16::MAX));
+        assert_eq!(body.text, "定位完成…");
+        let mut meta = json!({});
+        body.record_digest(&mut meta);
+        let mut row = Message {
+            content: body.text.to_string(),
+            metadata: Some(brz_mysql::Json(meta)),
+            ..Default::default()
+        };
+        assert!(verify(&row, "key", &body, &[], "", false).is_ok());
+        let spaced = format!(" \n{}\n", input.body);
+        let repeated = CommentBody::prepare(&spaced, true).unwrap();
+        assert!(verify(&row, "key", &repeated, &[], "", false).is_err());
+        row.metadata.as_mut().unwrap().0["collaboration_public_reply_key"] = json!("key");
+        assert!(verify(&row, "key", &repeated, &[], "", false).is_ok());
+        input.body.pop();
+        input.body.push('乙');
+        assert_eq!(identity.public_body(&input).unwrap().text, row.content);
+        assert!(
+            verify(
+                &row,
+                "key",
+                &identity.public_body(&input).unwrap(),
+                &[],
+                "",
+                false
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn executor_preview_requires_matching_decision_text_and_full_digest() {
+        let exact = "a".repeat(500);
+        let spaced = format!(" {exact}\n");
+        let row = Message {
+            content: exact,
+            ..Default::default()
+        };
+        assert!(matches_decision(
+            &row,
+            &CommentBody::prepare(&spaced, true).unwrap()
+        ));
+        for n in [600, 24000] {
+            let full = format!("结论\n{}", "证".repeat(n));
+            let decision = CommentBody::decision(&full, true).unwrap();
+            let mut meta = json!({"collaboration_public_reply_key":"key"});
+            decision.record_digest(&mut meta);
+            let row = Message {
+                content: decision.text.to_string(),
+                metadata: Some(brz_mysql::Json(meta)),
+                ..Default::default()
+            };
+            let mut identity = Identity::decode(&json!({
+                "device_id":"d","task_id":"t","dispatch_id":"g","message_id":"m",
+                "phase":"output","output_sha256":sha256_hex(full.as_bytes())
+            }))
+            .unwrap();
+            let mut input =
+                crate::project_activity_comments::decode_body(json!({"body":"结论…"})).unwrap();
+            let check =
+                |who: &Identity,
+                 input: &crate::project_activity_comments::ActivityCommentCreate| {
+                    verify(
+                        &row,
+                        "key",
+                        &who.public_body(input).unwrap(),
+                        &[],
+                        "",
+                        false,
+                    )
+                    .is_ok()
+                };
+            assert!(check(&identity, &input));
+            input.body = "其他…".into();
+            assert!(!check(&identity, &input));
+            input.body = "结论…".into();
+            identity.output_sha256 = Some(sha256_hex(format!("{full}2").as_bytes()));
+            assert!(!check(&identity, &input));
+            identity.wait_for_reply = true;
+            assert!(identity.public_body(&input).is_err());
+        }
+    }
+
+    #[test]
+    fn explicit_questions_and_replies_are_not_automatic_reports() {
+        let source = json!({
+            "device_id":"d","task_id":"t","dispatch_id":"g","message_id":"m","phase":"output"
+        });
+        let mut input =
+            crate::project_activity_comments::decode_body(json!({"body":"长".repeat(600)}))
+                .unwrap();
+        for (field, value) in [
+            ("phase", Value::Null),
+            ("wait_for_reply", json!(true)),
+            ("trigger_comment_id", json!("question")),
+            ("execution_trigger_comment_id", json!("guidance")),
+        ] {
+            let mut target = source.clone();
+            target[field] = value;
+            let identity = Identity::decode(&target).unwrap();
+            assert_eq!(identity.public_body(&input).unwrap().text, input.body);
+        }
+        let identity = Identity::decode(&source).unwrap();
+        input.reply_to_comment_id = Some("question".into());
+        assert_eq!(identity.public_body(&input).unwrap().text, input.body);
+        input.reply_to_comment_id = None;
+        input
+            .mentions
+            .push(json!({"type":"user","id":"9","label":"dev"}));
+        assert_eq!(identity.public_body(&input).unwrap().text, input.body);
+    }
+
     #[test]
     fn retries_compare_body_mentions_and_explicit_target() {
+        let answer = CommentBody::prepare("answer", false).unwrap();
         let mut row = Message {
             content: "answer".into(),
             ..Default::default()
         };
-        assert!(verify(&row, "key", "answer", &[], "", false).is_ok());
-        assert!(verify(&row, "key", "other", &[], "", false).is_err());
-        assert!(verify(&row, "key", "answer", &[json!({"type":"user"})], "", false).is_err());
-        assert!(verify(&row, "key", "answer", &[], "start", false).is_err());
+        assert!(verify(&row, "key", &answer, &[], "", false).is_ok());
+        assert!(
+            verify(
+                &row,
+                "key",
+                &CommentBody::prepare("other", false).unwrap(),
+                &[],
+                "",
+                false
+            )
+            .is_err()
+        );
+        assert!(verify(&row, "key", &answer, &[json!({"type":"user"})], "", false).is_err());
+        assert!(verify(&row, "key", &answer, &[], "start", false).is_err());
         row.metadata = Some(brz_mysql::Json(
             json!({"collaboration_public_reply_key":"key"}),
         ));
-        assert!(verify(&row, "key", "answer", &[], "start", false).is_ok());
-        assert!(verify(&row, "key", "answer", &[], "start", true).is_err());
+        assert!(verify(&row, "key", &answer, &[], "start", false).is_ok());
+        assert!(verify(&row, "key", &answer, &[], "start", true).is_err());
     }
 
     #[test]
@@ -365,6 +623,7 @@ mod tests {
             id: "agent".into(),
             name: "Display".into(),
             activity: None,
+            execution: None,
         };
         let manager = metadata(&identity, &author, &[], None);
         assert_eq!(manager["manager_runtime_task_id"], "session");

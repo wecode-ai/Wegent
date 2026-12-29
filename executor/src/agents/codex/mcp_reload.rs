@@ -29,6 +29,7 @@ pub(super) fn thread_context_configuration(params: &Value) -> Map<String, Value>
             .map(|(key, value)| (key.clone(), value.clone())),
     );
     for key in [
+        "web_search",
         "features.multi_agent",
         "features.multi_agent_v2",
         "features.multi_agent_v2.root_agent_usage_hint_text",
@@ -55,6 +56,11 @@ pub(super) fn thread_context_configuration(params: &Value) -> Map<String, Value>
         (
             "taskShellIdentity.sha256",
             "shell_environment_policy.set.AUTH_TOKEN",
+        ),
+        // An already loaded thread ignores new shell overrides on resume.
+        (
+            "pluginBrokerIdentity.sha256",
+            "shell_environment_policy.set.WEGENT_PLUGIN_AUTH_BROKER_TOKEN",
         ),
     ] {
         if let Some(token) = params["config"][config_key].as_str() {
@@ -187,6 +193,10 @@ pub(super) fn thread_reload_decision_fields(
         (
             "runtime_shell_identity_changed",
             changed("runtimeShellIdentity.sha256").to_string(),
+        ),
+        (
+            "plugin_broker_identity_changed",
+            changed("pluginBrokerIdentity.sha256").to_string(),
         ),
         (
             "task_shell_identity_changed",
@@ -497,8 +507,16 @@ mod tests {
 
     #[test]
     fn runtime_shell_identity_changes_reload_the_same_resume_thread() {
+        for config_key in [
+            "shell_environment_policy.set.WEGENT_RUNTIME_AUTH_TOKEN",
+            "shell_environment_policy.set.WEGENT_PLUGIN_AUTH_BROKER_TOKEN",
+        ] {
+            assert_shell_identity_reload(config_key);
+        }
+    }
+
+    fn assert_shell_identity_reload(config_key: &str) {
         let thread_id = "thread-1";
-        let config_key = "shell_environment_policy.set.WEGENT_RUNTIME_AUTH_TOKEN";
         let request = ExecutionRequest::default();
         let params = json!({"threadId": thread_id, "config": {}});
         let mut loaded = thread_context_configuration(&params);
@@ -797,7 +815,14 @@ mod tests {
             json!({"name":"OpenAI","requires_openai_auth":true});
         let mut different_provider = params.clone();
         different_provider["modelProvider"] = json!("another");
-        for desired in [native, different_provider, json!({"threadId":"thread-1"})] {
+        let mut search_disabled = params.clone();
+        search_disabled["config"]["web_search"] = json!("disabled");
+        for desired in [
+            native,
+            different_provider,
+            search_disabled,
+            json!({"threadId":"thread-1"}),
+        ] {
             let plan = CodexThreadPlan {
                 start: CodexThreadStart::Request {
                     operation: "thread/resume",

@@ -10,7 +10,7 @@ import {
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronDown } from 'lucide-react'
 import { useId, useState } from 'react'
-import { StandInReplyAuthorization } from './StandInReplyAuthorization'
+import { type ReplySource, StandInReplyAuthorization } from './StandInReplyAuthorization'
 
 const processingModes = ['manual', 'collect', 'immediate'] as const
 
@@ -31,7 +31,7 @@ export function StandInProcessingSettings({
     name: string
     testId: string
     policy: StandInHandlingPolicy
-    outbound?: boolean | 'email'
+    outbound?: ReplySource
     onChange(policy: StandInHandlingPolicy): void
   }[]
   disabled: boolean
@@ -194,7 +194,7 @@ export function StandInProcessingSettings({
                   policy={row.policy}
                   disabled={disabled}
                   testId={row.testId}
-                  email={row.outbound === 'email'}
+                  source={row.outbound}
                   onChange={row.onChange}
                 />
               )}

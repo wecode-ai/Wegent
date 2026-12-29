@@ -67,8 +67,9 @@ import {
 import { findMarketplaceItemForInstalled } from '@/components/plugins/findMarketplaceItemForInstalled'
 import { ownedPersonalPluginSourceKey } from './workspace/personalPluginCloudInstall'
 
-export type PluginManagementTab = 'codex' | 'core-dsh' | 'marketplaces'
+export type PluginManagementTab = 'codex' | 'core-dsh' | 'managed' | 'mcp' | 'marketplaces'
 interface SourceOptions {
+  initialTab?: PluginManagementTab
   cacheKey: string
   knownDeviceId: string
   localPluginApi: RuntimeLocalPluginApi
@@ -154,6 +155,7 @@ const EMPTY_MARKETPLACE: PluginMarketplaceItem[] = []
 
 /** One Backend/account/device inventory owns selection and pending management operations. */
 export function createPluginManagementSource({
+  initialTab = 'codex',
   cacheKey,
   knownDeviceId,
   localPluginApi,
@@ -161,14 +163,15 @@ export function createPluginManagementSource({
   cloudAvailable,
 }: SourceOptions) {
   const epoch = getPluginMarketplaceAccountEpoch()
-  const cached = getPluginMarketplaceCache(cacheKey)
+  const usesInventory = (tab: PluginManagementTab) => tab === 'codex' || tab === 'marketplaces'
+  const cached = usesInventory(initialTab) ? getPluginMarketplaceCache(cacheKey) : null
   let inventory = knownDeviceId && cached?.deviceId !== knownDeviceId ? null : cached
   let loading = !hasLoadedPluginInventory(inventory)
   let state: PluginManagementState = {
     pendingUninstall: null,
     uninstallingPluginIds: new Set(),
     pluginOperationNotice: null,
-    activeTab: 'codex',
+    activeTab: initialTab,
     updatingPluginId: null,
     checkingMarketplaces: new Set(),
     gitMarketplaceVersions: new Map(),
@@ -185,6 +188,7 @@ export function createPluginManagementSource({
   const overlays = new Map<string, SettingsOverlay>()
   const listeners = new Set<() => void>()
   let stopInventory: (() => void) | null = null
+  let localCodex = true
   let generation = 0
   let publishedRead = 0
   let observationGeneration = 0
@@ -270,12 +274,13 @@ export function createPluginManagementSource({
     return () => observed() && version === generation && profileIsCurrent() && scope()
   }
   async function refreshPublishedMarketplace(deviceId: string) {
-    if (!cloudAvailable || !deviceId || state.activeTab !== 'codex') return
+    if (!localCodex || !cloudAvailable || !deviceId || state.activeTab !== 'codex') return
     const request = ++publishedRead
     const version = generation
     const isCurrent = () =>
       observed() &&
       version === generation &&
+      localCodex &&
       request === publishedRead &&
       profileIsCurrent() &&
       getSnapshot().currentDeviceId === deviceId
@@ -312,7 +317,7 @@ export function createPluginManagementSource({
         deviceId: knownDeviceId,
         // The shared cache can paint first, but another client can change native membership.
         readLocal: () => localPluginApi.listInstalledPlugins({ refresh: true }),
-        readCloud: deviceId => cloudPluginApi.listInstalledPlugins(deviceId),
+        readCloud: cloudAvailable ? cloudPluginApi.listInstalledPlugins : undefined,
         isCurrent,
       })
     } catch (error) {
@@ -728,6 +733,68 @@ export function createPluginManagementSource({
     }
   }
 
+  // Start once, on the first tab that needs plugin data. Keep in-flight mutations
+  // and their subscriptions alive across subsequent tab switches.
+  function observeInventory() {
+    if (stopInventory || !observed() || !usesInventory(state.activeTab)) return
+    if (state.activeTab === 'codex' && !localCodex) return
+    generation += 1
+    stopInventory = subscribePluginMarketplaceCache(next => {
+      if (!next) {
+        inventory = null
+        pendingUninstallOwner = null
+        overlays.clear()
+        overlayRevision += 1
+        state = {
+          ...state,
+          pendingUninstall: null,
+          pluginOperationNotice: null,
+          uninstallingPluginIds: new Set(),
+          updatingPluginId: null,
+          checkingMarketplaces: new Set(),
+          gitMarketplaceVersions: new Map(),
+          publishedMarketplaceItems: [],
+        }
+        loading = false
+        publish()
+        return
+      }
+      if (next.cacheKey !== cacheKey || (knownDeviceId && next.deviceId !== knownDeviceId)) return
+      if (inventory && inventory.deviceId !== next.deviceId) {
+        pendingUninstallOwner = null
+        overlays.clear()
+        overlayRevision += 1
+        state = {
+          ...state,
+          pendingUninstall: null,
+          pluginOperationNotice: null,
+          uninstallingPluginIds: new Set(),
+          updatingPluginId: null,
+          checkingMarketplaces: new Set(),
+          gitMarketplaceVersions: new Map(),
+          publishedMarketplaceItems: [],
+        }
+      }
+      for (const [field, overlay] of overlays)
+        if (overlay.rollback) {
+          overlays.delete(field)
+          overlayRevision += 1
+        }
+      const previousDeviceId = getSnapshot().currentDeviceId
+      inventory = next
+      if (hasLoadedPluginInventory(next)) loading = false
+      publish()
+      if (getSnapshot().currentDeviceId !== previousDeviceId)
+        void refreshPublishedMarketplace(next.deviceId)
+    })
+    const current = getPluginMarketplaceCache(cacheKey)
+    inventory = knownDeviceId && current?.deviceId !== knownDeviceId ? null : current
+    loading = !hasLoadedPluginInventory(inventory)
+    projection = null
+    scheduleNotice()
+    void refresh()
+  }
+
   return {
     getSnapshot,
     preparePublishedPluginUpdate,
@@ -782,7 +849,9 @@ export function createPluginManagementSource({
     setActiveTab(tab: PluginManagementTab) {
       if (tab === state.activeTab) return
       set('activeTab', tab)
-      if (tab === 'codex') void refreshPublishedMarketplace(getSnapshot().currentDeviceId)
+      if (!stopInventory) observeInventory()
+      else if (tab === 'codex' && localCodex)
+        void refreshPublishedMarketplace(getSnapshot().currentDeviceId)
     },
     toggleInstalledPlugin: (id: string | number) => {
       const plugin = getSnapshot().installedPlugins.find(item => String(item.id) === String(id))
@@ -803,69 +872,18 @@ export function createPluginManagementSource({
       uninstallInstalledPlugin(pending.id, pending.name)
     },
     copyMarketplacePlugin,
-    observe(nextTranslate: TFunction<'common'>) {
+    observe(nextTranslate: TFunction<'common'>, observeLocalCodex: boolean) {
       return {
         subscribe(listener: () => void) {
+          const returningToLocal = !localCodex && observeLocalCodex
+          if (localCodex && !observeLocalCodex) publishedRead += 1
+          localCodex = observeLocalCodex
           translate = nextTranslate
           const version = ++observationGeneration
           listeners.add(listener)
-          if (!stopInventory) {
-            generation += 1
-            stopInventory = subscribePluginMarketplaceCache(next => {
-              if (!next) {
-                inventory = null
-                pendingUninstallOwner = null
-                overlays.clear()
-                overlayRevision += 1
-                state = {
-                  ...state,
-                  pendingUninstall: null,
-                  pluginOperationNotice: null,
-                  uninstallingPluginIds: new Set(),
-                  updatingPluginId: null,
-                  checkingMarketplaces: new Set(),
-                  gitMarketplaceVersions: new Map(),
-                  publishedMarketplaceItems: [],
-                }
-                loading = false
-                publish()
-                return
-              }
-              if (next.cacheKey !== cacheKey || (knownDeviceId && next.deviceId !== knownDeviceId))
-                return
-              if (inventory && inventory.deviceId !== next.deviceId) {
-                pendingUninstallOwner = null
-                overlays.clear()
-                overlayRevision += 1
-                state = {
-                  ...state,
-                  pendingUninstall: null,
-                  pluginOperationNotice: null,
-                  uninstallingPluginIds: new Set(),
-                  updatingPluginId: null,
-                  checkingMarketplaces: new Set(),
-                  gitMarketplaceVersions: new Map(),
-                  publishedMarketplaceItems: [],
-                }
-              }
-              for (const [field, overlay] of overlays)
-                if (overlay.rollback) {
-                  overlays.delete(field)
-                  overlayRevision += 1
-                }
-              const previousDeviceId = getSnapshot().currentDeviceId
-              inventory = next
-              if (hasLoadedPluginInventory(next)) loading = false
-              publish()
-              if (getSnapshot().currentDeviceId !== previousDeviceId)
-                void refreshPublishedMarketplace(next.deviceId)
-            })
-            const current = getPluginMarketplaceCache(cacheKey)
-            inventory = knownDeviceId && current?.deviceId !== knownDeviceId ? null : current
-            projection = null
-            scheduleNotice()
-            void refresh()
-          }
+          if (stopInventory && returningToLocal)
+            void refreshPublishedMarketplace(getSnapshot().currentDeviceId)
+          else observeInventory()
           return () => {
             listeners.delete(listener)
             if (!listeners.size)

@@ -1,3 +1,4 @@
+import { defaultSubagentAvatarStyle } from '@wegent/collaboration/conversation/avatars'
 import type { AppearanceConfig, WorkbenchBackgroundConfig } from './types'
 import { DEFAULT_UI_THEME_ID, defaultThemeAppearance } from '@wegent/collaboration/theme'
 export { DEFAULT_ACCENT_COLOR, lightPalette, darkPalette } from '@wegent/collaboration/theme'
@@ -18,6 +19,7 @@ export const defaultAppearance: AppearanceConfig = {
   darkThemeId: DEFAULT_UI_THEME_ID,
   themeOverrides: { light: {}, dark: {} },
   mode: 'system',
+  subagentAvatar: defaultSubagentAvatarStyle,
   sidebarTranslucent: true,
   backgroundImagePath: null,
   separateBackgroundsByTheme: false,

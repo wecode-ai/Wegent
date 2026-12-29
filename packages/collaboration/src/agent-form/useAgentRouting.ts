@@ -300,6 +300,7 @@ export function useAgentRouting(
     modelPolicy,
     models,
     modelsByKey,
+    cloudCatalogModels: cloudCatalog.data ?? EMPTY_MODELS,
     cloudModels,
     loading,
     environmentLoading,

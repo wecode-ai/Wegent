@@ -34,6 +34,9 @@ fn set_with_expiry(seconds: u64) -> SetOptions {
 /// The `cache_manager` surface the providers use.
 #[async_trait]
 pub(crate) trait RepositoryCache: Send + Sync {
+    /// Return the number of keys actually deleted by DEL.
+    async fn delete(&self, key: &str) -> brz_redis::RedisResult<i64>;
+
     /// `cache_manager.get`: the raw stored bytes, `None` for a missing key or a
     /// swallowed read error.
     async fn get(&self, key: &str) -> Option<Vec<u8>>;
@@ -58,6 +61,13 @@ pub(crate) struct RedisRepositoryCache {
 
 #[async_trait]
 impl RepositoryCache for RedisRepositoryCache {
+    async fn delete(&self, key: &str) -> brz_redis::RedisResult<i64> {
+        match &self.redis {
+            Some(redis) => redis.del(key).await,
+            None => Ok(0),
+        }
+    }
+
     async fn get(&self, key: &str) -> Option<Vec<u8>> {
         let redis = self.redis.as_ref()?;
         match redis.get::<_, RedisBytes>(key).await {

@@ -30,6 +30,141 @@ async function setup(t) {
   })
   return { dir, store, binding }
 }
+test('browser POST rechecks grants, binds form fields, and never repeats an uncertain write', async t => {
+  const { dir, store, binding } = await setup(t)
+  const post = {
+    kind: 'browserPost',
+    id: 'label',
+    sourceId: 'catalog',
+    path: '/labels',
+    encoding: 'form',
+    account: { selector: '#current', fromBinding: 'account' },
+    fields: {
+      tags: { type: 'string', required: true, array: 'brackets' },
+      desk: { fromBinding: 'deskId' },
+    },
+    resultFields: ['code', 'data.length'],
+  }
+  const definition = {
+    ...binding.definition,
+    sources: [
+      { kind: 'browser', id: 'catalog', access: 'site', url: 'https://catalog.example/list' },
+    ],
+    actions: [post],
+  }
+  const save = {
+    op: 'save',
+    id,
+    revision: binding.revision,
+    definition,
+    postValues: { account: 'operator', deskId: 'A' },
+    automatic: ['label'],
+  }
+  for (const change of [
+    { path: '//other.example/post' },
+    { path: '/x/../write' },
+    { review: 'required' },
+    { sourceId: 'missing' },
+    { resultFields: ['token.length'] },
+    { resultFields: ['data.id'] },
+  ]) {
+    await assert.rejects(
+      store.mutate({ ...save, definition: { ...definition, actions: [{ ...post, ...change }] } }),
+      /permission/
+    )
+  }
+  const { revision } = await store.mutate(save)
+  const proposal = (key, body = { tags: ['A&B', 'C +'], desk: 'A' }) => ({
+    id,
+    revision,
+    payload: {
+      id: 'label',
+      integration: id,
+      key,
+      body,
+      eventId: hash([scope, id, 'browserPost', 'label', key]),
+    },
+  })
+  let sent = 0
+  const send = async request => {
+    sent++
+    assert.equal(request.payload, 'tags%5B%5D=A%26B&tags%5B%5D=C+%2B&desk=A')
+    assert.equal(request.account.expected, 'operator')
+    assert.deepEqual(request.resultFields, ['code', 'data.length'])
+    return { result: { httpStatus: 200, fields: { code: 0 } } }
+  }
+  const ordinary = () => assert.fail('Browser grants must not use ordinary URL delivery')
+  for (const body of [
+    { tags: ['x'], desk: 'B' },
+    { tags: ['x'], desk: 'A', extra: true },
+    { tags: [1], desk: 'A' },
+  ]) {
+    await assert.rejects(store.deliver(proposal('x', body), ordinary, send), /permission/)
+  }
+  await store.checkpoint({ id, revision, begin: { mode: 'sync', at: 1, outcome: 'started' } })
+  const first = proposal('one')
+  await assert.rejects(store.deliver(first, ordinary), /deviceCapability/)
+  await assert.rejects(
+    store.deliver(first, ordinary, async () => ({ notSent: true, error: 'browserAccount' })),
+    /browserAccount/
+  )
+  assert.equal(await store.receiptStatus(first), 'none')
+  await Promise.all([store.deliver(first, ordinary, send), store.deliver(first, ordinary, send)])
+  assert.equal(sent, 1)
+  assert.deepEqual(await store.postResult(first), {
+    status: 'sent',
+    httpStatus: 200,
+    fields: { code: 0 },
+  })
+  await assert.rejects(
+    store.deliver(proposal('one', { tags: ['B'], desk: 'A' }), ordinary, send),
+    /conflict/
+  )
+  const lost = proposal('two')
+  await assert.rejects(
+    store.deliver(lost, ordinary, async () => {
+      throw new Error('lost')
+    }),
+    /lost/
+  )
+  const reopened = projectStorage(dir, scope)
+  assert.deepEqual(await reopened.postResult(lost), { status: 'pending' })
+  await assert.rejects(reopened.deliver(lost, ordinary, send), /unconfirmed/)
+  await assert.rejects(
+    reopened.deliver({ ...lost, reviewed: 'pending' }, ordinary, send),
+    /unconfirmed/
+  )
+  assert.equal(sent, 1)
+  const manual = await store.mutate({
+    ...save,
+    revision,
+    automatic: [],
+    definition: { ...definition, actions: [{ ...post, encoding: 'json', review: 'required' }] },
+  })
+  const previous = { ...first, revision: manual.revision }
+  await assert.rejects(store.postResult(previous), /conflict/)
+  await assert.rejects(
+    store.receipts({
+      ...previous,
+      events: [{ eventId: first.payload.eventId, digest: hash(first.payload.body) }],
+    }),
+    /conflict/
+  )
+  const third = { ...proposal('three'), revision: manual.revision }
+  await assert.rejects(store.deliver(third, ordinary, send), /permission/)
+  await assert.rejects(store.deliver({ ...third, reviewed: 'ready' }, ordinary, send), /permission/)
+  await store.checkpoint({
+    id,
+    revision: manual.revision,
+    begin: { mode: 'confirm', at: 2, outcome: 'started' },
+  })
+  await store.deliver({ ...third, reviewed: 'ready' }, ordinary, async request => {
+    assert.deepEqual(JSON.parse(request.payload), third.payload.body)
+    return { result: { httpStatus: 200, fields: { code: 1 } } }
+  })
+  await assert.rejects(store.deliver(first, ordinary, send), /changed/)
+})
+
 test('program pages stay scoped and only selected headers are read on return', async t => {
   const { dir, store, binding } = await setup(t)
   const ids = Array.from({ length: 24 }, (_, index) => 'orders' + index)

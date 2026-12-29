@@ -86,6 +86,7 @@ export function ResourceCatalogPage({
   onCreateAgent,
   onCreateDevice,
   onCreateTeam,
+  agentInstances,
   onDelegateAgent,
   onInviteAgent,
   onDeleteAgent,
@@ -127,7 +128,8 @@ export function ResourceCatalogPage({
   onCreateAgent?(): void
   onCreateDevice(source: ResourceSource, workspaceId?: string): void
   onCreateTeam(workspaceId: string): void
-  onDelegateAgent?(agent: CollaborationOwnedAgent): void
+  agentInstances?: CollaborationPlatformHostAdapter['agentInstances']
+  onDelegateAgent?(agent: CollaborationOwnedAgent, instanceId?: string): void
   onInviteAgent?(agent: CollaborationOwnedAgent): void
   onDeleteAgent(agent: CollaborationOwnedAgent): Promise<void>
   onDeleteTeam(group: CollaborationGroup): Promise<void>
@@ -360,6 +362,7 @@ export function ResourceCatalogPage({
             ) : undefined
           }
           onCreate={createAgent}
+          agentInstances={agentInstances}
           onDelegateAgent={onDelegateAgent}
           onInviteAgent={onInviteAgent}
           onManage={agent => onManageResource('agents', agent.id, agent.location ?? 'cloud')}

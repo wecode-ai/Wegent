@@ -533,10 +533,9 @@ class KnowledgeService:
         """Resolve the task a user subtask belongs to, for task-scoped reads."""
         if user_subtask_id is None:
             return None
-        from app.stores.tasks import subtask_store
+        from app.ipc.tasks import parent
 
-        subtask = subtask_store.get_basic_by_id(db, subtask_id=user_subtask_id)
-        return int(subtask.task_id) if subtask is not None else None
+        return parent(user_subtask_id)
 
     @staticmethod
     def resolve_read_user_for_knowledge_base(
@@ -557,16 +556,9 @@ class KnowledgeService:
         ):
             return user
 
-        from app.services.chat.task_default_knowledge_bases import (
-            resolve_task_default_knowledge_base_read_user_id,
-        )
+        from app.ipc.tasks import read_user
 
-        access_user_id = resolve_task_default_knowledge_base_read_user_id(
-            db,
-            task_id,
-            user.id,
-            knowledge_base_id,
-        )
+        access_user_id = read_user(db, task_id, user.id, knowledge_base_id)
         if access_user_id is None:
             return user
         return (

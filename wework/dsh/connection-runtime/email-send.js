@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto'
 import { imapSession, smtpTransport, mailError } from './email-client.js'
 
+const { isValidEmail } = await import('@wegent/dsh-plugin-runtime/email-helpers').catch(error => {
+  if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error
+  return import('../plugin-runtime/email-helpers.js')
+})
+
 // Only the Executor's source-bound, natively reviewed MCP tool calls this endpoint.
 export function createEmailSender(accounts, storage, network = { imapSession, smtpTransport }) {
   let pending = Promise.resolve()
@@ -32,7 +37,7 @@ export function createEmailSender(accounts, storage, network = { imapSession, sm
       /[\r\n\0]/.test(to + subject) ||
       text.length > 20000 ||
       subject.length > 998 ||
-      !/^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(to)
+      !isValidEmail(to)
     )
       throw mailError()
     if (from !== account.email) throw mailError('email_sender_changed')

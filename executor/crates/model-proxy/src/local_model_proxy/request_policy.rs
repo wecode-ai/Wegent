@@ -128,7 +128,7 @@ pub(super) fn strip_incompatible_responses_history_ids(request: &mut Value) -> b
 pub(super) async fn prepare(
     upstream: &LocalModelProxyUpstream,
     body: &[u8],
-    vision_sidecar: Option<&VisionSidecarUpstream>,
+    vision_sidecar: Option<(&VisionSidecarUpstream, Option<&super::GatewayCredentials>)>,
     history: &super::history::CodexToolHistory,
     model_switched: bool,
     forked: bool,

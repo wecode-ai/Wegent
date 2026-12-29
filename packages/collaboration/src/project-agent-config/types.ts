@@ -11,7 +11,14 @@ export interface ProjectAgentOwnerOption {
   namespace: string;
 }
 
+export interface WorkingMethodsReview {
+  agent?: { id: string; name: string; groupId?: string }
+  preview?: { name: string; responsibility: string }[]
+}
+
 export interface ProjectAgentConfigurationHost {
+  reviewWorkingMethods?(agent?: WorkingMethodsReview['agent'], preview?: WorkingMethodsReview['preview']): void
+  subscribeWorkingMethods?(refresh: () => void): () => void
   renderPersonalTeamAdoption?(props: {
     location: "cloud" | "local"
     projectId: string
@@ -65,11 +72,7 @@ export interface ProjectAgentConfigurationHost {
     ownerOptions?: ProjectAgentOwnerOption[];
     workspaceName: string;
   }): ReactNode;
-  renderExternalAgentCreator?(props: {
-    projectId: string
-    onBack(): void
-    onCreated(keepOpen?: boolean): Promise<void>
-  }): ReactNode
+  externalAgentApi?(): ReturnType<typeof import("./externalAgentApi").createExternalAgentApi>;
   renderLocalAgentCreator?(props: {
     onClose(): void;
     onCreated(agentId?: string): Promise<void>;

@@ -16,6 +16,7 @@ import type { WorkbenchAction } from './workbenchReducer'
 import {
   getDefaultProjectDeviceWorkspaceId,
   getRememberedStandaloneDeviceId,
+  ordinaryStandaloneDeviceId,
   writeLastProjectId,
 } from './workbenchRuntimeHelpers'
 export function useShowTrialGuide({
@@ -144,12 +145,14 @@ export function useSetComposerError({
 }
 
 export function useDismissTrialGuideForScope({
+  storageScope,
   trialPluginName,
   projectChatScopeKey,
   setTrialTemplatesByScope,
   setTrialPluginNameByScope,
   setTrialPluginAppByScope,
 }: {
+  storageScope: string | undefined
   trialPluginName: string
   projectChatScopeKey: string
   setTrialTemplatesByScope: Dispatch<SetStateAction<Record<string, PluginPathComponent[]>>>
@@ -158,7 +161,7 @@ export function useDismissTrialGuideForScope({
 }) {
   return useCallback(() => {
     if (trialPluginName.trim()) {
-      dismissTrialGuide(trialPluginName, projectChatScopeKey)
+      dismissTrialGuide(storageScope, projectChatScopeKey, trialPluginName)
     }
     setTrialTemplatesByScope(current => {
       if (!current[projectChatScopeKey]) return current
@@ -179,6 +182,7 @@ export function useDismissTrialGuideForScope({
       return next
     })
   }, [
+    storageScope,
     projectChatScopeKey,
     setTrialPluginAppByScope,
     setTrialPluginNameByScope,
@@ -188,11 +192,13 @@ export function useDismissTrialGuideForScope({
 }
 
 export function useApplyQueuedPluginTrial({
+  storageScope,
   setDraftInputForScope,
   setTrialPluginNameByScope,
   setTrialTemplatesByScope,
   setTrialPluginAppByScope,
 }: {
+  storageScope: string | undefined
   setDraftInputForScope: (scopeKey: string, value: string) => void
   setTrialPluginNameByScope: Dispatch<SetStateAction<Record<string, string>>>
   setTrialTemplatesByScope: Dispatch<SetStateAction<Record<string, PluginPathComponent[]>>>
@@ -203,7 +209,7 @@ export function useApplyQueuedPluginTrial({
       setDraftInputForScope(scopeKey, trial.input)
       const showGuide =
         trial.pluginName.trim().length > 0 &&
-        shouldShowPluginTrialGuide(trial.pluginName, scopeKey) &&
+        shouldShowPluginTrialGuide(storageScope, scopeKey, trial.pluginName) &&
         trial.templates.length > 0
       if (showGuide) {
         setTrialPluginNameByScope(current => ({ ...current, [scopeKey]: trial.pluginName }))
@@ -243,6 +249,7 @@ export function useApplyQueuedPluginTrial({
       })
     },
     [
+      storageScope,
       setDraftInputForScope,
       setTrialPluginAppByScope,
       setTrialPluginNameByScope,
@@ -267,6 +274,7 @@ export function useApplyQueuedPluginTrialToFreshChat({
     trial: NonNullable<ReturnType<typeof consumePluginTrial>>
   ) => void
 }) {
+  const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
   return useCallback(
     (trial: NonNullable<ReturnType<typeof consumePluginTrial>>) => {
       const nextStandaloneChatKey = state.standaloneChatKey + 1
@@ -274,14 +282,15 @@ export function useApplyQueuedPluginTrialToFreshChat({
         currentRuntimeTask: null,
         standaloneChatKey: nextStandaloneChatKey,
       })
-      const project = trial.targetWorkspace
-        ? null
-        : (trial.targetProject ??
-          (state.currentProject
-            ? findFirstSelectableProject(state.projects, state.runtimeWork, [
-                state.currentProject.id,
-              ])
-            : null))
+      const project =
+        trial.targetDeviceId || trial.targetWorkspace
+          ? null
+          : (trial.targetProject ??
+            (state.currentProject
+              ? findFirstSelectableProject(state.projects, state.runtimeWork, [
+                  state.currentProject.id,
+                ])
+              : null))
 
       if (project) {
         writeLastProjectId(ownershipKey, project.id)
@@ -295,9 +304,11 @@ export function useApplyQueuedPluginTrialToFreshChat({
         writeLastProjectId(ownershipKey, null)
         dispatch({
           type: 'project_cleared',
+          standaloneDevicePinned: Boolean(trial.targetDeviceId),
           standaloneDeviceId:
+            trial.targetDeviceId ??
             trial.targetWorkspace?.deviceId ??
-            getRememberedStandaloneDeviceId(user, state.devices, state.standaloneDeviceId),
+            getRememberedStandaloneDeviceId(user, state.devices, ordinaryDeviceId),
           standaloneWorkspacePath: trial.targetWorkspace?.path ?? null,
           startFreshChat: true,
         })
@@ -317,7 +328,7 @@ export function useApplyQueuedPluginTrialToFreshChat({
       state.projects,
       state.runtimeWork,
       state.devices,
-      state.standaloneDeviceId,
+      ordinaryDeviceId,
       applyQueuedPluginTrial,
       ownershipKey,
       dispatch,
@@ -344,6 +355,7 @@ export function useConsumeQueuedPluginTrial({
   dispatch: ActionDispatch<[action: WorkbenchAction]>
   user: User
 }) {
+  const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
   return useCallback(() => {
     const trial = consumePluginTrial()
     if (!trial) return
@@ -373,11 +385,7 @@ export function useConsumeQueuedPluginTrial({
     })
     dispatch({
       type: 'project_cleared',
-      standaloneDeviceId: getRememberedStandaloneDeviceId(
-        user,
-        state.devices,
-        state.standaloneDeviceId
-      ),
+      standaloneDeviceId: getRememberedStandaloneDeviceId(user, state.devices, ordinaryDeviceId),
       standaloneWorkspacePath: null,
       startFreshChat: true,
     })
@@ -395,7 +403,7 @@ export function useConsumeQueuedPluginTrial({
     state.currentRuntimeTask,
     state.devices,
     state.standaloneChatKey,
-    state.standaloneDeviceId,
+    ordinaryDeviceId,
     user,
   ])
 }

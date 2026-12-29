@@ -24,11 +24,8 @@ import type {
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
-  restrictedRuntimePermissionModes,
-  runtimeCommandApprovalAiHelp,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
-  supportedRuntimeCommandApprovals,
 } from '@wegent/chat-core/runtime-permission'
 import {
   PermissionModeSelector,
@@ -188,10 +185,6 @@ export function ComposerToolbar({
     return () => observer.disconnect()
   }, [])
 
-  const permissionModel = selectedModel ?? activeModel
-  const supportedPermissionModes = restrictedRuntimePermissionModes(permissionModel)
-  const commandApprovals = supportedRuntimeCommandApprovals(permissionModel)
-  const aiCommandApprovalHelp = runtimeCommandApprovalAiHelp(permissionModel, t)
   const selectedPermissionControls: ComposerPermissionControls | null =
     permissionControls === undefined
       ? {
@@ -220,14 +213,7 @@ export function ComposerToolbar({
         showSummary={showPermissionSummary}
         density="dense"
         {...selectedPermissionControls}
-        supportedModes={supportedPermissionModes ?? selectedPermissionControls.supportedModes}
-        supportedCommandApprovals={commandApprovals}
-        aiCommandApprovalHelp={aiCommandApprovalHelp}
-        onCommandApprovalChange={
-          commandApprovals?.length === 0
-            ? undefined
-            : selectedPermissionControls.onCommandApprovalChange
-        }
+        model={selectedModel ?? activeModel}
         disabled={disabled || selectedPermissionControls.disabled}
       />
     ) : null

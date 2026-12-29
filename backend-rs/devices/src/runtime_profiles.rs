@@ -21,6 +21,7 @@
 //! expires the ORM user and reloads it by primary key (`SELECT users ... WHERE
 //! users.id = ?`) before the profile listing. Only a case that inserted a
 //! default pays that reload, exactly like the source's `expire_on_commit`.
+mod writes;
 use std::collections::HashSet;
 
 use brz_mysql::{FromMysqlRow, Json, MysqlRow, MysqlTransaction};

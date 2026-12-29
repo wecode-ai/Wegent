@@ -58,17 +58,9 @@ fn chat_agent_runtime_and_capabilities_round_trip_into_claim_payload() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Implement runtime contract".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
                 priority: "high".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -77,20 +69,9 @@ fn chat_agent_runtime_and_capabilities_round_trip_into_claim_payload() {
             &project.id,
             &task.id,
             TaskUpdate {
-                milestone_id: None,
-                position: None,
-                assignee_group_id: None,
-                assignee_user_id: None,
                 version: task.version,
-                title: None,
-                description: None,
-                status: None,
-                priority: None,
-                parent_id: None,
-                tags: None,
                 assignee_agent_id: Some(Some(agent.id.clone())),
-                execution_payload: None,
-                workflow: None,
+                ..TaskUpdate::default()
             },
         )
         .unwrap();
@@ -147,31 +128,10 @@ fn chat_agent_persists_local_project_binding() {
         .create_chat_agent(
             &project.id,
             ChatAgentCreate {
-                execution_policy: None,
-                model_policy: None,
                 name: "Bound Bot".to_owned(),
-                display_name: None,
-                namespace: None,
-                runtime: "codex".to_owned(),
-                model: None,
-                model_type: None,
-                model_namespace: None,
-                allowed_models: Some(Vec::new()),
-                capability_description: None,
-                category: None,
-                capability_mode: Some("follow_device".to_owned()),
-                system_prompt: None,
-                visibility: None,
-                execution_environment: Some("local".to_owned()),
-                execution_mode: Some("auto".to_owned()),
                 execution_device_id: Some("local-device".to_owned()),
-                max_concurrent_executions: 1,
-                workspace_policy: "project".to_owned(),
                 local_project_id: Some(7),
-                created_by_user_id: Some(7),
-                plugins: Vec::new(),
-                additional_skills: Vec::new(),
-                mcp_servers: json!({}),
+                ..local_agent_input()
             },
         )
         .unwrap();
@@ -261,31 +221,11 @@ fn local_claim_is_not_gated_by_reported_device_capacity() {
         .create_chat_agent(
             &project.id,
             ChatAgentCreate {
-                execution_policy: None,
-                model_policy: None,
                 name: "Bot A".to_owned(),
-                display_name: None,
-                namespace: None,
-                runtime: "codex".to_owned(),
-                model: None,
-                model_type: None,
-                model_namespace: None,
-                allowed_models: Some(Vec::new()),
-                capability_description: None,
-                category: None,
-                capability_mode: Some("follow_device".to_owned()),
-                system_prompt: None,
-                visibility: None,
-                execution_environment: Some("local".to_owned()),
-                execution_mode: Some("auto".to_owned()),
                 execution_device_id: Some("local-device".to_owned()),
                 max_concurrent_executions: 20,
-                workspace_policy: "project".to_owned(),
-                local_project_id: None,
                 created_by_user_id: None,
-                plugins: Vec::new(),
-                additional_skills: Vec::new(),
-                mcp_servers: json!({}),
+                ..local_agent_input()
             },
         )
         .unwrap();
@@ -293,31 +233,10 @@ fn local_claim_is_not_gated_by_reported_device_capacity() {
         .create_chat_agent(
             &project.id,
             ChatAgentCreate {
-                execution_policy: None,
-                model_policy: None,
                 name: "Bot B".to_owned(),
-                display_name: None,
-                namespace: None,
-                runtime: "codex".to_owned(),
-                model: None,
-                model_type: None,
-                model_namespace: None,
-                allowed_models: Some(Vec::new()),
-                capability_description: None,
-                category: None,
-                capability_mode: Some("follow_device".to_owned()),
-                system_prompt: None,
-                visibility: None,
-                execution_environment: Some("local".to_owned()),
-                execution_mode: Some("auto".to_owned()),
                 execution_device_id: Some("local-device".to_owned()),
-                max_concurrent_executions: 1,
-                workspace_policy: "project".to_owned(),
-                local_project_id: None,
                 created_by_user_id: None,
-                plugins: Vec::new(),
-                additional_skills: Vec::new(),
-                mcp_servers: json!({}),
+                ..local_agent_input()
             },
         )
         .unwrap();
@@ -326,17 +245,8 @@ fn local_claim_is_not_gated_by_reported_device_capacity() {
             .create_task(
                 &project.id,
                 TaskCreate {
-                    milestone_id: None,
                     title: title.to_owned(),
-                    description: String::new(),
-                    status: "inbox".to_owned(),
-                    priority: "none".to_owned(),
-                    parent_id: None,
-                    tags: vec![],
-                    assignee_user_id: None,
-                    assignee_agent_id: None,
-                    assignee_group_id: None,
-                    workflow: None,
+                    ..task_input()
                 },
             )
             .unwrap();
@@ -345,20 +255,10 @@ fn local_claim_is_not_gated_by_reported_device_capacity() {
                 &project.id,
                 &task.id,
                 TaskUpdate {
-                    milestone_id: None,
-                    position: None,
-                    assignee_group_id: None,
-                    assignee_user_id: None,
                     version: task.version,
-                    title: None,
-                    description: None,
-                    status: None,
-                    priority: None,
-                    parent_id: None,
-                    tags: None,
                     assignee_agent_id: Some(Some(agent.id.clone())),
                     execution_payload: Some(json!({"message": title})),
-                    workflow: None,
+                    ..TaskUpdate::default()
                 },
             )
             .unwrap();
@@ -414,31 +314,10 @@ fn local_claim_does_not_apply_agent_parallelism_limits() {
         .create_chat_agent(
             &project.id,
             ChatAgentCreate {
-                execution_policy: None,
-                model_policy: None,
                 name: "Parallel Bot".to_owned(),
-                display_name: None,
-                namespace: None,
-                runtime: "codex".to_owned(),
-                model: None,
-                model_type: None,
-                model_namespace: None,
-                allowed_models: Some(Vec::new()),
-                capability_description: None,
-                category: None,
-                capability_mode: Some("follow_device".to_owned()),
-                system_prompt: None,
-                visibility: None,
-                execution_environment: Some("local".to_owned()),
-                execution_mode: Some("auto".to_owned()),
                 execution_device_id: Some("local-device".to_owned()),
                 max_concurrent_executions: 2,
-                workspace_policy: "project".to_owned(),
-                local_project_id: None,
-                created_by_user_id: Some(7),
-                plugins: Vec::new(),
-                additional_skills: Vec::new(),
-                mcp_servers: json!({}),
+                ..local_agent_input()
             },
         )
         .unwrap();
@@ -447,17 +326,8 @@ fn local_claim_does_not_apply_agent_parallelism_limits() {
             .create_task(
                 &project.id,
                 TaskCreate {
-                    milestone_id: None,
                     title: format!("Parallel {index}"),
-                    description: String::new(),
-                    status: "inbox".to_owned(),
-                    priority: "none".to_owned(),
-                    parent_id: None,
-                    tags: vec![],
-                    assignee_user_id: None,
-                    assignee_agent_id: None,
-                    assignee_group_id: None,
-                    workflow: None,
+                    ..task_input()
                 },
             )
             .unwrap();
@@ -466,20 +336,10 @@ fn local_claim_does_not_apply_agent_parallelism_limits() {
                 &project.id,
                 &task.id,
                 TaskUpdate {
-                    milestone_id: None,
-                    position: None,
-                    assignee_group_id: None,
-                    assignee_user_id: None,
                     version: task.version,
-                    title: None,
-                    description: None,
-                    status: None,
-                    priority: None,
-                    parent_id: None,
-                    tags: None,
                     assignee_agent_id: Some(Some(agent.id.clone())),
                     execution_payload: Some(json!({"message": "run"})),
-                    workflow: None,
+                    ..TaskUpdate::default()
                 },
             )
             .unwrap();
@@ -507,32 +367,9 @@ fn local_claim_binds_unbound_execution_to_claiming_device() {
         .create_chat_agent(
             &project.id,
             ChatAgentCreate {
-                execution_policy: None,
-                model_policy: None,
                 name: "Unbound Bot".to_owned(),
-                display_name: None,
-                namespace: None,
-                runtime: "codex".to_owned(),
-                model: None,
-                model_type: None,
-                model_namespace: None,
-                allowed_models: Some(Vec::new()),
-                capability_description: None,
-                category: None,
-                capability_mode: Some("follow_device".to_owned()),
-                system_prompt: None,
-                visibility: None,
-                execution_environment: Some("local".to_owned()),
-                execution_mode: Some("auto".to_owned()),
                 // Robots created before device binding have no device.
-                execution_device_id: None,
-                max_concurrent_executions: 1,
-                workspace_policy: "project".to_owned(),
-                local_project_id: None,
-                created_by_user_id: Some(7),
-                plugins: Vec::new(),
-                additional_skills: Vec::new(),
-                mcp_servers: json!({}),
+                ..local_agent_input()
             },
         )
         .unwrap();
@@ -540,17 +377,8 @@ fn local_claim_binds_unbound_execution_to_claiming_device() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Run unbound".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -559,20 +387,10 @@ fn local_claim_binds_unbound_execution_to_claiming_device() {
             &project.id,
             &task.id,
             TaskUpdate {
-                milestone_id: None,
-                position: None,
-                assignee_group_id: None,
-                assignee_user_id: None,
                 version: task.version,
-                title: None,
-                description: None,
-                status: None,
-                priority: None,
-                parent_id: None,
-                tags: None,
                 assignee_agent_id: Some(Some(agent.id.clone())),
                 execution_payload: Some(json!({"message": "go"})),
-                workflow: None,
+                ..TaskUpdate::default()
             },
         )
         .unwrap();
@@ -605,17 +423,8 @@ fn claimed_execution_fails_when_project_was_archived() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Archived project".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -654,17 +463,8 @@ fn local_fail_and_reject_close_agent_comment() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Fail me".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -707,31 +507,10 @@ fn local_fail_and_reject_close_agent_comment() {
         .create_chat_agent(
             &project.id,
             ChatAgentCreate {
-                execution_policy: None,
-                model_policy: None,
                 name: "Manual Bot".to_owned(),
-                display_name: None,
-                namespace: None,
-                runtime: "codex".to_owned(),
-                model: None,
-                model_type: None,
-                model_namespace: None,
-                allowed_models: Some(Vec::new()),
-                capability_description: None,
-                category: None,
-                capability_mode: Some("follow_device".to_owned()),
-                system_prompt: None,
-                visibility: None,
-                execution_environment: Some("local".to_owned()),
                 execution_mode: Some("manual_approval".to_owned()),
                 execution_device_id: Some("local-device".to_owned()),
-                max_concurrent_executions: 1,
-                workspace_policy: "project".to_owned(),
-                local_project_id: None,
-                created_by_user_id: Some(7),
-                plugins: Vec::new(),
-                additional_skills: Vec::new(),
-                mcp_servers: json!({}),
+                ..local_agent_input()
             },
         )
         .unwrap();
@@ -739,17 +518,8 @@ fn local_fail_and_reject_close_agent_comment() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Reject me".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -785,31 +555,10 @@ fn local_executions_list_filters_by_status_without_agent() {
         .create_chat_agent(
             &project.id,
             ChatAgentCreate {
-                execution_policy: None,
-                model_policy: None,
                 name: "Status Filter Bot".to_owned(),
-                display_name: None,
-                namespace: None,
-                runtime: "codex".to_owned(),
-                model: None,
-                model_type: None,
-                model_namespace: None,
-                allowed_models: Some(Vec::new()),
-                capability_description: None,
-                category: None,
-                capability_mode: Some("follow_device".to_owned()),
-                system_prompt: None,
-                visibility: None,
-                execution_environment: Some("local".to_owned()),
                 execution_mode: Some("manual_approval".to_owned()),
                 execution_device_id: Some("local-device".to_owned()),
-                max_concurrent_executions: 1,
-                workspace_policy: "project".to_owned(),
-                local_project_id: None,
-                created_by_user_id: Some(7),
-                plugins: Vec::new(),
-                additional_skills: Vec::new(),
-                mcp_servers: json!({}),
+                ..local_agent_input()
             },
         )
         .unwrap();
@@ -817,17 +566,8 @@ fn local_executions_list_filters_by_status_without_agent() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Approval task".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -836,20 +576,10 @@ fn local_executions_list_filters_by_status_without_agent() {
             &project.id,
             &task.id,
             TaskUpdate {
-                milestone_id: None,
-                position: None,
-                assignee_group_id: None,
-                assignee_user_id: None,
                 version: task.version,
-                title: None,
-                description: None,
-                status: None,
-                priority: None,
-                parent_id: None,
-                tags: None,
                 assignee_agent_id: Some(Some(agent.id.clone())),
                 execution_payload: Some(json!({"message": "run"})),
-                workflow: None,
+                ..TaskUpdate::default()
             },
         )
         .unwrap();

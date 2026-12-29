@@ -346,7 +346,7 @@ fn counts(results: &[Value]) -> Value {
 pub(super) async fn call(
     runtime: &TaskRuntime,
     name: &str,
-    arguments: Value,
+    mut arguments: Value,
     context: &SpaceMcpRequestContext,
 ) -> Value {
     let result = async {
@@ -355,7 +355,13 @@ pub(super) async fn call(
             .find(|tool| tool["name"] == name)
             .ok_or("Unknown board tool")?;
         validate(&tool["inputSchema"], &arguments)?;
-        if let Some(items) = arguments["items"].as_array() {
+        if let Some(items) = arguments.get_mut("items").and_then(Value::as_array_mut) {
+            if name == "batch_create_board_items" {
+                for entry in items.iter_mut() {
+                    let local = entry["space"]["project_store"] == "local";
+                    super::normalize_creation_arguments(entry, local)?;
+                }
+            }
             let ids = items
                 .iter()
                 .map(|item| item["request_id"].as_str())

@@ -8,6 +8,7 @@ import {
   findFirstSelectableProject,
   getModelSelectionScopeKey,
   getProjectChatScopeKey,
+  hasBlankComposerContent,
 } from './workbenchProviderHelpers'
 // Keep memoized callbacks in independent scopes so they cannot retain prior provider renders.
 import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
@@ -41,6 +42,8 @@ import type { WorkbenchState } from '@/types/workbench'
 import type { ActionDispatch, RefObject } from 'react'
 import { useCallback } from 'react'
 import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
+import type { ScopedDraftStore } from './scopedDraftStore'
+import type { useWorkbenchAttachments } from './useWorkbenchAttachments'
 import type { WorkbenchAction } from './workbenchReducer'
 import type { WorkbenchServices } from './workbenchServices'
 import {
@@ -48,6 +51,7 @@ import {
   findSelectableProject,
   getDefaultProjectDeviceWorkspaceId,
   getRememberedStandaloneDeviceId,
+  ordinaryStandaloneDeviceId,
   writeLastProjectId,
 } from './workbenchRuntimeHelpers'
 import {
@@ -190,6 +194,7 @@ export function useSelectProject({
   user: User
   state: WorkbenchState
 }) {
+  const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
   return useCallback(
     (projectId: number | null, options?: WorkbenchSelectionOptions) => {
       projectSelectionStartedRef.current = true
@@ -200,7 +205,7 @@ export function useSelectProject({
           standaloneDeviceId: getRememberedStandaloneDeviceId(
             user,
             state.devices,
-            state.standaloneDeviceId
+            ordinaryDeviceId
           ),
           standaloneWorkspacePath: null,
         })
@@ -219,7 +224,7 @@ export function useSelectProject({
       state.projects,
       state.runtimeWork,
       state.devices,
-      state.standaloneDeviceId,
+      ordinaryDeviceId,
       ownershipKey,
       dispatch,
       user,
@@ -268,13 +273,14 @@ export function useSelectStandaloneDevice({
   user: User
   dispatch: ActionDispatch<[action: WorkbenchAction]>
 }) {
+  const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
   return useCallback(
     (deviceId: string | null, options?: WorkbenchSelectionOptions) => {
       projectSelectionStartedRef.current = true
       writeLastProjectId(ownershipKey, null)
       const standaloneDeviceId = getPreferredStandaloneDeviceId(
         state.devices,
-        deviceId ?? user.preferences?.default_execution_target ?? state.standaloneDeviceId
+        deviceId ?? user.preferences?.default_execution_target ?? ordinaryDeviceId
       )
       dispatch({
         type: 'project_cleared',
@@ -288,7 +294,7 @@ export function useSelectStandaloneDevice({
       projectSelectionStartedRef,
       ownershipKey,
       state.devices,
-      state.standaloneDeviceId,
+      ordinaryDeviceId,
       user.preferences?.default_execution_target,
       dispatch,
     ]
@@ -299,6 +305,8 @@ export function useOpenStandaloneWorkspace({
   projectSelectionStartedRef,
   state,
   getSnapshot,
+  draftStore,
+  attachmentModel,
   workspaceTabId,
   executorClient,
   dispatch,
@@ -309,6 +317,8 @@ export function useOpenStandaloneWorkspace({
   projectSelectionStartedRef: RefObject<boolean>
   state: WorkbenchState
   getSnapshot(): { state: WorkbenchState }
+  draftStore: ScopedDraftStore
+  attachmentModel: ReturnType<typeof useWorkbenchAttachments>['model']
   workspaceTabId?: string
   executorClient: ExecutorClient
   dispatch: ActionDispatch<[action: WorkbenchAction]>
@@ -337,6 +347,9 @@ export function useOpenStandaloneWorkspace({
             : getSnapshot().state
         ),
       })
+      // Read after the requests finish, so edits made while they run are kept too.
+      const shouldStartFreshChat = () =>
+        !hasBlankComposerContent(getSnapshot().state.standaloneChatKey, draftStore, attachmentModel)
       const requestDeviceId = deviceId.trim()
       const normalizedWorkspacePath = workspacePath.trim()
       if (!requestDeviceId || !normalizedWorkspacePath) return
@@ -411,7 +424,7 @@ export function useOpenStandaloneWorkspace({
               },
             ],
           }),
-          startFreshChat: true,
+          startFreshChat: shouldStartFreshChat(),
         })
         if (launchOptions)
           queueWorkbenchWorkspaceLaunch(
@@ -451,6 +464,7 @@ export function useOpenStandaloneWorkspace({
         deviceId: openedDeviceId,
         workspacePath: openedWorkspacePath,
         label: normalizedLabel,
+        startFreshChat: shouldStartFreshChat(),
       })
       if (launchOptions)
         queueWorkbenchWorkspaceLaunch(
@@ -465,6 +479,8 @@ export function useOpenStandaloneWorkspace({
       projectSelectionStartedRef,
       state.devices,
       getSnapshot,
+      draftStore,
+      attachmentModel,
       workspaceTabId,
       executorClient.runtime,
       executorClient.commands,
@@ -495,6 +511,7 @@ export function useStartNewChat({
   setDraftInputForScope: (scopeKey: string, value: string) => void
   setModelForScope?: (scope: string, model: UnifiedModel, options: ModelOptions) => void
 }) {
+  const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
   return useCallback(
     (options?: NewWorkbenchChatOptions) => {
       if (!isPopoutWindowRuntime()) navigateTo('/')
@@ -568,8 +585,8 @@ export function useStartNewChat({
           workspace?.deviceId ??
           options?.localDeviceId ??
           (options?.standalone
-            ? state.standaloneDeviceId
-            : getRememberedStandaloneDeviceId(user, state.devices, state.standaloneDeviceId)),
+            ? ordinaryDeviceId
+            : getRememberedStandaloneDeviceId(user, state.devices, ordinaryDeviceId)),
         standaloneWorkspacePath: workspace?.path ?? null,
         startFreshChat,
       })
@@ -581,7 +598,7 @@ export function useStartNewChat({
       state.projects,
       state.runtimeWork,
       state.devices,
-      state.standaloneDeviceId,
+      ordinaryDeviceId,
       state.standaloneChatKey,
       state.selectedDeviceWorkspaceId,
       setDraftInputForScope,

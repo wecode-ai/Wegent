@@ -122,7 +122,7 @@ impl Commands<'_> {
         let resources = list_available_model_resources_for_user(
             self.mysql,
             Some(self.redis),
-            &self.state.entity_resolvers,
+            &self.state.requests.entity_resolvers,
             self.user.try_into()?,
             self.message.user_name(),
             &query,
@@ -140,11 +140,12 @@ impl Commands<'_> {
     }
 
     async fn allowed(&self, team: &KindRow) -> Result<Option<HashSet<String>>> {
-        let resolvers = self.state.entity_resolvers.for_execution();
+        let resolvers = self.state.requests.entity_resolvers.for_execution();
         let directory = self
             .state
+            .requests
             .entity_resolvers
-            .execution_directory(self.state.erp.as_ref());
+            .execution_directory(self.state.requests.erp.as_ref());
         let kinds = KindCacheStore::new(self.mysql, Some(self.redis), directory, &resolvers);
         let owner = if team.user_id == 0 {
             self.user
@@ -258,7 +259,7 @@ impl Commands<'_> {
         if let Some(model) = all.iter().find(|m| m.name == name || m.display() == name) {
             return Some(model.claude());
         }
-        let resolvers = self.state.entity_resolvers.for_execution();
+        let resolvers = self.state.requests.entity_resolvers.for_execution();
         let model = resolution::resolve_execution_model(
             self.mysql,
             &resolvers,

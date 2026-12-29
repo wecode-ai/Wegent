@@ -1,4 +1,5 @@
 import { ProjectSettingsNavigation } from './project-manage/ProjectSettingsShell'
+import { CollaborationSidebarControlContext } from './platform/CollaborationSidebarControl'
 import { renderToStaticMarkup } from 'react-dom/server'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
@@ -26,7 +27,10 @@ vi.mock('react', async importOriginal => {
     ...actual,
     useCallback: <T extends (...args: never[]) => unknown>(callback: T) => callback,
     useEffect: vi.fn(),
-    useContext: <T,>(context: React.Context<T>)=> context === ProjectSettingsNavigation ? null : actual.useContext(context),
+    useContext: <T,>(context: React.Context<T>) =>
+      context === ProjectSettingsNavigation || context === CollaborationSidebarControlContext
+        ? null
+        : actual.useContext(context),
     useSyncExternalStore: <T,>(
       subscribe: (listener: () => void) => () => void,
       getSnapshot: () => T
@@ -859,11 +863,20 @@ describe('CollaborationApp API boundary', () => {
     openRelated({ ...related, can_view_detail: false })
     openRelated({ ...related, cloud_project_id: 'foreign-project' })
     expect(host.navigate).not.toHaveBeenCalled()
+    const foreign = { ...related, cloud_project_id: 'foreign-project', can_view_detail: true }
+    openRelated(foreign)
+    expect(host.navigate).toHaveBeenCalledExactlyOnceWith({
+      projectId: foreign.cloud_project_id,
+      issueId: foreign.id,
+      view: 'board',
+    })
     expect(controller.commands.confirmIssueRead).toHaveBeenCalledExactlyOnceWith(read)
     expect(controller.commands.replaceIssue).not.toHaveBeenCalled()
 
     const app = CollaborationApp({ api: createApi(), host })
     const detail = findByType(app, IssueDetail)
+    detail?.props.onOpenRelatedIssue(foreign)
+    expect(host.navigate).toHaveBeenCalledTimes(2)
     detail?.props.onRead(read)
     expect(controller.commands.confirmIssueRead).toHaveBeenCalledTimes(2)
     expect(controller.commands.replaceIssue).not.toHaveBeenCalled()

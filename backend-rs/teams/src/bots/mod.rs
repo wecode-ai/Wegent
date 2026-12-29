@@ -29,6 +29,7 @@ pub mod repository;
 
 mod base_ghost;
 mod create;
+mod delete;
 pub(crate) use create::document;
 pub(crate) use update::dump;
 mod update;

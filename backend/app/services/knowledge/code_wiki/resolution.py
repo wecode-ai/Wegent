@@ -30,7 +30,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from app.core.cache import cache_manager
-from app.services.git_skill.utils import get_user_git_info
+from app.repository.credentials import get_user_git_info
 from app.services.knowledge.code_wiki.source import (
     SUPPORTED_SOURCE_TYPES,
     SourceAccessDenied,

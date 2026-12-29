@@ -2,6 +2,8 @@
 
 //! Non-assignment provider edits leave the local assignment and delivery state alone.
 use super::*;
+use brz_mysql::MysqlService;
+use wegent_project_coordination::loop_item_pages::IssuePageCache;
 use wegent_project_coordination::loop_item_pages::projection::selected_issue_response;
 
 use wegent_project_coordination::loop_item_pages::with_parent;
@@ -112,7 +114,8 @@ pub(super) fn labels(
 }
 
 pub(in crate::issue_assignment) async fn update(
-    state: &Arc<AppState>,
+    scan: &QueueScan,
+    issue_page_cache: &IssuePageCache,
     http: &RequestHttp<'_>,
     id: &str,
     actor: &UserRow,
@@ -121,13 +124,13 @@ pub(in crate::issue_assignment) async fn update(
     // The endpoint has already validated the version and selected the provider.
     // External versions are derived from provider timestamps.
     let title = content::text_field(body, "title")?;
-    let project = find_external_project_on(&mut &state.mysql, id)
+    let project = find_external_project_on(&mut &scan.queue.mysql, id)
         .await
         .map_err(assignment_write_error)?
         .ok_or_else(HttpError::todo_not_found)?;
     let (_, number) = split_external_item_id(id).ok_or_else(HttpError::todo_not_found)?;
     let project_id = parse_project_id(&project.id)?;
-    let role = access_role(state, project_id, actor.id, "Viewer").await?;
+    let role = access_role(&scan.queue.mysql, project_id, actor.id, "Viewer").await?;
     if !body["position"].is_null() {
         return Err(FastApiError::detail(
             StatusCode::CONFLICT,
@@ -140,9 +143,9 @@ pub(in crate::issue_assignment) async fn update(
             "Scheduling is not supported by this Issue provider",
         ));
     }
-    let issue = get_issue(http, &state.auth.jwt_key, &project, number).await?;
+    let issue = get_issue(http, &scan.queue.auth.jwt_key, &project, number).await?;
     let current = selected_issue_response(
-        &state.mysql,
+        &scan.queue.mysql,
         &project,
         role,
         actor.id,
@@ -156,7 +159,7 @@ pub(in crate::issue_assignment) async fn update(
         return Err(HttpError::todo_not_found().into_fastapi());
     }
     if body.get("security_level").is_some() {
-        access_role(state, project_id, actor.id, "Maintainer").await?;
+        access_role(&scan.queue.mysql, project_id, actor.id, "Maintainer").await?;
     }
     if !current.can_edit {
         return Err(HttpError::insufficient_permission().into_fastapi());
@@ -196,7 +199,7 @@ pub(in crate::issue_assignment) async fn update(
             labels: labels.as_deref(),
             reopen: body.get("status").is_some(),
         };
-        write_fields(http, &state.auth.jwt_key, &project, number, fields).await?
+        write_fields(http, &scan.queue.auth.jwt_key, &project, number, fields).await?
     } else {
         issue
     };
@@ -206,31 +209,32 @@ pub(in crate::issue_assignment) async fn update(
             updated.title().unwrap_or_default(),
             updated.raw_body(&project.task_provider())
         );
-        state
+        scan.queue
             .mysql
             .with_transaction(async |tx| persist_badges(tx, &project.id, id, &content).await)
             .await
             .map_err(assignment_write_error)?;
-        state.issue_page_cache.invalidate_project(&project.id);
-        refresh_project(state, &project.id)
+        issue_page_cache.invalidate_project(&project.id);
+        refresh_project(&scan.queue.mysql, &project.id)
             .await
             .map_err(assignment_write_error)?
     } else {
         if changed {
-            state.issue_page_cache.invalidate_project(&project.id);
+            issue_page_cache.invalidate_project(&project.id);
         }
         project
     };
     if unassign {
-        let effects = state
+        let effects = scan
+            .queue
             .mysql
-            .with_transaction(async |tx| archive::cancel_reassigned(tx, state, id).await)
+            .with_transaction(async |tx| archive::cancel_reassigned(tx, scan, id).await)
             .await
             .map_err(assignment_write_error)?;
-        effects.publish(state).await;
+        effects.publish(scan).await;
     }
     Ok(selected_issue_response(
-        &state.mysql,
+        &scan.queue.mysql,
         &project,
         role,
         actor.id,
@@ -296,12 +300,12 @@ pub(super) async fn persist_badges(
 }
 
 async fn access_role(
-    state: &AppState,
+    mut mysql: &MysqlService,
     project_id: i64,
     user_id: i32,
     minimum: &str,
 ) -> Result<&'static str, FastApiError> {
-    let access = project_access_details_on(&mut &state.mysql, project_id, user_id)
+    let access = project_access_details_on(&mut mysql, project_id, user_id)
         .await
         .map_err(assignment_write_error)?
         .ok_or_else(HttpError::cloud_project_not_found)?;

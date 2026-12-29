@@ -114,6 +114,7 @@ body[data-collaboration-modal-open] .electron-titlebar-drag-region {
 }
 
 /* Match task and collaboration navigation text in every appearance. */
+.workspace-view-navigation,
 .collaboration-platform-sidebar,
 .interaction-queue {
   --color-text-primary: var(--color-sidebar-text-primary);
@@ -130,8 +131,9 @@ body[data-collaboration-modal-open] .electron-titlebar-drag-region {
   background: transparent;
 }
 
-.wework-collaboration-desktop .collaboration-platform-sidebar {
+.wework-collaboration-desktop .collaboration-platform-sidebar.collaboration-platform-sidebar-full {
   height: 100%;
+  overflow-y: hidden;
   padding-inline: 0;
   padding-bottom: 0;
   background: transparent;
@@ -140,7 +142,7 @@ body[data-collaboration-modal-open] .electron-titlebar-drag-region {
 
 .wework-collaboration-desktop
   .collaboration-navigation-content
-  > :not(.collaboration-platform-sidebar-footer) {
+  > :is(.collaboration-platform-brand, .collaboration-management) {
   margin-inline: 8px;
 }
 
@@ -285,6 +287,58 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   color: color-mix(in srgb, rgb(var(--color-focus)) 80%, rgb(var(--color-text-primary)) 20%);
 }
 
+.workspace-view-navigation [role='tab'][data-tab-kind] {
+  position: relative;
+  border-bottom-color: transparent;
+}
+
+.workspace-view-underline {
+  position: absolute;
+  inset: auto 0 -2px;
+  height: 2px;
+}
+
+.workspace-view-navigation [aria-selected='true'] > .workspace-view-underline {
+  background: currentColor;
+}
+
+/* Crossfade only the route. The live destination stays opaque under the outgoing
+   snapshot, and a single underline travels between the two measured tab bounds. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:active-view-transition-type(workspace-view) {
+    view-transition-name: none;
+  }
+
+  .workspace-route-host[data-workspace-outgoing] {
+    view-transition-name: workspace-body;
+  }
+
+  .workspace-view-navigation [aria-selected='true'] > .workspace-view-underline {
+    view-transition-name: workspace-underline;
+  }
+
+  :root:active-view-transition-type(workspace-view)::view-transition {
+    pointer-events: none;
+  }
+
+  ::view-transition-group(workspace-body),
+  ::view-transition-group(workspace-underline) {
+    animation-duration: 150ms;
+    animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  ::view-transition-old(workspace-body) {
+    mix-blend-mode: normal;
+    animation: workspace-view-leave 150ms ease-out both;
+  }
+}
+
+@keyframes workspace-view-leave {
+  to {
+    opacity: 0;
+  }
+}
+
 .workspace-tab-strip-scrollbar {
   scrollbar-width: none;
 }
@@ -297,7 +351,7 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   0% {
     opacity: 0;
     transform: translateY(5px) scale(0.82);
-    width: 28px;
+    clip-path: inset(0 calc(100% - 28px) 0 0 round 8px);
   }
   62% {
     opacity: 1;
@@ -306,7 +360,7 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   100% {
     opacity: 1;
     transform: translateY(0) scale(1);
-    width: 144px;
+    clip-path: inset(0 round 8px);
   }
 }
 
@@ -433,20 +487,12 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 40px;
   background: rgb(0 0 0 / 0.82);
   cursor: zoom-out;
 }
 
-.task-description-attachment-image-lightbox > img {
-  display: block;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  cursor: default;
-}
-
 .task-description-attachment-image-lightbox-close {
+  z-index: 1;
   position: absolute;
   top: 20px;
   right: 20px;
@@ -631,6 +677,108 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   white-space: nowrap;
   position: relative;
   z-index: 2;
+}
+
+@layer components {
+  .workbench-icon-label {
+    @apply flex min-w-0 items-center gap-2;
+  }
+
+  .sidebar-row {
+    @apply h-8;
+  }
+
+  .sidebar-action-row {
+    @apply flex min-h-8 min-w-0 items-center justify-end gap-1 pr-1.5 text-sidebar-text-primary md:mt-0.5;
+  }
+
+  /* Icon rows and headings own the same inset here as in the directory. */
+  .sidebar-action-row .sidebar-row {
+    @apply font-semibold;
+  }
+
+  .sidebar-action-row > .sidebar-section-heading {
+    @apply mb-0 w-full pr-0;
+  }
+
+  /* With the 4px rail gutter, center a 28px action 20px from the edge. */
+  .sidebar-actions {
+    @apply flex shrink-0 items-center gap-1 pr-0.5;
+  }
+
+  .sidebar-icon-action {
+    @apply flex size-7 shrink-0 items-center justify-center rounded-lg text-sidebar-text-secondary hover:bg-sidebar-hover hover:text-sidebar-text-primary;
+  }
+
+  /* Two contiguous targets with the glyphs inset toward their shared edge. */
+  @screen md {
+    .sidebar-view-split button {
+      @apply w-6 min-w-6;
+    }
+  }
+
+  .sidebar-task-action {
+    @apply flex size-6 shrink-0 items-center justify-center text-sidebar-text-muted hover:text-sidebar-text-primary;
+  }
+
+  .sidebar-section-heading {
+    @apply mb-2 flex h-6 shrink-0 items-center px-2 text-xs font-medium leading-4 text-sidebar-text-secondary;
+  }
+}
+
+/* The shared collaboration tree uses the host's grid inside the desktop rail. */
+@media (min-width: 768px) and (hover: hover) {
+  .collaboration-platform-sidebar.collaboration-platform-sidebar-full .sidebar-directory {
+    .collaboration-primary-navigation,
+    .collaboration-workspace-tree,
+    .collaboration-ungrouped-projects,
+    .collaboration-workspace-group,
+    .collaboration-workspace-project-list {
+      @apply gap-0 px-0;
+    }
+
+    .collaboration-primary-navigation {
+      @apply pb-6;
+    }
+
+    .collaboration-pinned-projects {
+      @apply mb-6;
+    }
+
+    .collaboration-workspace-section-heading {
+      @apply sidebar-section-heading mx-0 min-h-6;
+    }
+
+    .collaboration-workspace-section-actions,
+    .collaboration-workspace-toggle {
+      @apply right-0.5;
+    }
+
+    .collaboration-primary-navigation button,
+    .collaboration-workspace-row,
+    .collaboration-workspace-identity,
+    .collaboration-workspace-project-list .collaboration-workspace-project {
+      @apply sidebar-row min-h-8 gap-2 rounded-[10px] leading-5;
+      font-weight: var(--font-weight-ui);
+    }
+
+    .collaboration-primary-navigation button,
+    .collaboration-workspace-identity {
+      @apply pl-2;
+    }
+
+    .collaboration-primary-navigation:lang(zh) button > .truncate {
+      translate: none;
+    }
+
+    .collaboration-workspace-project-list .collaboration-workspace-project {
+      @apply pl-8;
+    }
+
+    .collaboration-workspace-project > :is(svg, .collaboration-project-sidebar-badge) {
+      @apply left-2;
+    }
+  }
 }
 
 /* Radix's intrinsic table measurement must not widen the sidebar for long titles. */
@@ -2311,4 +2459,111 @@ button.plugin-market-card-menu:active {
     :has(:focus-visible, [data-sidebar-title-actions]:focus-within)
   )::after {
   visibility: hidden;
+}
+
+@keyframes sidebar-delegation-flow {
+  0%,
+  100% {
+    opacity: 0.32;
+  }
+
+  50% {
+    opacity: 0.96;
+  }
+}
+
+@keyframes sidebar-delegation-children-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.sidebar-delegation-children-enter {
+  animation: sidebar-delegation-children-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sidebar-delegation-flow-layer {
+  opacity: 0.85;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  svg.sidebar-delegation-flow-layer[data-flow-active='true'] {
+    animation: sidebar-delegation-flow 2.4s steps(12, end) infinite;
+    will-change: opacity;
+  }
+}
+
+.sidebar-delegation-child {
+  transition: opacity 160ms ease;
+}
+
+.sidebar-delegation-group:hover
+  .sidebar-delegation-child:not(:hover):not([data-selected='true']):not(:focus-within) {
+  opacity: 0.85;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-delegation-children-enter {
+    animation: none;
+  }
+
+  .sidebar-delegation-child {
+    transition: none;
+  }
+
+  svg.sidebar-delegation-flow-layer[data-flow-active='true'],
+  .sidebar-delegation-flow-layer {
+    animation: none;
+    will-change: auto;
+  }
+}
+
+/* The title, tools and tab strip share the native row in the main window. */
+[data-unified-header] [data-testid='workbench-main-header-left-controls'],
+[data-unified-header='tabs'] [data-testid='workbench-pane-task-title'] {
+  display: none;
+}
+
+/* Paint both divider segments from the content pane into the rail. */
+.workspace-split-header > .workspace-rail-expanded + *,
+.workspace-split-header
+  ~ [data-testid='app-route-host']
+  :is(.desktop-workbench-frame, .web-workbench-main) {
+  border-radius: 0;
+  box-shadow: -1px 0 rgb(var(--color-text-primary) / 12%);
+}
+
+/* The text travels within its native scroll range so manual input can take over anywhere. */
+@media (prefers-reduced-motion: no-preference) {
+  .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll]) {
+    --pan-ms: max(3000, calc(var(--horizontal-scroll-distance) * 34 + 1400));
+    --hold: calc(70000% / var(--pan-ms));
+    mask-image: none;
+  }
+
+  .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll]) > span {
+    animation: pending-preview-pan calc(var(--pan-ms) * 1ms)
+      linear(0, 0 var(--hold), 1 calc(100% - var(--hold)), 1) infinite alternate;
+  }
+
+  button:is(:hover, :focus-within, :active)
+    .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll])
+    > span {
+    animation-play-state: paused;
+  }
+}
+
+@keyframes pending-preview-pan {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(calc(-1px * var(--horizontal-scroll-distance)));
+  }
 }

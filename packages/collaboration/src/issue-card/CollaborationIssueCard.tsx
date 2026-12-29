@@ -121,6 +121,19 @@ export function CollaborationIssueCardContent({
   )
 }
 
+function participationName(
+  item: CollaborationIssueCardItem,
+  text: CollaborationIssueCardLabels['participation'],
+  state = issueParticipation(item)
+) {
+  if (!state || !text) return null
+  if (state === 'human')
+    return [...new Set(issueHumanAssignees(item).map(person => person.name))].join('、')
+  return item.processing_actor?.kind === 'stand_in'
+    ? text.standIn
+    : item.processing_actor?.name || item.ai_state?.agent_name
+}
+
 function IssueCardParticipation({
   item,
   labels,
@@ -131,17 +144,16 @@ function IssueCardParticipation({
   const state = issueParticipation(item)
   const text = labels.participation
   if (!state || !text) return null
-  const names =
-    state === 'human'
-      ? [...new Set(issueHumanAssignees(item).map(person => person.name))].join('、')
-      : item.processing_actor?.name || item.ai_state?.agent_name
-  if (!names) return null
   const kind =
     state === 'human' ? 'human' : item.processing_actor?.kind === 'stand_in' ? 'stand_in' : 'agent'
+  const names = participationName(item, text, state)
+  if (!names) return null
   const label =
     kind === 'human'
       ? text.human(names)
-      : `${kind === 'stand_in' ? text.standIn : text.agent}: ${names}`
+      : kind === 'stand_in'
+        ? text.standIn
+        : text.agent + ': ' + names
   const Icon = kind === 'stand_in' ? Ghost : Bot
   return (
     <Tooltip label={label ?? ''} onlyWhenTruncated="not-full">
@@ -333,13 +345,7 @@ function IssueCardMetadata({
   renderAssigneeTooltip?: CollaborationIssueCardContentProps['renderAssigneeTooltip']
   variant?: 'card' | 'list'
 }) {
-  const state = issueParticipation(item)
-  const actorName =
-    state === 'human'
-      ? [...new Set(issueHumanAssignees(item).map(person => person.name))].join('、')
-      : state === 'ai'
-        ? item.processing_actor?.name || item.ai_state?.agent_name
-        : null
+  const actorName = participationName(item, labels.participation)
   const showAssignee =
     display.showAssignee &&
     (!labels.participation ||

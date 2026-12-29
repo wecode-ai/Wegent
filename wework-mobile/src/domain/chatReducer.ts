@@ -1,38 +1,92 @@
-import { mergeFileChangesSummaries } from './mobileFileChanges'
+import { userMessageIndex, userMessageIndices } from './editableGuidance'
+import type { JoinedReply } from './runtimeTranscript'
+import { withoutSupersededChildren } from './transcriptChildren'
+import {
+  appendStreamBlock,
+  blockPosition,
+  indexedRootPosition,
+  replaceBlockContents,
+  rootProcessingBlocks,
+  sameBlockLayout,
+  settleRootTool,
+  thinkingAfterBlock,
+  updateNestedChild,
+} from './mobileSubagents'
+import { changedStreamIndex, retainMessageOrder, type InFlightRows } from './transcriptRows'
+import {
+  appendDisplayBlock,
+  displayItems,
+  displayOrder,
+  upsertDisplayItem,
+  withDisplayItems,
+  type DisplayItem,
+} from './mobileDisplayItems'
+import { applyGuidanceEvent, projectMobileGuidance } from './mobileGuidance'
+import {
+  appendTextDelta,
+  codePointLength,
+  streamTextLength,
+  textDeltaTarget,
+  transcriptEventIdentity,
+  parseRecord,
+  record,
+  stringValue,
+  idValue,
+  finiteNumber,
+  timestamp,
+} from './mobileMessageFields'
+import { fileChangesFromBlocks } from './mobileFileChanges'
 import type {
-  ChatBlockStatus,
-  ChatFileChangesSummary,
   ChatMessage,
   ChatProcessingBlock,
-  ChatSubagentBlock,
   RuntimeTranscriptMessage,
   RequestUserInputResponse,
 } from '@/types/runtime'
 import {
   applyMobileUserInputResponse,
-  preserveMobileUserInput,
+  isRequestUserInputBlock,
+  type MobileInputSettlement,
+  pendingMobileUserInput,
+  retainPendingMobileUserInput,
+  reconcileMobileSnapshot,
   resolveMobileUserInput,
   settleMobileUserInput,
 } from './requestUserInput'
 
 import { visibleRuntimeUserMessage } from './runtimeUserMessage'
-import { completedContent, eventBase } from '../../../packages/chat-core/src/response-api-decoder'
+import { completedContent } from '../../../packages/chat-core/src/response-api-decoder'
 import { resolveCompletedAssistantItemId } from '../../../packages/chat-core/src/runtime-turn-updates'
 import {
+  acceptsChildCreation,
+  acceptsNativeBlockEvent,
   bindStreamUser,
+  completeReceiptAttachments,
+  reconcileRetryOutput,
+  insertStreamUser,
   mergeLatestMessages,
+  nativeSubagentBlock,
+  nativeSubagentStatusTarget,
   uniqueMessages,
   updateStreamAssistant as updateAssistant,
+  type CommandExits,
+  type InterruptedRow,
+  type SplitReply,
   type StreamIdentity,
 } from './mobileMessageOrdering'
-import { normalizeTurnFileChanges } from '../../../packages/chat-core/src/turn-file-changes'
-import { normalizeProcessingBlock } from '../../../packages/chat-core/src/runtime-transcript-blocks'
-import { mergeProcessingBlockUpdate } from '../../../packages/chat-core/src/workbench-message-reducer'
+import { streamOutputChunk, withdrawOutput } from './mobileRetryOutput'
 import {
+  applyMobileBlockUpdate,
+  type BlockUpdates,
   finalizeBlocks,
   isActiveStatus,
   isTerminalBlockStatus,
+  mergeToolSnapshot,
+  normalizeBlock,
+  normalizeBlocks,
   normalizeBlockStatus,
+  normalizeFileChanges,
+  mergeBlock,
+  validChildToolSnapshot,
 } from './mobileProcessingBlocks'
 
 export interface RuntimeStreamEvent {
@@ -41,12 +95,31 @@ export interface RuntimeStreamEvent {
 }
 
 export type ChatAction =
+  | { type: 'follow-up'; message: ChatMessage; correction?: boolean }
   | { type: 'replace'; messages: RuntimeTranscriptMessage[] }
-  | { type: 'prepend'; messages: RuntimeTranscriptMessage[] }
-  | { type: 'merge-latest'; messages: RuntimeTranscriptMessage[] }
+  | {
+      type: 'prepend'
+      messages: RuntimeTranscriptMessage[]
+      boundary?: JoinedReply
+      restoredHistory?: ChatMessage[]
+      superseded?: ReadonlySet<string>
+    }
+  | {
+      type: 'merge-latest'
+      inFlight?: InFlightRows
+      historyPrefix?: number
+      missingInputs?: ReadonlyMap<string, string>
+      messages: RuntimeTranscriptMessage[]
+      superseded?: ReadonlySet<string>
+      splitReply?: SplitReply
+      commandExits?: CommandExits
+      beforeLive?: boolean
+      running?: boolean
+      recovery?: ReadonlyMap<ChatMessage, InterruptedRow>
+    }
   | ({ type: 'optimistic-user' } & Pick<
       ChatMessage,
-      'id' | 'content' | 'createdAt' | 'attachments'
+      'id' | 'content' | 'createdAt' | 'attachments' | 'questionReplies'
     >)
   | { type: 'stream'; event: RuntimeStreamEvent }
   | { type: 'fail'; id: string; error: string }
@@ -54,53 +127,144 @@ export type ChatAction =
   | { type: 'user-input-response'; response: RequestUserInputResponse }
   | { type: 'user-input-cancelled'; key: string }
 
-interface BlockUpdates {
-  content?: string
-  contentDelta?: string
-  toolInput?: Record<string, unknown>
-  toolOutput?: unknown
-  toolOutputDelta?: string
-  renderPayload?: unknown
-  fileChanges?: ChatFileChangesSummary
-  status?: ChatBlockStatus
-  completedAt?: number
-  durationMs?: number
-  output?: string
-  summary?: string
-  parentToolUseId?: string
-  agentStatus?: 'running' | 'done' | 'interrupted'
+function sameUserInput(before: ChatMessage, after: ChatMessage) {
+  if (before.status !== after.status) return false
+  if (before.blocks === after.blocks || sameBlockLayout(before.blocks, after.blocks, 'inputs'))
+    return true
+  const changed = (a: ChatMessage, b: ChatMessage) =>
+    a.blocks?.some(
+      (block, index) =>
+        block !== b.blocks?.[index] && block.type === 'tool' && isRequestUserInputBlock(block)
+    )
+  return !changed(before, after) && !changed(after, before)
 }
 
-export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessage[] {
-  return resolveMobileUserInput(preserveMobileUserInput(state, reduceChat(state, action)))
+export function chatReducer(
+  state: ChatMessage[],
+  action: ChatAction,
+  settledInputs?: ReadonlyMap<string, MobileInputSettlement>
+): ChatMessage[] {
+  if (
+    action.type === 'follow-up' &&
+    !action.correction &&
+    action.message.attachments?.length &&
+    !action.message.questionReplies?.length
+  ) {
+    const enriched = completeReceiptAttachments(state, action.message)
+    if (enriched !== state) return enriched
+  }
+  if (
+    (action.type === 'stream' && action.event.name === 'response.guidance.applied') ||
+    (action.type === 'follow-up' && action.message.runtimeGuidance && !action.correction)
+  ) {
+    const next =
+      action.type === 'stream'
+        ? applyGuidanceEvent(state, action.event.payload)
+        : projectMobileGuidance(state, action.message)
+    if (next === state) return state
+    const users = userMessageIndices.get(state)
+    const appended = next[state.length]
+    // A late turn ID may insert a segment before another steer, shifting its position.
+    const newUser = appended?.role === 'user' && users?.position(appended.id) === undefined
+    if (
+      users &&
+      (next.length === state.length || newUser) &&
+      pendingMobileUserInput(state).size === 0
+    ) {
+      retainPendingMobileUserInput(state, next)
+      if (newUser) {
+        userMessageIndices.set(next, users.appendGuidance(appended.id, state.length))
+      }
+      return next
+    }
+    return resolveMobileUserInput(next)
+  }
+  if (action.type === 'stream') {
+    if (action.event.name === 'response.output_text.discarded') {
+      const chunk = streamOutputChunk(action.event.name, action.event.payload)
+      return chunk?.subtaskId && chunk.discardedItemIds?.length
+        ? reconcileRetryOutput(state, chunk.subtaskId, withdrawOutput(chunk.discardedItemIds))
+        : state
+    }
+    const identity = streamIdentity(state, action.event)
+    if (!identity) return state
+    const bound = bindStreamUser(state, identity)
+    const next = applyRuntimeEvent(bound, action.event, identity)
+    if (next === state) return state
+    const index = changedStreamIndex(next)
+    if (bound === state && index !== undefined && sameUserInput(state[index]!, next[index]!)) {
+      retainPendingMobileUserInput(state, next)
+      return next
+    }
+    // A binding may move the user. Subsequent projection updates existing
+    // rows or inserts an assistant, never reorders the bound snapshot.
+    return retainMessageOrder(
+      bound,
+      resolveMobileUserInput(reconcileMobileSnapshot(state, next, settledInputs))
+    )
+  }
+  const reduced = reduceChat(state, action)
+  if (reduced === state) return state
+  const removed =
+    action.type === 'prepend' || action.type === 'merge-latest' ? action.superseded : undefined
+  const reconciled = reconcileMobileSnapshot(
+    state,
+    reduced,
+    settledInputs,
+    removed?.size
+      ? (block, index, source) => withoutSupersededChildren(block, index, source, removed)
+      : undefined,
+    action.type === 'merge-latest' ? action.historyPrefix : undefined
+  )
+  const next = resolveMobileUserInput(reconciled)
+  return action.type === 'user-input-response' || action.type === 'user-input-cancelled'
+    ? retainMessageOrder(state, next)
+    : next
 }
 
-function reduceChat(state: ChatMessage[], action: ChatAction): ChatMessage[] {
+function reduceChat(
+  state: ChatMessage[],
+  action: Exclude<ChatAction, { type: 'stream' }>
+): ChatMessage[] {
   switch (action.type) {
+    case 'follow-up': {
+      if (!action.correction)
+        return insertStreamUser(state, { ...action.message, pendingDelivery: false })
+      const index = userMessageIndex(state).position(action.message.id)
+      if (index === undefined) return state
+      const next = state.slice()
+      next[index] = { ...state[index]!, content: action.message.content }
+      return next
+    }
     case 'replace':
       return uniqueMessages(transcriptMessages(action.messages))
     case 'prepend':
-      return uniqueMessages([...transcriptMessages(action.messages), ...state])
+      return uniqueMessages(transcriptMessages(action.messages), state, action)
     case 'merge-latest':
-      return mergeLatestMessages(state, transcriptMessages(action.messages))
-    case 'user-delivered':
-      return state.map(message =>
-        message.id === action.id ? { ...message, pendingDelivery: false } : message
-      )
+      return mergeLatestMessages(state, transcriptMessages(action.messages), action)
+    case 'user-delivered': {
+      const index = userMessageIndex(state).position(action.id)
+      if (index === undefined || !state[index]?.pendingDelivery) return state
+      const next = state.slice()
+      next[index] = { ...state[index], pendingDelivery: false }
+      return next
+    }
     case 'user-input-response':
       return applyMobileUserInputResponse(state, action.response)
     case 'user-input-cancelled':
       return settleMobileUserInput(state, action.key)
-    case 'optimistic-user':
-      return upsertMessage(state, {
+    case 'optimistic-user': {
+      return insertStreamUser(state, {
         id: action.id,
         role: 'user',
         content: visibleRuntimeUserMessage(action.content),
+        ...(action.questionReplies && { questionReplies: action.questionReplies }),
         ...(action.attachments && { attachments: action.attachments }),
         status: 'completed',
         pendingDelivery: true,
         createdAt: action.createdAt,
       })
+    }
     case 'fail':
       return updateAssistantById(state, action.id, message => ({
         ...message,
@@ -108,8 +272,6 @@ function reduceChat(state: ChatMessage[], action: ChatAction): ChatMessage[] {
         streamingThinkingContent: undefined,
         error: action.error,
       }))
-    case 'stream':
-      return applyRuntimeEvent(state, action.event)
   }
 }
 
@@ -135,6 +297,9 @@ function toChatMessage(message: RuntimeTranscriptMessage, index: number): ChatMe
         ? (message.clientUserMessageId ?? message.client_user_message_id ?? message.id)
         : message.id || `history-${index}`,
     role,
+    ...(message.taskId && { taskId: message.taskId }),
+    ...(message.threadId && { threadId: message.threadId }),
+    ...(message.sessionOffset !== undefined && { sessionOffset: message.sessionOffset }),
     ...(message.runtimeItemId && { runtimeItemId: message.runtimeItemId }),
     ...(subtaskId && { subtaskId }),
     ...(turnId && { turnId }),
@@ -142,8 +307,11 @@ function toChatMessage(message: RuntimeTranscriptMessage, index: number): ChatMe
       role === 'user' ? visibleRuntimeUserMessage(message.content ?? '') : (message.content ?? ''),
     ...(message.attachments && { attachments: message.attachments }),
     runtimeDisplayItems: message.runtimeItems,
+    runtimeClientUserMessageId: message.runtimeClientUserMessageId,
     runtimeStatus: message.runtimeStatus,
     stoppedNotice: message.stoppedNotice,
+    questionReplies: message.questionReplies,
+    runtimeGuidance: message.runtimeGuidance,
     runtimeGuidanceSplitBefore: message.runtimeGuidanceSplitBefore,
     runtimeGuidanceContinuation: message.runtimeGuidanceContinuation,
     durationMs: message.durationMs,
@@ -159,10 +327,11 @@ function toChatMessage(message: RuntimeTranscriptMessage, index: number): ChatMe
   }
 }
 
-function applyRuntimeEvent(state: ChatMessage[], event: RuntimeStreamEvent): ChatMessage[] {
-  const identity = streamIdentity(event.payload)
-  if (!identity) return state
-  state = bindStreamUser(state, identity)
+function applyRuntimeEvent(
+  state: ChatMessage[],
+  event: RuntimeStreamEvent,
+  identity: StreamIdentity
+): ChatMessage[] {
   const data = eventData(event.payload)
 
   if (event.name === 'response.created' || event.name === 'response.in_progress') {
@@ -186,15 +355,9 @@ function applyRuntimeEvent(state: ChatMessage[], event: RuntimeStreamEvent): Cha
   if (event.name === 'response.output_text.delta' || event.name === 'response.refusal.delta') {
     const content = stringValue(data.delta)
     if (!content) return state
-    const itemId = idValue(data.itemId) ?? idValue(data.item_id) ?? `text-${identity.subtaskId}`
+    const { itemId, offset, mode } = textDeltaTarget(event.payload, data, identity.subtaskId)
     return updateAssistant(state, identity, message =>
-      appendTextItem(
-        message,
-        itemId,
-        content,
-        finiteNumber(data.block_offset) ?? eventOffset(event.payload),
-        'delta'
-      )
+      appendTextItem(message, itemId, content, offset, mode)
     )
   }
 
@@ -212,8 +375,14 @@ function applyRuntimeEvent(state: ChatMessage[], event: RuntimeStreamEvent): Cha
     const block = normalizeBlock(identity.subtaskId, data.block, 0)
     const replacesItemId = idValue(data.replacesItemId)
     return block
-      ? updateAssistant(state, { ...identity, itemId: replacesItemId ?? block.id }, message =>
-          createBlock(message, block, replacesItemId)
+      ? updateAssistant(
+          state,
+          {
+            ...identity,
+            itemId: replacesItemId ?? block.id,
+            parentToolUseId: block.parentToolUseId,
+          },
+          message => createBlock(message, block, replacesItemId)
         )
       : state
   }
@@ -293,14 +462,13 @@ function applyRuntimeEvent(state: ChatMessage[], event: RuntimeStreamEvent): Cha
 }
 
 function appendReasoning(message: ChatMessage, chunk: string, offset?: number): ChatMessage {
-  const blocks = [...(message.blocks ?? [])]
-  const last = blocks.at(-1)
-  if (last?.type === 'thinking' && last.status === 'streaming') {
-    blocks[blocks.length - 1] = {
-      ...last,
-      content: appendDelta(last.content, chunk, offset),
-    }
+  const source = message.blocks ?? []
+  const last = source.at(-1)
+  let blocks
+  if (last?.type === 'thinking' && last.status === 'streaming' && !last.parentToolUseId) {
+    blocks = replaceBlockContents(source, source.length - 1, appendTextDelta(last, chunk, offset))
   } else {
+    blocks = [...source]
     blocks.push({
       id: `thinking-${message.subtaskId}-${blocks.filter(block => block.type === 'thinking').length + 1}`,
       subtaskId: message.subtaskId ?? '',
@@ -313,7 +481,7 @@ function appendReasoning(message: ChatMessage, chunk: string, offset?: number): 
   return {
     ...clearError(message),
     blocks,
-    streamingThinkingContent: latestThinking(blocks),
+    streamingThinkingContent: thinkingAfterBlock(message, blocks, blocks.at(-1)!),
     status: 'streaming',
   }
 }
@@ -323,70 +491,48 @@ function appendTextItem(
   itemId: string,
   incoming: string,
   offset: number | undefined,
-  mode: 'delta' | 'snapshot'
+  mode: 'delta' | 'positioned' | 'snapshot'
 ): ChatMessage {
-  const representedAsBlock =
-    !message.runtimeDisplayItems ||
-    message.runtimeDisplayItems.some(item => item.id === itemId && item.type === 'block')
-  const block = representedAsBlock
-    ? message.blocks?.find(block => block.id === itemId && block.type === 'text')
-    : undefined
-  if (block?.type === 'text')
-    return updateBlock(message, itemId, {
-      content: mode === 'snapshot' ? incoming : appendDelta(block.content, incoming, offset),
-      ...(mode === 'snapshot' && { status: 'done' }),
-    })
+  const order = message.runtimeDisplayItems && displayOrder(message.runtimeDisplayItems)
+  const representedAsBlock = !order || order.positions.get(itemId)?.block
+  const position =
+    representedAsBlock && message.blocks ? blockPosition(message.blocks, itemId) : undefined
+  const block = position && !position.parent ? message.blocks?.[position.index] : undefined
+  if (block?.type === 'text') {
+    if (mode === 'snapshot')
+      return updateBlock(message, itemId, { content: incoming, status: 'done' })
+    const next = appendTextDelta(block, incoming, offset, mode)
+    if (next === block) return message
+    next.contentOriginalChars = undefined
+    const blocks = replaceBlockContents(message.blocks!, position!.index, next)
+    return {
+      ...clearError(message),
+      blocks,
+      streamingThinkingContent: thinkingAfterBlock(message, blocks, block),
+    }
+  }
   const items = displayItems(message)
-  const existing = items.find(item => item.id === itemId && item.type === 'assistant_text')
-  const previous = existing?.type === 'assistant_text' ? existing.content : ''
-  const content = mode === 'snapshot' ? incoming : appendDelta(previous, incoming, offset)
+  const textIndex = (order ?? displayOrder(items)).positions.get(itemId)?.text
+  const existing = textIndex === undefined ? undefined : items[textIndex]
+  const previous =
+    existing?.type === 'assistant_text'
+      ? existing
+      : { id: itemId, type: 'assistant_text' as const, content: '' }
+  const next =
+    mode === 'snapshot'
+      ? { ...previous, content: incoming }
+      : appendTextDelta(previous, incoming, offset, mode)
+  if (next === previous) return message
+  // Corrections and out-of-order gap fills can change text before the old end.
+  const appended =
+    mode !== 'snapshot' && (offset === undefined || offset >= streamTextLength(previous))
+      ? incoming
+      : undefined
   return {
     ...clearError(message),
-    ...withDisplayItems(upsertDisplayItem(items, { id: itemId, type: 'assistant_text', content })),
+    ...withDisplayItems(upsertDisplayItem(items, next, itemId, appended)),
     streamingThinkingContent: undefined,
     status: message.status === 'completed' ? message.status : 'streaming',
-  }
-}
-
-type DisplayItem = NonNullable<ChatMessage['runtimeDisplayItems']>[number]
-
-function displayItems(message: ChatMessage): DisplayItem[] {
-  if (message.runtimeDisplayItems) return message.runtimeDisplayItems
-  return [
-    ...(message.blocks ?? []).map(block => ({ id: block.id, type: 'block' as const })),
-    ...(message.content
-      ? [
-          {
-            id: `text-${message.subtaskId ?? message.id}`,
-            type: 'assistant_text' as const,
-            content: message.content,
-          },
-        ]
-      : []),
-  ]
-}
-
-function upsertDisplayItem(
-  items: DisplayItem[],
-  item: DisplayItem,
-  replacesItemId = item.id
-): DisplayItem[] {
-  const index = items.findIndex(current => current.id === replacesItemId)
-  if (index < 0) {
-    if (replacesItemId !== item.id) return upsertDisplayItem(items, item)
-    return [...items, item]
-  }
-  return items.flatMap((current, itemIndex) =>
-    itemIndex === index ? [item] : current.id === item.id ? [] : [current]
-  )
-}
-
-function withDisplayItems(items: DisplayItem[]) {
-  return {
-    runtimeDisplayItems: items,
-    content: items
-      .flatMap(item => (item.type === 'assistant_text' ? [item.content] : []))
-      .join('\n\n'),
   }
 }
 
@@ -409,7 +555,7 @@ function completeAssistantOutput(
         (existingItem?.type === 'assistant_text' && message.status === 'completed')
       )
         continue
-      blocksById.set(block.id, block)
+      blocksById.set(block.id, mergeToolSnapshot(previous, block))
       const item = { id: block.id, type: 'block' as const }
       itemsById.set(block.id, item)
       if (!existingItem) newItems.push(item)
@@ -433,7 +579,7 @@ function completeAssistantOutput(
   }
   return {
     ...withDisplayItems(items),
-    blocks: finalizeBlocks(blocks, 'done'),
+    blocks: finalizeBlocks(blocks, 'done', blocksById),
   }
 }
 
@@ -442,12 +588,38 @@ function createBlock(
   incoming: ChatProcessingBlock,
   replacesItemId?: string
 ): ChatMessage {
+  if (!acceptsChildCreation(message, incoming, replacesItemId)) return message
   const items = displayItems(message)
-  const existing = message.blocks?.find(block => block.id === incoming.id)
-  const existingItem = items.find(item => item.id === incoming.id)
+  const order = displayOrder(items)
+  const slot = order.positions.get(incoming.id)
+  const source = message.blocks ?? []
+  const convertsDraft =
+    incoming.type === 'text' &&
+    replacesItemId === incoming.id &&
+    !incoming.parentToolUseId &&
+    !slot?.repeated &&
+    slot?.text === items.length - 1
+  const appended =
+    (incoming.type === 'tool' || incoming.type === 'text' || incoming.type === 'thinking') &&
+    ((!slot && !replacesItemId) || convertsDraft) &&
+    message.runtimeStatus !== 'cancelled' &&
+    (message.status === 'pending' ||
+      message.status === 'streaming' ||
+      (message.status === 'completed' && incoming.parentToolUseId))
+      ? appendStreamBlock(source, incoming)
+      : undefined
+  const position =
+    !appended && incoming.type === 'text' ? indexedRootPosition(source, incoming.id) : -1
+  const index = appended
+    ? -1
+    : position === -1
+      ? source.findIndex(block => block.id === incoming.id)
+      : (position ?? -1)
+  const existing = source[index]
   if (
     !replacesItemId &&
-    existingItem?.type === 'assistant_text' &&
+    slot &&
+    items[slot.first]?.type === 'assistant_text' &&
     message.status === 'completed'
   ) {
     return message
@@ -455,29 +627,80 @@ function createBlock(
   if (existing && isTerminalBlockStatus(existing.status) && isActiveStatus(incoming.status)) {
     return message
   }
-  const blocks = mergeBlock(message.blocks ?? [], incoming)
+  // History may already include later process text or plan deltas. A truncated
+  // snapshot retains the original code point offset instead of the prefix.
+  if (
+    !replacesItemId &&
+    (incoming.type === 'plan' || (incoming.type === 'text' && !incoming.parentToolUseId)) &&
+    existing?.type === incoming.type &&
+    isActiveStatus(incoming.status) &&
+    (existing.content.startsWith(incoming.content) ||
+      (existing.contentOriginalChars !== undefined &&
+        existing.contentOriginalChars > codePointLength(incoming.content)))
+  )
+    return message
+  const blocks =
+    appended ??
+    (position !== -1 &&
+    incoming.type === 'text' &&
+    existing?.type === 'text' &&
+    !incoming.parentToolUseId &&
+    !existing.parentToolUseId
+      ? replaceBlockContents(source, index, incoming)
+      : mergeBlock(source, mergeToolSnapshot(existing, incoming), index))
   const item = { id: incoming.id, type: 'block' as const }
-  const lastTextIndex = items.findLastIndex(entry => entry.type === 'assistant_text')
+  const lastTextIndex = order.textIndices.at(-1)
   const insertBeforeReply =
-    !existingItem && !replacesItemId && message.status === 'completed' && lastTextIndex !== -1
-  const ordered = insertBeforeReply
-    ? [...items.slice(0, lastTextIndex), item, ...items.slice(lastTextIndex)]
-    : upsertDisplayItem(items, item, replacesItemId)
+    !slot && !replacesItemId && message.status === 'completed' && lastTextIndex !== undefined
+  const ordered =
+    appended && !convertsDraft
+      ? appendDisplayBlock(items, incoming.id, insertBeforeReply ? lastTextIndex : undefined)
+      : insertBeforeReply
+        ? [...items.slice(0, lastTextIndex), item, ...items.slice(lastTextIndex)]
+        : upsertDisplayItem(items, item, replacesItemId)
   return {
     ...clearError(message),
     ...withDisplayItems(ordered),
     blocks,
-    ...(incoming.type === 'file_changes' && { fileChanges: incoming.fileChanges }),
+    ...(incoming.type === 'file_changes' &&
+      rootProcessingBlocks(blocks)?.includes(incoming) && { fileChanges: incoming.fileChanges }),
     status:
       isActiveStatus(incoming.status) && message.status !== 'completed'
         ? 'streaming'
         : message.status,
-    streamingThinkingContent:
-      incoming.type === 'thinking' || incoming.type === 'tool'
-        ? latestThinking(blocks)
-        : incoming.type === 'text' || incoming.type === 'plan'
-          ? undefined
-          : message.streamingThinkingContent,
+    streamingThinkingContent: thinkingAfterBlock(message, blocks, incoming, true),
+  }
+}
+
+function applyRootToolResult(
+  message: ChatMessage,
+  blockId: string,
+  inline: ChatProcessingBlock | null,
+  updates: BlockUpdates
+) {
+  const status = updates.status ?? inline?.status
+  if (
+    !message.blocks ||
+    message.runtimeStatus === 'cancelled' ||
+    (inline && inline.type !== 'tool') ||
+    !status ||
+    !isTerminalBlockStatus(status)
+  )
+    return
+  const items = message.runtimeDisplayItems
+  const slot = items && displayOrder(items).positions.get(blockId)
+  // A snapshot can replace prose or introduce a previously unseen tool.
+  if ((items || inline) && (!slot?.block || slot.repeated)) return
+  const blocks = settleRootTool(message.blocks, blockId, updates, inline ?? undefined)
+  if (!blocks) return
+  return {
+    ...clearError(message),
+    blocks,
+    ...(inline &&
+      items && {
+        ...withDisplayItems(items),
+        streamingThinkingContent: thinkingAfterBlock(message, blocks, inline, true),
+      }),
   }
 }
 
@@ -490,15 +713,48 @@ function applyResponseBlockUpdate(
   const blockId = idValue(data.blockId) ?? idValue(data.block_id) ?? inline?.id
   if (!blockId) return state
   const updates = blockUpdates(record(data.updates))
-  return updateAssistant(state, identity, message => {
-    const withBlock = inline ? createBlock(message, inline) : message
-    return updateBlock(withBlock, blockId, updates)
-  })
+  if (inline?.parentToolUseId && inline.id !== blockId) return state
+  return updateAssistant(
+    state,
+    {
+      ...identity,
+      itemId: blockId,
+      parentToolUseId: inline?.parentToolUseId ?? updates.parentToolUseId,
+    },
+    message => {
+      const target = nativeSubagentBlock(message, blockId)
+      const settled = !target && applyRootToolResult(message, blockId, inline, updates)
+      if (settled) return settled
+      if (target?.block && target.block.type !== 'subagent') {
+        if (
+          (updates.parentToolUseId !== undefined && updates.parentToolUseId !== target.agent.id) ||
+          (inline &&
+            (inline.type !== target.block.type || inline.parentToolUseId !== target.agent.id)) ||
+          !acceptsNativeBlockEvent(target, updates.status ?? inline?.status)
+        )
+          return message
+        delete updates.parentToolUseId
+      }
+      if (target?.block && inline?.type === 'tool') {
+        const { block } = target
+        if (block.type !== 'tool' || block.toolName !== inline.toolName) return message
+        // A command's final snapshot can omit all output already streamed.
+        const snapshot = blockUpdates({ ...inline })
+        delete snapshot.parentToolUseId
+        if (snapshot.toolOutput == null || snapshot.toolOutput === '') delete snapshot.toolOutput
+        return updateBlock(message, blockId, { ...snapshot, ...updates })
+      }
+      const withBlock = inline ? createBlock(message, inline) : message
+      if (inline?.parentToolUseId && !target && withBlock === message) return message
+      return updateBlock(withBlock, blockId, updates)
+    }
+  )
 }
 
-function blockUpdates(updates: Record<string, unknown>): BlockUpdates {
+export function blockUpdates(updates: Record<string, unknown>): BlockUpdates {
   const toolInput = parseRecord(updates.toolInput ?? updates.tool_input)
   const contentDelta = updates.contentDelta ?? updates.content_delta
+  const contentOffset = finiteNumber(updates.contentOffset ?? updates.content_offset)
   const toolOutputDelta = updates.toolOutputDelta ?? updates.tool_output_delta
   const completedAt = finiteNumber(updates.completedAt ?? updates.completed_at)
   const durationMs = finiteNumber(updates.durationMs ?? updates.duration_ms)
@@ -515,6 +771,7 @@ function blockUpdates(updates: Record<string, unknown>): BlockUpdates {
     }),
     ...(typeof updates.content === 'string' && { content: updates.content }),
     ...(typeof contentDelta === 'string' && { contentDelta }),
+    ...(contentOffset !== undefined && { contentOffset }),
     ...(toolInput && { toolInput }),
     ...((updates.toolOutput ?? updates.tool_output) !== undefined && {
       toolOutput: updates.toolOutput ?? updates.tool_output,
@@ -533,57 +790,18 @@ function blockUpdates(updates: Record<string, unknown>): BlockUpdates {
 }
 
 function updateBlock(message: ChatMessage, blockId: string, updates: BlockUpdates): ChatMessage {
-  const current = message.blocks?.find(block => block.id === blockId)
-  if (!current) return message
+  if (!message.blocks) return message
+  const position = blockPosition(message.blocks, blockId)
+  if (!position) return message
+  if (position.parent) return updateNestedChild(message, blockId, updates)
+  const current = message.blocks[position.index]!
   if (updates.status && isTerminalBlockStatus(current.status) && isActiveStatus(updates.status))
     return message
-  const blocks = (message.blocks ?? []).map(block => {
-    if (block.id !== blockId) return block
-    if (block.type === 'subagent')
-      return mergeProcessingBlockUpdate(block, updates) as ChatSubagentBlock
-    const status = updates.status ?? block.status
-    const timing = {
-      ...(updates.parentToolUseId !== undefined && { parentToolUseId: updates.parentToolUseId }),
-      ...(updates.durationMs !== undefined && { durationMs: Math.max(0, updates.durationMs) }),
-      ...((updates.completedAt !== undefined || isTerminalBlockStatus(status)) && {
-        completedAt:
-          updates.completedAt ??
-          (updates.durationMs !== undefined
-            ? block.createdAt + Math.max(0, updates.durationMs)
-            : (block.completedAt ?? Date.now())),
-      }),
-    }
-    if (block.type === 'tool') {
-      return {
-        ...block,
-        ...timing,
-        status,
-        ...(updates.toolInput && { toolInput: updates.toolInput }),
-        ...(updates.toolOutput !== undefined && { toolOutput: updates.toolOutput }),
-        ...(updates.toolOutputDelta !== undefined && {
-          toolOutput: `${block.toolOutput ?? ''}${updates.toolOutputDelta}`,
-        }),
-        ...(updates.renderPayload !== undefined && { renderPayload: updates.renderPayload }),
-      }
-    }
-    if (block.type === 'file_changes') {
-      return {
-        ...block,
-        ...timing,
-        status,
-        ...(updates.fileChanges && { fileChanges: updates.fileChanges }),
-      }
-    }
-    return {
-      ...block,
-      ...timing,
-      status,
-      ...(updates.content !== undefined && { content: updates.content }),
-      ...(updates.contentDelta !== undefined && {
-        content: `${block.content}${updates.contentDelta}`,
-      }),
-    }
-  })
+  const blocks = replaceBlockContents(
+    message.blocks,
+    position.index,
+    applyMobileBlockUpdate(current, updates)
+  )
   const updatedMessage = {
     ...clearError(message),
     blocks,
@@ -591,13 +809,9 @@ function updateBlock(message: ChatMessage, blockId: string, updates: BlockUpdate
       updates.status && isActiveStatus(updates.status) && message.status !== 'completed'
         ? 'streaming'
         : message.status,
-    streamingThinkingContent:
-      current.type === 'thinking'
-        ? latestThinking(blocks)
-        : current.type === 'text' || current.type === 'plan'
-          ? undefined
-          : message.streamingThinkingContent,
+    streamingThinkingContent: thinkingAfterBlock(message, blocks, current),
   }
+  if (sameBlockLayout(message.blocks, blocks)) return updatedMessage
   const fileChanges = fileChangesFromBlocks(blocks)
   return fileChanges ? { ...updatedMessage, fileChanges } : updatedMessage
 }
@@ -650,112 +864,6 @@ function toolBlockFromItem(
   }
 }
 
-function normalizeBlocks(
-  subtaskId: string,
-  rawBlocks: unknown,
-  fallbackTimestamp: number
-): ChatProcessingBlock[] | undefined {
-  if (!Array.isArray(rawBlocks)) return undefined
-  const blocks = rawBlocks.flatMap((block, index) => {
-    const normalized = normalizeBlock(subtaskId, block, fallbackTimestamp + index)
-    return normalized ? [normalized] : []
-  })
-  return blocks.length ? blocks : undefined
-}
-
-function normalizeBlock(
-  subtaskId: string,
-  value: unknown,
-  fallbackTimestamp: number
-): ChatProcessingBlock | null {
-  const block = record(value)
-  const type = stringValue(block.type)
-  if (type === 'subagent') {
-    const normalized = normalizeProcessingBlock(
-      subtaskId,
-      block,
-      0,
-      fallbackTimestamp || Date.now()
-    )
-    return normalized?.type === 'subagent' ? normalized : null
-  }
-  const id = idValue(block.id) ?? idValue(block.tool_use_id) ?? idValue(block.toolUseId)
-  if (!type || !id) return null
-  const createdAt = timestamp(
-    (block.timestamp ?? block.created_at ?? block.createdAt) as string | number | null | undefined,
-    fallbackTimestamp || Date.now()
-  )
-  const durationMs = finiteNumber(block.durationMs ?? block.duration_ms)
-  const explicitCompletedAt = block.completedAt ?? block.completed_at
-  const completedAt =
-    durationMs !== undefined
-      ? createdAt + Math.max(0, durationMs)
-      : explicitCompletedAt != null
-        ? timestamp(explicitCompletedAt as string | number)
-        : undefined
-  const status = normalizeBlockStatus(stringValue(block.status))
-  const timing = {
-    ...(typeof (block.parentToolUseId ?? block.parent_tool_use_id) === 'string' && {
-      parentToolUseId: String(block.parentToolUseId ?? block.parent_tool_use_id),
-    }),
-    status,
-    createdAt,
-    ...(durationMs !== undefined && { durationMs: Math.max(0, durationMs) }),
-    ...(completedAt !== undefined && { completedAt }),
-  }
-  if (type === 'tool') {
-    const toolInput = parseRecord(block.toolInput ?? block.tool_input)
-    return {
-      id,
-      subtaskId,
-      type: 'tool',
-      toolName: stringValue(block.toolName) ?? stringValue(block.tool_name) ?? 'unknown',
-      ...(toolInput && { toolInput }),
-      ...((block.toolOutput ?? block.tool_output) !== undefined && {
-        toolOutput: block.toolOutput ?? block.tool_output,
-      }),
-      ...((block.renderPayload ?? block.render_payload) !== undefined && {
-        renderPayload: block.renderPayload ?? block.render_payload,
-      }),
-      ...timing,
-    }
-  }
-  if (type === 'image_generation_call') {
-    return {
-      id,
-      subtaskId,
-      type: 'tool',
-      toolName: 'image_generation',
-      renderPayload: {
-        kind: 'image_generation',
-        ...(typeof block.result === 'string' && { imageBase64: block.result }),
-      },
-      ...timing,
-    }
-  }
-  if (type === 'file_changes') {
-    const fileChanges = normalizeFileChanges(block.fileChanges ?? block.file_changes)
-    if (!fileChanges) return null
-    return {
-      id,
-      subtaskId,
-      type: 'file_changes',
-      fileChanges,
-      ...timing,
-    }
-  }
-  if (['thinking', 'text', 'plan', 'error', 'guidance'].includes(type)) {
-    return {
-      id,
-      subtaskId,
-      type: type as 'thinking' | 'text' | 'plan' | 'error' | 'guidance',
-      content: stringValue(block.content) ?? stringValue(block.text) ?? '',
-      ...timing,
-    }
-  }
-  return null
-}
-
 function updateAssistantById(
   state: ChatMessage[],
   id: string,
@@ -777,14 +885,19 @@ function updateAssistantById(
   return state.map((message, messageIndex) => (messageIndex === index ? update(message) : message))
 }
 
-function streamIdentity(payload: Record<string, unknown>): StreamIdentity | null {
+function streamIdentity(state: ChatMessage[], { payload, name }: RuntimeStreamEvent) {
   const data = eventData(payload)
-  const base = eventBase(payload)
-  const subtaskId = base.subtaskId
-  if (!subtaskId) return null
-  return {
-    subtaskId,
+  const base = transcriptEventIdentity(payload, data)
+  if (!base?.subtaskId) return null
+  if (
+    (name === 'response.block.created' || name === 'response.block.updated') &&
+    !validChildToolSnapshot(data)
+  )
+    return null
+  const identity: StreamIdentity = {
+    subtaskId: base.subtaskId,
     taskId: base.taskId,
+    threadId: base.threadId,
     clientUserMessageId: base.clientUserMessageId,
     itemId:
       idValue(data.itemId) ??
@@ -795,6 +908,9 @@ function streamIdentity(payload: Record<string, unknown>): StreamIdentity | null
       idValue(record(data.item).id) ??
       idValue(data.call_id),
   }
+  return name === 'response.block.updated'
+    ? nativeSubagentStatusTarget(state, identity, data)
+    : identity
 }
 
 function eventData(payload: Record<string, unknown>): Record<string, unknown> {
@@ -862,60 +978,9 @@ function callIdFromData(data: Record<string, unknown>): string | undefined {
   return idValue(data.call_id) ?? idValue(data.callId) ?? idValue(data.item_id)
 }
 
-function latestThinking(blocks: ChatProcessingBlock[] | undefined): string | undefined {
-  if (!blocks) return undefined
-  for (let index = blocks.length - 1; index >= 0; index -= 1) {
-    const block = blocks[index]
-    if (block?.type === 'thinking' && block.content.trim()) return block.content
-  }
-  return undefined
-}
-
-function mergeBlock(
-  blocks: ChatProcessingBlock[],
-  incoming: ChatProcessingBlock
-): ChatProcessingBlock[] {
-  const index = blocks.findIndex(block => block.id === incoming.id)
-  if (index < 0) return [...blocks, incoming]
-  return blocks.map((block, blockIndex) => (blockIndex === index ? incoming : block))
-}
-
-function fileChangesFromBlocks(
-  blocks: ChatProcessingBlock[] | undefined
-): ChatFileChangesSummary | undefined {
-  const summaries = (blocks ?? []).flatMap(block =>
-    block.type === 'file_changes' ? [block.fileChanges] : []
-  )
-  if (!summaries.length) return undefined
-
-  return mergeFileChangesSummaries(summaries)
-}
-
 function clearError(message: ChatMessage): ChatMessage {
   const { error: _error, errorType: _errorType, ...clear } = message
   return clear
-}
-
-function upsertMessage(state: ChatMessage[], message: ChatMessage): ChatMessage[] {
-  const index = state.findIndex(current => current.id === message.id)
-  if (index < 0) return [...state, message]
-  return state.map((current, currentIndex) => (currentIndex === index ? message : current))
-}
-
-export function appendDelta(current: string, delta: string, offset?: number): string {
-  if (!delta) return current
-  if (offset === undefined || offset < 0) return `${current}${delta}`
-  const currentPoints = Array.from(current)
-  const deltaPoints = Array.from(delta)
-  if (offset < currentPoints.length) {
-    if (currentPoints.slice(offset, offset + deltaPoints.length).join('') === delta) return current
-    return `${currentPoints.slice(0, offset).join('')}${delta}`
-  }
-  return `${current}${delta}`
-}
-
-function codePointLength(value: string): number {
-  return Array.from(value).length
 }
 
 function terminalStatus(status: string | null | undefined): ChatMessage['status'] {
@@ -929,82 +994,4 @@ function terminalStatus(status: string | null | undefined): ChatMessage['status'
     return normalized === 'pending' ? 'pending' : 'streaming'
   }
   return 'completed'
-}
-
-function normalizeFileChanges(value: unknown): ChatFileChangesSummary | undefined {
-  const summary = record(value)
-  const rawFiles = Array.isArray(summary.files) ? summary.files : []
-  const files = rawFiles.flatMap(rawFile => {
-    const file = record(rawFile)
-    const path = stringValue(file.path)
-    if (!path) return []
-    const rawType = stringValue(file.changeType) ?? stringValue(file.change_type)
-    const changeType = ['created', 'modified', 'deleted', 'renamed'].includes(rawType ?? '')
-      ? (rawType as 'created' | 'modified' | 'deleted' | 'renamed')
-      : 'modified'
-    return [
-      {
-        path,
-        ...(stringValue(file.oldPath ?? file.old_path) && {
-          oldPath: stringValue(file.oldPath ?? file.old_path),
-        }),
-        changeType,
-        additions: finiteNumber(file.additions) ?? 0,
-        deletions: finiteNumber(file.deletions) ?? 0,
-        binary: file.binary === true,
-      },
-    ]
-  })
-  const fileCount = finiteNumber(summary.fileCount ?? summary.file_count) ?? files.length
-  const additions = finiteNumber(summary.additions) ?? 0
-  const deletions = finiteNumber(summary.deletions) ?? 0
-  if (!fileCount && !additions && !deletions && !files.length) return undefined
-  return {
-    fileCount,
-    additions,
-    deletions,
-    files,
-    source: normalizeTurnFileChanges(summary.source ?? value),
-  }
-}
-
-function parseRecord(value: unknown): Record<string, unknown> | undefined {
-  if (value && typeof value === 'object' && !Array.isArray(value))
-    return value as Record<string, unknown>
-  if (typeof value !== 'string' || !value.trim()) return undefined
-  try {
-    const parsed: unknown = JSON.parse(value)
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {}
-}
-
-function stringValue(value: unknown): string | undefined {
-  return typeof value === 'string' ? value : undefined
-}
-
-function idValue(value: unknown): string | undefined {
-  if (typeof value === 'string' && value.trim()) return value
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
-  return undefined
-}
-
-function finiteNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
-
-function timestamp(value: string | number | null | undefined, fallback = Date.now()): number {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : fallback
-  if (!value) return fallback
-  const parsed = Date.parse(value)
-  return Number.isNaN(parsed) ? fallback : parsed
 }

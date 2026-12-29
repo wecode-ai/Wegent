@@ -114,7 +114,15 @@ async fn exchange(
             .await
         })
         .await
-        .map_err(|_| safe_error(fail("plugin_write_unavailable")))?
+        .map_err(|failure| {
+            tracing::warn!(
+                http_status = 503,
+                failure_stage = "native_write_task",
+                outcome = ?failure,
+                "Native plugin authorization task failed"
+            );
+            safe_error(fail("plugin_write_unavailable"))
+        })?
     } else {
         execute_exchange(app, body, None, ResultCapability::Legacy, timing, None).await
     }
@@ -216,12 +224,53 @@ async fn exchange_authorization(
         // Legacy writes keep their lease through cancellation once admitted here.
         return complete_plugin_write(&tracker, async move {
             let result = exchange_write(&app, &principal, &body, &action, None, &mut timing).await;
-            Ok(finish_exchange(result, capability, &timing))
+            Ok(finish_exchange(
+                chat_result(&action, result),
+                capability,
+                &timing,
+            ))
         })
         .await
-        .map_err(safe_error)?;
+        .map_err(|error| {
+            tracing::warn!(
+                http_status = 503,
+                failure_stage = "legacy_write_task",
+                outcome = write_coordination::plugin_write_error_code(&error)
+                    .unwrap_or("write_task_failed"),
+                "Native plugin authorization task failed"
+            );
+            safe_error(error)
+        })?;
     };
-    finish_exchange(result, capability, &timing)
+    finish_exchange(chat_result(&action, result), capability, &timing)
+}
+
+fn chat_result(
+    operation: &str,
+    mut result: Result<Value, ExchangeFailure>,
+) -> Result<Value, ExchangeFailure> {
+    use super::lifecycle_state;
+    match &mut result {
+        Ok(reply) => lifecycle_state::mark_chat_check(operation, reply),
+        Err(ExchangeFailure::Request(error))
+            if lifecycle_state::interactive_operation(operation) =>
+        {
+            if let Some(reason) = error
+                .detail_message()
+                .filter(|reason| lifecycle_state::check_after_refusal(reason))
+            {
+                *error = FastApiError::json_body(
+                    error.status(),
+                    json!({
+                        "detail": reason, "code": lifecycle_state::AUTH_REQUIRED
+                    }),
+                )
+                .with_header("cache-control", "no-store");
+            }
+        }
+        _ => {}
+    }
+    result
 }
 
 async fn prepare_authorization<'a>(

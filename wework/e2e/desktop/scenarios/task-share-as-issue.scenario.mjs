@@ -961,8 +961,10 @@ export function createDesktopScenario({
       await initializeFixtureAssistant(cloud.backendUrl, colleagueToken, deviceId)
       await switchPersonalPluginAccount(control, { ...cloud, authToken: colleagueToken })
       await prepareStandInOnboardingFixture(control, cloud, uiTimeoutMs, colleagueToken)
-      const badge = selector('workspace-tab-issue-assignment-count')
-      await wait(control, badge, { text: '0' })
+      const boardTab = `[data-workspace-tab-content][aria-hidden="false"] ${selector('workspace-tab-select-fixed-board')}`
+      const badge = `${boardTab} ${selector('workspace-tab-issue-assignment-count')}`
+      await wait(control, `${boardTab} [data-issue-assignment-count="0"]`, { visible: true })
+      assert.equal(Number(await control.command('getElementCount', badge)), 0)
       const userId = colleague.id
       const catalog = await requestExecutor(control, 'runtime.runner.catalog', {}, uiTimeoutMs)
       const model = catalog.models.find(item => item.runtime === 'codex' && item.is_default)
@@ -1004,9 +1006,25 @@ export function createDesktopScenario({
         saved.roles[0].independentIssuesEnabledAfter,
         'Enable the assistant rule before assigning'
       )
-      await click(control, selector('workspace-tab-select-fixed-board'))
+      await click(control, boardTab)
       await click(control, selector('collaboration-primary-home'))
       await wait(control, selector('personal-home-empty'), { visible: true })
+
+      // Starting from an empty inbox needs only a title and keeps the issue private.
+      await wait(control, selector('personal-home-browse-templates'), { visible: true })
+      await click(control, selector('personal-home-create-issue'))
+      await wait(control, title, { visible: true })
+      assert.equal(await control.command('getValue', title), '')
+      await wait(control, `${save}:disabled`, { visible: true })
+      await control.command('fill', title, { value: 'Review my notes' })
+      await wait(control, `${save}:enabled`, { visible: true })
+      assert.match(
+        await control.command('getText', selector('task-issue-share-visibility')),
+        /仅自己可见|Only you can see this issue/
+      )
+      await click(control, selector('independent-issue-editor-cancel'))
+      await click(control, selector('independent-issue-discard-confirm'))
+      await wait(control, dialog, { visible: false })
 
       await request(`/v1/personal-issues/${issue.id}`, {
         method: 'PATCH',
@@ -1021,19 +1039,24 @@ export function createDesktopScenario({
           version: revoked.version,
         },
       })
-      await wait(control, badge, { text: '1' })
+      await wait(control, badge, { text: '1', visible: true })
       await wait(control, selector('personal-home-items-region'), {
         text: revoked.title,
         visible: true,
       })
       await captureScreenshot(control, '11-assignee-collaboration-tab.png')
-      await click(control, selector('workspace-tab-select-fixed-board'))
-      await click(control, selector('collaboration-primary-issues-assigned'))
-      await wait(control, 'body', { text: revoked.title })
+      await click(control, boardTab)
+      await click(control, selector('personal-home-scope-assigned'))
+      await wait(control, '[data-testid="personal-home-scope-assigned"][aria-pressed="true"]')
+      await wait(control, '[data-testid="personal-home-items-region"][aria-busy="false"]', {
+        text: revoked.title,
+        visible: true,
+      })
       const deadline = Date.now() + Math.min(modelResponseTimeoutMs, 45000)
+      const commentsPath = `/v1/personal-issues/${issue.id}/comments`
       let published = []
       do {
-        const comments = await request(`/v1/personal-issues/${issue.id}/comments`)
+        const comments = await request(commentsPath, { token: cloud.authToken })
         published = comments.filter(comment => comment.body === reviewReply)
         if (published.length) break
         await new Promise(resolve => setTimeout(resolve, 250))
@@ -1043,8 +1066,15 @@ export function createDesktopScenario({
         1,
         'The assignee’s preconfigured assistant must publish one result'
       )
-      assert.equal(published[0].assistant_name, reviewerName)
+      // The sender sees the person and AI attribution. Only the assignee sees the private role.
+      assert.equal(published[0].assistant_name, 'AI')
       assert.equal(published[0].author_id, userId)
+      const assigneeComments = await request(commentsPath, { token: colleagueToken })
+      const ownReply = assigneeComments.find(comment => comment.id === published[0].id)
+      assert.ok(ownReply, 'Both accounts must see the same published reply')
+      assert.equal(ownReply.assistant_name, reviewerName)
+      assert.equal(ownReply.author_id, userId)
+      assert.equal(ownReply.body, reviewReply)
       await click(control, selector(`independent-issue-${issue.id}`))
       const reviewArticle = `${dialog} article:has([role="img"][aria-label])`
       await wait(control, reviewArticle, { text: reviewReply })

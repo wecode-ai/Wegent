@@ -9,14 +9,18 @@
 //! fixed-window limit, parses the body, resolves the team/bots/model, creates
 //! the task/workspace/subtasks ([`setup_chat_session`]), and hands the
 //! post-resolution dispatch to the seam ([`super::seam::dispatch_create`]).
+use crate::task_store::TaskStore;
+use crate::user_reader::UserByIdReader;
 use brz_http_server::StatusCode;
+use brz_redis::RedisService;
 
 use crate::http_compat::FastApiError;
 use crate::responses::auth::{CurrentUser, DeferredResponsesUser, ResponsesUser};
+use crate::responses::dispatch::DispatchResources;
 use crate::responses::rate_limit::{self, RateLimit};
-use crate::state::AppState;
 use crate::task_creation::{TaskCrdInput, WorkspaceRepository};
 use crate::transaction_outcome::Completion;
+use std::sync::Arc;
 
 use super::memory_context;
 use super::model::parse_model_string;
@@ -24,15 +28,25 @@ use super::model_selection;
 use super::resolution::{kinds_row, resolve_team_bots_on};
 use super::schema::{ResponseCreateInput, extract_input_text, parse_wegent_tools};
 use super::seam::{self, DispatchInput};
-use super::session::{ChatSessionSetup, SetupChatSessionInput, setup_chat_session};
+use super::session::{ChatSessionSetup, SetupChatSessionInput, setup_chat_session_with_labels};
 use crate::task_skills::kinds::KindCacheStore;
 use wegent_execution_preparation::kind_reload::reload_team;
 use wegent_responses_api::CreateResponse;
 
 pub(crate) async fn create_response(
-    state: &AppState,
+    dispatch: &Arc<DispatchResources>,
     request: wegent_responses_api::CreateRequest<'_>,
 ) -> Result<wegent_responses_api::CreateResponse, FastApiError> {
+    if super::wework::is_wework_request(&request.body) {
+        let tasks = &dispatch.hooks.mutations;
+        return super::wework::create_response(
+            &dispatch.requests,
+            &tasks.socketio_rpc,
+            tasks.user_reader.as_ref(),
+            request,
+        )
+        .await;
+    }
     let wegent_responses_api::CreateRequest {
         principal,
         body,
@@ -41,18 +55,10 @@ pub(crate) async fn create_response(
         request_id,
         auto_delete_executor,
     } = request;
-    // `openapi_responses.py:498-500`: a Wework request never reaches the
-    // Wegent `namespace#team_name` model parse.
-    if super::wework::is_wework_request(&body) {
-        return super::wework::create_response(
-            state, principal, body, limit, &limit_key, request_id,
-        )
-        .await;
-    }
     let mut observation = wegent_execution_completion::chat_metrics::RequestObservation::new("api");
     let input: ResponseCreateInput = serde_json::from_value(body).map_err(invalid_body)?;
     create_response_flow(
-        state,
+        dispatch,
         principal,
         input,
         limit,
@@ -142,7 +148,7 @@ async fn deferred_api_key_name_for(
 /// API-key principal resolves both here instead of on a pooled connection. A
 /// rejection ends the transaction before anything writes.
 pub(super) async fn resolve_principal_on(
-    user_reader: &dyn crate::user_reader::UserByIdReader,
+    user_reader: &dyn UserByIdReader,
     sql: &mut dyn crate::request_sql::RequestSql,
     principal: DeferredResponsesUser,
 ) -> Result<(ResponsesUser, Option<String>), FastApiError> {
@@ -182,6 +188,7 @@ struct PreparedCreate {
     user: ResponsesUser,
     team: crate::responses::create::resolution::KindRow,
     bot: crate::responses::create::resolution::KindRow,
+    marketplace_execution: bool,
     bot_ids: Vec<i64>,
     model_type: Option<String>,
     project_id: i64,
@@ -197,12 +204,13 @@ struct PreparedCreate {
 /// source-group lock (qs18) and `setup_chat_session` (qs19-22/30-34).
 #[allow(clippy::too_many_arguments)]
 async fn resolve_create_scope(
-    state: &AppState,
+    state: &wegent_execution_request::RequestServices,
     user: ResponsesUser,
     input: &ResponseCreateInput,
     model: &crate::responses::create::model::ModelString,
     transaction: &mut brz_mysql::MysqlTransactionService,
     api_key_name: Option<&str>,
+    personal_key: bool,
     input_text: &mut String,
     row_timestamp: &str,
     crd_timestamp: &str,
@@ -244,30 +252,39 @@ async fn resolve_create_scope(
             "previous_response_id must reference a pipeline task",
         ));
     }
-    let kinds_cache = KindCacheStore::new(
+    let team = {
+        let mysql = wegent_backend_persistence::transaction_view::TransactionView::new(
+            transaction,
+            &state.mysql,
+        );
+        let kinds = KindCacheStore::new(
+            &mysql,
+            state.redis.as_ref(),
+            state.erp.as_ref(),
+            &state.entity_resolvers,
+        );
+        match continuation
+            .as_ref()
+            .and_then(|previous| super::marketplace::bound_team_id(&previous.task_json))
+        {
+            Some(id) => kinds.resolve_bound_team_on(&mut &mysql, user_id, id).await,
+            None => {
+                kinds
+                    .resolve_team_on(&mut &mysql, user_id, &model.namespace, &model.team_name)
+                    .await
+            }
+        }
+    }
+    .map_err(dependency)?;
+    let (team, marketplace_execution) = super::marketplace::resolve(
+        transaction,
         &state.mysql,
-        state.redis.as_ref(),
-        state.erp.as_ref(),
-        &state.entity_resolvers,
-    );
-    let team = kinds_cache
-        .resolve_team_on(
-            &mut *transaction,
-            user_id,
-            &model.namespace,
-            &model.team_name,
-        )
-        .await
-        .map_err(dependency)?;
-    let Some(team) = team.map(kinds_row) else {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            format!(
-                "Team '{}#{}' not found or not accessible",
-                model.namespace, model.team_name
-            ),
-        ));
-    };
+        model,
+        team.map(kinds_row),
+        continuation.as_ref().map(|previous| &previous.task_json),
+        personal_key,
+    )
+    .await?;
 
     let device_id = super::device::resolve(
         &mut &mut *transaction,
@@ -294,8 +311,14 @@ async fn resolve_create_scope(
             ));
         }
     } else if team.json.0["spec"]["collaborationModel"] == "pipeline" {
-        crate::background_jobs::project::agents::readiness(
-            state,
+        let mysql = wegent_backend_persistence::transaction_view::TransactionView::new(
+            transaction,
+            &state.mysql,
+        );
+        crate::background_jobs::project::agents::readiness_on(
+            &mysql,
+            state.redis.as_ref(),
+            &state.entity_resolvers,
             &team,
             user_id,
             model.model_id.as_deref(),
@@ -316,15 +339,20 @@ async fn resolve_create_scope(
         // Run the managed-task authorization before the stage is committed, so
         // a rejected turn never leaves `currentStage` advanced. The later
         // `build_execution_request` check still covers permission changes.
-        super::request::authorize_pipeline(
-            state,
+        super::request::authorize_pipeline_with_admission(
+            state.resource_lookup(),
+            &state.auth,
+            &state.task_store,
+            &state.erp,
             user_id,
             &team,
             Some((continuation.task_id, &continuation.task_json)),
+            marketplace_execution
+                || super::marketplace::bound_team_id(&continuation.task_json).is_some(),
         )
         .await?;
         new_session = super::pipeline_confirm::advance(
-            state,
+            &state.task_store,
             transaction,
             continuation,
             &team.json.0,
@@ -335,6 +363,12 @@ async fn resolve_create_scope(
         .await?;
     }
 
+    let kinds_cache = KindCacheStore::new(
+        &state.mysql,
+        state.redis.as_ref(),
+        state.erp.as_ref(),
+        &state.entity_resolvers,
+    );
     // `create_response`'s model selection (`openapi_responses.py:594-672`)
     // runs before the task is created: an explicit `model_id` resolves that
     // Model, and without one every team member's Bot is read and validated.
@@ -389,11 +423,18 @@ async fn resolve_create_scope(
         ));
     };
 
-    // `create_new_task`'s API source group (`params.is_api_call`): the group
-    // id is written to the placeholder Task row. A `previous_response_id`
-    // reuse skips task creation, so the source resolves no group.
-    let project_id = if input.previous_response_id.is_none() {
-        crate::task_source_group::get_or_create_task_source_group_on(
+    // `create_new_task`'s project resolution (`task_manager.py:230-262`): an
+    // explicit `project_id` validates the caller's ownership of the active
+    // project (the Responses chain binds `client_origin == "frontend"`) and is
+    // rejected with the source's `404 {"detail": "Project not found"}`;
+    // otherwise `params.is_api_call` resolves the default API source group.
+    // Only a resolved continuation skips task creation, so the top-level
+    // `project_id` is ignored there — the Task's group is immutable.
+    let project_id = match (continuation.is_none(), input.project_id) {
+        (true, Some(requested_id)) => {
+            validate_project_on(&mut *transaction, user_id, requested_id).await?
+        }
+        (true, None) => crate::task_source_group::get_or_create_task_source_group_on(
             &mut *transaction,
             state.redis.as_ref(),
             user_id,
@@ -401,15 +442,18 @@ async fn resolve_create_scope(
             "api",
         )
         .await
-        .map_err(source_group_error)?
-    } else {
-        0
+        .map_err(source_group_error)?,
+        (false, _) => 0,
     };
 
     // The source runs `prepare_execution_session` on the request's one SQLAlchemy
     // session: the task/workspace/subtask savepoints and inserts belong to the
     // request transaction, which is committed once when setup returns.
-    let setup = setup_chat_session(
+    let team_id_label = marketplace_execution.then(|| team.id.to_string());
+    let marketplace_labels = team_id_label
+        .as_deref()
+        .map(|id| [(super::marketplace::TEAM_LABEL, id)]);
+    let setup = setup_chat_session_with_labels(
         state.task_store.as_ref(),
         transaction,
         &SetupChatSessionInput {
@@ -418,6 +462,8 @@ async fn resolve_create_scope(
             continuation,
             pipeline: team.json.0["spec"]["collaborationModel"] == "pipeline",
             history_window: None,
+            deferred_history_limit: None,
+            form_lock: None,
             team_id: team.id,
             bot_ids: &bots.bot_ids,
             create_assistant: true,
@@ -456,6 +502,9 @@ async fn resolve_create_scope(
             updated_at: row_timestamp,
             completed_at: row_timestamp,
         },
+        marketplace_labels
+            .as_ref()
+            .map_or(&[][..], |labels| labels.as_slice()),
     )
     .await?;
 
@@ -479,6 +528,7 @@ async fn resolve_create_scope(
         user,
         team,
         bot,
+        marketplace_execution,
         bot_ids: bots.bot_ids,
         model_type,
         project_id,
@@ -499,7 +549,7 @@ fn invalid_attachment_ids(invalid: &[i64]) -> FastApiError {
 /// The `create_response` flow after the body is parsed.
 #[allow(clippy::too_many_arguments)]
 async fn create_response_flow(
-    state: &AppState,
+    resources: &Arc<DispatchResources>,
     principal: DeferredResponsesUser,
     input: ResponseCreateInput,
     limit: RateLimit,
@@ -510,6 +560,8 @@ async fn create_response_flow(
     raw_auto_delete_executor: Option<&str>,
     observation: &mut wegent_execution_completion::chat_metrics::RequestObservation,
 ) -> Result<CreateResponse, FastApiError> {
+    let state = &resources.requests;
+    let user_reader = &resources.hooks.mutations.user_reader;
     // `setup_chat_session`: task + workspace + paired subtasks.
     let mut input_text = extract_input_text(&input.input);
     let now = chrono::Local::now().naive_local();
@@ -534,8 +586,13 @@ async fn create_response_flow(
             // The api_keys refresh and the authenticating user's `users` read
             // both belong to this transaction (`get_current_user` ran on the
             // request session), so they precede every business statement.
+            let personal_key = matches!(
+                &principal,
+                DeferredResponsesUser::Deferred { key, .. }
+                    if matches!(&key.lookup, crate::responses::auth::UserLookup::ById(_))
+            );
             let (user, api_key_name) =
-                resolve_principal_on(state.user_reader.as_ref(), &mut sql, principal).await?;
+                resolve_principal_on(user_reader.as_ref(), &mut sql, principal).await?;
             let rate_limited =
                 !rate_limit::hit(state.redis.as_ref(), limit, limit_key, "/api/v1/responses").await;
             let auto_delete_executor =
@@ -563,6 +620,7 @@ async fn create_response_flow(
                 &model,
                 &mut *sql,
                 api_key_name.as_deref(),
+                personal_key,
                 &mut input_text,
                 &row_timestamp,
                 &crd_timestamp,
@@ -592,13 +650,14 @@ async fn create_response_flow(
             user,
             team,
             bot,
+            marketplace_execution,
             bot_ids,
             device_id,
             setup,
             new_session,
             ..
         },
-        _model,
+        model,
         _auto_delete_executor,
         tool_settings,
         pipeline_confirm,
@@ -644,12 +703,44 @@ async fn create_response_flow(
     // insert's savepoint) and `after_commit` records it in the run totals. The
     // insert is committed by the store, so publish immediately after setup.
     publish_inserted_assistant_subtask_metrics(
-        state,
+        state.redis.as_ref(),
+        &state.task_store,
         setup.task_id,
         setup.assistant_subtask_id,
         setup.assistant_created_at,
     )
     .await;
+
+    let refreshed_marketplace_team = if marketplace_execution {
+        let refreshed =
+            wegent_resource_library::marketplace_execution::by_id(&state.mysql, team.id)
+                .await
+                .map_err(dependency)
+                .and_then(|row| {
+                    row.filter(|row| {
+                        row.name == team.name
+                            && row.namespace == team.namespace
+                            && row.user_id == team.user_id
+                    })
+                    .ok_or_else(|| super::marketplace::unavailable(&model))
+                });
+        match refreshed {
+            Ok(team) => Some(team),
+            Err(error) => {
+                seam::persist_build_failure(
+                    &resources.hooks,
+                    setup.task_id,
+                    setup.assistant_subtask_id,
+                    seam::build_failure_message(&error),
+                    None,
+                )
+                .await;
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
 
     // `openapi/chat_session.py:102-135`: after `prepare_execution_session`'s
     // commit/refreshes and before the caller reloads the user/Team, the guarded
@@ -658,7 +749,8 @@ async fn create_response_flow(
     if enable_chat_bot && memory_context::enabled() {
         let save = setup
             .memory_save_request(
-                state,
+                &state.mysql,
+                &state.task_store,
                 &input_text,
                 i64::from(user.id),
                 &user.user_name,
@@ -668,7 +760,8 @@ async fn create_response_flow(
             .map_err(dependency)?;
         // `chat_session.py:137-170`: the startup-owned responses supervisor
         // runs the fire-and-forget save; a full queue is logged, never silent.
-        state
+        resources
+            .hooks
             .responses_dispatch
             .submit(crate::responses::dispatch::DispatchJob::MemorySave(save));
     }
@@ -683,19 +776,20 @@ async fn create_response_flow(
     // user after `setup_chat_session` (`openapi_responses.py:761`,
     // `user_id = user.id`), which the commit above expired: the ORM re-selects
     // the `users` row by primary key before its values are used again.
-    let user = reload_request_user(state, &user).await?;
+    let user = reload_request_user(user_reader, &user).await?;
     // The same expiry covers the Team Kind: `build_execution_request` receives
     // the expired instance (`openapi_responses.py:795-799`) and its first
     // `team.` access reloads the row by primary key.
-    let team = reload_team(&state.mysql, &team).await?;
+    let team = match refreshed_marketplace_team {
+        Some(team) => team,
+        None => reload_team(&state.mysql, &team).await?,
+    };
     let user_id = i64::from(user.id);
 
     // `setup.task` is the Task CRD this request built or reused: a resumed
     // Task keeps its stored workspace refs, project id, and labels, while a new
     // Task carries the rewrite. The builder reads this snapshot directly.
     let task_json = setup.task_json.clone();
-    let task_project_id = setup.workspace_project_id;
-
     // `_get_current_knowledge_base_refs` / `_get_inherited_knowledge_base_refs`
     // (`openapi_responses.py:237-254`): this request's normalized KB refs, else
     // the task's persisted API scopes. The inherited refs only feed
@@ -720,6 +814,7 @@ async fn create_response_flow(
         .unwrap_or_else(|| format!("req_{}", setup.assistant_subtask_id));
 
     let dispatch = DispatchInput {
+        marketplace_execution,
         created_at,
         user_id,
         user_name: &user.user_name,
@@ -742,7 +837,6 @@ async fn create_response_flow(
         new_session,
         pipeline_confirm,
         model_string: &input.model,
-        task_project_id,
         device_id,
         executor_name: &setup.assistant_executor_name,
         executor_namespace: &setup.assistant_executor_namespace,
@@ -764,7 +858,7 @@ async fn create_response_flow(
             .as_ref()
             .and_then(|opts| opts.generation.as_ref()),
     };
-    seam::dispatch_create(state, &dispatch).await
+    seam::dispatch_create(resources, &dispatch).await
 }
 
 /// The message.body validation failure: FastAPI's `422` for a malformed body.
@@ -802,6 +896,43 @@ fn source_group_error(error: crate::task_source_group::SourceGroupError) -> Fast
         }
         crate::task_source_group::SourceGroupError::Mysql(error) => dependency(error),
     }
+}
+
+/// `create_new_task`'s project validation (`task_manager.py:230-240`): the
+/// requested `project_id` must be an active project owned by `user_id` under
+/// the Responses chain's `client_origin == "frontend"`. The read joins the
+/// caller's request transaction like the source's `.with_for_update(read=True)`
+/// query, so the row is locked against a concurrent project deletion; no row
+/// is the source's `404 {"detail": "Project not found"}`.
+async fn validate_project_on(
+    sql: &mut dyn crate::request_sql::RequestSql,
+    user_id: i64,
+    project_id: i64,
+) -> Result<i64, FastApiError> {
+    let row = sql
+        .fetch_optional_row(
+            crate::request_sql::RouteKey::None,
+            "SELECT projects.id AS projects_id \nFROM projects \n\
+             WHERE projects.id = ? AND projects.user_id = ? \
+             AND projects.client_origin = 'frontend' AND projects.is_active = 1 \n\
+             LIMIT 1 FOR SHARE",
+            vec![
+                crate::task_store::StatementArg::Int(project_id),
+                crate::task_store::StatementArg::Int(user_id),
+            ],
+        )
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, project_id, user_id, "responses project lookup failed");
+            dependency(error)
+        })?;
+    if row.is_none() {
+        return Err(FastApiError::detail(
+            StatusCode::NOT_FOUND,
+            "Project not found",
+        ));
+    }
+    Ok(project_id)
 }
 
 /// The matching team member's `role` and `prompt` for the resolved bot.
@@ -856,11 +987,10 @@ pub(crate) fn team_member_context(
 /// in-memory values for the rest of the request; the authenticating
 /// `api_key_name` is not a `users` column and is carried over.
 async fn reload_request_user(
-    state: &AppState,
+    user_reader: &Arc<dyn UserByIdReader>,
     user: &ResponsesUser,
 ) -> Result<CurrentUser, FastApiError> {
-    let record = state
-        .user_reader
+    let record = user_reader
         .get_entity_by_id(i64::from(user.id))
         .await
         .map_err(|error| {
@@ -892,13 +1022,14 @@ async fn reload_request_user(
 /// source hook logs and swallows a store failure, so neither step can change
 /// the committed setup.
 pub(crate) async fn publish_inserted_assistant_subtask_metrics(
-    state: &AppState,
+    optional_redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     subtask_id: i64,
     created_at: Option<chrono::NaiveDateTime>,
 ) {
     if !matches!(
-        state.task_store.refresh_subtask(task_id, subtask_id).await,
+        task_store.refresh_subtask(task_id, subtask_id).await,
         Ok(Some(_))
     ) {
         return;
@@ -908,7 +1039,7 @@ pub(crate) async fn publish_inserted_assistant_subtask_metrics(
     let Some(created_at) = created_at else {
         return;
     };
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = optional_redis else {
         return;
     };
     if let Err(error) =
@@ -1063,5 +1194,51 @@ mod tests {
             error.detail_message(),
             Some("Invalid or unauthorized attachment IDs: [12, 31]")
         );
+    }
+
+    /// `create_new_task`'s `params.project_id` check: the validation read is
+    /// the source's ownership predicate (`id`, `user_id`, `client_origin`,
+    /// `is_active`) under the `.with_for_update(read=True)` lock and passes
+    /// the requested id through on success.
+    #[tokio::test]
+    async fn an_explicit_project_id_validates_ownership_and_passes_through() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+        let fixture = MysqlRows::start_results(move |sql| {
+            assert!(
+                sql.contains("projects.id = ? AND projects.user_id = ?")
+                    && sql.contains("projects.client_origin = 'frontend'")
+                    && sql.contains("projects.is_active = 1")
+                    && sql.ends_with("LIMIT 1 FOR SHARE"),
+                "{sql}"
+            );
+            let row = vec![("projects_id", Value::I64(2584))];
+            (row.clone(), vec![row])
+        })
+        .await;
+        let mut sql = &fixture.mysql;
+        assert_eq!(
+            validate_project_on(&mut sql, 6498, 2584).await.unwrap(),
+            2584
+        );
+    }
+
+    /// A requested project the caller does not own (or that is inactive / of
+    /// another client origin) is the source's `404 {"detail": "Project not
+    /// found"}`.
+    #[tokio::test]
+    async fn an_unowned_project_id_is_the_source_404() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+        let fixture = MysqlRows::start_results(|sql| {
+            assert!(sql.ends_with("LIMIT 1 FOR SHARE"), "{sql}");
+            let row = vec![("projects_id", Value::I64(2584))];
+            (row, Vec::new())
+        })
+        .await;
+        let mut sql = &fixture.mysql;
+        let error = validate_project_on(&mut sql, 6498, 2584)
+            .await
+            .expect_err("must fail");
+        assert_eq!(error.status(), StatusCode::NOT_FOUND);
+        assert_eq!(error.detail_message(), Some("Project not found"));
     }
 }

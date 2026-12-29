@@ -867,7 +867,7 @@ pub(crate) async fn create_or_get_workspace<T: MysqlTransaction>(
         }
     });
     let bind = updated_at_bind(now_utc());
-    transaction
+    let inserted = transaction
         .execute(
             CREATE_WORKSPACE_QUERY,
             (
@@ -880,17 +880,9 @@ pub(crate) async fn create_or_get_workspace<T: MysqlTransaction>(
             ),
         )
         .await?;
-    let id: Option<i64> = transaction
-        .fetch_optional::<_, _, LastInsertId>("SELECT LAST_INSERT_ID() AS id", ())
-        .await?
-        .map(|row| row.id);
-    Ok(id.unwrap_or(0))
-}
-
-/// `LAST_INSERT_ID()` probe row.
-#[derive(brz_mysql::FromMysqlRow)]
-struct LastInsertId {
-    id: i64,
+    i64::try_from(inserted.last_insert_id).map_err(|_| brz_mysql::MysqlError::InvalidQuery {
+        reason: "workspace insert id overflow".into(),
+    })
 }
 
 /// The `tasks` Workspace row projection.

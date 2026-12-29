@@ -76,6 +76,7 @@ impl RuntimeWorkRpcHandler {
             let settings = store
                 .configured_personal_stand_in(identity.user, &self.device_id)
                 .map_err(super::stand_in::settings_error)?;
+            let mut learning = Vec::new();
             let mut pending = Vec::new();
             for item in page["items"].as_array().into_iter().flatten() {
                 let source = item["taskId"].as_str().unwrap_or_default();
@@ -87,30 +88,33 @@ impl RuntimeWorkRpcHandler {
                 let link = (item["kind"] == "identity")
                     .then(|| self.local_task_link(source))
                     .flatten();
-                let observe = link.as_ref().is_some_and(|link| {
-                    self.direct_learning_role(link, &settings, identity.user)
-                        .is_some()
-                        && timestamp_ms_field(&page, "windowEnd").is_some_and(|end| {
+                let role = link
+                    .as_ref()
+                    .and_then(|link| self.direct_learning_role(link, &settings, identity.user));
+                let observe = role.is_some()
+                    && link.as_ref().is_some_and(|link| {
+                        timestamp_ms_field(&page, "windowEnd").is_some_and(|end| {
                             super::stand_in_identity_rework::identity_source_due(
                                 link, reviewed, end,
                             )
                         })
-                });
+                    });
                 if updated == 0 || updated >= reviewed || observe {
                     let mut item = item.clone();
                     if item["kind"] == "identity" {
-                        item["trainingEligible"] =
-                            json!(self.local_task_link(source).is_some_and(|link| {
-                                super::stand_in_training::identity_learning_role(
-                                    self, &link, &settings,
-                                )
-                                .is_some()
-                            }));
+                        item["trainingEligible"] = json!(role.is_some());
                     }
-                    pending.push(item);
+                    if let Some(role) = role {
+                        item["roleId"] = json!(role);
+                        learning.push(item);
+                    } else {
+                        pending.push(item);
+                    }
                 }
             }
-            page["items"] = json!(pending);
+            // Preserve the native page boundary and cursor while prioritizing feedback.
+            learning.append(&mut pending);
+            page["items"] = Value::Array(learning);
             return self
                 .append_training_sources(&store, identity, args, page)
                 .await;
@@ -236,9 +240,12 @@ impl RuntimeWorkRpcHandler {
             )
             .map_err(super::stand_in::settings_error)?;
         let writes = state["pendingWrites"].as_array().map_or(0, Vec::len);
-        Ok(
-            json!({"page":page,"readArguments":read,"version":state["version"],"pendingWriteCount":writes,"historyReadComplete":pending.is_empty(),"readyToComplete":pending.is_empty() && writes == 0}),
-        )
+        let mut result = json!({"page":page,"readArguments":read,"version":state["version"],"pendingWriteCount":writes,"historyReadComplete":pending.is_empty(),"readyToComplete":pending.is_empty() && writes == 0});
+        if let Some(role) = role {
+            result["trainingEligible"] = json!(true);
+            result["roleId"] = json!(role);
+        }
+        Ok(result)
     }
 }
 

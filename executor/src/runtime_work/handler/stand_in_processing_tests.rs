@@ -1429,3 +1429,240 @@ async fn private_personal_coordinator_routes_an_owned_event_and_denies_other_sco
         "permission_denied"
     );
 }
+
+#[test]
+fn paused_primary_hides_stale_coordinator_failure_from_processing_status() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut settings) = fixture(root.path());
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: task_id(7),
+        runtime: "codex".into(),
+        status: "failed".into(),
+        runtime_handle: json!({
+            "origin": {"type": "stand_in_coordinator", "userId": 7},
+            "lastError": "previous failure"
+        }),
+        ..Default::default()
+    });
+
+    let active = handler
+        .stand_in_processing_status(json!({"userId": 7}))
+        .unwrap();
+    assert_eq!(active["error"]["code"], "coordinator_failed");
+
+    settings["primary"]["enabled"] = json!(false);
+    store.save_personal_stand_in(7, "mac", settings).unwrap();
+    let paused = handler
+        .stand_in_processing_status(json!({"userId": 7}))
+        .unwrap();
+    assert!(paused["error"].is_null());
+}
+
+#[test]
+fn processing_status_isolates_invalid_personal_settings_and_preserves_diagnostics() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, _settings) = fixture(root.path());
+    store
+        .enqueue_stand_in_event(7, json!("isolated"), connection_event())
+        .unwrap();
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: task_id(7),
+        runtime: "codex".into(),
+        status: "failed".into(),
+        runtime_handle: json!({
+            "origin": {"type": "stand_in_coordinator", "userId": 7},
+            "lastError": "previous failure"
+        }),
+        ..Default::default()
+    });
+    let connection = rusqlite::Connection::open(handler.task_store_path.as_ref()).unwrap();
+    connection
+        .execute(
+            "UPDATE loop_items SET metadata = ?1 WHERE id = 'personal-stand-in:7'",
+            rusqlite::params![json!({
+                "userId": 7,
+                "executionDeviceId": "mac",
+                "primary": {
+                    "enabled": true,
+                    "teamRef": 123,
+                    "dingtalk": [],
+                    "connections": []
+                },
+                "roles": []
+            })
+            .to_string()],
+        )
+        .unwrap();
+    assert!(store.personal_stand_in(7, &handler.device_id).is_err());
+
+    let status = handler
+        .stand_in_processing_status(json!({"userId": 7}))
+        .unwrap();
+    assert_eq!(status["pendingCount"], 1);
+    assert_eq!(status["taskId"], task_id(7));
+    assert!(status["actions"].is_array());
+    assert!(status["feedbackAttention"].is_object());
+    assert_eq!(status["error"]["code"], "coordinator_failed");
+}
+
+#[tokio::test]
+async fn implicit_primary_is_materialized_and_prepares_coordination_assessment() {
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+    handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
+    handler.command_journal = Arc::new(Mutex::new(Default::default()));
+    handler.turn_scheduler = Arc::new(Mutex::new(RuntimeTurnScheduler::new(
+        RuntimeSettings::default(),
+        VecDeque::new(),
+    )));
+    handler.active_goal_turns = Arc::new(Mutex::new(Default::default()));
+    super::super::tests::native_history_test_support::install_native_model_discovery(
+        &mut handler,
+        root.path(),
+    );
+    fs::write(
+        root.path().join("config_read.json"),
+        json!({"config":{"model":"gpt-test","model_provider":"local-gateway"}}).to_string(),
+    )
+    .unwrap();
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let settings = store.personal_stand_in(7, "mac").unwrap();
+    assert!(
+        settings["primary"].is_null(),
+        "Fresh personal settings must start with an implicit primary"
+    );
+
+    let mut state = store.stand_in_processing_state(7).unwrap();
+    state["batchId"] = json!("batch-implicit");
+    store.save_stand_in_processing_state(7, &state).unwrap();
+    let action = json!({
+        "id": "assess-implicit",
+        "kind": "assess",
+        "batchId": "batch-implicit",
+        "arguments": {"instructions": "Assess batch"}
+    });
+
+    let prepared = handler
+        .prepare_coordination_assessment(&store, 7, &settings, &action)
+        .await
+        .unwrap();
+    assert_eq!(
+        prepared["executionRequest"]["origin"]["type"],
+        "stand_in_coordinator"
+    );
+    assert_eq!(
+        prepared["executionRequest"]["runtime_permission_profile"],
+        ":read-only"
+    );
+    let materialized = store.personal_stand_in(7, "mac").unwrap();
+    let team_ref = materialized["primary"]["teamRef"].as_str().unwrap();
+    assert!(team_ref.starts_with("stand-in-team-"));
+    assert!(store.personal_execution_team(7, team_ref).is_ok());
+
+    let mut paused = materialized;
+    paused["primary"]["enabled"] = json!(false);
+    let paused = store.save_personal_stand_in(7, "mac", paused).unwrap();
+    let paused_error = handler
+        .execute_coordination_assessment(&store, 7, &paused, &action)
+        .await
+        .unwrap_err();
+    assert_eq!(paused_error.code, "stale_context");
+
+    handler
+        .codex_app_server
+        .request("test/stop", json!({}))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn enabled_responsibilities_wake_a_quiet_coordinator_without_replaying_after_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut settings) = fixture(root.path());
+    settings["primary"]["prompt"] = json!("Track release readiness");
+    settings["primary"]["initiative"] = json!({"mode":"suggest","reviewIntervalMinutes":240,"maxConcurrentWork":3,"allowCreateIssue":false,"includeExistingIssues":false});
+    let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    assert!(store.stand_in_has_due_work(7).unwrap());
+    let context = json!({"contextId":"personal:7","revision":LocalTaskStore::coordination_configuration_version(&settings)});
+    let snapshot = handler
+        .coordination_rpc("runtime.coordination.snapshot", context.clone())
+        .await
+        .unwrap();
+    let event = &snapshot["events"][0];
+    assert_eq!(event["kind"], "assistant_planning");
+    assert_eq!(event["processingMode"], "immediate");
+    assert!(event["dispatch"].is_null());
+    let reopened = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+
+    let pending = reopened.pending_stand_in_events(7).unwrap();
+    assert_eq!(pending.len(), 1);
+    let role = stand_in_identities(&settings).pop().unwrap();
+    assert!(handler
+        .dispatch_planned_work(
+            &reopened,
+            7,
+            &role,
+            &pending[0],
+            &json!({"title":"Unauthorized","message":"Work"})
+        )
+        .await
+        .is_err());
+    let mut resolved = pending[0].clone();
+    resolved["status"] = json!("handled");
+    resolved["lastActionId"] = json!("original");
+    reopened.save_stand_in_event(7, &resolved).unwrap();
+    let state = reopened.stand_in_processing_state(7).unwrap();
+    let entry = &state["planning"]["@primary"];
+    assert_ne!(entry["eventId"], resolved["id"]);
+    assert!(!reopened.stand_in_has_due_work(7).unwrap());
+    assert!(reopened.pending_stand_in_events(7).unwrap().is_empty());
+    reopened.save_stand_in_event(7, &resolved).unwrap();
+    let action =
+        json!({"id":"original","kind":"suggest_action","arguments":{"eventIds":[resolved["id"]]}});
+    let replay = handler
+        .execute_coordinator_action(&reopened, 7, &settings, &action)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(replay["alreadyHandled"], true);
+    assert_eq!(
+        reopened.stand_in_processing_state(7).unwrap()["planning"],
+        state["planning"]
+    );
+    resolved["lastActionId"] = json!("foreign");
+    assert!(reopened.save_stand_in_event(7, &resolved).is_err());
+    let mut disabled = settings;
+    disabled["primary"]["initiative"]["mode"] = json!("reactive");
+    let disabled = store.save_personal_stand_in(7, "mac", disabled).unwrap();
+    assert!(handler
+        .validate_intake_role(&stand_in_identities(&disabled).pop().unwrap(), &pending[0])
+        .is_err());
+}
+
+#[tokio::test]
+async fn planning_task_without_command_receipt_does_not_consume_the_review() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut settings) = fixture(root.path());
+    settings["primary"]["prompt"] = json!("Track release readiness");
+    settings["primary"]["initiative"] = json!({"mode":"autonomous","reviewIntervalMinutes":240,"maxConcurrentWork":1,"allowCreateIssue":false,"includeExistingIssues":false});
+    let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    let event = store.pending_stand_in_events(7).unwrap().pop().unwrap();
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: planning::task_id(&event),
+        status: "active".into(),
+        running: true,
+        runtime_handle: json!({"origin":{"type":"stand_in_task","initiatedBy":"stand_in","userId":7,
+            "standInId":"@primary","planningEvent":event["id"],"planningRevision":event["planningRevision"]}}),
+        ..Default::default()
+    });
+    let action = json!({"id":"create","kind":"create_work","arguments":{"eventIds":[event["id"]],
+        "roleId":"@primary","title":"Release","message":"Check the release notes"}});
+    let error = handler
+        .execute_coordinator_action(&store, 7, &settings, &action)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "command_recovery_required");
+    assert_eq!(store.pending_stand_in_events(7).unwrap(), vec![event]);
+}

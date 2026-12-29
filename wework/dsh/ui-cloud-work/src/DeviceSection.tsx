@@ -1,3 +1,4 @@
+import { DeviceManagementButton } from '@/features/device-management/DeviceManagementButton'
 import { useProjectDeviceVisibility } from '@/features/cloud-devices/useProjectDeviceVisibility'
 import { SettingsSwitch } from '@/components/settings/settings-ui'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
@@ -616,6 +617,7 @@ export function DeviceCard({
   )
   const actions = (
     <div className="flex flex-wrap items-center gap-2 empty:hidden">
+      <DeviceManagementButton registration={device} />
       {canUseDeviceSessions && (
         <DeviceActionButton
           testId={`connection-terminal-button-${device.device_id}`}

@@ -1,9 +1,53 @@
+export interface TemporaryConnectionDeclaredCapabilities {
+  dependencies?: Array<
+    | string
+    | {
+        alias?: string
+        marketplaceId?: string
+        pluginId?: string
+      }
+  >
+  cliReadTools?: Array<
+    | string
+    | {
+        providerId?: string
+        alias?: string
+        operations?: string[]
+        tool?: string
+        toolId?: string
+        connectorSlug?: string
+        tools?: string[]
+      }
+  >
+  cliActionTools?: Array<
+    | string
+    | {
+        providerId?: string
+        alias?: string
+        actionId?: string
+        tool?: string
+        toolId?: string
+        connectorSlug?: string
+        actions?: Record<string, string[]> | string[]
+      }
+  >
+  actions?: Array<
+    | string
+    | {
+        providerId?: string
+        id?: string
+        resourceKinds?: string[]
+      }
+  >
+}
+
 export interface TemporaryConnectionApproval {
   approvalId: string
   name: string
   version: string
   sha256: string
   scope: string
+  declaredCapabilities?: TemporaryConnectionDeclaredCapabilities
 }
 
 export interface TemporaryConnectionApprovalApi {

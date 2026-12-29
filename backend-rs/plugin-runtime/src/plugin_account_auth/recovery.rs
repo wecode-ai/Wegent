@@ -358,7 +358,7 @@ pub(super) async fn pending(
     // The existing name-leading index serves a bounded range. Completed rows
     // are deleted, so historical attempts cannot turn a page into a table scan.
     let rows: Vec<PendingPageRow> = tx.fetch_all(
-        "SELECT p.name,p.json,(SELECT c.json FROM kinds c WHERE c.user_id=? AND c.kind='ConnectorConnection' AND c.namespace='plugin-auth' AND c.name=JSON_UNQUOTE(JSON_EXTRACT(p.json,'$.spec.connection_id')) AND c.is_active=1 LIMIT 1) AS connection_json FROM (SELECT name,json FROM kinds FORCE INDEX (idx_kinds_name_kind_ns_active) WHERE user_id=? AND kind=? AND namespace='plugin-auth' AND name>? AND name<? ORDER BY name LIMIT 64) p ORDER BY p.name",
+        "SELECT p.name,p.json,(SELECT c.json FROM kinds c WHERE c.user_id=? AND c.kind='ConnectorConnection' AND c.namespace='plugin-auth' AND c.name=JSON_UNQUOTE(JSON_EXTRACT(p.json,'$.spec.connection_id')) AND c.is_active=1 LIMIT 1) AS connection_json FROM (SELECT name,json FROM kinds WHERE user_id=? AND kind=? AND namespace='plugin-auth' AND name>? AND name<? ORDER BY name LIMIT 64) p ORDER BY p.name",
         (user,user,KIND,after,upper.as_str()),
     ).await.map_err(|_| AuthFailure::Internal)?;
     let next = (rows.len() == PAGE_SIZE).then(|| rows.last().expect("full page").name.clone());

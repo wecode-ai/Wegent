@@ -177,6 +177,59 @@ test.describe('Connector app OAuth loop', () => {
     await providerControl(request, { rejectRefresh: false, revokeAll: true })
   })
 
+  test('a regular user cannot publish an insecure personal MCP endpoint', async ({ request }) => {
+    const token = await loginToken(request, REGULAR_USER)
+    const response = await request.post(`${API_URL}/api/connector-apps/personal`, {
+      headers: authHeaders(token),
+      data: { url: 'http://example.org/mcp' },
+      timeout: 5000,
+    })
+    expect(response.status()).toBe(400)
+    expect(await response.text()).toContain('public HTTPS')
+  })
+
+  test('sharing a connector reference leaves authorization and disconnect per user', async ({
+    request,
+  }) => {
+    const recipient = await loginToken(request, REGULAR_USER)
+    const reference = { 'X-Connector-App': SLUG }
+    const connection = `${API_URL}/api/connector-apps/${SLUG}/connection`
+    const disconnect = (token: string) =>
+      request.delete(connection, { headers: authHeaders(token), timeout: 5000 })
+    const call = (runtime: string) =>
+      request.post(`${API_URL}/api/connector-runtime/call`, {
+        headers: { ...authHeaders(runtime), ...reference },
+        data: { name: `${SLUG}__${CONNECTOR_OAUTH_ALLOWED_TOOL}`, arguments: {} },
+        timeout: 10000,
+      })
+    try {
+      await authorizeViaApi(request, adminToken, SLUG)
+      const ownerRuntime = await connectorRuntimeToken(request, adminToken)
+      const recipientRuntime = await connectorRuntimeToken(request, recipient)
+      const scoped = await request.get(`${API_URL}/api/connector-apps`, {
+        headers: { ...authHeaders(recipient), ...reference },
+        timeout: 5000,
+      })
+      expect(scoped.ok()).toBeTruthy()
+      const apps = (await scoped.json()) as InstalledAppView[]
+      expect(apps.map(app => app.slug)).toEqual([SLUG])
+      expect(apps[0].connection.status).not.toBe('connected')
+      expect((await call(recipientRuntime)).status()).toBe(401)
+      await authorizeViaApi(request, recipient, SLUG)
+      const granted = await call(recipientRuntime)
+      expect(granted.ok()).toBeTruthy()
+      expect(await granted.text()).toContain(CONNECTOR_OAUTH_TOOL_RESULT)
+      expect((await disconnect(recipient)).ok()).toBeTruthy()
+      expect((await call(recipientRuntime)).status()).toBe(401)
+      const retained = await call(ownerRuntime)
+      expect(retained.ok()).toBeTruthy()
+      expect(await retained.text()).toContain(CONNECTOR_OAUTH_TOOL_RESULT)
+    } finally {
+      await disconnect(adminToken)
+      await disconnect(recipient)
+    }
+  })
+
   test('does not cache the OAuth result served through the web proxy', async ({ request }) => {
     const connectorUrl = `${API_URL}/api/connector-apps/${SLUG}`
     const headers = authHeaders(adminToken)

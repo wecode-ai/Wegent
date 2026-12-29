@@ -1,5 +1,5 @@
 import * as Crypto from 'expo-crypto'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, View } from 'react-native'
 import { Text } from 'react-native-paper'
 import {
@@ -15,13 +15,12 @@ import {
   createPresetProviderModel,
   detectProviderPreset,
 } from '../../../wework/src/features/model-settings/providerPresets'
-import {
-  createDefaultLocalModelCatalogEntry,
-  normalizeLocalModelCatalogEntry,
-} from '../../../wework/src/features/model-settings/localModelCatalog'
+import { createDefaultLocalModelCatalogEntry } from '../../../wework/src/features/model-settings/localModelCatalog'
 import { localModelSupportsImageInput } from '../../../wework/src/features/model-settings/localModelProviders'
 import { SettingsAction, SettingsPage, settingsStyles } from './SettingsScreen'
 import {
+  AdvancedRow,
+  protocolOptions,
   ProviderChoices,
   ProviderField,
   ProviderToggle,
@@ -29,6 +28,7 @@ import {
   usePhoneProviderOperation,
   useProviderDraftGuard,
 } from './PhoneProviderForms'
+import { Action, Divider, Group, Hint, useLocalColors } from './LocalSettingsUI'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { ModelPrivacyNotice } from './ModelPrivacyNotice'
 
@@ -48,6 +48,7 @@ export function PhoneModelEditorScreen({
   onPrivacy: () => void
 }) {
   const state = usePhoneProviderDraft(providerId)
+  const c = useLocalColors()
   const operation = usePhoneProviderOperation(runtime, onChanged)
   const [model, setModel] = useState<ProviderModel | null>(null)
   const [deleted, setDeleted] = useState(false)
@@ -135,8 +136,10 @@ export function PhoneModelEditorScreen({
       : {})
   const catalog = (value: Record<string, unknown>) =>
     patch({ catalog_entry: { ...entry, ...value } })
-  const visionChoices =
-    state.captured.current?.providers
+  const providers = state.captured.current?.providers
+  const visionChoices = useMemo(() => {
+    if (!advanced || !providers) return []
+    const options = providers
       .filter(provider => provider.enabled !== false)
       .flatMap(provider =>
         provider.models
@@ -153,15 +156,17 @@ export function PhoneModelEditorScreen({
               })
           )
           .map(row => ({ value: row.id, label: row.display_name || row.model_id }))
-      ) ?? []
-  if (
-    model?.vision_model_config_id &&
-    !visionChoices.some(choice => choice.value === model.vision_model_config_id)
-  )
-    visionChoices.push({
-      value: model.vision_model_config_id,
-      label: `当前配置：${model.vision_model_config_id}`,
-    })
+      )
+    if (
+      model?.vision_model_config_id &&
+      !options.some(choice => choice.value === model.vision_model_config_id)
+    )
+      options.push({
+        value: model.vision_model_config_id,
+        label: `当前配置：${model.vision_model_config_id}`,
+      })
+    return options
+  }, [advanced, providers, model?.id, model?.vision_model_config_id])
   let endpoint = ''
   try {
     if (state.draft && model) endpoint = phoneModelRequestUrl(state.draft, model)
@@ -169,12 +174,28 @@ export function PhoneModelEditorScreen({
     /* An unfinished address is shown by validation on save. */
   }
   return (
-    <SettingsPage title={modelId ? '编辑模型' : '添加模型'} onBack={onBack} keyboard>
-      <ModelPrivacyNotice testID="local-model-privacy" onReadPolicy={onPrivacy} />
+    <SettingsPage
+      title={modelId ? '编辑模型' : '添加模型'}
+      onBack={onBack}
+      keyboard
+      actions={
+        model &&
+        state.draft &&
+        !deleted && (
+          <Action
+            id="local-model-save"
+            color={c.link}
+            label="保存"
+            disabled={operation.busy || modelError != null || catalogDraft !== null}
+            onPress={() => confirmModelDataSharing(save)}
+          />
+        )
+      }
+    >
       {state.loading && <ActivityIndicator />}
       {model && state.draft && !deleted && (
         <View style={settingsStyles.form}>
-          <Text>服务连接：{state.draft.name}（共用地址与密钥）</Text>
+          <Hint>使用「{state.draft.name}」的服务地址和密钥。</Hint>
           <ProviderField
             id="local-model-modelId"
             label="模型 ID"
@@ -191,63 +212,44 @@ export function PhoneModelEditorScreen({
             disabled={operation.busy}
             placeholder="可选"
           />
-          <ProviderToggle
-            id="local-model-enabled"
-            label="在模型选择器中显示"
-            value={model.enabled !== false}
-            onChange={enabled => patch({ enabled })}
-            disabled={operation.busy}
-          />
-          <ProviderField
-            id="local-model-context"
-            label="上下文窗口（Token）"
-            numeric
-            value={model.context_window?.toString() ?? ''}
-            onChange={value => {
-              const context_window = value ? Number(value) : undefined
-              patch({
-                context_window,
-                ...(model.catalog_entry
-                  ? {
-                      catalog_entry: {
-                        ...model.catalog_entry,
-                        context_window: context_window ?? 272000,
-                        max_context_window: context_window ?? 272000,
-                      },
-                    }
-                  : {}),
-              })
-            }}
-            disabled={operation.busy}
-            placeholder="使用模型默认值"
-          />
-          <ProviderField
-            id="local-model-output"
-            label="最大输出（Token）"
-            numeric
-            value={model.max_output_tokens?.toString() ?? ''}
-            onChange={value => patch({ max_output_tokens: value ? Number(value) : undefined })}
-            disabled={operation.busy}
-            placeholder="使用模型默认值"
-          />
-          <ProviderToggle
-            id="local-model-image-input"
-            label="支持图片输入"
-            value={
-              Array.isArray(entry.input_modalities) && entry.input_modalities.includes('image')
-            }
-            onChange={enabled =>
-              catalog({ input_modalities: enabled ? ['text', 'image'] : ['text'] })
-            }
-            disabled={operation.busy}
-          />
-          <ProviderToggle
-            id="local-model-parallel-tools"
-            label="并行工具调用"
-            value={entry.supports_parallel_tool_calls === true}
-            onChange={supports_parallel_tool_calls => catalog({ supports_parallel_tool_calls })}
-            disabled={operation.busy}
-          />
+          <Group>
+            <ProviderToggle
+              id="local-model-enabled"
+              label="在模型选择器中显示"
+              value={model.enabled !== false}
+              onChange={enabled => patch({ enabled })}
+              disabled={operation.busy}
+            />
+          </Group>
+          <Group title="模型能力">
+            <ProviderToggle
+              id="local-model-image-input"
+              label="图片输入"
+              value={
+                Array.isArray(entry.input_modalities) && entry.input_modalities.includes('image')
+              }
+              onChange={enabled =>
+                catalog({ input_modalities: enabled ? ['text', 'image'] : ['text'] })
+              }
+              disabled={operation.busy}
+            />
+            <Divider />
+            <ProviderToggle
+              id="local-model-parallel-tools"
+              label="并行工具调用"
+              value={entry.supports_parallel_tool_calls === true}
+              onChange={supports_parallel_tool_calls => catalog({ supports_parallel_tool_calls })}
+              disabled={operation.busy}
+            />
+            <Divider />
+            <ProviderToggle
+              id="local-model-image-generation"
+              label="图片生成"
+              value={model.image_generation_enabled === true}
+              onChange={image_generation_enabled => patch({ image_generation_enabled })}
+              disabled={operation.busy}
+            />
+          </Group>
           <ProviderChoices
             id="local-model-web-search"
             label="网络搜索"
@@ -260,32 +262,51 @@ export function PhoneModelEditorScreen({
             onChange={web_search_mode => patch({ web_search_mode })}
             disabled={operation.busy}
           />
-          <ProviderToggle
-            id="local-model-image-generation"
-            label="图片生成"
-            value={model.image_generation_enabled === true}
-            onChange={image_generation_enabled => patch({ image_generation_enabled })}
-            disabled={operation.busy}
+          <AdvancedRow
+            id="local-model-advanced"
+            label="高级设置"
+            expanded={advanced}
+            onToggle={() => setAdvanced(value => !value)}
           />
-          <SettingsAction
-            testID="local-model-advanced"
-            secondary
-            onPress={() => setAdvanced(value => !value)}
-          >
-            {advanced ? '收起高级设置' : '高级设置'}
-          </SettingsAction>
           {advanced && (
             <>
+              <ProviderField
+                id="local-model-context"
+                label="上下文窗口（Token）"
+                numeric
+                value={model.context_window?.toString() ?? ''}
+                onChange={value => {
+                  const context_window = value ? Number(value) : undefined
+                  patch({
+                    context_window,
+                    ...(model.catalog_entry
+                      ? {
+                          catalog_entry: {
+                            ...model.catalog_entry,
+                            context_window: context_window ?? 272000,
+                            max_context_window: context_window ?? 272000,
+                          },
+                        }
+                      : {}),
+                  })
+                }}
+                disabled={operation.busy}
+                placeholder="使用模型默认值"
+              />
+              <ProviderField
+                id="local-model-output"
+                label="最大输出（Token）"
+                numeric
+                value={model.max_output_tokens?.toString() ?? ''}
+                onChange={value => patch({ max_output_tokens: value ? Number(value) : undefined })}
+                disabled={operation.busy}
+                placeholder="使用模型默认值"
+              />
               <ProviderChoices<ModelApiFormat | ''>
                 id="local-model-protocol"
                 label="API 协议"
                 value={model.api_format ?? ''}
-                choices={[
-                  { value: '', label: '继承服务连接' },
-                  ...(
-                    ['openai-responses', 'openai-chat-completions', 'anthropic-messages'] as const
-                  ).map(value => ({ value, label: value })),
-                ]}
+                choices={[{ value: '', label: '继承服务连接' }, ...protocolOptions]}
                 onChange={value =>
                   patch({
                     api_format: value || undefined,
@@ -374,14 +395,7 @@ export function PhoneModelEditorScreen({
                         const parsed: unknown = JSON.parse(catalogDraft)
                         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
                           throw new Error('请输入 JSON 对象')
-                        patch({
-                          catalog_entry: normalizeLocalModelCatalogEntry(parsed, {
-                            id: model.id,
-                            displayName: model.display_name || model.model_id,
-                            toolProfile: model.tool_profile ?? 'function',
-                            contextWindow: model.context_window,
-                          }),
-                        })
+                        patch({ catalog_entry: { ...parsed } })
                         setCatalogDraft(null)
                         setModelError(null)
                       } catch (cause) {
@@ -424,17 +438,11 @@ export function PhoneModelEditorScreen({
           >
             测试连接
           </SettingsAction>
-          <SettingsAction
-            testID="local-model-save"
-            disabled={operation.busy || modelError != null || catalogDraft !== null}
-            onPress={() => confirmModelDataSharing(save)}
-          >
-            保存模型
-          </SettingsAction>
+          <ModelPrivacyNotice testID="local-model-privacy" onReadPolicy={onPrivacy} />
           {modelId && (
             <SettingsAction
               testID="local-model-delete"
-              secondary
+              destructive
               disabled={operation.busy}
               onPress={remove}
             >

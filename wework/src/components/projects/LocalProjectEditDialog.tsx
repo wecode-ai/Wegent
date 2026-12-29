@@ -10,12 +10,7 @@ import {
 } from '@/features/todo/projectSpaceSelection'
 import { useTranslation } from '@/hooks/useTranslation'
 import { isCloudDevice } from '@/lib/device-capabilities'
-import {
-  getControlsForModel,
-  getDefaultModelOptions,
-  getModelDisplayLabel,
-  normalizeModelOptions,
-} from '@/lib/model-ui'
+import { getControlsForModel, getDefaultModelOptions, normalizeModelOptions } from '@/lib/model-ui'
 import { openNativeProjectDirectoryPickers } from '@/lib/native-directory-picker'
 import {
   projectEditingCapabilities,
@@ -45,6 +40,7 @@ import {
   SelectRoot,
   SelectTrigger,
 } from '@wegent/collaboration/controls/SelectParts'
+import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
@@ -728,21 +724,32 @@ function LocalProjectEditDialogContent({
               )}
             </p>
 
-            <label className="mt-5 block text-sm font-medium" htmlFor="local-project-model">
+            <label className="mt-5 block text-sm font-medium">
               {t('workbench.project_default_model', '默认模型')}
             </label>
             <div className="mt-2 grid grid-cols-[minmax(0,1fr)_minmax(120px,160px)] gap-2">
               <label className="flex h-11 items-center rounded-xl border border-border bg-background keyboard:focus-within:border-primary keyboard:focus-within:ring-2 keyboard:focus-within:ring-primary/10">
                 <Brain className="mx-3 h-4 w-4 shrink-0 text-text-secondary" />
                 <span className="h-full w-px bg-border" />
-                <SelectRoot
-                  value={normalizeSelectValue(selectedModelKey)}
+                <ModelSelector
+                  models={selectableModels}
+                  selectedModel={selectedModel}
+                  selectedModelOptions={{}}
                   disabled={aiDisabled}
-                  onValueChange={selectedValue => {
-                    if (selectedValue === null) return
-                    const model = selectableModels.find(
-                      candidate => `${candidate.type}:${candidate.name}` === selectedValue
-                    )
+                  buttonTestId="local-project-model-select"
+                  buttonAriaLabel={t('workbench.project_default_model', '默认模型')}
+                  buttonClassName="w-full border-0 bg-transparent"
+                  field={{
+                    value: selectedModelKey,
+                    getValue: model => model.type + ':' + model.name,
+                    defaultOption: {
+                      value: '',
+                      label: t('workbench.project_default_model_inherit', '跟随全局'),
+                    },
+                    placeholder: modelSelection?.modelName,
+                  }}
+                  onSelectModel={model => {
+                    if (model && model === selectedModel) return
                     setModelSelection(
                       model
                         ? {
@@ -753,32 +760,7 @@ function LocalProjectEditDialogContent({
                         : null
                     )
                   }}
-                >
-                  <SelectTrigger
-                    appearance="plain"
-                    id="local-project-model"
-                    data-testid="local-project-model-select"
-                    className="min-w-0 flex-1 px-3 text-base"
-                  />
-                  <SelectContent>
-                    <SelectItem value="">
-                      {t('workbench.project_default_model_inherit', '跟随全局')}
-                    </SelectItem>
-                    {modelSelection && !selectedModel && (
-                      <SelectItem value={String(selectedModelKey)}>
-                        {modelSelection.modelName}
-                      </SelectItem>
-                    )}
-                    {selectableModels.map(model => (
-                      <SelectItem
-                        key={`${model.type}:${model.name}`}
-                        value={String(`${model.type}:${model.name}`)}
-                      >
-                        {getModelDisplayLabel(model)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </SelectRoot>
+                />
               </label>
               <SelectRoot
                 value={normalizeSelectValue(

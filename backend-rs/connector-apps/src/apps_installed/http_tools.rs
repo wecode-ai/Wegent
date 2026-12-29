@@ -38,6 +38,8 @@ pub(crate) struct HttpTool {
     #[serde(default)]
     pub input_schema: Option<OpaqueJson>,
     #[serde(default)]
+    pub annotations: Option<OpaqueJson>,
+    #[serde(default)]
     pub argument_locations: BTreeMap<String, String>,
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
@@ -56,6 +58,7 @@ fn default_timeout() -> u64 {
 pub(crate) enum HttpToolError {
     /// The stored configuration does not decode.
     InvalidConfiguration,
+    Busy,
     /// The configured `input_schema` is not a usable JSON Schema.
     InvalidSchema,
     /// The caller's arguments violate the tool's contract.
@@ -69,6 +72,7 @@ pub(crate) enum HttpToolError {
 impl std::fmt::Display for HttpToolError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Busy => formatter.write_str("Connector runtime busy, try again later"),
             Self::InvalidConfiguration => {
                 formatter.write_str("Connector HTTP tool configuration is invalid")
             }
@@ -78,6 +82,52 @@ impl std::fmt::Display for HttpToolError {
             Self::Upstream(message) => write!(formatter, "{message}"),
         }
     }
+}
+
+impl ConnectorApp {
+    pub(crate) fn allows_tool(&self, name: &str) -> bool {
+        if crate::profiles::managed(self) {
+            return self
+                .tool_allowlist
+                .binary_search_by(|tool| tool.as_str().cmp(name))
+                .is_ok();
+        }
+        self.tool_allowlist.is_empty() || self.tool_allowlist.iter().any(|tool| tool == name)
+    }
+}
+
+/// Profile publication emits the allowlist and definitions in the same
+/// canonical order. Decode only the requested operation on the call path.
+pub(crate) fn definition(
+    app: &ConnectorApp,
+    name: &str,
+) -> Result<Option<HttpTool>, HttpToolError> {
+    if !crate::profiles::managed(app) {
+        return Ok(definitions(app)?.into_iter().find(|tool| tool.name == name));
+    }
+    let Ok(index) = app
+        .tool_allowlist
+        .binary_search_by(|tool| tool.as_str().cmp(name))
+    else {
+        return Ok(None);
+    };
+    let tool = app
+        .http_tools
+        .get(index)
+        .and_then(|entry| entry.project::<HttpTool>())
+        .filter(|tool| {
+            tool.name == name && tool.method == "POST" && tool.argument_locations.is_empty()
+        })
+        .ok_or(HttpToolError::InvalidConfiguration)?;
+    if let Some(expected) = app
+        .imported
+        .as_deref()
+        .and_then(|profile| profile.action_path(name))
+        && tool.path != expected
+    {
+        return Err(HttpToolError::InvalidConfiguration);
+    }
+    Ok(Some(tool))
 }
 
 /// `_http_tool_definitions`: decode every configured operation.
@@ -103,6 +153,11 @@ pub(crate) fn listing_entry(app: &ConnectorApp, tool: &HttpTool) -> Value {
             .map(|schema| schema.to_value())
             .unwrap_or_else(super::connection::default_input_schema),
     });
+    if crate::profiles::managed(app)
+        && let Some(annotations) = &tool.annotations
+    {
+        entry["annotations"] = annotations.to_value();
+    }
     if tool.name.is_empty() {
         entry["name"] = Value::String(app.slug.clone());
     }
@@ -113,28 +168,63 @@ pub(crate) fn listing_entry(app: &ConnectorApp, tool: &HttpTool) -> Value {
 /// the MCP client's `CallToolResult`.
 pub(crate) async fn call(
     app: &ConnectorApp,
+    user: i64,
     tool: &HttpTool,
     arguments: &Value,
     headers: &[(String, String)],
+) -> Result<ToolCall, HttpToolError> {
+    if !crate::profiles::managed(app) {
+        return execute(app, tool, arguments, headers, None).await;
+    }
+    let key =
+        crate::profiles::runtime_key(app, &tool.name).ok_or(HttpToolError::InvalidConfiguration)?;
+    let origin = url::Url::parse(&app.mcp_url)
+        .map_err(|_| HttpToolError::InvalidConfiguration)?
+        .origin()
+        .ascii_serialization();
+    let request = execute(app, tool, arguments, headers, Some(key));
+    super::admission::with_capacity(&origin, user, false, request)
+        .await
+        .map_err(|_| HttpToolError::Busy)?
+}
+
+async fn execute(
+    app: &ConnectorApp,
+    tool: &HttpTool,
+    arguments: &Value,
+    headers: &[(String, String)],
+    runtime: Option<&str>,
 ) -> Result<ToolCall, HttpToolError> {
     validate_arguments(tool, arguments)?;
     let (url, query, body) = request_parts(&app.mcp_url, tool, arguments)?;
     let method = Method::from_bytes(tool.method.to_ascii_uppercase().as_bytes())
         .map_err(|_| HttpToolError::InvalidConfiguration)?;
     let timeout = Duration::from_secs(tool.timeout_seconds.clamp(1, MAX_TIMEOUT_SECONDS));
-    let client = HttpClient::builder()
-        .connect_timeout(timeout)
-        .read_timeout(timeout)
-        .build()
-        .map_err(|error| HttpToolError::Upstream(error.to_string()))?;
+    let client = if runtime.is_some() {
+        crate::profiles::runtime_client().map_err(|_| HttpToolError::InvalidConfiguration)?
+    } else {
+        HttpClient::builder()
+            .connect_timeout(timeout)
+            .read_timeout(timeout)
+            .build()
+            .map_err(|error| HttpToolError::Upstream(error.to_string()))?
+    };
     let endpoint = client
         .endpoint(&url)
         .map_err(|error| HttpToolError::Upstream(error.to_string()))?;
     let mut request = endpoint
         .request(method)
         .header("user-agent", super::SOURCE_USER_AGENT);
+    if let Some(key) = runtime {
+        request = request.header("x-wegent-runtime-key", key);
+    }
     for (name, value) in headers {
-        request = request.header(name, value);
+        if runtime.is_none()
+            || name.eq_ignore_ascii_case("authorization")
+            || name == "x-wegent-observation"
+        {
+            request = request.header(name, value);
+        }
     }
     if !query.is_empty() {
         request = request.query(&query);
@@ -142,12 +232,22 @@ pub(crate) async fn call(
     if !body.is_empty() {
         request = request.json(&Value::Object(body.into_iter().collect()));
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| HttpToolError::Upstream(error.to_string()))?;
+    let response = request.send().await.map_err(|error| {
+        if runtime.is_some() {
+            unknown_outcome()
+        } else {
+            HttpToolError::Upstream(error.to_string())
+        }
+    })?;
     let status = response.status();
-    if matches!(status.as_u16(), 401 | 403) {
+    if runtime.is_some() && status.as_u16() == 429 {
+        return Err(HttpToolError::Busy);
+    }
+    if runtime.is_some() && (status.is_server_error() || status.is_redirection()) {
+        return Err(unknown_outcome());
+    }
+    // A provider may deny access to one resource without revoking this grant.
+    if status.as_u16() == 401 || (runtime.is_none() && status.as_u16() == 403) {
         return Err(HttpToolError::Unauthorized(format!(
             "Connector HTTP request returned status {}",
             status.as_u16()
@@ -161,13 +261,27 @@ pub(crate) async fn call(
             "Connector HTTP response exceeds the size limit".to_string(),
         ));
     }
-    let bytes = read_bounded_body(response).await?;
+    let bytes = read_bounded_body(response).await.map_err(|error| {
+        if runtime.is_some() {
+            unknown_outcome()
+        } else {
+            error
+        }
+    })?;
     Ok(shape_result(status.as_u16(), &bytes))
+}
+
+fn unknown_outcome() -> HttpToolError {
+    HttpToolError::Upstream(
+        "Connector runtime outcome unknown. Do not replay the request automatically.".into(),
+    )
 }
 
 /// `_bounded_response_body`: stop as soon as the budget is exceeded, so a
 /// chunked or unterminated response cannot be buffered past the limit.
-async fn read_bounded_body(mut response: brz_http::Response) -> Result<Vec<u8>, HttpToolError> {
+pub(crate) async fn read_bounded_body(
+    mut response: brz_http::Response,
+) -> Result<Vec<u8>, HttpToolError> {
     let mut collected: Vec<u8> = Vec::new();
     loop {
         let chunk = response
@@ -357,6 +471,7 @@ mod tests {
     fn tool() -> HttpTool {
         HttpTool {
             name: "lookup".to_string(),
+            annotations: None,
             description: "Lookup a record".to_string(),
             method: "GET".to_string(),
             path: "/records/{id}".to_string(),
@@ -557,6 +672,7 @@ mod tests {
 
         let call = call(
             &app,
+            1,
             &tool(),
             &json!({"id": "a/b", "verbose": true}),
             &[("authorization".to_string(), "Bearer stored".to_string())],
@@ -624,7 +740,7 @@ mod tests {
                 kinds_updated_at: chrono::NaiveDateTime::default(),
             });
 
-            let error = call(&app, &tool(), &json!({"id": "1"}), &[])
+            let error = call(&app, 1, &tool(), &json!({"id": "1"}), &[])
                 .await
                 .unwrap_err();
             assert!(matches!(error, HttpToolError::Unauthorized(_)));
@@ -747,7 +863,7 @@ mod tests {
 
         let error = tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            call(&app, &definition, &json!({"id": "1"}), &[]),
+            call(&app, 1, &definition, &json!({"id": "1"}), &[]),
         )
         .await
         .expect("the size limit must trigger before the stream ends")

@@ -93,7 +93,7 @@ function SidebarAppUpdateButton({ onBeforeInstall }: { onBeforeInstall?: () => v
       }}
       aria-label={errorSummary ?? actionLabel}
       className={cn(
-        'group relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+        'group relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-60',
         errorSummary
           ? 'text-destructive hover:bg-destructive/10 wework:text-red-500 wework:hover:bg-red-500/10'
           : 'text-[rgb(var(--color-sidebar-text-secondary))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))]'
@@ -169,10 +169,17 @@ export function DesktopSidebarAccount({
   const containerRef = containerRefProp ?? internalContainerRef
   const AccountIcon = requiresCloudLogin ? LogIn : UserRound
   const settingsLabel = t('workbench.account_and_settings', '账户与设置')
+  const hasTools = !compact && Boolean(trailingActions)
+  const separateActions = requiresCloudLogin || hasTools
+  const openSettings = () => {
+    setMenuOpen(false)
+    onOpenSettings()
+  }
   const accountClassName = cn(
     'flex min-w-0 flex-1 items-center text-left text-[rgb(var(--color-sidebar-text-primary))]',
-    compact ? 'h-7 w-7 justify-center rounded-lg' : 'h-full gap-2.5 rounded-[10px] py-1.5 pl-2',
-    requiresCloudLogin
+    compact ? 'h-7 w-7 justify-center rounded-lg' : 'gap-2 rounded-[10px] pl-2',
+    hasTools ? 'h-11 min-w-20 max-md:min-w-20' : !compact && 'h-full py-2',
+    separateActions
       ? 'hover:bg-[rgb(var(--color-sidebar-hover))] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus'
       : !compact && (hasAvailableAppUpdate ? 'pr-[72px]' : 'pr-10')
   )
@@ -182,9 +189,10 @@ export function DesktopSidebarAccount({
         data-testid="sidebar-account-avatar"
         className={cn(
           'flex shrink-0 items-center justify-center rounded-full',
+          compact || hasTools ? 'size-7' : 'size-8',
           compact
-            ? 'h-7 w-7 bg-muted text-text-secondary'
-            : 'h-8 w-8 bg-text-primary/[0.07] text-[rgb(var(--color-sidebar-text-primary))]'
+            ? 'bg-muted text-text-secondary'
+            : 'bg-text-primary/[0.07] text-[rgb(var(--color-sidebar-text-primary))]'
         )}
       >
         <AccountIcon className="h-4 w-4" aria-hidden="true" />
@@ -201,6 +209,23 @@ export function DesktopSidebarAccount({
       )}
     </>
   )
+  const menuTrigger = (
+    <PopoverTrigger
+      render={
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          data-testid="settings-button"
+          className={requiresCloudLogin ? 'sidebar-icon-action' : accountClassName}
+          aria-label={settingsLabel}
+          showTooltip={hasTools && requiresCloudLogin ? true : undefined}
+          aria-expanded={menuOpen}
+        />
+      }
+    >
+      {requiresCloudLogin ? <Settings className="size-4" aria-hidden="true" /> : accountContent}
+    </PopoverTrigger>
+  )
 
   return (
     <>
@@ -208,15 +233,17 @@ export function DesktopSidebarAccount({
         <div
           ref={containerRef}
           data-testid="desktop-sidebar-account"
-          className="group/account relative shrink-0"
+          className={cn('group/account relative shrink-0', hasTools && 'border-t border-border')}
         >
           <div
             className={cn(
               'relative flex items-center transition-colors',
-              requiresCloudLogin
+              separateActions
                 ? 'gap-1'
                 : 'group-hover/account:bg-[rgb(var(--color-sidebar-hover))] group-focus-within/account:bg-[rgb(var(--color-sidebar-hover))]',
-              compact ? 'h-7 rounded-lg' : 'h-[60px] rounded-[10px]'
+              hasTools && 'flex-wrap justify-end py-1 max-md:gap-0',
+              !hasTools && (compact ? 'h-7 rounded-lg' : 'h-[60px] rounded-[10px]'),
+              !compact && separateActions && 'pr-0.5'
             )}
           >
             {requiresCloudLogin && (
@@ -234,42 +261,37 @@ export function DesktopSidebarAccount({
                 {accountContent}
               </ControlButton>
             )}
-            <PopoverTrigger
-              render={
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="settings-button"
-                  className={
-                    requiresCloudLogin
-                      ? 'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[rgb(var(--color-sidebar-text-secondary))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus'
-                      : accountClassName
-                  }
-                  aria-label={settingsLabel}
-                  aria-expanded={menuOpen}
-                />
-              }
-            >
-              {requiresCloudLogin ? (
-                <Settings className="h-4 w-4" aria-hidden="true" />
-              ) : (
-                accountContent
-              )}
-            </PopoverTrigger>
+            {(!hasTools || !requiresCloudLogin) && menuTrigger}
             {!compact && (hasAvailableAppUpdate || trailingActions) ? (
               <div
                 className={cn(
-                  'flex shrink-0 items-center gap-0.5',
-                  !requiresCloudLogin && 'absolute right-1.5 top-1/2 -translate-y-1/2'
+                  'flex shrink-0 items-center gap-1',
+                  hasTools && 'max-md:gap-0',
+                  !separateActions && 'absolute right-0.5 top-1/2 -translate-y-1/2'
                 )}
-                onClickCapture={() => setMenuOpen(false)}
               >
                 {hasAvailableAppUpdate && (
-                  <div data-testid="sidebar-app-update-action">
+                  <div data-testid="sidebar-app-update-action" className="flex">
                     <SidebarAppUpdateButton onBeforeInstall={() => setMenuOpen(false)} />
                   </div>
                 )}
                 {trailingActions}
+                {hasTools &&
+                  (requiresCloudLogin ? (
+                    menuTrigger
+                  ) : (
+                    <ControlButton
+                      variant="unstyled"
+                      type="button"
+                      data-testid="sidebar-open-settings"
+                      className="sidebar-icon-action"
+                      aria-label={t('workbench.settings', '设置')}
+                      showTooltip
+                      onClick={openSettings}
+                    >
+                      <Settings className="size-4" aria-hidden="true" />
+                    </ControlButton>
+                  ))}
               </div>
             ) : null}
             <PopoverContent
@@ -288,10 +310,7 @@ export function DesktopSidebarAccount({
                   setMenuOpen(false)
                   setUpdateFailure({ error, retry })
                 }}
-                onOpenSettings={() => {
-                  setMenuOpen(false)
-                  onOpenSettings()
-                }}
+                onOpenSettings={openSettings}
                 onOpenAbout={() => {
                   setMenuOpen(false)
                   onOpenSettings({ settingsPage: 'about' })

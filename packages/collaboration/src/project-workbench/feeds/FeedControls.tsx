@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Monitor, RefreshCw } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '../../controls/Popover'
-import { SelectField } from '../../controls/SelectField'
+import { ModelReferenceField } from '../../controls/ModelReferenceField'
 import { Button } from '../../markdown/Button'
 import { negotiateCapabilities } from '../protocol'
 import type { FeedModel, FeedTarget } from './deviceFeed'
@@ -42,7 +42,7 @@ export default function FeedControls(
     const byId = new Map<string, FeedModel>()
     const options = items.map(item => {
       byId.set(item.id, item)
-      return { value: item.id, label: item.label, testId: 'workbench-feed-model-' + item.id }
+      return { id: item.id, label: item.label, testId: 'workbench-feed-model-' + item.id }
     })
     return { first: items[0], byId, options }
   }, [models, props.gatewayConfigured, labels.gateway])
@@ -103,7 +103,8 @@ export default function FeedControls(
               ) : !model ? (
                 <p data-testid="workbench-feed-no-model">{labels.noModel}</p>
               ) : (
-                <SelectField
+                <ModelReferenceField
+                  locale={locale}
                   testId="workbench-feed-model"
                   accessibleLabel={labels.model}
                   value={model.id}

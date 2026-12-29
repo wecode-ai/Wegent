@@ -230,6 +230,10 @@ mod tests {
         assert_eq!(register(&mut contexts, &next_turn), first);
         for changed in [
             ExecutionRequest {
+                direct_owner_id: Some(7),
+                ..original.clone()
+            },
+            ExecutionRequest {
                 auth_token: Some("principal-b".into()),
                 ..original.clone()
             },

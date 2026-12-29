@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { appendDelta, chatReducer, type RuntimeStreamEvent } from './chatReducer'
-import { projectAssistantTimeline, processingDurationLabel } from './messagePresentation'
+import { chatReducer, type RuntimeStreamEvent } from './chatReducer'
+import { generatedImagesFromBlocks, projectAssistantTimeline } from './messagePresentation'
 import { projectMobileRuntimeTranscript } from './runtimeTranscript'
 import { hydrateRuntimeTranscript } from './runtimeTranscriptHydration'
-import type { Attachment } from '@/types/runtime'
+import { createPreviewOverlay, messageOrder } from './transcriptRows'
+import type { Attachment, ChatMessage } from '@/types/runtime'
 
 const attachment: Attachment = {
   id: 17,
@@ -27,6 +28,137 @@ function stream(state: ReturnType<typeof chatReducer>, event: RuntimeStreamEvent
 }
 
 describe('chatReducer', () => {
+  it.each([true, false])(
+    'keeps one guidance boundary when delivery arrives first=%s',
+    appliedFirst => {
+      const initial = stream([], {
+        name: 'response.output_text.delta',
+        payload: { subtaskId: 'turn', data: { itemId: 'before', delta: 'Inspect' } },
+      })
+      const applied = {
+        name: 'response.guidance.applied',
+        payload: {
+          subtaskId: 'turn',
+          data: {
+            clientGuidanceId: 'g',
+            guidanceId: 'native',
+            message: 'Fix it',
+            appliedAtMs: 1234,
+          },
+        },
+      }
+      const beforeReceipt = appliedFirst ? stream(initial, applied) : initial
+      const receipt = chatReducer(beforeReceipt, {
+        type: 'follow-up',
+        message: {
+          id: 'g',
+          role: 'user',
+          status: 'pending',
+          runtimeGuidance: true,
+          content: 'Fix it',
+          subtaskId: 'turn',
+          turnId: 'turn',
+          createdAt: 1233,
+          attachments: [attachment],
+        },
+      })
+      if (appliedFirst) {
+        expect(messageOrder(receipt)).toBe(messageOrder(beforeReceipt))
+        expect(beforeReceipt[1]?.attachments).toBeUndefined()
+      }
+      expect(receipt[2]?.blocks?.[0]).toMatchObject({
+        toolName: 'conversation_guidance',
+        status: appliedFirst ? 'done' : 'streaming',
+      })
+      const continued = stream(receipt, {
+        name: 'response.output_text.delta',
+        payload: { subtaskId: 'turn', data: { itemId: 'after', delta: 'Fixed' } },
+      })
+      const delivered = stream(continued, applied)
+      expect(delivered.map(item => item.content)).toEqual(['Inspect', 'Fix it', 'Fixed'])
+      expect(delivered[1]).toMatchObject({ status: 'completed', attachments: [attachment] })
+      expect(delivered[2].blocks?.[0]).toMatchObject({ status: 'done' })
+      expect(stream(delivered, applied)).toBe(delivered)
+      const history = projectMobileRuntimeTranscript({
+        taskId: 'task',
+        workspacePath: '/work',
+        runtime: 'codex',
+        running: true,
+        messages: [],
+        turns: [
+          {
+            id: 'turn',
+            status: 'inProgress',
+            items: [
+              { id: 'before', type: 'assistant_text', content: 'Inspect' },
+              {
+                id: 'native',
+                type: 'user_message',
+                message: {
+                  id: 'native',
+                  clientUserMessageId: 'g',
+                  role: 'user',
+                  content: 'Fix it',
+                  runtimeGuidance: true,
+                },
+              },
+              { id: 'after', type: 'assistant_text', content: 'Fix' },
+            ],
+          },
+        ],
+      })
+      const cached = chatReducer([], { type: 'replace', messages: history.messages })
+      expect(
+        createPreviewOverlay(cached)
+          .rows(continued)
+          .map(row => row.content)
+      ).toEqual(['Inspect', 'Fix it', 'Fixed'])
+      const restored = hydrateRuntimeTranscript(continued, history, [], true).messages
+      expect(restored).toMatchObject([
+        { content: 'Inspect' },
+        { id: 'g', runtimeItemId: 'native', attachments: [attachment] },
+        { content: 'Fixed', blocks: [{ status: 'done' }] },
+      ])
+      expect(stream(restored, applied)).toBe(restored)
+      if (!appliedFirst) {
+        const ended = stream(receipt, {
+          name: 'response.completed',
+          payload: { subtaskId: 'turn', data: {} },
+        })
+        expect(ended[2].blocks?.[0]?.status).toBe('error')
+      }
+    }
+  )
+
+  it('keeps subsequent guidance addressable when an earlier receipt lacked a turn', () => {
+    const guide = (state: ChatMessage[], id: string, subtaskId?: string) =>
+      chatReducer(state, {
+        type: 'follow-up',
+        message: {
+          id,
+          role: 'user',
+          runtimeGuidance: true,
+          content: id,
+          status: 'pending',
+          subtaskId,
+          createdAt: 1,
+        },
+      })
+    const apply = (state: ChatMessage[], id: string) =>
+      stream(state, {
+        name: 'response.guidance.applied',
+        payload: { subtaskId: 'turn', data: { clientGuidanceId: id, message: id } },
+      })
+    const messages = guide(guide([], 'a'), 'b', 'turn')
+    const applied = apply(apply(messages, 'a'), 'b')
+    expect(applied.map(message => message.blocks?.[0]?.status ?? message.id)).toEqual([
+      'a',
+      'done',
+      'b',
+      'done',
+    ])
+  })
+
   it('preserves canonical diff identity and bytes on transcript summaries and blocks', () => {
     const source = {
       version: 1 as const,
@@ -140,8 +272,12 @@ describe('chatReducer', () => {
     expect(merged[0].attachments).toEqual([updated])
     const removed = chatReducer(merged, {
       type: 'merge-latest',
-      messages: [{ id: 'user', role: 'user', content: 'Inspect', attachments: [] }],
+      messages: [
+        { id: 'user', role: 'user', subtaskId: 'turn', content: 'Inspect', attachments: [] },
+      ],
     })
+    expect(removed[0].subtaskId).toBe('turn')
+    expect(chatReducer(removed, { type: 'follow-up', message: original[0] })).toBe(removed)
     const prepended = chatReducer(removed, {
       type: 'prepend',
       messages: [{ id: 'user', role: 'user', content: 'Inspect', attachments: [attachment] }],
@@ -398,6 +534,48 @@ describe('chatReducer', () => {
       streamingThinkingContent: undefined,
       status: 'streaming',
     })
+  })
+
+  it('keeps visible tools and images stable while reasoning streams, then applies tool changes', () => {
+    const emit = (name: string, data: Record<string, unknown>) => ({
+      name,
+      payload: { subtaskId: 'turn', data },
+    })
+    const created = stream(
+      [],
+      emit('response.block.created', {
+        block: {
+          id: 'image',
+          type: 'tool',
+          tool_name: 'image_generation',
+          status: 'streaming',
+          render_payload: { imageBase64: 'aW1hZ2U=', mimeType: 'image/png' },
+        },
+      })
+    )
+    let state = stream(created, emit('response.reasoning_summary_text.delta', { delta: 'Start' }))
+    const tools = projectAssistantTimeline(state[0]!).blocks
+    const images = generatedImagesFromBlocks(state[0]!.blocks)
+    expect(images[0]?.src).toBe('data:image/png;base64,aW1hZ2U=')
+    for (const text of [' A', ' B']) {
+      state = stream(state, emit('response.reasoning_summary_text.delta', { delta: text }))
+      expect(projectAssistantTimeline(state[0]!, true).blocks.at(-1)).toMatchObject({
+        type: 'thinking',
+        content: expect.stringContaining(text),
+      })
+      expect(projectAssistantTimeline(state[0]!).blocks).toBe(tools)
+      expect(generatedImagesFromBlocks(state[0]!.blocks)).toBe(images)
+    }
+    state = stream(
+      state,
+      emit('response.block.updated', {
+        block_id: 'image',
+        updates: { status: 'done', render_payload: { imageBase64: 'bmV3', mimeType: 'image/png' } },
+      })
+    )
+    expect(projectAssistantTimeline(state[0]!).blocks[0]?.status).toBe('done')
+    expect(generatedImagesFromBlocks(state[0]!.blocks)[0]?.src).toBe('data:image/png;base64,bmV3')
+    expect(tools[0]?.status).toBe('streaming')
   })
 
   it('uses output_text.done as an authoritative item snapshot', () => {
@@ -682,110 +860,6 @@ describe('chatReducer', () => {
     })
   })
 
-  it('keeps Codex history order and settled tools when a command snapshot is replayed', () => {
-    const command = {
-      id: 'command',
-      type: 'tool' as const,
-      tool_name: 'bash',
-      status: 'done' as const,
-      timestamp: 400,
-      renderPayload: { kind: 'command_execution', status: 'completed', exitCode: 0 },
-    }
-    const fileChanges = {
-      version: 1 as const,
-      status: 'active' as const,
-      artifact_id: 'edit-artifact',
-      device_id: 'storage',
-      workspace_path: '/work',
-      file_count: 1,
-      additions: 3,
-      deletions: 1,
-      files: [
-        {
-          path: 'stand_in_lifecycle.rs',
-          change_type: 'modified' as const,
-          additions: 3,
-          deletions: 1,
-          binary: false,
-        },
-      ],
-    }
-    const transcript = projectMobileRuntimeTranscript({
-      taskId: 'task',
-      workspacePath: '/work',
-      runtime: 'codex',
-      messages: [
-        {
-          id: 'summary',
-          subtaskId: 'turn',
-          role: 'assistant',
-          content: '完成。',
-          status: 'done',
-          blocks: [{ ...command, status: 'pending' }],
-        },
-      ],
-      turns: [
-        {
-          id: 'turn',
-          status: 'completed',
-          durationMs: 450_000,
-          fileChanges: fileChanges,
-          items: [
-            { id: 'progress', type: 'assistant_text', content: '正在核对结果。' },
-            { id: command.id, type: 'block', block: command },
-            {
-              id: 'edit',
-              type: 'block',
-              block: {
-                id: 'edit',
-                type: 'file_changes',
-                status: 'done',
-                timestamp: 100,
-                file_changes: fileChanges,
-              },
-            },
-            { id: 'reply', type: 'assistant_text', content: '完成。' },
-          ],
-        },
-      ],
-    })
-    const hydrated = hydrateRuntimeTranscript([], transcript, [], false)
-    const replayed = stream(hydrated.messages, {
-      name: 'response.block.updated',
-      payload: {
-        subtaskId: 'turn',
-        data: {
-          block_id: 'command',
-          block: { ...command, status: 'streaming' },
-          updates: { status: 'streaming' },
-        },
-      },
-    })
-    expect(replayed).toHaveLength(1)
-    const [message] = replayed
-    expect(message.status).toBe('completed')
-    expect(projectAssistantTimeline(message).segments).toMatchObject([
-      { kind: 'content', content: '正在核对结果。' },
-      {
-        kind: 'processing',
-        blocks: [
-          { id: 'command', status: 'done' },
-          { id: 'edit', fileChanges: { fileCount: 1, additions: 3, deletions: 1 } },
-        ],
-      },
-      { kind: 'content', content: '完成。' },
-    ])
-    expect(message.fileChanges).toMatchObject({ fileCount: 1, additions: 3, deletions: 1 })
-    expect(
-      processingDurationLabel(
-        message.blocks,
-        message.createdAt,
-        message.completedAt,
-        message.durationMs
-      )
-    ).toBe('用时 7分钟 30秒')
-  })
-
   it('completes a streamed reply without an item ID in its original position', () => {
     const send = (
       state: ReturnType<typeof chatReducer>,
@@ -839,71 +913,6 @@ describe('chatReducer', () => {
     ])
   })
 
-  it('keeps a running process truthful after turn completion and handles its late exit', () => {
-    const command = {
-      id: 'command',
-      type: 'tool',
-      tool_name: 'bash',
-      status: 'streaming',
-      renderPayload: { kind: 'command_execution', status: 'inProgress' },
-    }
-    const running = stream([], {
-      name: 'response.block.created',
-      payload: { subtaskId: 'turn', data: { block: command } },
-    })
-    const reply = stream(running, {
-      name: 'response.completed',
-      payload: { subtaskId: 'turn', data: { value: '完成。' } },
-    })
-    expect(reply[0]).toMatchObject({
-      status: 'completed',
-      content: '完成。',
-      blocks: [{ status: 'streaming' }],
-    })
-    const exitEvent: RuntimeStreamEvent = {
-      name: 'response.block.updated',
-      payload: {
-        subtaskId: 'turn',
-        data: {
-          block_id: 'command',
-          block: {
-            ...command,
-            status: 'done',
-            renderPayload: { kind: 'command_execution', status: 'completed' },
-          },
-          updates: { status: 'done' },
-        },
-      },
-    }
-    const exited = hydrateRuntimeTranscript(
-      reply,
-      {
-        taskId: 'task',
-        workspacePath: '/work',
-        runtime: 'codex',
-        running: false,
-        messages: [
-          {
-            ...reply[0],
-            blocks: [command],
-            runtimeItems: reply[0].runtimeDisplayItems,
-          },
-        ],
-      },
-      [{ type: 'stream', event: exitEvent }],
-      true
-    ).messages
-    expect(exited[0]).toMatchObject({
-      status: 'completed',
-      content: '完成。',
-      blocks: [{ status: 'done' }],
-    })
-    expect(projectAssistantTimeline(exited[0]).segments).toMatchObject([
-      { kind: 'processing', blocks: [{ id: 'command', status: 'done' }] },
-      { kind: 'content', content: '完成。' },
-    ])
-  })
-
   it('surfaces terminal stream failures only when Wework subtask identity exists', () => {
     const dropped = stream([], {
       name: 'response.failed',
@@ -927,7 +936,25 @@ describe('chatReducer', () => {
   })
 
   it('does not duplicate replayed unicode deltas at the same code-point offset', () => {
-    expect(appendDelta('你🙂', '🙂', 1)).toBe('你🙂')
-    expect(appendDelta('你🙂', '！', 2)).toBe('你🙂！')
+    let state: ChatMessage[] = []
+    const append = (delta: string, offset: number) => {
+      state = stream(state, {
+        name: 'response.output_text.delta',
+        payload: { subtaskId: 'turn', data: { item_id: 'reply', delta, offset } },
+      })
+      return state[0]!.content
+    }
+    expect(append('你🙂', 0)).toBe('你🙂')
+    expect(append('🙂', 1)).toBe('你🙂')
+    expect(append('！', 2)).toBe('你🙂！')
+    expect(append('改🙂', 1)).toBe('你改🙂')
+    expect(append('。', 3)).toBe('你改🙂。')
+    const full = '你改🙂。 😃\n🚀'
+    expect(append(' 😃\n🚀', 4)).toBe(full)
+    expect(append('🚀', 7)).toBe(full)
+    expect(append('🙂。 😃', 2)).toBe(full)
+    expect(append('\n', 6)).toBe(full)
+    expect(append('更🤖', 5)).toBe('你改🙂。 更🤖')
+    expect(append('🤖', 6)).toBe('你改🙂。 更🤖')
   })
 })

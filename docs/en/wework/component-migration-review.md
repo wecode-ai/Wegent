@@ -827,7 +827,6 @@ The mechanical detector reported one border-accent-on-rounded warning. The actua
 
 - The cloud connection transcript settings passed `transcript-sync`, covering the disabled default, explicit activation and cloud synchronization. [Core 5 log](https://github.com/wecode-ai/Wegent/actions/runs/44685838973/job/136122269750)
 - The plugin creation action and workspace debug sidebar passed `plugin-development`. [Core 8 log](https://github.com/wecode-ai/Wegent/actions/runs/44685838973/job/136122269414)
-- The collaboration split panes passed `collaboration-exp`, covering keyboard resizing, real pointer dragging and restoring the layout with Escape. [Core 4 log](https://github.com/wecode-ai/Wegent/actions/runs/44685838973/job/136122269385)
 - Board ordering and cross-column changes survived reload. The notification-to-board scenario started dragging while the detail drawer was still closing. The scenario now waits for the drawer to close and awaits verification. [Core 10 log](https://github.com/wecode-ai/Wegent/actions/runs/44685838973/job/136122269383) [Core 5 log](https://github.com/wecode-ai/Wegent/actions/runs/44685838973/job/136122269750)
 
 ## Remaining native acceptance boundaries

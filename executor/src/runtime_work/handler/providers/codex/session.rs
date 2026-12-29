@@ -27,6 +27,38 @@ impl ActiveLocalExecution {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(in crate::runtime_work::handler) fn settle_codex_handoff(
+        &self,
+        task: &str,
+        request: &ExecutionRequest,
+        thread: Option<&str>,
+    ) -> bool {
+        let Some((segment, token)) =
+            crate::runtime_work::handler::providers::handoff_launch(request)
+        else {
+            return false;
+        };
+        if let Some(session) = thread.filter(|id| !id.trim().is_empty()) {
+            match self
+                .store
+                .commit_codex_handoff_session(task, segment, token, session)
+            {
+                Ok(changed) => {
+                    if changed {
+                        self.emit_handoff_segment_updated(task, segment);
+                    }
+                    return true;
+                }
+                Err(error) => log_executor_event(
+                    "Codex handoff could not be saved",
+                    &[("task_id", task.to_owned()), ("error", error.to_string())],
+                ),
+            }
+        }
+        self.fail_handoff_launch(task, segment, token);
+        false
+    }
+
     fn emit_codex_response_created(&self, task_id: &str, request: &ExecutionRequest) {
         self.emit_task_response(
             "response.created",
@@ -166,7 +198,7 @@ impl RuntimeWorkRpcHandler {
             command,
             ReservationOwner::from_request(&request),
             None,
-            move |execution_id, cancel_rx, guard| {
+            move |execution_id, mut cancel_rx, guard| {
                 if let Some(mut preparing) = preparing {
                     preparing.remove(&local_task_id);
                 }
@@ -215,6 +247,26 @@ impl RuntimeWorkRpcHandler {
                                 apply_local_task_failure(link, &error);
                             },
                         );
+                        if request
+                            .extra
+                            .get(crate::runtime_work::handler::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                            == Some(&Value::Bool(true))
+                        {
+                            if let (Some(segment_id), Some(tok)) = (
+                                request
+                                    .extra
+                                    .get(
+                                        crate::runtime_work::handler::handoff::HANDOFF_SEGMENT_ID_EXTRA,
+                                    )
+                                    .and_then(Value::as_str),
+                                request
+                                    .extra
+                                    .get("handoffLaunchToken")
+                                    .and_then(Value::as_str),
+                            ) {
+                                handler.fail_handoff_launch(&turn_local_task_id, segment_id, tok);
+                            }
+                        }
                         completion.settle(command_journal::CommandState::Failed);
                         return;
                     }
@@ -256,6 +308,8 @@ impl RuntimeWorkRpcHandler {
                                 .await;
                         }
                     });
+                    let handoff_thread_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+                    let route_handoff_thread_id = Arc::clone(&handoff_thread_id);
                     let route_handler = handler.clone();
                     let route_local_task_id = turn_local_task_id.clone();
                     let route_request = request.clone();
@@ -309,20 +363,39 @@ impl RuntimeWorkRpcHandler {
                             );
                             *route_hook_request.lock().expect("hook request lock") =
                                 Arc::clone(&resolved);
+                            let handoff = route_request.extra.get(
+                                crate::runtime_work::handler::handoff::HANDOFF_FIRST_TURN_EXTRA,
+                            ) == Some(&Value::Bool(true));
                             if !route_handler.register_thread_event_route(
                                 &thread_id,
                                 route_local_task_id.clone(),
                                 route_request.clone(),
                                 true,
-                            ) && route_request.extra.get("origin").is_some_and(
-                                crate::runtime_work::conversation_sessions::is_identity_origin,
                             ) {
-                                return Err(
-                                    "Could not bind the assistant conversation to its native thread".into()
-                                );
+                                // The callback runs before turn/start. Never deliver the prompt
+                                // if a newer handoff took ownership while the CLI was starting.
+                                if handoff {
+                                    return Err(
+                                        "Could not bind the handoff to its native thread".into()
+                                    );
+                                }
+                                if route_request.extra.get("origin").is_some_and(
+                                    crate::runtime_work::conversation_sessions::is_identity_origin,
+                                ) {
+                                    return Err(
+                                        "Could not bind the assistant conversation to its native thread".into()
+                                    );
+                                }
                             }
                             route_handler
                                 .record_active_goal_thread(&route_local_task_id, &thread_id);
+                            if handoff {
+                                // Record thread_id in memory only; defer binding segment &
+                                // portable lineage until Turn 1 reaches Completed/WaitingForUserInput
+                                // so failed/cancelled Turn 1 remains recoverable with handoff context.
+                                *route_handoff_thread_id.lock().expect("handoff thread lock") =
+                                    Some(thread_id.clone());
+                            }
                             route_handler.register_codex_thread_workspace_root(
                                 &thread_id,
                                 &resolved,
@@ -517,50 +590,59 @@ impl RuntimeWorkRpcHandler {
                             .await?;
                         let resume_goal_only =
                             request.extra.get(RESUME_GOAL_ONLY_MARKER) == Some(&Value::Bool(true));
-                        let gateway_credentials = handler
-                            .model_gateway_credentials(
+                        let (gateway_credentials, model_turn) = tokio::select! {
+                            biased;
+                            _ = &mut cancel_rx, if request.project_group_execution() => {
+                                return Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned());
+                            }
+                            credentials = handler.codex_turn_credentials(
                                 &turn_local_task_id,
                                 &mut request,
                                 resume_goal_only,
-                            )
-                            .await?;
-                        crate::agents::CodexTurnConnection::Routed(&handler.codex_app_server)
-                            .run(
-                                request.clone(),
-                                CodexAppServerTurnOptions {
-                                    gateway_credentials,
-                                    scoped_input_admission: scoped_followup
-                                        .map(|scope| scope.native_admission(handler.clone())),
-                                    input_admission: handler
-                                        .automatic_input_admission(&turn_local_task_id, &request),
-                                    input_delivery,
-                                    event_goal,
-                                    recover_usage_limits: true,
-                                    quota_resume: quota_recovery::wait(&recovery_turn)
-                                        .map(|wait| wait.recovery),
-                                    interrupted_turn: request
-                                        .extra
-                                        .get(command_journal::INTERRUPTED_TURN)
-                                        .and_then(Value::as_str)
-                                        .map(ToOwned::to_owned),
-                                    defer_interactive_forms: false,
-                                    direct_thread_id,
-                                    fork_thread_id,
-                                    fork_thread_path,
-                                    side_parent_conversation_id,
-                                    resume_thread_id,
-                                    resume_goal_only,
-                                    initial_thread_goal,
-                                    notifications: Some(notification_tx),
-                                    cancellation: Some(cancel_rx),
-                                    request_user_input_answers: Some(request_user_input_rx),
-                                    thread_started: Some(thread_started),
-                                    active_turn_started: Some(active_turn_started),
-                                    active_turn_finished: Some(active_turn_finished),
-                                    overload_turn_recovering: Some(overload_turn_recovering),
-                                },
-                            )
-                            .await
+                            ) => credentials?,
+                        };
+                        let result =
+                            crate::agents::CodexTurnConnection::Routed(&handler.codex_app_server)
+                                .run(
+                                    request.clone(),
+                                    CodexAppServerTurnOptions {
+                                        gateway_credentials,
+                                        scoped_input_admission: scoped_followup
+                                            .map(|scope| scope.native_admission(handler.clone())),
+                                        input_admission: handler.automatic_input_admission(
+                                            &turn_local_task_id,
+                                            &request,
+                                        ),
+                                        input_delivery,
+                                        event_goal,
+                                        recover_usage_limits: true,
+                                        quota_resume: quota_recovery::wait(&recovery_turn)
+                                            .map(|wait| wait.recovery),
+                                        interrupted_turn: request
+                                            .extra
+                                            .get(command_journal::INTERRUPTED_TURN)
+                                            .and_then(Value::as_str)
+                                            .map(ToOwned::to_owned),
+                                        defer_interactive_forms: false,
+                                        direct_thread_id,
+                                        fork_thread_id,
+                                        fork_thread_path,
+                                        side_parent_conversation_id,
+                                        resume_thread_id,
+                                        resume_goal_only,
+                                        initial_thread_goal,
+                                        notifications: Some(notification_tx),
+                                        cancellation: Some(cancel_rx),
+                                        request_user_input_answers: Some(request_user_input_rx),
+                                        thread_started: Some(thread_started),
+                                        active_turn_started: Some(active_turn_started),
+                                        active_turn_finished: Some(active_turn_finished),
+                                        overload_turn_recovering: Some(overload_turn_recovering),
+                                    },
+                                )
+                                .await;
+                        drop(model_turn);
+                        result
                     }
                     .await;
                     handler.log_turn_cleanup_stage(
@@ -620,7 +702,7 @@ impl RuntimeWorkRpcHandler {
                         }
                         Err(_) => command_journal::CommandState::Failed,
                     });
-                    let goal_execution_needs_attention = match result.as_ref() {
+                    let mut goal_execution_needs_attention = match result.as_ref() {
                         Err(_) if runtime_was_stopped => false,
                         Err(_) => true,
                         Ok(turn) => matches!(
@@ -694,6 +776,43 @@ impl RuntimeWorkRpcHandler {
                             Err(error) => result = Err(error.message),
                         }
                         completion.settle(command_journal::CommandState::Failed);
+                    }
+                    // A forced stop can remove the execution before its terminal receipt.
+                    // Only the owning launch token may fail an unfinished attempt.
+                    if request
+                        .extra
+                        .get(crate::runtime_work::handler::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                        == Some(&Value::Bool(true))
+                    {
+                        let ready = handler
+                            .is_current_local_task_execution(&turn_local_task_id, execution_id)
+                            && matches!(result.as_ref(), Ok(turn) if matches!(turn.outcome,
+                                ExecutionOutcome::Completed { .. } | ExecutionOutcome::WaitingForUserInput { .. }));
+                        let thread = if ready {
+                            handoff_thread_id
+                                .lock()
+                                .expect("handoff thread lock")
+                                .clone()
+                                .or_else(|| result.as_ref().ok().map(|turn| turn.thread_id.clone()))
+                        } else {
+                            None
+                        };
+                        if !handler.settle_codex_handoff(
+                            &turn_local_task_id,
+                            &request,
+                            thread.as_deref(),
+                        ) && ready
+                        {
+                            // Use the detached handoff failure path so finalization cannot
+                            // reattach the thread or publish a successful completion.
+                            if let Ok(turn) = &mut result {
+                                turn.outcome = ExecutionOutcome::Failed {
+                                    message: "Could not save the Codex handoff session".to_owned(),
+                                };
+                            }
+                            goal_execution_needs_attention = true;
+                            completion.settle(command_journal::CommandState::Failed);
+                        }
                     }
                     if !handler.is_current_local_task_execution(&turn_local_task_id, execution_id) {
                         log_executor_event(

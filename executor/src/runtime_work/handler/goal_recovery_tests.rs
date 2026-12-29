@@ -16,11 +16,7 @@ fn run_goal_test(test: impl std::future::Future<Output = ()>) {
     .into_iter()
     .map(|key| ScalarEnv::set(key, home.path().to_str().unwrap()))
     .collect();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(test);
+    crate::test_env::runtime().block_on(test);
 }
 
 fn block_goal_admission(handler: &RuntimeWorkRpcHandler) {
@@ -444,6 +440,21 @@ fn goal_activation_binds_and_retains_the_route_until_the_goal_stops() {
                     .goal_model_route
                     .is_some()
             );
+            if status == Some("paused") {
+                let replacement = handler
+                    .prepare_goal_model_route(&link, "thread-1", &json!({"status":"active"}))
+                    .await
+                    .unwrap()
+                    .expect("second activation must prepare a route");
+                let mutation = handler.begin_goal_status_mutation("task-1");
+                handler.rollback_goal_model_route(
+                    "thread-1",
+                    "task-1",
+                    Some(replacement),
+                    Some(&mutation),
+                );
+                assert!(local_model_proxy::thread_has_bound_route("thread-1"));
+            }
             // Passive history refreshes must not drop the Goal's inference lease.
             handler.register_thread_event_route_from_store("thread-1");
             handler.sync_runtime_task_goal_status("task-1", Some("active".into()), None);
@@ -461,6 +472,62 @@ fn goal_activation_binds_and_retains_the_route_until_the_goal_stops() {
             handler.codex_app_server.restart().await;
             let _ = fs::remove_dir_all(root);
         }
+    });
+}
+
+#[test]
+fn failed_goal_resume_retains_replacement_gateway_inference() {
+    run_goal_test(async {
+        let (mut handler, root, mut request) = setup("goal-gateway-replacement");
+        let thread = "44444444-4444-4444-8444-444444444444";
+        request.model_config = json!({"model_id":"goal-route-model",
+            "base_url":"https://synthetic.invalid/v1","api_key":"synthetic-key",
+            "upstream_api_format":"openai-responses"});
+        handler.store.update_task("task-1", |link| {
+            link.thread_id = Some(thread.into());
+            link.goal_status = Some("blocked".into());
+            store_runtime_execution_request(&mut link.runtime_handle, &request);
+        });
+        install_native_history(&mut handler, &root, vec![], None);
+        let link = handler.local_task_link("task-1").unwrap();
+        handler
+            .prepare_goal_model_route(&link, thread, &json!({"status":"active"}))
+            .await
+            .unwrap();
+        let registration = || {
+            handler.thread_event_routing.lock().unwrap().routes[thread]
+                .goal_model_route
+                .clone()
+                .unwrap()
+        };
+        let direct = registration();
+        let gateway = local_model_proxy::GatewayCredentials::new(
+            Arc::new(Mutex::new(None)),
+            "https://synthetic.invalid".into(),
+            "https://synthetic.invalid/v1/responses".into(),
+            "https://synthetic.invalid/owner".into(),
+            7,
+        );
+        fs::write(
+            root.join("thread_resume.error-once.json"),
+            json!({"code":-32603,"message":"resume receipt lost"}).to_string(),
+        )
+        .unwrap();
+        let error = handler
+            .resume_goal_model_route(&link, thread, &request, Some(gateway))
+            .await
+            .err()
+            .expect("resume must fail after binding the gateway");
+        assert!(
+            error.message.contains("resume receipt lost"),
+            "{}",
+            error.message
+        );
+        let retained = registration();
+        assert!(!retained.shares_proxy_token(&direct));
+        assert!(retained.is_inference_only());
+        handler.codex_app_server.restart().await;
+        let _ = fs::remove_dir_all(root);
     });
 }
 
@@ -519,6 +586,16 @@ fn timed_out_goal_resume_or_activation_retains_its_route_until_native_state_conf
             assert!(handler.thread_event_routing.lock().unwrap().routes[thread]
                 .goal_model_route
                 .is_some());
+            if method == "thread_resume" && !compact {
+                assert!(
+                    handler.thread_event_routing.lock().unwrap().routes[thread]
+                        .goal_model_route
+                        .as_ref()
+                        .unwrap()
+                        .is_inference_only(),
+                    "An ambiguous resume must not retain the failed action's control context"
+                );
+            }
             fs::remove_file(root.join(format!("{method}.{pending}"))).unwrap();
             if compact {
                 fs::write(root.join("test_fence.json"), "{}").unwrap();
@@ -587,21 +664,8 @@ fn goal_reads_cannot_release_a_newer_activation_or_deadlock_conditional_mutation
         let reader = handler.clone();
         let reading =
             tokio::spawn(async move { reader.get_task_goal(json!({"taskId":"task-1"})).await });
-        let deferred = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Some(request) = fs::read_to_string(root.join("requests.jsonl"))
-                    .unwrap_or_default()
-                    .lines()
-                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                    .find(|request| request["method"] == "thread/goal/get")
-                {
-                    break request;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        let deferred =
+            native_history_test_support::wait_for_native_request(&root, "thread/goal/get").await;
         let writer = handler.clone();
         let activating = tokio::spawn(async move {
             writer
@@ -689,21 +753,8 @@ fn inactive_notification_during_activation_cannot_release_the_prepared_route() {
                 .set_task_goal(json!({"taskId":"task-1","status":"active"}))
                 .await
         });
-        let deferred = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Some(request) = fs::read_to_string(root.join("requests.jsonl"))
-                    .unwrap_or_default()
-                    .lines()
-                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                    .find(|request| request["method"] == "thread/goal/set")
-                {
-                    break request;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        let deferred =
+            native_history_test_support::wait_for_native_request(&root, "thread/goal/set").await;
         assert!(handler.thread_event_routing.lock().unwrap().routes[thread]
             .goal_model_route
             .is_some());
@@ -1283,16 +1334,14 @@ fn revoked_share_refresh_rejection_still_fails_during_shutdown() {
             auth_token: "wg-share-rejection-device".into(),
             ..Default::default()
         });
-        let root = std::env::temp_dir().join(format!(
-            "wegent-share-revoked-during-shutdown-{}",
-            uuid::Uuid::new_v4()
-        ));
-        fs::create_dir_all(&root).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        // Other handlers can open the process-wide home during role admission.
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
         let task_id = "task-share-revoked";
         let command_id = "cmd-share-revoked";
         let link = RuntimeTaskLink::new_pending(
             task_id.into(),
-            root.to_string_lossy().into_owned(),
+            root.path().to_string_lossy().into_owned(),
             "Shared".into(),
         );
         handler.upsert_local_task(link);
@@ -1377,7 +1426,6 @@ fn revoked_share_refresh_rejection_still_fails_during_shutdown() {
             "assistant_share_unavailable"
         );
         server.abort();
-        let _ = fs::remove_dir_all(root);
     });
 }
 

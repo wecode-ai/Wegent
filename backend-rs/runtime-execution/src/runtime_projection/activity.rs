@@ -720,24 +720,36 @@ pub async fn linked_activity<T: MysqlTransaction>(
             .is_some_and(|value| !value.is_empty())
     {
         let conversation = super::execution_conversation_task_id(execution);
-        let statement = format!(
-            "SELECT {ACTIVITY_COLUMNS} FROM project_chat_messages \
+        if execution.runtime_task_id.as_deref() != Some(conversation.as_str()) {
+            crate::project_chat_message::manager_activity_on(
+                transaction,
+                execution.cloud_project_id.as_deref().unwrap_or_default(),
+                execution.loop_item_id.as_deref().unwrap_or_default(),
+                execution.id,
+                execution.runtime_device_id.as_deref().unwrap_or_default(),
+                &conversation,
+            )
+            .await?
+        } else {
+            let statement = format!(
+                "SELECT {ACTIVITY_COLUMNS} FROM project_chat_messages \
              WHERE project_chat_messages.runtime_device_id = ? \
              AND project_chat_messages.runtime_task_id = ? \
              AND project_chat_messages.sender_type = 'agent' \
              AND {UNSET_DELETED_AT} \
              ORDER BY project_chat_messages.id DESC"
-        );
-        let rows: Vec<ActivityRow> = transaction
-            .fetch_all(
-                statement,
-                (
-                    execution.runtime_device_id.as_deref().unwrap_or(""),
-                    conversation.as_str(),
-                ),
-            )
-            .await?;
-        first_non_subagent(rows.into_iter().map(ActivityRow::into_message).collect())
+            );
+            let rows: Vec<ActivityRow> = transaction
+                .fetch_all(
+                    statement,
+                    (
+                        execution.runtime_device_id.as_deref().unwrap_or(""),
+                        conversation.as_str(),
+                    ),
+                )
+                .await?;
+            first_non_subagent(rows.into_iter().map(ActivityRow::into_message).collect())
+        }
     } else {
         None
     };

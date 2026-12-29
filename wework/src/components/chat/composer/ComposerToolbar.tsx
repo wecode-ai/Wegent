@@ -1,3 +1,4 @@
+import type { WorkbenchModelPicker } from '@/components/layout/WorkbenchHarnessSelector'
 import { ComposerToolbar as SharedComposerToolbar } from '@wegent/collaboration/composer'
 
 import { useCallback, useState, type ComponentProps, type ReactNode } from 'react'
@@ -45,6 +46,7 @@ interface ComposerToolbarProps extends Pick<
   models: UnifiedModel[]
   selectedModel: UnifiedModel | null
   activeModel?: UnifiedModel | null
+  hasConversationContext?: boolean
   selectedModelOptions: ModelOptions
   parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
@@ -56,6 +58,7 @@ interface ComposerToolbarProps extends Pick<
   onSelectModelAndOptions?: (model: UnifiedModel, options: ModelOptions) => void
   onSelectModelOption: (optionId: string, value: string) => void
   onBlockedModelSelect?: (model: UnifiedModel, message?: string) => void
+  workbenchPicker?: WorkbenchModelPicker
   modelSelectorOverride?: ReactNode
   modelSelectorEmptyState?: ReactNode
   modelSelectorCatalogNotice?: ReactNode
@@ -126,6 +129,8 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
         renderModelSelector={modelProps => (
           <ModelSelector
             {...modelProps}
+            hasConversationContext={props.hasConversationContext}
+            workbenchPicker={props.workbenchPicker}
             emptyState={props.modelSelectorEmptyState}
             catalogNotice={props.modelSelectorCatalogNotice}
           />

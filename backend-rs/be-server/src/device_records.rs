@@ -31,6 +31,10 @@
 //! one transaction connection because the `FOR UPDATE` row lock has to span
 //! the `UPDATE` that ends it.
 
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
+use std::sync::Arc;
 use std::sync::LazyLock;
 
 use brz_mysql::{MysqlError, MysqlTransaction};
@@ -45,7 +49,7 @@ use crate::device_identity::{DeviceKindRow, device_connection_route_id, runtime_
 use crate::device_identity_lock::{IDENTITY_LOCK_BODY_TIMEOUT, IdentityLock};
 use crate::devices::{internal_error, online_key};
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
+
 use wegent_identity::auth::AdminUser;
 
 #[cfg(test)]
@@ -217,13 +221,15 @@ struct DeviceRecordRemoved {
 
 #[brz_http_server::delete("/api/devices/:device_id")]
 async fn delete_device(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
     device_id: String,
     #[auth] user: SessionUser,
 ) -> Result<Value, FastApiError> {
     let user_id = i64::from(user.id);
     let device = wegent_devices::device_upgrade::owned_active_device_with_conflict(
-        &state.mysql,
+        mysql,
         user_id,
         &device_id,
         || FastApiError::detail(
@@ -233,7 +239,15 @@ async fn delete_device(
     )
     .await?
     .ok_or_else(|| device_not_found(&device_id))?;
-    let result = delete_device_record(state, user_id, device.id, Removal::Owner).await;
+    let result = delete_device_record(
+        mysql,
+        redis.as_ref(),
+        task_store,
+        user_id,
+        device.id,
+        Removal::Owner,
+    )
+    .await;
     device_deletion_response(&device_id, result)
 }
 
@@ -284,22 +298,36 @@ impl RemovalQuery {
 /// injecting the process-lifetime application state.
 #[brz_http_server::delete("/api/devices/records/:record_id")]
 async fn delete_device_by_record(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
     record_id: i64,
     #[auth] user: SessionUser,
     query: brz_http_server::Query<RemovalQuery>,
 ) -> Result<DeviceRecordRemoved, FastApiError> {
-    delete_device_record(state, i64::from(user.id), record_id, query.0.mode()?).await
+    delete_device_record(
+        mysql,
+        redis.as_ref(),
+        task_store,
+        i64::from(user.id),
+        record_id,
+        query.0.mode()?,
+    )
+    .await
 }
 
 #[brz_http_server::delete("/api/admin/device-monitor/devices/records/:record_id")]
 async fn delete_admin_device_record(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    #[inject(cloud_device_destroyer)] cloud_device_destroyer: &Option<
+        Arc<dyn crate::cloud_device_deletion::CloudDeviceDestroyer>,
+    >,
     record_id: i64,
     #[auth] admin: AdminUser,
 ) -> Result<DeviceRecordRemoved, FastApiError> {
-    let device: AdminDeviceRecord = state
-        .mysql
+    let device: AdminDeviceRecord = mysql
         .with_transaction(async |transaction| {
             transaction
                 .fetch_optional(ADMIN_DEVICE_RECORD_QUERY, (record_id,))
@@ -319,12 +347,27 @@ async fn delete_admin_device_record(
         _ => "unknown",
     };
     let message = if device_type == CLOUD_DEVICE_TYPE {
-        delete_cloud_device(state, user_id, record_id, spec).await?;
+        delete_cloud_device(
+            mysql,
+            redis.as_ref(),
+            cloud_device_destroyer,
+            user_id,
+            record_id,
+            spec,
+        )
+        .await?;
         "Cloud device deleted"
     } else {
-        delete_device_record(state, user_id, record_id, Removal::AdminNonCloud)
-            .await?
-            .message
+        delete_device_record(
+            mysql,
+            redis.as_ref(),
+            task_store,
+            user_id,
+            record_id,
+            Removal::AdminNonCloud,
+        )
+        .await?
+        .message
     };
     tracing::info!(
         admin_id = admin.0.id,
@@ -336,16 +379,18 @@ async fn delete_admin_device_record(
     Ok(DeviceRecordRemoved { message })
 }
 
-#[tracing::instrument(name = "device.record.delete", skip(state))]
+#[tracing::instrument(name = "device.record.delete", skip(mysql, optional_redis, task_store))]
 async fn delete_device_record(
-    state: &AppState,
+    mysql: &MysqlService,
+    optional_redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
     user_id: i64,
     record_id: i64,
     removal: Removal,
 ) -> Result<DeviceRecordRemoved, FastApiError> {
     // `cache_manager._get_client()` needs the application Redis service; the
     // endpoint renders every Redis failure as its 503.
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = optional_redis else {
         tracing::error!("device identity lock unavailable: no Redis service");
         return Err(status_unavailable());
     };
@@ -363,10 +408,10 @@ async fn delete_device_record(
         }
     };
 
-    let subtask_tables = state.task_store.subtask_tables();
+    let subtask_tables = task_store.subtask_tables();
     let outcome = tokio::time::timeout(
         IDENTITY_LOCK_BODY_TIMEOUT,
-        state.mysql.with_transaction(async |transaction| {
+        mysql.with_transaction(async |transaction| {
             delete_record_in(
                 transaction,
                 redis,

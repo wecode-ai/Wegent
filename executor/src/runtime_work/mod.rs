@@ -14,6 +14,7 @@ mod codex_transcript_page;
 mod codex_transcript_search;
 mod codex_user_input;
 mod collaboration_projects;
+pub(crate) mod connection_action_lease;
 mod connection_cli;
 mod connection_dependencies;
 pub(crate) mod connection_host;
@@ -35,9 +36,11 @@ mod issue_wakeups;
 pub(crate) mod lifecycle;
 pub(crate) mod local_connector_auth;
 mod local_execution;
+pub(crate) mod managed_connection_packages;
 mod mcp_elicitation;
 pub(crate) mod native_transcript;
 mod notification_mapping;
+pub(crate) mod portable_handoff;
 mod reader;
 mod remote_projects;
 pub(crate) mod remote_task_access;
@@ -49,6 +52,7 @@ mod stand_in_report;
 mod stand_in_result;
 mod stand_in_task_permissions;
 pub(crate) mod store;
+pub(crate) mod supervisor_review;
 mod task_create_contract;
 mod transcript;
 pub(crate) use transcript::{codex_file_change_content, unsettled_children_of_interrupted_turn};
@@ -60,8 +64,8 @@ mod transcript_transport;
 pub(crate) mod transcript_work;
 mod util;
 pub(crate) use util::{
-    calendar_confirmation, external_work_git_source, external_work_kind, external_work_policy,
-    ExternalWorkKind,
+    calendar_confirmation, custom_connection_work, external_work_git_source, external_work_kind,
+    external_work_policy, ExternalWorkKind,
 };
 pub(crate) use util::{is_stand_in_origin, stand_in_requires_confirmation};
 pub(crate) use util::{normalize_runtime_goal_timestamps, prompt_text};

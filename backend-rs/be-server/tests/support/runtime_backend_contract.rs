@@ -39,9 +39,11 @@ const REPLY: &str = "/api/v1/personal-issues/contract-personal-issue/assistant-r
 pub async fn verify(base: &str, mysql: &MysqlService) {
     seed(mysql).await;
     let session = token(7, 300);
+    verify_repository_and_archive_routes(base, &session).await;
     let (status, grant) = request_path(base, "POST", CONNECTOR, Some(DEVICE_KEY), None).await;
     assert_eq!(status, 200, "Device must be able to mint a connector token");
     let connector_token = grant["access_token"].as_str().unwrap();
+    verify_stateless_model_auth(base, &session).await;
 
     // Match the status after authentication and route dispatch. Missing context
     // and unsupported methods are observable responses in their own right.
@@ -123,6 +125,20 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
         }
     }
 
+    let recovery = "/api/v1/runtime-tasks/cloud-selection?device_id=contract-device&task_id=bound";
+    let (status, selected) = request_path(base, "GET", recovery, Some(DEVICE_KEY), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(selected["current"]["id"], "contract-binding");
+    assert_eq!(
+        request_path(base, "GET", recovery, Some(OTHER_KEY), None).await,
+        (200, json!({"current":null}))
+    );
+    assert_eq!(
+        request_path(base, "GET", recovery, Some(connector_token), None)
+            .await
+            .0,
+        401
+    );
     assert_eq!(
         request_path(base, "GET", PROFILE, Some(OTHER_KEY), None).await,
         (200, json!({"id":8,"user_name":"assignment-e2e-8"}))
@@ -155,7 +171,47 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
         403
     );
     verify_share_recipient(base, mysql).await;
-    verify_personal_assignment(base, mysql).await;
+    verify_personal_assignment(base, mysql, connector_token).await;
+}
+
+async fn verify_stateless_model_auth(base: &str, session: &str) {
+    let inference = wegent_identity::wework_auth_tokens::create_token(
+        super::http_e2e::SIGNING_KEY,
+        "HS256",
+        json!({"sub":"assignment-e2e-7","scope":"model:inference","model_kind_id":1}),
+    )
+    .unwrap();
+    // A scoped credential must fail before JSON body extraction.
+    let path = "/api/model-runtime/responses";
+    let rejected = request_path(base, "POST", path, Some(&inference), None).await;
+    assert_eq!(rejected.0, 401);
+    // An absent private model exercises the real account and Model lookup
+    // without dispatching to Chat Shell. Only its owner may reach the lookup.
+    for (label, credential, status, detail) in [
+        ("session", session, 404, "Cloud model not found"),
+        ("device", DEVICE_KEY, 404, "Cloud model not found"),
+        ("other owner", OTHER_KEY, 403, "Cloud model access denied"),
+        ("expired", EXPIRED_KEY, 401, "Invalid or expired API key"),
+        (
+            "inference",
+            inference.as_str(),
+            401,
+            "Could not validate credentials",
+        ),
+        (
+            "delegated",
+            "wgma_contract",
+            401,
+            "Could not validate credentials",
+        ),
+    ] {
+        let body = json!({
+            "model": "missing-private", "input": "test", "stream": false,
+            "model_ref": {"name":"missing-private","type":"user","namespace":"default","resource_user_id":7}
+        });
+        let result = request_path(base, "POST", path, Some(credential), Some(body)).await;
+        assert_eq!(result, (status, json!({"detail":detail})), "{label}");
+    }
 }
 
 async fn verify_share_recipient(base: &str, mysql: &MysqlService) {
@@ -207,7 +263,64 @@ async fn verify_share_recipient(base: &str, mysql: &MysqlService) {
     );
 }
 
-async fn verify_personal_assignment(base: &str, mysql: &MysqlService) {
+fn comment_poll(after: Option<i64>) -> serde_json::Value {
+    json!({"comments":{"sources":[{"kind":"issue","id":"contract-personal-issue","after":after}],"limit":10}})
+}
+
+async fn comment_baseline(base: &str, connector_token: &str) -> i64 {
+    let expired_session = token(7, -300);
+    for key in [
+        None,
+        Some("wg-invalid"),
+        Some(expired_session.as_str()),
+        Some(EXPIRED_KEY),
+        Some(connector_token),
+    ] {
+        let (status, _) = request_path(base, "POST", EVENTS, key, Some(comment_poll(None))).await;
+        assert_eq!(status, 401);
+    }
+    let (status, baseline) = request_path(
+        base,
+        "POST",
+        EVENTS,
+        Some(DEVICE_KEY),
+        Some(comment_poll(None)),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let source = &baseline["comments"]["sources"][0];
+    assert_eq!(source["events"], json!([]));
+    assert_eq!(source["cursor"], 0);
+    assert_eq!(source["issueStatus"], "pending");
+
+    source["cursor"].as_i64().unwrap()
+}
+
+async fn verify_comment_delivery(base: &str, cursor: i64) {
+    let session = token(7, 300);
+    let mut poll = comment_poll(Some(cursor));
+    poll["after"] = json!(0);
+    for key in [session.as_str(), DEVICE_KEY, OTHER_KEY] {
+        let (status, page) =
+            request_path(base, "POST", EVENTS, Some(key), Some(poll.clone())).await;
+        assert_eq!(status, 200);
+        let source = &page["comments"]["sources"][0];
+        if key == OTHER_KEY {
+            assert_eq!(page["events"], json!([]));
+            assert_eq!(source["error"], "source_removed");
+            assert_eq!(source["events"], json!([]));
+            assert_eq!(source["cursor"], cursor);
+        } else {
+            assert_eq!(page["events"][0]["payload"]["itemId"], "issue-1");
+            assert_eq!(source["events"].as_array().unwrap().len(), 1);
+            assert_eq!(source["events"][0]["body"], "Verified");
+            assert_eq!(source["cursor"], cursor + 1);
+        }
+    }
+}
+
+async fn verify_personal_assignment(base: &str, mysql: &MysqlService, connector_token: &str) {
+    let cursor = comment_baseline(base, connector_token).await;
     let address = json!({
         "assignment_id":"current", "device_id":"contract-device", "task_id":"contract-task"
     });
@@ -241,6 +354,8 @@ async fn verify_personal_assignment(base: &str, mysql: &MysqlService) {
         .await
         .unwrap();
     assert_eq!(count, 1, "Retry must publish one reply");
+
+    verify_comment_delivery(base, cursor).await;
 
     mysql
         .execute(
@@ -336,5 +451,31 @@ async fn seed(mysql: &MysqlService) {
             )
             .await
             .unwrap();
+    }
+}
+
+async fn verify_repository_and_archive_routes(base: &str, session: &str) {
+    let refresh = "/api/git/repositories/refresh";
+    assert_eq!(request_path(base, "POST", refresh, None, None).await.0, 401);
+    let (status, body) = request_path(base, "POST", refresh, Some(session), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        body,
+        json!({"success":true, "message":"Repository cache cleared successfully", "cleared_domains":[]})
+    );
+
+    let missing = json!({"deviceId":"absent-device","localTaskId":"task"});
+    for (operation, payload, expected) in [
+        ("archive", missing.clone(), 404),
+        ("archive-project", json!({}), 400),
+        ("delete", json!({"deviceId":"absent-device"}), 422),
+        ("delete-bulk", json!({"items":[missing]}), 404),
+        ("list", json!({"projectId":0}), 422),
+    ] {
+        let path = format!("/api/runtime-work/archived-conversations/{operation}");
+        let denied = request_path(base, "POST", &path, None, Some(payload.clone())).await;
+        assert_eq!(denied.0, 401, "{operation}");
+        let (status, body) = request_path(base, "POST", &path, Some(session), Some(payload)).await;
+        assert_eq!(status, expected, "{operation}: {body}");
     }
 }

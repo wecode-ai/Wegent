@@ -1,7 +1,9 @@
+import { runtimeContinuationModelFields } from '@wegent/chat-core/runtime-conversation-api'
 import i18n from '@/i18n'
 import { withoutPersistentMode } from '@/lib/model-ui'
-import type { RuntimeSendRequest, RuntimeWorkListResponse } from '@/types/api'
+import type { RuntimeSendRequest, RuntimeTaskSummary, RuntimeWorkListResponse } from '@/types/api'
 import { modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
+import { pickFresherRuntimeTaskSummary } from './runtimeTaskLifecycle/projection'
 import { findRuntimeTask } from './workbenchRuntimeHelpers'
 
 // A queued request or a restored task may predate the current device preference.
@@ -26,7 +28,8 @@ export async function prepareRuntimeContinuationModel(
   request: RuntimeSendRequest,
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   listRuntimeWork: () => Promise<RuntimeWorkListResponse>,
-  persistentModeEnabled = false
+  persistentModeEnabled = false,
+  lifecycleTask?: RuntimeTaskSummary | null
 ): Promise<RuntimeSendRequest> {
   if (request.requestUserInputResponse || request.request_user_input_response) return request
 
@@ -46,10 +49,19 @@ export async function prepareRuntimeContinuationModel(
 
   let selection = request.modelSelection
   if (!selection?.modelName) {
-    let task = findRuntimeTask(runtimeWork, request.address)
+    // sendRequested may create an empty lifecycle entry. Only a confirmed handoff
+    // can replace the listed task here, including its deliberate native model choice.
+    let task = pickFresherRuntimeTaskSummary(
+      findRuntimeTask(runtimeWork, request.address),
+      (lifecycleTask?.handoffCount ?? 0) > 0 ? lifecycleTask : null
+    )
     selection =
       task?.modelSelection ??
-      modelSelectionFromRuntimeHandle(task?.runtimeHandle ?? request.address.runtimeHandle)
+      modelSelectionFromRuntimeHandle(
+        (task?.handoffCount ?? 0) > 0
+          ? task?.runtimeHandle
+          : (task?.runtimeHandle ?? request.address.runtimeHandle)
+      )
     if (!task && !selection?.modelName) {
       task = findRuntimeTask(await listRuntimeWork(), request.address)
       selection = task?.modelSelection ?? modelSelectionFromRuntimeHandle(task?.runtimeHandle)
@@ -64,13 +76,7 @@ export async function prepareRuntimeContinuationModel(
   }
 
   return applyPersistentModePreference(
-    {
-      ...request,
-      modelId: selection.modelName,
-      modelType: selection.modelType,
-      modelOptions: selection.options,
-      modelSelection: selection,
-    },
+    { ...request, ...runtimeContinuationModelFields(selection) },
     persistentModeEnabled
   )
 }

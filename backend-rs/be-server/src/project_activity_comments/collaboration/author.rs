@@ -6,8 +6,10 @@ use super::super::{
     write::WriteError,
 };
 use super::{Identity, LIVE, Message, authority, conflict, messages, too_early};
-use crate::{http_compat::FastApiError, state::AppState};
+use crate::http_compat::FastApiError;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, MysqlTransaction, MysqlTransactionService};
+use brz_redis::RedisService;
 use serde_json::Value;
 use std::collections::HashSet;
 use wegent_device_identity::resolve_owned_device_alias_on;
@@ -16,13 +18,14 @@ use wegent_project_coordination::{
     loop_tasks::loop_columns::CLOUD_CONTEXT_COLUMNS,
 };
 
-pub(super) struct Author {
+pub(super) struct Author<'a> {
     pub id: String,
     pub name: String,
     pub activity: Option<Message>,
+    pub execution: Option<&'a CommentExecution>,
 }
 
-impl Author {
+impl Author<'_> {
     pub fn member(&self) -> Option<&Message> {
         self.activity.as_ref().filter(|m| {
             m.meta()["dispatch_role"] == "member" || m.meta()["activity_type"] == "member_execution"
@@ -30,7 +33,7 @@ impl Author {
     }
 }
 
-fn next_manager(session: &str, round: &str) -> String {
+pub(crate) fn next_manager(session: &str, round: &str) -> String {
     let next = format!("{session}-manager-after-{round}");
     if next.chars().count() <= 255 {
         return next;
@@ -151,14 +154,15 @@ async fn check_assignment(
     Ok(())
 }
 
-async fn speaker(
-    state: &AppState,
+async fn speaker<'a>(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
     tx: &mut MysqlTransactionService,
-    runs: &[CommentExecution],
+    runs: &'a [CommentExecution],
     dispatch: &CommentExecution,
     who: &Identity,
     scope: &str,
-) -> Result<(String, Option<Message>), WriteError> {
+) -> Result<(String, Option<Message>, Option<&'a CommentExecution>), WriteError> {
     let row = &dispatch.execution;
     let manager = dispatch.origin()["manager_agent_id"]
         .as_str()
@@ -192,7 +196,7 @@ async fn speaker(
                 None | Some("" | "manager_execution")
             )
         {
-            return Ok((manager.into(), Some(activity)));
+            return Ok((manager.into(), Some(activity), None));
         }
         if m["dispatch_role"] == "member"
             && m["activity_type"] != "member_execution"
@@ -211,7 +215,7 @@ async fn speaker(
                 || ctx["collaboration_dispatch_execution_id"] != row.id
                 || ctx["dispatch_id"] != who.dispatch_id
                 || !authority::same_device(
-                    &TransactionView::new(tx, &state.mysql),
+                    &TransactionView::new(tx, mysql),
                     row.executor_owner_user_id,
                     &member.execution.runtime_device_id,
                     &who.device_id,
@@ -221,7 +225,8 @@ async fn speaker(
                 continue;
             }
             if !authority::authorized(
-                state,
+                mysql,
+                redis,
                 tx,
                 member,
                 Some(dispatch),
@@ -233,14 +238,14 @@ async fn speaker(
                     FastApiError::forbidden("Member execution authority is revoked").into(),
                 );
             }
-            return Ok((activity.agent.clone(), Some(activity)));
+            return Ok((activity.agent.clone(), Some(activity), Some(member)));
         }
         if m["dispatch_id"] != who.dispatch_id {
             continue;
         }
         if m["activity_type"] == "member_execution" {
             check_assignment(tx, dispatch, &activity, scope, who).await?;
-            return Ok((activity.agent.clone(), Some(activity)));
+            return Ok((activity.agent.clone(), Some(activity), None));
         }
         if m["activity_type"] == "manager_execution" && activity.agent == manager {
             let filter = format!(
@@ -255,23 +260,24 @@ async fn speaker(
                 &who.dispatch_id,
                 rounds.iter().map(Message::meta),
             )?;
-            return Ok((activity.agent.clone(), Some(activity)));
+            return Ok((activity.agent.clone(), Some(activity), None));
         }
     }
     if initial == who.task_id {
-        return Ok((manager.into(), None));
+        return Ok((manager.into(), None, None));
     }
     Err(too_early("Collaboration session activity is not recorded").into())
 }
 
-pub(super) async fn resolve(
-    state: &AppState,
+pub(super) async fn resolve<'a>(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
     tx: &mut MysqlTransactionService,
-    runs: &[CommentExecution],
+    runs: &'a [CommentExecution],
     dispatch: &CommentExecution,
     who: &Identity,
     scope: &str,
-) -> Result<Author, WriteError> {
+) -> Result<Author<'a>, WriteError> {
     #[derive(FromMysqlRow)]
     struct Agent {
         #[mysql(rename = "loop_items_name")]
@@ -283,7 +289,7 @@ pub(super) async fn resolve(
         #[mysql(rename = "loop_items_cloud_project_id")]
         project: String,
     }
-    let (id, activity) = speaker(state, tx, runs, dispatch, who, scope).await?;
+    let (id, activity, execution) = speaker(mysql, redis, tx, runs, dispatch, who, scope).await?;
     let agent: Option<Agent> = tx
         .fetch_optional(
             format!(
@@ -298,6 +304,7 @@ pub(super) async fn resolve(
         .filter(|a| a.status == "active" && a.project == dispatch.execution.cloud_project_id)
         .ok_or_else(|| conflict("Collaboration Agent is unavailable"))?;
     Ok(Author {
+        execution,
         id,
         name: agent
             .title

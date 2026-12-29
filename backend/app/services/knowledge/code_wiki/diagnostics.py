@@ -17,7 +17,6 @@ a proxy are the same code and different networks.
 **No token is ever returned.** Only whether one was found, and whether it decrypted.
 """
 
-import logging
 import os
 import time
 from dataclasses import asdict, dataclass, field
@@ -25,13 +24,11 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.services.git_skill.utils import get_user_git_info
+from app.repository.credentials import get_user_git_info
 from app.services.knowledge.code_wiki.source import (
     SourceRepository,
     provider_for,
 )
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -81,9 +78,7 @@ class Diagnosis:
     steps: list[Step] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
-        payload = asdict(self)
-        payload["steps"] = [asdict(step) for step in self.steps]
-        return payload
+        return asdict(self)
 
 
 def diagnose(db: Session, user_id: int, source: SourceRepository) -> dict[str, Any]:
@@ -96,7 +91,8 @@ def diagnose(db: Session, user_id: int, source: SourceRepository) -> dict[str, A
             credential={"error": f"unsupported type '{source.source_type}'"},
         ).as_dict()
 
-    credential = _credential_shape(db, user_id, source)
+    git_info = get_user_git_info(user_id=user_id, domain=source.source_domain, db=db)
+    credential = _credential_shape(git_info)
     diagnosis = Diagnosis(
         project_name=source.project_name,
         source_domain=source.source_domain,
@@ -104,7 +100,7 @@ def diagnose(db: Session, user_id: int, source: SourceRepository) -> dict[str, A
         routing=_routing(source.source_domain),
         warnings=_warnings(source, credential),
     )
-    token = _token(db, user_id, source)
+    token = (git_info or {}).get("token") or ""
 
     diagnosis.steps.append(
         Step.run(
@@ -130,7 +126,7 @@ def diagnose(db: Session, user_id: int, source: SourceRepository) -> dict[str, A
         diagnosis.steps.append(
             Step.run(
                 "check_user_project_access",
-                lambda: _access(provider, source, token),
+                lambda: source.check_access(provider, token),
             )
         )
         # The call that timed out on the create path. Kept last so the cheaper ones
@@ -176,26 +172,7 @@ def _warnings(source: SourceRepository, credential: dict[str, Any]) -> list[str]
     return warnings
 
 
-def _access(provider, source: SourceRepository, token: str):
-    if source.source_type == "gitlab":
-        return provider.check_user_project_access(
-            token=token,
-            git_domain=source.source_domain,
-            project_id=source.project_name,
-        )
-    return provider.check_user_project_access(
-        token=token, git_domain=source.source_domain, repo_name=source.project_name
-    )
-
-
-def _token(db: Session, user_id: int, source: SourceRepository) -> str:
-    git_info = get_user_git_info(user_id=user_id, domain=source.source_domain, db=db)
-    return (git_info or {}).get("token") or ""
-
-
-def _credential_shape(
-    db: Session, user_id: int, source: SourceRepository
-) -> dict[str, Any]:
+def _credential_shape(git_info: dict[str, Any] | None) -> dict[str, Any]:
     """What is known about the credential, without any part of the credential.
 
     ``decrypted`` false is worth seeing on its own: ``decrypt_sensitive_data`` returns
@@ -204,7 +181,6 @@ def _credential_shape(
     """
     from shared.utils.crypto import is_token_encrypted
 
-    git_info = get_user_git_info(user_id=user_id, domain=source.source_domain, db=db)
     if not git_info:
         return {"found": False}
 

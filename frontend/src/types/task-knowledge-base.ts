@@ -8,13 +8,6 @@
 
 import type { ExternalKnowledgeRef } from './context'
 
-export interface KnowledgeBaseRef {
-  name: string
-  namespace: string
-  boundBy?: string
-  boundAt?: string
-}
-
 export interface BoundKnowledgeBaseDetail {
   id: number
   name: string
@@ -30,11 +23,6 @@ export interface BoundKnowledgeBaseListResponse {
   items: BoundKnowledgeBaseDetail[]
   total: number
   max_limit: number
-}
-
-export interface BindKnowledgeBaseRequest {
-  kb_name: string
-  kb_namespace: string
 }
 
 export interface UnbindKnowledgeBaseResponse {

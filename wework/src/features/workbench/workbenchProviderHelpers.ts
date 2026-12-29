@@ -10,6 +10,8 @@ import type {
   User,
 } from '@/types/api'
 import type { DeviceUpgradeStatusPayload } from '@/types/device-events'
+import type { ScopedDraftStore } from './scopedDraftStore'
+import type { useWorkbenchAttachments } from './useWorkbenchAttachments'
 
 export const DEVICE_STATUS_LABELS: Record<string, string> = {
   online: '在线',
@@ -99,6 +101,22 @@ export function getProjectChatScopeKey({
     return getRuntimeTaskChatScopeKey(currentRuntimeTask)
   }
   return `blank:${standaloneChatKey}`
+}
+
+/** Whether the new-task composer holds text or attachments that have not been sent. */
+export function hasBlankComposerContent(
+  standaloneChatKey: number,
+  draftStore: ScopedDraftStore,
+  attachmentModel: ReturnType<typeof useWorkbenchAttachments>['model']
+): boolean {
+  const scope = getProjectChatScopeKey({ currentRuntimeTask: null, standaloneChatKey })
+  const { attachments, uploadingFiles, errors } = attachmentModel.getScopeSnapshot(scope)
+  return (
+    Boolean(draftStore.read(scope).value) ||
+    attachments.length > 0 ||
+    uploadingFiles.size > 0 ||
+    errors.size > 0
+  )
 }
 
 export function getModelSelectionScopeKey({

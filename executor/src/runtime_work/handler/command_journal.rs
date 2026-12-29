@@ -48,7 +48,7 @@ mod interrupted_recovery;
 #[cfg(test)]
 use interrupted_recovery::interrupted_native_binding;
 pub(super) use interrupted_recovery::{
-    restore_interrupted_turns, CONTINUATION_BINDING, INTERRUPTED_TURN,
+    bind_recovery_command, restore_interrupted_turns, CONTINUATION_BINDING, INTERRUPTED_TURN,
 };
 
 fn command_id(turn: &SpawnTurnRequest) -> Result<Option<String>, AppIpcError> {
@@ -224,6 +224,22 @@ impl RuntimeCommand {
         )
     }
 
+    // A filtered worktree turn can disappear before the first queue write.
+    pub(super) fn is_unlaunched_ci(&self) -> bool {
+        self.state == CommandState::Queued
+            && self.native.is_none()
+            && super::control::connection_events::ci::is_ci_input(&self.turn.request)
+            && !self.turn.request.extra.contains_key(quota_recovery::MARKER)
+            && !self.turn.request.extra.contains_key(INTERRUPTED_TURN)
+    }
+
+    // Release only unconsumed CI events, retaining the command's own identity.
+    pub(super) fn release_unlaunched_ci_events(&mut self) {
+        if self.is_unlaunched_ci() {
+            self.resource_event_keys.clear();
+        }
+    }
+
     fn retire_request(&mut self) {
         let binding = self.turn.request.extra.get(submitted_model::BINDING_KEY);
         let legacy = binding
@@ -269,16 +285,20 @@ impl RuntimeCommand {
             return false;
         }
         self.state = state;
-        if matches!(
+        if self.request_retired() {
+            self.retire_request();
+        }
+        true
+    }
+
+    pub(super) fn request_retired(&self) -> bool {
+        matches!(
             self.state,
             CommandState::Settled
                 | CommandState::AwaitingUser
                 | CommandState::Failed
                 | CommandState::Cancelled
-        ) {
-            self.retire_request();
-        }
-        true
+        )
     }
 
     pub(super) fn is_owner_abandoned(&self) -> bool {
@@ -307,6 +327,14 @@ impl RuntimeCommand {
     }
 }
 
+fn is_recovery_only(turn: &SpawnTurnRequest) -> bool {
+    let extra = &turn.request.extra;
+    extra
+        .get("runtime_command_input")
+        .and_then(|input| input.get("recoveryId"))
+        .is_some_and(|id| Some(id) == extra.get("runtime_command_id"))
+}
+
 pub(super) fn project_queue(
     journal: &mut CommandJournal,
     queued: &VecDeque<SpawnTurnRequest>,
@@ -322,9 +350,27 @@ pub(super) fn project_queue(
                 .map(|turn| (turn, CommandState::Dispatching)),
         )
     {
-        let Some(command) = RuntimeCommand::from_turn(turn, state.clone())? else {
+        // Waiting turns already live in the durable queue. Only dispatch
+        // needs a separate internal recovery record.
+        let internal = is_recovery_only(turn);
+        if internal && state == CommandState::Queued {
+            continue;
+        }
+        let Some(mut command) = RuntimeCommand::from_turn(turn, state.clone())? else {
             continue;
         };
+        if internal {
+            // A second restart can interrupt dispatch before the next native binding.
+            if let (Some(thread), Some(previous)) = (
+                &turn.resume_thread_id,
+                turn.request
+                    .extra
+                    .get(INTERRUPTED_TURN)
+                    .and_then(Value::as_str),
+            ) {
+                command.native = Some((0, thread.clone(), previous.to_owned()));
+            }
+        }
         let id = command.key();
         present.insert(id.clone());
         if let Some(existing) = journal.get_mut(&id) {
@@ -355,6 +401,7 @@ pub(super) fn project_queue(
             continue;
         }
         if command.state == CommandState::Queued {
+            command.release_unlaunched_ci_events();
             command.state = CommandState::Cancelled;
             command.retire_request();
         }
@@ -419,7 +466,21 @@ impl RuntimeWorkRpcHandler {
         &self,
         previous: RuntimeCommand,
     ) -> Result<(), AppIpcError> {
-        if let Err(error) = self.write_commands_locked(&[&previous.key()]).await {
+        let key = previous.key();
+        // Internal recovery records have no receipt consumer after settlement.
+        if is_recovery_only(&previous.turn) {
+            let mut commands = self
+                .command_journal
+                .lock()
+                .expect("command journal poisoned");
+            if commands
+                .get(&key)
+                .is_some_and(RuntimeCommand::request_retired)
+            {
+                commands.remove(&key);
+            }
+        }
+        if let Err(error) = self.write_commands_locked(&[&key]).await {
             self.command_journal
                 .lock()
                 .expect("command journal poisoned")
@@ -483,7 +544,14 @@ impl RuntimeWorkRpcHandler {
         apply_runtime_payload_metadata(&mut request, payload);
         let task = runtime_task_id(payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required with commandId"))?;
-        let runtime = string_field(payload, "runtime").unwrap_or_else(|| "codex".to_owned());
+        let runtime = string_field(payload, "runtime")
+            .or_else(|| {
+                payload
+                    .get("handoffTarget")
+                    .or_else(|| payload.get("handoff_target"))
+                    .and_then(|target| string_field(target, "runtime"))
+            })
+            .unwrap_or_else(|| "codex".to_owned());
         let turn = SpawnTurnRequest {
             claude_edit: None,
             scoped_followup: None,
@@ -907,6 +975,8 @@ impl RuntimeWorkRpcHandler {
         for (task_id, operations) in unconfirmed_event_admissions {
             let operation_refs = operations.iter().map(String::as_str).collect::<Vec<_>>();
             if let Err(error) = self.fail_event_goal_admissions(&task_id, &operation_refs) {
+                self.connection_event_recovery_deferred
+                    .store(true, Ordering::Release);
                 log_executor_event(
                     "connection event startup admission reconciliation deferred",
                     &[("task_id", task_id), ("error_code", error.code)],
@@ -1182,6 +1252,13 @@ impl RuntimeWorkRpcHandler {
         {
             return;
         }
+        let cancelled_resume = state == CommandState::Cancelled
+            && owner.is_some()
+            && still_owns_reservation
+            && turn.request.extra.get(stand_in_subagents::RESUME_MARKER)
+                == Some(&Value::Bool(true));
+        let settlement =
+            cancelled_resume.then(|| self.settle_unlaunched_resume(&turn.local_task_id));
         if let Ok(Some(id)) = command_id(turn) {
             let previous = {
                 let mut commands = self
@@ -1212,6 +1289,20 @@ impl RuntimeWorkRpcHandler {
         }
         self.finish_owned_scheduled_turn_locked(&turn.local_task_id, owner, operation)
             .await;
+        match settlement {
+            Some(Ok(projection)) => {
+                if let Some(projection) = projection {
+                    self.project_cancelled_resume(&turn.local_task_id, projection)
+                        .await;
+                }
+                emit_runtime_work_changed(&self.event_tx, &self.device_id, &turn.local_task_id);
+            }
+            Some(Err(())) => log_executor_event(
+                "cancelled subagent resume settlement persistence failed",
+                &[("task_id", turn.local_task_id.clone())],
+            ),
+            None => {}
+        }
         self.wake_message_sequence(&turn.local_task_id);
     }
 }

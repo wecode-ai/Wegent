@@ -3,6 +3,8 @@
 
 //! DingTalk Stream downloads carry opaque codes. Only the channel's OpenAPI
 //! response may supply the download URL. Card uploads have a separate policy.
+use crate::task_store::TaskStore;
+use std::sync::Arc;
 use std::{sync::OnceLock, time::Duration};
 
 use anyhow::{Context, Result, ensure};
@@ -12,7 +14,6 @@ use wegent_channel_streaming::dingtalk_chatbot::ChatbotMessage;
 use wegent_python_compat::json_compat::python_truthy;
 
 use crate::{
-    AppState,
     attachment_access::upload_services,
     attachments::upload::{delete_unlinked_context, max_file_size, upload_attachment_context},
     background_jobs::project::notifications::{
@@ -52,7 +53,7 @@ impl Media {
     }
 
     pub(crate) async fn download(
-        state: &AppState,
+        decision_http: &brz_http::Client,
         mysql: &MysqlService,
         message: &ChatbotMessage,
     ) -> Self {
@@ -63,7 +64,7 @@ impl Media {
         };
         if !downloads.is_empty()
             && media
-                .fetch(state, mysql, message.channel_id(), downloads)
+                .fetch(decision_http, mysql, message.channel_id(), downloads)
                 .await
                 .is_err()
         {
@@ -77,7 +78,7 @@ impl Media {
 
     async fn fetch(
         &mut self,
-        state: &AppState,
+        decision_http: &brz_http::Client,
         mysql: &MysqlService,
         channel_id: i64,
         downloads: Vec<Download>,
@@ -86,7 +87,7 @@ impl Media {
         let (robot, secret) =
             dingtalk_credentials(&config).context("Missing channel credentials")?;
         // This client never redirects, so the access token stays on OpenAPI.
-        let auth = &state.decision_http;
+        let auth = decision_http;
         let access = dingtalk_access_token(auth, robot, secret).await?;
         let mut images = 0;
         for request in downloads {
@@ -116,14 +117,15 @@ impl Media {
     /// call link in the transaction that creates the user turn.
     pub(crate) async fn persist(
         &self,
-        state: &AppState,
+        mysql: &MysqlService,
+        attachment_upload: &Arc<dyn crate::attachments::upload::AttachmentUploadBackend>,
         user_id: i64,
         subtask_id: i64,
     ) -> Vec<i64> {
         let mut ids = Vec::new();
         for file in &self.attachments {
             match upload_attachment_context(
-                upload_services(state),
+                upload_services(mysql, attachment_upload),
                 user_id,
                 &file.filename,
                 &file.data,
@@ -141,20 +143,20 @@ impl Media {
 
     pub(crate) async fn runtime_attachments(
         &self,
-        state: &AppState,
+        mysql: &MysqlService,
+        attachment_upload: &Arc<dyn crate::attachments::upload::AttachmentUploadBackend>,
         user_id: i64,
     ) -> Result<Vec<Value>> {
-        let ids = self.persist(state, user_id, 0).await;
+        let ids = self.persist(mysql, attachment_upload, user_id, 0).await;
         if ids.len() != self.attachments.len() {
-            discard(state, user_id, &ids).await;
+            discard(mysql, attachment_upload, user_id, &ids).await;
             anyhow::bail!("DingTalk runtime attachment upload incomplete");
         }
         if ids.is_empty() {
             return Ok(Vec::new());
         }
         let ordered = ids.iter().copied().collect();
-        let result = state
-            .mysql
+        let result = mysql
             .with_transaction(async |tx| {
                 crate::socketio::load_comment_attachments(tx, user_id, &ordered).await
             })
@@ -162,14 +164,14 @@ impl Media {
         if result.as_ref().is_ok_and(|items| items.len() == ids.len()) {
             return Ok(result?);
         }
-        discard(state, user_id, &ids).await;
+        discard(mysql, attachment_upload, user_id, &ids).await;
         result?;
         anyhow::bail!("DingTalk runtime attachment lookup incomplete")
     }
 }
 
 pub(crate) async fn link(
-    state: &AppState,
+    task_store: &Arc<dyn TaskStore>,
     tx: &mut MysqlTransactionService,
     user_id: i64,
     setup: &ChatSessionSetup,
@@ -182,7 +184,7 @@ pub(crate) async fn link(
             setup.user_subtask_id,
             ids.to_vec(),
             setup.task_id,
-            state.task_store.table_templates().subtasks,
+            task_store.table_templates().subtasks,
         )
         .await?;
         ensure!(
@@ -193,9 +195,14 @@ pub(crate) async fn link(
     Ok(())
 }
 
-pub(crate) async fn discard(state: &AppState, user_id: i64, ids: &[i64]) {
+pub(crate) async fn discard(
+    mysql: &MysqlService,
+    attachment_upload: &Arc<dyn crate::attachments::upload::AttachmentUploadBackend>,
+    user_id: i64,
+    ids: &[i64],
+) {
     for &id in ids {
-        if delete_unlinked_context(upload_services(state), id, user_id)
+        if delete_unlinked_context(upload_services(mysql, attachment_upload), id, user_id)
             .await
             .is_err()
         {

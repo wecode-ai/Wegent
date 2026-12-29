@@ -4,6 +4,17 @@ import type {
   RuntimePermissionMode,
 } from "../../runtime-permission";
 
+const ANTIGRAVITY_DEFAULT_COMMAND_APPROVALS: readonly RuntimeCommandApprovalMode[] =
+  Object.freeze(["manual", "ai", "automatic"]);
+const EMPTY_COMMAND_APPROVALS: readonly RuntimeCommandApprovalMode[] =
+  Object.freeze([]);
+const ACP_DEFAULT_PERMISSION_MODES: readonly RuntimePermissionMode[] =
+  Object.freeze(["full-access"]);
+
+function isAntigravityProvider(provider: string | null | undefined): boolean {
+  return provider === "antigravity" || provider === "antigravity_app";
+}
+
 export function supportedRuntimeCommandApprovals(
   model: UnifiedModel | null | undefined,
 ): readonly RuntimeCommandApprovalMode[] | undefined {
@@ -15,9 +26,9 @@ export function supportedRuntimeCommandApprovals(
         mode === "manual" || mode === "ai" || mode === "automatic",
     );
   }
-  return model.runtime.provider === "antigravity"
-    ? (["manual", "ai", "automatic"] as const)
-    : ([] as const);
+  return isAntigravityProvider(model.runtime.provider)
+    ? ANTIGRAVITY_DEFAULT_COMMAND_APPROVALS
+    : EMPTY_COMMAND_APPROVALS;
 }
 
 export function runtimeCommandApprovalAiHelp(
@@ -36,7 +47,7 @@ export function restrictedRuntimePermissionModes(
 ): readonly RuntimePermissionMode[] | undefined {
   if (model?.runtime?.family !== "acp") return undefined;
   const modes = model.config?.supportedPermissionModes;
-  if (!Array.isArray(modes)) return ["full-access"];
+  if (!Array.isArray(modes)) return ACP_DEFAULT_PERMISSION_MODES;
   return modes.filter(
     (mode): mode is RuntimePermissionMode =>
       mode === "full-access" ||

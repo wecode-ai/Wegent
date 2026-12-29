@@ -10,15 +10,19 @@ use super::{
     routing,
     store::{self, Node},
 };
+use crate::background_jobs::robot::QueueContext;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
+use std::sync::Arc;
+use wegent_project_coordination::loop_item_pages::IssuePageCache;
 
-use crate::state::AppState;
 use anyhow::{Context, Result, bail};
 use brz_mysql::{MysqlResult, MysqlService, MysqlTransaction};
 use serde_json::{Value, json};
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_project_coordination::{
     loop_item_executions::{ACTIVE_STATUSES, REVOCATION_NOTE_PREFIX},
-    project_execution::{COLUMNS, Execution, cancel_locked_executions},
+    project_execution::{COLUMNS, Execution, cancel_locked_executions, dispatch::group_reference},
     project_group_access as group_access,
 };
 
@@ -33,7 +37,8 @@ pub(crate) const COORDINATOR_NOTICE: &str =
 // Keep the same independent routing inputs for every group member.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn runner_requirements(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     project_id: &str,
     issue: &Node,
     group: &Value,
@@ -50,11 +55,11 @@ pub(crate) async fn runner_requirements(
         if member["kind"] != "agent" {
             continue;
         }
-        let agent = resolve_agent(&state.mysql, project_id, &member_id(member)).await?;
+        let agent = resolve_agent(lookup.mysql, project_id, &member_id(member)).await?;
         if requirements.contains_key(&agent.id) {
             continue;
         }
-        let mut config = agents::compile(state, &agent, user).await?;
+        let mut config = agents::compile(lookup, erp.as_ref(), &agent, user).await?;
         let member_model =
             wegent_project_coordination::cloud_projects::project_member_model(group, member);
         if let Some(model) = member_model {
@@ -79,7 +84,7 @@ pub(crate) async fn runner_requirements(
             choices["model"] = model.clone();
         }
         let (route, candidates) = routing::resolve(
-            state,
+            lookup,
             &config,
             &agent.id,
             project_id,
@@ -203,7 +208,7 @@ pub(crate) async fn replace_dispatch_on(
     let previous: Vec<Execution> = tx
         .fetch_all(
             format!(
-                "SELECT {COLUMNS} FROM loop_item_executions FORCE INDEX (idx_exec_scope_status) \
+                "SELECT {COLUMNS} FROM loop_item_executions \
                  WHERE execution_scope=? AND status IN ({statuses}) \
                  AND loop_item_id=? AND cloud_project_id=? FOR UPDATE"
             ),
@@ -222,8 +227,10 @@ pub(crate) async fn replace_dispatch_on(
     Ok(true)
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(crate) async fn prepare_assignment(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     project: &Node,
     mut issue: Node,
     id: &str,
@@ -232,9 +239,9 @@ pub(crate) async fn prepare_assignment(
     policy: AdmissionPolicy,
 ) -> Result<GroupAssignment> {
     let automation = issues::automation_actor(&context);
-    let group = authorize(&state.mysql, &project.id, id, actor).await?;
-    authority::require_issue(&state.mysql, project, &issue, actor).await?;
-    let existing = current_key(&state.mysql, project, &issue, &group).await?;
+    let group = authorize(lookup.mysql, &project.id, id, actor).await?;
+    authority::require_issue(lookup.mysql, project, &issue, actor).await?;
+    let existing = current_key(lookup.mysql, project, &issue, &group).await?;
     // A repeated manual assignment still requires current grants and history.
     // Automation runs and coordination commands have independent receipts.
     let prepare = existing.is_none() || matches!(policy, AdmissionPolicy::Independent);
@@ -251,7 +258,7 @@ pub(crate) async fn prepare_assignment(
     issues::attribute_history(&mut issue.metadata.0, "assignment_history", &automation);
     let mut admission = None;
     if prepare && group["leader"]["kind"] == "agent" {
-        let leader = resolve_agent(&state.mysql, &project.id, &member_id(&group["leader"])).await?;
+        let leader = resolve_agent(lookup.mysql, &project.id, &member_id(&group["leader"])).await?;
         context["dispatch_protocol_version"] = json!(2);
         context["dispatch_kind"] = json!("collaboration_group");
         context["dispatch_id"] = json!(format!("collaboration-group:{id}:{key}"));
@@ -261,24 +268,24 @@ pub(crate) async fn prepare_assignment(
         context["collaboration_group_id"] = json!(id);
         context["assignment_key"] = json!(key);
         context["manager_display_name"] = group["name"].clone();
-        context["collaboration_group"] = group.clone();
+        context["collaboration_group"] = group_reference(&group);
+        // The automation receipt owns the event body. Only feedback triage
+        // authorizes against the entire original event.
+        if context["feedback_classification"] != true
+            && context["event"]["type"] == "task.created"
+            && let Some(event) = context["event"].as_object_mut()
+        {
+            event.remove("payload");
+        }
         context["system_prompt"] = json!(MANAGER_INSTRUCTIONS);
         context["runtime_subject_user_id"] = json!(if leader.created_by_user_id == 0 {
             actor
         } else {
             leader.created_by_user_id
         });
-        let instruction = manager_message(project, &issue, &group)?;
-        let mut plan = assignments::agent_admission(
-            state,
-            &issue,
-            &leader,
-            actor,
-            context,
-            &instruction,
-            None,
-        )
-        .await?;
+        let mut plan =
+            assignments::agent_admission(lookup, erp, &issue, &leader, actor, context, "", None)
+                .await?;
         plan.runtime_selection["executor_kind"] = json!("collaboration_group_dispatch");
         admission = Some(plan);
     }
@@ -344,14 +351,22 @@ pub(crate) async fn record_coordination_on(
         "{:x}",
         <sha2::Sha256 as sha2::Digest>::digest(format!("message\0{id}"))
     );
-    tx.execute("INSERT INTO project_chat_messages(message_id,runtime_activity_key,message_type,status,content,metadata) VALUES(?,?,'coordination','active','',?) ON DUPLICATE KEY UPDATE id=id",
-        (id,activity_key,brz_mysql::Json(json!({"group":assignment.group,"round":1,"protocol":2,"issue_id":issue.id,"project_id":project.id,"assignment_key":issue.metadata.0["collaboration_group_assignment_key"]})))
+    // This private protocol receipt is not a project activity. Freeze the
+    // provider's input once: external indexes may not contain the description.
+    let metadata = json!({"group":assignment.group,"round":1,"protocol":2,"issue_id":issue.id,"project_id":project.id,"assignment_key":issue.metadata.0["collaboration_group_assignment_key"]});
+    if assignment.admission.is_some() {
+        store::save_execution_data(tx,&project.id,&issue.id,&id,"dispatch_input",&json!({"title":issue.title,"description":issue.description,
+            "workflow":project.metadata.0.get("workflow_definition").filter(|v|v.is_object()).cloned().unwrap_or(json!({}))})).await?;
+    }
+    tx.execute("INSERT INTO project_chat_messages(project_id,sender_type,sender_id,sender_name,message_id,runtime_activity_key,message_type,status,content,metadata) VALUES('','','','',?,?,'coordination','active','',?) ON DUPLICATE KEY UPDATE id=id",
+        (id,activity_key,brz_mysql::Json(metadata))
     ).await?;
     Ok(())
 }
 
 pub(super) async fn assign(
-    state: &AppState,
+    queue: &QueueContext,
+    issue_page_cache: &IssuePageCache,
     project: &Node,
     rule: &Node,
     run: &Node,
@@ -359,9 +374,22 @@ pub(super) async fn assign(
     context: Value,
 ) -> Result<()> {
     let actor = rule.created_by_user_id;
-    let issue = issues::load(&state.project_issues(), project, &run.task_id, actor).await?;
+    let issue = issues::load(
+        &wegent_project_coordination::project_issues::IssueStore {
+            mysql: &queue.mysql,
+            credential_key: &queue.auth.jwt_key,
+        },
+        project,
+        &run.task_id,
+        actor,
+    )
+    .await?;
+    // Check creation ownership against the original snapshot, before the
+    // prepared assignment installs its own group and history.
+    let changed = assignments::changed_since_creation(run, &issue);
     let assignment = prepare_assignment(
-        state,
+        queue.resource_lookup(),
+        &queue.erp,
         project,
         issue,
         id,
@@ -370,6 +398,46 @@ pub(super) async fn assign(
         AdmissionPolicy::Independent,
     )
     .await?;
+    dispatch_prepared(
+        queue,
+        issue_page_cache,
+        project,
+        rule,
+        run,
+        id,
+        assignment,
+        changed,
+    )
+    .await
+}
+
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
+pub(crate) async fn dispatch_prepared(
+    queue: &QueueContext,
+    issue_page_cache: &IssuePageCache,
+    project: &Node,
+    rule: &Node,
+    run: &Node,
+    id: &str,
+    assignment: GroupAssignment,
+    changed: bool,
+) -> Result<()> {
+    let actor = assignment.actor;
+    if !assignments::sync_external_assignment(
+        &queue.mysql,
+        &queue.auth,
+        issue_page_cache,
+        project,
+        run,
+        &assignment.issue,
+        "group",
+        id,
+        changed,
+    )
+    .await?
+    {
+        return Ok(());
+    }
     let GroupAssignment {
         issue,
         group,
@@ -377,7 +445,7 @@ pub(super) async fn assign(
         admission,
         ..
     } = &assignment;
-    let pending=state.mysql.with_transaction_options(store::automation_write_options(), async |tx| {
+    let pending=queue.mysql.with_transaction_options(store::automation_write_options(), async |tx| {
         let Some((current, attempt)) = assignments::lock_for_dispatch_on(tx,run,rule).await? else {
             return Ok((None,None));
         };
@@ -385,7 +453,7 @@ pub(super) async fn assign(
         let result = if let Some(plan)=admission.as_ref(){
             let existing:Option<Id>=if attempt == queue::Attempt::Retry {None} else { tx.fetch_optional("SELECT id FROM loop_item_executions WHERE loop_item_id=? AND automation_run_id=? ORDER BY id DESC LIMIT 1",(issue.id.as_str(),run.id.as_str())).await? };
             let queued = if existing.is_none() {
-                let execution = queue::enqueue_on(tx, state, issue, run, plan).await?;
+                let execution = queue::enqueue_on(tx, &queue.mysql, issue, run, plan).await?;
                 (execution.status == "queued").then_some(execution.id)
             } else {
                 None
@@ -393,7 +461,7 @@ pub(super) async fn assign(
             (None, queued)
         }else{
             let leader=authority::integer(&group["leader"]["id"]).ok_or_else(||brz_mysql::MysqlError::InvalidQuery{reason:"Collaboration group human leader is invalid".into()})?;
-            let mut payload=notifications::target(&state.mysql,project,issue,leader).await.map_err(|error|brz_mysql::MysqlError::InvalidQuery{reason:error.to_string()})?;
+            let mut payload=notifications::target(&queue.mysql,project,issue,leader).await.map_err(|error|brz_mysql::MysqlError::InvalidQuery{reason:error.to_string()})?;
             let assignment_key=format!("group:{id}:{key}");
             let existing:Option<Id>=tx.fetch_optional("SELECT 1 AS id FROM wework_notifications WHERE user_id=? AND kind='assignment' AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.collaborationGroupAssignmentKey'))=? LIMIT 1",(leader,assignment_key.as_str())).await?;
             payload["action"]=json!("coordinate_collaboration_group");payload["issueId"]=json!(issue.id);payload["collaborationGroupId"]=json!(id);payload["collaborationGroupAssignmentKey"]=json!(assignment_key);payload["instructions"]=json!(human_instructions(project,issue,group).map_err(|error|brz_mysql::MysqlError::InvalidQuery{reason:error.to_string()})?);
@@ -404,24 +472,21 @@ pub(super) async fn assign(
     }).await?;
     let (pending, queued) = pending;
     if let Some(execution_id) = queued {
-        super::super::robot::wake_after_enqueue(state, execution_id).await;
+        super::super::robot::wake_after_enqueue(queue, execution_id).await;
     }
     if let Some(pending) = pending {
-        notifications::deliver(state, pending).await;
+        notifications::deliver(
+            &queue.mysql,
+            queue.redis.as_ref(),
+            queue.recipient.as_deref(),
+            pending,
+        )
+        .await;
     }
     Ok(())
 }
 
-const MANAGER_INSTRUCTIONS: &str = "You are the manager for one project Issue.\nUse the project-space management tools to coordinate the assigned collaborators.\nAssign one concurrent batch of concrete tasks at a time. Each task must identify\nits assignee and, when configured, its workflow stage. Do not execute member work\nyourself. After every batch finishes, evaluate the evidence and either assign the\nnext batch or explicitly update the Issue status. When updating the Issue status,\nuse the optional comment field of update_issue_status if collaborators need an\nexplanation. Do not publish the same decision again with a separate comment tool;\nthe Executor already records manager and member runs in the Issue activity.";
-fn manager_message(project: &Node, issue: &Node, group: &Value) -> Result<String> {
-    let rules = json!({"group":{"id":group["id"],"name":group["name"],"description":group["description"],"coordination_mode":group["coordination_mode"]},"group_instructions":group["instructions"],"leader":group["leader"],"members":group["members"],"group_stages":group["stages"],"project_workflow":project.metadata.0.get("workflow_definition").filter(|value|value.is_object()).cloned().unwrap_or(json!({}))});
-    Ok(format!(
-        "Issue: {}\n\nIssue description:\n{}\n\nProject collaboration rules and workflow:\n{}\n\nCoordinate this Issue using the assigned roles. Use the Issue status tool only after you have evaluated the member results.",
-        issue.title,
-        issue.description,
-        serde_json::to_string_pretty(&rules)?
-    ))
-}
+const MANAGER_INSTRUCTIONS: &str = "You are the manager for one project Issue.\nUse the project-space management tools to coordinate the assigned collaborators.\nAssign one concurrent batch of concrete tasks at a time. Each task must identify\nits assignee and, when configured, its workflow stage. Do not execute member work\nyourself. After every batch finishes, evaluate the evidence and either assign the\nnext batch or explicitly update the Issue status. If progress depends on a human answer and the tool supports it, ask once with add_board_item_comment, a structured user mention and wait_for_reply=true. Leave the round open until the answer arrives. When updating the Issue status,\nuse the optional comment field of update_issue_status if collaborators need an\nexplanation. Do not publish the same decision again with a separate comment tool;\nthe Executor already records manager and member runs in the Issue activity.";
 fn human_instructions(project: &Node, issue: &Node, group: &Value) -> Result<String> {
     Ok(format!(
         "{}\n\n协作规则：{}\n\n参考阶段：{}\n\n项目流程：{}\n\n请按分工推进任务，验收后更新事项状态。",

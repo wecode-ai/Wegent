@@ -10,7 +10,8 @@ import { Button } from '../markdown/Button'
 import type { ProjectAgentConfigurationRecord } from '../project-agent-config/model'
 import type { ProjectAgentConfigurationHost } from '../project-agent-config/types'
 import { createTemplateModelSources } from '../templates/templateModelCatalog'
-import type { AgentTeamCopy } from './agentTeamMessages'
+import { ModelReferenceField } from '../controls/ModelReferenceField'
+import { agentTeamMessages, type AgentTeamCopy } from './agentTeamMessages'
 
 export interface MemberModelContext {
   agents: Map<string, ProjectAgentConfigurationRecord>
@@ -133,19 +134,23 @@ function ModelOptions({
   useSyncExternalStore(cloud.subscribe, cloud.getSnapshot)
   const { catalog, models, error, cloudUnavailable, loading, cloudLoading } = sources.read()
   const key = value && runnerModelKey(value)
-  const options = useMemo(() => {
-    const entries = catalog.map(model => ({
-      label:
-        runnerModelDisplayName(model) + ' · ' + (model.cloud_model?.namespace ?? model.provider),
-      value: runnerModelKey(model),
-    }))
-    if (key && value && !models.has(key)) entries.unshift({ value: key, label: value.model_id })
-    return [{ value: 'inherit', label }, ...entries]
-  }, [catalog, key, label, models, value])
+  const options = useMemo(
+    () =>
+      catalog.map(model => ({
+        label:
+          runnerModelDisplayName(model) + ' · ' + (model.cloud_model?.namespace ?? model.provider),
+        id: runnerModelKey(model),
+        source: model.source,
+      })),
+    [catalog]
+  )
   return (
     <div className="grid gap-1.5">
       <span>{copy.model}</span>
-      <SelectField
+      <ModelReferenceField
+        locale={copy === agentTeamMessages['zh-CN'] ? 'zh-CN' : 'en'}
+        defaultOption={{ value: 'inherit', label }}
+        placeholder={value?.model_id}
         testId="agent-team-model"
         accessibleLabel={copy.model}
         disabled={disabled}

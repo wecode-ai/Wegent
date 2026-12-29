@@ -4,7 +4,6 @@
   "noProjects": "暂无分组",
   "noProjectsDesc": "创建一个分组来组织你的对话",
   "taskCount": "{{count}} 个对话",
-  "emptyProject": "暂无对话",
   "emptyProjectDesc": "拖拽对话到这里",
   "dropHere": "放置到此分组",
   "section": {
@@ -54,7 +53,6 @@
     "device": "设备",
     "devicePlaceholder": "选择设备",
     "directoryPath": "目录地址",
-    "directoryPathPlaceholder": "输入本地目录路径",
     "selectDirectory": "选择设备目录",
     "selectDirectoryHint": "请从所选设备中选择项目所在目录",
     "projectNamePreview": "项目名称：{{name}}",
@@ -66,7 +64,6 @@
     "noOnlineDevices": "没有在线设备，请先启动设备",
     "unknownDeviceVersion": "未知版本",
     "deviceVersionUnsupported": "当前设备版本 {{version}} 低于 {{requiredVersion}}，请升级到 {{requiredVersion}} 或更高版本后再新建项目。",
-    "defaultPathHint": "不填则默认使用 ~/.wegent-executor/workspace/project{id}",
     "local": "本地设备",
     "cloud": "云端设备",
     "remote": "远程设备",
@@ -76,7 +73,6 @@
     "localPath": "指定目录",
     "gitUrl": "Git URL",
     "gitRepo": "仓库名称（可选）",
-    "gitBranch": "分支，默认 main",
     "checkoutPath": "目标目录（可选）",
     "localPathPlaceholder": "目录地址",
     "directoryPicker": {
@@ -152,7 +148,6 @@
   "menu": {
     "edit": "编辑",
     "delete": "删除",
-    "removeTask": "从分组移除",
     "moveToGroup": "移至分组",
     "createGroup": "创建分组",
     "removeFromGroup": "从当前分组中移除"

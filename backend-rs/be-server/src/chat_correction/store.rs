@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use crate::task_store::TaskStore;
 use crate::task_store::{
     subtask_by_id_labeled_refresh_statement, subtask_by_id_statement, subtask_column_index,
     subtask_projection, task_projection,
 };
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlRow, MysqlTransaction};
+use std::sync::Arc;
 use wegent_backend_persistence::task_routing::ByTaskId;
 
 pub(super) struct Message {
@@ -18,17 +21,17 @@ fn index(field: &str) -> usize {
 }
 
 pub(super) async fn load(
-    state: &AppState,
+    pool: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     b: &CorrectionRequest,
     uid: i64,
 ) -> Result<Message, FastApiError> {
-    let tables = state
-        .task_store
+    let tables = task_store
         .message_edit_tables(b.task_id)
         .await
         .map_err(|_| FastApiError::unhandled())?;
     let t = tables.tasks;
-    let mysql = state.mysql.route(ByTaskId(b.task_id as u64));
+    let mysql = pool.route(ByTaskId(b.task_id as u64));
     let owner_sql = format!(
         "SELECT {} FROM {t} WHERE {t}.id = ? AND {t}.kind = 'Task' AND {t}.is_active IN (1) AND {t}.user_id = ? LIMIT 1",
         task_projection(&t)
@@ -38,7 +41,7 @@ pub(super) async fn load(
         .await
         .map_err(|_| FastApiError::unhandled())?;
     if owner.is_none()
-        && !wegent_access::task_membership::is_approved_member(&state.mysql, b.task_id, uid)
+        && !wegent_access::task_membership::is_approved_member(pool, b.task_id, uid)
             .await
             .map_err(|_| FastApiError::unhandled())?
     {
@@ -78,7 +81,7 @@ pub(super) async fn load(
 impl Message {
     pub(super) async fn history(
         &self,
-        state: &AppState,
+        mysql: &MysqlService,
         task: i64,
     ) -> Result<Vec<Value>, FastApiError> {
         let mut history = Vec::new();
@@ -90,8 +93,7 @@ impl Message {
             "SELECT {} FROM {t} WHERE {t}.task_id = ? AND {t}.message_id < ? AND {t}.status = 'COMPLETED' ORDER BY {t}.message_id ASC",
             subtask_projection(t)
         );
-        let rows: Vec<MysqlRow> = state
-            .mysql
+        let rows: Vec<MysqlRow> = mysql
             .route(ByTaskId(task as u64))
             .fetch_all(sql, (task, self.sequence))
             .await
@@ -126,7 +128,7 @@ impl Message {
 
     pub(super) async fn save(
         mut self,
-        state: &AppState,
+        pool: &MysqlService,
         b: &CorrectionRequest,
         model: &str,
         evaluation: &Value,
@@ -146,7 +148,7 @@ impl Message {
         correction["corrected_at"] = json!(timestamp);
         self.result["correction"] = correction;
         let updated = chrono::Local::now().naive_local();
-        let mysql = state.mysql.route(ByTaskId(b.task_id as u64));
+        let mysql = pool.route(ByTaskId(b.task_id as u64));
         let t = &self.table;
         let sql = format!("UPDATE {t} SET result=?, updated_at=? WHERE {t}.id = ?");
         let encoded = python_json_value(&self.result);

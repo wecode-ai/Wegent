@@ -1,4 +1,4 @@
-//! Full repository-cache refresh, bypassing the request path's cached page.
+//! Scheduled full refresh and on-demand invalidation of repository caches.
 
 use brz_http::Client;
 use serde::Serialize;
@@ -6,6 +6,31 @@ use serde::Serialize;
 use super::cache::RepositoryCache;
 use super::providers::{self, Provider, RefreshRequest};
 use crate::repository_tokens::RepositoryCredential;
+
+/// Invalidate only the full lists. Provider configuration and credentials are
+/// irrelevant to deletion, and a failed DEL must not skip subsequent domains.
+pub(super) async fn clear_user_cache(
+    cache: &dyn RepositoryCache,
+    user_id: i32,
+    git_info: &brz_json::OpaqueJson,
+) -> Vec<String> {
+    let mut cleared = Vec::new();
+    for mut item in super::projection::git_info_items(git_info) {
+        let Some(serde_json::Value::String(domain)) = item.remove("git_domain") else {
+            continue;
+        };
+        if domain.is_empty() {
+            continue;
+        }
+        let key = super::cache::full_cache_key(user_id, &domain);
+        match cache.delete(&key).await {
+            Ok(count) if count > 0 => cleared.push(domain),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, user_id, "repository cache delete failed"),
+        }
+    }
+    cleared
+}
 
 #[derive(Default, Debug, Serialize, PartialEq, Eq)]
 pub struct RepositoryRefreshReport {
@@ -62,6 +87,33 @@ mod tests {
     use serde_json::{Value, json};
     use std::sync::Mutex;
 
+    #[tokio::test]
+    async fn invalidation_reports_only_deleted_domains_and_continues_after_errors() {
+        let cache = Cache::default();
+        for empty in [json!(null), json!([]), json!([{}, {"git_domain":""}])] {
+            assert!(clear_user_cache(&cache, 7, &empty.into()).await.is_empty());
+        }
+        let info = json!([
+            {"git_domain":"hit.example"},
+            {"git_domain":"miss.example"},
+            {"git_domain":"down.example"},
+            {"git_domain":"second.example"},
+        ]);
+        assert_eq!(
+            clear_user_cache(&cache, 7, &info.into()).await,
+            ["hit.example", "second.example"]
+        );
+        assert_eq!(
+            *cache.deletes.lock().unwrap(),
+            [
+                "git_repos:7:hit.example",
+                "git_repos:7:miss.example",
+                "git_repos:7:down.example",
+                "git_repos:7:second.example",
+            ]
+        );
+    }
+
     #[test]
     fn periodic_refresh_requires_domain_and_token_and_excludes_gerrit() {
         for item in [
@@ -84,12 +136,24 @@ mod tests {
 
     #[derive(Default)]
     struct Cache {
+        deletes: Mutex<Vec<String>>,
         building: Mutex<Vec<bool>>,
         writes: Mutex<Vec<(String, Vec<u8>)>>,
     }
 
     #[async_trait]
     impl RepositoryCache for Cache {
+        async fn delete(&self, key: &str) -> brz_redis::RedisResult<i64> {
+            self.deletes.lock().unwrap().push(key.to_owned());
+            match key {
+                "git_repos:7:down.example" => Err(brz_redis::RedisError::new(
+                    brz_redis::ErrorKind::ClientError,
+                    "stub delete failure",
+                )),
+                "git_repos:7:hit.example" | "git_repos:7:second.example" => Ok(1),
+                _ => Ok(0),
+            }
+        }
         async fn get(&self, _: &str) -> Option<Vec<u8>> {
             None
         }

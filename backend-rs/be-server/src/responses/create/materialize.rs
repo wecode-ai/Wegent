@@ -4,12 +4,17 @@
 
 //! Compile direct local executor requests without persisting tasks or dispatching RPCs.
 use super::{
-    AppState, FastApiError, ModelSelection, StatusCode, bind_workspace, compile_execution,
+    FastApiError, ModelSelection, StatusCode, bind_workspace, compile_execution,
     ensure_owned_device,
 };
 use crate::auth::ReadOnlyRuntimeAccount;
+use crate::socketio_rpc::SocketIoRpc;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
+use wegent_execution_request::RequestServices;
 
 #[path = "materialize_team.rs"]
 mod team;
@@ -188,7 +193,7 @@ impl Intent {
 
     async fn direct_workspace(
         &self,
-        state: &AppState,
+        mysql: &MysqlService,
         user: i32,
     ) -> Result<Option<&str>, FastApiError> {
         if let Some(id) = self.project_id {
@@ -196,7 +201,7 @@ impl Intent {
             struct Project {
                 id: i64,
             }
-            let project: Option<Project> = state.mysql.fetch_optional(
+            let project: Option<Project> = mysql.fetch_optional(
                 "SELECT id FROM projects WHERE id = ? AND user_id = ? AND is_active = 1 AND client_origin = 'wework' LIMIT 1",
                 (id, user),
             ).await.map_err(crate::loop_tasks::item_access::assignment_error)?;
@@ -212,7 +217,7 @@ impl Intent {
         let path = self.workspace()?;
         let device = self.device_id.as_deref().unwrap_or_default().trim();
         if self.wegent_team_id.is_none() {
-            ensure_owned_device(state, i64::from(user), device).await?;
+            ensure_owned_device(mysql, i64::from(user), device).await?;
         }
         let origin = self.origin.as_ref();
         let field = |camel: &str, snake: &str| {
@@ -227,7 +232,7 @@ impl Intent {
                 return Err(invalid());
             }
             wegent_runtime_work::require_project_execution(
-                &state.mysql,
+                mysql,
                 i64::from(user),
                 project,
                 field("loopItemId", "loop_item_id"),
@@ -456,7 +461,7 @@ pub(super) fn delegated_origin(origin: &Map<String, Value>) -> bool {
 
 #[brz_http_server::post("/api/runtime-work/materialize")]
 async fn materialize(
-    #[inject(state)] state: &AppState,
+    #[inject(execution_requests)] state: &RequestServices,
     #[auth] user: ReadOnlyRuntimeAccount,
     body: Value,
 ) -> Result<Value, FastApiError> {
@@ -472,7 +477,7 @@ async fn materialize(
     Ok(response)
 }
 pub(super) async fn continue_team(
-    state: &AppState,
+    state: &RequestServices,
     owner: i64,
     body: Value,
 ) -> Result<Value, FastApiError> {
@@ -484,7 +489,7 @@ pub(super) async fn continue_team(
 }
 
 async fn compile(
-    state: &AppState,
+    state: &RequestServices,
     user: i32,
     intent: &Intent,
     personal: bool,
@@ -496,9 +501,9 @@ async fn compile(
     let owner = i64::from(user);
     let selection = wegent_runtime_work::optional_model_selection(intent.model_selection.as_ref())
         .map_err(|_| invalid())?;
-    let workspace = intent.direct_workspace(state, user).await?;
+    let workspace = intent.direct_workspace(&state.mysql, user).await?;
     if personal && intent.wegent_team_id.is_some() {
-        ensure_owned_device(state, owner, device).await?;
+        ensure_owned_device(&state.mysql, owner, device).await?;
     }
     let provider = intent.provider()?;
     // Native model selection belongs to the outer intent. The executor
@@ -527,7 +532,7 @@ async fn compile(
     } else {
         // Compilation resolves the execution account before rejecting an
         // incomplete cloud identity, independently of endpoint authentication.
-        let account = super::user_row(state, owner).await?;
+        let account = super::user_row(&state.mysql, owner).await?;
         let model = model?;
         (
             compile_execution(
@@ -567,7 +572,7 @@ async fn compile(
     {
         let options = Value::Object(intent.model_options.clone());
         let config = crate::responses::create::socket_runtime_model::runtime_config(
-            state,
+            state.resource_lookup(),
             (!shared).then_some(owner),
             name,
             Some(&options),
@@ -698,7 +703,9 @@ async fn compile(
 
 #[brz_http_server::post("/api/runtime-work/create")]
 async fn create_runtime_task(
-    #[inject(state)] state: &AppState,
+    #[inject(execution_requests)] state: &RequestServices,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
     #[auth] user: ReadOnlyRuntimeAccount,
     #[header("x-wework-control-task")] control: Option<&str>,
     body: Value,
@@ -739,7 +746,13 @@ async fn create_runtime_task(
         "runtime.tasks.create"
     };
     let result = wegent_runtime_work::call_owned_runtime(
-        &crate::runtime_work::request_services(state),
+        &crate::runtime_work::request_services(
+            &state.mysql,
+            state.redis.as_ref(),
+            &state.auth,
+            socketio_rpc,
+            socketio_redis.as_ref(),
+        ),
         i64::from(user.id),
         device,
         method,

@@ -25,7 +25,7 @@ export function projectConversationSearchRegion(
   assistant = true,
 ): ConversationSearchRegion {
   const projection = assistant
-    ? projectUnsupportedContentReferenceCitations(region.content, true)
+    ? projectUnsupportedContentReferenceCitations(region.content, true, region.hidden)
     : {
         content: region.content,
         sources: [

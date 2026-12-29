@@ -56,8 +56,8 @@ export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelRe
           responseCreated(responseId),
           assistantMessage(
             followUp
-              ? '【已处理】已核对权限，未执行发布。'
-              : '【需要接手】' + RESULT + '\n【建议操作】核对权限 | ' + INSTRUCTION
+              ? '【已处理】【无需接手】已核对权限，未执行发布。'
+              : '【已处理】【需要接手】' + RESULT + '\n【建议操作】核对权限 | ' + INSTRUCTION
           ),
           responseCompleted(responseId),
         ])

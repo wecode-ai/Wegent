@@ -389,6 +389,7 @@ fn stand_in_current_workspace_intent_survives_completion_and_cold_summary() {
         &[cwd.to_string_lossy().into_owned()],
         None,
         None,
+        None,
     )
     .unwrap();
     let config = json!({"workspace":{

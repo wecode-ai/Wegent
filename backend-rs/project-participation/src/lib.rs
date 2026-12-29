@@ -5,15 +5,17 @@
 
 #![forbid(unsafe_code)]
 
-use brz_mysql::{MysqlResult, MysqlService};
+use brz_mysql::MysqlService;
 use std::sync::Arc;
-use wegent_http_compat::FastApiError;
 use wegent_identity::auth::AppAuthenticator;
+use wegent_project_coordination::project_issues::IssueStore;
 
 pub mod assignment_index;
 pub mod assignment_receipts;
 mod assistant_participation;
+mod external_shadow;
 mod human_requests;
+pub mod issue_access;
 
 #[cfg(test)]
 use wegent_backend_test_support as sql_test_support;
@@ -24,18 +26,22 @@ pub mod test_support {
     pub use super::assistant_participation::test_support::*;
 }
 
-#[async_trait::async_trait]
-pub trait ParticipationSupport: Send + Sync {
-    async fn active_owner(&self, task_id: i64) -> MysqlResult<Option<i64>>;
-    async fn ensure_issue_shadow(&self, item_id: &str, user_id: i32) -> Result<(), FastApiError>;
-    async fn require_issue_read(&self, item_id: &str, user_id: i32) -> Result<(), FastApiError>;
-}
-
 pub struct ParticipationState {
     pub mysql: MysqlService,
     pub redis: Option<brz_redis::RedisService>,
     pub local_emit: Arc<dyn wegent_project_notifications::LocalEmit>,
-    pub support: Arc<dyn ParticipationSupport>,
+    pub task_store: Arc<dyn wegent_task_store::task_store::TaskStore>,
+    pub attachment_http: brz_http::Client,
+    pub credential_key: String,
+}
+
+impl ParticipationState {
+    fn issues(&self) -> IssueStore<'_> {
+        IssueStore {
+            mysql: &self.mysql,
+            credential_key: &self.credential_key,
+        }
+    }
 }
 
 brz_http_server::registry!(
@@ -50,13 +56,4 @@ pub fn routes(
     brz_http_server::handlers!(state = state; group = project_participation)
 }
 
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_project_participation::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_project_participation);

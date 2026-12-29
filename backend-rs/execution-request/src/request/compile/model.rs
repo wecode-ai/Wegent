@@ -7,14 +7,15 @@ use super::*;
 /// Both the flat config and the Bot config resolve the selected model.
 /// Detached REST execution checks only namespaces with matching candidates.
 pub(super) async fn selected_model(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
+    device: bool,
     input: &BuildExecutionRequestInput<'_>,
     name: &str,
     bot_spec: &Value,
     override_name: Option<&str>,
 ) -> Result<Option<KindRow>, ModelResolutionError> {
-    let (mysql, resolvers, redis) = (state.mysql, state.entity_resolvers, state.redis.as_ref());
-    if state.device_caller.is_some() {
+    let (mysql, resolvers, redis) = (&state.mysql, &state.entity_resolvers, state.redis.as_ref());
+    if device {
         crate::resolution::check_model_override(
             mysql,
             resolvers,

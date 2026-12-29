@@ -84,6 +84,86 @@ async fn team_response_shares_shell_lookups_across_members() {
     );
 }
 
+/// A public model bound by a public bot (owner 0) is still `public`; the
+/// old `model.user_id == bot_owner` check mislabelled it as `user`.
+#[tokio::test]
+async fn team_bot_summary_marks_public_model_refs_as_public() {
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Row, Value as SqlValue};
+    use wegent_capabilities::kind_store::KindRecord;
+
+    let fixture = MysqlRows::start_results(|sql| {
+        if sql.contains("FROM users") {
+            let row: Row = vec![
+                ("users_id", SqlValue::I64(0)),
+                ("users_user_name", SqlValue::Text("".into())),
+                ("users_password_hash", SqlValue::Text(String::new())),
+                ("users_email", SqlValue::Null),
+                ("users_git_info", SqlValue::Text("{}".into())),
+                ("users_is_active", SqlValue::I8(1)),
+                ("users_role", SqlValue::Text("user".into())),
+                ("users_auth_source", SqlValue::Text("".into())),
+                ("users_preferences", SqlValue::Text("{}".into())),
+                ("users_created_at", SqlValue::DateTime),
+                ("users_updated_at", SqlValue::DateTime),
+            ];
+            return (row, Vec::new());
+        }
+        assert!(sql.contains("FROM kinds"), "unexpected query: {sql}");
+        let row: Row = vec![
+            ("kinds_id", SqlValue::I64(2)),
+            ("kinds_user_id", SqlValue::I64(0)),
+            ("kinds_kind", SqlValue::Text("Model".into())),
+            ("kinds_name", SqlValue::Text("Seedance-2.6".into())),
+            ("kinds_namespace", SqlValue::Text("default".into())),
+            (
+                "kinds_json",
+                SqlValue::Text(
+                    json!({
+                        "spec": {
+                            "protocol": "seedance",
+                            "modelType": "video",
+                            "modelConfig": {"env": {"model": "seedance", "model_id": "Doubao-Seedance-2.6-261215"}}
+                        }
+                    })
+                    .to_string(),
+                ),
+            ),
+            ("kinds_is_active", SqlValue::I8(1)),
+            ("kinds_created_at", SqlValue::DateTime),
+            ("kinds_updated_at", SqlValue::DateTime),
+        ];
+        (row.clone(), vec![row])
+    })
+    .await;
+    let timestamp = chrono::DateTime::from_timestamp(0, 0).unwrap().naive_utc();
+    let bot = KindRecord {
+        id: 1,
+        user_id: 0,
+        kind: "Bot".into(),
+        name: "生成视频".into(),
+        namespace: "default".into(),
+        json: brz_mysql::Json(json!({
+            "spec": {"modelRef": {"name": "Seedance-2.6", "namespace": "default"}}
+        })),
+        is_active: 1,
+        created_at: timestamp,
+        updated_at: timestamp,
+    };
+    let kinds = KindStore {
+        mysql: &fixture.mysql,
+        redis: None::<&brz_redis::RedisService>,
+    };
+
+    let summary = build_bot_summary(&kinds, &bot, 0, "Chat".into())
+        .await
+        .unwrap();
+    let config: Value = serde_json::from_str(summary.agent_config.get()).unwrap();
+    assert_eq!(
+        config,
+        json!({"bind_model": "Seedance-2.6", "bind_model_type": "public"})
+    );
+}
+
 /// The stored team placeholder (`model_dump(exclude_none=True)`) has no
 /// entry for an unset locale; the response model re-serializes every
 /// locale and device override, so they become explicit nulls.

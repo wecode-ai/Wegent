@@ -34,6 +34,7 @@ export async function createConversationEventDocker({
   const dataVolume = `${volume}-data`
   const containers = []
   const fixture = join(resultDir, 'event-docker')
+  const calendarStore = join(fixture, 'conversation-event-calendar-store.mjs')
   const receiptReader = join(fixture, 'conversation-event-receipt.mjs')
   const environmentPath = join(fixture, 'device.env')
   const ownedVolumes = []
@@ -96,6 +97,8 @@ export async function createConversationEventDocker({
     hostResultDir = join(mount.Source, relative(mount.Destination, resultDir))
   }
   await mkdir(fixture, { recursive: true })
+  await copyFile(new URL('./wait.mjs', import.meta.url), join(fixture, 'wait.mjs'))
+  await copyFile(new URL('./conversation-event-calendar-store.mjs', import.meta.url), calendarStore)
   await copyFile(new URL('./conversation-event-receipt.mjs', import.meta.url), receiptReader)
   await docker('image', 'inspect', image, '--format', '{{.Id}}')
   const rawDelivery = await docker('run', '--rm', '--entrypoint', '/bin/cat', image, DELIVERY)
@@ -183,6 +186,43 @@ export async function createConversationEventDocker({
   }
   return {
     nodeExecutable: delivery.nodeExecutable,
+    async seedCalendar(data) {
+      const script = `import { seedCalendar } from ${JSON.stringify(calendarStore)};
+        seedCalendar(process.argv[1], JSON.parse(process.argv[2]))`
+      await docker(
+        'run',
+        '--rm',
+        '--network',
+        'none',
+        '--user',
+        'wegent',
+        '--entrypoint',
+        delivery.nodeExecutable,
+        ...mounts,
+        image,
+        '--input-type=module',
+        '-e',
+        script,
+        REMOTE_EXECUTOR_HOME,
+        JSON.stringify(data)
+      )
+    },
+    async readCalendar(data) {
+      const script = `import { readCalendar } from ${JSON.stringify(calendarStore)};
+        console.log(JSON.stringify(await readCalendar(process.argv[1], JSON.parse(process.argv[2]))))`
+      return JSON.parse(
+        await docker(
+          'exec',
+          current,
+          delivery.nodeExecutable,
+          '--input-type=module',
+          '-e',
+          script,
+          REMOTE_EXECUTOR_HOME,
+          JSON.stringify(data)
+        )
+      )
+    },
     async readReceipt(taskId, subscriptionKey) {
       const script = `import { readConversationEventReceipt } from ${JSON.stringify(receiptReader)};
         console.log(JSON.stringify(readConversationEventReceipt(...process.argv.slice(1)) ?? null));`

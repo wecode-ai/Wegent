@@ -20,13 +20,25 @@ Backend 和 standalone 镜像构建会运行 `scripts/stage-cloud-builtin-plugin
 
 ## 自动安装与更新
 
-云或远程 Runtime 注册成功后，以及原有约 10～12 分钟核对周期，调用既有 `POST /api/plugins/installed/sync-device?reconcile=true`。后端认证并解析精确的 Device 绑定后，先协调内置插件的账号安装意图，再生成并发送本轮插件快照。已部署的旧 Runtime 只要具有这个周期同步机制，也会自动安装和更新，无需重建设备或单独调用内置插件接口。后端复用已解析的 Device 主键和路由身份，按账号、主键、kind 和 namespace 校验归属及云设备类型；设备凭据通过既有 Runtime 鉴权验证，不接受请求自报的设备类型。`POST /api/plugins/builtin/reconcile` 保留用于显式诊断和幂等检查。
+云或远程 Runtime 注册成功后，以及原有约 10～12 分钟核对周期，调用既有 `POST /api/plugins/installed/sync-device?reconcile=true`。后端认证并解析精确的 Device 绑定后，先协调内置插件的账号安装意图，需要完整核对时再生成并发送插件快照。已部署的旧 Runtime 只要具有这个周期同步机制，也会自动安装和更新，无需重建设备或单独调用内置插件接口。后端复用已解析的 Device 主键和路由身份，按账号、主键、kind 和 namespace 校验归属及云设备类型；设备凭据通过既有 Runtime 鉴权验证，不接受请求自报的设备类型。`POST /api/plugins/builtin/reconcile` 保留用于显式诊断和幂等检查。
 
 默认协调只处理精确的官方内置身份：平台拥有、官方 namespace、名称出自默认市场声明。没有历史安装记录时创建账号安装；已有 inactive 或 uninstalled 记录视为用户卸载，绝不自动复活。仅 `updatePolicy=auto` 的有效安装推进版本，保留 `enabled`、组件状态和其他设置。手动更新选择保持不变；多设备并发通过现有安装写锁与版本栅栏协调。
 
 服务端写入 `spec.sourcePayload.builtinCloud=true`。该安装仅向 cloud/remote 设备投影，包括完整快照、单插件变更、注册准备、本地 pull 和卸载清理。桌面随包资源与云安装按官方标识关联，避免重复加载或重复卡片；用户同名插件保持独立。
 
 账号安装查询在没有设备回执、设备别名尚未解析时仍展示账号期望清单，`status.devices` 保持为空。这不表示设备已经安装，也不授权设备交付；已解析的 app/local 目标仍过滤云端内置安装。
+
+### 无变化的周期请求
+
+显式周期请求（`trigger=periodic`）和通过来源校验的旧版定时请求可以复用完整快照的成功回执。后端先完成鉴权、设备别名解析和内置策略检查，再比较账号期望版本、设备绑定、下发代次和插件授权状态。命中时返回 `unchanged: true`，不分配新代次，也不发送插件 RPC。注册、手动同步和独立技能或 MCP 同步仍走原流程。
+
+当前仅复用带有完整 v2 快照确认的回执。策略查询最多读取 33 条安装记录。超过 32 项、依赖动态授权或无法确认安装状态时，后端执行完整核对。
+
+旧 Runtime 可以省略健康信息。新 Runtime 从当前后端、账号和设备的 Manifest 读取完整应用记录，周期请求附带 `healthy`，健康时还附带 `applied_revision`。本地记录异常或发现运行目录缺失会触发完整核对。轮转检查不读取包内容，深层损坏仍由完整审计和执行前校验发现。成功回执满 24 小时后，下一次周期请求执行完整审计。
+
+按 `source` 分组，对比相同时间窗口内的命中率、HTTP P50/P95、ACK 等待和 RPC 次数。`plugin_reconcile_http.periodic` 仅标记显式周期请求。旧版个人密钥请求若符合空 POST 特征（仅按顺序携带 `device_id`、`reconcile=true`，无 JSON 内容类型或 User-Agent），记为 `legacy_candidate`。候选仍需匹配在线连接的个人密钥 ID、设备路由和运行实例，并支持 v2。结合 `hit` 和 `reason` 判断结果。其他无触发标记的密钥对账记为 `unmarked_key`，包括带 JSON 内容类型的主动对账。非对账同步在 `plugin_sync_http` 中记为 `manual`。
+
+按时间窗口统计 `plugin_periodic_reconcile` 中的命中比例、未命中原因和强制修复次数。用 `plugin_sync_rpc_publish` 统计含重发在内的发布尝试，分别观察 `plugin_reconcile_http.http_elapsed_ms` 和 `plugin_sync_rpc_ack.ack_elapsed_ms`。按 Pod 对照共享队列的 `runtime:rpc queue is full; the call is dropped` 日志，队列丢弃数涵盖其他 RPC。
 
 ## 历史缓存与混合版本写入
 

@@ -180,26 +180,37 @@ pub(super) async fn executor_download(
     let stored = match context_store::get_context_optional(&state.mysql, attachment_id).await {
         Ok(stored) => stored,
         Err(error) => {
-            tracing::error!(%error, "executor-download storage refetch failed");
+            tracing::error!(attachment_id, %error, "executor-download storage refetch failed");
             return Err(storage_failure());
         }
     };
     let Some(stored) = stored else {
+        tracing::warn!(
+            attachment_id,
+            "executor-download context missing on storage refetch"
+        );
         return Err(storage_failure());
     };
     let minio = minio_config_from_env();
-    let bytes = match storage::get_attachment_binary_data(
+    let bytes = match storage::get_attachment_binary_data_with_diagnostics(
         &state.mysql,
         &state.attachment_http,
         minio.as_ref(),
         &stored,
+        |reason| {
+            tracing::warn!(
+                attachment_id,
+                reason,
+                "executor-download storage returned no data"
+            )
+        },
     )
     .await
     {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return Err(storage_failure()),
         Err(error) => {
-            tracing::error!(%error, "executor-download storage read failed");
+            tracing::error!(attachment_id, %error, "executor-download storage read failed");
             return Err(storage_failure());
         }
     };

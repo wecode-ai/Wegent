@@ -334,6 +334,7 @@ export function ProjectCreateFormView({
               commands.clearError()
               commands.setTemplateDocument(document)
               if (document) {
+                resourceSetup.onCreationStep?.(state.location, 'template_selected')
                 if (!state.name.trim())
                   commands.setName(document.spec.resources.collaboration.project.name)
                 if (!state.description.trim())

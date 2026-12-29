@@ -23,6 +23,10 @@ mod market_subscriptions;
 mod subscription;
 mod subscription_create;
 mod subscription_developer_settings;
+pub use subscription_developer_settings::{
+    BindingConfirmation, ConfirmedBinding, binding_log_id, confirm_developer_binding,
+    pending_binding_index, pending_binding_key, pending_binding_start_keys,
+};
 mod subscription_discover;
 mod subscription_executions;
 pub use subscription_executions::{ExecutionRow, render_execution_detail};
@@ -79,20 +83,10 @@ pub fn routes(
     Ok(subscriptions.merge(follows))
 }
 
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_http_apis::Entry>
-        .into_iter()
-        .map(|entry| (entry.0.routes)())
-        .chain(
-            brz_http_server::__private::inventory::iter::<
-                __http_registry_subscription_follows::Entry,
-            >
-                .into_iter()
-                .map(|entry| (entry.0.routes)()),
-        )
-        .flat_map(|descriptors| descriptors.iter().map(|route| (route.path, route.methods)))
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(
+    __http_registry_http_apis,
+    __http_registry_subscription_follows
+);
 
 #[cfg(test)]
 #[tokio::test]

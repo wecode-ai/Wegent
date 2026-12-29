@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { verifyProjectFieldFocus } from '../modules/project-create-focus-indicator.mjs'
 import { createLocalCollaborationProject } from '../modules/workspace-flows.mjs'
@@ -47,7 +48,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, modelRes
     async verify(control) {
       const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
       await ensureExperimentalFeaturesEnabled(control)
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await selectDesktopView(control, 'board', uiTimeoutMs)
       await createLocalCollaborationProject(control, CONTENT, PROJECT)
       const project = (await rpc('projects.list', {})).find(row => row.name === PROJECT)
       assert.ok(project)

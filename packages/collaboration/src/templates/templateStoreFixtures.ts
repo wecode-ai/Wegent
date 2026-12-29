@@ -89,6 +89,7 @@ export function remote(): CollaborationTemplateRemote {
     })),
     get: vi.fn(),
     install: vi.fn(),
+    getPublication: vi.fn(async () => 'available' as const),
     publish: vi.fn(),
     delete: vi.fn(),
     save: vi.fn<CollaborationTemplateRemote['save']>(async document => ({

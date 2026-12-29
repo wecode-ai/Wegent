@@ -4,13 +4,23 @@
 
 use super::*;
 
-pub(super) fn merge_codex_command_item(existing: &Value, mut incoming: Value) -> Value {
-    if item_type(existing) == "commandexecution" && item_type(&incoming) == "commandexecution" {
-        if let Some(output) = raw_string_field(existing, "aggregatedOutput") {
-            let snapshot = raw_string_field(&incoming, "aggregatedOutput").unwrap_or_default();
+pub(super) fn command_has_exited(item: &Value) -> bool {
+    matches!(item["status"].as_str(), Some("completed" | "failed"))
+        || integer_field(item, "exitCode").is_some()
+        || integer_field(item, "exit_code").is_some()
+}
+
+pub(super) fn merge_codex_command_item(mut existing: Value, mut incoming: Value) -> Value {
+    if item_type(&existing) == "commandexecution" && item_type(&incoming) == "commandexecution" {
+        // turn/completed may repeat an earlier yield after the process has exited.
+        if command_has_exited(&existing) && !command_has_exited(&incoming) {
+            return existing;
+        }
+        if let Some(output) = existing["aggregatedOutput"].as_str() {
+            let snapshot = incoming["aggregatedOutput"].as_str().unwrap_or_default();
             // A yield snapshot can arrive after newer output deltas.
-            if output.starts_with(&snapshot) {
-                incoming["aggregatedOutput"] = Value::String(output);
+            if output.starts_with(snapshot) {
+                incoming["aggregatedOutput"] = existing["aggregatedOutput"].take();
             }
         }
     }
@@ -84,7 +94,7 @@ fn merge_items_at_native_anchors(
         }
         if let Some(update) = id.and_then(|id| updates.remove(&id)) {
             let position = item.get("position").cloned();
-            item = merge_codex_command_item(&item, update);
+            item = merge_codex_command_item(item, update);
             if let Some(position) = position {
                 item["position"] = position;
             }

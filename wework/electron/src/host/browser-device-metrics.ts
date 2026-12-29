@@ -31,6 +31,11 @@ export class BrowserDeviceMetricsController {
     if (metrics && (!Number.isFinite(metrics.scale) || metrics.scale <= 0 || metrics.scale > 5)) {
       return Promise.reject(new Error('Browser device scale is invalid'))
     }
+    // The approval bar changes the viewport height. A redundant clear has no
+    // effect on the coordinate transform and must not invalidate that approval.
+    if (!metrics && !this.disposed && !this.pendingUpdates && !this.lease && this.acknowledged) {
+      return Promise.resolve()
+    }
     this.pendingUpdates += 1
     this.revision += 1
     const update = this.pending

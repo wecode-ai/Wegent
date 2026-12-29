@@ -35,15 +35,6 @@ async fn http_auth_execution_lifecycle_and_uncertain_recovery_without_device() -
     assert!(wegent_plugin_runtime::test_support::local_sync_enabled());
     crate::migrations::mysql_tests::isolated(verify).await
 }
-// Real HTTP, MySQL, and Redis lease work needs an integration timeout budget.
-fn http_client() -> brz_http::Client {
-    brz_http::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .read_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .unwrap()
-}
 
 struct Api {
     base: String,
@@ -567,7 +558,7 @@ async fn verify(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
     ));
     let api = Api {
         base: format!("http://{address}"),
-        client: http_client(),
+        client: crate::app_test_support::auth_http_client_builder().build()?,
     };
     // Session creation proves desktop key possession; no Device query or row exists.
     api.session(desktop_proof("/api/auth/wework/refresh"), 401)
@@ -641,8 +632,23 @@ async fn verify(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
         "private-bearer"
     );
     let other_key = native(OWNER, USER, "other-key");
-    api.call(&other_key, "plugin.auth.execute", request.clone(), 409)
+    let denied = api
+        .call(&other_key, "plugin.auth.execute", request.clone(), 409)
         .await;
+    assert_eq!(denied["detail"], "plugin_auth_device_not_granted");
+    assert_eq!(denied["code"], "connector_auth_required");
+    let health = api
+        .call(
+            &other_key,
+            "plugin.auth.local_lifecycle",
+            json!({"installed_plugin_id":bearer,"connector_slug":"mail","action":"status"}),
+            200,
+        )
+        .await;
+    assert_eq!(health["managedState"], "needs_auth");
+    assert_eq!(health["probeOutcome"], "reauth_required");
+    assert!(health.get("account_id").is_none());
+    assert!(health.get("connection_id").is_none());
     let other_user = native(82002, "other-native-user", "other-key");
     api.call(&other_user, "plugin.auth.execute", request.clone(), 409)
         .await;

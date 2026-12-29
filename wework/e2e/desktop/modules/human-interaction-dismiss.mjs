@@ -1,3 +1,4 @@
+import { openInteractionInbox } from './pending-interactions-tab.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import assert from 'node:assert/strict'
 import {
@@ -59,8 +60,7 @@ export async function verifyInteractionArchiving(control, timeoutMs, taskId) {
       text: item.question,
       timeoutMs,
     })
-    await control.command('click', '[data-testid="workspace-tab-select-pending-interactions"]')
-    await control.command('click', `${PAGE} [data-testid="interactions-history"]`)
+    await openInteractionInbox(control, { showPending: true })
     await control.command('waitFor', `${PAGE} [data-testid="interactions-pending-count"]`, {
       text: '1',
     })
@@ -83,7 +83,7 @@ export async function verifyInteractionArchiving(control, timeoutMs, taskId) {
       const submit = `${ORIGINAL} [data-testid="request-user-input-submit-button"]:not(:disabled)`
       await control.command('waitFor', submit)
       await control.command('click', submit)
-      await control.command('click', '[data-testid="workspace-tab-select-pending-interactions"]')
+      await openInteractionInbox(control)
     } else {
       const readUserMessages = async () => {
         const transcript = await requestExecutor(

@@ -3,19 +3,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Bind the active deployment's workspace-archive services for background cleanup.
-use crate::AppState;
 
 pub async fn archive_task_workspace(
-    state: &AppState,
+    task_store: &std::sync::Arc<dyn crate::task_store::TaskStore>,
+    attachment_http: &brz_http::Client,
+    executor_manager: &crate::executor_manager::ExecutorManager,
     task_id: i64,
     owner_id: i64,
     executor: &str,
     namespace: &str,
 ) -> anyhow::Result<()> {
     wegent_workspace_archive::archive(
-        &state.attachment_http,
-        &state.executor_manager,
-        state.task_store.as_ref(),
+        attachment_http,
+        executor_manager,
+        task_store.as_ref(),
         task_id,
         owner_id,
         executor,

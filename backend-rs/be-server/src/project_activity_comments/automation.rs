@@ -3,7 +3,9 @@
 //! Issue comments from people, bound assistants and owned automation devices.
 
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_mysql::{MysqlResult, MysqlRow, MysqlTransaction};
+use brz_redis::RedisService;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use wegent_identity::auth::UserRow;
@@ -27,8 +29,8 @@ use super::{
     ActivityCommentCreate, Saved, automation_journal, bounded, finish_publication, internal_detail,
     publication_response, validation_error,
 };
+use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,8 +75,12 @@ enum Publication {
     Existing(Value),
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn publish(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    socketio_redis: Option<&RedisService>,
+    auth: &AuthConfig,
     http: &brz_http::RequestHttp<'_>,
     project_id: &str,
     item_id: &str,
@@ -93,21 +99,17 @@ pub(super) async fn publish(
         project_number: parse_project_id(project_id)?,
         item_id,
     };
-    let result = super::write::persist!(&state.mysql, principal, async |transaction, user| {
-        Ok(write_on(transaction, (state, http), &scope, user, input, &client_id).await??)
+    let result = super::write::persist!(mysql, principal, async |transaction, user| {
+        Ok(write_on(transaction, (auth, http), &scope, user, input, &client_id).await??)
     })
     .await?;
     match result {
         Publication::Inserted(saved, notifications) => {
-            crate::issue_notification::deliver(state, notifications);
-            finish_publication(state, item_id, saved).await
+            crate::issue_notification::deliver(mysql, redis, socketio_redis, notifications);
+            finish_publication(mysql, redis, socketio_redis, item_id, saved).await
         }
         Publication::Existing(view) => {
-            publish_created_message(
-                state.socketio_redis.as_ref().or(state.redis.as_ref()),
-                &view,
-            )
-            .await;
+            publish_created_message(socketio_redis.or(redis), &view).await;
             Ok(publication_response(&view))
         }
     }
@@ -138,7 +140,7 @@ pub(super) async fn authorize_scope_on<T: MysqlTransaction>(
     transaction: &mut T,
     scope: &CommentScope<'_>,
     user: &UserRow,
-    provider: (&AppState, &brz_http::RequestHttp<'_>),
+    provider: (&AuthConfig, &brz_http::RequestHttp<'_>),
 ) -> MysqlResult<Result<AuthorizedScope, FastApiError>> {
     let user_id = user.id;
     let Some(point) =
@@ -265,7 +267,7 @@ fn issue_is_related_only(override_security: Option<&str>, default_security: Opti
 
 async fn write_on<T: MysqlTransaction>(
     transaction: &mut T,
-    provider: (&AppState, &brz_http::RequestHttp<'_>),
+    provider: (&AuthConfig, &brz_http::RequestHttp<'_>),
     scope: &CommentScope<'_>,
     user: &UserRow,
     input: &ActivityCommentCreate,
@@ -401,7 +403,7 @@ async fn write_on<T: MysqlTransaction>(
         .await?;
     }
     let remote = external.then_some(super::external::ExternalIssue {
-        state: provider.0,
+        auth: provider.0,
         http: provider.1,
         project_id: scope.project_id,
         item_id: scope.item_id,
@@ -416,6 +418,7 @@ async fn write_on<T: MysqlTransaction>(
         metadata["mentions"]
             .as_array()
             .expect("normalized mentions"),
+        super::mentions::Audience::Discussion,
         reply.preview.as_deref(),
         &message_id,
         issue.as_ref(),
@@ -439,7 +442,7 @@ async fn write_on<T: MysqlTransaction>(
         )
         .await?;
     }
-    pending.advance(transaction).await?;
+    pending.advance(transaction, scope.item_id).await?;
     let message = NewMessage {
         scope,
         message_id: &message_id,

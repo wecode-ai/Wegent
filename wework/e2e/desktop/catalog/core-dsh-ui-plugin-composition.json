@@ -9,6 +9,10 @@
   "paths": [
     "wework/e2e/desktop/modules/process-explorer-observation.mjs",
     "wework/e2e/desktop/modules/core-dsh-ui-plugin-flows.mjs",
+    "wework/dsh/ui-core-settings/src/AvatarThemeSettings.tsx",
+    "wework/electron/src/host/avatar-theme-store.ts",
+    "wework/src/features/appearance/AvatarThemeProvider.tsx",
+    "packages/collaboration/src/conversation/avatars/*",
     "wework/dsh/ui-plugin-center/src/CoreDshPluginManagementSection*",
     "wework/src/features/dsh-plugins/*",
     "wework/electron/src/runtime/core-dsh-plugin-manager*",

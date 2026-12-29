@@ -15,13 +15,13 @@ use tokio::{
 
 const REFRESH: Duration = Duration::from_secs(30);
 
-pub(super) struct Inventory<M> {
-    pub state: Arc<AppState>,
+pub(super) struct Inventory {
+    pub state: Arc<ChannelResources>,
     pub primary_mysql: MysqlService,
     pub redis_config: RedisConfig,
     pub redis: RedisService,
     pub gateway: Arc<StreamGateway>,
-    pub mapper: Arc<M>,
+    pub mapper: StaffMapper,
     pub executor_http: brz_http::Client,
     pub executor_url: String,
 }
@@ -167,28 +167,22 @@ async fn stop_all(registry: &Registry) {
     }
 }
 
-impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> Inventory<M> {
-    pub(super) async fn start(self) -> Result<RunningNativeDingTalkChat> {
+impl Inventory {
+    pub(super) async fn start(
+        self,
+        channels: Vec<ConfiguredDingTalkChannel>,
+    ) -> RunningNativeDingTalkChat {
         let registry = Registry::default();
-        // An unavailable inventory must not keep the HTTP gateway from
-        // serving; the monitor retries on its next tick. A per-channel start
-        // failure is likewise isolated so other channels still run.
-        let channels = match active_dingtalk_streams(&self.primary_mysql).await {
-            Ok(channels) => channels,
-            Err(error) => {
-                tracing::warn!(%error, "DingTalk Stream inventory unavailable; gateway continues");
-                Vec::new()
-            }
-        };
+        // Use the inventory that enabled startup. The monitor owns later reads.
         if let Err(error) = self.apply(&registry, channels, None).await {
             tracing::warn!(%error, "DingTalk Stream channels could not all start; gateway continues");
         }
         let (requests, queue) = mpsc::channel(16);
         let task = tokio::spawn(self.watch(Arc::clone(&registry), queue));
-        Ok(RunningNativeDingTalkChat {
+        RunningNativeDingTalkChat {
             registry,
             monitor: Some(Monitor { requests, task }),
-        })
+        }
     }
 
     async fn watch(self, registry: Registry, mut queue: mpsc::Receiver<Restart>) {
@@ -275,15 +269,15 @@ impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> Inventory<M> {
                     continue;
                 }
             };
-            let runtime = Arc::new(NativeDingTalkChat {
-                channel_id: id,
-                state: Arc::clone(&self.state),
-                primary_mysql: self.primary_mysql.clone(),
-                redis: self.redis.clone(),
-                mapper: Arc::clone(&self.mapper),
-                executor_http: self.executor_http.clone(),
-                executor_url: self.executor_url.clone(),
-            });
+            let runtime = Arc::new(NativeDingTalkChat::new(
+                id,
+                Arc::clone(&self.state),
+                self.primary_mysql.clone(),
+                self.redis.clone(),
+                self.mapper.clone(),
+                self.executor_http.clone(),
+                self.executor_url.clone(),
+            ));
             let fingerprint = fingerprint(&channel);
             let provider = runtime.start_configured(channel, &inbox, Arc::clone(&self.gateway));
             workers(registry).insert(

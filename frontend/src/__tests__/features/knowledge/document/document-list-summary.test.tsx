@@ -7,6 +7,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { DocumentList } from '@/features/knowledge/document/components/DocumentList'
 import type { KnowledgeBase, KnowledgeDocument, KnowledgeFolder } from '@/types/knowledge'
+import { createDocument, createFolder } from '@/test/knowledgeFixtures'
 
 let mockDocuments: KnowledgeDocument[] = []
 let mockFolders: KnowledgeFolder[] = []
@@ -31,11 +32,7 @@ jest.mock('@/apis/knowledge', () => ({
   synchronizeExternalDocument: (...args: unknown[]) => mockSynchronizeExternalDocument(...args),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
@@ -85,15 +82,6 @@ jest.mock('@/features/knowledge/document/hooks/useFolders', () => ({
     fetchFolders: jest.fn(),
     moveDocument: jest.fn(),
     batchMove: jest.fn(),
-  }),
-}))
-
-jest.mock('@/features/knowledge/document/hooks/useColumnResize', () => ({
-  useColumnResize: () => ({
-    widthOverride: undefined,
-    isResizing: false,
-    handleMouseDown: jest.fn(),
-    columnRef: { current: null },
   }),
 }))
 
@@ -242,45 +230,6 @@ function createKnowledgeBase(overrides?: Partial<KnowledgeBase>): KnowledgeBase 
     exempt_calls_before_check: 5,
     created_at: '2026-05-01T00:00:00Z',
     updated_at: '2026-05-01T00:00:00Z',
-    ...overrides,
-  }
-}
-
-function createDocument(overrides?: Partial<KnowledgeDocument>): KnowledgeDocument {
-  return {
-    id: 10,
-    kind_id: 1,
-    user_id: 1,
-    name: 'doc.txt',
-    file_extension: 'txt',
-    file_size: 128,
-    status: 'enabled',
-    is_active: true,
-    index_status: 'success',
-    index_generation: 1,
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-    folder_id: 0,
-    source_type: 'file',
-    source_config: {},
-    attachment_id: null,
-    created_by: 'alice',
-    ...overrides,
-  }
-}
-
-function createFolder(overrides?: Partial<KnowledgeFolder>): KnowledgeFolder {
-  return {
-    id: 1,
-    kind_id: 1,
-    parent_id: 0,
-    name: 'Reports',
-    document_count: 1,
-    direct_document_count: 1,
-    total_document_count: 1,
-    children: [],
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
     ...overrides,
   }
 }

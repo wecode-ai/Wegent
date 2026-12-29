@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
+import { commentDelegationStory } from '../modules/collaboration-comment-delegation.mjs'
+import { managerEventStory } from '../modules/collaboration-manager-event.mjs'
+import { blockingQuestion } from '../modules/collaboration-blocking-question.mjs'
+import { lastUserMessageBody } from '../modules/runtime-input-answer-model.mjs'
 
 import {
   assistantMessage,
   codexRequestKind,
   createSse,
-  handleEmptyReplyPrediction,
+  isReplyPredictionRequest,
   mcpToolRequestEvents,
   readRequestBody,
   responseCompleted,
@@ -63,6 +67,8 @@ import {
 } from '../modules/collaboration-manager-resume-input.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
+const DIRECT_REPLY = '仅在本任务中告诉我核对结果，不要更新事项'
+const DIRECT_RESULT = '已在原采集会话中核对结果'
 const MODEL = 'desktop-e2e-cloud-responses'
 const WORKSPACE = `远程协作调度空间-${process.pid}`
 const PROJECT = `远程协作调度项目-${process.pid}`
@@ -84,7 +90,9 @@ const MEMBER_PROGRESS = '准备好了待复核的执行证据。'
 const INITIAL_MANAGER_OUTPUT = '第一轮两个任务已交给 Executor 并发执行，等待全部结果。'
 const MANAGER_ROOT_COMMENT = '负责人已收到两份交付，正在核对一致性。'
 const MANAGER_REQUEST_CONTEXT = 'You are the manager for one project Issue.'
-const GROUP_RULES = `${MARKER} 协作规则：每轮任务必须独立可验收，全部返回后由负责人评估并显式提交待确认。`
+// Repeating these UTF-8 rules in the queued origin, request origin and
+// generated prompt used to overflow TEXT. The manager must see the last line.
+const GROUP_RULES = `${MARKER} ${'核对流程。'.repeat(1600)}协作规则：每轮任务必须独立可验收，全部返回后由负责人评估并显式提交待确认。`
 const MANAGER_DECISION = '确认保持存量用户现状，限定本仓并新增隐私项。'
 const CALLS = {
   rootComment: `${MARKER}-root-comment`,
@@ -122,7 +130,9 @@ function managerToolEvents(body, toolName, toolCallId, argumentsValue) {
   ) {
     const selection = selectToolSearch(body, toolName)
     selection.codeMode.input = [
-      'if (ALL_TOOLS.some(tool => /(^|__)wework_control__/.test(tool.name))) throw new Error("Project manager exposed personal event subscriptions through wework_control")',
+      'const SCOPED_CONTROL_EVENTS = new Set(["list_connection_event_providers", "list_connection_event_resources", "subscribe_connection_events", "list_connection_event_subscriptions", "cancel_connection_event_subscription"])',
+      'const forbiddenControlTools = ALL_TOOLS.filter(tool => /(^|__)wework_control__/.test(tool.name) && !SCOPED_CONTROL_EVENTS.has(tool.name.split("__").pop()))',
+      'if (forbiddenControlTools.length > 0) throw new Error(`Project manager exposed personal control tools through wework_control: ${forbiddenControlTools.map(tool => tool.name).join(",")}`)',
       selection.codeMode.input,
     ].join('\n')
     return { mode: 'search', events: toolSearchResponseEvents(searchCallId, selection) }
@@ -385,6 +395,7 @@ export async function createDesktopScenario({
   let active = false
   let backendUrl = ''
   let authToken = ''
+  let deviceKey = ''
   let cloudEnvironment = null
   let remoteDevice = null
   let project = null
@@ -395,6 +406,8 @@ export async function createDesktopScenario({
   let managerRuns = 0
   let managerReplyRequests = 0
   let managerRootCommentPosted = false
+  let pendingQuestion
+  let managerEvent
   const deliveryEvidencePath = join(workspacePath, `delivery-evidence-${process.pid}.txt`)
   const deliveryEvidenceText = `${MARKER} delivery evidence`
   const cancellation = createRemoteManagerCancellation()
@@ -406,6 +419,7 @@ export async function createDesktopScenario({
     secondAnswer: SECOND_MEMBER_REPLY_RESULT,
   })
   let childRequests = 0
+  let predictionSuggestion = null
   let childCompletions = 0
   let releaseFirstChild
   let releaseSecondChild
@@ -434,11 +448,22 @@ export async function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
+    handlesReplyPredictions: true,
 
     async prepareCloud(cloud) {
       backendUrl = cloud.backendUrl
       authToken = cloud.authToken
       await request('/api/admin/setup-complete', { method: 'POST' })
+      const credential = await request('/api/api-keys', {
+        method: 'POST',
+        body: JSON.stringify({ name: MARKER }),
+      })
+      assert.ok(credential.key?.startsWith('wg-'), 'Expected a device key for remote dispatch')
+      deviceKey = credential.key
+    },
+
+    prepareRemoteEnvironment({ dockerEnvironment }) {
+      dockerEnvironment.WEGENT_AUTH_TOKEN = deviceKey
     },
 
     setCloudEnvironment(environment) {
@@ -454,12 +479,22 @@ export async function createDesktopScenario({
         return false
       }
       const body = await readRequestBody(request)
-      if (handleEmptyReplyPrediction(body, response)) return true
-      const requestText = JSON.stringify(body)
       const responseId = `remote-group-coordinate-${Date.now()}-${childRequests}`
+      if (isReplyPredictionRequest(body)) {
+        writeEvents(response, responseId, [
+          assistantMessage(JSON.stringify({ suggestion: predictionSuggestion })),
+        ])
+        return true
+      }
+      const requestText = JSON.stringify(body)
       const kind = codexRequestKind(body)
       if (kind === 'prewarm' || kind === 'compaction') {
         writeEvents(response, responseId, [assistantMessage('Ready')])
+        return true
+      }
+      if (lastUserMessageBody(body).includes(DIRECT_REPLY)) {
+        assert.ok(requestText.includes(FIRST_TASK), 'Manual reply lost the member task history')
+        writeEvents(response, responseId, [assistantMessage(DIRECT_RESULT)])
         return true
       }
       if (!requestText.includes(MARKER)) {
@@ -469,6 +504,14 @@ export async function createDesktopScenario({
 
       const requestRole = collaborationRequestRole(body)
       assert.ok(requestRole, '协作调度请求没有携带明确的 manager/member 请求上下文')
+      if (managerEvent) {
+        writeEvents(response, responseId, managerEvent.events(body, requestRole))
+        return true
+      }
+      if (pendingQuestion) {
+        writeEvents(response, responseId, await pendingQuestion.events(body, requestRole))
+        return true
+      }
       if (requestRole === 'manager' && requestText.includes(cancellation.title)) {
         cancellation.hold(request, response)
         return true
@@ -985,7 +1028,8 @@ export async function createDesktopScenario({
       assert.equal(rootComment.publication_source, 'ai')
       assert.equal(rootComment.reply_to_comment_id, null)
       await waitForActivityText(control, MANAGER_ROOT_COMMENT, uiTimeoutMs)
-      const decisionCard = `cloud-task-activity-card-${decisionQuestion.root_comment_id}`
+      assert.equal(decisionQuestion.reply_to_comment_id, decisionQuestion.root_comment_id)
+      const decisionCard = `cloud-task-activity-card-${decisionQuestion.id}`
       await control.command('waitFor', scoped(`[data-testid="${decisionCard}"]`), {
         text: MANAGER_RESUME_QUESTION,
         timeoutMs: uiTimeoutMs,
@@ -1098,15 +1142,105 @@ export async function createDesktopScenario({
       assert.equal(transcript.runtime, 'codex')
       assert.ok(Array.isArray(transcript.turns), 'Planning details must contain canonical turns')
       assert.ok(runtimeTask, `Runtime Task ${initialManagerTaskId} 未由真实 Executor 持久化`)
-      await withCloudRuntimeRequest(cloudEnvironment, async (_request, requestAck) => {
+      await withCloudRuntimeRequest(cloudEnvironment, async (rpc, requestAck) => {
+        const logPath = cloudEnvironment.remoteDockerExecutorRuntimeLogPath
+        const beforePrediction = (await stat(logPath)).size
+        // A completed member has already released its model authorization.
+        // A nonempty suggestion proves the fork reached the model independently.
+        predictionSuggestion = '请继续核对采集结果'
+        const prediction = await rpc(
+          'runtime.text.predict_reply',
+          { taskId: delegated.runtimeTaskId, requestId: `reply-prediction-${MARKER}` },
+          REMOTE_DOCKER_DEVICE_ID
+        )
+        assert.equal(prediction.suggestion, predictionSuggestion)
+        const runtimeLog = await readFile(logPath)
+        const log = runtimeLog.subarray(0, beforePrediction).toString()
+        const scopedRequests = log
+          .split('\n')
+          .filter(
+            line =>
+              line.includes('local model proxy request started') &&
+              line.includes('execution_bound=true')
+          )
+        assert.ok(
+          scopedRequests.length >= 3,
+          'Expected execution-bound manager and member inference'
+        )
+        assert.ok(
+          scopedRequests.every(line => line.includes('credential_source=device_connection'))
+        )
+        const predictionRequests = runtimeLog
+          .subarray(beforePrediction)
+          .toString()
+          .split('\n')
+          .filter(
+            line =>
+              line.includes('local model proxy request started') &&
+              line.includes('task_restricted=true')
+          )
+        assert.ok(predictionRequests.length > 0, 'Prediction must keep task permissions')
+        assert.ok(
+          predictionRequests.every(
+            line =>
+              line.includes('credential_source=device_connection') &&
+              !line.includes('execution_bound=true')
+          ),
+          'Prediction must use the personal device credential'
+        )
+        predictionSuggestion = null
+
+        const taskId = delegated.runtimeTaskId
+        const deviceId = REMOTE_DOCKER_DEVICE_ID
+        const { task } = await rpc('runtime.tasks.get', { taskId }, deviceId)
+        const { runtime, threadId, workspacePath, runtimeHandle } = task
+        const beforeSend = (await stat(logPath)).size
+        const sent = await request('/api/runtime-work/send', {
+          method: 'POST',
+          body: JSON.stringify({
+            address: { taskId, deviceId, runtime, threadId, workspacePath, runtimeHandle },
+            modelSelection: runtimeHandle.modelSelection,
+            cloudProjectId: String(project.id),
+            message: DIRECT_REPLY,
+          }),
+        })
+        assert.equal(sent.accepted, true)
+        await waitForValue(
+          () => rpc('runtime.tasks.transcript', { taskId, limit: 5 }, deviceId),
+          result =>
+            !result.running &&
+            result.threadId === threadId &&
+            result.messages.some(m => m.role === 'assistant' && m.content === DIRECT_RESULT),
+          'Manual member reply must finish in the original conversation',
+          modelResponseTimeoutMs
+        )
+        const requests = (await readFile(logPath))
+          .subarray(beforeSend)
+          .toString()
+          .split('\n')
+          .filter(
+            line =>
+              line.includes('local model proxy request started') &&
+              line.includes('task_restricted=true')
+          )
+        assert.ok(
+          requests.length > 0 &&
+            requests.every(
+              line =>
+                line.includes('credential_source=device_connection') &&
+                !line.includes('execution_bound=true')
+            ),
+          'Manual replies must use account authentication with task restrictions'
+        )
+
         const denied = await requestAck(
           'runtime.connections.subscriptions.cancel',
           { taskId: initialManagerTaskId, subscriptionKey: `${MARKER}_cancel` },
           REMOTE_DOCKER_DEVICE_ID
         )
-        assert.equal(denied.ok, false, 'Project manager accepted personal event control')
+        assert.equal(denied.ok, false, 'Cancelling an unknown manager subscription must fail')
         assert.equal(denied.error?.code, 'invalid_event_subscription')
-        assert.equal(denied.error?.message, 'Conversation no longer permits personal control')
+        assert.equal(denied.error?.message, 'Subscription not found in this conversation')
       })
 
       await captureScreenshot(
@@ -1115,10 +1249,12 @@ export async function createDesktopScenario({
         'body'
       )
 
-      const managerConclusionCard = await waitForTestIdByText(
+      // A standalone reply can repeat the conclusion without owning its task link.
+      const summaryPrefix = 'cloud-task-activity-task-summary-'
+      const managerSummary = await waitForTestIdByText(
         control,
         CONTENT,
-        'cloud-task-activity-card-',
+        summaryPrefix,
         updateStatusArguments().comment,
         uiTimeoutMs
       )
@@ -1130,7 +1266,7 @@ export async function createDesktopScenario({
       )
       await replyToManagerConclusion(
         control,
-        managerConclusionCard,
+        `cloud-task-activity-card-${managerSummary.slice(summaryPrefix.length)}`,
         MANAGER_REPLY,
         modelResponseTimeoutMs
       )
@@ -1168,10 +1304,11 @@ export async function createDesktopScenario({
       )
       await captureScreenshot(control, 'remote-group-coordinate-05-manager-reply.png', 'body')
 
+      // Later turns reuse the task title. Locate the turn that received the first result.
       const memberTitle = await waitForTestIdByText(
         control,
         CONTENT,
-        'cloud-task-activity-task-title-',
+        `cloud-task-activity-task-title-${memberFinal.reply_to_comment_id}`,
         FIRST_TASK,
         uiTimeoutMs
       )
@@ -1194,6 +1331,11 @@ export async function createDesktopScenario({
       })
       const memberLink = scoped(`[data-testid="cloud-task-activity-open-task-${memberMessageId}"]`)
       await control.command('scrollIntoView', scoped(`[data-testid="${memberCard}"]`))
+      assert.doesNotMatch(
+        await control.command('getText', scoped(`[data-testid="${memberCard}"]`)),
+        /开始处理/,
+        '成员任务卡应保留回复和任务入口，不重复显示启动文案'
+      )
       await control.command('clickWhenEnabled', memberLink, { timeoutMs: uiTimeoutMs })
       const memberPanel = scoped('[data-testid="work-item-task-chat-panel"]')
       await control.command('waitFor', `${memberPanel} [data-testid="message-assistant"]`, {
@@ -1261,6 +1403,73 @@ export async function createDesktopScenario({
       )
       await captureScreenshot(control, 'remote-group-coordinate-06-member-reply.png', 'body')
 
+      await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
+      const questionIssue = await createIssue(
+        control,
+        request,
+        project.id,
+        uiTimeoutMs,
+        '执行成员向用户提问后继续原派工'
+      )
+      pendingQuestion = blockingQuestion({
+        request,
+        projectId: project.id,
+        issueId: questionIssue.id,
+        memberId: collectorAgentId,
+        user: await request('/api/users/me'),
+      })
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
+      await pendingQuestion.verify(async (card, answer) => {
+        await control.command('waitFor', scoped(`[data-testid="${card}"]`), {
+          timeoutMs: uiTimeoutMs,
+        })
+        await replyToActivity(control, card, answer)
+      }, modelResponseTimeoutMs)
+      pendingQuestion = undefined
+      await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
+      const eventIssue = await createIssue(
+        control,
+        request,
+        project.id,
+        uiTimeoutMs,
+        '负责人事件唤醒与新讨论续办'
+      )
+      managerEvent = managerEventStory(project.id, eventIssue.id, reviewerAgentId)
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
+      await managerEvent.verify(
+        control, scoped, request, modelResponseTimeoutMs,
+        { backendUrl, authToken, projectId: String(project.id) }, group.leaderId
+      )
+      managerEvent = undefined
+      await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
+      const retryIssue = await createIssue(
+        control,
+        request,
+        project.id,
+        uiTimeoutMs,
+        '普通回复后继续派发验收'
+      )
+      managerEvent = commentDelegationStory(
+        project.id,
+        retryIssue.id,
+        collectorAgentId,
+        reviewerAgentId
+      )
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
+      await managerEvent.verify(
+        request,
+        async (card, text) => {
+          await control.command('waitFor', scoped(`[data-testid="${card}"]`), {
+            timeoutMs: uiTimeoutMs,
+          })
+          await replyToActivity(control, card, text)
+        },
+        modelResponseTimeoutMs
+      )
+      managerEvent = undefined
       await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
       await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
       const stopIssue = await createIssue(

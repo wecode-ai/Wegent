@@ -157,6 +157,76 @@ fn runtime_event_ownership_reader_observes_staged_snapshot_replacement() {
 }
 
 #[test]
+fn invalid_handoff_metadata_isolated_on_open_preserves_transcripts_and_blocks_export() {
+    let root = tempfile::tempdir().unwrap();
+    let index = root.path().join("index.json");
+    let path = root.path().join("tasks.sqlite");
+    let open = || RuntimeWorkStore::open_device(index.clone(), &path, true);
+    let store = open();
+    for id in ["broken", "healthy"] {
+        let mut task =
+            RuntimeTaskLink::new_pending_with_runtime(id.into(), String::new(), id.into(), "acp");
+        task.runtime_handle["messages"] = serde_json::json!([{"id":id,"content":id}]);
+        task.runtime_handle["userMessagePresentations"] =
+            serde_json::json!([{"clientUserMessageId":id,"content":id}]);
+        store.try_upsert_task(task).unwrap();
+    }
+    drop(store);
+    let db = TaskDatabase::open_migrated(&path).unwrap().unwrap();
+    let original: Vec<u8> = db
+        .connection
+        .query_row(
+            "SELECT metadata FROM runtime_work_tasks WHERE task_id='broken'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    db.connection
+        .execute_batch(
+            "UPDATE runtime_work_tasks SET metadata =
+            CAST(json_set(CAST(metadata AS TEXT), '$.handoff_count', -1) AS BLOB)
+            WHERE task_id='broken';",
+        )
+        .unwrap();
+    let reopened = open();
+    assert!(reopened.task_index_is_readable());
+    assert!(reopened.get_task("broken").is_none());
+    let replacement = RuntimeTaskLink::new_pending("broken".into(), String::new(), "New".into());
+    assert_eq!(
+        reopened.try_upsert_task(replacement).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    let healthy = reopened.get_task("healthy").unwrap();
+    assert_eq!(healthy.runtime_handle["messages"][0]["content"], "healthy");
+    reopened
+        .try_update_task("healthy", |task| task.title = "Saved".into())
+        .unwrap()
+        .unwrap();
+    let export = root.path().join("export.json");
+    assert!(db.export_legacy(&export).is_err());
+    assert!(!export.exists());
+    assert_eq!(
+        db.task("broken").err().unwrap().kind(),
+        io::ErrorKind::InvalidData
+    );
+    drop(reopened);
+    // Repair only the metadata and verify both sets of child rows survived.
+    db.connection
+        .execute(
+            "UPDATE runtime_work_tasks SET metadata=?1 WHERE task_id='broken'",
+            [original],
+        )
+        .unwrap();
+    let repaired = open();
+    assert_eq!(repaired.get_task("healthy").unwrap().title, "Saved");
+    let broken = repaired.get_task("broken").unwrap();
+    for key in ["messages", "userMessagePresentations"] {
+        assert_eq!(broken.runtime_handle[key][0]["content"], "broken");
+    }
+    db.export_legacy(&export).unwrap();
+}
+
+#[test]
 fn peers_apply_turn_rows_without_reading_retained_history() {
     let home = tempfile::tempdir().unwrap();
     let legacy = home.path().join("index.json");
@@ -167,17 +237,42 @@ fn peers_apply_turn_rows_without_reading_retained_history() {
     let old_message = serde_json::json!({"id":"old","content":"Retained turn"});
     let old_presentation =
         serde_json::json!({"clientUserMessageId":"old","content":"Retained overlay"});
+    task.runtime_handle["delegatedCiWait"] =
+        serde_json::json!({"scope":{"first":true,"second":true,"keep":true}});
+    task.runtime_handle["connectionEventSubscriptions"] = serde_json::json!([
+        {"subscription_key":"first","wait_for_event":true,"status":"armed"},
+        {"subscription_key":"second","wait_for_event":true,"status":"armed"},
+        {"subscription_key":"keep","wait_for_event":true,"status":"armed"}
+    ]);
     task.runtime_handle["messages"] = serde_json::json!([old_message]);
     task.runtime_handle["userMessagePresentations"] = serde_json::json!([old_presentation, {"clientUserMessageId":"active","content":"Original"}]);
     owner.try_upsert_task(task).unwrap();
     let peer = RuntimeWorkStore::open_device(legacy.clone(), &path, false);
-    let first_revision = peer.get_task("task").unwrap().snapshot_revision;
+    let original_revision = peer.get_task("task").unwrap().snapshot_revision;
     let sql = Connection::open(&path).unwrap();
     // Both stores have loaded these rows. Any reload of either old payload now fails to decode.
     sql.execute_batch(
         "UPDATE runtime_work_messages SET payload = x'00' WHERE task_id = 'task' AND ordinal = 0;
          UPDATE runtime_work_presentations SET payload = x'00' WHERE task_id = 'task' AND ordinal = 0;",
     ).unwrap();
+    // A wait-only change must leave the loaded transcript and its indexes intact.
+    let remove = |key: &str| {
+        assert!(owner
+            .remove_ci_wait("task", "scope", key, key, "keep")
+            .unwrap())
+    };
+    remove("first");
+    let retained = peer.get_task("task").unwrap();
+    let first_revision = retained.snapshot_revision;
+    assert_ne!(first_revision, original_revision);
+    assert!(retained.runtime_handle["delegatedCiWait"]["scope"]
+        .get("first")
+        .is_none());
+    assert_eq!(retained.runtime_handle["messages"][0], old_message);
+    assert_eq!(
+        retained.runtime_handle["userMessagePresentations"][0],
+        old_presentation
+    );
     let append = |id: &str, content: &str| {
         owner.record_shell_message(
             "task",
@@ -196,7 +291,13 @@ fn peers_apply_turn_rows_without_reading_retained_history() {
         .unwrap()
         .unwrap();
     append("latest", "Third turn").unwrap();
+    // A mixed batch needs both the new rows and the final wait projection.
+    remove("second");
     let synced = peer.get_task("task").unwrap();
+    assert_eq!(
+        synced.runtime_handle["delegatedCiWait"]["scope"],
+        serde_json::json!({"keep":true})
+    );
     assert_ne!(synced.snapshot_revision, first_revision);
     assert_eq!(
         synced.snapshot_revision,
@@ -256,7 +357,7 @@ fn peers_apply_turn_rows_without_reading_retained_history() {
     .unwrap();
     append("later", "After another turn").unwrap();
     owner
-        .try_update_task("task", |task| {
+        .try_update_task_with_transcript("task", |task| {
             let messages = task.runtime_handle["messages"].as_array_mut().unwrap();
             messages[0]["content"] = serde_json::json!("Revised turn");
             messages.truncate(1);
@@ -375,11 +476,15 @@ fn imports_the_old_file_then_commits_task_and_turn_rows_atomically() {
         "blocks":[{"rawInput":{"path":"must not be exported"}}]
     });
     let write = |operation, turn, terminal_status| IncrementalWrite {
+        handoff: None,
         turn: Some((operation, turn, &added)),
         revision: None,
         presentation: None,
         clear_messages: false,
+        allow_duplicate_message: false,
+        fallback_local_execution: None,
         role_receipt: None,
+        removed_workspaces: &[],
         terminal_status,
         changed: true,
     };
@@ -797,11 +902,15 @@ fn visible_transcript_positions_survive_revision_rollback_and_backfill() {
     let replacement = serde_json::json!({"id":"replacement-reply","role":"assistant","turnId":"replacement","content":"edited"});
     let user = serde_json::json!({"id":"replacement-user","role":"user","turnId":"replacement"});
     let write = |operation, turn, message, revision| IncrementalWrite {
+        handoff: None,
         turn: Some((operation, turn, message)),
         revision,
         presentation: None,
         clear_messages: false,
+        allow_duplicate_message: false,
+        fallback_local_execution: None,
         role_receipt: None,
+        removed_workspaces: &[],
         terminal_status: Some(PortableTurnStatus::Completed),
         changed: true,
     };
@@ -835,7 +944,9 @@ fn visible_transcript_positions_survive_revision_rollback_and_backfill() {
                 "replacement",
                 &replacement,
                 Some(TurnRevision {
+                    retired: None,
                     source_turn_id: "source",
+                    source_session_id: "original",
                     user: &user,
                 }),
             ),
@@ -959,4 +1070,39 @@ fn presentation_exceptions_backfill_and_follow_message_writes() {
     )
     .unwrap();
     assert_eq!(projections(&db), Some(vec![]));
+
+    let other = serde_json::json!({"clientUserMessageId":"other"});
+    let updated = serde_json::json!({"clientUserMessageId":"prompt","content":"Updated"});
+    write_presentations(&db.connection, "task", 1, &[other.clone(), updated.clone()]).unwrap();
+    insert_message(&db.connection, "task", 1, None, &legacy_message).unwrap();
+    insert_message(&db.connection, "task", 2, None, &other).unwrap();
+    assert_eq!(
+        projections(&db),
+        Some(vec![
+            serde_json::json!({"clientUserMessageId":"prompt","ensureVisible":false}),
+            updated,
+            other,
+        ])
+    );
+}
+
+#[test]
+fn upgrade_without_navigation_table_keeps_old_and_new_messages() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("tasks.sqlite");
+    let open = |fresh| RuntimeWorkStore::open_device(home.path().join("index.json"), &path, fresh);
+    let mut task =
+        RuntimeTaskLink::new_pending_with_runtime("task".into(), "".into(), "Task".into(), "acp");
+    let old = serde_json::json!({"id":"old","role":"assistant","content":"Earlier reply"});
+    task.runtime_handle["messages"] = serde_json::json!([old]);
+    open(true).try_upsert_task(task).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE runtime_work_message_navigation")
+        .unwrap();
+    let user = serde_json::json!({"id":"new","role":"user","content":"Continue"});
+    open(false)
+        .record_shell_message("task", "turn", Some(user.clone()), None, |_| {})
+        .unwrap();
+    let history = open(false).read_visible_messages_tail("task", 3).unwrap();
+    assert_eq!(history, [old, user]);
 }

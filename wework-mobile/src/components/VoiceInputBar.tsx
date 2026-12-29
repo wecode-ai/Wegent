@@ -1,11 +1,12 @@
+import { describeMobileError } from '@/domain/errorPresentation'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useEffect, useRef } from 'react'
 import { Animated, Easing, Pressable, StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 
+import { mobileTokens } from '@/mobileTokens'
 import type { ComposerVoiceState } from '@/hooks/useComposerVoiceInput'
 
-const voiceBlue = '#0a84ff'
 const voiceRed = '#ff3b30'
 
 interface VoiceInputBarProps {
@@ -42,11 +43,13 @@ export function VoiceInputBar({
   state,
 }: VoiceInputBarProps) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const muted = theme.dark ? '#8e8e93' : '#c7c7cc'
   const surfaceMuted = theme.dark ? '#2c2c2e' : '#f2f2f7'
   const strong = theme.colors.onSurface
 
   if (state === 'error') {
+    const { message } = describeMobileError(errorMessage)
     return (
       <View style={styles.bar} testID="composer-voice-bar">
         <Pressable
@@ -62,16 +65,15 @@ export function VoiceInputBar({
         >
           <Ionicons color={voiceRed} name="close" size={19} />
         </Pressable>
-        <View style={styles.errorSpacer} />
         <View pointerEvents="none" style={styles.errorLabelContainer}>
           <Text
-            accessibilityHint={errorMessage}
-            accessibilityLabel={`转文字出错。${errorMessage}`}
-            numberOfLines={1}
+            accessibilityLabel={`转文字出错。${message}`}
+            numberOfLines={2}
+            adjustsFontSizeToFit
             style={styles.errorText}
             testID="composer-voice-error"
           >
-            转文字出错
+            {message}
           </Text>
         </View>
         <Ionicons color={muted} name="mic-outline" size={21} />
@@ -81,12 +83,12 @@ export function VoiceInputBar({
           onPress={onRetry}
           style={({ pressed }) => [
             styles.sendButton,
-            { backgroundColor: voiceBlue },
+            { backgroundColor: tokens.primaryFill },
             pressed && styles.pressed,
           ]}
           testID="composer-voice-retry"
         >
-          <Ionicons color="#ffffff" name="refresh" size={20} />
+          <Ionicons color={tokens.primaryInk} name="refresh" size={20} />
         </Pressable>
       </View>
     )
@@ -138,13 +140,13 @@ export function VoiceInputBar({
         onPress={onSend}
         style={({ pressed }) => [
           styles.sendButton,
-          { backgroundColor: voiceBlue },
+          { backgroundColor: tokens.primaryFill },
           state === 'starting' && styles.stopping,
           pressed && styles.pressed,
         ]}
         testID="composer-voice-send"
       >
-        <Ionicons color="#ffffff" name="arrow-up" size={20} />
+        <Ionicons color={tokens.primaryInk} name="arrow-up" size={20} />
       </Pressable>
     </View>
   )
@@ -238,13 +240,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  errorSpacer: { flex: 1 },
   errorLabelContainer: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },

@@ -10,11 +10,18 @@
 //! message to the Wework Runtime rooms.
 mod assistant;
 mod automation;
+use crate::permissions::EntityResolvers;
+use crate::permissions::ResourceLookup;
 pub(crate) use automation::{BoardComment, board_comment, stage_board_comment, valid_board_source};
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 mod automation_journal;
 mod collaboration;
 mod delete;
-pub(crate) use collaboration::manager_session;
+pub(crate) use collaboration::{
+    MANAGER_TURN_LIMIT, ReplyRoute, manager_resume_id, manager_round_turn, manager_session,
+    next_manager,
+};
 mod external;
 mod mentions;
 mod push;
@@ -31,12 +38,13 @@ pub(crate) use repository::{change_recipients_for_item_on, project_access_detail
 use brz_http_server::StatusCode;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use wegent_identity::flexible_auth::DeferredFlexibleUser;
 use wegent_project_coordination::cloud_projects::members;
 use wegent_project_coordination::cloud_projects::{cloud_project_not_found, parse_project_id};
 use wegent_project_coordination::project_chat_message::{message_view, shared_message_payload};
 
-use self::push::publish_created_message;
+pub(crate) use self::push::publish_created_message;
 pub(crate) use self::repository::protect_runner_binding;
 use self::repository::{
     BareMessageRow, ExistingReply, active_task_bindings, advance_content_revision,
@@ -45,13 +53,19 @@ use self::repository::{
     message_metadata_publication, public_reply_key, reload_message_on, sha256_hex, update_item,
     user_name_on,
 };
+use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 
 /// Publish one persisted project chat message to the live project-chat rooms.
-pub(crate) async fn publish_project_message(state: &AppState, project_id: &str, message_id: &str) {
+pub(crate) async fn publish_project_message(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    socketio_redis: Option<&RedisService>,
+    project_id: &str,
+    message_id: &str,
+) {
     let row = match crate::socketio::project_chat_messages::load_message_by_message_id(
-        state, project_id, message_id,
+        mysql, project_id, message_id,
     )
     .await
     {
@@ -63,11 +77,7 @@ pub(crate) async fn publish_project_message(state: &AppState, project_id: &str, 
         }
     };
     let view = message_view(&row);
-    publish_created_message(
-        state.socketio_redis.as_ref().or(state.redis.as_ref()),
-        &shared_message_payload(&view),
-    )
-    .await;
+    publish_created_message(socketio_redis.or(redis), &shared_message_payload(&view)).await;
 }
 
 /// `StandInPublicReply` (`app/schemas/issue_activity_comment.py`).
@@ -125,6 +135,85 @@ struct ActivityCommentCreate {
     automation_source: Option<automation::AutomationPublicationSource>,
 }
 
+// MySQL TEXT limits bytes. Only automatic output can be shortened.
+pub(crate) const COMMENT_BYTES: usize = u16::MAX as usize;
+
+pub(crate) struct CommentBody<'a> {
+    original: &'a str,
+    normalized: &'a str,
+    pub text: Cow<'a, str>,
+    digest: Option<String>,
+    trimmed_digest: Option<String>,
+}
+
+impl<'a> CommentBody<'a> {
+    pub fn prepare(original: &'a str, automatic: bool) -> Result<Self, FastApiError> {
+        let normalized = original.trim();
+        let text = if automatic {
+            if normalized.is_empty() {
+                return Err(validation_error("body", "Empty automatic output"));
+            }
+            wegent_protocol::collaboration::activity_preview(normalized)
+        } else {
+            validate_content_size(original)?;
+            Cow::Borrowed(original)
+        };
+        let digest = (text != original).then(|| sha256_hex(original.as_bytes()));
+        let trimmed_digest =
+            (automatic && normalized.len() != original.len() && text != normalized)
+                .then(|| sha256_hex(normalized.as_bytes()));
+        Ok(Self {
+            original,
+            normalized,
+            text,
+            digest,
+            trimmed_digest,
+        })
+    }
+
+    // Decisions trim boundary whitespace. Public retries compare the entire
+    // request, but a repeated decision uses the normalized report identity.
+    fn decision_digest(&self) -> Option<&str> {
+        if self.original.len() != self.normalized.len() {
+            self.trimmed_digest.as_deref()
+        } else {
+            self.digest.as_deref()
+        }
+    }
+
+    pub fn record_digest(&self, metadata: &mut Value) {
+        if let Some(digest) = &self.digest {
+            metadata["collaboration_output_sha256"] = json!(digest);
+        }
+    }
+
+    pub fn decision(comment: &'a str, automatic: bool) -> Result<Self, FastApiError> {
+        let mut body = Self::prepare(comment, automatic && comment.len() > COMMENT_BYTES)?;
+        // A decision can fit in TEXT while its corresponding automatic
+        // output has already been shortened by the Executor.
+        if automatic
+            && body.digest.is_none()
+            && comment
+                .chars()
+                .nth(wegent_protocol::collaboration::ACTIVITY_PREVIEW_CHARS)
+                .is_some()
+        {
+            body.digest = Some(sha256_hex(comment.as_bytes()));
+        }
+        Ok(body)
+    }
+}
+
+fn validate_content_size(body: &str) -> Result<(), FastApiError> {
+    if body.len() > COMMENT_BYTES {
+        return Err(FastApiError::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Issue comment exceeds 65535 UTF-8 bytes. Shorten the comment or attach the report.",
+        ));
+    }
+    Ok(())
+}
+
 impl ActivityCommentCreate {
     fn validate(&mut self) -> Result<(), FastApiError> {
         if self.body.is_empty() {
@@ -132,6 +221,9 @@ impl ActivityCommentCreate {
                 "body",
                 "String should have at least 1 character",
             ));
+        }
+        if self.collaboration.is_none() {
+            validate_content_size(&self.body)?;
         }
         if let Some(value) = &self.client_message_id {
             bounded(value, 1, 64, "client_message_id")?;
@@ -262,25 +354,59 @@ fn decode_body(body: Value) -> Result<ActivityCommentCreate, FastApiError> {
 
 /// `POST /api/v1/cloud-projects/{project_id}/loop-items/{item_id}/activity-comments`.
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/loop-items/:item_id/activity-comments")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn add_activity_comment(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
     #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     project_id: &str,
     item_id: &str,
     #[auth] current_user: DeferredFlexibleUser,
+    #[header("authorization")] header: Option<&str>,
     body: Value,
 ) -> Result<Value, FastApiError> {
     let mut input = decode_body(body)?;
     input.validate()?;
     if input.collaboration.is_some() {
-        return collaboration::publish(state, &http, project_id, item_id, current_user, &input)
-            .await;
+        return collaboration::publish(
+            ResourceLookup {
+                mysql,
+                redis: redis.as_ref(),
+                entity_resolvers: resolvers,
+            },
+            auth_config,
+            socketio_redis.as_ref(),
+            &http,
+            project_id,
+            item_id,
+            current_user,
+            header,
+            &input,
+        )
+        .await;
     }
     let Some(identity) = input.stand_in.as_ref() else {
-        return automation::publish(state, &http, project_id, item_id, current_user, &input).await;
+        return automation::publish(
+            mysql,
+            redis.as_ref(),
+            socketio_redis.as_ref(),
+            auth_config,
+            &http,
+            project_id,
+            item_id,
+            current_user,
+            &input,
+        )
+        .await;
     };
     publish_stand_in_reply(
-        state,
+        mysql,
+        redis.as_ref(),
+        socketio_redis.as_ref(),
+        auth_config,
         &http,
         project_id,
         item_id,
@@ -299,8 +425,12 @@ enum Saved {
 }
 
 /// `publish_stand_in_reply` plus the HTTP comment projection and pushes.
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 async fn publish_stand_in_reply(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    socketio_redis: Option<&RedisService>,
+    auth: &AuthConfig,
     http: &brz_http::RequestHttp<'_>,
     project_id: &str,
     item_id: &str,
@@ -315,10 +445,10 @@ async fn publish_stand_in_reply(
         item_id,
         project_number,
     };
-    let outcome = write::persist!(&state.mysql, principal, async |transaction, user| {
+    let outcome = write::persist!(mysql, principal, async |transaction, user| {
         let user_id = user.id;
         let access =
-            automation::authorize_scope_on(transaction, &scope, user, (state, http)).await??;
+            automation::authorize_scope_on(transaction, &scope, user, (auth, http)).await??;
         let project_context = match access.project {
             Some(project) => project,
             // An explicit invitation gives access to this Issue only. Load the
@@ -574,11 +704,13 @@ async fn publish_stand_in_reply(
         Ok(Saved::Inserted { id: inserted })
     })
     .await?;
-    finish_publication(state, item_id, outcome).await
+    finish_publication(mysql, redis, socketio_redis, item_id, outcome).await
 }
 
 async fn finish_publication(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    socketio_redis: Option<&RedisService>,
     item_id: &str,
     saved: Saved,
 ) -> Result<Value, FastApiError> {
@@ -590,8 +722,7 @@ async fn finish_publication(
     // `_commit`'s post-commit session and the message refresh are one
     // read-only transaction on one connection (the recorded
     // 2926632..2926880 stream); the Runtime pushes run before it ends.
-    let view = state
-        .mysql
+    let view = mysql
         .with_transaction(async |transaction| {
             let recipients = if inserted {
                 let mut query = &mut *transaction;
@@ -607,7 +738,7 @@ async fn finish_publication(
                 let mut reload = std::pin::pin!(reload_message_on(&mut query, id));
                 let initial = futures_util::poll!(reload.as_mut());
                 if let Some(recipients) = recipients {
-                    queue_item_changes(state.redis.clone(), item_id, recipients, "project_chat");
+                    queue_item_changes(redis.cloned(), item_id, recipients, "project_chat");
                 }
                 match initial {
                     std::task::Poll::Ready(row) => row?,
@@ -639,11 +770,7 @@ async fn finish_publication(
                 None => None,
             };
             let view = comment_view_from(&row, actor_id, actor_name);
-            publish_created_message(
-                state.socketio_redis.as_ref().or(state.redis.as_ref()),
-                &view,
-            )
-            .await;
+            publish_created_message(socketio_redis.or(redis), &view).await;
             Ok(view)
         })
         .await
@@ -765,135 +892,4 @@ fn internal_detail() -> FastApiError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::repository::{mysql_literal, public_reply_key, sha256_hex};
-    use super::*;
-
-    #[test]
-    fn activity_comment_route_is_registered() {
-        const PATH: &str =
-            "/api/v1/cloud-projects/:project_id/loop-items/:item_id/activity-comments";
-        // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
-        const GET: u16 = 1 << 1;
-        const POST: u16 = 1 << 5;
-
-        let registered = brz_http_server::__private::inventory::iter::<
-            crate::__http_registry_http_apis::Entry,
-        >()
-        .flat_map(|entry| (entry.0.routes)())
-        .filter(|route| route.path == PATH)
-        .fold(0, |methods, route| methods | route.methods);
-        assert_eq!(registered & (GET | POST), GET | POST);
-        assert!(
-            brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>(
-            )
-            .flat_map(|entry| (entry.0.routes)())
-            .any(|route| route.path == format!("{PATH}/:message_id") && route.methods & 1 != 0)
-        );
-    }
-
-    #[test]
-    fn stand_in_rejects_null_policy_and_malformed_mentions() {
-        let payload = json!({"body":"text","stand_in":{
-            "device_id":"d","task_id":"t","role_id":"r","role_name":"name","message_id":"m"
-        }});
-        assert!(decode_body(payload.clone()).unwrap().validate().is_ok());
-        for key in ["status", "publish_policy"] {
-            let mut input = payload.clone();
-            input["stand_in"][key] = Value::Null;
-            assert!(decode_body(input).is_err());
-        }
-        let mut input = payload;
-        input["mentions"] = json!([{"type":"user","id":"1"}]);
-        assert!(decode_body(input).unwrap().validate().is_err());
-    }
-
-    #[test]
-    fn stand_in_identities_match_the_recorded_reply() {
-        let project = "5049883596412196850";
-        let item = "WEWORK116DFF-88";
-        let device = "0794cef0-5a69-4bc8-817e-2eee56efc01f";
-        let task =
-            "stand-in-issue-3ac1bc059859137f38bad976c977d8efa5ea3e3228f9faf61ccaf73ef58e8b95";
-        let message = "1f16d6c82434ff4d91be0eaf260e6bbf1681273a886c2f518fb3e24c73893466";
-        assert_eq!(
-            format!("stand-in:86:{}", sha256_hex(b"@primary")),
-            "stand-in:86:364e7a1ad564dfe15b0d8650601064dca679e5fba89087a183ea1d57b409ae7d"
-        );
-        assert_eq!(
-            public_reply_key(project, item, device, task, message),
-            "b2773d59596f8d1951711d3d6313e69c7cfa18906695be712b8a59a9d36f2747"
-        );
-    }
-
-    #[test]
-    fn mysql_literal_matches_pymysql_escaping() {
-        assert_eq!(
-            mysql_literal("{\"summary\": \"\\u6211\", \"quote\": \"'\"}"),
-            "'{\\\"summary\\\": \\\"\\\\u6211\\\", \\\"quote\\\": \\\"\\'\\\"}'"
-        );
-    }
-
-    #[test]
-    fn comment_response_matches_the_recorded_projection() {
-        let view = json!({
-            "messageId": "c45f57ba-1e9f-48f7-9c77-5920f3dd926c",
-            "content": "body",
-            "sender": {"type": "agent", "id": "stand-in:86:abc", "name": "我的助理"},
-            "sequenceNumber": 5582,
-            "replyToMessageId": null,
-            "rootMessageId": "c45f57ba-1e9f-48f7-9c77-5920f3dd926c",
-            "metadata": {"execution_dispatch": "comment_only"},
-            "actorUserId": "86",
-            "actorDisplayName": "hongyu9",
-            "generationSource": "ai",
-            "publicationSource": "ai",
-            "confirmationState": "pending",
-            "traceRef": "c4e39dcdd68087a1422669d2a3a30ee22a1dcbae8aeb50ab3043e182e9045051",
-            "traceState": "restricted",
-            "createdAt": "2026-12-04T03:35:06+00:00",
-            "updatedAt": "2026-12-04T03:35:06+00:00",
-        });
-        assert_eq!(
-            activity_comment_response(&view),
-            json!({
-                "id": "c45f57ba-1e9f-48f7-9c77-5920f3dd926c",
-                "body": "body",
-                "author": "我的助理",
-                "web_url": null,
-                "created_at": "2026-12-04T03:35:06Z",
-                "updated_at": "2026-12-04T03:35:06Z",
-                "sequence_number": 5582,
-                "reply_to_comment_id": null,
-                "root_comment_id": "c45f57ba-1e9f-48f7-9c77-5920f3dd926c",
-                "mentions": [],
-                "stand_in_reply_to": null,
-                "actor_user_id": "86",
-                "actor_display_name": "hongyu9",
-                "generation_source": "ai",
-                "publication_source": "ai",
-                "confirmation_state": "pending",
-                "trace_ref": "c4e39dcdd68087a1422669d2a3a30ee22a1dcbae8aeb50ab3043e182e9045051",
-                "trace_state": "restricted",
-            })
-        );
-    }
-
-    #[test]
-    fn response_timestamps_use_pydantic_utc_rfc3339() {
-        for (source, expected) in [
-            ("2026-12-04T03:35:06+00:00", "2026-12-04T03:35:06Z"),
-            (
-                "2026-12-04T03:35:06.120000+00:00",
-                "2026-12-04T03:35:06.120Z",
-            ),
-            (
-                "2026-12-04T03:35:06.123456+00:00",
-                "2026-12-04T03:35:06.123456Z",
-            ),
-            ("2026-12-04T03:35:06+05:30", "2026-12-04T03:35:06+05:30"),
-        ] {
-            assert_eq!(utc_rfc3339_z(&json!(source)), json!(expected));
-        }
-    }
-}
+mod tests;

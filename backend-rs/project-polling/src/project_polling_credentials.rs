@@ -64,62 +64,8 @@ pub(super) async fn resolve(state: &PollingState<'_>, hook: &Node) -> Result<Str
 }
 
 pub(super) fn provider_token(key: &str, source: &str, config: &Value) -> Result<String> {
-    let credential = &config["credential"];
-    if !credential.is_object() {
-        return Err(PollError::disabled(
-            "Project provider credential is not configured",
-        ));
-    }
-    let token = if credential["version"] == 1 && credential["algorithm"] == "aes-256-cbc" {
-        let ciphertext = text(&credential["ciphertext"]);
-        if ciphertext.is_empty() {
-            return Err(PollError::disabled(
-                "provider credential ciphertext is required",
-            ));
-        }
-        let token =
-            wegent_identity::sensitive_data::decrypt_sensitive_data(ciphertext).map_err(|_| {
-                PollError::disabled(
-                    "legacy provider credentials require GIT_TOKEN_AES_KEY and GIT_TOKEN_AES_IV",
-                )
-            })?;
-        if token.is_empty() || token == ciphertext {
-            return Err(PollError::disabled("provider credential decryption failed"));
-        }
-        token
-    } else {
-        let credential: wegent_project_coordination::board_snapshot::external_provider::ProviderCredential =
-            serde_json::from_value(credential.clone())
-                .map_err(|_| PollError::disabled("unsupported provider credential format"))?;
-        let domain = text(&config["domain"]);
-        let domain = if domain.is_empty() {
-            if source == "github" {
-                "github.com"
-            } else {
-                "gitlab.com"
-            }
-        } else {
-            domain
-        };
-        let expected = format!("{source}:{domain}:{}", text(&config["repository"]));
-        if credential.context != expected {
-            return Err(PollError::disabled(
-                "provider credential context does not match project",
-            ));
-        }
-        wegent_project_coordination::board_snapshot::external_provider::decrypt_provider_token(
-            key,
-            &credential,
-        )
-        .map_err(PollError::disabled)?
-    };
-    if token.is_empty() {
-        Err(PollError::disabled(
-            "Project provider credential is not configured",
-        ))
-    } else {
-        Ok(token)
-    }
+    wegent_project_coordination::polling_provider_token(key, source, config)
+        .map_err(PollError::disabled)
 }
 
 pub(super) fn host(instance: &str, source: &str) -> String {

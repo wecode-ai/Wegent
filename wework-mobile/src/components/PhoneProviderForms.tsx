@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { StyleSheet, Switch, TextInput, View } from 'react-native'
-import { Text, useTheme } from 'react-native-paper'
+import Ionicons from '@expo/vector-icons/Ionicons'
+import { AppState, Pressable, Switch, View } from 'react-native'
+import { Text } from 'react-native-paper'
 import { useNavigation, usePreventRemove } from '@react-navigation/native'
 import {
   phoneModelProviders,
@@ -10,7 +11,7 @@ import {
 import { phoneLocalModels } from '@/services/phoneLocalModels'
 import type { LocalRuntime } from '@/services/localRuntime'
 import { confirmNativeAction, showErrorAlert } from '@/services/errorAlerts'
-import { SettingsAction, settingsStyles } from './SettingsScreen'
+import { Action, Divider, Field, Group, Segment, styles, useLocalColors } from './LocalSettingsUI'
 
 export function ProviderField({
   id,
@@ -18,6 +19,7 @@ export function ProviderField({
   value,
   onChange,
   secure,
+  visibilityID,
   placeholder,
   disabled,
   numeric,
@@ -28,34 +30,51 @@ export function ProviderField({
   value: string
   onChange: (value: string) => void
   secure?: boolean
+  visibilityID?: string
   placeholder?: string
   disabled?: boolean
   numeric?: boolean
   multiline?: boolean
 }) {
-  const theme = useTheme()
+  const [visible, reveal] = useState(false)
+  useEffect(() => {
+    if (!visible) return
+    const subscription = AppState.addEventListener('change', s => {
+      if (s !== 'active') reveal(false)
+    })
+    return () => subscription.remove()
+  }, [visible])
   return (
-    <View style={settingsStyles.field}>
-      <Text variant="labelLarge">{label}</Text>
-      <TextInput
-        testID={id}
-        accessibilityLabel={label}
+    <Group title={label}>
+      <Field
+        id={id}
+        label={label}
         value={value}
         onChangeText={onChange}
-        secureTextEntry={secure}
+        secureTextEntry={secure && !visible}
         placeholder={placeholder}
         editable={!disabled}
         multiline={multiline}
-        autoCapitalize="none"
-        autoCorrect={false}
-        keyboardType={numeric ? 'number-pad' : 'default'}
-        placeholderTextColor={theme.colors.onSurfaceVariant}
-        style={[
-          styles.input,
-          { color: theme.colors.onSurface, backgroundColor: theme.colors.surfaceVariant },
-        ]}
+        keyboardType={
+          numeric
+            ? 'number-pad'
+            : id.endsWith('base-url') || id.endsWith('baseUrl')
+              ? 'url'
+              : 'default'
+        }
+        after={
+          secure &&
+          !!value && (
+            <Action
+              id={visibilityID ?? id + '-visibility'}
+              icon={visible ? 'eye-off-outline' : 'eye-outline'}
+              label={visible ? '隐藏密钥' : '显示密钥'}
+              onPress={() => reveal(!visible)}
+            />
+          )
+        }
       />
-    </View>
+    </Group>
   )
 }
 
@@ -73,8 +92,10 @@ export function ProviderToggle({
   disabled?: boolean
 }) {
   return (
-    <View style={styles.toggle}>
-      <Text style={styles.label}>{label}</Text>
+    <View style={styles.row}>
+      <Text variant="bodyLarge" style={styles.copy}>
+        {label}
+      </Text>
       <Switch
         testID={id}
         accessibilityLabel={label}
@@ -100,21 +121,91 @@ export function ProviderChoices<T extends string>({
   onChange: (value: T) => void
   disabled?: boolean
 }) {
-  return (
-    <View style={settingsStyles.field}>
-      <Text variant="labelLarge">{label}</Text>
-      <View style={styles.choices}>
-        {choices.map(choice => (
-          <SettingsAction
-            key={choice.value}
-            testID={`${id}-${choice.value}`}
-            secondary={value !== choice.value}
-            disabled={disabled}
-            onPress={() => onChange(choice.value)}
-          >{`${value === choice.value ? '✓ ' : ''}${choice.label}`}</SettingsAction>
-        ))}
+  const c = useLocalColors()
+  if (
+    choices.length > 1 &&
+    choices.length <= 3 &&
+    choices.every(item => item.label.length <= 7) &&
+    id !== 'local-model-vision'
+  ) {
+    return (
+      <View style={{ gap: 9 }}>
+        <Text variant="titleSmall" style={{ color: c.muted, paddingHorizontal: 18 }}>
+          {label}
+        </Text>
+        <Segment
+          id={id}
+          items={choices.map(choice => choice.value)}
+          labels={
+            Object.fromEntries(choices.map(choice => [choice.value, choice.label])) as Record<
+              T,
+              string
+            >
+          }
+          value={value}
+          onChange={onChange}
+          disabled={disabled}
+        />
       </View>
-    </View>
+    )
+  }
+  return (
+    <Group title={label}>
+      {choices.map((choice, index) => (
+        <View key={choice.value}>
+          {index > 0 && <Divider />}
+          <Pressable
+            testID={id + '-' + choice.value}
+            disabled={disabled}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: value === choice.value, disabled }}
+            style={styles.row}
+            onPress={() => onChange(choice.value)}
+          >
+            <Text style={styles.copy} variant="bodyLarge">
+              {choice.label}
+            </Text>
+            {value === choice.value && <Ionicons name="checkmark" size={22} color={c.link} />}
+          </Pressable>
+        </View>
+      ))}
+    </Group>
+  )
+}
+
+export const protocolOptions = [
+  { value: 'openai-responses', label: 'Responses API' },
+  { value: 'openai-chat-completions', label: 'Chat Completions' },
+  { value: 'anthropic-messages', label: 'Anthropic Messages' },
+] as const
+
+export function AdvancedRow({
+  id,
+  label,
+  expanded,
+  onToggle,
+}: {
+  id: string
+  label: string
+  expanded: boolean
+  onToggle: () => void
+}) {
+  const c = useLocalColors()
+  return (
+    <Group>
+      <Pressable
+        testID={id}
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        onPress={onToggle}
+        style={styles.row}
+      >
+        <Text variant="bodyLarge" style={styles.copy}>
+          {label}
+        </Text>
+        <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} color={c.muted} size={18} />
+      </Pressable>
+    </Group>
   )
 }
 
@@ -222,16 +313,3 @@ export function useProviderDraftGuard(dirty: boolean, busy: boolean, onBack: () 
   }, [finished, onBack])
   return () => setFinished(true)
 }
-
-const styles = StyleSheet.create({
-  input: {
-    minHeight: 52,
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontSize: 16,
-  },
-  toggle: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  label: { flex: 1 },
-  choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-})

@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { sendPrompt, verifyUserMessageNavigation } from './conversation-navigation.mjs'
 import {
+  CLOUD_ONLY,
   DEFAULT_STEP_TIMEOUT_MS,
   MODEL_REQUEST_TIMEOUT_MS,
   WORKBENCH_READY_TIMEOUT_MS,
+  shouldRunDesktopCheckpoint,
 } from './shared.mjs'
 import { waitForTaskRowByText } from './task-state-flows.mjs'
 import { waitForValue } from './wait.mjs'
@@ -15,10 +17,49 @@ import {
 
 const TASK_ROW_PREFIX = 'runtime-local-task-row-'
 
+async function verifyProjectAppearancePicker(control, projectRowSelector, timeoutMs) {
+  const picker = '[data-testid="project-appearance-picker"]'
+  const changeColor = '[data-testid^="change-project-appearance-"]'
+  const projectMenu = `${projectRowSelector} [data-testid^="project-menu-"]`
+  await control.command('hover', projectRowSelector)
+  await control.command('clickWhenEnabled', projectMenu, { visible: true, timeoutMs })
+  await control.command('waitFor', changeColor, { visible: true, timeoutMs })
+  await control.command('nativePress', changeColor, { key: 'Enter' })
+  await control.command('waitFor', picker, { visible: true, timeoutMs })
+  await control.command('waitFor', changeColor, { visible: false, timeoutMs })
+  assert.equal(
+    await control.command('getActiveElementTestId', 'body'),
+    'project-appearance-picker',
+    'Opening project color selection must keep focus in the fan picker after the menu closes'
+  )
+  assert.equal(
+    Number(await control.command('getElementCount', `${projectRowSelector} ${picker}`)),
+    1,
+    'The project appearance picker must render through the project row portal'
+  )
+  await control.command('nativePress', picker, { key: 'ArrowRight' })
+  assert.equal(
+    await control.command('getActiveElementTestId', 'body'),
+    'project-appearance-swatch-blue',
+    'The first forward arrow key must focus the first color swatch'
+  )
+  await control.command('nativePress', picker, { key: 'ArrowUp' })
+  assert.equal(
+    await control.command('getActiveElementTestId', 'body'),
+    'project-appearance-swatch-none',
+    'The first backward arrow key must focus the last appearance option'
+  )
+  await control.command('nativePress', picker, { key: 'Escape' })
+  await control.command('waitFor', picker, { visible: false, timeoutMs })
+}
+
 export async function openProjectConversation(
   control,
   { projectRowSelector, composerSelector, stableMs }
 ) {
+  if (!CLOUD_ONLY && shouldRunDesktopCheckpoint('core-task-flow')) {
+    await verifyProjectAppearancePicker(control, projectRowSelector, DEFAULT_STEP_TIMEOUT_MS)
+  }
   await control.command(
     'clickWhenEnabled',
     `${projectRowSelector} [data-testid="project-new-conversation-button"]`
@@ -50,7 +91,8 @@ export async function submitProjectConversation(
   const existingRows = new Set(JSON.parse(await control.command('snapshot', 'body')).testIds)
   control.setScenario(scenario)
   const targetCount = (control.scenarioRequests.get(scenario)?.length ?? 0) + expectedRequests
-  const waitForModel = () => control.awaitScenarioRequestCount(scenario, targetCount, modelTimeoutMs)
+  const waitForModel = () =>
+    control.awaitScenarioRequestCount(scenario, targetCount, modelTimeoutMs)
   let request
   if (scenario === 'cloud_initial') {
     await sendPrompt(control, composerSelector, prompt)

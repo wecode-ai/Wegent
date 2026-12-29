@@ -615,7 +615,15 @@ async fn app_remote_task_consent_is_enforced_at_network_dispatch_and_event_forwa
         runner.client.runtime_features()["remoteTaskAccess"]["enabled"],
         true
     );
+    // A queued icon must be authorized when it can actually start reading.
+    let icon = "runtime.composer.plugin_image.read";
+    let first = SocketResponseEncoder::acquire(icon).await.unwrap();
+    let second = SocketResponseEncoder::acquire(icon).await.unwrap();
+    let mut queued = network(json!({"method": icon}));
+    assert!(futures_util::poll!(queued.as_mut()).is_pending());
     access.update(json!({"enabled": false})).unwrap();
+    drop((first, second));
+    assert_eq!(queued.await.unwrap()["code"], "remote_control_disabled");
     assert_eq!(
         network(request).await.unwrap()["code"],
         "remote_control_disabled"
@@ -761,10 +769,7 @@ fn initial_backend_registration_is_visible_to_app_ipc_plugin_requests() {
     let home = tempfile::tempdir().unwrap();
     let previous_home = env::var_os("WEGENT_EXECUTOR_HOME");
     env::set_var("WEGENT_EXECUTOR_HOME", home.path());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     let (registration, description, plugin_route, rejected_profile, shutdown) =
         runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,3 +1,4 @@
+import { workspaceTabSettings } from './workspaceTabSettings'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { createWorkspaceMenuService, type WorkspaceMenuInput } from './workspaceMenuService'
 import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
@@ -22,7 +23,10 @@ vi.mock('@/api/dsh/desktopHost', () => ({
   subscribeDesktopHostEvents: mocks.subscribe,
   invokeDesktopHost: mocks.invoke,
 }))
-vi.mock('@/lib/runtime-environment', () => ({ getDesktopWindowLabel: () => 'workspace-one' }))
+vi.mock('@/lib/runtime-environment', () => ({
+  isElectronRuntime: () => true,
+  getDesktopWindowLabel: () => 'workspace-one',
+}))
 vi.mock('@/lib/navigation', () => ({
   navigateTo: mocks.navigate,
   isSettingsRoute: (path: string) => path === '/settings' || path.startsWith('/settings/'),
@@ -260,4 +264,21 @@ describe('application menu workspace actions', () => {
     view.unmount()
     expect(unlisten).toHaveBeenCalledOnce()
   })
+})
+
+test('only main window tabs can be selected for startup', () => {
+  const { context } = setup()
+  const tabPreferences = {
+    fixedWorkspaceTabs: [
+      { id: 'other', kind: 'task', windowLabel: 'workspace-other' },
+      { id: 'active', kind: 'task' },
+    ],
+    startupWorkspaceTabId: 'other',
+  }
+  const read = (target: string, patch?: Record<string, unknown>) =>
+    workspaceTabSettings({ target, patch, tabPreferences }, () => context)
+  expect(read('other').settings.startup).toBe(false)
+  expect(read('active').settings.startup).toBe(true)
+  expect(() => read('other', { startup: true })).toThrow('Invalid tab')
+  expect(read('active', { startup: true }).edit?.startupWorkspaceTabId).toBe('active')
 })

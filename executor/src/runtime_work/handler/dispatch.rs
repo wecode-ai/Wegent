@@ -25,11 +25,11 @@ impl Drop for AbortDispatch {
 
 // Poll native admission on its own stack, outside the coordinator or MCP
 // request. Dropping the caller must also cancel the pending admission.
-pub(super) async fn isolated_admission<Fut>(
+pub(super) async fn isolated_admission<T: Send + 'static, Fut>(
     admission: impl FnOnce() -> Fut + Send,
-) -> Result<Value, AppIpcError>
+) -> Result<T, AppIpcError>
 where
-    Fut: Future<Output = Result<Value, AppIpcError>> + Send + 'static,
+    Fut: Future<Output = Result<T, AppIpcError>> + Send + 'static,
 {
     let dispatch = tokio::spawn(boxed_rpc(admission));
     let _abort_on_drop = AbortDispatch(dispatch.abort_handle());
@@ -323,6 +323,17 @@ impl RuntimeWorkRpcHandler {
                     .await
                 }
             }),
+            "runtime.connections.managedPackages" => {
+                boxed_rpc(move || async move { self.managed_connection_packages(payload).await })
+            }
+            "runtime.connections.cliAction" => boxed_rpc(move || async move {
+                super::super::connection_action_lease::handle_cli_action(
+                    payload,
+                    self.managed_connection_scope(),
+                    super::super::connection_host::declared_action_tool,
+                )
+                .await
+            }),
             "runtime.connections.cli" => boxed_rpc(move || async move {
                 {
                     let provider = string_field(&payload, "providerId")
@@ -397,6 +408,9 @@ impl RuntimeWorkRpcHandler {
             "runtime.tasks.inspect_live_diagnostics" => {
                 boxed_rpc(move || async move { self.inspect_live_conversation(&payload).await })
             }
+            "runtime.diagnostics.tail_logs" => {
+                boxed_rpc(move || async move { self.tail_diagnostics_logs(&payload).await })
+            }
             "runtime.tasks.running_count" => {
                 boxed_rpc(move || async move { Ok(self.running_task_count()) })
             }
@@ -463,9 +477,6 @@ impl RuntimeWorkRpcHandler {
             }
             "runtime.tasks.interrupt_and_send" => {
                 boxed_rpc(move || async move { self.interrupt_and_send(payload).await })
-            }
-            "runtime.tasks.rollback" => {
-                boxed_rpc(move || async move { self.rollback_task(payload).await })
             }
             "runtime.tasks.guidance" => boxed_rpc(move || async move {
                 self.send_guidance_with_context(payload, None, true).await
@@ -546,11 +557,17 @@ impl RuntimeWorkRpcHandler {
             "runtime.tasks.supervisor.clear" => {
                 boxed_rpc(move || async move { self.clear_task_supervisor(payload).await })
             }
-            "runtime.tasks.supervisor.run_now" => {
+            "runtime.tasks.supervisor.run_now" | "runtime.tasks.supervisor.review_now" => {
                 boxed_rpc(move || async move { self.run_task_supervisor_now(payload).await })
             }
             "runtime.tasks.supervisor.resolve" => {
                 boxed_rpc(move || async move { self.resolve_task_supervisor(payload).await })
+            }
+            "runtime.tasks.handoff.segments" => {
+                boxed_rpc(move || async move { self.list_handoff_segments(payload).await })
+            }
+            "runtime.tasks.handoff.retry" => {
+                boxed_rpc(move || async move { self.retry_handoff_segment(payload).await })
             }
             "runtime.keybindings.get" => {
                 boxed_rpc(move || async move { self.get_keybindings().await })
@@ -604,6 +621,9 @@ impl RuntimeWorkRpcHandler {
                     return Ok(self.runner_catalog_available_runtimes().await);
                 }
                 if payload["inventoryOnly"] == true {
+                    if payload["billingOnly"] == true {
+                        return super::acp_providers::app_key::billing_snapshot().await;
+                    }
                     return self.runner_catalog_inventory().await;
                 }
                 if payload["backendReport"] == true {
@@ -838,6 +858,9 @@ impl RuntimeWorkRpcHandler {
             "runtime.workspaces.open" => {
                 boxed_rpc(move || async move { self.open_workspace(payload).await })
             }
+            "runtime.projects.browse_directories" => {
+                boxed_rpc(move || async move { self.browse_project_directories(payload).await })
+            }
             "runtime.projects.upsert_local" => {
                 boxed_rpc(move || async move { self.upsert_local_project(payload).await })
             }
@@ -849,6 +872,9 @@ impl RuntimeWorkRpcHandler {
             }
             "runtime.composer.catalog.read" => {
                 boxed_rpc(move || async move { self.read_composer_catalog(payload).await })
+            }
+            "runtime.composer.plugin_image.read" => {
+                boxed_rpc(move || async move { self.read_composer_plugin_image(payload).await })
             }
             "runtime.workspace.search" => {
                 boxed_rpc(move || async move { self.search_workspace(payload).await })

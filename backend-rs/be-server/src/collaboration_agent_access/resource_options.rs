@@ -3,14 +3,15 @@
 
 //! Offer inventory is evaluated for the grantor, never the recipient.
 use super::{
-    AppState, FastApiError, FromMysqlRow, Query, Serialize, SessionUser, internal_error,
-    owns_agent, resource_grants::BINDING,
+    FastApiError, FromMysqlRow, Query, Serialize, SessionUser, internal_error, owns_agent,
+    resource_grants::BINDING,
 };
 use crate::loop_item_executions::agent_offer::PROJECT_SCOPE;
 use crate::{
     cloud_projects::collaboration_access::access_sql_for_project_ids,
     loop_item_executions::agent_offer::resource_scope_sql,
 };
+use brz_mysql::MysqlService;
 use brz_mysql::MysqlTransaction;
 use serde::Deserialize;
 
@@ -38,21 +39,21 @@ struct DraftScope {
     api_log = false
 )]
 async fn resource_options(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     team_id: i64,
 ) -> Result<Options, FastApiError> {
-    load_options(state, user, Some(team_id), "default").await
+    load_options(mysql, user, Some(team_id), "default").await
 }
 
 #[brz_http_server::get("/api/v1/collaboration-agents/resource-options", api_log = false)]
 async fn draft_options(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     query: Query<DraftScope>,
 ) -> Result<Options, FastApiError> {
     load_options(
-        state,
+        mysql,
         user,
         None,
         query.0.namespace.as_deref().unwrap_or("default"),
@@ -61,13 +62,12 @@ async fn draft_options(
 }
 
 async fn load_options(
-    state: &AppState,
+    mysql: &MysqlService,
     user: SessionUser,
     team_id: Option<i64>,
     draft_namespace: &str,
 ) -> Result<Options, FastApiError> {
-    state
-        .mysql
+    mysql
         .with_transaction(async |tx| {
             let namespace = if let Some(id) = team_id {
                 let Some((ns,)): Option<(String,)> = tx
@@ -136,12 +136,11 @@ struct ProjectOptions {
     api_log = false
 )]
 async fn project_options(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     team_id: i64,
 ) -> Result<ProjectOptions, FastApiError> {
-    state
-        .mysql
+    mysql
         .with_transaction(async |tx| {
             if !owns_agent(tx, team_id, user.id, false).await? {
                 return Ok(Err(FastApiError::not_found("Agent not found")));
@@ -201,10 +200,10 @@ async fn project_options(
         .map_err(internal_error)?
 }
 #[cfg(test)]
-pub(super) async fn verify(state: &AppState) -> anyhow::Result<()> {
+pub(super) async fn verify(state: &crate::AppState) -> anyhow::Result<()> {
     use super::tests::session;
     let draft = draft_options(
-        state,
+        &state.mysql,
         session(state, "qa-owner").await,
         Query(DraftScope::default()),
     )
@@ -213,7 +212,7 @@ pub(super) async fn verify(state: &AppState) -> anyhow::Result<()> {
     assert!(draft.devices.iter().any(|d| d.id == "4501"));
     assert!(draft.models.iter().any(|m| m.id == "4502"));
     let observer = draft_options(
-        state,
+        &state.mysql,
         session(state, "qa-observer").await,
         Query(DraftScope::default()),
     )
@@ -221,7 +220,8 @@ pub(super) async fn verify(state: &AppState) -> anyhow::Result<()> {
     .unwrap();
     assert!(!observer.devices.iter().any(|d| d.id == "4501"));
     assert!(!observer.models.iter().any(|m| m.id == "4502"));
-    let read = async |name: &str| resource_options(state, session(state, name).await, 3001).await;
+    let read =
+        async |name: &str| resource_options(&state.mysql, session(state, name).await, 3001).await;
     let denied = read("qa-observer").await.err().unwrap();
     assert_eq!(denied.status(), brz_http_server::StatusCode::NOT_FOUND);
     let options = read("qa-owner").await.unwrap();
@@ -233,7 +233,7 @@ pub(super) async fn verify(state: &AppState) -> anyhow::Result<()> {
             .any(|d| matches!(d.id.as_str(), "4503" | "4504" | "4505"))
     );
     assert!(options.models.iter().any(|m| m.id == "4502"));
-    let options = project_options(state, session(state, "qa-owner").await, 3001)
+    let options = project_options(&state.mysql, session(state, "qa-owner").await, 3001)
         .await
         .unwrap();
     assert_eq!(options.projects.len(), 1);
@@ -245,7 +245,7 @@ pub(super) async fn verify(state: &AppState) -> anyhow::Result<()> {
             (),
         )
         .await?;
-    let inactive = project_options(state, session(state, "qa-owner").await, 3001)
+    let inactive = project_options(&state.mysql, session(state, "qa-owner").await, 3001)
         .await
         .unwrap();
     assert!(inactive.projects.is_empty());
@@ -261,7 +261,7 @@ pub(super) async fn verify(state: &AppState) -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-async fn verify_group_options(state: &AppState) -> anyhow::Result<()> {
+async fn verify_group_options(state: &crate::AppState) -> anyhow::Result<()> {
     use super::{AccessPatch, tests::session, update_access};
     use serde_json::json;
     state
@@ -277,7 +277,7 @@ async fn verify_group_options(state: &AppState) -> anyhow::Result<()> {
         .await?;
     let options = async |group: &str| {
         draft_options(
-            state,
+            &state.mysql,
             session(state, "qa-owner").await,
             Query(DraftScope {
                 namespace: Some(group.into()),
@@ -310,7 +310,7 @@ async fn verify_group_options(state: &AppState) -> anyhow::Result<()> {
         let patch:AccessPatch=serde_json::from_value(json!({"changes":[
             {"entity_type":"user","entity_id":"8","role":"Developer","device_id":"4501","model_id":model}
         ]})).unwrap();
-        update_access(state, session(state, "qa-owner").await, team, patch).await
+        update_access(&state.mysql, session(state, "qa-owner").await, team, patch).await
     };
     assert!(give(3001, "4512").await.is_err());
     assert!(give(4510, "4513").await.is_err());

@@ -25,6 +25,36 @@ export type Source =
   | { id: string; kind: 'mcp'; url: string; tool: string; auth?: 'device' }
   | { id: string; kind: 'connector'; connector: string; tool: string }
 
+export type PostField =
+  | { fromBinding: string }
+  | {
+      type: 'string' | 'number' | 'boolean'
+      required?: boolean
+      maxLength?: number
+      array?: 'repeat' | 'brackets'
+      enum?: (string | number | boolean)[]
+    }
+
+export interface BrowserPost {
+  id: string
+  kind: 'browserPost'
+  sourceId: string
+  path: string
+  encoding: 'form' | 'json'
+  account: { selector: string; attribute?: string; fromBinding: string }
+  fields: Record<string, PostField>
+  /** Top-level scalars or "<field>.length" for an array count without its contents. */
+  resultFields?: string[]
+  review?: 'required'
+}
+export type Destination =
+  | BrowserPost
+  | { id: string; kind?: undefined; url: string; review?: 'required' }
+export interface PostResult {
+  status: ReceiptStatus | 'none'
+  httpStatus?: number
+  fields?: Record<string, string | boolean | number | null>
+}
 export interface Definition {
   version: 1
   id: string
@@ -35,7 +65,7 @@ export interface Definition {
   model?: boolean
   issues?: boolean
   collections?: string[]
-  actions?: { id: string; url: string; review?: 'required' }[]
+  actions?: Destination[]
 }
 export type RunMode = 'preview' | 'sync' | 'review' | 'confirm' | 'retry' | 'decline'
 export type ReceiptStatus = 'pending' | 'sent' | 'declined'
@@ -90,6 +120,7 @@ export interface Binding extends Installed {
   modelLabel?: string
   installation?: { id: string; revision: number }
   automatic?: string[]
+  postValues?: Record<string, string>
 }
 export interface Model {
   id: string
@@ -97,6 +128,7 @@ export interface Model {
   generate(instruction: string, input: unknown, signal: AbortSignal): Promise<string>
 }
 export interface Change {
+  createTags?: string[]
   key: string
   title: string
   description: string
@@ -110,6 +142,7 @@ export interface Action {
   id: string
   key: string
   body: unknown
+  bodyDigest?: string
 }
 export interface Delivery extends Action {
   eventId: string
@@ -121,6 +154,7 @@ export interface ReviewedDelivery {
   decline?: boolean
 }
 export interface DocumentChange {
+  issueKey?: string
   newerBy?: string
   collection: string
   key: string
@@ -163,6 +197,8 @@ export interface IntegrationDevice {
   author?(prompt: string): void
   models(): Promise<Model[]>
   headers(url: string, index: number, signal: AbortSignal): Promise<string[]>
+  /** User-initiated navigation only. Never exposed to a collector program. */
+  openBrowserSource?(url: string): boolean
   openPage?(source: BrowserSource, signal: AbortSignal): SourcePage
   authorizeMcp?(
     id: string,
@@ -195,6 +231,7 @@ export interface IntegrationDevice {
     key: string,
     signal: AbortSignal
   ): Promise<ReceiptStatus | 'none'>
+  postResult?(binding: Binding, id: string, key: string, signal: AbortSignal): Promise<PostResult>
   receipts(
     binding: Binding,
     events: { eventId: string; digest: string }[],
@@ -204,7 +241,8 @@ export interface IntegrationDevice {
     binding: Binding,
     payload: Delivery,
     signal: AbortSignal,
-    reviewed?: ReviewedDelivery['status'] | 'decline'
+    reviewed?: ReviewedDelivery['status'] | 'decline',
+    keepPage?: boolean
   ): Promise<void>
   exclusive<T>(id: string, signal: AbortSignal, run: () => Promise<T>): Promise<T>
 }
@@ -228,6 +266,7 @@ export type Failure =
   | 'page'
   | 'browser'
   | 'browserBlocked'
+  | 'browserAccount'
   | 'browserTarget'
   | 'permission'
   | 'changed'

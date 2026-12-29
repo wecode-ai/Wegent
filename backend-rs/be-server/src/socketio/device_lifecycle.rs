@@ -4,6 +4,10 @@
 
 //! Gateway effects for the device connection lifecycle.
 
+use crate::socketio_rpc::SocketIoRpc;
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::sync::Arc;
 
 use brz_socket_io::{ClientError, Reply};
@@ -14,14 +18,19 @@ use wegent_device_lifecycle::{DeviceEvent, LifecycleEffects, LifecycleServices};
 use super::device_reconcile::ReconcileJob;
 use super::runtime::{DeviceJob, SocketRuntime};
 use super::session::{DeviceSession, RegistrationFingerprint};
-use crate::state::AppState;
+use wegent_task_mutations::TaskMutationsState;
 
-pub(super) fn services(state: &AppState) -> LifecycleServices<'_> {
+pub(super) fn services<'a>(
+    mysql: &'a MysqlService,
+    redis: Option<&'a RedisService>,
+    task_store: &'a Arc<dyn TaskStore>,
+    socketio_rpc: &'a Option<Arc<SocketIoRpc>>,
+) -> LifecycleServices<'a> {
     LifecycleServices {
-        mysql: &state.mysql,
-        redis: state.redis.as_ref(),
-        socketio_rpc: state.socketio_rpc.as_deref(),
-        task_store: state.task_store.as_ref(),
+        mysql,
+        redis,
+        socketio_rpc: socketio_rpc.as_deref(),
+        task_store: task_store.as_ref(),
     }
 }
 
@@ -91,45 +100,66 @@ impl LifecycleEffects for SocketRuntime {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub async fn register(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
     runtime: &Arc<SocketRuntime>,
     session: &DeviceSession,
     socket_id: &str,
     data: Value,
 ) -> Result<Reply<Value>, ClientError> {
-    device_lifecycle::register(&services(state), runtime.as_ref(), session, socket_id, data).await
+    device_lifecycle::register(
+        &services(mysql, redis, task_store, socketio_rpc),
+        runtime.as_ref(),
+        session,
+        socket_id,
+        data,
+    )
+    .await
 }
 
 pub async fn disconnect(
-    state: &AppState,
+    mutations: &TaskMutationsState,
     runtime: &Arc<SocketRuntime>,
     session: &DeviceSession,
     socket_id: &str,
 ) {
     device_lifecycle::disconnect(
-        &services(state),
+        &services(
+            &mutations.views.mysql,
+            mutations.views.redis.as_ref(),
+            &mutations.views.task_store,
+            &mutations.socketio_rpc,
+        ),
         runtime.as_ref(),
         session,
         socket_id,
         async |user_id, device_id: String| {
             let failed =
-                super::device_disconnect::fail_running_subtasks(state, user_id, &device_id).await;
-            super::device_disconnect::emit_chat_errors(state, runtime, &failed).await;
+                super::device_disconnect::fail_running_subtasks(mutations, user_id, &device_id)
+                    .await;
+            super::device_disconnect::emit_chat_errors(
+                mutations.views.redis.as_ref(),
+                runtime,
+                &failed,
+            )
+            .await;
         },
     )
     .await;
 }
 
 pub async fn publish_room_event(
-    state: &AppState,
+    redis: Option<&RedisService>,
     event: &str,
     payload: &Value,
     namespace: &str,
     room: &str,
 ) {
-    device_lifecycle::publish_room_event(state.redis.as_ref(), event, payload, namespace, room)
-        .await;
+    device_lifecycle::publish_room_event(redis, event, payload, namespace, room).await;
 }
 
 #[cfg(test)]

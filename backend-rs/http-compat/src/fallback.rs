@@ -13,8 +13,50 @@
 //! renders the response). The platform router's built-in unmatched responses
 //! carry empty bodies, so the fully composed router is wrapped once at the
 //! listener root and every unmatched request is rendered like the source.
-use crate::FastApiError;
+use crate::{FastApiError, LogRequestId};
 use brz_http_server::{ApiMetrics, Handler, IntoHttpError, Request, Response, StatusCode};
+use brz_http_server::{Context, FromHeader, Header};
+use std::sync::Arc;
+
+tokio::task_local! {
+    static REQUEST_LOG: (Context, Option<Arc<str>>);
+}
+
+/// Snapshot correlation data while the handler is being polled. The HTTP
+/// server can drop the handler after leaving the request's task-local scope.
+pub fn request_log_context() -> Option<(Context, Option<Arc<str>>)> {
+    REQUEST_LOG.try_with(Clone::clone).ok()
+}
+
+/// Scope only diagnostics, independently of the optional replay runtime.
+pub async fn with_request_log_context<F: Future>(
+    context: &Context,
+    header: Option<&[u8]>,
+    future: F,
+) -> F::Output {
+    let id = header
+        .and_then(|value| LogRequestId::from_header(value).ok()?.0)
+        .map(Arc::from);
+    REQUEST_LOG.scope((context.clone(), id), future).await
+}
+
+// Share the existing CORS header pass and preserve Request::header's
+// first-match semantics even when the first request ID is invalid.
+fn origin_and_request_id<'a>(headers: &[Header<'a>]) -> (bool, Option<&'a [u8]>) {
+    let mut has_origin = false;
+    let mut request_id = None;
+    for header in headers {
+        if !has_origin && header.name.eq_ignore_ascii_case("origin") {
+            has_origin = true;
+        } else if request_id.is_none() && header.name.eq_ignore_ascii_case("x-request-id") {
+            request_id = Some(header.value);
+        }
+        if has_origin && request_id.is_some() {
+            break;
+        }
+    }
+    (has_origin, request_id)
+}
 
 /// Standard method bit order shared with the platform router's bitset.
 const METHODS: [&str; 7] = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"];
@@ -144,15 +186,19 @@ where
         // before adding any header, including `Vary: Origin`, when the request
         // carries no `Origin`; [`source_cors`] renders that case outside the
         // gateway boundary, which varies by origin unconditionally.
-        let headerless = request.header("origin").is_none();
         if prepared.is_matched() {
+            let (has_origin, request_id) = origin_and_request_id(request.headers());
             return source_cors(
-                self.inner
-                    .call_prepared(request, authenticator, prepared)
-                    .await,
-                headerless,
+                with_request_log_context(
+                    request.context(),
+                    request_id,
+                    self.inner.call_prepared(request, authenticator, prepared),
+                )
+                .await,
+                !has_origin,
             );
         }
+        let headerless = request.header("origin").is_none();
         let Some(allow) = allowed_methods(path, method, prepared.allowed_methods()) else {
             return source_cors(
                 FastApiError::detail(StatusCode::NOT_FOUND, "Not Found")
@@ -183,6 +229,28 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpStream;
+
+    #[test]
+    fn repeated_request_ids_preserve_the_first_value_before_origin() {
+        let headers = [
+            Header {
+                name: "X-Request-ID",
+                value: b"",
+            },
+            Header {
+                name: "x-request-id",
+                value: b"replacement",
+            },
+            Header {
+                name: "Origin",
+                value: b"https://app.example",
+            },
+        ];
+        assert_eq!(
+            origin_and_request_id(&headers),
+            (true, Some(b"".as_slice()))
+        );
+    }
 
     // A dedicated test group (separate from the crate's real `http_apis`
     // group) so the probe's `/api/startup` route does not collide with the

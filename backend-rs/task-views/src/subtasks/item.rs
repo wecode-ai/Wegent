@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 
 use brz_json::RawJson;
-use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlRow};
+use brz_mysql::{Json, MysqlResult, MysqlRow};
 use chrono::NaiveDateTime;
 use serde::Serialize;
 
@@ -242,39 +242,11 @@ pub(super) async fn sender_user_names(
     mysql: &brz_mysql::MysqlService,
     docs: &[SubtaskDoc],
 ) -> MysqlResult<HashMap<i64, String>> {
-    let mut ids: Vec<i64> = Vec::new();
-    for doc in docs {
-        if doc.sender_user_id > 0 && !ids.contains(&doc.sender_user_id) {
-            ids.push(doc.sender_user_id);
-        }
-    }
-    if ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let list = ids
-        .iter()
-        .map(|id| id.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    #[derive(FromMysqlRow)]
-    struct SenderName {
-        users_id: i64,
-        users_user_name: String,
-    }
-    let columns = { "users.id AS users_id, users.user_name AS users_user_name" };
-    let rows: Vec<SenderName> = mysql
-        .fetch_all(
-            format!(
-                "SELECT {columns} \n\
-                 FROM users \nWHERE users.id IN ({list})"
-            ),
-            (),
-        )
-        .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| (row.users_id, row.users_user_name))
-        .collect())
+    crate::task_detail_api::repository::sender_names(
+        mysql,
+        docs.iter().map(|doc| doc.sender_user_id),
+    )
+    .await
 }
 
 #[cfg(test)]

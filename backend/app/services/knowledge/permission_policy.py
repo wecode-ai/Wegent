@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.models.user import User
 from app.schemas.base_role import BaseRole, has_permission
 from app.schemas.namespace import GroupRole
-from app.services.group_permission import get_effective_role_in_group
+from app.services.knowledge.group_permissions import get_effective_role_in_group
 from app.services.knowledge.namespace_utils import is_organization_namespace
 from shared.telemetry.decorators import trace_sync
 

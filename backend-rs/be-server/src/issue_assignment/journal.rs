@@ -12,8 +12,7 @@ use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_project_coordination::loop_tasks::{
     assignment_events::{active_events, member_type_key, uncancelled_events},
     human_task_binding::direct_human_assignment_id,
-    loop_columns::CLOUD_CONTEXT_COLUMNS,
-    loop_repository::{CommentRow, datetime_is_unset},
+    loop_repository::{CommentRow, locked_assignment_comments_query},
 };
 use wegent_project_participation::assignment_index::index_id;
 
@@ -50,49 +49,26 @@ pub(super) struct Assignment {
     pub(super) created: bool,
 }
 
-struct Comment {
-    event: CommentRow,
+pub(super) struct Comment {
+    pub(super) event: CommentRow,
     metadata: Option<Json<Value>>,
 }
 
-async fn comments_on(
+pub(super) async fn comments_on(
     tx: &mut brz_mysql::MysqlTransactionService,
     issue_id: &str,
 ) -> MysqlResult<Vec<Comment>> {
-    // Lock from the Issue identity index. Combining the subtype/deletion
-    // predicates with the lock can touch uncommitted rows on other Issues.
     let rows: Vec<MysqlRow> = tx
-        .fetch_all(
-            format!(
-                "SELECT {CLOUD_CONTEXT_COLUMNS} FROM loop_items \
-                 WHERE loop_items.loop_item_id IN ({}) \
-                 ORDER BY loop_items.created_at, loop_items.id FOR UPDATE",
-                quote_sql_literal(issue_id),
-            ),
-            (),
-        )
+        .fetch_all(locked_assignment_comments_query(), (issue_id,))
         .await?;
-    let mut comments = Vec::new();
-    for row in rows {
-        if row.get_required::<String>("loop_items_resource_type")? != "comment"
-            || !datetime_is_unset(row.get("loop_items_deleted_at")?)
-        {
-            continue;
-        }
-        let metadata: Option<Json<Value>> = row.get("loop_items_metadata")?;
-        if metadata
-            .as_ref()
-            .and_then(|value| value.0["event_type"].as_str())
-            != Some("assignment")
-        {
-            continue;
-        }
-        comments.push(Comment {
-            event: CommentRow::from_mysql_row(row)?,
-            metadata,
-        });
-    }
-    Ok(comments)
+    rows.into_iter()
+        .map(|row| {
+            Ok(Comment {
+                metadata: row.get("loop_items_metadata")?,
+                event: CommentRow::from_mysql_row(row)?,
+            })
+        })
+        .collect()
 }
 
 pub(super) async fn record(
@@ -291,11 +267,13 @@ fn comment_fields(scope: &Scope<'_>, id: &str, metadata: &Value) -> BTreeMap<&'s
     ])
 }
 
-async fn refresh_index(
+/// Return the last indexed recipient from the same ordered event snapshot.
+/// The marker row is not an assignment, even on schemas with sentinel references.
+pub(super) async fn refresh_index(
     tx: &mut brz_mysql::MysqlTransactionService,
     schema: &LoopNodeSchema,
     issue_id: &str,
-) -> MysqlResult<()> {
+) -> MysqlResult<Option<(&'static str, String)>> {
     let comments: Vec<_> = comments_on(tx, issue_id)
         .await?
         .into_iter()
@@ -311,37 +289,41 @@ async fn refresh_index(
         (),
     )
     .await?;
-    schema
-        .insert(
-            tx,
-            BTreeMap::from([
-                (
-                    "id",
-                    quote_sql_literal(&index_id("assignment-index", issue_id)),
-                ),
-                ("resource_type", "'assignment_index'".into()),
-                ("parent_id", parent_id.clone()),
-            ]),
-        )
-        .await?;
-    for (position, event) in active_events(&comments).into_iter().enumerate() {
-        schema
-            .insert(
-                tx,
-                BTreeMap::from([
-                    (
-                        "id",
-                        quote_sql_literal(&index_id("active-assignment", &event.comment.id)),
-                    ),
-                    ("resource_type", "'assignment_index'".into()),
-                    ("parent_id", parent_id.clone()),
-                    ("loop_item_id", quote_sql_literal(&event.comment.id)),
-                    ("sort_order", position.to_string()),
-                ]),
-            )
-            .await?;
+    // Markers have no target comment. Let LoopNodeSchema supply NULL on
+    // foreign-key schemas and the required sentinel on legacy schemas.
+    let mut rows = vec![BTreeMap::from([
+        (
+            "id",
+            quote_sql_literal(&index_id("assignment-index", issue_id)),
+        ),
+        ("resource_type", "'assignment_index'".into()),
+        ("parent_id", parent_id.clone()),
+        ("version", "2".into()),
+    ])];
+    let active = active_events(&comments);
+    let latest = active.last().and_then(|event| {
+        let target = event.metadata;
+        Some((
+            member_type_key(target.target_type.as_deref()),
+            target.target_id.clone()?,
+        ))
+    });
+    for (position, event) in active.into_iter().enumerate() {
+        rows.push(BTreeMap::from([
+            (
+                "id",
+                quote_sql_literal(&index_id("active-assignment", &event.comment.id)),
+            ),
+            ("resource_type", "'assignment_index'".into()),
+            ("parent_id", parent_id.clone()),
+            ("loop_item_id", quote_sql_literal(&event.comment.id)),
+            ("version", "2".into()),
+            ("sort_order", position.to_string()),
+        ]));
     }
-    Ok(())
+    drop(comments);
+    schema.insert_many(tx, rows).await?;
+    Ok(latest)
 }
 
 /// The round already admitted agents and sent human notices. Only replace

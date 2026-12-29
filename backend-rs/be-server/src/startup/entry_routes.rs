@@ -6,10 +6,12 @@
 use crate::filters::source_cors;
 use crate::http_compat::FastApiError;
 use crate::shutdown_state::{Drain, ShutdownState, graceful_timeout};
-use crate::state::AppState;
+use crate::socketio_rpc::SocketIoRpc;
+use crate::task_store::TaskStore;
 use crate::transaction_outcome::{self, Completion};
 use brz_http_server::{Bytes, StatusCode};
 use brz_mysql::{MysqlService, MysqlTransaction, RequestMysql};
+use brz_redis::RedisService;
 use serde::Serialize;
 #[cfg(test)]
 use std::sync::Arc;
@@ -72,10 +74,11 @@ async fn startup() -> StartupStatus {
 /// The source readiness probe requires a populated users table.
 #[brz_http_server::get("/api/ready", access = public)]
 async fn readiness(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] pool: &MysqlService,
+    #[inject(shutdown)] shutdown: &std::sync::Arc<crate::shutdown_state::ShutdownState>,
     #[inject(mysql)] mysql: RequestMysql<'_>,
 ) -> brz_http_server::Response {
-    readiness_response(&state.mysql, &mysql, &state.shutdown).await
+    readiness_response(pool, &mysql, shutdown).await
 }
 
 async fn readiness_response(
@@ -151,8 +154,11 @@ fn readiness_result(count: ReadinessCount) -> (StatusCode, Bytes) {
 /// driver session cleanup that Replay classifies as optional, so no
 /// rollback statements are issued here.
 #[brz_http_server::get("/api/health", access = public)]
-async fn health_check(#[inject(state)] state: &AppState) -> brz_http_server::Response {
-    health_response(&state.mysql, state.shutdown.is_shutting_down()).await
+async fn health_check(
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(shutdown)] shutdown: &std::sync::Arc<crate::shutdown_state::ShutdownState>,
+) -> brz_http_server::Response {
+    health_response(mysql, shutdown.is_shutting_down()).await
 }
 
 /// Statement shared by the source health and readiness probes.
@@ -222,20 +228,19 @@ fn health_method_not_allowed_response() -> brz_http_server::Response {
 /// app/api/endpoints/health.py, including the cached Socket.IO probe status.
 #[brz_http_server::get("/api/shutdown/status", access = public)]
 async fn shutdown_status(
-    #[inject(state)] state: &AppState,
+    #[inject(attachment_http)] attachment_http: &brz_http::Client,
+    #[inject(shutdown)] shutdown: &std::sync::Arc<crate::shutdown_state::ShutdownState>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<std::sync::Arc<SocketIoRpc>>,
 ) -> Result<ShutdownRunning, FastApiError> {
-    let ack_ready = state
-        .socketio_rpc
-        .as_ref()
-        .is_none_or(|rpc| rpc.ack_ready());
-    shutdown_status_value(&state.shutdown, ack_ready)?;
+    let ack_ready = socketio_rpc.as_ref().is_none_or(|rpc| rpc.ack_ready());
+    shutdown_status_value(shutdown, ack_ready)?;
     // Python still owns part of Socket.IO in hybrid deployments. A successful
     // Rust subscription alone cannot establish readiness of both consumers.
     if let Ok(upstream) = std::env::var("WEGENT_PYTHON_UPSTREAM_URL")
         && std::env::var("WEGENT_RS_PYTHON_FALLBACK_ENABLED").as_deref() != Ok("false")
     {
         let url = format!("{}/health?socketio=true", upstream.trim_end_matches('/'));
-        let ready = match state.attachment_http.get(url) {
+        let ready = match attachment_http.get(url) {
             Ok(request) => request
                 .timeout(std::time::Duration::from_secs(1))
                 .send()
@@ -243,9 +248,9 @@ async fn shutdown_status(
                 .is_ok_and(|response| response.status().is_success()),
             Err(_) => false,
         };
-        return shutdown_status_value(&state.shutdown, ready);
+        return shutdown_status_value(shutdown, ready);
     }
-    shutdown_status_value(&state.shutdown, true)
+    shutdown_status_value(shutdown, true)
 }
 
 fn shutdown_status_value(
@@ -277,9 +282,10 @@ struct ShutdownInitiation {
 
 #[brz_http_server::post("/api/shutdown/initiate", access = public)]
 async fn initiate_shutdown(
-    #[inject(state)] state: &AppState,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(shutdown)] shutdown: &std::sync::Arc<crate::shutdown_state::ShutdownState>,
 ) -> Result<ShutdownInitiation, FastApiError> {
-    let mut result = initiate_shutdown_value(&state.shutdown, state.redis.as_ref()).await;
+    let mut result = initiate_shutdown_value(shutdown, redis.as_ref()).await;
     if let Some(elapsed) = result.shutdown_duration {
         result.shutdown_duration = Some(elapsed);
     }
@@ -288,7 +294,7 @@ async fn initiate_shutdown(
 
 async fn initiate_shutdown_value(
     shutdown: &ShutdownState,
-    redis: Option<&brz_redis::RedisService>,
+    redis: Option<&RedisService>,
 ) -> ShutdownInitiation {
     let (first, start) = shutdown.start_and_publish(redis, false).await;
     ShutdownInitiation {
@@ -313,10 +319,10 @@ async fn initiate_shutdown_value(
 
 #[brz_http_server::post("/api/shutdown/wait", access = public)]
 async fn wait_for_shutdown(
-    #[inject(state)] state: &AppState,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(shutdown)] shutdown: &std::sync::Arc<crate::shutdown_state::ShutdownState>,
 ) -> Result<ShutdownWait, FastApiError> {
-    let mut result =
-        wait_for_shutdown_value(&state.shutdown, state.redis.as_ref(), graceful_timeout()).await;
+    let mut result = wait_for_shutdown_value(shutdown, redis.as_ref(), graceful_timeout()).await;
     if result.waited_seconds.is_f64() {
         let elapsed = result.waited_seconds.as_f64().unwrap();
         result.waited_seconds =
@@ -327,7 +333,7 @@ async fn wait_for_shutdown(
 
 async fn wait_for_shutdown_value(
     state: &ShutdownState,
-    redis: Option<&brz_redis::RedisService>,
+    redis: Option<&RedisService>,
     timeout: u64,
 ) -> ShutdownWait {
     match state.drain(redis, timeout, false).await {
@@ -358,8 +364,10 @@ async fn wait_for_shutdown_value(
 }
 
 #[brz_http_server::post("/api/shutdown/reset", access = public)]
-async fn reset_shutdown(#[inject(state)] state: &AppState) -> Result<ShutdownReset, FastApiError> {
-    reset_shutdown_value(&state.shutdown).await
+async fn reset_shutdown(
+    #[inject(shutdown)] shutdown: &std::sync::Arc<crate::shutdown_state::ShutdownState>,
+) -> Result<ShutdownReset, FastApiError> {
+    reset_shutdown_value(shutdown).await
 }
 
 async fn reset_shutdown_value(state: &ShutdownState) -> Result<ShutdownReset, FastApiError> {
@@ -373,16 +381,21 @@ async fn reset_shutdown_value(state: &ShutdownState) -> Result<ShutdownReset, Fa
 /// GET /api/internal/chat/history/{session_id}.
 #[brz_http_server::get("/api/internal/chat/history/:session_id")]
 async fn chat_history(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(task_store)] task_store: &std::sync::Arc<dyn TaskStore>,
+    #[inject(external_playback)] external_playback: &std::sync::Arc<
+        dyn crate::ExternalPlaybackResolver,
+    >,
+    #[inject(internal_chat)] internal_chat: &crate::config::InternalChatConfig,
     session_id: &str,
     #[auth] _service: crate::internal_auth::InternalService,
     query: brz_http_server::Query<chat_history::HistoryQuery>,
 ) -> Result<chat_history::HistoryResponse, FastApiError> {
-    let repository = ChatHistoryRepository::new(&state.mysql, state.task_store.as_ref());
+    let repository = ChatHistoryRepository::new(mysql, task_store.as_ref());
     chat_history::get_chat_history_value(
         &repository,
-        state.external_playback.as_ref(),
-        &state.internal_chat,
+        external_playback.as_ref(),
+        internal_chat,
         session_id,
         &query,
     )

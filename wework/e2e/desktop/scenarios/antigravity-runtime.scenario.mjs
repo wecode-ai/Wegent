@@ -1,6 +1,6 @@
 import { desktopToolChecks } from '../modules/desktop-tool-checks.mjs'
 import assert from 'node:assert/strict'
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { access, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { delimiter, isAbsolute, join } from 'node:path'
@@ -8,6 +8,11 @@ import {
   submitAcpMessageSequence,
   verifyAcpMessageSequence,
 } from '../modules/acp-message-sequence.mjs'
+import {
+  handleOpenCodeHandoff,
+  managedProfileDir,
+  verifyManagedHandoffArchive,
+} from '../modules/antigravity-handoff.mjs'
 import {
   ANTIGRAVITY_MODEL,
   ANTIGRAVITY_MODELS,
@@ -20,6 +25,14 @@ import {
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { verifyAcpCollaboration } from '../modules/local-issue-dispatch.mjs'
+import {
+  createAntigravityScopedEventFixture,
+  verifyAntigravityScopedEvents,
+} from '../modules/antigravity-scoped-events.mjs'
+import {
+  createAntigravitySubagentsFixture,
+  verifyAntigravitySubagents,
+} from '../modules/antigravity-subagents.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { testId, until } from '../modules/plugin-regression-fixture.mjs'
@@ -49,6 +62,7 @@ import {
   reopenRuntimeConversation,
   stopRuntimeResponse,
 } from '../modules/workspace-flows.mjs'
+import { prepareOpenCodeModel } from './acp-conversation.scenario.mjs'
 
 const PROVIDER = 'antigravity'
 const MODEL_MENU = testId('model-selector-menu')
@@ -220,20 +234,8 @@ async function saveCloudCatalogModel(cloud) {
 }
 
 async function verifySharedModelPort(rpc, executorHome, taskId, modelProxy) {
-  const profile = createHash('sha256').update(taskId).digest('hex')
   const config = JSON.parse(
-    await readFile(
-      join(
-        executorHome,
-        'runtime-work',
-        'antigravity-profiles',
-        'wework',
-        profile,
-        'config',
-        'config.json'
-      ),
-      'utf8'
-    )
+    await readFile(join(managedProfileDir(executorHome, taskId), 'config', 'config.json'), 'utf8')
   )
   const registration = await rpc('runtime.harness_proxy.register', {
     scope: 'antigravity-shared-port-e2e',
@@ -294,6 +296,7 @@ export function createDesktopScenario({
   executorHome,
   modelResponseTimeoutMs,
   restartDesktopApp,
+  resultDir,
   uiTimeoutMs,
   workspacePath,
 }) {
@@ -310,6 +313,20 @@ export function createDesktopScenario({
       assert.ok(
         result.includes('device_id') && result.includes(deviceId),
         'The device list must include the local executor'
+      )
+    },
+  }
+  const diagnostics = {
+    id: 'diagnostics_instance',
+    prompt: 'Read the running Wework instance diagnostics using the diagnostics service.',
+    completion: 'Diagnostics instance checked',
+    server: 'wework_diagnostics',
+    tool: 'get_instance',
+    args: () => ({}),
+    verify: result => {
+      assert.ok(
+        result.includes('instanceId') && result.includes('executorPid'),
+        'The diagnostics tool must return the running Wework instance metadata'
       )
     },
   }
@@ -333,11 +350,15 @@ export function createDesktopScenario({
       verify: result => assert.ok(result),
     },
   ]
-  const modelFixture = createAntigravityModelFixture(workspacePath, [
-    devices,
-    ...desktopToolChecks,
-    ...externalFiles,
-  ])
+  const scopedEvents = createAntigravityScopedEventFixture(externalPath)
+  const managedTasks = {}
+  const subagentsFixture = createAntigravitySubagentsFixture(workspacePath, token.slice(0, 10))
+  const modelFixture = createAntigravityModelFixture(
+    workspacePath,
+    [devices, diagnostics, ...desktopToolChecks, ...externalFiles],
+    scopedEvents,
+    subagentsFixture
+  )
   let modelProxy
   let cloud
   return {
@@ -353,10 +374,16 @@ export function createDesktopScenario({
     setCloudEnvironment(environment) {
       cloud = environment
     },
-    handleHttp: modelFixture.handleHttp,
+    async handleHttp(request, response, url) {
+      return (
+        (await modelFixture.handleHttp(request, response, url)) ||
+        handleOpenCodeHandoff(request, response, url, managedTasks.local?.marker)
+      )
+    },
     diagnostics: () => ({ modelRequests: modelFixture.requests }),
     async prepareApp({ appEnvironment, control }) {
       await access(executable, constants.X_OK)
+      await prepareOpenCodeModel({ appEnvironment, control }, resultDir)
       const bin = join(executorHome, 'antigravity-bin')
       await mkdir(bin, { recursive: true })
       await symlink(executable, join(bin, 'agy'))
@@ -368,6 +395,7 @@ export function createDesktopScenario({
       modelProxy = await new TransportFaultProxy(control.url).start()
     },
     async cleanup() {
+      subagentsFixture.releaseAll()
       await modelProxy?.stop()
     },
     async verify(control) {
@@ -446,6 +474,7 @@ export function createDesktopScenario({
             modelFixture.receivedModel(marker, managed.alias),
             source + ' model must use its saved interface'
           )
+          return marker
         }
         await turn()
         const { taskId } =
@@ -463,12 +492,13 @@ export function createDesktopScenario({
           row: testId('runtime-local-task-open-' + taskId),
           timeoutMs: uiTimeoutMs,
         })
-        await turn()
+        const marker = await turn()
         assert.equal(
           readPersistedRuntimeWorkTask(executorHome, taskId)?.runtime_handle?.executorSession
             ?.sessionId,
           session
         )
+        managedTasks[source] = { taskId, session, marker }
       }
       await assert.rejects(access(join(directory, 'config.json')), { code: 'ENOENT' })
       const defaultProfileDir = join(
@@ -651,6 +681,39 @@ export function createDesktopScenario({
       assert.equal(readHandle(taskId)?.executorSession?.sessionId, handle.executorSession.sessionId)
       await assert.rejects(access(artifact), { code: 'ENOENT' })
       await capture('antigravity-03-native-session-resumed.png')
+      const sidePanel = testId('right-workspace-chat-panel')
+      const sideInput = sidePanel + ' ' + testId('chat-message-input')
+      const sideReply = `ANTIGRAVITY_SIDE_CHAT_${nonce}`
+      await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, {
+        key: process.platform === 'darwin' ? 'Meta+Alt+S' : 'Control+Alt+S',
+      })
+      await control.command('waitFor', sideInput, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command(
+        'waitFor',
+        `${sidePanel} ${MODEL_PICKER}[data-model-provider-id="${PROVIDER}"]`,
+        {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      await control.command('fill', sideInput, { value: replyPrompt(sideReply) })
+      await control.command('press', sideInput, { key: 'Enter' })
+      await control.command('waitFor', sidePanel + ' ' + ASSISTANT, {
+        text: sideReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', sidePanel + ' ' + STOP, {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.ok(modelFixture.receivedModel(sideReply, model.model_id))
+      const mainAfterSideChat = currentRuntimeTaskFromDebugSnapshot(
+        JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+      )
+      assert.equal(mainAfterSideChat?.taskId, taskId)
+      assert.equal(readHandle(taskId)?.executorSession?.sessionId, handle.executorSession.sessionId)
+      await control.command('clickWhenEnabled', testId('toggle-right-workspace-panel-button'))
+      await control.command('waitFor', sidePanel, { visible: false, timeoutMs: uiTimeoutMs })
       const row = testId('runtime-local-task-row-' + taskId)
       await control.command('hover', row)
       await control.command('clickWhenEnabled', testId('runtime-local-task-archive-' + taskId))
@@ -736,6 +799,11 @@ export function createDesktopScenario({
         await verifyToolResult(control, {
           send: () => sendTask(devices.prompt),
           completionText: devices.completion,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        await verifyToolResult(control, {
+          send: () => sendTask(diagnostics.prompt),
+          completionText: diagnostics.completion,
           timeoutMs: modelResponseTimeoutMs,
         })
       }
@@ -968,6 +1036,28 @@ export function createDesktopScenario({
       )
       assert.equal(issueTaskHandle.providerInstanceId, PROVIDER)
       assert.equal(issueTaskHandle.executorSession.modelId, model.model_id)
+      const boundIssueTaskPanel = inBoard(testId('work-item-task-chat-panel'))
+      await control.command('waitFor', `${boundIssueTaskPanel}[aria-busy="false"]`, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      const issueTaskFollowUpReply = `ANTIGRAVITY_ISSUE_TASK_FOLLOWUP_${nonce}`
+      await send(
+        control,
+        `${boundIssueTaskPanel} ${testId('chat-message-input')}[contenteditable="true"]`,
+        `${boundIssueTaskPanel} ${testId('send-message-button')}`,
+        replyPrompt(issueTaskFollowUpReply)
+      )
+      await control.command('waitFor', `${issueModal} ${ASSISTANT}`, {
+        text: issueTaskFollowUpReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', `${issueModal} ${STOP}`, { visible: false })
+      assert.equal(
+        readHandle(issueTaskBinding.task_id)?.executorSession?.sessionId,
+        issueTaskHandle.executorSession.sessionId,
+        'Immediate follow-up inside the Issue task modal must stay in the same Antigravity ACP session'
+      )
       await capture('antigravity-04b-issue-task.png')
 
       await control.command('clickWhenEnabled', inBoard(testId('ai-chat-modal-close')))
@@ -979,7 +1069,6 @@ export function createDesktopScenario({
       await control.command('waitFor', boundTaskButton, { visible: true, timeoutMs: uiTimeoutMs })
       await control.command('scrollIntoView', boundTaskButton)
       await control.command('clickWhenEnabled', boundTaskButton)
-      const boundIssueTaskPanel = inBoard(testId('work-item-task-chat-panel'))
       await control.command('waitFor', `${boundIssueTaskPanel}[aria-busy="false"]`, {
         visible: true,
         timeoutMs: uiTimeoutMs,
@@ -1041,12 +1130,34 @@ export function createDesktopScenario({
         assistantReply,
         issueReply,
         issueTaskReply,
+        issueTaskFollowUpReply,
       ]) {
         assert.ok(
           modelFixture.receivedModel(marker, model.model_id),
           'The selected Antigravity model did not reach the upstream for ' + marker
         )
       }
+
+      await verifyAntigravityScopedEvents({
+        control,
+        rpc,
+        deviceId,
+        userId,
+        providerId: PROVIDER,
+        modelId: model.model_id,
+        executorHome,
+        workspacePath,
+        externalPath,
+        agentIssueTaskId,
+        policyIssueTaskId: issueTaskBinding.task_id,
+        assistantTaskId: assistantTask.taskId,
+        nonce,
+        modelFixture,
+        scopedFixture: scopedEvents,
+        restartDesktopApp,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+      })
 
       // Verify native sign-in expiration on a real Antigravity CLI turn, isolated login startup,
       // and full state recovery after reconnecting credentials.
@@ -1141,47 +1252,132 @@ export function createDesktopScenario({
 
       const profilesRoot = join(executorHome, 'runtime-work', 'antigravity-profiles')
       const profilesBeforeLogin = new Set(await readdir(profilesRoot))
-      const startedLogin = await rpc(
-        'runtime.runner.acp_provider.auth.start',
-        { executable },
-        25_000
-      )
-      assert.ok(startedLogin.flowId, 'Real Antigravity login flow must return a flowId')
-      let cancelledLogin
-      try {
-        const awaitingLogin = await until(
-          () => rpc('runtime.runner.acp_provider.auth.status', { flowId: startedLogin.flowId }),
-          status => status.status === 'awaiting_code' || status.status === 'failed',
-          'Real Antigravity CLI login did not reach awaiting_code',
-          25_000
-        )
+      const antigravityBinDir = join(executorHome, 'antigravity-bin')
+      const browserLaunchLog = join(executorHome, 'antigravity-browser-launches.log')
+      const openShim = join(antigravityBinDir, 'open')
+      const xdgOpenShim = join(antigravityBinDir, 'xdg-open')
+      const quoteShell = value => "'" + value.replaceAll("'", "'\\''") + "'"
+      const recorderShim = `#!/bin/sh\nprintf '%s\\n' "$*" >> ${quoteShell(browserLaunchLog)}\n`
+      const readBrowserLaunches = async () =>
+        (await readFile(browserLaunchLog, 'utf8').catch(() => ''))
+          .split(/\r?\n/)
+          .map(line => line.trim())
+          .filter(Boolean)
+      const assertGoogleOAuthUrl = value => {
+        const parsed = new URL(value)
+        assert.equal(parsed.origin, 'https://accounts.google.com')
+        assert.equal(parsed.pathname, '/o/oauth2/auth')
         assert.equal(
-          awaitingLogin.status,
-          'awaiting_code',
-          'Real Antigravity CLI login failed: ' + JSON.stringify(awaitingLogin)
-        )
-        const authUrl = new URL(awaitingLogin.authorizationUrl)
-        assert.equal(authUrl.origin, 'https://accounts.google.com')
-        assert.equal(authUrl.pathname, '/o/oauth2/auth')
-        assert.equal(
-          authUrl.searchParams.get('redirect_uri'),
+          parsed.searchParams.get('redirect_uri'),
           'https://antigravity.google/oauth-callback'
         )
-        const profilesDuringLogin = await readdir(profilesRoot)
-        assert.ok(
-          profilesDuringLogin.some(
-            name => name.startsWith('profile-') && !profilesBeforeLogin.has(name)
-          ),
-          'Real Antigravity sign-in must stage credentials in a dedicated profile-* directory'
-        )
-      } finally {
-        cancelledLogin = await rpc(
-          'runtime.runner.acp_provider.auth.cancel',
-          { flowId: startedLogin.flowId },
-          uiTimeoutMs
-        )
       }
-      assert.equal(cancelledLogin.status, 'cancelled')
+
+      await Promise.all([
+        rm(browserLaunchLog, { force: true }),
+        writeFile(openShim, recorderShim, { mode: 0o700 }),
+        writeFile(xdgOpenShim, recorderShim, { mode: 0o700 }),
+      ])
+      try {
+        const startedLogin = await rpc(
+          'runtime.runner.acp_provider.auth.start',
+          { executable },
+          25_000
+        )
+        assert.ok(startedLogin.flowId, 'Real Antigravity login flow must return a flowId')
+        let cancelledLogin
+        try {
+          const awaitingLogin = await until(
+            () => rpc('runtime.runner.acp_provider.auth.status', { flowId: startedLogin.flowId }),
+            status => status.status === 'awaiting_code' || status.status === 'failed',
+            'Real Antigravity CLI login did not reach awaiting_code',
+            25_000
+          )
+          assert.equal(
+            awaitingLogin.status,
+            'awaiting_code',
+            'Real Antigravity CLI login failed: ' + JSON.stringify(awaitingLogin)
+          )
+          assertGoogleOAuthUrl(awaitingLogin.authorizationUrl)
+          const profilesDuringLogin = await readdir(profilesRoot)
+          const loginProfile = profilesDuringLogin.find(
+            name => name.startsWith('profile-') && !profilesBeforeLogin.has(name)
+          )
+          assert.ok(
+            loginProfile,
+            'Real Antigravity sign-in must stage credentials in a dedicated profile-* directory'
+          )
+          const loginLogs = await readAntigravityProfileLogs(join(profilesRoot, loginProfile))
+          assert.match(
+            loginLogs,
+            /Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set/,
+            'Real Antigravity sign-in must keep isolated file-based token storage'
+          )
+          // Negative observation window: confirm `agy acp --login` does not launch a browser itself.
+          await new Promise(resolve => setTimeout(resolve, 500))
+        } finally {
+          cancelledLogin = await rpc(
+            'runtime.runner.acp_provider.auth.cancel',
+            { flowId: startedLogin.flowId },
+            uiTimeoutMs
+          )
+        }
+        assert.equal(cancelledLogin.status, 'cancelled')
+        assert.deepEqual(
+          await readBrowserLaunches(),
+          [],
+          'Real Antigravity CLI login must not open a system browser itself'
+        )
+
+        if (process.platform === 'linux') {
+          await control.command('clickWhenEnabled', testId('antigravity-login'))
+          try {
+            await control.command('waitFor', testId('antigravity-login-code'), {
+              visible: true,
+              timeoutMs: 25_000,
+            })
+            assert.equal(
+              Number(await control.command('getElementCount', testId('antigravity-login-error'))),
+              0
+            )
+            await until(
+              readBrowserLaunches,
+              launches => launches.length > 0,
+              'Clicking Antigravity sign-in did not open the system browser',
+              uiTimeoutMs
+            )
+            // Negative observation window: confirm the UI sign-in does not open a second tab.
+            await new Promise(resolve => setTimeout(resolve, 500))
+          } finally {
+            if (
+              Number(
+                await control.command('getElementCount', testId('antigravity-login-cancel'), {
+                  visible: true,
+                })
+              ) > 0
+            ) {
+              await control.command('clickWhenEnabled', testId('antigravity-login-cancel'))
+            }
+          }
+          await control.command('waitFor', testId('antigravity-login-code'), {
+            visible: false,
+            timeoutMs: uiTimeoutMs,
+          })
+          const uiLaunches = await readBrowserLaunches()
+          assert.equal(
+            uiLaunches.length,
+            1,
+            `Clicking Antigravity sign-in must open exactly one Google OAuth page; got ${JSON.stringify(uiLaunches)}`
+          )
+          assertGoogleOAuthUrl(uiLaunches[0])
+        }
+      } finally {
+        await Promise.all([
+          rm(openShim, { force: true }),
+          rm(xdgOpenShim, { force: true }),
+          rm(browserLaunchLog, { force: true }),
+        ])
+      }
 
       await writeFile(join(directory, 'config.json'), gatewayConfigJson, { mode: 0o600 })
       const reconnected = await rpc(
@@ -1246,6 +1442,16 @@ export function createDesktopScenario({
         modelFixture.receivedModel(recoveryReply, model.model_id),
         'Post-recovery Antigravity turn must reach the upstream with the restored native model'
       )
+
+      await verifyAntigravitySubagents({
+        control,
+        executorHome,
+        resultDir,
+        subagentsFixture,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        capture,
+      })
 
       // Verify real Antigravity binary quota isolation and account-menu behavior:
       // 1) Gateway-only profile hides account quota in UI and rejects usage RPC with quota_unavailable.
@@ -1331,6 +1537,16 @@ export function createDesktopScenario({
       await control.command('press', settingsMenuItem, { key: 'Escape' })
       await control.command('waitFor', settingsMenuItem, { visible: false, timeoutMs: uiTimeoutMs })
       await writeFile(join(directory, 'config.json'), gatewayConfigJson, { mode: 0o600 })
+      await verifyManagedHandoffArchive({
+        control,
+        deviceId,
+        executorHome,
+        managedTasks,
+        rpc,
+        sendTask,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+      })
     },
   }
 }

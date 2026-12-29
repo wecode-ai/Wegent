@@ -49,6 +49,7 @@ describe('desktop resource migration', () => {
       join(weworkRoot, 'scripts/dev-wework-app-watch.mjs'),
       'utf8'
     )
+    const devAppBuild = await readFile(join(weworkRoot, 'scripts/dev-wework-app-build.mjs'), 'utf8')
     const aiVerifyBuildScript = await readFile(
       join(weworkRoot, 'scripts/build-ai-verify-electron.mjs'),
       'utf8'
@@ -102,11 +103,12 @@ describe('desktop resource migration', () => {
     expect(packageJson.scripts['build:dsh-app']).toBe(
       'vite build --base /wework/app/ --outDir dsh/app-wework/web --emptyOutDir'
     )
-    expect(devAppWatcher).toContain('outDir: appWebRoot')
+    expect(devAppBuild).toContain('outDir: appWebRoot')
     expect(devAppWatcher).toContain('await rm(appWebRoot, { recursive: true, force: true })')
-    expect(devAppWatcher).toContain('emptyOutDir: false')
+    expect(devAppBuild).toContain('emptyOutDir: false')
     expect(devAppWatcher).toContain("path.join(appWebRoot, '.wework-build-id')")
     expect(devAppWatcher).not.toContain('WEWORK_DSH_APP_OUT_DIR')
+    expect(devAppBuild).not.toContain('WEWORK_DSH_APP_OUT_DIR')
     expect(viteConfig).not.toContain('WEWORK_DSH_APP_OUT_DIR')
     expect(devMacScript).not.toContain('node electron/node_modules/electron/install.js')
     expect(devMacScript).not.toContain('pnpm --dir electron prepare:package')

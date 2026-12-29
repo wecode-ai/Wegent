@@ -109,6 +109,18 @@ export type ProjectCreateCollaborationGroupGenerationEvent =
     };
 
 export interface ProjectCreateResourceSetup {
+  onCreationStep?(
+    source: ProjectCreateLocation,
+    step:
+      | "project_started"
+      | "template_selected"
+      | "project_validation_failed"
+      | "project_setup_failed"
+      | "project_configured"
+      | "template_configured"
+      | "routing_enabled"
+      | "routing_disabled",
+  ): void;
   modelHost?: import("../project-agent-config/types").ProjectAgentConfigurationHost;
   location: ProjectCreateLocation;
   currentUser: {

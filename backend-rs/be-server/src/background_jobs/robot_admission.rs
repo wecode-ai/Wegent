@@ -1,8 +1,13 @@
 //! Prepare committed assignment intents; configuration failures belong to that run.
 
+use crate::config::AuthConfig;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
 use anyhow::{Context, Result, bail};
 use brz_mysql::MysqlTransaction;
 use serde_json::{Value, json};
+use std::sync::Arc;
+use wegent_project_notifications::IssueImRecipientResolver;
 
 use super::super::project::{
     assignments, authority as grants, profile, queue,
@@ -13,46 +18,62 @@ use super::{
     model::{COLUMNS, Execution},
     projection, state,
 };
-use crate::AppState;
 
-pub(super) async fn prepare(app: &AppState) -> Result<usize> {
+pub(super) async fn prepare(
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+) -> Result<usize> {
     use wegent_project_coordination::loop_item_executions::queue_targets::PENDING;
-    let rows: Vec<Execution> = app.mysql.fetch_all(format!(
+    let rows: Vec<Execution> = lookup.mysql.fetch_all(format!(
         "SELECT {COLUMNS} FROM loop_item_executions WHERE status='queued' AND {PENDING} = 1 ORDER BY id"
     ), ()).await?;
-    prepare_rows(app, rows).await
+    prepare_rows(lookup, auth_config, erp, issue_im_recipient, rows).await
 }
 
-pub(super) async fn prepare_one(app: &AppState, row: Execution) -> Result<()> {
-    prepare_rows(app, vec![row]).await?;
+pub(super) async fn prepare_one(
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+    row: Execution,
+) -> Result<()> {
+    prepare_rows(lookup, auth_config, erp, issue_im_recipient, vec![row]).await?;
     Ok(())
 }
 
-async fn prepare_rows(app: &AppState, rows: Vec<Execution>) -> Result<usize> {
+async fn prepare_rows(
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+    rows: Vec<Execution>,
+) -> Result<usize> {
     let mut prepared = 0;
     for row in rows {
         if prepared >= 100 {
             break;
         }
-        if !authority::authorized(app, &row).await? {
+        if !authority::authorized(lookup, &auth_config.jwt_key, &row).await? {
             tracing::info!(
                 execution_id = row.id,
                 item_id = row.loop_item_id,
                 "Queued assignment authorization revoked"
             );
-            authority::revoke(app, &row).await?;
+            authority::revoke(lookup.mysql, lookup.redis, issue_im_recipient, &row).await?;
             continue;
         }
-        match plan(app, &row).await {
+        match plan(lookup, auth_config, erp, &row).await {
             Ok(None) => continue,
             Ok(Some(plan)) => {
-                let messages=app.mysql.with_transaction(async|tx|{
+                let messages=lookup.mysql.with_transaction(async|tx|{
                     // Preserve the Issue -> execution lock order used by claims.
                     let issue:Option<Node>=tx.fetch_optional(format!("SELECT {} FROM loop_items WHERE id=? AND resource_type='task' FOR UPDATE SKIP LOCKED",store::COLUMNS),(row.loop_item_id.as_str(),)).await?;
                     let Some(issue) = issue else { return Ok(projection::Effects::default()) };
                     let current:Option<Execution>=tx.fetch_optional(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? AND status='queued' FOR UPDATE"),(row.id,)).await?;
                     let Some(current)=current.filter(|current|current.version==row.version&&current.assignment_pending())else{return Ok(projection::Effects::default());};
-                    let authorized = authority::authorized_on(app, &mut &mut *tx, &current, Some(&issue))
+                    let authorized = authority::authorized_on(lookup, tx, &current, &issue)
                         .await
                         .map_err(|error| brz_mysql::MysqlError::InvalidQuery { reason: error.to_string() })?;
                     if !authorized {
@@ -66,10 +87,11 @@ async fn prepare_rows(app: &AppState, rows: Vec<Execution>) -> Result<usize> {
                     }
                     let mut update=current;
                     if let Some(runtime)=plan.runtime_device.as_ref(){update.runtime_device_id=runtime.clone();}
-                    let message=state::prepared_on(tx,app,&update,&plan.status,&plan.payload,plan.owner,plan.team,&plan.environment,&plan.device).await?;
+                    let message=state::prepared_on(tx,lookup.mysql,&update,&plan.status,&plan.payload,plan.owner,plan.team,&plan.environment,&plan.device).await?;
                     Ok(message)
                 }).await?;
-                projection::publish(app, messages).await?;
+                projection::publish(lookup.mysql, lookup.redis, issue_im_recipient, messages)
+                    .await?;
             }
             Err(error) => {
                 if authority::infrastructure(&error) {
@@ -81,7 +103,14 @@ async fn prepare_rows(app: &AppState, rows: Vec<Execution>) -> Result<usize> {
                     reason = preparation_reason(&error),
                     "Queued assignment configuration unavailable"
                 );
-                state::fail_preparation(app, &row, &error.to_string()).await?;
+                state::fail_preparation(
+                    lookup.mysql,
+                    lookup.redis,
+                    issue_im_recipient,
+                    &row,
+                    &error.to_string(),
+                )
+                .await?;
             }
         }
         prepared += 1;
@@ -115,18 +144,29 @@ struct Plan {
     runtime_device: Option<String>,
 }
 
-async fn plan(app: &AppState, row: &Execution) -> Result<Option<Plan>> {
-    let issue = store::get(&app.mysql, "task", &row.loop_item_id)
+async fn plan(
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
+    row: &Execution,
+) -> Result<Option<Plan>> {
+    let issue = store::get(lookup.mysql, "task", &row.loop_item_id)
         .await?
         .context("Issue unavailable")?;
-    plan_for_issue(app, row, &issue).await
+    plan_for_issue(lookup, auth_config, erp, row, &issue).await
 }
 
-async fn plan_for_issue(app: &AppState, row: &Execution, issue: &Node) -> Result<Option<Plan>> {
+async fn plan_for_issue(
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
+    row: &Execution,
+    issue: &Node,
+) -> Result<Option<Plan>> {
     let selection = row.selection();
     let request = &selection["assignment_request"];
     let agent = grants::agent(
-        &app.mysql,
+        lookup.mysql,
         &row.cloud_project_id,
         &row.agent_id,
         row.assigner_user_id,
@@ -146,7 +186,8 @@ async fn plan_for_issue(app: &AppState, row: &Execution, issue: &Node) -> Result
         }));
     }
     let mut context = row.context();
-    let managed_source = super::managed::continuation(app, row, &request["continuation"]).await?;
+    let managed_source =
+        super::managed::continuation(lookup.mysql, row, &request["continuation"]).await?;
     let managed_continuation = match managed_source {
         super::managed::Continuation::Waiting => return Ok(None),
         super::managed::Continuation::Native => false,
@@ -161,7 +202,14 @@ async fn plan_for_issue(app: &AppState, row: &Execution, issue: &Node) -> Result
     let continuation = if managed_continuation || request["continuation"].is_null() {
         None
     } else {
-        let Some(source) = continuation(app, row, &request["continuation"], &mut context).await?
+        let Some(source) = continuation(
+            lookup,
+            auth_config,
+            row,
+            &request["continuation"],
+            &mut context,
+        )
+        .await?
         else {
             return Ok(None);
         };
@@ -172,7 +220,8 @@ async fn plan_for_issue(app: &AppState, row: &Execution, issue: &Node) -> Result
         .unwrap_or("")
         .to_owned();
     let mut plan = assignments::agent_admission(
-        app,
+        lookup,
+        erp,
         issue,
         &agent,
         row.assigner_user_id,
@@ -187,7 +236,7 @@ async fn plan_for_issue(app: &AppState, row: &Execution, issue: &Node) -> Result
         plan.runtime_selection["resolved_environment_id"] = json!(source.environment_id);
         plan.owner = source.owner;
         plan.device_id.clone_from(&source.device);
-        plan.environment = profile::environment(&app.mysql, source.owner, &source.device).await?;
+        plan.environment = profile::environment(lookup.mysql, source.owner, &source.device).await?;
     } else if plan.device_id.is_empty()
         && !plan.runtime_selection["runner_routing"].is_object()
         && plan.environment != "wegent"
@@ -197,15 +246,15 @@ async fn plan_for_issue(app: &AppState, row: &Execution, issue: &Node) -> Result
             .filter(|device| !device.is_empty())
         {
             plan.device_id = device.to_owned();
-            plan.environment = profile::environment(&app.mysql, plan.owner, device).await?;
+            plan.environment = profile::environment(lookup.mysql, plan.owner, device).await?;
         } else if let Some(environment) = request["environment"].as_str() {
             plan.environment = environment.to_owned();
         }
     }
-    queue::prepare(app, issue, &mut plan).await?;
+    queue::prepare(lookup.mysql, issue, &mut plan).await?;
     if !plan.device_id.is_empty()
         && let Some(identity) = crate::device_identity::resolve_runtime_route_identity(
-            &app.mysql,
+            lookup.mysql,
             plan.owner,
             &plan.device_id,
         )
@@ -219,7 +268,8 @@ async fn plan_for_issue(app: &AppState, row: &Execution, issue: &Node) -> Result
     {
         plan.runtime_selection["group_runner_requirements"] =
             super::super::project::groups::runner_requirements(
-                app,
+                lookup,
+                erp,
                 &row.cloud_project_id,
                 issue,
                 &plan.context["collaboration_group"],
@@ -237,22 +287,28 @@ async fn plan_for_issue(app: &AppState, row: &Execution, issue: &Node) -> Result
     } else {
         "queued"
     };
-    let mut payload = json!({"schema_version":2,"runtime_selection":plan.runtime_selection,"origin_context":plan.context});
+    let mut payload = queue::execution_intent(&plan.runtime_selection, &plan.context);
     let mut runtime_device = None;
     if let Some(mut source) = continuation {
         runtime_device = Some(source.device.clone());
         if source.compile_member_profile {
-            source.request = profile::build(&app.mysql, issue, row.id, &plan).await?;
+            source.request = profile::build(lookup.mysql, issue, row.id, &plan).await?;
         }
-        payload["runtime_request"] = continued_request(row.id, &source, &plan.context)?;
-    } else if !plan.device_id.is_empty() {
+        wegent_project_coordination::project_execution::dispatch::store_profile(
+            &mut payload,
+            &continued_request(row.id, &source, &plan.context)?,
+        );
+    } else if !plan.device_id.is_empty() && plan.context["dispatch_protocol_version"] != 2 {
         let existing = row.intent()["runtime_request"].clone();
-        payload["runtime_request"] =
-            if existing.is_object() && !existing.as_object().unwrap().is_empty() {
-                existing
-            } else {
-                profile::build(&app.mysql, issue, row.id, &plan).await?
-            };
+        let request = if existing.is_object() && !existing.as_object().unwrap().is_empty() {
+            existing
+        } else {
+            profile::build(lookup.mysql, issue, row.id, &plan).await?
+        };
+        wegent_project_coordination::project_execution::dispatch::store_profile(
+            &mut payload,
+            &request,
+        );
     }
     Ok(Some(Plan {
         owner: plan.owner,
@@ -276,14 +332,15 @@ struct Continuation {
 }
 
 async fn continuation(
-    app: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
     row: &Execution,
     source: &Value,
     context: &mut Value,
 ) -> Result<Option<Continuation>> {
     let mut source = source.clone();
     if let Some(id) = grants::integer(&source["execution_id"]).filter(|id| *id != 0) {
-        let original: Execution = app
+        let original: Execution = lookup
             .mysql
             .fetch_optional(
                 format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=?"),
@@ -314,7 +371,7 @@ async fn continuation(
         .as_str()
         .filter(|value| !value.is_empty())
         .context("Original environment unavailable")?;
-    let active = crate::device_identity::resolve_owned_device_alias(&app.mysql, owner, device)
+    let active = crate::device_identity::resolve_owned_device_alias(lookup.mysql, owner, device)
         .await?
         .context("Original environment unavailable")?;
     let binding = active.id.to_string();
@@ -331,7 +388,7 @@ async fn continuation(
     {
         let id = grants::integer(&context["collaboration_dispatch_execution_id"])
             .context("The collaboration dispatch is unavailable")?;
-        let dispatch: Execution = app
+        let dispatch: Execution = lookup
             .mysql
             .fetch_optional(
                 format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=?"),
@@ -346,7 +403,7 @@ async fn continuation(
         {
             bail!("The collaboration dispatch is unavailable")
         }
-        if !authority::authorized(app, &dispatch).await? {
+        if !authority::authorized(lookup, &auth_config.jwt_key, &dispatch).await? {
             bail!("The collaboration dispatch authorization was revoked")
         }
     }
@@ -367,11 +424,14 @@ async fn continuation(
 fn continued_request(execution_id: i64, source: &Continuation, context: &Value) -> Result<Value> {
     let mut request = source.request.clone();
     // Preserve the materialized model/workspace identity of the original session.
-    let message = context["comment_prompt"]
-        .as_str()
-        .filter(|value| !value.is_empty())
-        .context("Comment message unavailable")?;
-    request["message"] = json!(message);
+    if context["comment_sha256"].is_null() {
+        request["message"] = json!(
+            context["comment_prompt"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .context("Comment message unavailable")?
+        );
+    }
     request["newSession"] = json!(false);
     request["deviceId"] = json!(source.device);
     request["taskId"] = json!(source.task);

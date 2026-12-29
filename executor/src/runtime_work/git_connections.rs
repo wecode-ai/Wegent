@@ -14,9 +14,11 @@ use tokio::io::AsyncRead;
 use tokio::io::AsyncWriteExt;
 use tokio::{io::AsyncReadExt, process::Command};
 mod branch_status;
+pub(super) use branch_status::repository_parts;
 mod status;
 
 pub(crate) const PACKAGE: &str = "@wegent/dsh-connection-git/";
+pub(super) const MAX_REPOSITORY_BYTES: usize = 512;
 
 tokio::task_local! {
     pub(crate) static GIT_READ_REQUEST_ID: String;
@@ -233,7 +235,7 @@ fn endpoint(platform: &str, input: &Value) -> Result<String, AppIpcError> {
         });
     }
     if repo.is_empty()
-        || repo.len() > 512
+        || repo.len() > MAX_REPOSITORY_BYTES
         || repo
             .split('/')
             .any(|s| s.is_empty() || s == "." || s == "..")

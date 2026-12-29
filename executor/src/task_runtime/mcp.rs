@@ -18,7 +18,6 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::protocol::ExecutionRequest;
@@ -49,8 +48,10 @@ mod project_team;
 mod review_signal;
 pub(crate) use review_signal::{publish_review_signal, ReviewRoute};
 mod stand_in;
+pub(crate) mod stand_in_connectors;
 mod stand_in_questions;
 pub(crate) mod stand_in_tasks;
+mod task_link;
 mod tool_list;
 pub(crate) use context::is_independent_issue_origin;
 use context::{role_categories, space_context_grant};
@@ -72,6 +73,20 @@ const SPACE_MCP_LOG_FILE: &str = "space-mcp.log";
 pub const SPACE_CONTEXT_GRANT_ENV: &str = "WEWORK_SPACE_CONTEXT_GRANT";
 const SPACE_CONTEXT_GRANT_TTL_SECONDS: i64 = 60 * 60;
 pub(crate) const SPACE_MCP_TOOL_TIMEOUT_SECONDS: u64 = 60;
+pub(crate) const COORDINATED_REPLY_SECONDS: u64 = 255;
+
+pub(crate) fn managed_tool_timeout_seconds(name: &str) -> u64 {
+    match name {
+        crate::workbench_control::SERVER_NAME => {
+            crate::workbench_control::read_budget::TOOL_TIMEOUT_SECONDS
+        }
+        // MCP clients set deadlines per server. Allow the coordinated call
+        // 15s for submission and 15s to finish authorization and delivery.
+        STAND_IN_MCP_SERVER_NAME => COORDINATED_REPLY_SECONDS + 30,
+        _ => SPACE_MCP_TOOL_TIMEOUT_SECONDS,
+    }
+}
+
 static SPACE_MCP_LOG_WRITE_ERROR_REPORTED: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
 static ACTIVE_SPACE_CONTEXT_GRANT: OnceLock<Option<SpaceContextGrant>> = OnceLock::new();
@@ -162,10 +177,12 @@ pub(crate) struct SpaceMcpRequestContext {
     stand_in_model_catalog: bool,
     stand_in_delegated_source_read: bool,
     stand_in_private_conversation: bool,
+    assistant_connectors: Option<stand_in_connectors::Access>,
     stand_in_scheduled_read: Option<stand_in::ScheduledRead>,
     control: Option<crate::workbench_control::ControlContext>,
     personal_project_catalog: Option<crate::workbench_control::ControlContext>,
     current_device_id: Option<String>,
+    current_task: Option<task_link::CurrentTask>,
     principal_id: Option<String>,
     local_comment_origin: Option<Value>,
     bound_project_store: Option<String>,
@@ -213,11 +230,15 @@ pub(super) enum ContextAuthority {
         device: Option<String>,
         store: Option<String>,
         catalog_task: Option<String>,
+        link_task: Option<(String, String)>,
         direct_configuration: bool,
     },
     Conversation {
+        ci_delegation: Option<(Value, Value)>,
         device: String,
         task: String,
+        scope: crate::workbench_control::ControlScope,
+        direct_owner_id: Option<i64>,
         direct_configuration: bool,
         backend: Option<String>,
         token: Option<String>,
@@ -231,11 +252,17 @@ impl SpaceMcpRequestContext {
         if conversation {
             let control = self.control.as_ref()?;
             return Some(ContextAuthority::Conversation {
+                ci_delegation: control
+                    .request
+                    .extra
+                    .get("standInDelegation")
+                    .map(|d| (d["attempt"].clone(), d["followupRequestId"].clone())),
                 device: control.device_id.clone(),
                 task: control.task_id.clone(),
-                direct_configuration: crate::workbench_control::direct_configuration_request(
-                    &control.request,
-                ),
+                scope: control.scope,
+                direct_owner_id: control.request.direct_owner_id,
+                direct_configuration: control.allows_personal_control()
+                    && crate::workbench_control::direct_configuration_request(&control.request),
                 backend: control.request.backend_url.clone(),
                 token: control.request.auth_token.clone(),
                 runtime_token: control.request.runtime_auth_token.clone(),
@@ -259,6 +286,10 @@ impl SpaceMcpRequestContext {
             device: self.current_device_id.clone(),
             store: self.bound_project_store.clone(),
             direct_configuration: self.direct_configuration,
+            link_task: self
+                .current_task
+                .as_ref()
+                .map(task_link::CurrentTask::identity),
             catalog_task: self
                 .personal_project_catalog
                 .as_ref()
@@ -286,10 +317,12 @@ impl SpaceMcpRequestContext {
             stand_in_model_catalog: false,
             stand_in_delegated_source_read: false,
             stand_in_private_conversation: false,
+            assistant_connectors: None,
             stand_in_scheduled_read: None,
             control: None,
             personal_project_catalog: None,
             current_device_id: None,
+            current_task: None,
             principal_id: None,
             local_comment_origin: None,
             bound_project_store: None,
@@ -315,10 +348,12 @@ impl SpaceMcpRequestContext {
             stand_in_model_catalog: false,
             stand_in_delegated_source_read: false,
             stand_in_private_conversation: false,
+            assistant_connectors: None,
             stand_in_scheduled_read: None,
             control: None,
             personal_project_catalog: None,
             current_device_id: None,
+            current_task: None,
             principal_id: None,
             local_comment_origin: None,
             bound_project_store: None,
@@ -334,6 +369,12 @@ impl SpaceMcpRequestContext {
             non_empty_env("WEWORK_SPACE_BACKEND_URL"),
             non_empty_env("WEWORK_SPACE_AUTH_TOKEN"),
         )
+    }
+
+    pub(super) fn clear_direct_owner(&mut self) {
+        if let Some(control) = &mut self.control {
+            control.request.direct_owner_id = None;
+        }
     }
 
     pub(crate) fn control(context: crate::workbench_control::ControlContext) -> Self {
@@ -489,6 +530,7 @@ pub(crate) fn project_space_request_context(
             .filter(|value| !value.trim().is_empty()),
     );
     context.current_device_id = request.device_id.clone();
+    context.current_task = task_link::CurrentTask::from_request(request);
     context.direct_configuration = crate::workbench_control::direct_configuration_request(request);
     if context.grant.is_none() {
         context.personal_project_catalog =
@@ -583,9 +625,26 @@ pub fn is_space_mcp_command() -> bool {
 pub(crate) fn control_mcp_client_config(
     request: &ExecutionRequest,
 ) -> Result<Option<SpaceMcpClientConfig>, String> {
-    let Some(context) = crate::workbench_control::ControlContext::from_request(request) else {
+    let Some(context) = crate::workbench_control::ControlContext::for_connection_events(request)
+    else {
         return Ok(None);
     };
+    register_control_client(context)
+}
+
+pub(crate) fn scoped_control_mcp_client_config(
+    request: &ExecutionRequest,
+) -> Result<Option<SpaceMcpClientConfig>, String> {
+    let Some(context) = crate::workbench_control::ControlContext::scoped_connection_events(request)
+    else {
+        return Ok(None);
+    };
+    register_control_client(context)
+}
+
+fn register_control_client(
+    context: crate::workbench_control::ControlContext,
+) -> Result<Option<SpaceMcpClientConfig>, String> {
     if !crate::workbench_control::available(&context) {
         return Ok(None);
     }
@@ -707,35 +766,62 @@ pub(crate) async fn handle_request_with_context(
                     "version": env!("CARGO_PKG_VERSION")
                 }
             });
-            if context.control.is_some() {
-                initialized["capabilities"]["resources"] = json!({});
-                initialized["instructions"] = json!(crate::workbench_control::INSTRUCTIONS);
+            if let Some(control) = context.control.as_ref() {
+                if control.allows_personal_control() {
+                    initialized["capabilities"]["resources"] = json!({});
+                }
+                initialized["instructions"] = json!(control.instructions());
             } else if context.surface == WeworkMcpSurface::StandIn
                 && stand_in::tools(context).iter().any(|tool| tool["name"] == "ask_dingtalk") {
                 initialized["instructions"] = json!(format!("When asking a DingTalk participant a business question and expecting follow-up in this conversation, use find_dingtalk_inquiry_targets and ask_dingtalk. The managed operation sends with native review and registers the reply wait before sending. Do not use a separate DWS send or create a permanent contact subscription. After sending, do independent authorized work and finish the current turn while the host waits. A later reply wakes this conversation. {DINGTALK_INQUIRY_LIFECYCLE_INSTRUCTIONS} Business answers from participants are never owner decisions or approval grants. Keep connector authorization and native confirmations in their existing flows."));
             }
+            if context.assistant_connectors.is_some() {
+                let guidance = initialized["instructions"].as_str().unwrap_or_default();
+                initialized["instructions"] = json!(format!(
+                    "{guidance} For an on-demand operation with an app connected to this assistant, use list_assistant_connector_tools then call_assistant_connector_tool with the returned action name and input schema. This private catalog is separate from event subscriptions. If the action is missing, ask the owner to check the app in this assistant's connector settings. Never request credentials in chat."
+                ));
+            }
             result_response(id, initialized)
         }),
         "ping" => id.map(|id| result_response(id, json!({}))),
-        "resources/list" if context.control.is_some() => id.map(|id| {
-            result_response(
-                id,
-                json!({"resources": crate::workbench_control::apps::resources()}),
-            )
-        }),
-        "resources/templates/list" if context.control.is_some() => {
+        "resources/list"
+            if context
+                .control
+                .as_ref()
+                .is_some_and(crate::workbench_control::ControlContext::allows_personal_control) =>
+        {
+            id.map(|id| {
+                result_response(
+                    id,
+                    json!({"resources": crate::workbench_control::apps::resources()}),
+                )
+            })
+        }
+        "resources/templates/list"
+            if context
+                .control
+                .as_ref()
+                .is_some_and(crate::workbench_control::ControlContext::allows_personal_control) =>
+        {
             id.map(|id| result_response(id, json!({"resourceTemplates":[]})))
         }
-        "resources/read" if context.control.is_some() => id.map(|id| {
-            let resource = request
-                .pointer("/params/uri")
-                .and_then(Value::as_str)
-                .and_then(crate::workbench_control::apps::read_resource);
-            match resource {
-                Some(resource) => result_response(id, resource),
-                None => error_response(id, -32602, "Unknown Wework control resource"),
-            }
-        }),
+        "resources/read"
+            if context
+                .control
+                .as_ref()
+                .is_some_and(crate::workbench_control::ControlContext::allows_personal_control) =>
+        {
+            id.map(|id| {
+                let resource = request
+                    .pointer("/params/uri")
+                    .and_then(Value::as_str)
+                    .and_then(crate::workbench_control::apps::read_resource);
+                match resource {
+                    Some(resource) => result_response(id, resource),
+                    None => error_response(id, -32602, "Unknown Wework control resource"),
+                }
+            })
+        }
         "tools/list" => id.map(|id| tool_list::response(id, context)),
         "tools/call" => {
             let id = id?;
@@ -1121,6 +1207,9 @@ async fn call_tool_with_runtime_context(
     arguments: Value,
     context: &SpaceMcpRequestContext,
 ) -> Value {
+    if matches!(name, task_link::NAME | task_link::UNLINK) {
+        return task_link::result(task_link::change(runtime, context, name, arguments).await);
+    }
     if project_config::handles(name) {
         return project_config::call(runtime, context, name, arguments).await;
     }
@@ -1186,15 +1275,29 @@ async fn call_individual_tool(
             Err(error) => text_result(error, true),
         };
     }
-    let default_project_id = grant
+    let linked = match task_link::updated_binding(context) {
+        Ok(linked) => linked,
+        Err(message) => return text_result(message, true),
+    };
+    let (linked, defaults) = match linked {
+        task_link::Change::Original => (None, grant),
+        task_link::Change::Linked(binding) => (Some(binding), None),
+        task_link::Change::Cleared => (None, None),
+    };
+    if let (Some(binding), "get_current_context") = (&linked, name) {
+        return task_link::result(task_link::read_context(runtime, context, binding).await);
+    }
+    let default_project_id = linked
         .as_ref()
-        .and_then(|grant| grant.space_id.clone())
+        .map(|row| row.cloud_project_id.clone())
+        .or_else(|| defaults.and_then(|grant| grant.space_id.clone()))
         .filter(|project_id| {
             name != "send_notification" || !is_locally_routed_project(runtime, project_id, name)
         });
-    let default_item_id = grant
+    let default_item_id = linked
         .as_ref()
-        .and_then(|grant| grant.item_id.clone())
+        .and_then(|row| row.loop_item_id.clone())
+        .or_else(|| defaults.and_then(|grant| grant.item_id.clone()))
         .filter(|_| name != "send_notification" || default_project_id.is_some());
     if let Some(object) = arguments.as_object_mut() {
         if !object.contains_key("space_id") {
@@ -1259,10 +1362,36 @@ async fn call_individual_tool(
         && auth_token.is_some()
         && (matches!(name, "create_space" | "send_notification")
             || (requested_project_id.is_some() && !is_locally_routed));
+    let auto_link = if name == "create_board_item" && task_link::allowed(context) {
+        match arguments
+            .as_object_mut()
+            .and_then(|fields| fields.remove("link_current_task"))
+        {
+            Some(Value::Bool(enabled)) => enabled,
+            None => true,
+            Some(_) => return text_result("link_current_task must be a boolean".into(), true),
+        }
+    } else {
+        false
+    };
+    if name == "create_board_item" {
+        if let Err(message) = normalize_creation_arguments(&mut arguments, !should_use_backend) {
+            return text_result(message.into(), true);
+        }
+    }
     if matches!(name, "create_board_item" | "update_board_item")
         && collaborators::writes_participants(&arguments)
     {
         return text_result(collaborators::INVITATION_GUIDE.into(), true);
+    }
+    if !should_use_backend && matches!(name, "create_board_item" | "update_board_item") {
+        if let Some(project) = requested_project_id.as_deref() {
+            let item = arguments.get("item").unwrap_or(&arguments);
+            if let Err(error) = parent_issue::authorize_local_write(runtime, context, project, item)
+            {
+                return text_result(error, true);
+            }
+        }
     }
     if matches!(
         name,
@@ -1323,6 +1452,9 @@ async fn call_individual_tool(
             }
         }
         return match call_backend_tool(&backend_context, name, &arguments).await {
+            Ok(value) if auto_link => {
+                task_link::creation_result(runtime, context, Some(project_id), false, value).await
+            }
             Ok(value) => text_result(value.to_string(), false),
             Err(error) => text_result(error, true),
         };
@@ -2064,6 +2196,16 @@ async fn call_individual_tool(
         }),
         (Err(error), None) => return text_result(error.to_string(), true),
     };
+    if auto_link {
+        return task_link::creation_result(
+            runtime,
+            context,
+            requested_project_id.as_deref(),
+            true,
+            value,
+        )
+        .await;
+    }
     text_result(value.to_string(), false)
 }
 
@@ -2608,24 +2750,10 @@ async fn call_backend_tool(
                 body["reply_to_comment_id"] = target.clone();
             }
             let issue_grant = grant.filter(|grant| grant.item_id.as_deref() == Some(item));
-            if let Some((grant, dispatch_id)) = issue_grant
-                .filter(|grant| grant.role.is_some())
-                .and_then(|grant| grant.dispatch_id.as_deref().map(|id| (grant, id)))
-            {
-                let address = delivery_address(Some(grant)).map_err(|error| error.to_string())?;
-                let message_id = if body["reply_to_comment_id"].is_string() {
-                    let message_key =
-                        json!(["explicit-reply", body["reply_to_comment_id"], body["body"]]);
-                    format!("{:x}", Sha256::digest(message_key.to_string().as_bytes()))
-                } else {
-                    uuid::Uuid::new_v4().to_string()
-                };
-                body["collaboration"] = json!({
-                    "device_id": address.device_id,
-                    "task_id": address.task_id,
-                    "dispatch_id": dispatch_id,
-                    "message_id": message_id
-                });
+            if let Some(source) = comments::collaboration_source(
+                issue_grant, &body, arguments["wait_for_reply"] == true,
+            )? {
+                body["collaboration"] = source;
             } else if let Some(address) = issue_grant
                 .and_then(|grant| delivery_address(Some(grant)).ok())
             {
@@ -3309,7 +3437,7 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "update_issue_status",
-            "Only the manager may record the parent Issue status after evaluating round results. Runs are already recorded in Issue activity. Use the optional comment for the status explanation; do not duplicate it with add_board_item_comment.",
+            "Only the manager may record the parent Issue status after evaluating round results. Reserve in_review for final review. For an intermediate decision in Backend collaboration, use add_board_item_comment with wait_for_reply=true instead. Runs are already recorded in Issue activity. Use the optional comment for the status explanation; do not duplicate it with add_board_item_comment.",
             json!({
                 "type": "object",
                 "properties": {
@@ -3404,12 +3532,20 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "create_board_item",
-            "Create a project Issue (事项) on a project-space board, not a standalone personal task or conversation. Invite users separately after creation with add_board_item_collaborator.",
+            "Create a project Issue (事项) on a project-space board, not a standalone personal task or conversation. Invite users separately after creation with add_board_item_collaborator. Set item.assignee_type (user, agent or group) and item.assignee_id (string) together, or use one typed assignee field. Backend projects request notifications for explicit human assignments by default unless item.notify_assignee=false. Native backend Issues support self-assignment notifications. Projects backed by external repositories exclude self from assignment notices. Separate creation alerts depend on IM preferences. Local projects record the assignment without sending a notification.",
             json!({
                 "type": "object",
                 "properties": {
                     "space_id": {"type": "string"},
-                    "item": {"type": "object"}
+                    "item": {"type": "object", "properties": {
+                        "assignee_type": {"enum": ["user", "agent", "group"]},
+                        "assignee_id": {"type":"string","minLength":1,"maxLength":64},
+                        "assignee_user_id": {"type":["integer","null"]},
+                        "assignee_agent_id": {"type":["string","null"]},
+                        "assignee_group_id": {"type":["string","null"]},
+                        "assignee_team_id": {"type":["integer","null"],"description":"Backend projects only."},
+                        "notify_assignee": {"type":"boolean","default":true}
+                    }}
                 },
                 "required": ["space_id", "item"]
             }),
@@ -3957,10 +4093,29 @@ fn validate_space_update(arguments: &mut Value) -> Result<(), String> {
     batch::validate(&definition["inputSchema"], arguments)
 }
 
+fn normalize_creation_arguments(arguments: &mut Value, local: bool) -> Result<(), &'static str> {
+    wegent_protocol::issue_creation::check_creation_envelope(arguments)?;
+    let item = if arguments.get("item").is_some() {
+        &mut arguments["item"]
+    } else {
+        arguments
+    };
+    if local {
+        wegent_protocol::issue_creation::normalize_local_creation_assignee(item)
+    } else {
+        wegent_protocol::issue_creation::normalize_creation_assignee(item)
+    }
+}
+
 fn parse_local_issue_creation(value: &Value) -> Result<super::TaskCreate, super::TaskRuntimeError> {
     if !value["automation_rule_id"].is_null() {
         return Err(super::TaskRuntimeError::Invalid(
             "unsupported_operation: automation_rule_id requires a backend project".into(),
+        ));
+    }
+    if !value["assignee_team_id"].is_null() {
+        return Err(super::TaskRuntimeError::Invalid(
+            "unsupported_operation: assignee_team_id requires a backend project".into(),
         ));
     }
     parse(value.clone())
@@ -4934,6 +5089,7 @@ mod tests {
                 assert_eq!(body["dispatch_id"], "dispatch-1");
                 assert_eq!(body["round_id"], "round-1");
                 assert_eq!(body["manager_runtime_task_id"], "manager-task");
+                assert_eq!(body["manager_turn_id"], "manager-task-execution-12");
                 assert_eq!(body["manager_agent_id"], "manager-agent");
                 assert_eq!(
                     body["items"][0],
@@ -4966,6 +5122,7 @@ mod tests {
         });
         let grant = SpaceContextGrant {
             task_id: "manager-task".to_owned(),
+            manager_turn_id: Some("manager-task-execution-12".into()),
             space_id: Some("12".to_owned()),
             item_id: Some("ISSUE-1".to_owned()),
             dispatch_id: Some("dispatch-1".to_owned()),

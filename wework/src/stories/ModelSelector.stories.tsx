@@ -145,3 +145,29 @@ export const Default: Story = { render: () => <Example /> }
 export const PersistentMode: Story = { render: () => <Example initial={astra} /> }
 export const Empty: Story = { render: () => <Example empty /> }
 export const Mobile: Story = { render: () => <Example mobile initial={astra} /> }
+
+function SettingsFieldExample() {
+  const { t, i18n } = useTranslation('common')
+  const [selected, setSelected] = useState<UnifiedModel | null>(null)
+  return (
+    <ModelSelector
+      translate={createCollaborationTranslator(i18n.language === 'en' ? 'en' : 'zh-CN')}
+      isMobile={false}
+      models={catalog}
+      disabled={false}
+      selectedModel={selected}
+      selectedModelOptions={{}}
+      onSelectModel={setSelected}
+      buttonAriaLabel={t('workbench.friendly_task_titles_model')}
+      buttonTestId="settings-field-model"
+      menuPlacement="below"
+      emptyState={t('workbench.no_models')}
+      field={{
+        value: selected?.name ?? '',
+        getValue: model => model.name,
+        defaultOption: { value: '', label: t('workbench.friendly_task_titles_model_task') },
+      }}
+    />
+  )
+}
+export const SettingsField: Story = { render: () => <SettingsFieldExample /> }

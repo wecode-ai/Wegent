@@ -6,17 +6,26 @@ import { DatabaseSync } from 'node:sqlite'
 import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
+import { waitForLogPattern } from '../modules/shared.mjs'
+import { withTimeout } from '../modules/wait.mjs'
 import {
   assertNoNativeSaveDialog,
   triggerEmbeddedBrowserContextMenuItem,
   withNativeSaveDialog,
 } from '../modules/native-download-dialogs.mjs'
+import { verifyPersistedBookmarksAndExtensions } from './browser-profile-boundaries.mjs'
 
 const DOWNLOAD_FIXTURE_PATH = '/embedded-browser-download-fixture/orders/return'
 const DOWNLOAD_OAUTH_CALLBACK_PATH = '/embedded-browser-download-fixture/oauth2callback'
 const DOWNLOAD_FILE_PATH = '/embedded-browser-download-file'
 const DOWNLOAD_SAVE_AS_REDIRECT_PATH = '/embedded-browser-download-save-as-redirect'
 const DOWNLOAD_IMAGE_PATH = '/embedded-browser-download-image.png'
+const AGENT_DOWNLOAD_FIXTURE_PATH = '/embedded-browser-agent-download-policy'
+const AGENT_DOWNLOAD_FIXTURE_TITLE = 'Agent Download Policy Fixture'
+const AGENT_DOWNLOAD_TRIGGERED_TITLE = 'Agent download triggered'
+const AGENT_BLOCKED_FILE = 'agent-blocked.txt'
+const AGENT_PENDING_FILE = 'agent-pending.txt'
+const AGENT_ALLOWED_FILE = 'agent-allowed.txt'
 const DOWNLOAD_FIXTURE_TITLE = 'Embedded Browser Download Policy Fixture'
 const ACTIVE_WORKBENCH = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const DOWNLOAD_BUTTON = `${ACTIVE_WORKBENCH} [data-testid="workspace-browser-downloads-button"]`
@@ -26,6 +35,13 @@ const RETRY_RACE_FILE = 'retry-race.mp4'
 const CLEAR_HISTORY_FILE = 'keep-after-clearing.txt'
 const HELD_DOWNLOAD_CONTENT = 'CUSTOM_DIR_BYTES'.repeat(256)
 const heldDownloadGates = new Map()
+let pendingAgentDownload
+
+function holdAgentDownload(name = AGENT_PENDING_FILE) {
+  const gate = { name, started: Promise.withResolvers(), release: Promise.withResolvers() }
+  pendingAgentDownload = gate
+  return gate
+}
 
 // Valid 1x1 red PNG bytes served for the real image right-click Save Image As flow.
 const TEST_IMAGE_PNG = Buffer.from(
@@ -34,11 +50,12 @@ const TEST_IMAGE_PNG = Buffer.from(
 )
 
 // Menu positions in the unified embedded browser context menu (separators are skipped by Down).
-// Link menu: Quick annotate(1), Annotate(2), Open Link in New Tab(3), Open in External Browser(4),
-// Copy Link Address(5), Save Link As...(6).
-const LINK_SAVE_AS_MENU_DOWN_COUNT = 6
-// Image menu: Quick annotate(1), Annotate(2), Open Image in New Tab(3), Save Image As...(4).
-const IMAGE_SAVE_AS_MENU_DOWN_COUNT = 4
+// Link menu: Quick annotate(1), Annotate(2), Open Link in New Tab(3), Open Link in New Window(4),
+// Open in External Browser(5), Copy Link Address(6), Save Link As...(7).
+const LINK_SAVE_AS_MENU_DOWN_COUNT = 7
+// Image menu: Quick annotate(1), Annotate(2), Attach Image to Chat Draft(3),
+// Open Image in New Tab(4), Save Image As...(5).
+const IMAGE_SAVE_AS_MENU_DOWN_COUNT = 5
 
 function downloadFixtureHtml() {
   return `<!doctype html>
@@ -91,6 +108,7 @@ function downloadFixtureHtml() {
     <a id="download-recovered-default" download="recovered-default.mp4" href="${DOWNLOAD_FILE_PATH}?name=recovered-default.mp4&body=RECOVERED_DEFAULT_BYTES">Download recovered default</a>
     <a id="download-ask-mode" download="ask-mode.mp4" href="${DOWNLOAD_FILE_PATH}?name=ask-mode.mp4&body=ASK_MODE_BYTES">Download ask mode</a>
     <a id="download-after-ask-mode" download="after-ask-mode.mp4" href="${DOWNLOAD_FILE_PATH}?name=after-ask-mode.mp4&body=AFTER_ASK_MODE_BYTES">Download after ask mode</a>
+    <a id="download-timed" download="hourly.txt" href="${DOWNLOAD_FILE_PATH}?name=hourly.txt&body=HOURLY">Download for timed clear</a>
   </body>
 </html>`
 }
@@ -100,6 +118,40 @@ export async function handleBrowserDownloadHttp(request, response, url) {
   if (url.pathname === DOWNLOAD_FIXTURE_PATH || url.pathname === DOWNLOAD_OAUTH_CALLBACK_PATH) {
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     response.end(downloadFixtureHtml())
+    return true
+  }
+  if (url.pathname === AGENT_DOWNLOAD_FIXTURE_PATH) {
+    const manual = url.searchParams.get('manual') === '1'
+    response.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+    })
+    response.end(`<!doctype html>
+<html>
+  <head><meta charset="utf-8" /><title>${AGENT_DOWNLOAD_FIXTURE_TITLE}</title></head>
+  <body>
+    <h1>${AGENT_DOWNLOAD_FIXTURE_TITLE}</h1>
+    <a id="agent-blocked" download="${AGENT_BLOCKED_FILE}" href="${DOWNLOAD_FILE_PATH}?name=${AGENT_BLOCKED_FILE}&body=AGENT_BLOCKED_BYTES">Blocked download</a>
+    <a id="agent-allowed" download="${AGENT_ALLOWED_FILE}" href="${DOWNLOAD_FILE_PATH}?name=${AGENT_ALLOWED_FILE}&body=AGENT_ALLOWED_BYTES">Allowed download</a>
+    <a id="agent-pending" download="${AGENT_PENDING_FILE}" href="${DOWNLOAD_FILE_PATH}?name=${AGENT_PENDING_FILE}">Pending download</a>
+    <script>
+      window.__weworkE2eNavigationType = performance.getEntriesByType('navigation')[0]?.type
+      window.addEventListener('keydown', event => {
+        if (!event.isTrusted) return
+        if (event.key === 'ArrowRight') window.__weworkE2eDownloadInput = 'received'
+        if (event.key === 'ArrowDown') document.getElementById('agent-pending').click()
+        if (event.key === 'ArrowUp') {
+          location.hash = 'saving'
+          history.replaceState(null, '', '?receipt=1' + location.hash)
+        }
+      })
+      if (${manual ? 'false' : 'true'}) {
+        document.getElementById('agent-blocked').click()
+        document.title = '${AGENT_DOWNLOAD_TRIGGERED_TITLE}'
+      }
+    </script>
+  </body>
+</html>`)
     return true
   }
   if (url.pathname === DOWNLOAD_IMAGE_PATH) {
@@ -118,7 +170,14 @@ export async function handleBrowserDownloadHttp(request, response, url) {
     return true
   }
   if (url.pathname === DOWNLOAD_FILE_PATH) {
-    const filename = url.searchParams.get('name') || 'download.bin'
+    let filename = url.searchParams.get('name') || 'download.bin'
+    if (filename === AGENT_PENDING_FILE && pendingAgentDownload) {
+      const { started, release, name } = pendingAgentDownload
+      filename = name
+      started.resolve()
+      await release.promise
+      if (response.destroyed) return true
+    }
     const gate = heldDownloadGates.get(filename)
     if (gate) {
       const payload = Buffer.from(HELD_DOWNLOAD_CONTENT)
@@ -575,7 +634,80 @@ async function verifyDownloadList(
   }
 }
 
-async function verifyClearBrowserData(control, db, historyPath, fixtureUrl, downloadsPath) {
+async function verifyTimedDownloadClear(control, bridgeCall, db, downloadsPath) {
+  const visible = { visible: true, timeoutMs: 5_000 }
+  await clickDownloadLink(bridgeCall, '#download-timed')
+  await settleDownloadNotifications(control, ['hourly.txt'])
+  await control.command('click', '[data-testid="settings-button"]')
+  await control.command('click', '[data-testid="settings-menu-button"]')
+  await control.command('click', '[data-testid="settings-nav-browser"]')
+  const manage = '[data-testid="browser-manage-download_history_title"]'
+  await control.command('waitFor', manage, { timeoutMs: 5_000 })
+  await control.command('scrollIntoView', manage)
+  await control.command('click', manage)
+  const query = '[data-testid="browser-collection-query"]'
+  await control.command('waitFor', query, { timeoutMs: 5_000 })
+  await control.command('scrollIntoView', query)
+  await control.command('fill', query, { value: 'nonexistent-filename' })
+  await control.command('click', '[data-testid="browser-collection-search"]')
+  const empty = { text: '没有匹配的记录', timeoutMs: 5_000 }
+  await control.command('waitFor', '[data-testid="browser-settings-page"]', empty)
+  await control.command('fill', query, { value: 'hourly' })
+  await control.command('click', '[data-testid="browser-collection-search"]')
+  const row = '[data-testid^="browser-download-record-"]'
+  await control.command('waitFor', row, { text: 'hourly.txt', timeoutMs: 5_000 })
+  const terms = () => db.prepare('SELECT count(*) AS n FROM downloads_short_grams').get().n
+  assert.ok(terms() > 0)
+  const clear = '[data-testid="browser-clear-data-button"]'
+  await control.command('scrollIntoView', clear)
+  await control.command('clickWhenEnabled', clear, visible)
+  await control.command('click', '[data-testid="browser-clear-range"]')
+  await control.command('clickWhenEnabled', '[data-testid="browser-clear-range-hour"]', visible)
+  await control.command('waitFor', '[data-testid="browser-clear-range"]', {
+    ...visible,
+    text: '最近一小时',
+  })
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    await control.command('clickWhenEnabled', '[data-testid="browser-clear-data-confirm"]', visible)
+    await control.command('waitFor', '[data-testid="browser-settings-status"]', {
+      text: '无法清除内置浏览器数据',
+      timeoutMs: 5_000,
+    })
+    assert.ok(terms() > 0)
+  } finally {
+    db.exec('ROLLBACK')
+  }
+  await control.command('click', '[data-testid="browser-clear-kind-history"]')
+  await control.command('clickWhenEnabled', '[data-testid="browser-clear-data-confirm"]', visible)
+  await control.command('waitFor', '[data-testid="browser-settings-status"]', {
+    text: '内置浏览器数据已清除',
+    timeoutMs: 5_000,
+  })
+  // A full clear would drop the index. A timed clear must keep it usable and remove matching entries.
+  assert.equal(terms(), 0)
+  assert.equal(
+    db
+      .prepare("SELECT count(*) AS n FROM downloads_search WHERE downloads_search MATCH 'hourly'")
+      .get().n,
+    0
+  )
+  await control.command('waitFor', '[data-testid="browser-settings-page"]', empty)
+  assert.equal(Number(await control.command('getElementCount', row)), 0)
+  assert.equal(await readFile(join(downloadsPath, 'hourly.txt'), 'utf8'), 'HOURLY')
+  await control.command('click', '[data-testid="settings-back-button"]')
+  await control.command('waitFor', DOWNLOAD_BUTTON, visible)
+}
+
+async function verifyClearBrowserData(
+  control,
+  db,
+  historyPath,
+  fixtureUrl,
+  downloadsPath,
+  extensionKey,
+  uiTimeoutMs
+) {
   const visible = { visible: true, timeoutMs: 5_000 }
   const status = '[data-testid="browser-settings-status"]'
   const confirm = '[data-testid="browser-clear-data-confirm"]'
@@ -615,6 +747,11 @@ async function verifyClearBrowserData(control, db, historyPath, fixtureUrl, down
   assert.deepEqual(await history(), [])
   assert.equal(downloadCount(), 0)
   assert.equal(await readFile(join(downloadsPath, CLEAR_HISTORY_FILE), 'utf8'), 'KEEP_THIS_FILE')
+  await verifyPersistedBookmarksAndExtensions({
+    control,
+    extensionKey,
+    timeoutMs: uiTimeoutMs ?? 5_000,
+  })
   assert.equal(
     Number(
       await control.command('getElementCount', '[data-testid="browser-ask-before-download-toggle"]')
@@ -642,6 +779,7 @@ export async function verifyBrowserDownloadHistory({
   downloadsPath,
   electronUserDataDirectory,
   uiTimeoutMs,
+  extensionKey,
 }) {
   await mkdir(downloadsPath, { recursive: true })
   const fixtureUrl = `${control.url}${DOWNLOAD_FIXTURE_PATH}?ticket=1234&code=404&state=open&filter=name%26signature%3Ddraft`
@@ -713,6 +851,7 @@ export async function verifyBrowserDownloadHistory({
     })
     const freshTab = `${selectedTab}:not([data-testid="${owner}"])`
     await control.command('waitFor', freshTab, visible)
+    const freshTabId = await control.command('getAttribute', freshTab, { value: 'data-testid' })
     db.exec('BEGIN EXCLUSIVE')
     await control.command(
       'click',
@@ -729,7 +868,12 @@ export async function verifyBrowserDownloadHistory({
       'click',
       `${DOWNLOAD_PANEL} [data-testid="workspace-browser-downloads-close"]`
     )
-    await control.command('click', `${freshTab} [data-testid$="-close-button"]`)
+    await control.command('click', `[data-testid="${freshTabId}-close-button"]`)
+    await control.command('waitFor', `[data-testid="${freshTabId}"]`, {
+      visible: false,
+      timeoutMs: 5_000,
+    })
+    await control.command('click', `[data-testid="${owner}-select-button"]`)
     await control.command('waitFor', `[data-testid="${owner}"][aria-selected="true"]`, visible)
     await clickDownloadLink(bridgeCall, '#download-retry-race')
     gate.resolve()
@@ -745,13 +889,16 @@ export async function verifyBrowserDownloadHistory({
         restartBrowser: () => restartBrowser(fixtureUrl),
       }
     )
+    await verifyTimedDownloadClear(control, bridgeCall, db, downloadsPath)
     await clickDownloadLink(bridgeCall, '#download-before-clear')
     const clearing = await verifyClearBrowserData(
       control,
       db,
       join(electronUserDataDirectory, 'browser-history.json'),
       fixtureUrl,
-      downloadsPath
+      downloadsPath,
+      extensionKey,
+      uiTimeoutMs
     )
     return { emptyList, history, download, sessionDownload, clearing }
   } finally {
@@ -771,6 +918,7 @@ export async function verifyBrowserDownloadPolicy({
   electronUserDataDirectory,
   resultDir,
   uiTimeoutMs,
+  extensionKey,
 }) {
   const chosenDir = join(resultDir, 'user-chosen-downloads')
   const customDownloadsDir = join(resultDir, 'custom-downloads')
@@ -786,6 +934,7 @@ export async function verifyBrowserDownloadPolicy({
       downloadsPath,
       electronUserDataDirectory,
       uiTimeoutMs,
+      extensionKey,
     })
     await assertNoNativeSaveDialog(control)
 
@@ -1133,5 +1282,281 @@ export async function verifyBrowserDownloadPolicy({
         browserAskBeforeDownload: false,
       }),
     })
+  }
+}
+
+async function setSiteRuleForActiveOrigin(control, permission, decision, timeoutMs) {
+  const visible = { visible: true, timeoutMs }
+  await control.command(
+    'click',
+    `${ACTIVE_WORKBENCH} [data-testid="workspace-browser-panel"]:not(.hidden) [data-testid="workspace-browser-more-button"]`
+  )
+  await control.command('clickWhenEnabled', '[data-testid="workspace-browser-site-item"]', visible)
+  await control.command('waitFor', '[data-testid="browser-permissions-dialog"]', visible)
+  await waitForValue(
+    () => control.command('getActiveElementTestId'),
+    testId =>
+      testId === 'browser-permissions-dialog-close' || testId === 'browser-permissions-dialog',
+    'Browser permissions dialog did not take initial focus',
+    timeoutMs
+  )
+  await control.command('clickWhenEnabled', `[data-testid="browser-rule-${permission}"]`, visible)
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid="browser-rule-${permission}-${decision}"]`,
+    visible
+  )
+  await control.command(
+    'waitFor',
+    `[data-testid="browser-rule-${permission}"]:not(:disabled)`,
+    visible
+  )
+  await control.command('click', '[data-testid="browser-permissions-dialog-close"]')
+  await control.command('waitFor', '[data-testid="browser-permissions-dialog"]', {
+    visible: false,
+    timeoutMs,
+  })
+}
+
+async function downloadLink(run, tabId, name = 'Pending download') {
+  const { documentId } = await run('browser_tab', { tabId })
+  assert.ok(documentId, 'Expected a document ID for the download tab')
+  const page = await run('browser_inspect', { tabId, documentId, interactiveOnly: true })
+  const link = page.nodes.find(node => node.role === 'link' && node.name === name)
+  assert.ok(link?.ref, 'Expected a download link named ' + name)
+  return { tabId, documentId, ref: link.ref }
+}
+
+async function activeDownloadLabel(control) {
+  const label = await control.command(
+    'getAttribute',
+    `${ACTIVE_WORKBENCH} [data-testid="workspace-browser-panel"]`,
+    { value: 'data-embedded-browser-label', visible: true }
+  )
+  assert.ok(label, 'Expected an active download tab')
+  return label
+}
+
+async function verifyPendingDownloads(run, control, tabId, appLog, downloadsPath, timeoutMs) {
+  const label = await activeDownloadLabel(control)
+  const target = await downloadLink(run, tabId)
+  const { started, release } = holdAgentDownload()
+  try {
+    await run('browser_click', target)
+    await withTimeout(started.promise, timeoutMs, 'The agent download request did not arrive')
+    await control.command('pressWindowKey', 'body', { key: 'ArrowRight', value: label })
+    await waitForValue(
+      () =>
+        control.command('getEmbeddedBrowserWindowValue', 'body', {
+          value: JSON.stringify({ label, key: '__weworkE2eDownloadInput' }),
+          timeoutMs,
+        }),
+      value => value === 'received',
+      'Guest did not receive user input while the agent download was pending',
+      timeoutMs
+    )
+  } finally {
+    release.resolve()
+    pendingAgentDownload = undefined
+  }
+  await waitForLogPattern(appLog, /\[browser-download\] denied agent response after user input/, {
+    timeoutMs,
+  })
+  assert.equal(existsSync(join(downloadsPath, AGENT_PENDING_FILE)), false)
+
+  const manual = holdAgentDownload('manual-pending.txt')
+  try {
+    await control.command('pressWindowKey', 'body', { key: 'ArrowDown', value: label })
+    await withTimeout(manual.started.promise, timeoutMs, 'The user download request did not arrive')
+    await run('browser_inspect', { tabId })
+  } finally {
+    manual.release.resolve()
+    pendingAgentDownload = undefined
+  }
+  await waitForFileContent(join(downloadsPath, manual.name), 'payload', timeoutMs, manual.name)
+  return label
+}
+
+async function waitForWatchedRequest(held, receipt, timeoutMs) {
+  const started = await withTimeout(
+    Promise.race([held.started.promise.then(() => true), receipt.then(() => false)]),
+    timeoutMs,
+    'Watched download did not start: ' + held.name
+  )
+  assert.ok(started, 'A download receipt arrived before its request')
+}
+
+async function verifyDownloadReceipt(run, control, label, tabId, downloadsPath, timeoutMs) {
+  const target = await downloadLink(run, tabId)
+  const earlier = holdAgentDownload('agent-earlier.txt')
+  let current
+  let manual
+  try {
+    await run('browser_click', target)
+    await withTimeout(earlier.started.promise, timeoutMs, 'Earlier download did not start')
+    current = holdAgentDownload('agent-current.txt')
+    const receipt = run('browser_click', { ...target, expect: 'download' })
+    await waitForWatchedRequest(current, receipt, timeoutMs)
+    earlier.release.resolve()
+    await waitForFileContent(join(downloadsPath, earlier.name), 'payload', timeoutMs, earlier.name)
+    manual = holdAgentDownload('manual-first.txt')
+    await control.command('pressWindowKey', 'body', { key: 'ArrowDown', value: label })
+    await withTimeout(
+      manual.started.promise,
+      timeoutMs,
+      'Manual download during the watch did not start'
+    )
+    manual.release.resolve()
+    await waitForFileContent(join(downloadsPath, manual.name), 'payload', timeoutMs, manual.name)
+    await control.command('pressWindowKey', 'body', { key: 'ArrowUp', value: label })
+    await waitForValue(
+      async () =>
+        JSON.parse(await control.command('getEmbeddedBrowserPageState', 'body', { value: label })),
+      state => state.url?.endsWith('?receipt=1#saving'),
+      'The guest did not commit its in-page history change while the download was pending',
+      timeoutMs
+    )
+    current.release.resolve()
+    const result = await receipt
+    assert.equal(result.fileName, current.name)
+    await waitForFileContent(join(downloadsPath, current.name), 'payload', timeoutMs, current.name)
+  } finally {
+    earlier.release.resolve()
+    current?.release.resolve()
+    manual?.release.resolve()
+    pendingAgentDownload = undefined
+  }
+}
+
+async function verifyRevokedDownload(run, control, tabId, downloadsPath, timeoutMs, change) {
+  const target = await downloadLink(run, tabId)
+  const held = holdAgentDownload('agent-revoked-' + change + '.txt')
+  try {
+    const receipt = run('browser_click', { ...target, expect: 'download' }, true)
+    await waitForWatchedRequest(held, receipt, timeoutMs)
+    if (change === 'reload') {
+      const label = await activeDownloadLabel(control)
+      await control.command(
+        'clickWhenEnabled',
+        `${ACTIVE_WORKBENCH} [data-testid="workspace-browser-reload-button"]`,
+        { visible: true, timeoutMs }
+      )
+      await waitForValue(
+        () =>
+          control.command('getEmbeddedBrowserWindowValue', 'body', {
+            value: JSON.stringify({ label, key: '__weworkE2eNavigationType' }),
+            timeoutMs,
+          }),
+        value => value === 'reload',
+        'The download tab did not load a new document at the same URL',
+        timeoutMs
+      )
+    } else await setSiteRuleForActiveOrigin(control, 'download', 'ask', timeoutMs)
+    held.release.resolve()
+    // A permission change also revokes the bridge's permission to return page details.
+    assert.equal(
+      (await receipt).error.code,
+      change === 'reload' ? 'download_blocked' : 'site_denied'
+    )
+    assert.equal(existsSync(join(downloadsPath, held.name)), false)
+    if (change === 'reload') {
+      const current = await run('browser_tab', { tabId })
+      assert.ok(current.documentId)
+      assert.notEqual(current.documentId, target.documentId)
+    }
+  } finally {
+    held.release.resolve()
+    pendingAgentDownload = undefined
+  }
+}
+
+export async function verifyAgentDownloadPolicy({
+  run,
+  control,
+  downloadsPath,
+  resultDir,
+  uiTimeoutMs,
+}) {
+  await mkdir(downloadsPath, { recursive: true })
+  const tabs = await run('browser_tabs')
+  const foreground = tabs.tabs.find(tab => tab.active)
+  assert.ok(foreground?.tabId, 'Expected an active browser tab before agent download policy check')
+  let agentTabId
+  let ruleChanged = false
+  try {
+    const manualTab = await run('browser_new_tab', {
+      url: `${control.url}${AGENT_DOWNLOAD_FIXTURE_PATH}?manual=1`,
+      temporary: true,
+      timeoutMs: 8_000,
+    })
+    agentTabId = manualTab.tabId
+    await run('browser_select_tab', { tabId: agentTabId })
+    await waitForValue(
+      () => run('browser_tab', { tabId: agentTabId }),
+      tab => tab?.active && tab.visible && tab.title === AGENT_DOWNLOAD_FIXTURE_TITLE,
+      'Agent download fixture did not render in manual mode',
+      uiTimeoutMs
+    )
+    await verifyRevokedDownload(run, control, agentTabId, downloadsPath, uiTimeoutMs, 'reload')
+    await setSiteRuleForActiveOrigin(control, 'download', 'block', uiTimeoutMs)
+    ruleChanged = true
+    await run('browser_navigate', {
+      tabId: agentTabId,
+      url: `${control.url}${AGENT_DOWNLOAD_FIXTURE_PATH}`,
+      timeoutMs: 8_000,
+    })
+    await waitForValue(
+      () => run('browser_tab', { tabId: agentTabId }),
+      tab => tab?.title === AGENT_DOWNLOAD_TRIGGERED_TITLE,
+      'Agent-opened tab did not trigger the policy fixture download',
+      uiTimeoutMs
+    )
+    await run('browser_inspect', { tabId: agentTabId })
+    const label = await verifyPendingDownloads(
+      run,
+      control,
+      agentTabId,
+      join(resultDir, 'app.log'),
+      downloadsPath,
+      uiTimeoutMs
+    )
+    await setSiteRuleForActiveOrigin(control, 'download', 'inherit', uiTimeoutMs)
+    ruleChanged = false
+    await run('browser_click', await downloadLink(run, agentTabId, 'Allowed download'))
+    await waitForFileContent(
+      join(downloadsPath, AGENT_ALLOWED_FILE),
+      'AGENT_ALLOWED_BYTES',
+      uiTimeoutMs,
+      'agent-attributed allowed download'
+    )
+    assert.equal(
+      existsSync(join(downloadsPath, AGENT_BLOCKED_FILE)),
+      false,
+      'Agent-attributed download bypassed the blocked site download rule'
+    )
+    await verifyDownloadReceipt(run, control, label, agentTabId, downloadsPath, uiTimeoutMs)
+    ruleChanged = true
+    await verifyRevokedDownload(run, control, agentTabId, downloadsPath, uiTimeoutMs, 'permission')
+    await setSiteRuleForActiveOrigin(control, 'download', 'inherit', uiTimeoutMs)
+    ruleChanged = false
+    await run('browser_select_tab', { tabId: foreground.tabId })
+    await waitForValue(
+      () => run('browser_tabs'),
+      state => state.tabs.find(tab => tab.active)?.tabId === foreground.tabId,
+      'Foreground tab did not activate before download cleanup',
+      uiTimeoutMs
+    )
+    const finished = await run('browser_finish_tabs', { keep: [] })
+    assert.ok(
+      finished.closed.includes(agentTabId),
+      'Temporary agent download tab was not closed after the policy check'
+    )
+    agentTabId = undefined
+  } finally {
+    if (ruleChanged) await setSiteRuleForActiveOrigin(control, 'download', 'inherit', uiTimeoutMs)
+    if (agentTabId) {
+      await run('browser_select_tab', { tabId: foreground.tabId }).catch(() => undefined)
+      await run('browser_finish_tabs', { keep: [] }).catch(() => undefined)
+    }
   }
 }

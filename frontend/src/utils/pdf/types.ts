@@ -3,13 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * PDF Export Types Module
- * Contains all type definitions for PDF generation
- */
-
-import type jsPDF from 'jspdf'
-
-/**
  * Attachment info for PDF export
  */
 export interface ExportAttachment {
@@ -119,19 +112,6 @@ export interface BubbleCommonStyle {
   maxWidthPercent: number
   iconSize: number
   messagePadding: number
-}
-
-/**
- * PDF rendering context
- */
-export interface PdfRenderContext {
-  pdf: jsPDF
-  pageWidth: number
-  pageHeight: number
-  margin: number
-  contentWidth: number
-  yPosition: number
-  pageNum: { value: number }
 }
 
 /**

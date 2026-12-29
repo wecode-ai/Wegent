@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Archive project Issues under the same row locks as content edits.
+mod restore;
 mod upstream;
 use super::*;
-use crate::background_jobs::robot::{ProjectCancellations, cancel_binding};
+use crate::background_jobs::robot::{QueueScan, cancel_binding};
 use brz_mysql::MysqlTransactionService;
+use wegent_project_coordination::loop_item_pages::IssuePageCache;
 use wegent_project_coordination::{
     loop_item_executions::{
         CancellationPublication, ExecutionCancellations, ExecutionRow, cancel_archived,
@@ -28,24 +30,29 @@ pub(super) struct Effects {
     runtime: Vec<Execution>,
 }
 impl Effects {
-    pub(super) async fn publish(self, state: &Arc<AppState>) {
+    pub(super) async fn publish(self, scan: &QueueScan) {
         if self.assignee.is_some() {
-            push::assignments_changed(state, [self.assignee, None]).await;
+            push::assignments_changed(
+                scan.queue.redis.as_ref(),
+                scan.queue.socketio_redis.as_ref(),
+                [self.assignee, None],
+            )
+            .await;
         }
         for event in self.terminal {
             if event.await.is_err() {
                 tracing::warn!("Archived Issue cancellation projection notification failed");
             }
         }
-        let cancellations = ProjectCancellations(Arc::clone(state));
         if !self.runtime.is_empty() {
-            cancellations.publish_runtime(&self.runtime).await;
+            scan.publish_runtime(&self.runtime).await;
         }
         let mut seen = BTreeSet::new();
         for binding in self.bindings {
             if seen.insert((binding.owner, binding.route.clone(), binding.task.clone())) {
                 let _ = cancel_binding(
-                    state,
+                    &scan.attachment_http,
+                    &scan.internal_chat,
                     binding.owner,
                     &binding.route,
                     &binding.device,
@@ -58,25 +65,24 @@ impl Effects {
     async fn cancel(
         &mut self,
         tx: &mut MysqlTransactionService,
-        state: &Arc<AppState>,
+        callbacks: &dyn ExecutionCancellations,
         runs: Vec<Execution>,
     ) -> MysqlResult<()> {
         self.cancel_with_note(
             tx,
-            state,
+            callbacks,
             runs,
-            "Issue was archived while the Run was active",
+            wegent_project_coordination::project_execution::stop_reason::ARCHIVED,
         )
         .await
     }
     async fn cancel_with_note(
         &mut self,
         tx: &mut MysqlTransactionService,
-        state: &Arc<AppState>,
+        callbacks: &dyn ExecutionCancellations,
         runs: Vec<Execution>,
         note: &str,
     ) -> MysqlResult<()> {
-        let callbacks = ProjectCancellations(Arc::clone(state));
         for row in runs {
             let Some((current, terminal)) = cancel_archived(tx, row, note).await? else {
                 continue;
@@ -221,7 +227,8 @@ fn archive_accepts_an_absent_body_but_validates_supplied_versions() {
 
 #[brz_http_server::delete("/api/v1/loop-items/:item_id")]
 async fn archive(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(queue_scan)] scan: &QueueScan,
+    #[inject(issue_page_cache)] issue_page_cache: &IssuePageCache,
     #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     item_id: &str,
     #[auth] principal: TransactionSessionUser,
@@ -230,7 +237,7 @@ async fn archive(
     let version = archive_version(body)?;
     let mut closed = upstream::Closed::default();
     let outcome = run(
-        &state.mysql,
+        &scan.queue.mysql,
         async |tx| {
             let actor = session_user_in_transaction(tx, &principal.user_name)
                 .await
@@ -241,7 +248,8 @@ async fn archive(
             {
                 return Box::pin(upstream::archive(
                     tx,
-                    state,
+                    scan,
+                    &scan.queue.auth,
                     &http,
                     item_id,
                     actor.id,
@@ -250,27 +258,29 @@ async fn archive(
                 ))
                 .await;
             }
-            archive_on(tx, state, item_id, actor.id, version).await
+            archive_on(tx, scan, item_id, actor.id, version).await
         },
         FastApiError::internal,
     )
     .await;
     let effects = match outcome {
         Ok(effects) => {
-            closed.invalidate(state);
+            closed.invalidate(issue_page_cache);
             effects
         }
         Err(error) => {
-            closed.compensate(state, &http).await;
+            closed
+                .compensate(&scan.queue.auth, issue_page_cache, &http)
+                .await;
             return Err(error);
         }
     };
     if effects.project {
-        repository::refresh_on(&mut &state.mysql, item_id)
+        repository::refresh_on(&mut &scan.queue.mysql, item_id)
             .await
             .map_err(assignment_write_error)?;
     }
-    effects.publish(state).await;
+    effects.publish(scan).await;
     Ok(Response::empty(StatusCode::NO_CONTENT).content_type("application/json"))
 }
 
@@ -295,7 +305,7 @@ async fn authorize(
 
 async fn archive_on(
     tx: &mut MysqlTransactionService,
-    state: &Arc<AppState>,
+    callbacks: &dyn ExecutionCancellations,
     id: &str,
     actor: i32,
     version: Option<i64>,
@@ -400,7 +410,7 @@ async fn archive_on(
         tx.execute("UPDATE loop_items SET version=?, updated_at=now(), deleted_at=? WHERE loop_items.id = ?",(item.entity.version+1,archived,item.entity.id)).await.map_err(assignment_write_error)?;
     }
     effects
-        .cancel(tx, state, runs)
+        .cancel(tx, callbacks, runs)
         .await
         .map_err(assignment_write_error)?;
     Ok(Completion::Commit(effects))
@@ -471,15 +481,21 @@ async fn collect_bindings(
 
 pub(super) async fn cancel_reassigned(
     tx: &mut MysqlTransactionService,
-    state: &Arc<AppState>,
+    callbacks: &dyn ExecutionCancellations,
     id: &str,
 ) -> MysqlResult<Effects> {
-    cancel_active(tx, state, id, "Assignee changed before the run finished").await
+    cancel_active(
+        tx,
+        callbacks,
+        id,
+        wegent_project_coordination::project_execution::stop_reason::REASSIGNED,
+    )
+    .await
 }
 
 pub(super) async fn cancel_active(
     tx: &mut MysqlTransactionService,
-    state: &Arc<AppState>,
+    callbacks: &dyn ExecutionCancellations,
     id: &str,
     note: &str,
 ) -> MysqlResult<Effects> {
@@ -488,7 +504,7 @@ pub(super) async fn cancel_active(
     effects
         .cancel_with_note(
             tx,
-            state,
+            callbacks,
             rows.into_iter().map(Execution::from).collect(),
             note,
         )

@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { satisfies } from 'semver'
 import { ConnectionRegistry, dependencyPlan, parseConnections } from './connections.js'
 import { ConnectionDependencies } from './connection-dependencies.js'
+import { connectionTools } from './connection-tools.js'
 
 const declaration = () => ({
   name: '@test/mail',
@@ -955,4 +956,242 @@ test('scopes dependency discovery by provider and transport, isolating unavailab
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('validates channel, activationMode, resourceSelection, and cliActionTools declarations', () => {
+  const manifest = declaration()
+  const provider = manifest.wework.connections.providers[0]
+  provider.channel = 'email'
+  provider.activationMode = 'ordered'
+  provider.resourceSelection = 'list'
+  provider.actions = [
+    {
+      id: 'send_email',
+      resourceKinds: ['folder'],
+      inputSchema: {
+        type: 'object',
+        properties: { to: { type: 'string' } },
+        required: ['to'],
+        additionalProperties: false,
+      },
+      resultSchema: {
+        type: 'object',
+        properties: { status: { const: 'sent' } },
+        required: ['status'],
+      },
+    },
+  ]
+  provider.cliActionTools = {
+    mail: {
+      connectorSlug: 'mail-cli',
+      outputArgs: ['--format', 'json'],
+      actions: {
+        send_email: {
+          send: {
+            command: ['mail', 'send'],
+            parameters: { to: '--to', subject: '--subject' },
+            inputFiles: { body: { flag: '--body-file' } },
+            allowDashValues: ['subject'],
+          },
+        },
+      },
+    },
+  }
+  const parsed = parseConnections(manifest)
+  assert.equal(parsed.providers[0].channel, 'email')
+  assert.equal(parsed.providers[0].activationMode, 'ordered')
+  assert.equal(parsed.providers[0].resourceSelection, 'list')
+  assert.deepEqual(parsed.providers[0].cliActionTools, provider.cliActionTools)
+
+  for (const mutate of [
+    p => (p.channel = 'sms'),
+    p => (p.activationMode = 'manual'),
+    p => (p.resourceSelection = 'tree'),
+    p => (p.cliActionTools = { unknown: p.cliActionTools.mail }),
+    p => (p.cliActionTools.mail.actions = { undeclared: p.cliActionTools.mail.actions.send_email }),
+    p =>
+      (p.cliActionTools.mail.actions.send_email.send.inputFiles = { to: { flag: '--body-file' } }),
+    p => (p.cliActionTools.mail.actions.send_email.send.inputFiles = { body: { flag: '--to' } }),
+    p => (p.cliActionTools.mail.actions.send_email.send.allowDashValues = ['missing']),
+    p => (p.cliActionTools.mail.actions.send_email.send.allowDashValues = ['subject', 'subject']),
+  ]) {
+    const broken = structuredClone(manifest)
+    mutate(broken.wework.connections.providers[0])
+    assert.throws(() => parseConnections(broken), { code: 'invalid_connection' })
+  }
+})
+
+test('strips host-injected actionToken before schema validation and forwards it to executeAction', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'connection-action-token-'))
+  try {
+    const manifest = declaration()
+    manifest.wework.connections.providers[0].actions = [
+      {
+        id: 'send_email',
+        resourceKinds: ['folder'],
+        inputSchema: {
+          type: 'object',
+          properties: { to: { type: 'string' } },
+          required: ['to'],
+          additionalProperties: false,
+        },
+        resultSchema: {
+          type: 'object',
+          properties: { status: { const: 'sent' } },
+          required: ['status'],
+          additionalProperties: false,
+        },
+      },
+    ]
+    const path = join(root, 'package.json')
+    await writeFile(path, JSON.stringify(manifest))
+    let received
+    const registry = new ConnectionRegistry({
+      inventory: async () => [installed()],
+      satisfies,
+      context: value => value,
+    })
+    await registry.register({ effect() {} }, pathToFileURL(path), {
+      inbox: {
+        check: async () => ({ status: 'ready' }),
+        listResources: async () => ({ items: [] }),
+        validate: async (_ctx, source) => source,
+        initialize: async () => ({}),
+        collect: async () => ({
+          events: [],
+          nextCheckpoint: {},
+          hasMore: false,
+          coverageGap: { from: '2026-11-01T00:00:00Z' },
+        }),
+        executeAction: async (_ctx, params) => {
+          received = params
+          return { status: 'sent' }
+        },
+      },
+    })
+    const source = {
+      providerId: '@test/mail/inbox',
+      profile: 'acct',
+      kind: 'folder',
+      id: 'inbox',
+      name: 'Inbox',
+    }
+    const result = await registry.call(source.providerId, 'executeAction', {
+      source,
+      action: 'send_email',
+      actionToken: 'opaque-host-token',
+      to: 'bob@example.com',
+    })
+    assert.deepEqual(result, { status: 'sent' })
+    assert.equal(received.actionToken, 'opaque-host-token')
+    assert.equal(received.to, 'bob@example.com')
+
+    await assert.rejects(
+      registry.call(source.providerId, 'executeAction', {
+        source,
+        action: 'send_email',
+        actionToken: '',
+        to: 'bob@example.com',
+      }),
+      { code: 'invalid_connection' }
+    )
+    const collected = await registry.call(source.providerId, 'collect', { source, checkpoint: {} })
+    assert.deepEqual(collected.coverageGap, { from: '2026-11-01T00:00:00Z' })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('connectionTools supports cli.listAccounts, accountId on callTool, and cli.callActionTool', async () => {
+  const calls = []
+  const inventories = []
+  const controller = new AbortController()
+  const tools = connectionTools(
+    {
+      providerId: '@test/mail/inbox',
+      signal: controller.signal,
+      dependencies: [
+        {
+          alias: 'mail',
+          kind: 'codexPlugin',
+          source: { marketplaceId: 'company', pluginId: 'mail@company' },
+          version: '^1.0.0',
+        },
+      ],
+    },
+    {
+      inventory: async opts => {
+        inventories.push(opts)
+        return [installed()]
+      },
+    },
+    async (method, params) => {
+      calls.push({ method, params })
+      if (method === 'runtime.connections.cli' && params.operation === 'listAccounts')
+        return { accounts: ['acct-1'] }
+      return { ok: true }
+    },
+    satisfies
+  )
+
+  assert.deepEqual(await tools.cli.listAccounts('mail'), { accounts: ['acct-1'] })
+  await tools.cli.callTool('mail', {
+    tool: 'listMessages',
+    accountId: 'acct-1',
+    arguments: { limit: '10' },
+  })
+  await tools.cli.callActionTool('mail', {
+    actionToken: 'tok-123',
+    tool: 'send',
+    accountId: 'acct-1',
+    arguments: { to: 'bob@example.com' },
+    inputFiles: { body: 'Hello' },
+  })
+  assert.deepEqual(calls, [
+    {
+      method: 'runtime.connections.cli',
+      params: {
+        providerId: '@test/mail/inbox',
+        dependencyAlias: 'mail',
+        source: { marketplaceId: 'company', pluginId: 'mail@company' },
+        expectedVersion: '1.2.0',
+        operation: 'listAccounts',
+      },
+    },
+    {
+      method: 'runtime.connections.cli',
+      params: {
+        providerId: '@test/mail/inbox',
+        dependencyAlias: 'mail',
+        source: { marketplaceId: 'company', pluginId: 'mail@company' },
+        expectedVersion: '1.2.0',
+        operation: 'callTool',
+        tool: 'listMessages',
+        accountId: 'acct-1',
+        arguments: { limit: '10' },
+      },
+    },
+    {
+      method: 'runtime.connections.cliAction',
+      params: {
+        providerId: '@test/mail/inbox',
+        dependencyAlias: 'mail',
+        source: { marketplaceId: 'company', pluginId: 'mail@company' },
+        expectedVersion: '1.2.0',
+        actionToken: 'tok-123',
+        tool: 'send',
+        accountId: 'acct-1',
+        arguments: { to: 'bob@example.com' },
+        inputFiles: { body: 'Hello' },
+      },
+    },
+  ])
+  assert.ok(inventories.every(item => item.references[0].transport === 'cli'))
+  await assert.rejects(tools.cli.callActionTool('mail', { tool: 'send', arguments: {} }), {
+    code: 'connection_action_denied',
+  })
+  await assert.rejects(
+    tools.cli.callActionTool('unknown', { actionToken: 'tok-123', tool: 'send', arguments: {} }),
+    { code: 'connection_dependency_denied' }
+  )
 })

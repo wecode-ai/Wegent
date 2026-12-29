@@ -19,34 +19,37 @@ use tokio::{
 };
 use wegent_execution_contracts::ipc::RuntimeWorkHandler;
 
+mod coalescing;
+
+use self::coalescing::PendingEvents;
 use super::RUNTIME_EVENT_BUFFER_CAPACITY;
+use crate::json_size::encoded_len;
 
 const EVENT_JOURNAL_MAX_EVENTS: usize = 4096;
 const EVENT_JOURNAL_MAX_BYTES: usize = 8 * 1024 * 1024;
 const EVENT_ENVELOPE_MAX_BYTES: usize = 256 * 1024;
 const EVENT_COALESCE_INTERVAL: Duration = Duration::from_millis(16);
-const EVENT_COALESCE_MAX_KEYS: usize = 1024;
 const EVENT_METADATA_MAX_CHARS: usize = 256;
 
 #[derive(Clone)]
 pub(crate) struct ExecutorEventHub {
     raw_tx: broadcast::Sender<Value>,
-    event_tx: broadcast::Sender<Value>,
+    event_tx: broadcast::Sender<Arc<Value>>,
     state: Arc<Mutex<EventJournal>>,
     started: Arc<AtomicBool>,
     runtime_work_handler: Option<Arc<dyn RuntimeWorkHandler>>,
 }
 
 pub(crate) struct ExecutorEventSubscription {
-    pub replay: Vec<Value>,
-    pub receiver: broadcast::Receiver<Value>,
+    pub replay: Vec<Arc<Value>>,
+    pub receiver: broadcast::Receiver<Arc<Value>>,
     pub resume_after: u64,
 }
 
 struct JournalEvent {
     sequence: u64,
     bytes: usize,
-    value: Value,
+    value: Arc<Value>,
 }
 
 struct EventJournal {
@@ -102,41 +105,19 @@ impl ExecutorEventHub {
 
         let hub = self.clone();
         tokio::spawn(async move {
-            let mut pending = VecDeque::<(String, Value)>::new();
+            let mut pending = PendingEvents::default();
             let mut flush = time::interval(EVENT_COALESCE_INTERVAL);
             flush.set_missed_tick_behavior(MissedTickBehavior::Skip);
             flush.tick().await;
             loop {
                 tokio::select! {
                     _ = flush.tick(), if !pending.is_empty() => {
-                        hub.flush_pending(&mut pending, None);
+                        pending.flush(&hub, None);
                     }
                     result = receiver.recv() => match result {
-                        Ok(event) => {
-                            if let Some(key) = coalescing_key(&event) {
-                                if pending.len() >= EVENT_COALESCE_MAX_KEYS
-                                    && !pending.iter().any(|(pending_key, _)| pending_key == &key)
-                                {
-                                    hub.flush_pending(&mut pending, None);
-                                }
-                                let merged = pending
-                                    .iter_mut()
-                                    .find(|(pending_key, _)| pending_key == &key)
-                                    .map(|(_, pending_event)| merge_coalesced_event(pending_event, &event));
-                                if merged == Some(false) {
-                                    hub.flush_pending(&mut pending, event_task_id(&event).as_deref());
-                                }
-                                if merged != Some(true) {
-                                    pending.push_back((key, event));
-                                }
-                            } else {
-                                let task_id = event_task_id(&event);
-                                hub.flush_pending(&mut pending, task_id.as_deref());
-                                hub.publish(event);
-                            }
-                        }
+                        Ok(event) => pending.accept(&hub, event),
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                            hub.flush_pending(&mut pending, None);
+                            pending.flush(&hub, None);
                             hub.publish(json!({
                                 "type": "event",
                                 "event": "executor.event_lagged",
@@ -147,7 +128,7 @@ impl ExecutorEventHub {
                             }));
                         }
                         Err(broadcast::error::RecvError::Closed) => {
-                            hub.flush_pending(&mut pending, None);
+                            pending.flush(&hub, None);
                             return;
                         }
                     }
@@ -156,7 +137,7 @@ impl ExecutorEventHub {
         });
     }
 
-    pub fn subscribe_live(&self) -> broadcast::Receiver<Value> {
+    pub fn subscribe_live(&self) -> broadcast::Receiver<Arc<Value>> {
         self.event_tx.subscribe()
     }
 
@@ -194,38 +175,26 @@ impl ExecutorEventHub {
         let latest_sequence = state.latest_sequence();
         let history_lost = after > 0 && (after < state.dropped_through || after > latest_sequence);
 
+        // Sequences may skip recovery markers. Seek directly to the retained tail.
+        let mut replay = if !history_lost || retain_history {
+            let start = state
+                .events
+                .partition_point(|event| event.sequence <= after);
+            state
+                .events
+                .range(start..)
+                .map(|event| Arc::clone(&event.value))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        // Relay consumers receive the retained history before the recovery marker.
         if history_lost {
-            let recovery = state.recovery_event(after);
-            let resume_after = event_sequence(&recovery).unwrap_or(latest_sequence);
-            // Relay retained events before the higher-sequence recovery marker.
-            // Snapshot consumers continue to receive only the recovery marker.
-            let mut replay = if retain_history {
-                state
-                    .events
-                    .iter()
-                    .filter(|event| event.sequence > after)
-                    .map(|event| event.value.clone())
-                    .collect::<Vec<_>>()
-            } else {
-                Vec::new()
-            };
-            replay.push(recovery);
-            return ExecutorEventSubscription {
-                replay,
-                receiver,
-                resume_after,
-            };
+            replay.push(Arc::new(state.recovery_event(after)));
         }
-
-        let replay = state
-            .events
-            .iter()
-            .filter(|event| event.sequence > after)
-            .map(|event| event.value.clone())
-            .collect::<Vec<_>>();
         let resume_after = replay
             .last()
-            .and_then(event_sequence)
+            .and_then(|event| event_sequence(event))
             .unwrap_or(after.max(latest_sequence));
         ExecutorEventSubscription {
             replay,
@@ -260,18 +229,6 @@ impl ExecutorEventHub {
         };
         let _ = self.event_tx.send(event);
     }
-
-    fn flush_pending(&self, pending: &mut VecDeque<(String, Value)>, task_id: Option<&str>) {
-        let mut retained = VecDeque::new();
-        while let Some((key, event)) = pending.pop_front() {
-            if task_id.is_none() || event_task_id(&event).as_deref() == task_id {
-                self.publish(event);
-            } else {
-                retained.push_back((key, event));
-            }
-        }
-        *pending = retained;
-    }
 }
 
 impl EventJournal {
@@ -291,15 +248,14 @@ impl EventJournal {
         }
     }
 
-    fn append(&mut self, raw: Value) -> Value {
+    fn append(&mut self, raw: Value) -> Arc<Value> {
         let sequence = self.take_sequence();
-        let event = bounded_event_envelope(raw, sequence);
-        let bytes = serde_json::to_vec(&event).map_or(0, |encoded| encoded.len());
-
+        let (event, bytes) = bounded_event_envelope(raw, sequence);
+        let event = Arc::new(event);
         self.events.push_back(JournalEvent {
             sequence,
             bytes,
-            value: event.clone(),
+            value: Arc::clone(&event),
         });
         self.bytes = self.bytes.saturating_add(bytes);
         while self.events.len() > EVENT_JOURNAL_MAX_EVENTS || self.bytes > EVENT_JOURNAL_MAX_BYTES {
@@ -346,152 +302,42 @@ impl EventJournal {
     }
 }
 
-fn coalescing_key(event: &Value) -> Option<String> {
-    let event_name = event.get("event").and_then(Value::as_str)?;
-    if !matches!(
-        event_name,
-        "response.block.updated"
-            | "response.subagent.activity"
-            | "runtime.plan.updated"
-            | "runtime.goal.updated"
-            | "thread/tokenUsage/updated"
-    ) {
-        return None;
-    }
-    let payload = event.get("payload")?;
-    let task_id = payload
-        .get("taskId")
-        .or_else(|| payload.get("task_id"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if task_id.is_empty() {
-        return None;
-    }
-    let subtask_id = payload
-        .get("subtaskId")
-        .or_else(|| payload.get("subtask_id"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let block_id = payload
-        .get("data")
-        .and_then(|data| {
-            data.get("block_id")
-                .or_else(|| data.get("blockId"))
-                .or_else(|| data.get("item_id"))
-                .or_else(|| data.get("itemId"))
-        })
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    Some(format!("{event_name}\0{task_id}\0{subtask_id}\0{block_id}"))
-}
-
-fn merge_coalesced_event(pending: &mut Value, next: &Value) -> bool {
-    if pending.get("event").and_then(Value::as_str) == Some("response.block.updated") {
-        return merge_block_updates(pending, next);
-    }
-    *pending = next.clone();
-    true
-}
-
-fn merge_block_updates(pending: &mut Value, next: &Value) -> bool {
-    if pending.pointer("/payload/data/block").is_some()
-        || next.pointer("/payload/data/block").is_some()
-    {
-        return false;
-    }
-    let Some(current_updates) = pending
-        .pointer_mut("/payload/data/updates")
-        .and_then(Value::as_object_mut)
-    else {
-        return false;
-    };
-    let Some(next_updates) = next
-        .pointer("/payload/data/updates")
-        .and_then(Value::as_object)
-    else {
-        return false;
-    };
-    for (delta, snapshot) in [
-        ("content_delta", "content"),
-        ("tool_output_delta", "tool_output"),
-    ] {
-        if (current_updates.contains_key(delta) && next_updates.contains_key(snapshot))
-            || (current_updates.contains_key(snapshot) && next_updates.contains_key(delta))
-            || [current_updates, next_updates]
-                .iter()
-                .any(|updates| updates.get(delta).is_some_and(|value| !value.is_string()))
-        {
-            return false;
-        }
-    }
-    if let Some(offset) = next_updates.get("content_offset").and_then(Value::as_u64) {
-        let contiguous = current_updates
-            .get("content_offset")
-            .and_then(Value::as_u64)
-            .zip(current_updates.get("content_delta").and_then(Value::as_str))
-            .is_some_and(|(start, delta)| start + delta.chars().count() as u64 == offset);
-        if !contiguous {
-            return false;
-        }
-    }
-    if next_updates.iter().any(|(key, next_value)| {
-        current_updates.get(key).is_some_and(|current_value| {
-            (current_value.is_object() || next_value.is_object()) && current_value != next_value
-        })
-    }) {
-        return false;
-    }
-    for (key, value) in next_updates {
-        if key == "content_offset" {
-            continue;
-        }
-        let value = match (
-            key.as_str(),
-            current_updates.get(key).and_then(Value::as_str),
-        ) {
-            ("content_delta" | "tool_output_delta", Some(current)) => {
-                Value::String(format!("{current}{}", value.as_str().unwrap()))
-            }
-            _ => value.clone(),
-        };
-        current_updates.insert(key.clone(), value);
-    }
-    true
-}
-
-fn event_task_id(event: &Value) -> Option<String> {
+fn event_task_id(event: &Value) -> Option<&str> {
     event
         .get("payload")
         .and_then(|payload| payload.get("taskId").or_else(|| payload.get("task_id")))
         .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
 }
 
 pub(crate) fn event_sequence(event: &Value) -> Option<u64> {
     event.get("sequence").and_then(Value::as_u64)
 }
 
-fn event_envelope(raw: Value, sequence: u64) -> Value {
+fn event_envelope(mut raw: Value, sequence: u64) -> Value {
+    let payload = raw
+        .get_mut("payload")
+        .map(Value::take)
+        .unwrap_or_else(|| json!({}));
     let event = raw
         .get("event")
         .and_then(Value::as_str)
         .unwrap_or("executor.unknown");
-    let payload = raw.get("payload").cloned().unwrap_or_else(|| json!({}));
-    json!({
+    let mut envelope = json!({
         "type": "event",
         "protocolVersion": 1,
         "sequence": sequence,
         "emittedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
         "event": event,
-        "payload": payload,
-    })
+    });
+    envelope["payload"] = payload;
+    envelope
 }
 
-fn bounded_event_envelope(raw: Value, sequence: u64) -> Value {
+fn bounded_event_envelope(raw: Value, sequence: u64) -> (Value, usize) {
     let event = event_envelope(raw, sequence);
-    let bytes = serde_json::to_vec(&event).map_or(0, |encoded| encoded.len());
+    let bytes = encoded_len(&event);
     if bytes <= EVENT_ENVELOPE_MAX_BYTES {
-        return event;
+        return (event, bytes);
     }
 
     let original_event = event
@@ -509,7 +355,7 @@ fn bounded_event_envelope(raw: Value, sequence: u64) -> Value {
     });
     // The original event name and task ID are bounded above, so the replacement
     // fits even when their characters need JSON escaping.
-    event_envelope(
+    let replacement = event_envelope(
         json!({
             "type": "event",
             "event": "executor.event_lagged",
@@ -523,14 +369,16 @@ fn bounded_event_envelope(raw: Value, sequence: u64) -> Value {
             },
         }),
         sequence,
-    )
+    );
+    let bytes = encoded_len(&replacement);
+    (replacement, bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        coalescing_key, event_sequence, merge_coalesced_event, EventJournal, ExecutorEventHub,
-        EVENT_ENVELOPE_MAX_BYTES, EVENT_JOURNAL_MAX_EVENTS,
+        event_sequence, EventJournal, ExecutorEventHub, PendingEvents, EVENT_ENVELOPE_MAX_BYTES,
+        EVENT_JOURNAL_MAX_EVENTS,
     };
     use serde_json::json;
     use tokio::sync::broadcast;
@@ -691,7 +539,12 @@ mod tests {
     #[test]
     fn journal_bounds_events_and_reports_history_loss() {
         let mut journal = EventJournal::new();
-        let first = journal.append(json!({"event": "response.created", "payload": {}}));
+        let first =
+            journal.append(json!({"event": "response.created", "payload": {"data":"\0\n🙂"}}));
+        assert_eq!(
+            journal.bytes,
+            serde_json::to_vec(first.as_ref()).unwrap().len()
+        );
         let first_sequence = event_sequence(&first).unwrap();
         for index in 0..EVENT_JOURNAL_MAX_EVENTS {
             journal.append(json!({
@@ -724,6 +577,10 @@ mod tests {
         assert_eq!(event["payload"]["reason"], "event_too_large");
         assert_eq!(event["payload"]["taskId"], "task-1");
         assert_eq!(journal.events.len(), 1);
+        assert_eq!(
+            journal.bytes,
+            serde_json::to_vec(event.as_ref()).unwrap().len()
+        );
     }
 
     #[test]
@@ -739,31 +596,48 @@ mod tests {
 
         assert_eq!(event["event"], "executor.event_lagged");
         assert!(
-            serde_json::to_vec(&event).unwrap().len() <= EVENT_ENVELOPE_MAX_BYTES,
+            serde_json::to_vec(event.as_ref()).unwrap().len() <= EVENT_ENVELOPE_MAX_BYTES,
             "replacement event must respect the downstream envelope limit"
         );
     }
 
     #[test]
-    fn block_updates_coalesce_per_task_and_block() {
-        let first = json!({
-            "event": "response.block.updated",
-            "payload": {
-                "taskId": "task-1",
-                "subtaskId": "turn-1",
-                "data": {"block_id": "block-1"}
-            }
-        });
-        let second = json!({
-            "event": "response.block.updated",
-            "payload": {
-                "taskId": "task-2",
-                "subtaskId": "turn-1",
-                "data": {"block_id": "block-1"}
-            }
-        });
-
-        assert_ne!(coalescing_key(&first), coalescing_key(&second));
+    fn a_task_boundary_keeps_the_first_seen_order_of_remaining_updates() {
+        let hub = event_hub();
+        let mut pending = PendingEvents::default();
+        let update = |task, block, value| {
+            json!({
+                "event": "response.block.updated",
+                "payload": {"taskId": task, "data": {"block_id": block, "updates": {"content": value}}}
+            })
+        };
+        for event in [
+            update("a", "1", "old"),
+            update("b", "1", "b1"),
+            update("a", "2", "a2"),
+            update("c", "1", "c1"),
+            update("a", "1", "a1"),
+            update("b", "2", "b2"),
+            json!({"event":"response.completed", "payload":{"taskId":"a"}}),
+            update("a", "1", "new"),
+        ] {
+            pending.accept(&hub, event);
+        }
+        assert_eq!(hub.subscribe_after(0).replay.len(), 3);
+        pending.flush(&hub, None);
+        let replay = hub.subscribe_after(0).replay;
+        let order = replay
+            .iter()
+            .map(|event| {
+                event["payload"]["data"]["updates"]["content"]
+                    .as_str()
+                    .unwrap_or_else(|| event["event"].as_str().unwrap())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            order,
+            ["a1", "a2", "response.completed", "b1", "c1", "b2", "new"]
+        );
     }
 
     #[tokio::test]
@@ -985,63 +859,5 @@ mod tests {
             assert_eq!(second_event["payload"]["data"]["updates"], second);
             assert!(event_sequence(&first_event).unwrap() < event_sequence(&second_event).unwrap());
         }
-    }
-
-    #[test]
-    fn block_updates_preserve_metadata_before_a_delta() {
-        let mut pending = json!({
-            "event": "response.block.updated",
-            "payload": {"data": {"updates": {"status": "streaming", "tool_name": "exec"}}}
-        });
-        let next = json!({
-            "event": "response.block.updated",
-            "payload": {"data": {"updates": {"tool_output_delta": "tick-6\n"}}}
-        });
-
-        assert!(merge_coalesced_event(&mut pending, &next));
-        assert_eq!(
-            pending["payload"]["data"]["updates"],
-            json!({
-                "status": "streaming", "tool_name": "exec", "tool_output_delta": "tick-6\n"
-            })
-        );
-    }
-
-    #[test]
-    fn positioned_text_deltas_keep_the_first_code_point_offset() {
-        let event = |offset, delta| {
-            json!({
-                "event": "response.block.updated",
-                "payload": {"data": {"updates": {"content_offset": offset, "content_delta": delta}}}
-            })
-        };
-        let mut pending = event(2, "看🙂");
-        assert!(merge_coalesced_event(&mut pending, &event(4, "结尾")));
-        assert_eq!(
-            pending["payload"]["data"]["updates"],
-            json!({"content_offset": 2, "content_delta": "看🙂结尾"})
-        );
-        let original = pending.clone();
-        assert!(!merge_coalesced_event(&mut pending, &event(3, "重复")));
-        assert_eq!(pending, original);
-    }
-
-    #[test]
-    fn full_block_snapshots_are_not_collapsed_with_partial_updates() {
-        let mut pending = json!({
-            "event": "response.block.updated",
-            "payload": {"data": {"updates": {"tool_output_delta": "tick-6\n"}}}
-        });
-        let original = pending.clone();
-        let next = json!({
-            "event": "response.block.updated",
-            "payload": {"data": {"block": {"tool_output": "snapshot"}}}
-        });
-
-        assert!(!merge_coalesced_event(&mut pending, &next));
-        assert_eq!(pending, original);
-        let mut snapshot = next.clone();
-        assert!(!merge_coalesced_event(&mut snapshot, &pending));
-        assert_eq!(snapshot, next);
     }
 }

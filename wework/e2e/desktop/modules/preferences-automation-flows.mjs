@@ -13,6 +13,19 @@ import {
 
 import { captureVerificationScreenshot, waitForAttribute } from './workspace-flows.mjs'
 
+// Background events can share the first batch. Scope their extra fields to the
+// event and validate their values independently of the production serializer.
+const startupEvents = new Map([
+  ['app_started', {}],
+  ['app_startup_attempted', {}],
+  ['app_startup_failed', {}],
+  ['app_startup_succeeded', {}],
+  ['feature_opened', {}],
+  ['telemetry_preference_changed', {}],
+  ['plugin_auto_update_succeeded', { domain: ['plugin'] }],
+  ['collaboration_funnel', { source: ['unknown'], step: ['entry_visible', 'assignment_visible'] }],
+])
+
 async function verifyInitialTelemetryConsent(control, sensitiveValues) {
   const overlaySelector = '[data-testid="telemetry-consent-overlay"]'
   await control.command('waitFor', overlaySelector, {
@@ -41,28 +54,14 @@ async function verifyInitialTelemetryConsent(control, sensitiveValues) {
   assert.equal(appStarted.properties?.surface, 'main')
 
   for (const event of events) {
-    assert.equal(
-      Object.prototype.hasOwnProperty.call(
-        {
-          app_started: true,
-          app_startup_attempted: true,
-          app_startup_failed: true,
-          app_startup_succeeded: true,
-          feature_opened: true,
-          // Background plugin synchronization can finish after consent is accepted.
-          plugin_auto_update_succeeded: true,
-          telemetry_preference_changed: true,
-          // An automatic update can finish after consent and share the startup batch.
-          plugin_auto_update_succeeded: true,
-        },
-        event.event
-      ),
-      true,
-      `The initial telemetry request contained an unexpected event: ${event.event}`
-    )
+    const fields = startupEvents.get(event.event)
+    assert.ok(fields, `The initial telemetry request contained an unexpected event: ${event.event}`)
     assert.ok(event.properties && typeof event.properties === 'object')
-    if (event.event === 'plugin_auto_update_succeeded') {
-      assert.equal(event.properties.domain, 'plugin')
+    for (const [key, values] of Object.entries(fields)) {
+      assert.ok(
+        values.includes(event.properties[key]),
+        `Unexpected ${event.event} property: ${key}`
+      )
     }
     assert.ok(['mac', 'win', 'linux'].includes(event.properties.platform))
     assert.equal(event.properties.platform, event.properties.os)
@@ -70,7 +69,7 @@ async function verifyInitialTelemetryConsent(control, sensitiveValues) {
     assert.equal(event.properties.telemetry_source, 'wework')
     for (const propertyName of Object.keys(event.properties)) {
       assert.equal(
-        TELEMETRY_SAFE_PROPERTY_KEYS.has(propertyName),
+        TELEMETRY_SAFE_PROPERTY_KEYS.has(propertyName) || Object.hasOwn(fields, propertyName),
         true,
         `Telemetry sent a property outside the privacy allowlist: ${propertyName}`
       )
@@ -477,7 +476,7 @@ async function verifySitesAccessConfiguration(control) {
     {
       audience: 'custom',
       subjects: ['e2e-viewer-a', 'e2e-viewer-b'],
-      department_ids: [],
+      department_targets: [],
       expected_revision_number: 2,
     },
     'Saving Site access did not send the loaded policy revision'
@@ -622,12 +621,12 @@ async function verifySitesAccessConfiguration(control) {
     'Saving a mixed Site access policy dropped the selected members'
   )
   assert.deepEqual(
-    control.siteAccessPolicy.department_ids,
-    ['7001'],
+    control.siteAccessPolicy.department_targets,
+    [{ entity_type: 'namespace', entity_id: '7001', display_name: 'Team' }],
     'Saving Site access did not persist the selected department'
   )
   assert.equal(
-    control.siteAccessPolicy.department_names['7001'],
+    control.siteAccessPolicy.department_targets[0].display_name,
     'Team',
     'Saving Site access did not persist the department display name'
   )
@@ -641,7 +640,7 @@ async function verifySitesAccessConfiguration(control) {
     {
       audience: 'custom',
       subjects: ['e2e-viewer-a', 'e2e-viewer-b'],
-      department_ids: ['7001'],
+      department_targets: [{ entity_type: 'namespace', entity_id: '7001', display_name: 'Team' }],
       expected_revision_number: revisionBeforeDepartmentSave,
     },
     'Saving Site access did not use the expected policy revision'

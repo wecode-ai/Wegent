@@ -24,29 +24,14 @@ use std::hash::{BuildHasher, Hasher};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use wegent_backend_config::{AuthConfig, env_or_dotenv};
+use wegent_backend_config::AuthConfig;
 
 /// `PUBLIC_ATTACHMENT_PURPOSE`: the only purpose the download verifier
 /// accepts.
 const PUBLIC_ATTACHMENT_PURPOSE: &str = "public_attachment_download";
 
-/// Source default `WEGENT_BACKEND_PUBLIC_URL`.
-const DEFAULT_PUBLIC_BASE_URL: &str = "http://localhost:8000";
-
 /// Path of the public download route (`build_public_attachment_download_url`).
 const PUBLIC_DOWNLOAD_PATH: &str = "/api/attachments/download/shared";
-
-/// `settings.WEGENT_BACKEND_PUBLIC_URL`. The source reads the pydantic
-/// settings singleton, so the value is resolved once per process.
-pub fn public_base_url() -> &'static str {
-    static BASE_URL: OnceLock<String> = OnceLock::new();
-    BASE_URL
-        .get_or_init(|| {
-            env_or_dotenv("WEGENT_BACKEND_PUBLIC_URL")
-                .unwrap_or_else(|| DEFAULT_PUBLIC_BASE_URL.to_owned())
-        })
-        .as_str()
-}
 
 /// Claims of a public attachment share token
 /// (`generate_public_attachment_token`).

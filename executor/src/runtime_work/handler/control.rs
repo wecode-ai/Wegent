@@ -18,6 +18,9 @@ mod new_conversation;
 mod query;
 mod remote_continuation;
 mod schedules;
+mod settings;
+mod supervisor_control;
+use authority::ControlOperationAuthority;
 use remote_continuation::validate_continuation_target;
 #[cfg(test)]
 mod app_tests;
@@ -35,6 +38,10 @@ fn conversation_reference_addresses(context: &Value) -> Option<&serde_json::Map<
 }
 
 impl ControlService for RuntimeWorkRpcHandler {
+    fn checkpoint_ci_waits(&self, deadline: std::time::Instant) -> std::io::Result<()> {
+        self.store.checkpoint_ci_waits(deadline)
+    }
+
     fn call<'a>(
         &'a self,
         context: &'a ControlContext,
@@ -81,7 +88,11 @@ impl RuntimeWorkRpcHandler {
         operation: &'a str,
         mut args: Value,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
-        let assistant = matches!(operation, "list_assistants" | "propose_assistant");
+        let assistant = match operation {
+            "list_assistants" => Some(ControlOperationAuthority::DirectRead),
+            "propose_assistant" => Some(ControlOperationAuthority::DirectConfiguration),
+            _ => None,
+        };
         let calendar = matches!(
             operation,
             "list_assistant_schedules"
@@ -89,14 +100,33 @@ impl RuntimeWorkRpcHandler {
                 | "update_assistant_schedule"
                 | "list_assistant_schedule_runs"
         );
+        let required_authority = if let Some(required) = assistant {
+            required
+        } else if workbench_control::is_scoped_connection_event_operation(operation) {
+            ControlOperationAuthority::ScopedConnectionEvents
+        } else if calendar
+            || matches!(
+                operation,
+                "get_workbench_settings"
+                    | "update_workbench_settings"
+                    | "set_conversation_goal"
+                    | "set_conversation_supervisor"
+                    | "run_conversation_supervisor_now"
+            )
+        {
+            ControlOperationAuthority::DirectConfiguration
+        } else {
+            ControlOperationAuthority::Personal
+        };
         if let Err(error) = workbench_control::validate_arguments(operation, &args)
-            .and_then(|_| self.validate_control_origin(context, assistant || calendar))
+            .and_then(|_| self.validate_control_authority(context, required_authority))
         {
             return boxed_rpc(move || async move { Err(error) });
         }
-        if assistant {
+        if let Some(required) = assistant {
             return boxed_rpc(move || async move {
-                self.control_assistants(context, operation, args).await
+                self.control_assistants(context, operation, required, args)
+                    .await
             });
         }
         if calendar {
@@ -208,6 +238,9 @@ impl RuntimeWorkRpcHandler {
             "find_conversations_by_change_request" => {
                 boxed_rpc(move || async move { self.control_find_pr(&args) })
             }
+            "get_workbench_settings" | "update_workbench_settings" => boxed_rpc(
+                move || async move { self.control_workbench_settings(context, args).await },
+            ),
             "get_runtime_settings" => {
                 boxed_rpc(move || async move { self.get_runtime_settings().await })
             }
@@ -340,11 +373,11 @@ impl RuntimeWorkRpcHandler {
         self.read_control_target(args, Clone::clone)
     }
 
-    fn read_control_target(
+    fn read_control_target<T>(
         &self,
         args: &Value,
-        read: impl FnOnce(&RuntimeTaskLink) -> RuntimeTaskLink,
-    ) -> Result<RuntimeTaskLink, AppIpcError> {
+        read: impl FnOnce(&RuntimeTaskLink) -> T,
+    ) -> Result<T, AppIpcError> {
         let (device, task) = workbench_control::conversation_address(
             args["conversation_id"].as_str().unwrap_or_default(),
         )?;
@@ -367,11 +400,20 @@ impl RuntimeWorkRpcHandler {
         if !cloud_bound(link) {
             return Ok(());
         }
+        self.authorize_bound_control_task(context, &link.local_task_id)
+            .await
+    }
+
+    async fn authorize_bound_control_task(
+        &self,
+        context: &ControlContext,
+        task: &str,
+    ) -> Result<(), AppIpcError> {
         // The desktop resolves current owner/binding/project permissions through
         // cloud-context before reading locally. A transcript RPC to this device
         // would incorrectly require enabling remote control for local data.
         match self
-            .cloud_task_access(context, &self.device_id, &link.local_task_id)
+            .cloud_task_access(context, &self.cloud_device_id()?, task)
             .await
         {
             Ok(()) => Ok(()),
@@ -380,6 +422,32 @@ impl RuntimeWorkRpcHandler {
             }
             Err(error) => Err(error),
         }
+    }
+
+    async fn authorize_connection_event_target(
+        &self,
+        context: &ControlContext,
+        link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        if !cloud_bound(link) {
+            return Ok(());
+        }
+        if context.use_runtime_backend || !context.allows_personal_control() {
+            let mut runtime_context = context.clone();
+            if self.backend_connection_snapshot()?.is_some() {
+                runtime_context.use_runtime_backend = true;
+            } else if runtime_context
+                .task_authority
+                .is_some_and(|authority| authority.delegated)
+            {
+                return Err(AppIpcError::new(
+                    "cloud_unavailable",
+                    "Current user cloud connection is required",
+                ));
+            }
+            return self.authorize_control_target(&runtime_context, link).await;
+        }
+        self.authorize_control_target(context, link).await
     }
 
     /// Ask the backend which cloud project owns one task.
@@ -434,7 +502,7 @@ impl RuntimeWorkRpcHandler {
             let context = Self::runtime_http_on(
                 &connection,
                 reqwest::Method::GET,
-                &cloud_task_context_path(&self.device_id, &task_id),
+                &cloud_task_context_path(&self.cloud_device_id()?, &task_id),
                 None,
             )
             .await?;
@@ -463,7 +531,7 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
     ) -> Result<(), AppIpcError> {
         if cloud_bound(link) {
-            self.authorize_cloud_read(context, &self.device_id, &link.local_task_id)
+            self.authorize_cloud_read(context, &self.cloud_device_id()?, &link.local_task_id)
                 .await?;
         }
         Ok(())
@@ -616,6 +684,7 @@ impl RuntimeWorkRpcHandler {
     async fn desktop_control_connection(
         &self,
         context: &ControlContext,
+        required: ControlOperationAuthority,
     ) -> Result<Option<ConnectionConfig>, AppIpcError> {
         if context.use_runtime_backend
             || !context.matches_request()
@@ -625,21 +694,14 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(None);
         }
-        use super::turns::{ControlAccountScope, StandInPermissionSource};
-        let saved = self
+        use super::turns::ControlAccountScope;
+        let Some(scope) = self
             .store
             .read_loaded_task(&context.task_id, |caller| {
-                (caller.runtime_handle["personalRuntimeControl"] == true
-                    && caller.runtime_handle["executionRequest"]["user_id"]
-                        == context.request.extra["user_id"])
-                    .then(|| {
-                        StandInPermissionSource::from_queued_value(
-                            caller.runtime_handle.get("personalRuntimeControlScope"),
-                        )
-                    })
+                required.desktop_scope(context, caller)
             })
-            .flatten();
-        let Some(StandInPermissionSource::ControlSavedTask(scope)) = saved else {
+            .flatten()
+        else {
             return Ok(None);
         };
         if self
@@ -670,7 +732,10 @@ impl RuntimeWorkRpcHandler {
         if context.use_runtime_backend {
             return self.require_runtime_connection().map(Some);
         }
-        if let Some(connection) = self.desktop_control_connection(context).await? {
+        if let Some(connection) = self
+            .desktop_control_connection(context, ControlOperationAuthority::Personal)
+            .await?
+        {
             return Ok(Some(connection));
         }
         let Some(credential) = context.task_authority else {
@@ -834,11 +899,61 @@ impl RuntimeWorkRpcHandler {
             "unarchive_conversation" => self.unarchive_task(payload).await,
             "cancel_conversation" => self.cancel_task(payload).await,
             "guide_conversation" => self.send_guidance(payload).await,
+            "set_conversation_goal" => {
+                self.require_desktop_owner(context).await?;
+                let objective = string_field(&args, "objective")
+                    .ok_or_else(|| AppIpcError::new("bad_request", "Goal objective is required"))?;
+                let binding = Self::local_control_binding(&link);
+                self.validate_local_control_target(&link, &binding)?;
+                if !is_codex_runtime(&link.runtime) && !is_claude_runtime(&link.runtime) {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "Runtime does not support goals",
+                    ));
+                }
+                let mut request = json!({"taskId":link.local_task_id,"objective":objective,
+                    "status":args["status"].as_str().unwrap_or("active")});
+                if let Some(budget) = args.get("token_budget") {
+                    request["tokenBudget"] = budget.clone();
+                }
+                self.set_task_goal_checked(request, Some(GoalControl { context, binding }))
+                    .await
+            }
             "get_conversation_goal" => self.get_task_goal(payload).await,
             "clear_conversation_goal" => self.clear_task_goal(payload).await,
+            "set_conversation_supervisor" | "run_conversation_supervisor_now" => {
+                self.control_supervisor(context, &link, operation, &args)
+                    .await
+            }
             "get_conversation_supervisor" => self.get_task_supervisor(payload).await,
             "clear_conversation_supervisor" => self.clear_task_supervisor(payload).await,
             _ => Err(AppIpcError::new("not_found", "Unknown Wework operation")),
+        }
+    }
+}
+
+pub(super) struct GoalControl<'a> {
+    context: &'a ControlContext,
+    binding: Value,
+}
+
+impl GoalControl<'_> {
+    pub(super) fn verify(
+        &self,
+        handler: &RuntimeWorkRpcHandler,
+        task_id: &str,
+        loaded: Option<&RuntimeTaskLink>,
+    ) -> Result<(), AppIpcError> {
+        // Origin validation reads the same task index. Finish it before borrowing the target.
+        handler.validate_control_origin(self.context, true)?;
+        let validate =
+            |link: &RuntimeTaskLink| handler.validate_local_control_target(link, &self.binding);
+        match loaded {
+            Some(link) => validate(link),
+            None => handler
+                .store
+                .read_task(task_id, validate)
+                .ok_or_else(|| AppIpcError::new("not_found", "Conversation no longer exists"))?,
         }
     }
 }
@@ -939,17 +1054,23 @@ fn authorize_cloud_context_response(context: &Value) -> Result<(), AppIpcError> 
     Ok(())
 }
 
-fn canonical_pr(raw: &str) -> Result<String, AppIpcError> {
-    let invalid = || {
-        AppIpcError::new(
-            "bad_request",
-            "Expected an HTTPS pull request or merge request URL",
-        )
-    };
-    let mut url = url::Url::parse(raw).map_err(|_| invalid())?;
+fn invalid_change_request() -> AppIpcError {
+    AppIpcError::new(
+        "bad_request",
+        "Expected an HTTPS pull request or merge request URL",
+    )
+}
+
+fn change_request_url(raw: &str) -> Result<url::Url, AppIpcError> {
+    let url = url::Url::parse(raw).map_err(|_| invalid_change_request())?;
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-        return Err(invalid());
+        return Err(invalid_change_request());
     }
+    Ok(url)
+}
+
+fn canonical_pr(raw: &str) -> Result<String, AppIpcError> {
+    let mut url = change_request_url(raw)?;
     let parts: Vec<_> = url
         .path()
         .trim_end_matches('/')
@@ -960,20 +1081,12 @@ fn canonical_pr(raw: &str) -> Result<String, AppIpcError> {
         || (parts.len() >= 5
             && parts[parts.len() - 3] == "-"
             && parts[parts.len() - 2] == "merge_requests");
-    if !valid
-        || parts
-            .last()
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(0)
-            == 0
-    {
-        return Err(invalid());
-    }
     let number = parts
         .last()
-        .unwrap()
-        .parse::<u64>()
-        .map_err(|_| invalid())?;
+        .filter(|_| valid)
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .ok_or_else(invalid_change_request)?;
     let path = if parts.len() == 4 && parts[2] == "pull" {
         format!(
             "{}/{}/pull/{number}",

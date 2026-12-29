@@ -15,6 +15,7 @@
 //! This module assembles the [`ExecutionRequest`] from the CRDs and the
 //! already-resolved session, composing the staged helpers rather than
 //! reimplementing them.
+use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -42,8 +43,8 @@ use super::model_config::{
 };
 use super::preflight;
 use super::resolution::{
-    KindRow, ModelResolutionError, flat_model_config_error, resolve_model_for_bot_with_override,
-    resolve_model_name,
+    INVALID_MODEL_BINDING, KindRow, ModelResolutionError, flat_model_config_error,
+    resolve_model_for_bot_with_override, resolve_model_name,
 };
 use super::shell::{resolve_shell, shell_info};
 use super::skill_generation;
@@ -58,6 +59,8 @@ pub(super) mod coordinate;
 /// The inputs the create flow has after the session setup and team resolution.
 pub struct BuildExecutionRequestInput<'a> {
     pub user_id: i64,
+    /// Owner of the persisted Task and its workspace and project references.
+    pub task_owner_user_id: i64,
     pub user_name: &'a str,
     /// The request user's `users.git_info` (the reloaded ORM row the source
     /// hands to `_build_user_info`). The create path classifies it into the
@@ -152,7 +155,7 @@ pub fn execution_device_id<'a>(task: &'a Value, workspace: &'a Value) -> Option<
 /// `_append_web_runtime_guidance` (`request_builder.py:1023-1082`): inject the
 /// Wegent web UI runtime guidance into the system prompt.
 async fn with_web_runtime_guidance(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     shell_type: &str,
     workspace: &Value,
@@ -165,7 +168,9 @@ async fn with_web_runtime_guidance(
     // `_extract_task_device_id(task) or project_workspace.get("device_id")`.
     let task_device_id = execution_device_id(input.task_json, workspace);
     let device_type = match task_device_id {
-        Some(device_id) => web_runtime_device_type(state, input.user_id, device_id).await,
+        Some(device_id) => {
+            web_runtime_device_type(state, input.task_owner_user_id, device_id).await
+        }
         None => None,
     };
     let workspace_source = project_workspace
@@ -290,11 +295,12 @@ fn web_runtime_environment(
 /// `_get_device_type` (`request_builder.py:1127-1150`): resolve a Device CRD
 /// type; any failure leaves the environment label without a device.
 async fn web_runtime_device_type(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
     user_id: i64,
     device_id: &str,
 ) -> Option<String> {
-    match wegent_devices::device_upgrade::owned_active_device(state.mysql, user_id, device_id).await
+    match wegent_devices::device_upgrade::owned_active_device(&state.mysql, user_id, device_id)
+        .await
     {
         Ok(Some(device)) => device
             .json
@@ -380,16 +386,18 @@ pub(super) use wegent_execution_preparation::request_dependency as dependency;
 pub fn model_resolution_error(error: ModelResolutionError) -> FastApiError {
     match error {
         ModelResolutionError::Mysql(error) => dependency(error),
-        ModelResolutionError::Invalid(message) => {
-            FastApiError::detail(brz_http_server::StatusCode::BAD_REQUEST, message)
-        }
+        ModelResolutionError::Invalid(message) => FastApiError::detail_with_reason(
+            brz_http_server::StatusCode::BAD_REQUEST,
+            message,
+            Some(INVALID_MODEL_BINDING),
+        ),
     }
 }
 
 /// `build_execution_request` for the OpenAPI create flow: the request's
 /// `{"type": "skill"}` names (`openapi_responses.py:759,804`) become bare refs.
 pub async fn build_execution_request(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     preload_skills: &[String],
     generation: Option<&Value>,
@@ -410,7 +418,7 @@ pub async fn build_execution_request(
 /// Generation tools call TaskRequestBuilder directly, before the ordinary
 /// chat runtime overlay. The deployment credential adapter runs after build.
 pub async fn generation_model(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
 ) -> Result<Value, FastApiError> {
     let request = build_request_with_runtime(
@@ -428,16 +436,22 @@ pub async fn generation_model(
     Ok(request.model_config)
 }
 
+/// Borrow per-turn context separately from the shared compiler dependencies.
+pub struct ChatContext<'a> {
+    pub created_git_repository: Option<&'a Value>,
+    pub device_caller: Option<&'a wegent_identity::user_reader::UserRecord>,
+}
+
 /// Socket.IO chat passes user-selected skills through the standard compiler,
 /// including the access checks and provider OAuth handling.
 pub async fn build_chat_execution_request(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     is_subscription: bool,
     preload_skills: &[Value],
     generation: Option<&Value>,
     runtime_model: Option<serde_json::Map<String, Value>>,
-    created_git_repository: Option<&Value>,
+    context: ChatContext<'_>,
 ) -> Result<ExecutionRequest, FastApiError> {
     build_request_with_runtime(
         state,
@@ -447,9 +461,33 @@ pub async fn build_chat_execution_request(
         generation,
         ExecutionOverrides {
             runtime_model,
-            created_git_repository,
+            created_git_repository: context.created_git_repository,
+            device_caller: context.device_caller,
             include_coordinate_members: true,
             generation_tool: false,
+            caller_handles_contexts: false,
+        },
+    )
+    .await
+}
+
+/// Prepare a fresh turn whose caller owns context enrichment and dispatch.
+pub async fn prepare_chat_turn(
+    state: &RequestServices,
+    input: &BuildExecutionRequestInput<'_>,
+    runtime_model: Option<serde_json::Map<String, Value>>,
+) -> Result<ExecutionRequest, FastApiError> {
+    build_request_with_runtime(
+        state,
+        input,
+        false,
+        &[],
+        None,
+        ExecutionOverrides {
+            runtime_model,
+            include_coordinate_members: true,
+            caller_handles_contexts: true,
+            ..Default::default()
         },
     )
     .await
@@ -458,7 +496,7 @@ pub async fn build_chat_execution_request(
 /// Subscription-selected skills pass through the ordinary metadata and MCP
 /// compiler rather than being appended as unresolved request objects.
 pub async fn build_subscription_execution_request(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     preload_skills: &[Value],
 ) -> Result<ExecutionRequest, FastApiError> {
@@ -467,7 +505,7 @@ pub async fn build_subscription_execution_request(
 
 /// Background jobs compile every Team member; existing API defaults stay intact.
 pub async fn build_background_execution_request(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     lead_model: Option<serde_json::Map<String, Value>>,
 ) -> Result<ExecutionRequest, FastApiError> {
@@ -475,7 +513,7 @@ pub async fn build_background_execution_request(
 }
 
 pub(super) async fn build_request(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     is_subscription: bool,
     preload_skills: &[Value],
@@ -498,10 +536,12 @@ pub(super) async fn build_request(
 
 #[derive(Default)]
 struct ExecutionOverrides<'a> {
+    device_caller: Option<&'a wegent_identity::user_reader::UserRecord>,
     runtime_model: Option<serde_json::Map<String, Value>>,
     created_git_repository: Option<&'a Value>,
     include_coordinate_members: bool,
     generation_tool: bool,
+    caller_handles_contexts: bool,
 }
 
 struct ExecutionConnections<'a> {
@@ -531,7 +571,43 @@ impl<'a> ExecutionConnections<'a> {
 }
 
 mod compile;
-use compile::build_request_with_runtime;
+
+// Share one request compiler across chat, tools and jobs. Keep its large
+// state machine out of every caller, including each channel's drop path.
+fn build_request_with_runtime<'a>(
+    state: &'a RequestServices,
+    input: &'a BuildExecutionRequestInput<'_>,
+    is_subscription: bool,
+    preload_skills: &'a [Value],
+    generation: Option<&'a Value>,
+    overrides: ExecutionOverrides<'a>,
+) -> BoxFuture<'a, Result<ExecutionRequest, FastApiError>> {
+    Box::pin(compile::build(
+        state,
+        input,
+        is_subscription,
+        preload_skills,
+        generation,
+        overrides,
+    ))
+}
+
+// Source appends connector grants after the configured and skill servers.
+// Resolve grants first so superseded personal skills cannot leak into the list.
+fn compile_leader_servers(request: &mut ExecutionRequest, configured: usize, shell: &str) {
+    let slot = &mut request.bot[0]["mcp_servers"];
+    let mut servers = slot.as_array_mut().map(std::mem::take).unwrap_or_default();
+    crate::skills::append_coding_mcp_before_connectors(
+        &mut servers,
+        &crate::skills::BotSkills {
+            skills: request.skill_configs.clone(),
+            ..Default::default()
+        },
+        shell,
+        configured,
+    );
+    *slot = Value::Array(servers);
+}
 
 /// Apply the knowledge projection to the request.
 fn apply_knowledge(request: &mut ExecutionRequest, knowledge: &ResolvedKnowledge) {
@@ -566,7 +642,7 @@ fn apply_knowledge(request: &mut ExecutionRequest, knowledge: &ResolvedKnowledge
 
 /// The resolved shell type + base image for the bot's `shellRef`.
 async fn resolve_shell_type(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     owner: i64,
 ) -> Result<(String, Option<String>), FastApiError> {
@@ -588,8 +664,8 @@ async fn resolve_shell_type(
     // not the caller (`request_builder.py:2193,2228`), so the owner/search
     // order follows the bot's owning namespace.
     let shell = resolve_shell(
-        state.mysql,
-        state.entity_resolvers,
+        &state.mysql,
+        &state.entity_resolvers,
         state.redis.as_ref(),
         owner,
         name,

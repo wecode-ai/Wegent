@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::permissions::ResourceLookup;
 use serde_json::{Map, Value, json};
 
 use brz_http_server::StatusCode;
@@ -10,10 +11,10 @@ use super::model_config::{ModelConfigError, extract_model_config};
 use super::request::{BuildExecutionRequestInput, model_resolution_error};
 use super::resolution;
 use super::wework::models as wework_models;
-use crate::{http_compat::FastApiError, state::AppState};
+use crate::http_compat::FastApiError;
 
 pub(super) async fn resolve(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     input: &BuildExecutionRequestInput<'_>,
     options: Option<&Value>,
 ) -> Result<Option<Map<String, Value>>, FastApiError> {
@@ -26,9 +27,9 @@ pub(super) async fn resolve(
         return Ok(None);
     }
     resolution::check_model_override(
-        &state.mysql,
-        &state.entity_resolvers,
-        state.redis.as_ref(),
+        lookup.mysql,
+        lookup.entity_resolvers,
+        lookup.redis,
         input.user_id,
         &input.bot.json.0["spec"],
         &input.bot.name,
@@ -37,7 +38,7 @@ pub(super) async fn resolve(
     .await
     .map_err(model_resolution_error)?;
 
-    runtime_config(state, Some(input.user_id), name, options)
+    runtime_config(lookup, Some(input.user_id), name, options)
         .await
         .map(Some)
 }
@@ -45,7 +46,7 @@ pub(super) async fn resolve(
 /// A collaboration grant supplies instructions only. With no lookup owner
 /// the native runtime name must never resolve a same-named cloud credential.
 pub(super) async fn runtime_config(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     owner: Option<i64>,
     name: &str,
     options: Option<&Value>,
@@ -62,9 +63,9 @@ pub(super) async fn runtime_config(
     ]);
     if let Some(user_id) = owner.filter(|_| !official) {
         match resolution::resolve_model_for_bot(
-            &state.mysql,
-            &state.entity_resolvers,
-            state.redis.as_ref(),
+            lookup.mysql,
+            lookup.entity_resolvers,
+            lookup.redis,
             user_id,
             name,
         )

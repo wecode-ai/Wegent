@@ -8,6 +8,7 @@ import { readRuntimeTranscript } from '@wegent/chat-core'
 import {
   DshExecutorTransportError,
   describeDshExecutor,
+  isExecutorTransportFailure,
   requestDshExecutor,
   subscribeDshExecutorEvents,
   type DshExecutorRequestOptions,
@@ -117,6 +118,8 @@ export interface BundledPluginUpdateState {
 }
 const bundledPluginUpdates = new Map<string, BundledPluginUpdateState>()
 const bundledPluginUpdateTasks = new Map<string, Promise<void>>()
+let bundledPluginUpdatesIdle: Promise<void> | null = null
+let resolvePluginUpdatesIdle: (() => void) | null = null
 const pausedBundledPluginUpdates = new Set<string>()
 const bundledPluginUpdateListeners = new Set<() => void>()
 const bundledPluginInitialRetryMs = 2_000
@@ -210,9 +213,15 @@ function finishBundledPluginUpdates(names: string[], task: Promise<void>): void 
   for (const name of names) {
     if (bundledPluginUpdateTasks.get(name) === task) bundledPluginUpdateTasks.delete(name)
   }
-  if (!bundledPluginUpdateTasks.size && !hasDeferredBundledPlugins()) {
-    bundledPluginRetryMs = bundledPluginInitialRetryMs
-  }
+  if (bundledPluginUpdateTasks.size) return
+  notifyBundledPluginUpdatesIdle()
+  if (!hasDeferredBundledPlugins()) bundledPluginRetryMs = bundledPluginInitialRetryMs
+}
+
+function notifyBundledPluginUpdatesIdle(): void {
+  resolvePluginUpdatesIdle?.()
+  resolvePluginUpdatesIdle = null
+  bundledPluginUpdatesIdle = null
 }
 
 function hasDeferredBundledPlugins(): boolean {
@@ -292,6 +301,7 @@ let nextLocalExecutorRequestFailure: {
 } | null = null
 
 type LocalExecutorRequestHold = {
+  matches?: (params: Record<string, unknown>) => boolean
   method: string
   phase: 'before-dispatch' | 'after-response'
   maxHeldCount: number
@@ -324,12 +334,14 @@ export function failNextLocalExecutorRequestForE2E(method: string, message: stri
 export function holdLocalExecutorRequestsForE2E(
   method: string,
   phase: LocalExecutorRequestHold['phase'] = 'after-response',
-  maxHeldCount = Number.POSITIVE_INFINITY
+  maxHeldCount = Number.POSITIVE_INFINITY,
+  matches?: LocalExecutorRequestHold['matches']
 ): void {
   if (!isLocalExecutorE2EMode()) {
     throw new Error('Local executor request holds are only available in E2E mode')
   }
   localExecutorRequestHold = {
+    matches,
     method,
     phase,
     maxHeldCount,
@@ -444,6 +456,16 @@ async function reconcileBundledPluginMarketplace(
     }
   )
   reconciledBundledPluginMarketplaceKey = reconciliationKey
+}
+
+// Only conflicting edits need to wait for registration and active plugin writes.
+export async function waitForBundledPluginConfiguration(): Promise<void> {
+  await Promise.allSettled([reconcileBundledPluginMarketplacePromise])
+  if (!bundledPluginUpdateTasks.size) return
+  bundledPluginUpdatesIdle ??= new Promise<void>(resolve => {
+    resolvePluginUpdatesIdle = resolve
+  })
+  return bundledPluginUpdatesIdle
 }
 
 export async function maintainBundledPluginMarketplace(): Promise<void> {
@@ -758,6 +780,7 @@ export function resetLocalExecutorStateForTests(): void {
   bundledPluginRetryTimer = null
   bundledPluginUpdates.clear()
   bundledPluginUpdateTasks.clear()
+  notifyBundledPluginUpdatesIdle()
   pausedBundledPluginUpdates.clear()
   ensureLocalExecutorAvailablePromise = null
   scheduledLocalExecutorAvailability = null
@@ -878,19 +901,19 @@ export function requestLocalExecutor<T = unknown>(
       failure.resolve()
       return Promise.reject(new Error(failure.message))
     }
-    const send = async (query: Record<string, unknown>) => {
+    const send = async (query: Record<string, unknown>, signal = requestOptions?.signal) => {
       if (isNativeModelRuntimeMethod(method) && hasNativeModelReference(query)) {
         await flushDesktopLocalStoragePersistence()
-        requestOptions?.signal?.throwIfAborted()
+        signal?.throwIfAborted()
         return invokeDesktopHost<T>('modelConfiguration.requestRuntime', { method, params: query })
       }
-      return requestOptions
-        ? requestDshExecutor<T>(method, query, requestOptions)
+      return requestOptions || signal
+        ? requestDshExecutor<T>(method, query, { ...requestOptions, signal })
         : requestDshExecutor<T>(method, query)
     }
     const request =
       method === 'runtime.tasks.transcript' && params.transcriptProtocolVersion === undefined
-        ? readRuntimeTranscript<T>(params, send)
+        ? readRuntimeTranscript<T>(params, send, { signal: requestOptions?.signal })
         : send(params)
     const delivery = isLocalExecutorE2EMode()
       ? request.then(result => gateRuntimeResponse(method, params, result))
@@ -908,6 +931,7 @@ export function requestLocalExecutor<T = unknown>(
       if (!cancelledTranscriptRead && isExecutorTransportFailure(cause)) {
         bundledPluginUpdateEpoch += 1
         bundledPluginUpdateTasks.clear()
+        notifyBundledPluginUpdatesIdle()
         bundledPluginUpdates.clear()
         markLocalExecutorUnavailable(cause)
         initializedBundledPluginMarketplace = null
@@ -928,7 +952,13 @@ export function requestLocalExecutor<T = unknown>(
     })
   }
   const hold = localExecutorRequestHold
-  if (!hold || hold.method !== method || hold.released || hold.heldCount >= hold.maxHeldCount) {
+  if (
+    !hold ||
+    hold.method !== method ||
+    hold.released ||
+    hold.heldCount >= hold.maxHeldCount ||
+    (hold.matches && !hold.matches(params))
+  ) {
     return dispatch()
   }
   const enterHold = () => {
@@ -950,13 +980,6 @@ export function requestLocalExecutor<T = unknown>(
     hold.completedCount += 1
     return value
   })
-}
-
-function isExecutorTransportFailure(cause: unknown): boolean {
-  if (!(cause instanceof DshExecutorTransportError)) return true
-  if (['request_timeout', 'request_cancelled', 'runtime_read_busy'].includes(cause.code))
-    return false
-  return cause.retryable || cause.code === 'protocol_mismatch' || /^http_\d+$/.test(cause.code)
 }
 
 export function subscribeLocalExecutorEvents(

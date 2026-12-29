@@ -519,7 +519,7 @@ async fn referenced_model_lookup<M: Mysql>(
 /// `_resolve_allowed_model_names` inspects a bound Model's metadata and passes
 /// `False`, while the executing resolution enforces the public-user whitelist.
 async fn find_visible_model<R: Redis>(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     user_id: i64,
@@ -637,6 +637,9 @@ impl From<brz_mysql::MysqlError> for ModelResolutionError {
     }
 }
 
+pub const INVALID_MODEL_BINDING: &str = "invalid_model_binding";
+pub const MODEL_NOT_FOUND: &str = "model_not_found";
+
 /// `get_model_config_for_bot`'s two `ValueError` raises
 /// (`app/services/chat/config/model_resolver.py:785-787`), which the endpoint
 /// renders as `400 {"detail": ...}`:
@@ -650,11 +653,18 @@ pub fn flat_model_config_error(
     model_name: Option<&str>,
     bot_name: &str,
 ) -> crate::http_compat::FastApiError {
-    let message = match model_name {
-        Some(name) => format!("Model {name} not found"),
-        None => format!("Bot {bot_name} has no model configured"),
+    let (message, reason) = match model_name {
+        Some(name) => (format!("Model {name} not found"), MODEL_NOT_FOUND),
+        None => (
+            format!("Bot {bot_name} has no model configured"),
+            INVALID_MODEL_BINDING,
+        ),
     };
-    crate::http_compat::FastApiError::detail(brz_http_server::StatusCode::BAD_REQUEST, message)
+    crate::http_compat::FastApiError::detail_with_reason(
+        brz_http_server::StatusCode::BAD_REQUEST,
+        message,
+        Some(reason),
+    )
 }
 
 /// `_resolve_model_for_bot` for the callers that carry no task-level override.

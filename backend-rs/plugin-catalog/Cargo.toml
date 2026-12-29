@@ -37,7 +37,7 @@ wegent-plugin-store.workspace = true
 wegent-python-compat.workspace = true
 wegent-socket-events.workspace = true
 wegent-storage.workspace = true
-zip = { workspace = true, features = ["deflate"] }
+zip.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

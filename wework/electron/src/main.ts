@@ -1,3 +1,9 @@
+import {
+  PREVIEW_SCHEME,
+  registerWorkspacePreview,
+  serveWorkspacePreview,
+} from './host/workspace-preview.js'
+import { installDevicePermissions } from './host/browser-device-permissions.js'
 import { ModelConfigurationStore } from './host/model-configuration-store.js'
 import { ModelRuntimeRequest } from './host/model-runtime-request.js'
 import { CloudModelRuntime } from './host/cloud-model-runtime.js'
@@ -70,7 +76,7 @@ import { existsSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { release } from 'node:os'
+import { homedir, release } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
@@ -113,6 +119,8 @@ import {
 import { EmbeddedBrowserBridge } from './host/embedded-browser-bridge.js'
 import { LiveProcessDiagnostics } from './host/live-process-diagnostics.js'
 import { LiveRendererDiagnostics } from './host/live-renderer-diagnostics.js'
+import { requestWorkbenchService } from './host/workbench-service-request.js'
+import { publishPreferences, workbenchSettings } from './host/workbench-settings.js'
 import { WeworkDesktopControlBridge } from './host/wework-desktop-control-bridge.js'
 import { completeE2ERuntimeControl } from './host/e2e-runtime-request.js'
 import {
@@ -126,6 +134,7 @@ import { materializeBundledRuntimes } from './runtime/bundled-runtime-materializ
 import { waitForRendererSelector } from './host/renderer-readiness.js'
 import { captureProcessExplorerWindowSnapshot } from './host/process-explorer-window-snapshot.js'
 import { setE2EWindowSize } from './host/e2e-window-size.js'
+import { recoverExternallyRevealedWindow } from './host/window-external-reveal.js'
 import { desktopWindowFrameOptions, startupWindowLayout } from './host/window-layout.js'
 import { MainWindowStateController } from './host/main-window-state.js'
 import { prepareStartupMainWindow } from './host/startup-window-handoff.js'
@@ -149,6 +158,7 @@ import { DesktopRuntime } from './runtime/desktop-runtime.js'
 import { detectCoreDshStartupPluginFailure } from './host/core-dsh-startup-failure.js'
 import { startStartupMaintenance } from './host/startup-tasks.js'
 import { prepareDevelopmentHistory } from './runtime/development-history-migration.js'
+import { confirmFeedback } from './host/feedback-confirmation.js'
 import { captureFeedbackScreenshot } from './host/feedback-screenshot.js'
 import { acceptsBundle, FeedbackChannel } from './host/feedback-channel.js'
 import { FeedbackBundleManager } from './host/feedback-bundle-manager.js'
@@ -273,6 +283,16 @@ import { createPortableHistoryReader } from './host/portable-history.js'
 import { fixedWorkspaceWindowDescriptors } from './host/fixed-workspace-window-restore.js'
 
 protocol.registerSchemesAsPrivileged([
+  {
+    scheme: PREVIEW_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
   {
     scheme: MCP_APP_SCHEME,
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
@@ -960,13 +980,17 @@ function secureDshContents(contents: WebContents, dshUrl: string | (() => string
       params.partition = EMBEDDED_BROWSER_PARTITION
       webPreferences.session = session.fromPartition(EMBEDDED_BROWSER_PARTITION)
       webPreferences.preload = browserAnnotationPreloadPath
+      // Only the browser guest can register page tools. The testing API stays off.
+      webPreferences.enableBlinkFeatures = 'WebMCP'
     }
     webPreferences.backgroundThrottling = workbenchBackgroundThrottling(process.platform)
     delete params.allowpopups
     delete params.disablewebsecurity
     delete params.webpreferences
     webPreferences.nodeIntegration = false
-    webPreferences.nodeIntegrationInSubFrames = false
+    // Required with sandbox + contextIsolation so the browser session's frame preload runs inside
+    // embedded browser iframes (form draft protection and subframe media revocation). Node stays off.
+    webPreferences.nodeIntegrationInSubFrames = !isolatedSurface
     webPreferences.nodeIntegrationInWorker = false
     webPreferences.contextIsolation = true
     webPreferences.sandbox = true
@@ -1020,7 +1044,39 @@ function secureDshContents(contents: WebContents, dshUrl: string | (() => string
   contents.once('destroyed', () => pendingEmbeddedBrowserAttachments.delete(contents.id))
 }
 
+ipcMain.on('wework:browser-form-edited', event => {
+  if (!event.senderFrame) return
+  embeddedBrowser?.markFormEdited(event.sender.id)
+})
+
+ipcMain.on('wework:browser-navigation-committed', (event, payload: unknown) => {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return
+  const backForward =
+    payload !== null &&
+    typeof payload === 'object' &&
+    'backForward' in payload &&
+    payload.backForward === true
+  embeddedBrowser?.noteNavigationCommitted(event.sender.id, backForward)
+})
+
+ipcMain.on('wework:browser-media-state', (event, state: unknown) => {
+  if (!event.senderFrame || !state || typeof state !== 'object') return
+  if (
+    event.senderFrame !== event.sender.mainFrame &&
+    (event.senderFrame.origin === 'null' ||
+      event.senderFrame.origin !== event.sender.mainFrame.origin)
+  )
+    return
+  embeddedBrowser?.setMediaActivity(
+    event.sender.id,
+    'camera' in state && state.camera === true,
+    'microphone' in state && state.microphone === true,
+    event.senderFrame.frameTreeNodeId
+  )
+})
+
 ipcMain.on('wework:browser-annotation-event', (event, payload: unknown) => {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return
   browserAnnotations?.handleRuntimeEvent(event.sender.id, payload)
 })
 
@@ -1073,6 +1129,7 @@ function embeddedBrowserRoutePartition(partition: string | null): string | null 
 function registerDshWindowLabel(contents: WebContents, label: string): void {
   dshWindowLabels.set(contents.id, label)
   const clearWindowBrowserState = () => {
+    embeddedBrowser?.openTargets.clearWindow(label)
     embeddedBrowser?.clearViewportObserversForWindow(label)
     embeddedBrowser?.clearRightPanelShortcutForWindow(label)
   }
@@ -1262,11 +1319,16 @@ function disposeSystemDragWindow(): void {
   systemDragWindowCreationPromise = null
 }
 
-function disposeCoreDshViews(): void {
-  for (const workspaceWindow of workspaceWindows.values()) {
+function disposeWorkspaceWindows(): void {
+  const windows = [...workspaceWindows.values()]
+  workspaceWindows.clear()
+  for (const workspaceWindow of windows) {
     if (!workspaceWindow.isDestroyed()) workspaceWindow.destroy()
   }
-  workspaceWindows.clear()
+}
+
+function disposeCoreDshViews(): void {
+  disposeWorkspaceWindows()
   disposeSystemDragWindow()
   popoutWindow?.destroy()
   popoutWindow = null
@@ -1318,6 +1380,7 @@ function workbenchWindowActivity(window: BrowserWindow) {
 }
 
 function observeWorkbenchWindowActivity(window: BrowserWindow) {
+  recoverExternallyRevealedWindow(window, process.platform)
   const notify = () => {
     if (!window.webContents.isDestroyed())
       window.webContents.send('window:workbench-activity', workbenchWindowActivity(window))
@@ -1353,7 +1416,7 @@ async function openWorkspaceWindow(input: {
     throw new Error('Workspace window route must belong to the Core DSH runtime')
   }
   const workspaceWindow = new BrowserWindow({
-    ...desktopWindowFrameOptions(),
+    ...desktopWindowFrameOptions(38),
     width: 1280,
     height: 800,
     title: input.title,
@@ -1372,8 +1435,16 @@ async function openWorkspaceWindow(input: {
   secureDshContents(workspaceWindow.webContents, dshUrl)
   registerDshWindowLabel(workspaceWindow.webContents, input.label)
   observeWorkbenchWindowActivity(workspaceWindow)
+  // Only a user close returns pinned tabs. Windows destroyed by shutdown or a
+  // runtime restart keep them, even after an earlier close was cancelled: they
+  // leave `workspaceWindows` before they are destroyed.
+  let closedByUser = false
+  workspaceWindow.on('close', () => {
+    closedByUser = !isShuttingDown()
+  })
   workspaceWindow.on('closed', () => {
     if (workspaceWindows.get(input.label) === workspaceWindow) {
+      if (closedByUser) void returnWindowTabsToMain(input.label)
       workspaceWindows.delete(input.label)
     }
     menuCapabilities.delete(input.label)
@@ -1389,6 +1460,24 @@ async function openWorkspaceWindow(input: {
     workspaceWindow.destroy()
     throw error
   }
+}
+
+async function returnWindowTabsToMain(windowLabel: string): Promise<void> {
+  try {
+    const updated = await requiredPreferences().returnWindowTabs(windowLabel)
+    if (updated) desktopHostEvents.publish('preferences.changed', updated)
+  } catch (error) {
+    console.error(`[workspace-window] failed to return pinned tabs from ${windowLabel}`, error)
+  }
+}
+
+/** Resolves the native window behind a renderer's desktop window label. */
+function labeledWindow(label: string): BrowserWindow | null {
+  if (label === 'main') return mainWindow
+  if (label === 'popout-window') return popoutWindow
+  if (label === 'system-drag-panel') return systemDragWindow
+  if (label === 'process-explorer') return processExplorerWindow
+  return workspaceWindows.get(label) ?? null
 }
 
 async function restoreFixedWorkspaceWindows(): Promise<void> {
@@ -1691,7 +1780,8 @@ async function waitWithBudget(task: Promise<void>, budgetMs: number): Promise<vo
 
 async function updateDesktopPreferences(
   patch: Record<string, unknown>,
-  expectedTelemetryConsentRevision?: number
+  expectedTelemetryConsentRevision?: number,
+  verify?: () => Promise<void>
 ): Promise<Record<string, unknown>> {
   if (!desktopPreferences) throw new Error('Desktop preferences are unavailable')
   if (Object.hasOwn(patch, 'appearanceThemeSnapshot') && patch.appearanceThemeSnapshot !== null) {
@@ -1699,7 +1789,7 @@ async function updateDesktopPreferences(
     if (!snapshot) throw new Error('appearanceThemeSnapshot is invalid')
     patch = { ...patch, appearanceThemeSnapshot: snapshot }
   }
-  const updated = await desktopPreferences.update(patch, expectedTelemetryConsentRevision)
+  const updated = await desktopPreferences.update(patch, expectedTelemetryConsentRevision, verify)
   if (Object.hasOwn(patch, 'appearanceMode') || Object.hasOwn(patch, 'appearanceThemeSnapshot')) {
     desktopAppearance.update(updated)
   }
@@ -1732,8 +1822,9 @@ async function createWindow(
     pluginDevelopmentInstance && developmentTitle
       ? `Wework Plugin Development — ${developmentTitle}`
       : (developmentDockIdentity?.displayName ?? 'Wework')
+  const frameOptions = desktopWindowFrameOptions(48)
   mainWindow = new BrowserWindow({
-    ...desktopWindowFrameOptions(),
+    ...frameOptions,
     ...desktopE2EWindowOptions(process.env, process.platform),
     ...startupLayout.bounds,
     title: windowTitle,
@@ -1751,7 +1842,7 @@ async function createWindow(
   installE2ERendererCpuProfiling(mainWindow.webContents)
   observeWorkbenchWindowActivity(mainWindow)
   startupSplashWindow = new BrowserWindow({
-    ...desktopWindowFrameOptions(),
+    ...frameOptions,
     ...startupLayout.bounds,
     title: windowTitle,
     backgroundColor: startupTheme === 'dark' ? '#05070d' : '#fafafa',
@@ -2184,6 +2275,43 @@ function installApplicationMenu(): void {
         windowLabel: menuLabelForWindow(window),
       })
     },
+    refreshWindow: window => {
+      // Only run workbench DOM focus detection inside trusted Wework workbench windows;
+      // standalone browser windows and extension popups reload natively without script injection.
+      if (!dshWindowLabels.has(window.webContents.id)) {
+        if (!window.isDestroyed()) window.webContents.reload()
+        return
+      }
+      // Electron's <webview> guest WebContents.isFocused() stays true even after focus returns
+      // to the host page (e.g. clicking conversation text or composer), so check the host DOM's
+      // document.activeElement to distinguish browser focus from workbench focus accurately.
+      void window.webContents
+        .executeJavaScript(
+          `(() => {
+            const active = document.activeElement
+            if (!(active instanceof Element)) return false
+            const findBar = active.closest('[data-testid="workspace-browser-find-bar"]')
+            const label = findBar
+              ? findBar.getAttribute('data-browser-find-owner')
+              : active.tagName === 'WEBVIEW'
+                ? active.getAttribute('data-wework-browser-label')
+                : active.closest('[data-testid="workspace-browser-panel"]')?.getAttribute('data-embedded-browser-label')
+            // A detached find owner must never redirect a refresh to the entire workbench.
+            if (!label) return Boolean(findBar)
+            const handled = !window.dispatchEvent(
+              new CustomEvent('wework:browser-reload-request', { detail: label, cancelable: true })
+            )
+            return handled || Boolean(findBar)
+          })()`,
+          true
+        )
+        .then(handled => {
+          if (!handled && !window.isDestroyed()) window.webContents.reload()
+        })
+        .catch(() => {
+          if (!window.isDestroyed()) window.webContents.reload()
+        })
+    },
     openDevTools: window => openWindowDevTools(window),
     openLogDirectory: openApplicationLogDirectory,
     openProcessExplorer: openProcessExplorerWindow,
@@ -2395,6 +2523,19 @@ function installIpc(): void {
     }
     return portableHistory
   }
+  protocol.handle(PREVIEW_SCHEME, serveWorkspacePreview)
+  ipcMain.on('workspace:preview', (event, input) => {
+    const [port] = event.ports
+    if (!port) return
+    if (
+      !desktopRuntime ||
+      !dshWindowLabels.has(event.sender.id) ||
+      event.senderFrame !== event.sender.mainFrame ||
+      new URL(event.senderFrame.url).origin !== new URL(desktopRuntime.coreDshUrl()).origin
+    )
+      return port.close()
+    void registerWorkspacePreview(port, new URL(event.senderFrame.url).origin, input)
+  })
   ipcMain.handle('portable-history:list', (event, input: unknown) =>
     requirePortableHistory(event).list(input)
   )
@@ -2417,6 +2558,32 @@ function installIpc(): void {
       })
       throw error
     }
+  })
+  ipcMain.on('window:browser-open-target', (event, id, target) => {
+    const label = dshWindowLabels.get(event.sender.id)
+    if (
+      !label ||
+      event.senderFrame !== event.sender.mainFrame ||
+      !desktopRuntime ||
+      typeof id !== 'string' ||
+      !id ||
+      (target !== null &&
+        (typeof target?.surfaceId !== 'string' ||
+          !target.surfaceId ||
+          typeof target.baseLabel !== 'string' ||
+          !target.baseLabel.startsWith('workspace-browser-') ||
+          typeof target.active !== 'boolean' ||
+          typeof target.visible !== 'boolean'))
+    )
+      return
+    try {
+      if (new URL(event.senderFrame.url).origin !== new URL(desktopRuntime.coreDshOrigin()).origin)
+        return
+    } catch {
+      // The runtime can already be stopped while its renderer is releasing panes.
+      return
+    }
+    embeddedBrowser?.openTargets.update(label, id, target)
   })
   ipcMain.handle('window:get-workbench-activity', event => {
     if (!dshWindowLabels.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame)
@@ -2576,7 +2743,7 @@ function installIpc(): void {
     }
   )
   ipcMain.handle('cloud-credentials:clear', async () => {
-    const clear = changePortableCredentials(() => requiredCloudCredentials().clear())
+    const clear = changePortableCredentials(() => requiredCloudCredentials().disconnect())
     await Promise.all([clear, pluginNativeAuthorization.clear()])
   })
   ipcMain.handle('runtime:get-state', () => ({
@@ -2681,10 +2848,7 @@ async function shutdown(): Promise<void> {
   trayNativeStatus = null
   // Keep the tray alive until process exit. Explicit destruction removes the
   // macOS status item's saved position, undoing menu bar manager placement.
-  for (const workspaceWindow of workspaceWindows.values()) {
-    if (!workspaceWindow.isDestroyed()) workspaceWindow.destroy()
-  }
-  workspaceWindows.clear()
+  disposeWorkspaceWindows()
   disposeSystemDragWindow()
   popoutWindow?.destroy()
   popoutWindow = null
@@ -2845,6 +3009,23 @@ async function configureDesktopRuntime(): Promise<void> {
     logDirectories: runtimeLogDirectories,
     captureScreenshot: () => captureFeedbackScreenshot(mainWindow),
     channel: new FeedbackChannel(environment.VITE_WEWORK_FEEDBACK_URL),
+    diagnosticsDirectories: [join(app.getPath('userData'), 'diagnostics')],
+    childLogDirectories: [
+      {
+        prefix: 'codex',
+        directory: join(
+          environment.WEGENT_CODEX_HOME?.trim() || join(executorHome, 'codex'),
+          'log'
+        ),
+      },
+      {
+        prefix: 'claude',
+        directory: join(
+          environment.WEGENT_CLAUDE_HOME?.trim() || join(homedir(), '.claude'),
+          'logs'
+        ),
+      },
+    ],
   })
   const secureStorage = new SecureValueStore(app.getPath('userData'))
   const modelDataDirectory = realModelProfile || app.getPath('userData')
@@ -2880,13 +3061,26 @@ async function configureDesktopRuntime(): Promise<void> {
     if (config.mode === 'direct') return async () => null
     return (url: string) => resolveSystemProxy(session.defaultSession, url)
   }
+  const requestLocalRuntime = (method: string, params: Record<string, unknown>) => {
+    if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+    return desktopRuntime.requestExecutor(method, params)
+  }
+  const createPersonalTask = (createParams: Record<string, unknown>) =>
+    weworkSync.withVerifiedAccount(accountScope => {
+      if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+      return desktopRuntime.createScopedPersonalTask(accountScope, createParams)
+    })
+  const sendPersonalMessage = (sendParams: Record<string, unknown>) =>
+    weworkSync.withVerifiedAccount(accountScope => {
+      if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+      return desktopRuntime.sendScopedPersonalMessage(accountScope, sendParams)
+    })
   const modelRuntimeRequest = new ModelRuntimeRequest(
     modelConfiguration,
     {
-      request: (method, params) => {
-        if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
-        return desktopRuntime.requestExecutor(method, params)
-      },
+      request: requestLocalRuntime,
+      createPersonalTask,
+      sendPersonalMessage,
       dispose: () => {},
     },
     input => cloudModelRuntime!.transport(input),
@@ -2909,11 +3103,29 @@ async function configureDesktopRuntime(): Promise<void> {
     openSchemeInMainWindow,
     desktopDownloadPolicy,
     contentsId => dshWindowLabels.get(contentsId) ?? null,
-    label => browserAnnotations?.isActive(label) === true
+    label => browserAnnotations?.isActive(label) === true,
+    (label, next) =>
+      next ? browserAnnotations?.moveLabel(label, next) : browserAnnotations?.closeLabel(label)
   )
+  const browserSession = session.fromPartition(EMBEDDED_BROWSER_PARTITION)
+  installDevicePermissions(
+    browserSession,
+    embeddedBrowser.profile,
+    () => nativeDialogLanguage ?? app.getLocale(),
+    (page, keys) => embeddedBrowser?.recordDeviceGrant(page, keys)
+  )
+  browserSession.registerPreloadScript({
+    type: 'frame',
+    filePath: resolve(packageRoot, 'dist/browser-media-preload.cjs'),
+  })
   browserAnnotations = new BrowserAnnotationController({
     browser: embeddedBrowser,
+    language: () => nativeDialogLanguage ?? app.getLocale(),
     publish: state => {
+      embeddedBrowser?.setAnnotationActivity(
+        state.label,
+        state.mode !== 'off' || state.comments.length > 0
+      )
       desktopHostEvents.publish(
         'browser.annotation-state',
         state as unknown as Record<string, unknown>
@@ -2951,6 +3163,7 @@ async function configureDesktopRuntime(): Promise<void> {
   )
   desktopControlBridge = new WeworkDesktopControlBridge({
     instanceId,
+    feedback: feedback.channel,
     diagnostics: async input => {
       if (input.action === 'feedback-destination') return feedback.channel.destination()
       if (input.action === 'feedback-receipt') {
@@ -2966,16 +3179,12 @@ async function configureDesktopRuntime(): Promise<void> {
         >
         const target = { projectId, destinationId }
         const host = feedback.channel.confirmationHost(target)
-        const copy = await readNativeDialogCopy(nativeDialogLanguage)
-        const { response } = await dialog.showMessageBox(window, {
-          type: 'question',
-          message: copy.feedback_submit_native_confirmation,
-          detail: `${host} · ${projectId}\n\n${acceptsBundle(target) ? copy.feedback_submit_native_bundle_notice : copy.feedback_submit_native_text_notice}\n\n${title}\n\n${description}`,
-          buttons: [copy.cancel, copy.feedback_submit],
-          defaultId: 0,
-          cancelId: 0,
-        })
-        if (response !== 1) return { state: 'cancelled' }
+        const confirmed = await confirmFeedback(
+          window,
+          { host, projectId, title, description, bundle: acceptsBundle(target) },
+          nativeDialogLanguage
+        )
+        if (!confirmed) return { state: 'cancelled' }
         return feedback.submitReport(target, reportId, title, description)
       }
       if (input.action === 'inspect-conversation') {
@@ -3130,6 +3339,70 @@ async function configureDesktopRuntime(): Promise<void> {
     managedMcpNode:
       (process as NodeJS.Process & { helperExecPath?: string }).helperExecPath || process.execPath,
     requireExecutor: releaseActivationPending,
+    workbenchSettings: async (args, verify) => {
+      if (
+        args.scope === 'workspace_tabs' ||
+        args.scope === 'supervisor_control' ||
+        args.scope === 'project_management' ||
+        args.scope === 'notifications' ||
+        args.scope === 'quick_phrase' ||
+        args.scope === 'app_market' ||
+        args.scope === 'app_lifecycle'
+      ) {
+        const previous =
+          args.scope === 'workspace_tabs' ? await requiredPreferences().readSnapshot() : undefined
+        if (previous && !previous.readable) throw new Error('Unreadable workspace tabs')
+        const request = previous
+          ? {
+              ...args,
+              tabPreferences: {
+                fixedWorkspaceTabs: previous.preferences.fixedWorkspaceTabs,
+                startupWorkspaceTabId: previous.preferences.startupWorkspaceTabId,
+                defaultWorkspaceTab: previous.preferences.defaultWorkspaceTab,
+              },
+            }
+          : args
+        const { settings, schema, edit } = await requestWorkbenchService(request, verify, id =>
+          desktopHostEvents.publish('workbench.service', { id, scope: args.scope })
+        )
+        if (previous && args.patch) {
+          if (!edit || typeof edit !== 'object') throw new Error('Invalid tab edit')
+          const updated = await requiredPreferences().editWorkspaceTabs(
+            previous.preferences,
+            edit as Record<string, unknown>,
+            verify
+          )
+          desktopHostEvents.publish('preferences.changed', updated)
+        }
+        if (args.scope === 'quick_phrase' && args.patch) {
+          if (!edit || typeof edit !== 'object' || typeof args.target !== 'string')
+            throw new Error('Invalid phrase update')
+          const updated = await requiredPreferences().editQuickPhrase(
+            args.target,
+            edit as Record<string, unknown>,
+            verify
+          )
+          desktopHostEvents.publish('preferences.changed', updated)
+        }
+        return { settings, schema }
+      }
+      return workbenchSettings(
+        args,
+        () => requiredPreferences().readSnapshot(),
+        patch =>
+          publishPreferences(
+            updateDesktopPreferences(patch, undefined, verify),
+            enabled => systemSleep.setEnabled(enabled),
+            (type, payload) => desktopHostEvents.publish(type, payload)
+          ),
+        {
+          apps: smartApps,
+          plugins: desktopRuntime,
+          verify,
+          notifyKeybindings: () => desktopHostEvents.publish('keybindings.changed', {}),
+        }
+      )
+    },
     confirmPluginInstall: request =>
       confirmCoreDshPluginInstall(request, mainWindow, nativeDialogLanguage),
     modelConfiguration,
@@ -3299,6 +3572,7 @@ async function configureDesktopRuntime(): Promise<void> {
           executorPid: () => desktopRuntime?.diagnostics().executorPid ?? null,
           modelConfiguration,
           requestModelRuntime: input => modelRuntimeRequest.request(input),
+          submitTaskInput: requestLocalRuntime,
           syncLocalModels: () => desktopRuntime!.syncLocalModels(),
           secureStorage,
           takePendingWorkspaceOpenRequests,
@@ -3306,21 +3580,13 @@ async function configureDesktopRuntime(): Promise<void> {
           openScheme: openSchemeInMainWindow,
           updatePreferences: updateDesktopPreferences,
           weworkSyncAccountScope: weworkSync.accountScope,
-          weworkSyncCreatePersonalTask: createParams =>
-            weworkSync.withVerifiedAccount(accountScope => {
-              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
-              return desktopRuntime.createScopedPersonalTask(accountScope, createParams)
-            }),
+          weworkSyncCreatePersonalTask: createPersonalTask,
           weworkSyncRespondToPersonalApproval: approvalParams =>
             weworkSync.withVerifiedAccount(accountScope => {
               if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
               return desktopRuntime.respondToScopedPersonalApproval(accountScope, approvalParams)
             }),
-          weworkSyncSendPersonalMessage: sendParams =>
-            weworkSync.withVerifiedAccount(accountScope => {
-              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
-              return desktopRuntime.sendScopedPersonalMessage(accountScope, sendParams)
-            }),
+          weworkSyncSendPersonalMessage: sendPersonalMessage,
           weworkSyncReadPortableFeed: (accountScope, query) =>
             weworkSync.readForAccount(accountScope, () => {
               if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
@@ -3330,16 +3596,8 @@ async function configureDesktopRuntime(): Promise<void> {
         },
         {
           disconnectMcpAppSession: sessionId => mcpAppRuntime?.dispose(sessionId),
-          captureTarget: windowLabel =>
-            windowLabel === 'main'
-              ? (mainWindow?.webContents ?? null)
-              : windowLabel === 'popout-window'
-                ? (popoutWindow?.webContents ?? null)
-                : windowLabel === 'system-drag-panel'
-                  ? (systemDragWindow?.webContents ?? null)
-                  : windowLabel === 'process-explorer'
-                    ? (processExplorerWindow?.webContents ?? null)
-                    : (workspaceWindows.get(windowLabel)?.webContents ?? null),
+          captureTarget: windowLabel => labeledWindow(windowLabel)?.webContents ?? null,
+          labeledWindow,
           cancelCloseToTray: cancelMainWindowClose,
           closeToTray: closeMainWindowToTray,
           focusMainWindow: reactivateMainWindow,
@@ -3823,7 +4081,8 @@ if (hasSingleInstanceLock) {
         realModelProfile || devCloud || app.getPath('userData'),
         undefined,
         undefined,
-        Boolean(realModelProfile)
+        Boolean(realModelProfile),
+        confirmDeviceIdentityRepair
       )
       startupRecovery = new StartupRecoveryService({
         rendererStorage,
@@ -4307,6 +4566,24 @@ function requiredPreferences(): PreferencesStore {
   return preferences
 }
 
+async function confirmDeviceIdentityRepair(action: 'retry' | 'reset', cloud?: string) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false
+  const copy = await readNativeDialogCopy(nativeDialogLanguage)
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    message: copy[`cloud_identity_${action}_title`],
+    detail: copy[`cloud_identity_${action}_detail`].replace(
+      '{{cloud}}',
+      cloud ? new URL(cloud).origin : ''
+    ),
+    buttons: [copy.cancel, copy[`cloud_identity_${action}`]],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  })
+  return response === 1
+}
+
 function requiredCloudCredentials(): CloudCredentialService {
   if (!cloudCredentials) throw new Error('Desktop cloud credentials are unavailable')
   return cloudCredentials
@@ -4371,7 +4648,11 @@ app.on('window-all-closed', () => {
 })
 
 app.on('browser-window-focus', (_event, window) => {
-  if (window === mainWindow || [...workspaceWindows.values()].includes(window)) {
+  const label = dshWindowLabels.get(window.webContents.id)
+  const workbench = window === mainWindow || (label && workspaceWindows.get(label) === window)
+  if (embeddedBrowser && label && (workbench || window === popoutWindow))
+    embeddedBrowser.openTargets.focusedWindow = label
+  if (workbench) {
     lastFocusedWorkbenchWindow = window
     syncApplicationMenuCapabilities()
   }

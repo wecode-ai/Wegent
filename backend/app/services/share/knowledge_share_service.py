@@ -16,7 +16,6 @@ from typing import List, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.models.kind import Kind
 from app.models.namespace import Namespace
 from app.models.resource_member import (
@@ -39,18 +38,13 @@ from app.schemas.share import (
     PendingRequestInfo,
     ResourceMemberResponse,
 )
-
-# SchemaMemberRole is an alias to BaseRole for backward compatibility
-# All role-related code should use BaseRole as the single source of truth
-SchemaMemberRole = BaseRole
 from app.services.knowledge.knowledge_access_policy import (
     get_user_knowledge_base_permission,
     meets_direct_access_requirement,
     resolve_knowledge_base_permission,
 )
 from app.services.knowledge.namespace_utils import is_organization_namespace
-from app.services.share.base_service import UnifiedShareService
-from shared.telemetry.decorators import add_span_event, set_span_attribute, trace_sync
+from app.services.share.base_service import MemberInput, UnifiedShareService
 
 logger = logging.getLogger(__name__)
 
@@ -149,53 +143,9 @@ class KnowledgeShareService(UnifiedShareService):
 
         return kb
 
-    def _get_resource_name(self, resource: Kind) -> str:
-        """Get KnowledgeBase display name."""
-        return resource.name
-
     def _get_resource_owner_id(self, resource: Kind) -> int:
         """Get KnowledgeBase owner user ID."""
         return resource.user_id
-
-    @trace_sync(
-        span_name="knowledge_share.get_share_url_base",
-        tracer_name="backend.services.share",
-    )
-    def _get_share_url_base(self) -> str:
-        """Get base URL for KnowledgeBase share links."""
-
-        # Use TASK_SHARE_BASE_URL consistent with Task sharing
-        base_url = getattr(settings, "TASK_SHARE_BASE_URL", "http://localhost:3000")
-        share_url = f"{base_url}/shared/knowledge"
-
-        # Record tracing information
-        add_span_event(
-            "share_url_resolved",
-            {"config_source": "TASK_SHARE_BASE_URL", "base_url": base_url},
-        )
-        set_span_attribute("share.base_url", share_url)
-
-        return share_url
-
-    def _on_member_approved(
-        self, db: Session, member: ResourceMember, resource: Kind
-    ) -> Optional[int]:
-        """
-        Hook called when a KnowledgeBase member is approved.
-
-        For Knowledge Bases, we don't copy anything - members get direct access
-        based on their permission level.
-        """
-        # No copy needed for Knowledge Bases
-        logger.info(
-            f"KnowledgeBase member approved: user={member.user_id}, "
-            f"kb={resource.id}, role={member.role}"
-        )
-        return None
-
-    # =========================================================================
-    # Member addition overrides with KB-specific validation
-    # =========================================================================
 
     def add_member(
         self,
@@ -203,7 +153,7 @@ class KnowledgeShareService(UnifiedShareService):
         resource_id: int,
         current_user_id: int,
         target_user_id: int,
-        role: SchemaMemberRole,
+        role: BaseRole,
         entity_type: Optional[str] = None,
         entity_id: Optional[str] = None,
         entity_display_name: Optional[str] = None,
@@ -214,30 +164,11 @@ class KnowledgeShareService(UnifiedShareService):
         entity-type membership, which would create a redundant record.
         """
         if entity_type == "namespace" and entity_id:
-            kb = (
-                db.query(Kind)
-                .filter(
-                    Kind.id == resource_id,
-                    Kind.kind == "KnowledgeBase",
-                    Kind.is_active.is_(True),
+            if entity_id in self._own_group_ids(db, resource_id, {entity_id}):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cannot share a knowledge base to its own group",
                 )
-                .first()
-            )
-            if kb:
-                try:
-                    ns_id = int(entity_id)
-                    from app.models.namespace import Namespace
-
-                    target_ns = (
-                        db.query(Namespace).filter(Namespace.id == ns_id).first()
-                    )
-                    if target_ns and kb.namespace == target_ns.name:
-                        raise HTTPException(
-                            status_code=400,
-                            detail="Cannot share a knowledge base to its own group",
-                        )
-                except (ValueError, TypeError):
-                    pass
 
         return super().add_member(
             db=db,
@@ -250,55 +181,64 @@ class KnowledgeShareService(UnifiedShareService):
             entity_display_name=entity_display_name,
         )
 
+    @staticmethod
+    def _own_group_ids(db: Session, resource_id: int, ids: set[str]) -> set[str]:
+        """Match target groups to the KB's namespace in one query."""
+        parsed = {}
+        for value in ids:
+            try:
+                parsed[value] = int(value)
+            except (ValueError, TypeError):
+                continue
+        if not parsed:
+            return set()
+        rows = (
+            db.query(Namespace.id, Namespace.name, Kind.namespace)
+            .join(Kind, Kind.namespace == Namespace.name)
+            .filter(
+                Kind.id == resource_id,
+                Kind.kind == "KnowledgeBase",
+                Kind.is_active.is_(True),
+                Namespace.id.in_(set(parsed.values())),
+            )
+            .all()
+        )
+        # Keep exact comparisons even on case-insensitive database collations.
+        own_ids = {group_id for group_id, name, namespace in rows if name == namespace}
+        return {value for value, group_id in parsed.items() if group_id in own_ids}
+
     def batch_add_members(
         self,
         db: Session,
         resource_id: int,
         current_user_id: int,
-        members_data: List[
-            Tuple[int, SchemaMemberRole, Optional[str], Optional[str], Optional[str]]
-        ],
+        members_data: list[MemberInput],
     ) -> BatchResourceMemberResponse:
         """Batch add members to a KnowledgeBase with group-native KB protection.
 
         Filters out entries that would share a group-native KB back to its
         own group; those entries are returned in the failed list.
         """
-        kb = (
-            db.query(Kind)
-            .filter(
-                Kind.id == resource_id,
-                Kind.kind == "KnowledgeBase",
-                Kind.is_active.is_(True),
-            )
-            .first()
+        own_ids = self._own_group_ids(
+            db,
+            resource_id,
+            {eid for _, _, kind, eid, _ in members_data if kind == "namespace" and eid},
         )
-
         filtered_members = []
         failed: List[FailedMemberResponse] = []
         for entry in members_data:
-            _target_user_id, _role, ent_type, ent_id, _ent_display_name = entry
-            if ent_type == "namespace" and ent_id and kb:
-                try:
-                    ns_id = int(ent_id)
-                    from app.models.namespace import Namespace
-
-                    target_ns = (
-                        db.query(Namespace).filter(Namespace.id == ns_id).first()
+            _, _, entity_type, entity_id, _ = entry
+            if entity_type == "namespace" and entity_id in own_ids:
+                failed.append(
+                    FailedMemberResponse(
+                        user_id=0,
+                        entity_type=entity_type,
+                        entity_id=entity_id,
+                        error="Cannot share a knowledge base to its own group",
                     )
-                    if target_ns and kb.namespace == target_ns.name:
-                        failed.append(
-                            FailedMemberResponse(
-                                user_id=0,
-                                entity_type=ent_type,
-                                entity_id=ent_id,
-                                error="Cannot share a knowledge base to its own group",
-                            )
-                        )
-                        continue
-                except (ValueError, TypeError):
-                    pass
-            filtered_members.append(entry)
+                )
+            else:
+                filtered_members.append(entry)
 
         result = super().batch_add_members(
             db=db,
@@ -338,7 +278,7 @@ class KnowledgeShareService(UnifiedShareService):
         db: Session,
         resource_id: int,
         user_id: int,
-        required_role: SchemaMemberRole,
+        required_role: BaseRole,
     ) -> bool:
         """Check permission using merged KB access semantics."""
         permission = get_user_knowledge_base_permission(
@@ -349,9 +289,7 @@ class KnowledgeShareService(UnifiedShareService):
         if not permission.has_access:
             return False
 
-        effective_role = (
-            SchemaMemberRole.Owner if permission.is_creator else permission.role
-        )
+        effective_role = BaseRole.Owner if permission.is_creator else permission.role
         if effective_role is None:
             return False
 
@@ -431,7 +369,7 @@ class KnowledgeShareService(UnifiedShareService):
                 effective_role = explicit_perm.get_effective_role()
                 pending_request = PendingRequestInfo(
                     id=explicit_perm.id,
-                    role=SchemaMemberRole(effective_role),
+                    role=BaseRole(effective_role),
                     requested_at=explicit_perm.requested_at,
                 )
 
@@ -452,10 +390,10 @@ class KnowledgeShareService(UnifiedShareService):
         return MyKBPermissionResponse(
             has_access=has_access,
             role=(
-                SchemaMemberRole.Owner
+                BaseRole.Owner
                 if permission.is_creator
                 else (
-                    SchemaMemberRole(permission.role.value)
+                    BaseRole(permission.role.value)
                     if permission.role is not None
                     else None
                 )
@@ -545,7 +483,6 @@ class KnowledgeShareService(UnifiedShareService):
         Raises:
             ValueError: If token is invalid or KB not found
         """
-        import urllib.parse
 
         share_link = self._find_share_link(db, share_token)
         if not share_link:
@@ -715,33 +652,5 @@ class KnowledgeShareService(UnifiedShareService):
         db.flush()
         return result
 
-    def delete_members_for_user(
-        self,
-        db: Session,
-        user_id: int,
-    ) -> int:
-        """
-        Delete all KB members for a user (called when user is deleted).
 
-        Args:
-            db: Database session
-            user_id: User ID
-
-        Returns:
-            Number of deleted records
-        """
-        result = (
-            db.query(ResourceMember)
-            .filter(
-                ResourceMember.resource_type == ResourceType.KNOWLEDGE_BASE.value,
-                ResourceMember.entity_type == "user",
-                ResourceMember.entity_id == str(user_id),
-            )
-            .delete()
-        )
-        db.flush()
-        return result
-
-
-# Singleton instance
 knowledge_share_service = KnowledgeShareService()

@@ -351,6 +351,13 @@ where
                         "Portable transcript turns are available only on the local device",
                     )));
                 }
+                // Wait before authorizing so queued reads see the latest consent.
+                let Ok(encoder) = SocketResponseEncoder::acquire(&method).await else {
+                    return Some(runtime_error_response(AppIpcError::new(
+                        "plugin_image_read_failed",
+                        "Plugin image is unavailable",
+                    )));
+                };
                 let mut payload = payload;
                 if config.device_type == "app" {
                     if let Err(error) = remote_task_access.authorize_request(&method, &mut payload)
@@ -381,6 +388,7 @@ where
                             && payload.get("personalRuntimeContinuationUserId").is_some()));
                     let compiled = payload.get("compiledContinuation").is_some();
                     let result = if role_result
+                        || method == "runtime.a2a.turn"
                         || method == "runtime.codex.auth.replace"
                         || control
                         || compiled
@@ -394,8 +402,13 @@ where
                         match binding {
                             Some(socket) => {
                                 let backend_url = config.backend_url.clone();
+                                let check_a2a_access =
+                                    method == "runtime.a2a.turn" && config.device_type == "app";
                                 let commit: wegent_execution_contracts::ipc::SocketCommit =
                                     Arc::new(move |action| {
+                                        if check_a2a_access && !remote_task_access.enabled() {
+                                            return false;
+                                        }
                                         let Ok(snapshot) = connection_snapshot.lock() else {
                                             return false;
                                         };
@@ -454,7 +467,7 @@ where
                     .unwrap_or(true);
                 let logical_error = response.get("error").cloned();
                 let logical_error_code = response.get("code").cloned();
-                let response = encode_runtime_rpc_response(&method, response);
+                let response = encoder.encode(response).await;
                 write_executor_log_line(&format_executor_log(
                     "runtime:rpc responded",
                     &[

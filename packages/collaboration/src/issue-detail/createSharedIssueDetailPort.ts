@@ -148,6 +148,10 @@ export interface SharedIssueDetailUpdateInput {
 }
 
 export interface SharedIssueDetailPort {
+  hierarchy?: {
+    projects: SharedWorkspaceApi["projects"]["list"];
+    issues: SharedWorkspaceApi["issues"]["list"];
+  };
   milestones?: SharedWorkspaceApi["milestones"];
   issues: Pick<SharedWorkspaceApi["issues"], "submitRound" | "decideRound"> & {
     get(issueId: string): Promise<CollaborationIssue>;
@@ -234,6 +238,7 @@ export type SharedIssueDetailWorkspaceApi = Omit<
   agents: Pick<SharedWorkspaceApi["agents"], "list"> &
     Partial<Pick<SharedWorkspaceApi["agents"], "create">>;
   workspaces?: SharedWorkspaceApi["workspaces"];
+  projects?: Partial<Pick<SharedWorkspaceApi["projects"], "list" | "listForIssueHierarchy" | "listCollaborationGroups">>;
   runtime?: SharedWorkspaceApi["runtime"];
 };
 
@@ -332,16 +337,13 @@ export function createSharedIssueDetailPort(
   getTranscript = api.runtime?.getTranscript,
   attachmentContext?: IssueAttachmentContext,
 ): SharedIssueDetailPort {
-  const projects = (
-    api as SharedIssueDetailWorkspaceApi & {
-      projects?: Pick<
-        SharedWorkspaceApi["projects"],
-        "listCollaborationGroups"
-      >;
-    }
-  ).projects;
+  const { projects } = api;
+  const listProjects = projects?.listForIssueHierarchy ?? projects?.list;
 
   return {
+    hierarchy: listProjects && api.issues.list
+      ? { projects: listProjects, issues: api.issues.list }
+      : undefined,
     milestones: api.milestones,
     issues: {
       submitRound: api.issues.submitRound,

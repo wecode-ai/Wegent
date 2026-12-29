@@ -1,5 +1,10 @@
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
-import type { StandInRole } from '@/api/personalStandIn'
+import {
+  connectionChangeEnablesIdentity,
+  type StandInRole,
+  type StandInSourceConnection,
+} from '@/api/personalStandIn'
+import type { TFunction } from 'i18next'
 import type { ConnectionProviderDescriptor, StandInExecutorApi } from '@/api/standIn'
 import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
 import { dequal } from 'dequal'
@@ -8,6 +13,36 @@ import { GIT_CONNECTION_PREFIX } from './standInGitConnectionsModel'
 import { effectiveProjectSource } from './standInProjects'
 
 type ConnectionConfiguration = Pick<StandInRole, 'connections' | 'collaboration' | 'calendar'>
+
+export const ASSISTANT_MARKET_VIEW = 'connector-marketplace'
+
+export function connectorToolLabel(t: TFunction<'common'>, name: string, title?: string) {
+  const words = name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[-_.]+/g, ' ')
+    .trim()
+  return t(`standIn.market.tools.${name}`, {
+    defaultValue: title || words.charAt(0).toUpperCase() + words.slice(1) || name,
+  })
+}
+
+// Share a single index across installed apps for each immutable settings draft.
+const byDraft = new WeakMap<StandInSourceConnection[], Map<string, StandInSourceConnection[]>>()
+export function connectorWatchIndex(connections: StandInRole['connections']) {
+  if (!connections) return
+  let index = byDraft.get(connections)
+  if (!index) {
+    index = new Map()
+    for (const source of connections) {
+      if (source.providerId !== ASSISTANT_MARKET_VIEW) continue
+      const group = index.get(source.profile)
+      if (group) group.push(source)
+      else index.set(source.profile, [source])
+    }
+    byDraft.set(connections, index)
+  }
+  return index
+}
 
 export function hasConnectionDraft(
   draft: ConnectionConfiguration,
@@ -46,6 +81,24 @@ export function connectionConfigurationChanges(
       ...(updated.connections ?? []).filter(scope => scope.providerId === view),
     ],
   }
+}
+
+/** Choose one commit boundary for the submitted fields and the device operation. */
+export function planRoleSave(
+  saved: StandInRole | undefined,
+  draft: StandInRole,
+  view: string | null,
+  changingDevice: boolean
+) {
+  // Market watches are assistant-owned. Native providers can read accounts
+  // on the draft device, so their settings must travel with a pending move.
+  const scopeOnSavedDevice = view === ASSISTANT_MARKET_VIEW || !changingDevice
+  if (view && saved && scopeOnSavedDevice) {
+    const role = { ...saved, ...connectionConfigurationChanges(saved, draft, view) }
+    role.enabled = saved.enabled || connectionChangeEnablesIdentity(saved, role)
+    return { kind: 'scope', role } as const
+  }
+  return { kind: changingDevice ? 'move' : 'settings', role: draft } as const
 }
 
 /** Rebase unsaved edits on the receipt without reviving old values for untouched sources. */
@@ -106,6 +159,11 @@ export function rebaseConnectionDraft<T extends ConnectionConfiguration>(
   }
   return remaining
 }
+
+/** Authorization can be managed independently of any assistant's subscription rules. */
+export type ConnectionScopeBinding =
+  | { role: StandInRole; onChange(role: StandInRole): void }
+  | { role?: undefined; onChange?: undefined }
 
 export type PendingConnectionOperation = 'installing' | 'enabling'
 
@@ -238,8 +296,9 @@ export interface ConnectionSettingsInput {
   api?: StandInExecutorApi
   deviceId: string
   locale: string
-  timeTitle: string
-  projectsTitle: string
+  timeTitle?: string
+  marketTitle?: string
+  projectsTitle?: string
   unavailableTitle: string
   onScheduleDirtyChange?(dirty: boolean): void
   onCalendarViewChange?(open: boolean): void
@@ -250,7 +309,14 @@ export interface ConnectionSettingsInput {
 /** Own the selected connection editor and its scoped provider catalog. */
 export function createConnectionSettingsModel(
   initial: ConnectionSettingsInput,
-  initialCalendar: boolean
+  initialCalendar: boolean,
+  {
+    catalogSources = ['device', 'account'],
+    inline = false,
+  }: {
+    catalogSources?: readonly ('device' | 'account')[]
+    inline?: boolean
+  } = {}
 ) {
   let input = initial
   let view: string | null = initialCalendar ? 'time' : null
@@ -281,7 +347,6 @@ export function createConnectionSettingsModel(
   let mutationError: string | null = null
   const listeners = new Set<() => void>()
   const internalWaiters = new Set<() => void>()
-  const catalogSources = ['device', 'account'] as const
   type CatalogSource = (typeof catalogSources)[number] | 'temporary'
   function createCatalog(
     owner: ConnectionSettingsInput,
@@ -390,12 +455,15 @@ export function createConnectionSettingsModel(
     const failed = (detailQuery ? [detailQuery, accountQuery, candidateQuery] : queries).find(
       query => query?.status === 'error'
     )
+    const independent = view === 'time' || view === ASSISTANT_MARKET_VIEW
     const title =
-      view === 'time'
-        ? input.timeTitle
-        : view === 'projects'
-          ? input.projectsTitle
-          : (provider?.displayName ?? (view ? input.unavailableTitle : null))
+      view === ASSISTANT_MARKET_VIEW
+        ? (input.marketTitle ?? null)
+        : view === 'time'
+          ? (input.timeTitle ?? null)
+          : view === 'projects'
+            ? (input.projectsTitle ?? null)
+            : (provider?.displayName ?? (view ? input.unavailableTitle : null))
     const devicePendingOperations =
       pendingOperationsByDevice.get(input.deviceId) ?? EMPTY_PENDING_OPERATIONS
     const currentPending = view ? devicePendingOperations.get(view) : undefined
@@ -404,6 +472,7 @@ export function createConnectionSettingsModel(
       scheduleDirty,
       emailDirty,
       providers,
+      directoryLoaded: queries.some(query => query.data !== undefined),
       provider,
       title,
       api: input.api,
@@ -418,7 +487,7 @@ export function createConnectionSettingsModel(
       enabling: currentPending === 'enabling',
       pendingOperations: devicePendingOperations,
       loading:
-        view !== 'time' &&
+        !independent &&
         (Boolean(currentPending) ||
           Boolean(
             input.api &&
@@ -426,10 +495,9 @@ export function createConnectionSettingsModel(
               ? busy(detailQuery) || (!installedProvider && candidateQuery && busy(candidateQuery))
               : queries.some(busy))
           )),
-      error:
-        view === 'time'
-          ? null
-          : (mutationError ?? (failed ? getStandInErrorMessage(failed.error) : null)),
+      error: independent
+        ? null
+        : (mutationError ?? (failed ? getStandInErrorMessage(failed.error) : null)),
     }
   }
   let snapshot = readSnapshot()
@@ -470,13 +538,28 @@ export function createConnectionSettingsModel(
     notifyOwner()
   }
   function observeCatalog() {
-    if (view || !input.api || !listeners.size) {
+    if ((view && !inline) || !input.api || !listeners.size) {
       stopDirectories.forEach(stop => stop())
       stopDirectories = []
     } else if (!stopDirectories.length) {
-      stopDirectories = directories.map(({ query }) => query.subscribe(publish))
+      stopDirectories = directories.map(({ query }) =>
+        query.subscribe(() => {
+          if (
+            inline &&
+            view &&
+            query.getSnapshot().status === 'ready' &&
+            !readDirectoryCatalog().available.has(view)
+          ) {
+            view = null
+            observeAccount()
+          }
+          publish()
+        })
+      )
     }
   }
+  const needsAccountQuery = (id: string) =>
+    id !== EMAIL_PROVIDER && !id.startsWith(GIT_CONNECTION_PREFIX)
   function checkAccount(
     owner: ConnectionSettingsInput,
     source: CatalogSource,
@@ -484,8 +567,7 @@ export function createConnectionSettingsModel(
   ) {
     if (
       account ||
-      provider.id === EMAIL_PROVIDER ||
-      provider.id.startsWith(GIT_CONNECTION_PREFIX) ||
+      !needsAccountQuery(provider.id) ||
       !['unchecked', 'ready', 'auth_required'].includes(provider.availability.status)
     ) {
       return
@@ -503,12 +585,28 @@ export function createConnectionSettingsModel(
     stopAccountCandidate?.()
     stopAccountCandidate = undefined
     accountCandidate = undefined
-    if (view && view !== 'time' && view !== 'projects' && input.api && listeners.size) {
+    if (
+      view &&
+      !['time', 'projects', ASSISTANT_MARKET_VIEW].includes(view) &&
+      input.api &&
+      listeners.size
+    ) {
       const providerId = view
       const owner = input
       const source = detailSource
-      const current = createCatalog(owner, source, providerId)
+      // A single catalog has no alternative source to resolve before checking an account.
+      const direct = catalogSources.length === 1
+      const current = createCatalog(
+        owner,
+        source,
+        providerId,
+        direct && needsAccountQuery(providerId)
+      )
       detail = current
+      if (direct) {
+        stopDetail = current.subscribe(publish)
+        return
+      }
       stopDetail = current.subscribe(() => {
         const local = current.getSnapshot()
         const provider = local.data?.find(item => item.id === providerId)
@@ -567,6 +665,7 @@ export function createConnectionSettingsModel(
     mutationError = null
     let pending: Promise<void> = Promise.resolve()
     if (account) pending = account.reload()
+    else if (detail && catalogSources.length === 1) pending = detail.reload()
     else if (detail) {
       observeAccount()
       pending = waitForDetailSettlement(view)
@@ -574,7 +673,8 @@ export function createConnectionSettingsModel(
       const failedQueries = directories.filter(
         ({ query }) => query.getSnapshot().status === 'error'
       )
-      pending = Promise.all(failedQueries.map(({ query }) => query.reload())).then(() => undefined)
+      const targets = inline && !failedQueries.length ? directories : failedQueries
+      pending = Promise.all(targets.map(({ query }) => query.reload())).then(() => undefined)
     }
     publish()
     return pending
@@ -596,9 +696,8 @@ export function createConnectionSettingsModel(
       await action(owner.api, owner.deviceId)
       invalidateDeviceCatalog(owner.api, owner.deviceId)
       if (sameOwner()) {
-        if (view === item.id) {
-          observeAccount()
-        } else if (!view) {
+        if (view === item.id) observeAccount()
+        if (inline || !view) {
           void directories.find(({ source }) => source === 'device')?.query.reload()
         }
       }

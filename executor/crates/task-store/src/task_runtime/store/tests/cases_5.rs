@@ -493,17 +493,8 @@ fn creates_nested_tasks_and_rejects_cycles() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Parent".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -515,17 +506,12 @@ fn creates_nested_tasks_and_rejects_cycles() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Child".to_owned(),
-                description: String::new(),
                 status: "pending".to_owned(),
                 priority: "high".to_owned(),
                 parent_id: Some(parent.id.clone()),
                 tags: vec!["nested".to_owned()],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -555,17 +541,8 @@ fn reorders_one_local_board_lane() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "First".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -573,17 +550,8 @@ fn reorders_one_local_board_lane() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Second".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -666,17 +634,8 @@ fn binds_and_unbinds_a_runtime_task() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Bound task".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -749,17 +708,9 @@ fn projects_runtime_status_to_bound_issue_without_renderer_writeback() {
         .create_task(
             DEFAULT_WORK_ITEM_PROJECT_ID,
             TaskCreate {
-                milestone_id: None,
                 title: "Runtime-owned status".to_owned(),
-                description: String::new(),
                 status: "in_review".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();

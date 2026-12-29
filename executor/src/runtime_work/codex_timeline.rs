@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -52,12 +53,38 @@ fn is_zero(value: &usize) -> bool {
 
 pub(crate) async fn load_timeline_page(
     client: &CodexAppServerClient,
+    thread: Value,
+    thread_id: &str,
+    cursor: Option<&str>,
+    limit: usize,
+    full_content: bool,
+    bounded_items: bool,
+) -> Result<CodexTranscriptPage, CodexTranscriptError> {
+    load_timeline_snapshot(
+        client,
+        thread,
+        thread_id,
+        cursor,
+        limit,
+        full_content,
+        bounded_items,
+        None,
+    )
+    .await
+}
+
+pub(super) type ExportMetadata = Arc<HashMap<String, Value>>;
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn load_timeline_snapshot(
+    client: &CodexAppServerClient,
     mut thread: Value,
     thread_id: &str,
     cursor: Option<&str>,
     limit: usize,
     full_content: bool,
     bounded_items: bool,
+    snapshot: Option<&mut Option<ExportMetadata>>,
 ) -> Result<CodexTranscriptPage, CodexTranscriptError> {
     let target = cursor.and_then(|cursor| cursor.strip_prefix(TURN_CURSOR_PREFIX));
     let previous: Option<TimelineCursor> = cursor
@@ -70,13 +97,23 @@ pub(crate) async fn load_timeline_page(
         })
         .transpose()
         .map_err(str::to_owned)?;
-    let read_metadata = super::codex_transcript_page::request_codex_turn_page(
-        client,
-        json!({
-            "threadId": thread_id, "limit": 100,
-            "sortDirection": "desc", "itemsView": "notLoaded",
-        }),
-    );
+    // An export consumes the entire native page, then spools it immediately.
+    // Interactive byte slicing would repeatedly decode the same saved remainder.
+    let exporting = snapshot.is_some();
+    let indexed = snapshot.as_deref().is_some_and(Option::is_some);
+    let read_metadata = async {
+        if indexed {
+            return Ok(Value::Null);
+        }
+        super::codex_transcript_page::request_codex_turn_page(
+            client,
+            json!({
+                "threadId": thread_id, "limit": 100,
+                "sortDirection": "desc", "itemsView": "notLoaded",
+            }),
+        )
+        .await
+    };
     // A continuation has already passed initial history admission. Its first
     // provider cursor is independent of the refreshed turn lifecycle metadata.
     let (mut metadata, mut first_page) = match previous.as_ref() {
@@ -112,7 +149,14 @@ pub(crate) async fn load_timeline_page(
         .and_then(Value::as_array_mut)
         .map(std::mem::take)
         .unwrap_or_default();
-    let mut metadata_by_id = timeline_metadata(turns.into_iter().chain(fresh));
+    // The immutable turn list is shared by all export pages. Interactive reads
+    // still consume a fresh list, including lifecycle changes between pages.
+    let (mut metadata_by_id, export) = if let Some(slot) = snapshot {
+        let index = slot.get_or_insert_with(|| Arc::new(timeline_metadata(fresh)));
+        (timeline_metadata(turns), Some(Arc::clone(index)))
+    } else {
+        (timeline_metadata(turns.into_iter().chain(fresh)), None)
+    };
     let directory = super::transcript_transport::native_page_directory(thread_id);
     let mut seen_cursors = HashSet::new();
     let mut entries = Vec::new();
@@ -140,7 +184,7 @@ pub(crate) async fn load_timeline_page(
         };
         let provider_cursor = next_cursor.clone();
         let (mut page, read_bytes, has_remainder, consumed, retained) =
-            if !bounded_items || full_content || target.is_some() {
+            if exporting || !bounded_items || full_content || target.is_some() {
                 (page, 0, false, 0, None)
             } else {
                 let already_has_entries = !entries.is_empty();
@@ -166,6 +210,19 @@ pub(crate) async fn load_timeline_page(
                 .and_then(Value::as_array_mut)
                 .ok_or("timeline page has no data")?,
         );
+        if exporting
+            && page_entries
+                .iter()
+                .any(|entry| match entry["type"].as_str() {
+                    Some("item" | "turnStarted" | "turnCompleted") => {
+                        timeline_entry_turn_id(entry).is_none()
+                    }
+                    Some(_) => false,
+                    None => true,
+                })
+        {
+            return Err("Invalid Codex timeline entry".into());
+        }
         let target_found = target.is_some_and(|target| {
             page_entries.iter().any(|entry| {
                 timeline_entry_turn_id(entry).as_deref() == Some(target)
@@ -180,7 +237,9 @@ pub(crate) async fn load_timeline_page(
         } else {
             // Navigation discards newer pages. Keep only their lifecycle
             // metadata in case the target turn spans the boundary.
-            for mut turn in timeline_turns_checked(page_entries, &mut metadata_by_id, None)? {
+            for mut turn in
+                timeline_turns_checked(page_entries, &mut metadata_by_id, export.as_deref(), None)?
+            {
                 turn["items"] = json!([]);
                 if let Some(id) = string_field(&turn, "id") {
                     metadata_by_id.insert(id, turn);
@@ -195,10 +254,11 @@ pub(crate) async fn load_timeline_page(
                 entry_offset + consumed
             };
         } else {
-            next_cursor = string_field(&page, "nextCursor");
+            next_cursor = super::codex_transcript_page::history_next_cursor(&page, exporting)?;
             entry_offset = 0;
         }
         if target_found
+            || exporting
             || (next_cursor.is_none() && page_snapshot.is_none() && entry_offset == 0)
             || (!full_content && (has_remainder || page_bytes >= 2 * 1024 * 1024))
             || (!full_content && target.is_none() && entries.len() >= budget)
@@ -212,8 +272,13 @@ pub(crate) async fn load_timeline_page(
     let projected = super::transcript_work::run(move |cancellation| {
         cancellation.check()?;
         entries.reverse();
-        timeline_turns_checked(entries, &mut metadata_by_id, Some(cancellation))
-            .map_err(|error| crate::local::app_ipc::AppIpcError::new("codex_error", error))
+        timeline_turns_checked(
+            entries,
+            &mut metadata_by_id,
+            export.as_deref(),
+            Some(cancellation),
+        )
+        .map_err(|error| crate::local::app_ipc::AppIpcError::new("codex_error", error))
     })
     .await?;
     let before_cursor = if !full_content
@@ -291,7 +356,7 @@ fn bounded_timeline_page(
     let mut bytes = 0;
     for entry in entries.iter().rev().skip(offset) {
         cancellation.check()?;
-        let size = super::transcript_transport::json_byte_len(entry)
+        let size = crate::json_size::try_encoded_len(entry)
             .map_err(|error| AppIpcError::new("codex_error", error.to_string()))?;
         if (previous_items || consumed > 0) && previous_bytes + bytes + size > 2 * 1024 * 1024 {
             break;
@@ -329,6 +394,10 @@ fn timeline_entry_turn_id(entry: &Value) -> Option<String> {
     }
 }
 
+fn keep_completion(previous: &Value, next: &Value) -> bool {
+    previous["timelineCompleted"] == true && next["timelineCompleted"] != true
+}
+
 fn timeline_metadata(metadata: impl IntoIterator<Item = Value>) -> HashMap<String, Value> {
     let mut metadata_by_id = HashMap::<String, Value>::new();
     for turn in metadata {
@@ -337,9 +406,10 @@ fn timeline_metadata(metadata: impl IntoIterator<Item = Value>) -> HashMap<Strin
         };
         // Fresh turn-list metadata must not replace a completion boundary
         // carried from a newer timeline page.
-        if metadata_by_id.get(&id).is_some_and(|previous| {
-            previous["timelineCompleted"] == true && turn["timelineCompleted"] != true
-        }) {
+        if metadata_by_id
+            .get(&id)
+            .is_some_and(|previous| keep_completion(previous, &turn))
+        {
             continue;
         }
         metadata_by_id.insert(id, turn);
@@ -350,12 +420,18 @@ fn timeline_metadata(metadata: impl IntoIterator<Item = Value>) -> HashMap<Strin
 #[cfg(test)]
 fn timeline_turns(page: &Value, metadata: Vec<Value>) -> Result<Vec<Value>, String> {
     let entries = page["data"].as_array().ok_or("timeline page has no data")?;
-    timeline_turns_checked(entries.clone(), &mut timeline_metadata(metadata), None)
+    timeline_turns_checked(
+        entries.clone(),
+        &mut timeline_metadata(metadata),
+        None,
+        None,
+    )
 }
 
 fn timeline_turns_checked(
     entries: Vec<Value>,
     metadata_by_id: &mut HashMap<String, Value>,
+    export: Option<&HashMap<String, Value>>,
     cancellation: Option<&super::transcript_work::Cancellation>,
 ) -> Result<Vec<Value>, String> {
     let mut turns: Vec<Value> = Vec::new();
@@ -376,9 +452,14 @@ fn timeline_turns_checked(
             continue;
         };
         let index = *indexes.entry(turn_id.clone()).or_insert_with(|| {
-            let mut turn = metadata_by_id
-                .remove(&turn_id)
-                .unwrap_or_else(|| json!({"id": turn_id, "status": "inProgress"}));
+            let carried = metadata_by_id.remove(&turn_id);
+            let fresh = export.and_then(|index| index.get(&turn_id));
+            let mut turn = match (carried, fresh) {
+                (Some(previous), Some(latest)) if keep_completion(&previous, latest) => previous,
+                (_, Some(latest)) => latest.clone(),
+                (Some(previous), None) => previous,
+                (None, None) => json!({"id": turn_id, "status": "inProgress"}),
+            };
             turn["items"] = json!([]);
             turn["itemsView"] = json!("summary");
             turn["itemsPositioned"] = json!(true);
@@ -705,6 +786,24 @@ mod tests {
         .unwrap();
         assert_eq!(earlier[0]["timelineCompleted"], true);
         assert_eq!(earlier[0]["status"], "completed");
+
+        let snapshot = timeline_metadata([
+            json!({"id":"turn","status":"inProgress"}),
+            json!({"id":"other","status":"completed","completedAt":456}),
+        ]);
+        let exported = timeline_turns_checked(
+            vec![
+                json!({"type":"item","position":0,"turnId":"other","item":{"id":"first"}}),
+                json!({"type":"item","position":1,"turnId":"turn","item":{"id":"next"}}),
+            ],
+            &mut timeline_metadata(earlier),
+            Some(&snapshot),
+            None,
+        )
+        .unwrap();
+        assert_eq!(exported[0]["completedAt"], 456);
+        assert_eq!(exported[1]["completedAt"], 123);
+        assert_eq!(exported[1]["status"], "completed");
     }
 
     #[test]

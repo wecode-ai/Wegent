@@ -13,6 +13,8 @@
 //! generation call and the title call both target chat-shell `/v1/responses`
 //! through the stateless model client.
 
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
 use std::sync::Arc;
 
 use brz_http_server::{Bytes, Response, ResponseStream, StatusCode};
@@ -28,7 +30,6 @@ use wegent_task_store::task_store_tables::TableTemplates;
 
 use crate::http_compat::FastApiError;
 use crate::model_runtime::chat_shell::{self, Completion};
-use crate::state::AppState;
 
 /// `GENERATION_METADATA`.
 fn generation_metadata() -> Value {
@@ -118,7 +119,8 @@ fn task_not_found() -> FastApiError {
 /// `POST /api/tasks/{task_id}/prompt-drafts/generate/stream`.
 #[brz_http_server::post("/api/tasks/:task_id/prompt-drafts/generate/stream")]
 async fn generate_prompt_draft_stream(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
     #[auth] current_user: SessionUser,
     task_id: i64,
     body: Value,
@@ -126,7 +128,8 @@ async fn generate_prompt_draft_stream(
     let request = GenerateRequest::parse(&body)?;
     // Pre-check before streaming starts so 4xx stays a JSON error.
     let _ = prepare_context(
-        state,
+        mysql,
+        task_store,
         task_id,
         current_user.id,
         &current_user.0.user_name,
@@ -134,11 +137,15 @@ async fn generate_prompt_draft_stream(
     )
     .await?;
     let (sender, receiver) = mpsc::channel::<Result<Bytes, std::io::Error>>(64);
-    let state = Arc::clone(state);
+    let mysql = mysql.clone();
+    let task_store = Arc::clone(task_store);
     let user_id = current_user.id;
     let user_name = current_user.0.user_name.clone();
     tokio::spawn(async move {
-        if let Err(error) = stream_events(state, user_id, user_name, task_id, request, sender).await
+        if let Err(error) = stream_events(
+            mysql, task_store, user_id, user_name, task_id, request, sender,
+        )
+        .await
         {
             tracing::error!(?error, "prompt draft streaming generation failed");
         }
@@ -153,14 +160,16 @@ async fn generate_prompt_draft_stream(
 }
 
 async fn stream_events(
-    state: Arc<AppState>,
+    mysql: MysqlService,
+    task_store: Arc<dyn TaskStore>,
     user_id: i32,
     user_name: String,
     task_id: i64,
     request: GenerateRequest,
     sender: mpsc::Sender<Result<Bytes, std::io::Error>>,
 ) -> Result<(), FastApiError> {
-    let context = prepare_context(&state, task_id, user_id, &user_name, &request).await?;
+    let context =
+        prepare_context(&mysql, &task_store, task_id, user_id, &user_name, &request).await?;
     let model_id = context
         .model_config
         .get("model_id")
@@ -304,24 +313,22 @@ fn output_text_delta(line: &[u8]) -> Option<String> {
 
 /// `_prepare_prompt_draft_context`.
 async fn prepare_context(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     user_id: i32,
     user_name: &str,
     request: &GenerateRequest,
 ) -> Result<Context, FastApiError> {
-    let task = state
-        .task_store
+    let task = task_store
         .get_active_task_any_owner(task_id)
         .await
         .map_err(database_error)?;
-    if task.is_none() {
+    let task = task.ok_or_else(task_not_found)?;
+    if !is_member(mysql, &task, task_id, i64::from(user_id)).await? {
         return Err(task_not_found());
     }
-    if !is_member(state, task_id, i64::from(user_id)).await? {
-        return Err(task_not_found());
-    }
-    let blocks = collect_conversation_blocks(state, task_id).await?;
+    let blocks = collect_conversation_blocks(mysql, task_store, task_id).await?;
     if blocks.len() < 2 {
         return Err(FastApiError::detail(
             StatusCode::BAD_REQUEST,
@@ -329,7 +336,7 @@ async fn prepare_context(
         ));
     }
     let (model_config, selected_model) =
-        resolve_model_config(state, user_id, user_name, request.model.as_deref()).await?;
+        resolve_model_config(mysql, user_id, user_name, request.model.as_deref()).await?;
     let Some(model_config) = model_config else {
         return Err(FastApiError::detail(
             StatusCode::BAD_REQUEST,
@@ -344,13 +351,12 @@ async fn prepare_context(
 }
 
 /// `task_member_service.is_member`: the owner passes without a membership read.
-async fn is_member(state: &AppState, task_id: i64, user_id: i64) -> Result<bool, FastApiError> {
-    let task = state
-        .task_store
-        .get_active_task_any_owner(task_id)
-        .await
-        .map_err(database_error)?;
-    let Some(task) = task else { return Ok(false) };
+pub(crate) async fn is_member(
+    mysql: &MysqlService,
+    task: &MysqlRow,
+    task_id: i64,
+    user_id: i64,
+) -> Result<bool, FastApiError> {
     let owner: i64 = task
         .get_required(
             task.columns()
@@ -361,8 +367,7 @@ async fn is_member(state: &AppState, task_id: i64, user_id: i64) -> Result<bool,
     if owner == user_id {
         return Ok(true);
     }
-    let membership: Option<MysqlRow> = state
-        .mysql
+    let membership: Option<MysqlRow> = mysql
         .fetch_optional(
             "SELECT resource_members.id FROM resource_members WHERE resource_members.resource_type = 'Task' AND resource_members.resource_id = ? AND resource_members.entity_type = 'user' AND resource_members.entity_id = ? AND resource_members.status = 'approved' AND resource_members.copied_resource_id = 0 LIMIT 1",
             (task_id, user_id.to_string()),
@@ -398,12 +403,13 @@ fn contexts_statement(ids: &[i64]) -> Option<String> {
 
 /// `collect_conversation_blocks`.
 async fn collect_conversation_blocks(
-    state: &AppState,
+    mut mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
 ) -> Result<Vec<(String, String)>, FastApiError> {
-    let TableTemplates { subtasks, .. } = state.task_store.table_templates();
+    let TableTemplates { subtasks, .. } = task_store.table_templates();
     let sql = subtasks_by_created_statement(subtasks);
-    let rows: Vec<MysqlRow> = (&state.mysql)
+    let rows: Vec<MysqlRow> = mysql
         .fetch_all_rows(
             RouteKey::Task(task_id as u64),
             &sql,
@@ -416,7 +422,7 @@ async fn collect_conversation_blocks(
         .filter_map(|row| subtask_id(row).ok().flatten())
         .collect();
     if let Some(sql) = contexts_statement(&ids) {
-        let _: Vec<MysqlRow> = (&state.mysql)
+        let _: Vec<MysqlRow> = mysql
             .fetch_all_rows(RouteKey::Task(task_id as u64), &sql, vec![])
             .await
             .map_err(database_error)?;
@@ -643,7 +649,7 @@ fn summarize_tool_result(message: &serde_json::Map<String, Value>) -> Option<Str
 
 /// `resolve_prompt_draft_model_config`.
 async fn resolve_model_config(
-    state: &AppState,
+    mysql: &MysqlService,
     user_id: i32,
     user_name: &str,
     requested: Option<&str>,
@@ -659,8 +665,7 @@ async fn resolve_model_config(
     }
     let user_id = i64::from(user_id);
     let model: Option<ModelKind> = if let Some(name) = requested {
-        let row: Option<ModelKind> = state
-            .mysql
+        let row: Option<ModelKind> = mysql
             .fetch_optional(
                 format!(
                     "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.kind = 'Model' AND kinds.name = ? AND kinds.is_active = true AND kinds.user_id IN (?, 0) \n LIMIT 1"
@@ -677,8 +682,7 @@ async fn resolve_model_config(
         };
         Some(row)
     } else {
-        let personal: Option<ModelKind> = state
-            .mysql
+        let personal: Option<ModelKind> = mysql
             .fetch_optional(
                 format!(
                     "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.kind = 'Model' AND kinds.is_active = true AND kinds.user_id = ? \n LIMIT 1"
@@ -690,8 +694,7 @@ async fn resolve_model_config(
         if personal.is_some() {
             personal
         } else {
-            state
-                .mysql
+            mysql
                 .fetch_optional(
                     format!(
                         "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.kind = 'Model' AND kinds.is_active = true AND kinds.user_id = 0 \n LIMIT 1"

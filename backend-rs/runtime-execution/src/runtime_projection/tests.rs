@@ -124,6 +124,20 @@ fn the_event_sequence_uses_python_int_coercion() {
 }
 
 #[test]
+fn partial_output_is_never_a_failure_or_cancellation_reason() {
+    use super::lifecycle::notification_text;
+    let payload = serde_json::json!({"text":"partial","data":{"error":{"message":"设备离线","trace":"private"}}});
+    assert_eq!(
+        notification_text("failed", &payload).as_deref(),
+        Some("设备离线")
+    );
+    assert_eq!(
+        notification_text("cancelled", &serde_json::json!({"text":"partial"})),
+        None
+    );
+}
+
+#[test]
 fn the_final_text_prefers_the_runtime_value() {
     let payload = json!({"data": {"value": "answer", "text": "other"}});
     assert_eq!(final_text(&payload).as_deref(), Some("answer"));
@@ -440,6 +454,63 @@ fn execution_row(runtime_task_id: Option<&str>, payload: &str) -> ExecutionRow {
         execution_payload: Some(payload.to_owned()),
         version: Some(1),
     }
+}
+
+#[test]
+fn terminal_lookup_accepts_only_progress_for_the_same_member_attempt() {
+    use super::execution_lookup::can_finish_lookup;
+
+    let mut intent = json!({"origin_context":{"dispatch_role":"member","dispatch_id":"group"}});
+    let before = execution_row(Some("task"), &intent.to_string());
+    let mut locked = before.clone();
+    locked.version = Some(2);
+    intent["origin_context"]["public_output_execution_id"] = json!(41);
+    locked.execution_payload = Some(intent.to_string());
+    assert!(can_finish_lookup(&before, &locked));
+    for changed in [
+        ExecutionRow {
+            attempt_no: Some(2),
+            ..locked.clone()
+        },
+        ExecutionRow {
+            last_event_seq: Some(7),
+            ..locked.clone()
+        },
+        ExecutionRow {
+            status: Some("cancel_requested".into()),
+            ..locked.clone()
+        },
+    ] {
+        assert!(!can_finish_lookup(&before, &changed));
+    }
+    intent["origin_context"]["public_output_execution_id"] = json!(42);
+    locked.execution_payload = Some(intent.to_string());
+    assert!(!can_finish_lookup(&before, &locked));
+    intent["origin_context"]["public_output_execution_id"] = json!(41);
+    intent["origin_context"]["dispatch_id"] = json!("other");
+    locked.execution_payload = Some(intent.to_string());
+    assert!(!can_finish_lookup(&before, &locked));
+}
+
+#[test]
+fn claim_ack_and_first_member_reply_each_account_for_one_version() {
+    use super::execution_lookup::can_finish_lookup;
+
+    let mut intent = json!({"origin_context":{"dispatch_role":"member"}});
+    let mut before = execution_row(Some("task"), &intent.to_string());
+    before.status = Some("claimed".into());
+    before.observed_state = Some("unconfirmed".into());
+    let mut locked = before.clone();
+    locked.observed_state = Some("accepted".into());
+    intent["origin_context"]["public_output_execution_id"] = json!(before.id);
+    locked.execution_payload = Some(intent.to_string());
+    locked.version = Some(3);
+    assert!(can_finish_lookup(&before, &locked));
+    locked.version = Some(2);
+    assert!(!can_finish_lookup(&before, &locked));
+    locked.version = Some(3);
+    locked.observed_state = before.observed_state.clone();
+    assert!(!can_finish_lookup(&before, &locked));
 }
 
 #[test]

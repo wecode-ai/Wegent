@@ -58,7 +58,6 @@ find_settings_usage() {
     grep -rhoE "\b${settings_name}\.[A-Z_][A-Za-z0-9_]*" "$BACKEND_DIR" \
         --include="*.py" \
         --exclude-dir=tests \
-        --exclude-dir=alembic \
         --exclude-dir=.venv \
         2>/dev/null | \
         grep -v "app/core/.*config.py" | \

@@ -23,14 +23,18 @@ impl RuntimeWorkRpcHandler {
         &self,
         context: &ControlContext,
         operation: &str,
+        required: ControlOperationAuthority,
         args: Value,
     ) -> Result<Value, AppIpcError> {
         let denied =
             || AppIpcError::new("permission_denied", "A verified personal owner is required");
         let user = self
-            .trusted_control_account_scope(context)
+            .control_account_scope_for(context, required)
             .await?
-            .ok_or_else(owner_scope_required)?
+            .ok_or_else(|| match required {
+                ControlOperationAuthority::DirectRead => denied(),
+                _ => owner_scope_required(),
+            })?
             .user;
         let owner = self
             .verified_grant_connection()

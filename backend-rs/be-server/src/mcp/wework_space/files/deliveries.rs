@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A delivery draft belongs to a live execution, not just the user holding a token.
 use super::*;
+use crate::background_jobs::robot::QueueScan;
 use crate::{
     delivery_update, loop_node_storage,
     project_activity_comments::{change_recipients_for_item_on, queue_item_changes},
 };
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlError, MysqlResult, MysqlTransaction};
 use chrono::NaiveDateTime;
 use sha2::{Digest, Sha256};
 use wegent_project_coordination::project_store::new_uuid;
 mod changes;
+mod http_routes;
+mod manifest;
+use manifest::{StageError, StagedManifest};
 mod snapshots;
 
 pub(super) struct Board<'a> {
-    pub state: &'a AppState,
+    pub mysql: &'a MysqlService,
     pub user: i32,
     pub project: &'a str,
     pub public: &'a str,
@@ -50,7 +55,7 @@ struct Delivery {
     markdown_object_key: String,
     chat_object_key: Option<String>,
 }
-#[derive(FromMysqlRow, serde::Serialize)]
+#[derive(FromMysqlRow, serde::Serialize, PartialEq)]
 struct Asset {
     #[serde(skip)]
     delivery_id: String,
@@ -75,6 +80,15 @@ const BINDING: &str = "SELECT id,device_id,task_id,metadata FROM loop_items WHER
 fn denied(reason: &str) -> MysqlError {
     MysqlError::InvalidQuery {
         reason: format!("delivery: {reason}"),
+    }
+}
+fn write_error(error: MysqlError) -> ToolResult<Value> {
+    match error {
+        MysqlError::InvalidQuery { reason } => reason
+            .strip_prefix("delivery: ")
+            .map(|message| json!({"error":message}))
+            .ok_or("Delivery write failed"),
+        e => Err(unavailable(e)),
     }
 }
 fn date(value: NaiveDateTime) -> String {
@@ -115,13 +129,12 @@ impl Delivery {
             .filter(|key| !key.is_empty())
     }
 }
-pub(super) async fn item_id(state: &AppState, id: &str) -> ToolResult<String> {
+pub(super) async fn item_id(mysql: &MysqlService, id: &str) -> ToolResult<String> {
     #[derive(FromMysqlRow)]
     struct Owner {
         loop_item_id: String,
     }
-    let row: Owner = state
-        .mysql
+    let row: Owner = mysql
         .fetch_optional(
             "SELECT loop_item_id FROM loop_items WHERE resource_type='delivery' AND id=?",
             (id,),
@@ -133,7 +146,7 @@ pub(super) async fn item_id(state: &AppState, id: &str) -> ToolResult<String> {
 }
 impl Board<'_> {
     async fn list(&self) -> ToolResult<Value> {
-        let mysql = &self.state.mysql;
+        let mysql = self.mysql;
         let rows: Vec<Delivery> = mysql
             .fetch_all(
                 format!("{DELIVERY} AND status='delivered' ORDER BY delivered_at DESC"),
@@ -155,8 +168,13 @@ impl Board<'_> {
                 .collect(),
         ))
     }
-    async fn detail(&self, id: &str, asset_id: Option<&str>) -> ToolResult<Value> {
-        let mysql = &self.state.mysql;
+    async fn detail(
+        &self,
+        http: &brz_http::Client,
+        id: &str,
+        asset_id: Option<&str>,
+    ) -> ToolResult<Value> {
+        let mysql = self.mysql;
         let row: Delivery = mysql
             .fetch_optional(format!("{DELIVERY} AND id=?"), (self.item, id))
             .await
@@ -178,7 +196,7 @@ impl Board<'_> {
                 return Err("Content exceeds the 1 MiB MCP inline read limit");
             }
             return read(
-                self.state,
+                http,
                 &asset.object_key,
                 asset.content_type.as_deref(),
                 &asset.display_name,
@@ -186,9 +204,9 @@ impl Board<'_> {
             .await;
         }
         let mut view = row.view(&assets);
-        let client = &self.state.attachment_http;
+
         let bytes =
-            delivery_storage::read_object_limited(client, &row.markdown_object_key, 2 * INLINE + 1)
+            delivery_storage::read_object_limited(http, &row.markdown_object_key, 2 * INLINE + 1)
                 .await
                 .map_err(|_| STORE)?;
         if bytes.len() > 2 * INLINE {
@@ -196,7 +214,7 @@ impl Board<'_> {
         }
         view["markdown"] = Value::String(String::from_utf8(bytes).map_err(unavailable)?);
         view["chat"] = if let Some(key) = row.chat() {
-            let bytes = delivery_storage::read_object_limited(client, key, 10 * INLINE + 1)
+            let bytes = delivery_storage::read_object_limited(http, key, 10 * INLINE + 1)
                 .await
                 .map_err(|_| STORE)?;
             if bytes.len() > 10 * INLINE {
@@ -208,12 +226,20 @@ impl Board<'_> {
         };
         Ok(view)
     }
-    pub(super) async fn execute(&self, name: &str, args: &Value) -> ToolResult<Value> {
+    pub(super) async fn execute(
+        &self,
+        scan: &QueueScan,
+        name: &str,
+        args: &Value,
+    ) -> ToolResult<Value> {
+        let http = &scan.attachment_http;
         let id = arg(args, "delivery_id");
         match name {
             "list_deliveries" => return self.list().await,
-            "read_delivery" => return self.detail(id, None).await,
-            "download_delivery_asset" => return self.detail(id, Some(arg(args, "asset_id"))).await,
+            "read_delivery" => return self.detail(http, id, None).await,
+            "download_delivery_asset" => {
+                return self.detail(http, id, Some(arg(args, "asset_id"))).await;
+            }
             "create_delivery"
             | "upload_delivery_asset"
             | "finalize_delivery"
@@ -238,7 +264,6 @@ impl Board<'_> {
         let new_id = new_uuid();
         if name == "create_delivery" {
             let live: Option<Binding> = self
-                .state
                 .mysql
                 .fetch_optional(
                     BINDING.trim_end_matches(" FOR UPDATE"),
@@ -256,25 +281,44 @@ impl Board<'_> {
                 return Err("Delivery text is too large");
             }
             let staged = async {
-                self.put(&mut written, format!("{prefix}/markdown.md"), md.as_bytes())
-                    .await?;
+                self.put(
+                    http,
+                    &mut written,
+                    format!("{prefix}/markdown.md"),
+                    md.as_bytes(),
+                )
+                .await?;
                 if let Some(data) = data {
-                    self.put(&mut written, format!("{prefix}/chat.json"), data.as_bytes())
-                        .await?
+                    self.put(
+                        http,
+                        &mut written,
+                        format!("{prefix}/chat.json"),
+                        data.as_bytes(),
+                    )
+                    .await?
                 }
                 Ok::<_, MysqlError>(())
             }
             .await;
             if staged.is_err() {
                 delivery_update::cleanup(
-                    self.state,
+                    http,
                     &written.iter().map(String::as_str).collect::<Vec<_>>(),
                 )
                 .await;
                 return Err(STORE);
             }
         }
-        let result = self.state.mysql.with_transaction(async |tx| {
+        let mut manifest = if name == "finalize_delivery" {
+            match self.stage_manifest(http, id, args).await {
+                Ok(staged) => Some(staged),
+                Err(StageError::Invalid(message)) => return write_error(denied(message)),
+                Err(StageError::Write(e)) => return write_error(e),
+            }
+        } else {
+            None
+        };
+        let result = self.mysql.with_transaction(async |tx| {
             let issue: Issue = tx.fetch_optional(
                 "SELECT version,status,created_by_user_id,metadata FROM loop_items
                  WHERE resource_type='task' AND id=? AND cloud_project_id=? FOR UPDATE",
@@ -283,11 +327,12 @@ impl Board<'_> {
             let binding:Binding=tx.fetch_optional(BINDING,(self.item,self.user,task)).await?.ok_or_else(||denied(UNBOUND))?;
             if name=="create_delivery"{
                 if issue.status=="completed"{return Err(denied("TODO is already completed"))}
-                let view=self.create(tx,&binding,args,chat.as_ref(),&new_id).await?;
+                let view=self.create(tx,Some(&binding),args,chat.as_ref(),&new_id).await?;
                 return Ok((view,None))
             }
             let draft=self.draft(tx,id,&binding).await?;
-            let assets:Vec<Asset>=tx.fetch_all(format!("{ASSETS} AND delivery_id=? ORDER BY relative_path"),(id,)).await?;
+            let lock = if manifest.is_some() { " FOR UPDATE" } else { "" };
+            let assets:Vec<Asset>=tx.fetch_all(format!("{ASSETS} AND delivery_id=? ORDER BY relative_path,id{lock}"),(id,)).await?;
             match name{
                 "discard_delivery_draft"=>{
                     if draft.created_by_user_id!=self.user{return Err(denied("Only the creator can discard a draft"))}
@@ -298,11 +343,10 @@ impl Board<'_> {
                     tx.execute("DELETE FROM loop_items WHERE resource_type='delivery' AND id=? AND status='draft'",(id,)).await?;
                     Ok((json!({"discarded":true}),None))
                 }
-                "upload_delivery_asset"=>Ok((self.upload(tx,&draft,&assets,args,&mut written).await?,None)),
+                "upload_delivery_asset"=>Ok((self.upload(http, tx,&draft,&assets,args,&mut written).await?,None)),
                 _=>{
-                    let results=snapshots::fulfillments(args,&assets).map_err(denied)?;
-                    self.bind_changes(tx,&binding,&results).await?;
-                    let view=self.finalize(tx,draft,&issue,&assets,results,&mut written).await?;
+                    let staged = manifest.as_mut().ok_or_else(|| denied(MISMATCH))?;
+                    let view=self.finalize(tx,draft,&issue,&assets,Some(&binding),staged).await?;
                     let recipients = change_recipients_for_item_on(
                     &mut &mut *tx,
                     self.item,
@@ -315,37 +359,31 @@ impl Board<'_> {
                 }
             }
         }).await;
+        if result.is_err()
+            && let Some(staged) = manifest
+        {
+            staged.cleanup(self.mysql, http).await;
+        }
         let cleanup = if result.is_err() { &written } else { &removed };
         delivery_update::cleanup(
-            self.state,
+            http,
             &cleanup.iter().map(String::as_str).collect::<Vec<_>>(),
         )
         .await;
         let (view, changes) = match result {
             Ok(v) => v,
-            Err(MysqlError::InvalidQuery { reason }) => {
-                return reason
-                    .strip_prefix("delivery: ")
-                    .map(|message| json!({"error":message}))
-                    .ok_or("Delivery write failed");
-            }
-            Err(e) => return Err(unavailable(e)),
+            Err(e) => return write_error(e),
         };
         if let Some((recipients, wake)) = changes {
             queue_item_changes(
-                self.state.redis.clone(),
+                scan.queue.redis.clone(),
                 self.item,
                 recipients,
                 "delivery_finalized",
             );
             if wake
-                && let Some(app) = self
-                    .state
-                    .completion_app
-                    .get()
-                    .and_then(std::sync::Weak::upgrade)
                 && let Err(error) =
-                    crate::background_jobs::robot::consume_queues_background(&app).await
+                    crate::background_jobs::robot::consume_queues_background(scan).await
             {
                 tracing::warn!(%error,"delivery queue notification failed");
             }
@@ -358,9 +396,15 @@ impl Board<'_> {
             self.public, self.item
         )
     }
-    async fn put(&self, keys: &mut Vec<String>, key: String, data: &[u8]) -> MysqlResult<()> {
+    async fn put(
+        &self,
+        http: &brz_http::Client,
+        keys: &mut Vec<String>,
+        key: String,
+        data: &[u8],
+    ) -> MysqlResult<()> {
         keys.push(key.clone());
-        delivery_storage::write_object(&self.state.attachment_http, &key, data)
+        delivery_storage::write_object(http, &key, data)
             .await
             .map_err(|_| denied(STORE))
     }
@@ -382,7 +426,7 @@ impl Board<'_> {
     async fn create(
         &self,
         tx: &mut impl MysqlTransaction,
-        binding: &Binding,
+        binding: Option<&Binding>,
         args: &Value,
         chat: Option<&Value>,
         id: &str,
@@ -392,6 +436,7 @@ impl Board<'_> {
         let chat_key = format!("{prefix}/chat.json");
         let md = arg(args, "markdown");
         let meta = json!({"has_notes":!md.trim().is_empty(),"message_count":delivery_update::message_count(chat)});
+        let snapshot = binding.map(|binding| {
         let mut snapshot = json!({"taskId":binding.task_id,"deviceId":binding.device_id,"userId":self.user,"backendTaskId":self.task});
         let labels = metadata(&binding.metadata);
         for (source, dest) in [
@@ -404,6 +449,8 @@ impl Board<'_> {
                 snapshot[dest] = labels[source].clone()
             }
         }
+        snapshot
+        });
         let required = loop_node_storage::required_columns(tx).await?;
         let sql = loop_node_storage::insert_sql(
             &[
@@ -439,7 +486,7 @@ impl Board<'_> {
                 "?",
                 "?",
                 "'draft'",
-                "''",
+                "?",
                 "''",
                 "0",
                 "''",
@@ -459,11 +506,18 @@ impl Board<'_> {
                 id,
                 self.item,
                 self.user,
-                binding.id.as_str(),
-                snapshot.to_string(),
+                binding
+                    .map(|b| b.id.as_str())
+                    .or_else(|| required.contains("source_task_binding_id").then_some("")),
+                snapshot.map(|v| v.to_string()).or_else(|| {
+                    required
+                        .contains("source_task_snapshot")
+                        .then(|| "{}".into())
+                }),
                 meta.to_string(),
                 markdown.as_str(),
                 chat_key,
+                arg(args, "title").trim(),
             ),
         )
         .await?;
@@ -510,10 +564,15 @@ impl Board<'_> {
             tx.execute(sql, (new_uuid(), self.item, self.user, self.user))
                 .await?;
         }
-        Ok(self.draft(tx, id, binding).await?.view(&[]))
+        let row: Delivery = tx
+            .fetch_optional(format!("{DELIVERY} AND id=?"), (self.item, id))
+            .await?
+            .ok_or_else(|| denied(MISMATCH))?;
+        Ok(row.view(&[]))
     }
     async fn upload(
         &self,
+        http: &brz_http::Client,
         tx: &mut impl MysqlTransaction,
         row: &Delivery,
         assets: &[Asset],
@@ -531,7 +590,7 @@ impl Board<'_> {
         }
         let id = new_uuid();
         let key = format!("{}/files/{path}", self.prefix(&row.id));
-        self.put(written, key.clone(), &bytes).await?;
+        self.put(http, written, key.clone(), &bytes).await?;
         let display = arg(args, "display_name");
         let display = if display.is_empty() { raw } else { display };
         let digest = format!("{:x}", Sha256::digest(&bytes));
@@ -563,15 +622,16 @@ impl Board<'_> {
         row: Delivery,
         issue: &Issue,
         assets: &[Asset],
-        results: Vec<Value>,
-        written: &mut Vec<String>,
+        binding: Option<&Binding>,
+        manifest: &mut StagedManifest,
     ) -> MysqlResult<Value> {
-        let manifest = json!({"version":2,"deliveryId":row.id,"cloudProjectId":self.project,"loopItemId":self.item,"sourceTask":metadata(&row.source_task_snapshot),"markdown":"markdown.md","chat":row.chat().map(|_|"chat.json"),"files":assets.iter().map(|a|json!({"path":a.relative_path,"name":a.display_name,"size":a.size_bytes,"sha256":a.sha256,"contentType":a.content_type})).collect::<Vec<_>>(),"fulfillments":results});
-        let key = format!("{}/manifest.json", self.prefix(&row.id));
-        self.put(written, key.clone(), manifest.to_string().as_bytes())
-            .await?;
+        manifest.verify(&row, assets)?;
+        if let Some(binding) = binding {
+            self.bind_changes(tx, binding, &manifest.results).await?;
+        }
+        let key = manifest.key.as_str();
         let mut meta = metadata(&row.metadata);
-        meta["fulfillments"] = Value::Array(results);
+        meta["fulfillments"] = Value::Array(std::mem::take(&mut manifest.results));
         if arg(&meta, "delivery_correlation_id").is_empty() {
             meta["delivery_correlation_id"] = json!(new_uuid())
         }

@@ -91,5 +91,6 @@ export interface ArchivedConversationsListResponse {
 }
 
 export interface RuntimeTaskArchiveRequest extends RuntimeTaskAddress {
+  confirmedArchive?: { project: string; threadId: string | null; cloud: boolean };
   cleanupWorktree?: boolean;
 }

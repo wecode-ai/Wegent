@@ -17,7 +17,7 @@ import { saveDocuments, sessionData } from './workbench'
 import { newReport } from './report'
 import { evaluate } from './isolate'
 import { validatePlan, permissions, digest } from './projection'
-import { IntegrationError, IssueConflict } from './contract'
+import { IntegrationError } from './contract'
 import { tableProgram, suggestFields } from './tableProgram'
 import { agentProgram } from './crawlerProgram'
 import { request, applyPlan, type Run } from './effects'
@@ -39,6 +39,104 @@ const binding = {
 }
 
 describe('project integration protocol', () => {
+  it('keeps browser POST declarative in preview, limits its target and binds approved fields', async () => {
+    const action = {
+      kind: 'browserPost',
+      id: 'label',
+      sourceId: 'catalog',
+      encoding: 'json',
+      path: '/labels',
+      account: { selector: '#user', fromBinding: 'account' },
+      fields: {
+        text: { type: 'string', required: true, maxLength: 12 },
+        desk: { fromBinding: 'deskId' },
+      },
+      resultFields: ['code'],
+    }
+    const source = { kind: 'browser', id: 'catalog', url: 'https://catalog.example/list' }
+    const create = (changes = {}, access = 'site') =>
+      definition({
+        version: 1,
+        id: 'catalog',
+        name: 'Catalog',
+        program: 'async () => ({})',
+        sources: [{ ...source, access }],
+        actions: [{ ...action, ...changes }],
+      })
+    for (const path of [
+      'https://other.invalid/',
+      '//other.invalid',
+      '/a/../b',
+      '/%2fother',
+      '/x?y',
+      '/a\\b',
+      '/x#fragment',
+    ]) {
+      expect(() => create({ path })).toThrow()
+    }
+    for (const access of ['page', 'interact']) expect(() => create({}, access)).toThrow()
+    expect(() => create({ url: 'https://other.invalid/' })).toThrow()
+    expect(() => create({ resultFields: ['token'] })).toThrow()
+    expect(() => create({ resultFields: ['data.length'] })).not.toThrow()
+    expect(() => create({ resultFields: ['token.length'] })).toThrow()
+    expect(() => create({ resultFields: ['data.items.length'] })).toThrow()
+    const draft = {
+      definition: create(),
+      revision: 0,
+      automatic: ['label'],
+      postValues: { deskId: 'fixed', account: 'operator' },
+    }
+    const plan = (body: object) =>
+      validatePlan({ actions: [{ id: 'label', key: 'abc', body }] }, draft, new Set(), {})
+    const expanded = {
+      ...draft,
+      definition: create({
+        fields: Object.fromEntries(
+          Array.from({ length: 64 }, (_, i) => ['value' + i, { fromBinding: 'deskId' }])
+        ),
+      }),
+      postValues: { account: 'operator', deskId: 'x'.repeat(256) },
+    }
+    const batch = Array.from({ length: 130 }, (_, i) => ({
+      id: 'label',
+      key: String(i),
+      body: {},
+    }))
+    expect(() => validatePlan({ actions: batch }, expanded, new Set(), {})).toThrowError(
+      expect.objectContaining({ code: 'limit' })
+    )
+    for (const invalid of [
+      {},
+      { text: 42 },
+      { text: 'value', desk: 'other' },
+      { text: 'value', extra: 'bogus' },
+    ])
+      expect(() => plan(invalid)).toThrow()
+    const run = {
+      binding: draft,
+      grants: permissions(draft),
+      report: newReport('preview'),
+      signal: new AbortController().signal,
+      target: { device: { scope: 'local' } },
+    } as unknown as Run
+    const preview = await applyPlan(run, plan({ text: 'sample' }), {}, true)
+    expect(preview.outgoing[0]).toMatchObject({
+      status: 'preview',
+      event: {
+        body: { text: 'sample', desk: 'fixed' },
+        eventId: digest(['local', 'catalog', 'browserPost', 'label', 'abc']),
+      },
+    })
+    const key = { id: 'label', key: 'abc' }
+    expect(await request(run, 'actions.result', key)).toEqual({ status: 'none' })
+    run.binding = { ...draft, revision: 1 }
+    const receipt = { status: 'sent' as const, httpStatus: 200, fields: { code: 1 } }
+    run.target.device.postResult = async () => receipt
+    expect(await request(run, 'actions.status', key)).toEqual('sent')
+    expect(await request(run, 'actions.result', key)).toEqual(receipt)
+    await expect(request(run, 'browser.post', { id: 'catalog', path: '/labels' })).rejects.toThrow()
+  })
+
   it('keeps code-only AI repairs scoped to the draft and exposes added permissions', () => {
     const source = splitDefinition({
       ...binding.definition,
@@ -723,119 +821,6 @@ describe('project integration protocol', () => {
     expect(result).toEqual({
       issues: [{ key: '01', title: 'Lens', description: 'Units · 5', status: 'open' }],
     })
-  })
-  it('requires the displayed source and exact reviewed version when recovering a link on a new device', async () => {
-    const prior = {
-      id: 'i',
-      cloud_project_id: '12',
-      title: 'draft',
-      description: 'edited',
-      status: 'open',
-      version: 2,
-    }
-    const next = {
-      key: 'key',
-      title: 'new',
-      description: 'generated',
-      status: 'open',
-    }
-    const plan = { issues: [next], data: [], actions: [], state: {} }
-    const run = {
-      report: newReport('sync'),
-      signal: new AbortController().signal,
-      binding,
-      grants: permissions(binding),
-      observed: new Map(),
-      progress: () => {},
-      target: {
-        project: { id: '12' },
-        changed: () => {},
-        device: { links: async () => ({}), commit: async () => {} },
-        api: {
-          issues: {
-            create: async () => prior,
-            get: async () => prior,
-            update: async (_: string, input: object) => Object.assign(prior, input),
-          },
-        },
-      },
-    } as unknown as Run
-    const sync = () => applyPlan(run, plan, {}, false)
-    await expect(sync()).rejects.toBeInstanceOf(IssueConflict)
-    // Reading a linked issue is not consent to discard manual edits.
-    const key = digest([binding.definition.id, next.key])
-    run.observed.set(key, prior as never)
-    await expect(sync()).rejects.toBeInstanceOf(IssueConflict)
-    expect(prior.description).toBe('edited')
-    run.observed.clear()
-    run.review = new IssueConflict({ ...prior } as never, { ...next })
-    next.title = 'changed'
-    await expect(sync()).rejects.toThrow('changed')
-    next.title = 'new'
-    prior.version++
-    await expect(sync()).rejects.toBeInstanceOf(IssueConflict)
-    expect(prior.description).toBe('edited')
-    run.review = new IssueConflict({ ...prior } as never, { ...next })
-    expect((await sync()).items[0].result).toBe('updated')
-    expect(prior.description).toBe('generated')
-  })
-  it('keeps links for applied rows when a later row conflicts, without advancing the checkpoint', async () => {
-    const first = {
-      key: 'one',
-      title: 'item',
-      description: 'first',
-      status: 'open',
-    }
-    const second = { ...first, key: 'two' }
-    const existing = {
-      id: 'old',
-      cloud_project_id: '12',
-      ...second,
-      description: 'manual',
-      version: 2,
-    }
-    const links = {
-      [digest(['sync', 'two'])]: { id: 'old', digest: digest(second) },
-    }
-    const run = {
-      report: newReport('sync'),
-      binding,
-      progress: () => {},
-      signal: new AbortController().signal,
-      grants: permissions(binding),
-      observed: new Map(),
-      target: {
-        project: { id: '12' },
-        changed: () => {},
-        device: {
-          links: async () => links,
-          commit: async (_: unknown, updates: object) => Object.assign(links, updates),
-        },
-        api: {
-          issues: {
-            create: async () => ({
-              ...first,
-              id: 'new',
-              cloud_project_id: '12',
-            }),
-            get: async () => existing,
-          },
-        },
-      },
-    } as unknown as Run
-    const plan = {
-      issues: [first, { ...second, title: 'change' }],
-      actions: [],
-      data: [],
-      state: { cursor: 2 },
-    }
-    await expect(applyPlan(run, plan, {}, false)).rejects.toBeInstanceOf(IssueConflict)
-    expect(links[digest(['sync', 'one'])]).toMatchObject({
-      id: 'new',
-      digest: digest(first),
-    })
-    expect(existing.description).toBe('manual')
-    expect(run.report.issues).toBe(1)
   })
   it('treats host calls as untrusted and never accepts a URL from program arguments', async () => {
     const run = {

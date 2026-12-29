@@ -6,6 +6,8 @@ sidebar_position: 20
 
 [English](../../../en/wegent/developer-guide/external-oauth-integration.md) | 简体中文
 
+如需以用户身份调用模型，请使用[模型委托授权](./model-delegation.md)。以下说明适用于仅登录的应用。
+
 Wegent 提供一个受限的 OAuth 2.0 Authorization Code Provider，让外部应用在用户授权后读取当前 Wegent 用户的基础身份信息。
 
 ## 能力边界
@@ -42,7 +44,7 @@ POST /api/external/oauth/revoke
 
 ## 1. 创建 OAuth Client
 
-应用开发者登录 Wegent 后，在 **设置 → 开发者凭据 → OAuth 应用** 中点击 **创建 OAuth 应用**。创建成功后，页面会返回该应用的 `client_id`；Confidential Client 还会一次性显示 `client_secret`。
+开发者从账号菜单进入 **开发者中心**（`/developer`），提交开发者资格申请。管理员批准后，在 **我的应用** 点击 **创建 OAuth 应用**。创建成功后，页面会返回该应用的 `client_id`；Confidential Client 还会一次性显示 `client_secret`。
 
 创建第一个 OAuth Client 时，Backend 会自动创建并启用一套 Provider 级 SigningKey 和 TokenIssuer；后续 Client 复用这套签发配置。`TokenIssuer` 是 Wegent 内部的 JWT 签发配置，不是外部应用需要管理的对象。
 

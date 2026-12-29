@@ -6,6 +6,22 @@ use tempfile::TempDir;
 use super::*;
 use crate::task_runtime::{BinaryInput, DeliveryCreate, DeliveryFinalize};
 
+fn task_input() -> TaskCreate {
+    TaskCreate {
+        milestone_id: None,
+        title: String::new(),
+        description: String::new(),
+        status: "inbox".to_owned(),
+        priority: "none".to_owned(),
+        parent_id: None,
+        tags: Vec::new(),
+        assignee_user_id: None,
+        assignee_agent_id: None,
+        assignee_group_id: None,
+        workflow: None,
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn pool_does_not_reuse_a_busy_or_replaced_database() {
@@ -131,53 +147,34 @@ fn make_local_agent(store: &LocalTaskStore, project_id: &str, mode: &str) -> Cha
         .create_chat_agent(
             project_id,
             ChatAgentCreate {
-                execution_policy: None,
-                model_policy: None,
                 name: "Local Bot".to_owned(),
-                display_name: None,
-                namespace: None,
-                runtime: "codex".to_owned(),
-                model: None,
-                model_type: None,
-                model_namespace: None,
-                allowed_models: Some(Vec::new()),
-                capability_description: None,
-                category: None,
-                capability_mode: Some("follow_device".to_owned()),
                 system_prompt: Some("Be careful.".to_owned()),
                 visibility: Some("creator_admin".to_owned()),
-                execution_environment: Some("local".to_owned()),
                 execution_mode: Some(mode.to_owned()),
                 execution_device_id: Some("local-device".to_owned()),
-                max_concurrent_executions: 1,
-                workspace_policy: "project".to_owned(),
-                local_project_id: None,
-                created_by_user_id: Some(7),
-                plugins: Vec::new(),
-                additional_skills: Vec::new(),
-                mcp_servers: json!({}),
+                ..local_agent_input()
             },
         )
         .unwrap()
 }
 
-fn default_chat_agent_input() -> ChatAgentCreate {
+fn local_agent_input() -> ChatAgentCreate {
     ChatAgentCreate {
         execution_policy: None,
         model_policy: None,
-        name: "current-device-assistant".to_owned(),
-        display_name: Some("Current device assistant".to_owned()),
-        namespace: Some("default".to_owned()),
+        name: String::new(),
+        display_name: None,
+        namespace: None,
         runtime: "codex".to_owned(),
-        model: Some("gpt-5".to_owned()),
-        model_type: Some("public".to_owned()),
-        model_namespace: Some("default".to_owned()),
+        model: None,
+        model_type: None,
+        model_namespace: None,
         allowed_models: Some(Vec::new()),
         capability_description: None,
         category: None,
         capability_mode: Some("follow_device".to_owned()),
-        system_prompt: Some(String::new()),
-        visibility: Some("creator_admin".to_owned()),
+        system_prompt: None,
+        visibility: None,
         execution_environment: Some("local".to_owned()),
         execution_mode: Some("auto".to_owned()),
         execution_device_id: None,
@@ -188,6 +185,20 @@ fn default_chat_agent_input() -> ChatAgentCreate {
         plugins: Vec::new(),
         additional_skills: Vec::new(),
         mcp_servers: json!({}),
+    }
+}
+
+fn default_chat_agent_input() -> ChatAgentCreate {
+    ChatAgentCreate {
+        name: "current-device-assistant".to_owned(),
+        display_name: Some("Current device assistant".to_owned()),
+        namespace: Some("default".to_owned()),
+        model: Some("gpt-5".to_owned()),
+        model_type: Some("public".to_owned()),
+        model_namespace: Some("default".to_owned()),
+        system_prompt: Some(String::new()),
+        visibility: Some("creator_admin".to_owned()),
+        ..local_agent_input()
     }
 }
 
@@ -216,36 +227,21 @@ fn assert_collaboration_round_completion(has_human: bool, retry_member: bool, te
         .create_chat_agent(
             DEFAULT_WORK_ITEM_PROJECT_ID,
             ChatAgentCreate {
-                execution_policy: None,
-                model_policy: None,
                 name: "Evidence Bot".to_owned(),
                 display_name: Some("Evidence Bot".to_owned()),
-                namespace: None,
-                runtime: "codex".to_owned(),
                 model: Some("gpt-6-mini".to_owned()),
                 model_type: Some("runtime".to_owned()),
-                model_namespace: None,
-                allowed_models: Some(Vec::new()),
                 capability_description: Some("Collect evidence".to_owned()),
-                category: None,
-                capability_mode: Some("follow_device".to_owned()),
                 system_prompt: Some("Only collect verifiable evidence.".to_owned()),
                 visibility: Some("creator_admin".to_owned()),
-                execution_environment: Some("local".to_owned()),
-                execution_mode: Some("auto".to_owned()),
                 execution_device_id: Some("local-device".to_owned()),
-                max_concurrent_executions: 1,
-                workspace_policy: "project".to_owned(),
-                local_project_id: None,
-                created_by_user_id: Some(7),
-                plugins: Vec::new(),
-                additional_skills: Vec::new(),
                 mcp_servers: json!({
                     "evidence": {
                         "command": "evidence-mcp",
                         "args": ["--read-only"]
                     }
                 }),
+                ..local_agent_input()
             },
         )
         .unwrap();
@@ -262,31 +258,15 @@ fn assert_collaboration_round_completion(has_human: bool, retry_member: bool, te
         .create_chat_agent(
             DEFAULT_WORK_ITEM_PROJECT_ID,
             ChatAgentCreate {
-                execution_policy: None,
-                model_policy: None,
                 name: "Review Bot".to_owned(),
                 display_name: Some("Review Bot".to_owned()),
-                namespace: None,
-                runtime: "codex".to_owned(),
                 model: Some("gpt-6-mini".to_owned()),
                 model_type: Some("runtime".to_owned()),
-                model_namespace: None,
-                allowed_models: Some(Vec::new()),
                 capability_description: Some("Review evidence".to_owned()),
-                category: None,
-                capability_mode: Some("follow_device".to_owned()),
                 system_prompt: Some("Only review submitted evidence.".to_owned()),
                 visibility: Some("creator_admin".to_owned()),
-                execution_environment: Some("local".to_owned()),
-                execution_mode: Some("auto".to_owned()),
                 execution_device_id: Some("local-device".to_owned()),
-                max_concurrent_executions: 1,
-                workspace_policy: "project".to_owned(),
-                local_project_id: None,
-                created_by_user_id: Some(7),
-                plugins: Vec::new(),
-                additional_skills: Vec::new(),
-                mcp_servers: json!({}),
+                ..local_agent_input()
             },
         )
         .unwrap();
@@ -340,17 +320,10 @@ fn assert_collaboration_round_completion(has_human: bool, retry_member: bool, te
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Investigate CPU".to_owned(),
                 description: "Determine whether load is sustained.".to_owned(),
-                status: "inbox".to_owned(),
                 priority: "high".to_owned(),
-                parent_id: None,
-                tags: Vec::new(),
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();

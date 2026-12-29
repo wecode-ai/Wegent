@@ -30,7 +30,7 @@ export function IssueDetailWorkSummary({
     displayedTasks,
     childItems,
     childProgress,
-    statusOptions,
+    project,
     effectiveTasks,
     deliveries,
     editorPort,
@@ -43,6 +43,11 @@ export function IssueDetailWorkSummary({
   const [opened, setOpened] = useState<'tasks' | 'children' | 'deliveries' | 'coordination' | null>(
     null
   )
+  const [lastLinked, setLastLinked] = useState(model.linkedChild)
+  if (lastLinked !== model.linkedChild) {
+    setLastLinked(model.linkedChild)
+    setOpened('children')
+  }
   const coordinationId = useId()
   const taskSummary = useMemo(() => {
     if (!props.hasTaskApproval && !props.taskExecutionStates) return
@@ -206,7 +211,7 @@ export function IssueDetailWorkSummary({
         compact={compactPanel('tasks')}
         createTaskLabel={props.createTaskLabel ?? t('todo.create_personal_task', '创建任务')}
         childItems={EMPTY_CHILDREN}
-        statusOptions={statusOptions}
+        project={project}
         statusDotClasses={columnDotClasses}
         taskExecutionStates={props.taskExecutionStates}
         deviceNamesById={props.deviceNamesById}
@@ -229,9 +234,10 @@ export function IssueDetailWorkSummary({
           childProgress={childProgress}
           tasks={EMPTY_TASKS}
           childItems={childItems}
-          statusOptions={statusOptions}
+          project={project}
           statusDotClasses={columnDotClasses}
           onOpenChildTask={props.onOpenRelatedIssue ?? props.onOpenChildTask}
+          unlinkChild={model.unlinkChild}
           onCreateTask={addChild}
           createTaskLabel={t('todo.sub_issues_short', '子事项')}
           translate={t}

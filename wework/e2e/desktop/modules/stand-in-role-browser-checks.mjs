@@ -1,7 +1,9 @@
+import { startTaskFromStandIn } from './stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
+import { selectRiskyCommandApproval } from './risky-command-approval-flow.mjs'
 import { ACTIVE_WORKBENCH_SELECTOR, selectE2EModel } from './shared.mjs'
 import { storyUntil } from './stand-in-source-story-evidence.mjs'
 import { waitForAttribute } from './workspace-flows.mjs'
@@ -573,13 +575,14 @@ export function createStandInRoleBrowserChecks(reply) {
       await setReadOnlyReviewer('ai')
 
       // 2. Compare an ordinary task and the delegated task side-by-side under Read-Only and Full Access authorization.
-      await control.command('click', '[data-testid="new-chat-button"]')
+      await startTaskFromStandIn(control)
       await selectE2EModel(control)
       await control.command('clickWhenEnabled', taskMode)
       await control.command('clickWhenEnabled', '[data-testid="permission-mode-read-only"]')
       await control.command('waitFor', `${taskMode}[aria-label*="只读"]`, {
         timeoutMs: uiTimeoutMs,
       })
+      await selectRiskyCommandApproval(control, 'manual', taskMode)
       await control.command(
         'fill',
         `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"][contenteditable="true"]`,
@@ -601,6 +604,7 @@ export function createStandInRoleBrowserChecks(reply) {
         `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-message-content"], ${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
         { text: ORDINARY_READ_ONLY_BROWSER_RESULT, timeoutMs: modelResponseTimeoutMs }
       )
+      await selectRiskyCommandApproval(control, 'ai', taskMode)
       await enableFullAccessInActiveTask()
       const ordinaryEvidence = await runFullAccessBrowserSuite({
         approvalPrompt: ORDINARY_BROWSER_APPROVAL_PROMPT,

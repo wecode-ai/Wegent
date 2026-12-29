@@ -20,12 +20,14 @@
 //! `405 {"detail":"Method Not Allowed"}` plus `Allow: POST`, which the
 //! composed router's `FastApiFallback` renders once the route is
 //! registered.
+mod setup;
 use brz_mysql::{Mysql, MysqlTransaction};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
+use brz_mysql::MysqlService;
 use wegent_identity::sql_support::quote_sql_literal;
 
 /// `validation_exception_handler`'s fixed `detail` marker
@@ -127,24 +129,30 @@ pub struct Token {
     pub token_type: &'static str,
 }
 
-/// POST /api/auth/login: the auth-login free function, injecting the
-/// process-lifetime application state.
+/// Authenticate a password and issue the login token.
 #[brz_http_server::post("/api/auth/login", access = public)]
-async fn login(#[inject(state)] state: &AppState, body: Value) -> Result<Token, FastApiError> {
+async fn login(
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(auth_config)] auth: &AuthConfig,
+    body: Value,
+) -> Result<Token, FastApiError> {
     let login_data = LoginRequest::validated(&body)?;
-    login_value(state, &login_data).await
+    login_value(mysql, auth, &login_data).await
 }
 
 /// Handler for `POST /api/auth/login`.
-async fn login_value(state: &AppState, login: &LoginRequest) -> Result<Token, FastApiError> {
-    let user = authenticate_user(&state.mysql, &login.user_name, &login.password).await?;
+async fn login_value(
+    mysql: &MysqlService,
+    auth: &AuthConfig,
+    login: &LoginRequest,
+) -> Result<Token, FastApiError> {
+    let user = authenticate_user(mysql, &login.user_name, &login.password).await?;
 
     // `auth_source == "unknown"` -> `"password"` UPDATE + COMMIT
     // (`db.commit()`); the value is a fixed literal, so no generated value
     // participates and the write is source-observable behavior.
     if user.auth_source == "unknown" {
-        state
-            .mysql
+        mysql
             .with_transaction(async |tx| {
                 tx.execute(
                     format!(
@@ -163,7 +171,7 @@ async fn login_value(state: &AppState, login: &LoginRequest) -> Result<Token, Fa
             })?;
     }
 
-    let access_token = password_token(&state.auth, &user.user_name, user.id, chrono::Utc::now())?;
+    let access_token = password_token(auth, &user.user_name, user.id, chrono::Utc::now())?;
 
     Ok(Token {
         access_token,

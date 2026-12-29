@@ -234,6 +234,19 @@ struct Presence(HashMap<String, Value>);
 
 #[async_trait::async_trait]
 impl DevicePresence for Presence {
+    async fn prepare_environment(
+        &self,
+        _owner: i64,
+        _logical: &str,
+        _route: &str,
+        _environment: &str,
+        _request: Value,
+    ) -> Result<Value, crate::http_compat::FastApiError> {
+        unreachable!("catalog reads cannot initialize devices")
+    }
+    async fn disconnect_runner(&self, _owner: i32, _device: &str) -> Result<(), String> {
+        unreachable!("catalog reads cannot disconnect devices")
+    }
     async fn refresh_catalog(&self, owner: i32, route: &str) -> Result<Value, String> {
         assert_eq!((owner, route), (2065, "app-record-7"));
         Ok(json!({"errors":[],"runtimes":["codex"],"models":[]}))

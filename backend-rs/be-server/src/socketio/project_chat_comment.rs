@@ -1,7 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+mod manager;
+use crate::background_jobs::robot::QueueContext;
+use crate::socketio_rpc::SocketIoRpc;
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use brz_mysql::{MysqlError, MysqlTransaction};
 use serde_json::{Map, Value, json};
@@ -10,10 +16,13 @@ use super::project_chat_events::ack_error;
 use super::project_chat_messages::{self as messages, InsertMessage, MessageRow};
 use crate::background_jobs::project::{authority, groups, queue, store};
 use crate::background_jobs::robot::{self, model};
-use crate::state::AppState;
+use crate::project_activity_comments::ReplyRoute;
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn enqueue_root(
-    state: &AppState,
+    state: &QueueContext,
+    task_store: &Arc<dyn TaskStore>,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
     user_id: i64,
     project_id: &str,
     task_id: &str,
@@ -45,6 +54,7 @@ pub(super) async fn enqueue_root(
         .unwrap_or_default();
     let human_request_id = human_request.and_then(Value::as_str);
     let mut new_response = false;
+    let mut resumed = None;
     let result = state.mysql.with_transaction(async |tx| {
         let Some(issue) = store::locked(tx, "task", task_id).await? else {
             return Ok(Err(ack_error("SCOPE_NOT_FOUND", "The project issue is unavailable")));
@@ -60,7 +70,8 @@ pub(super) async fn enqueue_root(
         let Some(ref trigger) = messages::lock_comment_trigger(tx, project_id, task_id, trigger_id, user_id).await? else {
             return Ok(Err(ack_error("SCOPE_NOT_FOUND", "The saved comment was not found")));
         };
-        if trigger.metadata()["execution_dispatch"] == "comment_only" {
+        let metadata = trigger.metadata();
+        if metadata["execution_dispatch"] == "comment_only" {
             return Ok(Ok(None));
         }
         let existing: Option<MessageRow> = tx.fetch_optional(
@@ -72,6 +83,9 @@ pub(super) async fn enqueue_root(
         if let Some(row) = existing {
             return Ok(Ok(Some(messages::receipt_for_row_on(tx, user_id, row).await?)));
         }
+        let mentioned: BTreeSet<&str> = metadata["mentions"].as_array().into_iter().flatten()
+            .filter(|mention| mention["type"] == "agent")
+            .filter_map(|mention| mention["id"].as_str()).collect();
         let mut original = None;
         if !trigger.reply_to_message_id.is_empty() {
             let root = if trigger.thread_root_message_id.is_empty() {
@@ -100,6 +114,21 @@ pub(super) async fn enqueue_root(
             ).await?;
             if let Some(bound) = bound {
                 if bound.metadata()["externalInvocation"] == true && human_request_id.is_none() {
+                    // Only an explicit mention on this agent's own A2A reply
+                    // can send a follow-up. Ordinary discussion stays local.
+                    if bound.metadata()["a2a"].is_object() && !mentioned.is_empty() {
+                        if mentioned.len() != 1 || !mentioned.contains(bound.agent_id.as_str()) || !attachment_ids.is_empty() {
+                            return Ok(Err(ack_error("INVALID_MESSAGE", "Mention the original A2A agent with a text reply")));
+                        }
+                        let Some(id) = crate::external_agents::resume(tx, &bound, trigger, user_id).await? else {
+                            return Ok(Err(ack_error("INVALID_MESSAGE", "A2A task is unavailable or no longer waiting for this reply")));
+                        };
+                        if bound.status == "pending" {
+                            resumed = Some(bound.id);
+                        }
+                        new_response = true;
+                        return Ok(Ok(Some(messages::message_receipt_on(tx, user_id, id).await?)));
+                    }
                     mark_comment_only(tx, trigger.id).await?;
                     return Ok(Ok(None));
                 }
@@ -112,7 +141,10 @@ pub(super) async fn enqueue_root(
                         metadata["collaboration_public_reply"] == true
                         || metadata["activity_type"] == "manager_status_comment"
                     ));
-                let manager_execution = if let Some(task) = manager_task {
+                let manager_execution = if let (Some(task), Some(id)) = (manager_task,metadata["manager_dispatch_execution_id"].as_i64()) {
+                    bound.runtime_task_id = task.to_owned();
+                    Some(id)
+                } else if let Some(task) = manager_task {
                     let project_id = trigger.project_id.parse().map_err(|_| MysqlError::InvalidQuery {
                         reason: "Invalid project identifier".to_owned(),
                     })?;
@@ -150,11 +182,14 @@ pub(super) async fn enqueue_root(
                 } else if let Some((id, _)) = member.as_ref() {
                     load_execution(tx, trigger, *id).await?
                 } else {
-                    bound_execution(state, tx, trigger, &bound).await?
+                    bound_execution(&state.mysql, task_store, tx, trigger, &bound).await?
                 };
                 let Some(execution) = execution else {
                     return Ok(Err(execution_failed()));
                 };
+                if manager_task.is_some() && metadata["manager_dispatch_execution_id"].is_i64() {
+                    bound.runtime_device_id.clone_from(&execution.runtime_device_id);
+                }
                 original = Some((bound, execution, member.map(|(_, assignment)| assignment)));
             }
         }
@@ -175,15 +210,16 @@ pub(super) async fn enqueue_root(
             assigner = authority;
             human_update = metadata;
         }
-        let metadata = trigger.metadata();
-        let mentioned: BTreeSet<&str> = metadata["mentions"].as_array().into_iter().flatten()
-            .filter(|mention| mention["type"] == "agent")
-            .filter_map(|mention| mention["id"].as_str()).collect();
         if original.is_none() && mentioned.len() > 1 {
             return Ok(Err(ack_error("INVALID_MESSAGE", "A comment can start one agent session")));
         }
+        let target = mentioned.first().copied().unwrap_or(&issue.assignee_agent_id);
+        let manager = if trigger.reply_to_message_id.is_empty() && human_request_id.is_none()
+            && !matches!(issue.status.as_str(), "completed" | "cancelled") {
+            manager::active(tx, &issue, target).await?
+        } else { None };
         let agent_id = original.as_ref().map(|(bound, _, _)| bound.agent_id.as_str())
-            .unwrap_or_else(|| mentioned.first().copied().unwrap_or(&issue.assignee_agent_id));
+            .or_else(|| manager.as_ref().map(|session| session.row.agent_id.as_str())).unwrap_or(target);
         if agent_id.is_empty() {
             if original.is_some() {
                 return Ok(Err(execution_failed()));
@@ -197,6 +233,9 @@ pub(super) async fn enqueue_root(
         if config["runtime"] == "external" {
             if original.is_some() || mentioned.first().copied() != Some(agent_id) {
                 return Ok(Err(ack_error("INVALID_MESSAGE", "Mention the external agent to start a new invocation")));
+            }
+            if config["external_transport"] == "a2a" && !attachment_ids.is_empty() {
+                return Ok(Err(ack_error("INVALID_MESSAGE", "This A2A service accepts text only")));
             }
             let id = crate::external_agents::enqueue(tx, &agent, trigger, user_id).await?;
             new_response = true;
@@ -215,22 +254,53 @@ pub(super) async fn enqueue_root(
         });
         let mut assignment = json!({"environment": environment, "execution_device_id": agent.device_id});
         let mut name = if agent.title.is_empty() { &agent.name } else { &agent.title };
-        if let Some((bound, original, member)) = &original {
-            let group_context = original.context();
-            let group = group_context["dispatch_kind"] == "collaboration_group";
-            if group && !groups::current_dispatch(&issue.metadata.0, &group_context) {
+        let mut route = ReplyRoute::Ordinary;
+        let bound = original.as_ref().map(|(message, _, _)| message);
+        let member = original.as_ref().and_then(|(_, _, member)| member.as_ref());
+        let reply = original.as_ref().map(|(message, row, _)| {
+            (row, message.runtime_task_id.as_str(), row.intent())
+        });
+        let continuation = reply.as_ref().map(|(row, task, intent)| (*row, *task, intent))
+            .or_else(|| manager.as_ref().map(|session| (&session.row, session.task.as_str(), &session.intent)));
+        if let Some((original, task, intent)) = continuation {
+            let selection = wegent_project_coordination::project_execution::runtime_selection(intent);
+            let group_context = &intent["origin_context"];
+            if let Some(meta) = bound.and_then(|b| b.metadata.as_ref()).map(|m| &m.0)
+                && meta["manager_dispatch_execution_id"].is_i64()
+                && (selection["executor_kind"] != "collaboration_group_dispatch"
+                    || group_context["dispatch_id"] != meta["dispatch_id"]
+                    || group_context["manager_agent_id"] != agent_id
+                    || original.runtime_device_id.is_empty())
+            {
                 return Ok(Err(execution_failed()));
+            }
+            let group = group_context["dispatch_kind"] == "collaboration_group";
+            if group && !groups::current_dispatch(&issue.metadata.0, group_context) {
+                return Ok(Err(execution_failed()));
+            }
+            if let Some(bound) = bound && group && human_request_id.is_none() {
+                route = ReplyRoute::resolve(tx, original, group_context, bound, trigger, user_id).await?;
+                if matches!(route, ReplyRoute::Discussion) {
+                    mark_comment_only(tx, trigger.id).await?;
+                    return Ok(Ok(None));
+                }
             }
             let mut checked = original.clone();
             checked.assigner_user_id = assigner;
-            if !robot::authority::authorized_on(state, &mut &mut *tx, &checked, Some(&issue))
+            if !robot::authority::authorized_on(state.resource_lookup(), tx, &checked, &issue)
                 .await.map_err(database_error)?
             {
                 return Ok(Err(ack_error("SCOPE_FORBIDDEN", "Comment execution authorization is revoked")));
             }
-            if group && human_request_id.is_none() {
-                match guide_active_comment(state, tx, trigger, bound, original, &attachments).await? {
+            // A manager answer needs a signed queue turn even if the asking
+            // turn is still streaming. A steer alone cannot resume dispatch.
+            if let Some(bound) = bound && group && human_request_id.is_none() && !matches!(route, ReplyRoute::Manager(_)) {
+                let guidance = guide_active_comment(state, socketio_rpc, tx, trigger, bound, original, &attachments).await?;
+                match guidance {
                     Ok(Some(id)) => {
+                        if let ReplyRoute::Member(pending) = route {
+                            pending.answered(tx, None).await?;
+                        }
                         new_response = true;
                         return Ok(Ok(Some(messages::message_receipt_on(tx, user_id, id).await?)));
                     }
@@ -242,29 +312,30 @@ pub(super) async fn enqueue_root(
             if !original.execution_environment.is_empty() {
                 environment = &original.execution_environment;
             }
-            name = &bound.sender_name;
+            if let Some(bound) = bound { name = &bound.sender_name; }
             if group {
                 let mut inherited = group_context.as_object().cloned().unwrap_or_default();
                 inherited.remove("human_request_id");
                 inherited.extend(context.as_object().cloned().unwrap_or_default());
+                wegent_project_coordination::project_execution::progress::reset_output(&mut inherited);
                 context = Value::Object(inherited);
                 if context["collaboration_dispatch_execution_id"].is_null()
-                    && original.selection()["executor_kind"] == "collaboration_group_dispatch"
+                    && selection["executor_kind"] == "collaboration_group_dispatch"
                 {
                     context["collaboration_dispatch_execution_id"] = json!(original.id);
                 }
             }
             context["runtime_subject_user_id"] = json!(owner);
-            context["comment_continue_task_id"] = json!(bound.runtime_task_id);
+            context["comment_continue_task_id"] = json!(task);
             if let Some(id) = human_request_id {
                 context["human_request_id"] = json!(id);
                 context["runner_selection"] = json!({});
             }
             let mut continuation = json!({
                 "execution_id": original.id,
-                "runtime_task_id": bound.runtime_task_id,
+                "runtime_task_id": task,
             });
-            if let Some(member) = member {
+            if let (Some(member), Some(bound)) = (member, bound) {
                 let metadata = bound.metadata();
                 context["collaboration_dispatch_execution_id"] = json!(original.id);
                 context["dispatch_role"] = json!("member");
@@ -275,7 +346,7 @@ pub(super) async fn enqueue_root(
                     "owner_user_id": owner,
                     "runtime_device_id": bound.runtime_device_id,
                     "runtime_task_id": bound.runtime_task_id,
-                    "runtime_selection": {"runner_routing": original.selection()["group_runner_requirements"][agent_id]},
+                    "runtime_selection": {"runner_routing": selection["group_runner_requirements"][agent_id]},
                     "compile_member_profile": true,
                 });
             }
@@ -285,6 +356,10 @@ pub(super) async fn enqueue_root(
                 "continuation": continuation,
             });
         }
+        if let ReplyRoute::Manager(answer) = &route {
+            context["manager_question_root_id"] = json!(answer.root);
+        }
+        wegent_project_coordination::project_execution::dispatch::reference_reply(&mut context);
         let plan = queue::Admission {
             owner, assigner, agent_id: agent_id.to_owned(), team_id: 0,
             environment: environment.to_owned(), device_id: String::new(), context,
@@ -293,6 +368,13 @@ pub(super) async fn enqueue_root(
         };
         let scope = format!("comment:{}", trigger.message_id);
         let execution = queue::enqueue_intent_on(tx, &issue, None, queue::IntentScope::Reusable(&scope), &plan).await?;
+        if let Some(session) = &manager {
+            // A new discussion supersedes earlier waits, never a pending answer.
+            tx.execute("UPDATE project_chat_messages SET metadata=JSON_SET(metadata,'$.comment_wait',
+                JSON_OBJECT('execution',CAST(? AS SIGNED),'batch',metadata->'$.last_batch')) WHERE id=?",
+                (execution.id,session.root_id)).await?;
+        }
+        route.enqueued(tx, trigger.id, execution.id).await?;
         let message_id = messages::uuid4();
         let mut response_metadata = json!({"execution_id":execution.id,"run_status":execution.status});
         if let Some(id) = human_request_id {
@@ -322,6 +404,9 @@ pub(super) async fn enqueue_root(
     let Some((row, view)) = result else {
         return Ok((Vec::new(), false));
     };
+    if let Some(id) = resumed {
+        crate::external_agents::publish(&state.mysql, state.redis.as_ref(), id).await;
+    }
     if new_response && row.metadata()["externalInvocation"] == true {
         use crate::external_agents::socket::{NAMESPACE, WORK_AVAILABLE, room};
         let room = room(&row.agent_id);
@@ -334,7 +419,7 @@ pub(super) async fn enqueue_root(
         )
         .await;
         crate::socketio::device_lifecycle::publish_room_event(
-            state,
+            state.redis.as_ref(),
             WORK_AVAILABLE,
             &json!({}),
             NAMESPACE,
@@ -367,7 +452,8 @@ async fn mark_comment_only(tx: &mut impl MysqlTransaction, id: i64) -> Result<()
 }
 
 async fn guide_active_comment(
-    state: &AppState,
+    state: &QueueContext,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
     tx: &mut impl MysqlTransaction,
     trigger: &MessageRow,
     bound: &MessageRow,
@@ -393,7 +479,7 @@ async fn guide_active_comment(
         return Ok(Ok(None));
     }
     let result = wegent_runtime_work::call_owned_runtime(
-        &crate::runtime_work::request_services(state), execution.executor_owner_user_id, &bound.runtime_device_id,
+        &crate::runtime_work::request_services(&state.mysql, state.redis.as_ref(), &state.auth, socketio_rpc, state.socketio_redis.as_ref()), execution.executor_owner_user_id, &bound.runtime_device_id,
         "runtime.tasks.guidance",
         json!({
             "taskId": bound.runtime_task_id,
@@ -611,7 +697,8 @@ fn claim_human_reply(
 }
 
 async fn bound_execution(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     tx: &mut brz_mysql::MysqlTransactionService,
     trigger: &MessageRow,
     bound: &MessageRow,
@@ -640,7 +727,9 @@ async fn bound_execution(
         return Ok(Some(execution));
     }
     if execution.execution_environment == "wegent" {
-        return if robot::managed::source_matches(state, &execution, &bound.metadata()).await? {
+        return if robot::managed::source_matches(mysql, task_store, &execution, &bound.metadata())
+            .await?
+        {
             Ok(Some(execution))
         } else {
             Ok(None)

@@ -6,6 +6,7 @@ import { deliveryUpdateForm } from '@wegent/collaboration'
 import { getClientRequestCache, withRequestDeadline } from '@wegent/chat-core/request-cache'
 import { createIssueTaskBindingApi } from '@wegent/chat-core/issue-task-binding-api'
 import { ApiError, type HttpClient } from './http'
+import { unlinkCloudTask } from './cloudTaskUnlink'
 import type { ProjectChatAgent } from './projectChatAgents'
 import type { ProjectChatWorkspaceBindingInput } from './projectChatAgents'
 import type { CollaborationIssue } from '@wegent/collaboration'
@@ -124,6 +125,7 @@ export interface DeliveryFinalizeInput {
 }
 
 export interface CloudLoopItem {
+  related_issues?: CollaborationIssue['related_issues']
   resource_participants?: CollaborationIssue['resource_participants']
   human_requests?: CollaborationIssue['human_requests']
   milestone_id?: string | null
@@ -857,6 +859,8 @@ export function createDeliveryApi(client: HttpClient) {
     listLoopItems(
       projectId: CloudProjectIdInput,
       filters?: {
+        hierarchy?: boolean
+        signal?: AbortSignal
         assigneeType?: 'user' | 'agent' | 'team'
         assigneeId?: string | number
         executionState?: string
@@ -868,8 +872,12 @@ export function createDeliveryApi(client: HttpClient) {
         query.set('assignee_id', String(filters.assigneeId))
       }
       if (filters?.executionState) query.set('execution_state', filters.executionState)
+      if (filters?.hierarchy) query.set('hierarchy', 'true')
       const suffix = query.toString() ? `?${query.toString()}` : ''
-      return client.get(`/v1/cloud-projects/${projectId}/loop-items${suffix}`)
+      return client.get(
+        `/v1/cloud-projects/${projectId}/loop-items${suffix}`,
+        ...cancellation(filters?.signal)
+      )
     },
     listLoopItemsPage(
       projectId: CloudProjectIdInput,
@@ -1308,8 +1316,11 @@ export function createDeliveryApi(client: HttpClient) {
         return { item }
       })
     },
-    unbindCloudContext(task: RuntimeTaskAddress): Promise<void> {
-      return client.delete('/v1/runtime-tasks/cloud-context', task)
+    async unbindCloudContext(
+      task: RuntimeTaskAddress,
+      issue?: { projectId: string; itemId: string }
+    ): Promise<string | null | void> {
+      return unlinkCloudTask(client, task, issue)
     },
     listCloudProjectMembers(projectId: CloudProjectIdInput): Promise<CloudProjectMember[]> {
       return client.get(`/v1/cloud-projects/${projectId}/members`)

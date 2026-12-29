@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GitAccessCode } from '@wegent/chat-core/git-access'
 import { createCollaborationTranslator } from '../i18n'
 import {
@@ -9,18 +9,7 @@ import {
   GitAccountConfigurationProvider,
 } from './GitAccountConfiguration'
 
-let root: Root
-let container: HTMLDivElement
-beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
-})
+const view = setupTestRoot()
 
 const openUrl = vi.fn()
 function render({
@@ -39,7 +28,7 @@ function render({
   appearance?: 'button' | 'text'
 } = {}) {
   act(() => {
-    root.render(
+    view.root.render(
       <GitAccountConfigurationProvider value={configured ? { baseUrl, openUrl } : null}>
         <GitAccountConfigurationButton
           failure={{ code, domain, message: 'Git failed' }}
@@ -53,7 +42,7 @@ function render({
   })
 }
 function button() {
-  return container.querySelector<HTMLButtonElement>('[data-testid="configure-git"]')
+  return view.container.querySelector<HTMLButtonElement>('[data-testid="configure-git"]')
 }
 
 describe('Git account configuration action', () => {
@@ -159,12 +148,12 @@ describe('Git account configuration action', () => {
       else openUrl.mockResolvedValueOnce(result)
       render()
       await act(async () => button()!.click())
-      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
         '无法打开配置页面，请重试。'
       )
       openUrl.mockResolvedValueOnce(true)
       await act(async () => button()!.click())
-      expect(container.querySelector('[role="alert"]')).toBeNull()
+      expect(view.container.querySelector('[role="alert"]')).toBeNull()
     }
   )
 
@@ -173,6 +162,6 @@ describe('Git account configuration action', () => {
     render()
     await act(async () => button()!.click())
     render({ domain: 'new.example:443' })
-    expect(container.querySelector('[role="alert"]')).toBeNull()
+    expect(view.container.querySelector('[role="alert"]')).toBeNull()
   })
 })

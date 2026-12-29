@@ -1,3 +1,4 @@
+import { openSidebarTools, closeSidebarTools } from './sidebar-tools.mjs'
 import {
   runtimeProjectUiId,
   standaloneRuntimeProjectKey,
@@ -565,9 +566,11 @@ async function waitForGitCloneProject(control, previousProjectRows, targetPath, 
 }
 
 async function verifyPluginWorkspacePublication({ cloudEnvironment, control, workspacePath }) {
+  await openSidebarTools(control)
   await control.command('waitFor', '[data-testid="sidebar-cloud-connection-button"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  await closeSidebarTools(control)
   let restoredBackendUrl = ''
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const rawConnection = await control.command('getLocalStorageItem', 'body', {
@@ -815,6 +818,34 @@ async function verifyPluginWorkspacePublication({ cloudEnvironment, control, wor
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await captureVerificationScreenshot(control, 'cloud-plugin-publication-submitted.png')
+
+  // A direct CLI edit also only shares the cloud release. A newer workspace
+  // remains a draft and must never be reported as the recipient's release.
+  const pluginId = Number(publishedRow.split('-').at(-1))
+  const sourceUrl = `${cloudEnvironment.backendUrl}/api/plugins/marketplace/${pluginId}`
+  const headers = { Authorization: `Bearer ${cloudEnvironment.authToken}` }
+  const before = await fetchJson(sourceUrl, { headers })
+  const access = await fetchJson(`${sourceUrl}/access`, { headers })
+  const manifestPath = join(pluginRoot, '.codex-plugin', 'plugin.json')
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+  await writeFile(manifestPath, JSON.stringify({ ...manifest, version: '2.0.0' }), 'utf8')
+  const shared = await cloudEnvironment.publishPluginWorkspace(pluginRoot, taskWorkspace, taskId, {
+    intent: 'restricted',
+    sourcePluginId: pluginId,
+    expectedAccessRevision: access.accessRevision,
+    targets: [{ entityType: 'user', entityId: String(recipient.id) }],
+  })
+  assert.equal(shared.status, 'ready')
+  assert.equal(shared.version, '2.0.0')
+  assert.equal(shared.submissionId, undefined)
+  const after = await fetchJson(sourceUrl, { headers })
+  assert.equal(after.latestReleaseId, before.latestReleaseId)
+  assert.equal(after.version, '1.0.0')
+  const audience = await fetchJson(`${sourceUrl}/access`, { headers })
+  assert.deepEqual(
+    audience.targets.map(target => target.entityId),
+    [String(recipient.id)]
+  )
 }
 
 async function verifyCloudCheckpoint({
@@ -1888,14 +1919,6 @@ async function verifyCloudCheckpoint({
           const device = await environment.device(CLOUD_DEVICE_ID)
           assert.ok(device && device.device_type === 'cloud' && device.status === 'online')
           return device
-        },
-        async verifyCurrentTask() {
-          const snapshot = await waitForWorkbenchDebugState(
-            control,
-            value => currentRuntimeTaskFromDebugSnapshot(value)?.deviceId === CLOUD_DEVICE_ID,
-            'The platform task did not open on the selected cloud Executor'
-          )
-          return currentRuntimeTaskFromDebugSnapshot(snapshot)
         },
       })
       platform.setCloudEnvironment(cloudEnvironment)

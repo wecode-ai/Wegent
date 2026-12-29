@@ -1,4 +1,5 @@
 import { requireValue, type Definition, type Source } from './contract'
+import { checkPost } from './browserPost'
 
 const reserved = new Set(['__proto__', 'prototype', 'constructor'])
 export function record(value: unknown): value is Record<string, unknown> {
@@ -149,10 +150,20 @@ export function definition(value: unknown): Definition {
     endpoint(value.program.url, 'read')
   }
   unique(value.sources, checkSource)
+  let sources: Map<string, Source> | undefined
   unique(value.actions, row => {
     requireValue(record(row))
     name(row.id)
-    endpoint(row.url, 'write')
+    if (row.kind === 'browserPost') {
+      requireValue(typeof value.program === 'string')
+      sources ??= new Map(
+        (value.sources as Source[] | undefined)?.map(source => [source.id, source])
+      )
+      checkPost(row, sources)
+    } else {
+      requireValue(row.kind === undefined)
+      endpoint(row.url, 'write')
+    }
     requireValue(row.review === undefined || row.review === 'required')
   })
   if (value.collections !== undefined) names(value.collections)

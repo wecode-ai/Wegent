@@ -32,7 +32,7 @@ import { getApiBaseUrl } from '@/lib/runtime-config'
 
 export interface WebWorkspaceHttpClient {
   getCacheScope?(): unknown
-  get<T>(endpoint: string, options?: { cache?: RequestCache }): Promise<T>
+  get<T>(endpoint: string, options?: { cache?: RequestCache; signal?: AbortSignal }): Promise<T>
   post<T>(endpoint: string, data?: unknown): Promise<T>
   postForm<T>(endpoint: string, data: FormData): Promise<T>
   put<T>(endpoint: string, data?: unknown): Promise<T>
@@ -630,17 +630,6 @@ export function createWebSharedWorkspaceApi(
     },
     issues: {
       ...sharedHttpApi.issues,
-      async list(projectId, filters) {
-        const query = new URLSearchParams()
-        if (filters?.assigneeType) query.set('assignee_type', filters.assigneeType)
-        if (filters?.assigneeId != null) query.set('assignee_id', String(filters.assigneeId))
-        if (filters?.executionState) query.set('execution_state', filters.executionState)
-        const suffix = query.size ? `?${query.toString()}` : ''
-        const response = await client.get<{ items: CollaborationIssue[] }>(
-          `/v1/cloud-projects/${encoded(projectId)}/loop-items${suffix}`
-        )
-        return response.items
-      },
       async listPage(projectId, input) {
         const query = new URLSearchParams({
           status: input.status,

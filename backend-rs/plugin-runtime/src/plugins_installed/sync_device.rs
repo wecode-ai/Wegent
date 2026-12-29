@@ -39,7 +39,7 @@ use super::EPOCH;
 use super::auth;
 use super::catalog_reconcile::reconcile_installed_catalog_refs;
 use super::desired_capabilities::{BuildError, capability_snapshot};
-use super::online_route::{OnlineRoute, OnlineRouteResolution, resolve_online_route};
+use super::online_route::{Destination, OnlineRoute, OnlineRouteResolution};
 use super::plugin_sync_protocol::{
     WRITE_BUDGET, load_versioned_registration_payload, register_plugin_snapshot_intent,
     supports_plugin_sync_v2, validate_plugin_ack,
@@ -86,27 +86,9 @@ struct DesiredInstalledKind {
     json: Value,
 }
 
-/// POST /api/plugins/installed/sync-device: push the account's desired plugins
-/// to one device (source `sync_installed_plugins_to_device`).
-#[brz_http_server::post("/api/plugins/installed/sync-device")]
-async fn sync_installed_plugins_to_device(
-    #[inject(state)] state: &PluginState,
-    #[auth] actor: auth::SyncDeviceUser,
-    #[header("x-request-id")] request_id: Option<&str>,
-    device_id: Option<String>,
-    reconcile: Option<String>,
-) -> Result<Value, FastApiError> {
-    let flag = auth::reconcile_flag(reconcile.as_deref());
-    let device_id = sync_query(device_id.as_deref(), flag);
-    match flag {
-        Ok(true) => reconcile_device_plugins(state, &actor, device_id, request_id).await,
-        Ok(false) => {
-            let user_id = request_session_user(state, &actor.user_name).await?;
-            sync_device(state, user_id, device_id?).await
-        }
-        Err(_) => Err(device_id.expect_err("invalid reconcile flag")),
-    }
-}
+#[path = "sync_device_http.rs"]
+mod http;
+pub(super) use http::source;
 
 pub(super) fn sync_query<'a>(
     device_id: Option<&'a str>,
@@ -300,28 +282,25 @@ pub(super) async fn sync_latest_device_capabilities(
     user_id: i64,
     device_id: &str,
 ) -> Result<SyncResult, FastApiError> {
-    sync_latest_on_route(state, user_id, device_id, false).await
+    sync_latest_on_route(state, user_id, device_id, Destination::Current).await
 }
 
 pub(super) async fn sync_latest_on_route(
     state: &PluginState,
     user_id: i64,
     device_id: &str,
-    persisted: bool,
+    destination: Destination<'_>,
 ) -> Result<SyncResult, FastApiError> {
     // Reuse the protocol route read to pin the snapshot to its owned Device.
     // Runtime aliases can differ from the canonical name before the first receipt.
-    let (versioned, binding) = match if persisted {
-        super::online_route::resolve_persisted_route(state, user_id, device_id).await?
-    } else {
-        resolve_online_route(state, user_id, device_id).await?
-    } {
+    let (versioned, binding) = match destination.resolve(state, user_id, device_id).await? {
         OnlineRouteResolution::Ready(route) => (
             supports_plugin_sync_v2(route.online.get("runtime_features")),
             Some(route.binding),
         ),
         OnlineRouteResolution::Unavailable(_) => (false, None),
     };
+    let persisted = destination != Destination::Current;
     let snapshot_device_id = binding
         .as_ref()
         .map_or(device_id, |binding| binding.canonical_id());
@@ -356,7 +335,7 @@ pub(super) async fn sync_latest_on_route(
             None,
             SYNC_TIMEOUT_SECONDS,
             binding.as_ref(),
-            persisted,
+            destination,
         )
         .await?;
         if !result.acknowledged {
@@ -466,7 +445,11 @@ pub(crate) async fn sync_device_payload(
         live_socket_id,
         timeout,
         expected_binding,
-        payload["scope"] == "plugin_delta",
+        if payload["scope"] == "plugin_delta" {
+            Destination::Persisted
+        } else {
+            Destination::Current
+        },
     )
     .await
 }
@@ -480,16 +463,12 @@ pub(super) async fn sync_routed_payload(
     live_socket_id: Option<&str>,
     timeout: std::time::Duration,
     expected_binding: Option<&crate::device_identity::DeviceBinding>,
-    persisted: bool,
+    destination: Destination<'_>,
 ) -> Result<SyncResult, FastApiError> {
     // `snapshot = payload if "plugins" in payload else None`: the versioned
     // recorder needs the dispatched desired state for every outcome.
     let snapshot = payload.get("plugins").is_some().then(|| payload.clone());
-    let resolution = if persisted {
-        super::online_route::resolve_persisted_route(state, user_id, device_id).await?
-    } else {
-        resolve_online_route(state, user_id, device_id).await?
-    };
+    let resolution = destination.resolve(state, user_id, device_id).await?;
     let route = match resolution {
         OnlineRouteResolution::Ready(route) => route,
         OnlineRouteResolution::Unavailable(reason) => {
@@ -579,6 +558,7 @@ pub(super) async fn sync_routed_payload(
         socket_id,
         Some((socket_id, call.id())),
     );
+    tracing::info!(source = source(), retry = false, "plugin_sync_rpc_publish");
     if let Err(error) = redis
         .publish(crate::socketio_emit::SOCKETIO_CHANNEL, message)
         .await
@@ -594,13 +574,22 @@ pub(super) async fn sync_routed_payload(
     // `call_capability_sync`: the acknowledgement is awaited while a 1-second
     // route check watches for a reconnect, and a confirmed reconnect
     // re-dispatches the same payload under the total deadline.
+    let ack_started = Instant::now();
     let outcome =
         await_acknowledgement(state, user_id, &route, call, timeout, &dispatch, versioned).await;
+    tracing::info!(
+        source = source(),
+        ack_elapsed_ms = ack_started.elapsed().as_millis() as u64,
+        received = outcome.is_ok(),
+        "plugin_sync_rpc_ack"
+    );
     match outcome {
         Ok(args) => {
             let ack = ack_argument(&args);
-            if versioned && let Some(error) = validate_plugin_ack(payload, ack) {
-                return Ok(snapshot_failure(device_id, &snapshot, error).with_binding(binding));
+            if versioned
+                && let Some(failure) = versioned_ack_failure(device_id, &snapshot, payload, ack)
+            {
+                return Ok(failure.with_binding(binding));
             }
             let mut result = SyncResult::from_ack(device_id, ack);
             result.desired_plugin_snapshot = snapshot;
@@ -611,6 +600,18 @@ pub(super) async fn sync_routed_payload(
             Ok(snapshot_failure(device_id, &snapshot, error_text(&error)).with_binding(binding))
         }
     }
+}
+
+fn versioned_ack_failure(
+    device_id: &str,
+    snapshot: &Option<Value>,
+    payload: &Value,
+    ack: &Value,
+) -> Option<SyncResult> {
+    let error = validate_plugin_ack(payload, ack)?;
+    let mut failure = snapshot_failure(device_id, snapshot, error);
+    failure.versioned_rejection = super::plugin_sync_protocol::versioned_rejection(ack).is_some();
+    Some(failure)
 }
 
 /// Source `plugin_device_installation_service.ensure_pending_for_device`.
@@ -740,7 +741,7 @@ use sync_device_ack::{MAX_ROUTE_CHANGES, ROUTE_CHECK_INTERVAL, route_changed};
 use sync_device_ack::{await_acknowledgement, error_text, snapshot_failure};
 #[cfg(test)]
 pub(super) use sync_device_reconcile::load_plugins_payload;
-use sync_device_reconcile::reconcile_device_plugins;
+pub(super) use sync_device_reconcile::reconcile_device_plugins;
 #[cfg(test)]
 use sync_device_reconcile::reconciliation_failure_detail;
 

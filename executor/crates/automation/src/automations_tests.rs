@@ -284,12 +284,67 @@ fn recurring_calendar_intake_keeps_new_occurrences_while_earlier_events_are_pend
 }
 
 #[test]
+fn memory_evaluation_recovery_rotates_past_unacknowledged_runs() {
+    let root = tempdir().unwrap();
+    let store = AutomationStore::new(root.path().join("automations.json"));
+    let review = store.create(memory_review(7, "cloud").unwrap()).unwrap();
+    for _ in 0..2 {
+        let (_, run) = store.start_manual_run(&review.id).unwrap();
+        store
+            .settle_coordinated_run_with_evaluation(
+                &run.id,
+                AutomationRunStatus::Succeeded,
+                None,
+                None,
+                true,
+            )
+            .unwrap();
+    }
+    let first = store.next_pending_memory_evaluation(7).unwrap().unwrap();
+    let second = store.next_pending_memory_evaluation(7).unwrap().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(
+        store.next_pending_memory_evaluation(7).unwrap(),
+        Some(first)
+    );
+    assert_eq!(store.pending_memory_evaluation_ids(7).unwrap().len(), 2);
+}
+
+#[test]
+fn remote_memory_review_resumes_one_window_at_a_time_after_restart() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("automations.json");
+    let store = AutomationStore::new(path.clone());
+    let review = store.create(memory_review(7, "cloud").unwrap()).unwrap();
+    let first = store
+        .due(review.next_run_at.unwrap())
+        .unwrap()
+        .pop()
+        .unwrap()
+        .1;
+    let next = store.get(&review.id).unwrap().next_run_at.unwrap();
+    let second = store.due(next).unwrap().pop().unwrap().1;
+    drop(store);
+    let store = AutomationStore::new(path);
+    let calendar = store.for_assistant_calendar(7);
+    assert_eq!(calendar.next_memory_review().unwrap().id, first.id);
+    store
+        .settle_coordinated_run(&first.id, AutomationRunStatus::Succeeded, None, None)
+        .unwrap();
+    assert_eq!(calendar.next_memory_review().unwrap().id, second.id);
+    store.delete(&review.id).unwrap();
+    assert!(!store.memory_review_due(7).unwrap());
+}
+
+#[test]
 fn memory_evaluation_survives_settlement_restart_and_run_pruning() {
     let root = tempdir().unwrap();
     let path = root.path().join("automations.json");
     let store = AutomationStore::new(path.clone());
     let review = store.create(memory_review(7, "mac").unwrap()).unwrap();
     let (_, run) = store.start_manual_run(&review.id).unwrap();
+    assert!(store.memory_review_due(7).unwrap());
+    assert!(!store.memory_review_due(8).unwrap());
     let task = run.coordination.as_ref().unwrap().task_id.clone();
     let temporary = path.with_extension("json.tmp");
     fs::create_dir(&temporary).unwrap();
@@ -320,6 +375,11 @@ fn memory_evaluation_survives_settlement_restart_and_run_pruning() {
     drop(store);
 
     let reopened = AutomationStore::new(path.clone());
+    assert!(reopened.memory_review_due(7).unwrap());
+    assert!(reopened
+        .for_assistant_calendar(7)
+        .next_memory_review()
+        .is_none());
     assert_eq!(reopened.pending_memory_evaluation_users().unwrap(), [7]);
     assert!(reopened
         .pending_memory_evaluation_ids(8)
@@ -365,6 +425,7 @@ fn memory_evaluation_survives_settlement_restart_and_run_pruning() {
         .is_some());
     fs::remove_dir(&temporary).unwrap();
     reopened.finish_memory_evaluation(7, &run.id).unwrap();
+    assert!(!reopened.memory_review_due(7).unwrap());
     reopened
         .settle_coordinated_run_with_evaluation(
             &run.id,
@@ -648,6 +709,106 @@ fn update_fixture(store: &AutomationStore) -> Automation {
         "taskRequest":{"standInOwner":{"userId":7,"roleId":"@primary"},"standInCalendar":{}},
         "taskPayload":{}
     })).unwrap()).unwrap()
+}
+
+#[test]
+fn calendar_restart_skips_only_unclaimed_backlog_and_keeps_one_offline_catch_up() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("automations.json");
+    let store = AutomationStore::new(path.clone());
+    let first = update_fixture(&store).next_run_at.unwrap();
+    let runs: Vec<_> = (0..15)
+        .map(|day| {
+            store
+                .due(first + chrono::Duration::days(day))
+                .unwrap()
+                .pop()
+                .unwrap()
+                .1
+        })
+        .collect();
+    store.mark_running(&runs[0].id, "started".into()).unwrap();
+    drop(store);
+
+    let store = AutomationStore::new(path.clone());
+    let daily = store.get("daily").unwrap();
+    let now = runs.last().unwrap().created_at;
+    let admit = |run: &AutomationRun| {
+        store.allow_calendar_dispatch(&daily, run, now, |item| item.id == runs[1].id)
+    };
+    // A failed bulk write must leave the original queue discoverable.
+    let temp = path.with_extension("json.tmp");
+    fs::create_dir(&temp).unwrap();
+    // Receipt recovery must not depend on persisting the rest of the backlog.
+    assert!(admit(&runs[1]).unwrap());
+    assert!(admit(&runs[2]).is_err());
+    assert_eq!(
+        store.get_run(&runs[2].id).unwrap().status,
+        AutomationRunStatus::Pending
+    );
+    fs::remove_dir(temp).unwrap();
+    assert!(!admit(&runs[2]).unwrap());
+    assert!(admit(runs.last().unwrap()).unwrap());
+    drop(store);
+
+    let store = AutomationStore::new(path);
+    let status = |i: usize| store.get_run(&runs[i].id).unwrap().status;
+    assert_eq!(status(0), AutomationRunStatus::Running);
+    assert_eq!(status(1), AutomationRunStatus::Pending);
+    assert!((2..14).all(|i| status(i) == AutomationRunStatus::Skipped));
+    assert_eq!(status(14), AutomationRunStatus::Pending);
+    let delayed = now + chrono::Duration::days(3);
+    assert!(!store
+        .allow_calendar_dispatch(&daily, &runs[14], delayed, |item| item.id == runs[1].id)
+        .unwrap());
+    assert_eq!(status(1), AutomationRunStatus::Pending);
+    let (daily, catch_up) = store.due(delayed).unwrap().pop().unwrap();
+    assert!(catch_up.scheduled_for < delayed);
+    assert!(store
+        .allow_calendar_dispatch(&daily, &catch_up, delayed, |_| false)
+        .unwrap());
+    assert!(store.due(delayed).unwrap().is_empty());
+}
+
+#[test]
+fn calendar_discovery_keeps_cancellation_final_and_preserves_history_windows() {
+    let root = tempdir().unwrap();
+    let store = AutomationStore::new(root.path().join("automations.json"));
+    let daily = update_fixture(&store);
+    for id in ["hourly", "history"] {
+        let mut item = daily.clone();
+        item.id = id.into();
+        item.schedule = AutomationSchedule::Interval {
+            value: 1,
+            unit: IntervalUnit::Hours,
+        };
+        if id == "history" {
+            item.task_request["standInCalendar"]["historyWindowHours"] = json!(1);
+        }
+        store.create(item).unwrap();
+    }
+    let first = daily.next_run_at.unwrap() + chrono::Duration::hours(2);
+    let second = first + chrono::Duration::days(1);
+    assert_eq!(store.due(first).unwrap().len(), 3);
+    for (_, run) in store.due(second).unwrap() {
+        store
+            .settle_coordinated_run(&run.id, AutomationRunStatus::Cancelled, None, None)
+            .unwrap();
+    }
+    let mut runs = store.list_matching_runs(|run| run.status == AutomationRunStatus::Pending);
+    store
+        .coalesce_calendar_runs(&mut runs, second, |_| false)
+        .unwrap();
+    assert_eq!(runs.len(), 3);
+    for run in runs {
+        let expected = if run.automation_id == "history" {
+            AutomationRunStatus::Pending
+        } else {
+            AutomationRunStatus::Skipped
+        };
+        assert_eq!(run.status, expected);
+        assert_eq!(store.get_run(&run.id).unwrap().status, expected);
+    }
 }
 
 #[test]

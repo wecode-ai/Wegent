@@ -143,6 +143,22 @@ pub(in crate::agents) fn is_managed_server(name: &str) -> bool {
     )
 }
 
+/// Host transports also include local capabilities outside the task grant policy.
+pub(crate) fn is_host_mcp_server(name: &str) -> bool {
+    is_managed_server(name)
+        || matches!(
+            name,
+            crate::browser_mcp::WEWORK_BROWSER_MCP_SERVER_NAME
+                | crate::computer_use_mcp::WEWORK_COMPUTER_USE_MCP_SERVER_NAME
+                | "wework_diagnostics"
+        )
+}
+
+pub(crate) fn validate_native_mcp_server(server: &Value) -> Result<(), String> {
+    crate::mcp_utils::validate_mcp_server_definition(server)?;
+    validation::validate(server)
+}
+
 pub(super) fn bind_transport_context(
     servers: &mut BTreeMap<String, Value>,
     request: &ExecutionRequest,
@@ -171,9 +187,13 @@ fn prepare_runtime(
     request: &ExecutionRequest,
     thread_config: &mut Map<String, Value>,
 ) -> Result<(), String> {
+    if servers.is_empty() {
+        return Ok(());
+    }
     let environment = bind_transport_context(servers, request, |_, _| true);
     let mut node_resolver = super::mcp_environment::WindowsElectronNodeResolver::default();
     let mut runtime = Map::new();
+    let approvals = crate::agents::CodexApprovalPolicy::resolve(request);
     retain_available_servers(
         servers,
         request,
@@ -182,14 +202,13 @@ fn prepare_runtime(
             let mut resolved = definition.clone();
             resolve_context(&mut resolved, &environment)?;
             resolved = native_definition(resolved)?;
-            crate::mcp_utils::validate_mcp_server_definition(&resolved)?;
-            validation::validate(&resolved)?;
+            validate_native_mcp_server(&resolved)?;
             node_resolver.apply(&mut resolved);
-            if crate::agents::codex::uses_assistant_tool_reviewer(request) {
-                resolved["default_tools_approval_mode"] = json!("prompt");
+            if let Some(mode) = approvals.mcp_server_mode(name) {
+                resolved["default_tools_approval_mode"] = json!(mode);
                 if let Some(tools) = resolved.get_mut("tools").and_then(Value::as_object_mut) {
                     for tool in tools.values_mut() {
-                        tool["approval_mode"] = json!("prompt");
+                        tool["approval_mode"] = json!(mode);
                     }
                 }
             }

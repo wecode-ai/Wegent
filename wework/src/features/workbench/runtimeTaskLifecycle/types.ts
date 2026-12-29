@@ -36,6 +36,7 @@ export interface RuntimeTaskLifecycleState {
   continuable: boolean
   unread: boolean
   expectedExecutorRunning: boolean | null
+  requestedMessageId?: string
 }
 
 export interface RuntimeTaskLifecycleDerivedState {
@@ -84,9 +85,9 @@ export type RuntimeTaskLifecycleEvent =
       address: RuntimeTaskAddress
       task: RuntimeTaskSummary
     }
-  | { type: 'send_requested'; workspaceCreationKind?: string }
-  | { type: 'send_accepted' }
-  | { type: 'send_queued'; queuePosition?: number | null }
+  | { type: 'send_requested'; workspaceCreationKind?: string; clientUserMessageId?: string }
+  | { type: 'send_accepted'; clientUserMessageId?: string }
+  | { type: 'send_queued'; queuePosition?: number | null; clientUserMessageId?: string }
   | { type: 'send_rejected' }
   | { type: 'pending_send_cancelled' }
   | { type: 'send_blocked_by_active_turn' }

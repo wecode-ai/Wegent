@@ -69,6 +69,8 @@ export async function prepareMarketplaceSmartApp(
   let preview: HarnessAppPreview
   try {
     const descriptor = await api.getDownload(item.id)
+    if (descriptor.smartAppId !== item.id || descriptor.releaseId !== item.latestReleaseId)
+      throw new Error('Marketplace release changed')
     preview = await harnessAppsApi.download(descriptor)
   } catch (error) {
     attempt.fail('download')
@@ -125,7 +127,10 @@ export async function installMarketplaceSmartApp(
   return installation
 }
 
-export async function importSmartAppPackage(path: string): Promise<HarnessAppInstallation> {
+export async function importSmartAppPackage(
+  path: string,
+  beforeInstall?: (preview: HarnessAppPreview) => Promise<void>
+): Promise<HarnessAppInstallation> {
   const attempt = beginOperation('smart_app.zip_import')
   let preview: HarnessAppPreview
   try {
@@ -144,7 +149,8 @@ export async function importSmartAppPackage(path: string): Promise<HarnessAppIns
 
   let installation: HarnessAppInstallation
   try {
-    installation = await harnessAppsApi.install(preview, null)
+    await beforeInstall?.(preview)
+    installation = await harnessAppsApi.install(preview, null, null, !!beforeInstall)
   } catch (error) {
     attempt.fail('install')
     throw error

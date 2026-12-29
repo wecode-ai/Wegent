@@ -144,6 +144,9 @@ fn datetime_literal(value: NaiveDateTime) -> String {
     value.format(pattern).to_string()
 }
 
+/// Keep message bodies and JSON results out of cleanup scans and lookback sorts.
+pub const EXECUTOR_COLUMNS: &str = "id, task_id, status, executor_name, executor_namespace, executor_deleted_at, updated_at, created_at";
+
 pub fn maintenance_statement(table: &str, scan: &MaintenanceScan) -> String {
     if let MaintenanceScan::CompletionCleanup { limit, .. } = scan {
         // Physical task/subtask shards share their suffix. A base table uses
@@ -176,19 +179,18 @@ pub fn maintenance_statement(table: &str, scan: &MaintenanceScan) -> String {
         MaintenanceScan::RuntimeExecutors => "executor_name IS NOT NULL AND executor_name != '' AND executor_deleted_at = false ORDER BY updated_at, id".to_owned(),
         MaintenanceScan::CompletionCleanup { limit, .. } => format!("id > ? AND role='ASSISTANT' AND status IN ('COMPLETED','FAILED','CANCELLED') AND executor_deleted_at=false ORDER BY id LIMIT {limit}"),
         MaintenanceScan::CleanupPrimary { last_id, cutoff, limit } => return format!(
-            "SELECT {} \nFROM {table} \nWHERE {table}.id > {last_id} AND {table}.created_at <= '{}' ORDER BY {table}.id ASC \n LIMIT {limit}",
-            subtask_projection(table), datetime_literal(*cutoff)
+            "SELECT {EXECUTOR_COLUMNS} \nFROM {table} \nWHERE {table}.id > {last_id} AND {table}.created_at <= '{}' ORDER BY {table}.id ASC \n LIMIT {limit}",
+            datetime_literal(*cutoff)
         ),
         MaintenanceScan::CleanupLookback { after, cutoff, limit } => return format!(
-            "SELECT {} \nFROM {table} \nWHERE {table}.status IN ('PENDING', 'COMPLETED', 'FAILED', 'CANCELLED') \
+            "SELECT {EXECUTOR_COLUMNS} \nFROM {table} \nWHERE {table}.status IN ('PENDING', 'COMPLETED', 'FAILED', 'CANCELLED') \
              AND {table}.created_at > '{}' AND {table}.created_at <= '{}' \
              AND {table}.executor_name IS NOT NULL AND {table}.executor_name != '' AND {table}.executor_deleted_at = false \
              ORDER BY {table}.created_at ASC, {table}.id ASC \n LIMIT {limit}",
-            subtask_projection(table), datetime_literal(*after), datetime_literal(*cutoff)
+            datetime_literal(*after), datetime_literal(*cutoff)
         ),
     };
-    let projection = "id, task_id, status, executor_name, executor_namespace, executor_deleted_at, updated_at, created_at";
-    format!("SELECT {projection} FROM `{table}` WHERE {condition}")
+    format!("SELECT {EXECUTOR_COLUMNS} FROM `{table}` WHERE {condition}")
 }
 
 /// Select only cleanup-owned terminal references, including sandbox-only rows.
@@ -251,23 +253,10 @@ pub fn order_scan(rows: &mut Vec<MysqlRow>, scan: &MaintenanceScan) -> MysqlResu
     };
     let mut keyed = Vec::with_capacity(rows.len());
     for row in rows.drain(..) {
-        let (id, time) = if matches!(
-            scan,
-            MaintenanceScan::CleanupPrimary { .. } | MaintenanceScan::CleanupLookback { .. }
-        ) {
-            use crate::task_store_statements::subtask_column_index;
-            let id = row.get_at::<i64>(subtask_column_index("id").unwrap())?;
-            let time = time_column
-                .map(|name| row.get_at::<NaiveDateTime>(subtask_column_index(name).unwrap()))
-                .transpose()?;
-            (id, time)
-        } else {
-            let id = row.get_required::<i64>("id")?;
-            let time = time_column
-                .map(|column| row.get_required::<NaiveDateTime>(column))
-                .transpose()?;
-            (id, time)
-        };
+        let id = row.get_required::<i64>("id")?;
+        let time = time_column
+            .map(|column| row.get_required::<NaiveDateTime>(column))
+            .transpose()?;
         keyed.push(((time, id), row));
     }
     keyed.sort_by_key(|(key, _)| *key);
@@ -687,7 +676,8 @@ mod tests {
                 limit: 2000,
             },
         );
-        assert!(sql.starts_with("SELECT subtasks.id AS subtasks_id"));
+        assert!(sql.starts_with("SELECT id, task_id, status,"));
+        assert!(!sql.contains("result"));
         assert!(sql.contains("subtasks.id > 7 AND subtasks.created_at <= '"));
         assert!(sql.ends_with("ORDER BY subtasks.id ASC \n LIMIT 2000"));
         assert!(!sql.contains("status IN"));
@@ -704,6 +694,8 @@ mod tests {
                 limit: 500,
             },
         );
+        assert!(!sql.contains("result"));
+        assert!(!sql.contains("prompt"));
         assert!(sql.contains("subtasks.created_at > '"));
         assert!(sql.contains("AND subtasks.created_at <= '"));
         assert!(sql.ends_with("ORDER BY subtasks.created_at ASC, subtasks.id ASC \n LIMIT 500"));

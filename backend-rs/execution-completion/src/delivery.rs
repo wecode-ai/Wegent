@@ -6,9 +6,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use brz_mysql::{Mysql, MysqlResult};
-use brz_redis::{
-    ErrorKind, Redis, RedisError, RedisResult, RedisService, SetExpiration, SetOptions,
-};
+use brz_redis::{ErrorKind, Redis, RedisError, RedisService, SetExpiration, SetOptions};
 use serde_json::Value;
 
 use super::{CompletionStore, LeaseReceipt, lease_receipt::accepted_owner, persist};
@@ -85,7 +83,7 @@ pub async fn with_delivery_lock<T, E, F>(
     subtask_id: i64,
     delivery: Delivery<'_>,
     dependency: impl Fn() -> E,
-    work: F,
+    work: impl FnOnce() -> F,
 ) -> Result<T, E>
 where
     F: Future<Output = Result<T, E>>,
@@ -95,7 +93,7 @@ where
         &delivery_lock_key(subtask_id, delivery),
         dependency,
         None,
-        |_| work,
+        |_| work(),
     )
     .await
 }
@@ -123,6 +121,40 @@ where
     W: FnOnce(LeaseReceipt) -> F,
     F: Future<Output = Result<T, E>>,
 {
+    with_owned_lease_then(
+        redis,
+        key,
+        |_| dependency(),
+        accepted,
+        work,
+        |value| std::future::ready(Ok(value)),
+    )
+    .await
+}
+
+#[derive(Debug)]
+pub enum LeaseFailure {
+    Acquisition,
+    OwnershipLost,
+    Renewal(ErrorKind),
+}
+
+/// Stop renewing before an atomic handoff. The receiver must compare and
+/// replace the owner before acting. The final compare-and-delete then only
+/// releases leases that were never claimed by the receiver.
+pub async fn with_owned_lease_then<R, T, U, E, F, G>(
+    redis: &R,
+    key: &str,
+    dependency: impl Fn(LeaseFailure) -> E,
+    accepted: Option<fn() -> T>,
+    work: impl FnOnce(LeaseReceipt) -> F,
+    handoff: impl FnOnce(U) -> G,
+) -> Result<T, E>
+where
+    R: Redis,
+    F: Future<Output = Result<U, E>>,
+    G: Future<Output = Result<T, E>>,
+{
     const LEASE_MS: u64 = 30_000;
     let token = wegent_backend_persistence::redis_lock::lock_token();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -139,24 +171,27 @@ where
                         Ok(false) => {}
                         Err(error) => {
                             tracing::warn!(%error, key, "execution acceptance unavailable");
-                            return Err(dependency());
+                            return Err(dependency(LeaseFailure::Acquisition));
                         }
                     }
                 }
                 if tokio::time::Instant::now() >= deadline {
-                    return Err(dependency());
+                    return Err(dependency(LeaseFailure::Acquisition));
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             Err(error) => {
                 tracing::warn!(%error, key, "delivery lock unavailable");
-                return Err(dependency());
+                return Err(dependency(LeaseFailure::Acquisition));
             }
         }
     }
     let receipt = LeaseReceipt::new(key, token);
-    let (result, released) = run_with_owned_lease(redis, receipt, LEASE_MS, dependency, work).await;
-    if let Err(error) = released {
+    let result = match run_with_owned_lease(redis, &receipt, LEASE_MS, dependency, work).await {
+        Ok(value) => handoff(value).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = receipt.release(redis).await {
         tracing::warn!(%error, key, "delivery lock release failed");
     }
     result
@@ -167,7 +202,7 @@ pub(crate) async fn try_with_owned_lease<R, T, E, F>(
     redis: &R,
     key: &str,
     lease_ms: u64,
-    work: F,
+    work: impl FnOnce() -> F,
 ) -> Result<Option<T>, E>
 where
     R: Redis,
@@ -184,8 +219,9 @@ where
     let lease_lost =
         || RedisError::new(ErrorKind::ClientError, "Redis lease ownership lost").into();
     let receipt = LeaseReceipt::new(key, token);
-    let (result, released) =
-        run_with_owned_lease(redis, receipt, lease_ms, lease_lost, |_| work).await;
+    let result =
+        run_with_owned_lease(redis, &receipt, lease_ms, |_| lease_lost(), |_| work()).await;
+    let released = receipt.release(redis).await;
     let result = result?;
     if !released? {
         return Err(lease_lost());
@@ -195,11 +231,11 @@ where
 
 async fn run_with_owned_lease<R, T, E, W, F>(
     redis: &R,
-    receipt: LeaseReceipt,
+    receipt: &LeaseReceipt,
     lease_ms: u64,
-    renewal_error: impl Fn() -> E,
+    renewal_error: impl Fn(LeaseFailure) -> E,
     work: W,
-) -> (Result<T, E>, RedisResult<bool>)
+) -> Result<T, E>
 where
     R: Redis,
     W: FnOnce(LeaseReceipt) -> F,
@@ -210,21 +246,21 @@ where
         tokio::time::Instant::now() + renewal_interval,
         renewal_interval,
     );
-    let result = {
-        let work = work(receipt.clone());
-        tokio::pin!(work);
-        loop {
-            tokio::select! {
-                result = &mut work => break result,
-                _ = renewal.tick() => {
-                    if !matches!(receipt.renew(redis, lease_ms).await, Ok(true)) {
-                        break Err(renewal_error());
-                    }
-                }
+    let work = work(receipt.clone());
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            result = &mut work => break result,
+            _ = renewal.tick() => {
+                let failure = match receipt.renew(redis, lease_ms).await {
+                    Ok(true) => continue,
+                    Ok(false) => LeaseFailure::OwnershipLost,
+                    Err(error) => LeaseFailure::Renewal(error.kind()),
+                };
+                break Err(renewal_error(failure));
             }
         }
-    };
-    (result, receipt.release(redis).await)
+    }
 }
 
 #[cfg(test)]

@@ -94,6 +94,7 @@ export interface LocalProjectMigrationSnapshot {
   migration_fingerprint: string | null
 }
 export type LocalProjectSpaceApi = DeliveryApi & {
+  resumeLocalIssue?(task: RuntimeTaskAddress): Promise<string | null>
   subscribeMyWorkChanges?(listener: () => void): () => void
   batchMyWorkChanges?<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T>
   adoptPersonalTeam?(
@@ -161,12 +162,23 @@ export interface AutomationApi {
   createAutomation: (data: AutomationMutation) => Promise<{ automation: Automation }>
   updateAutomation: (
     automationId: string,
-    data: AutomationMutation
+    data: AutomationMutation,
+    deviceId?: string
   ) => Promise<{ automation: Automation }>
-  deleteAutomation: (automationId: string) => Promise<{ deleted: boolean }>
-  toggleAutomation: (automationId: string, enabled: boolean) => Promise<{ automation: Automation }>
-  runAutomationNow: (automationId: string) => Promise<{ run: AutomationRun | null }>
-  listAutomationRuns: (automationId?: string) => Promise<AutomationRunListResponse>
+  deleteAutomation: (automationId: string, deviceId?: string) => Promise<{ deleted: boolean }>
+  toggleAutomation: (
+    automationId: string,
+    enabled: boolean,
+    deviceId?: string
+  ) => Promise<{ automation: Automation }>
+  runAutomationNow: (
+    automationId: string,
+    deviceId?: string
+  ) => Promise<{ run: AutomationRun | null }>
+  listAutomationRuns: (
+    automationId?: string,
+    deviceId?: string
+  ) => Promise<AutomationRunListResponse>
 }
 
 /**
@@ -204,6 +216,21 @@ export interface WorkbenchServices {
   >
   /** Read the current healthy local IPC identity, independently of the device catalog. */
   getLocalRuntimeSidebarIdentity?: () => Promise<LocalRuntimeSidebarIdentity | null>
+  tailRemoteDeviceLogs?: (
+    deviceId: string,
+    options?: { maxBytes?: number; timeoutMs?: number }
+  ) => Promise<{
+    deviceId: string
+    executorVersion?: string | null
+    os?: string | null
+    arch?: string | null
+    logs: Array<{
+      name: string
+      content: string
+      truncated?: boolean
+      sourceBytes?: number
+    }>
+  }>
   agentResourceApi?: ReturnType<typeof createAgentResourceApi>
   teamApi: ReturnType<typeof createTeamApi>
   modelApi: ModelApi
@@ -255,18 +282,13 @@ export interface WorkbenchServices {
   imSessionApi?: ReturnType<typeof createImSessionApi>
   runtimeWorkApi?: ReturnType<typeof createRuntimeWorkApi> &
     Partial<RuntimeBackgroundTerminalsApi & RuntimeMcpAppsApi> & {
-      openPlatformTask?: (
-        deviceId: string,
-        platformTaskId: number,
-        expectedApiBaseUrl: string,
-        expectedUserId: number
-      ) => Promise<{ taskId: string }>
       getRuntimeTask?: ExecutorClient['runtime']['getRuntimeTask']
     }
   readProjectRuntimeTaskSnapshot?: ReturnType<typeof createProjectRuntimeTaskSnapshotReader>
   /** Backend-free execution ports for locally owned projects in a connected workbench. */
   localExecutionServices?: Pick<WorkbenchServices, 'runtimeWorkApi' | 'deviceApi'>
-  composerCatalogApi?: Pick<ReturnType<typeof createRuntimeComposerApi>, 'readCatalog'>
+  composerCatalogApi?: Pick<ReturnType<typeof createRuntimeComposerApi>, 'readCatalog'> &
+    Partial<Pick<ReturnType<typeof createRuntimeComposerApi>, 'readPluginImage'>>
   pluginApi?: ProjectPluginCatalogApi
   projectDevicePluginApi?: (deviceId: string) => ProjectDevicePluginApi
   automationApi?: AutomationApi

@@ -53,7 +53,13 @@ export function standInOverviewFixture(
 export function standInReportFixture() {
   const { props } = standInOverviewFixture()
   const today = new Date().setHours(0, 0, 0, 0)
-  const last = [today, today, 0, 'done']
+  const last = [
+    today,
+    today,
+    0,
+    'delegated',
+    { name: '代码审查专员', deviceId: 'device', taskId: 'review' },
+  ]
   const reportRuns = vi.fn(async () => ({
     report: { issue: [[today - 5000, today - 1000, 0, 'done'], last] },
   }))
@@ -115,7 +121,7 @@ export function standInReportFixture() {
                 cloudProjectId: '12',
                 loopItemId: '2',
               },
-              standInLastRun: [today - 6000, today - 3000, 0, 'waiting_reply'],
+              standInLastRun: [today - 6000, today - 3000, 0, 'waiting_person', { name: 'sifang' }],
             },
           },
           {

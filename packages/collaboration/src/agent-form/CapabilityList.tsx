@@ -52,6 +52,7 @@ export function CapabilityItem({
   label,
   disabled,
   testId,
+  detail,
   requiredLabel,
   edit,
   removeLabel,
@@ -60,6 +61,7 @@ export function CapabilityItem({
   label: string
   disabled: boolean
   testId: string
+  detail?: string
   requiredLabel?: string
   edit?: { label: string; onClick(): void }
   removeLabel: string
@@ -70,6 +72,7 @@ export function CapabilityItem({
       <Tooltip label={label ?? ''} onlyWhenTruncated="not-full">
         <span className="min-w-0 flex-1 truncate">{label}</span>
       </Tooltip>
+      {detail && <span className="text-xs text-text-secondary">{detail}</span>}
       {edit && (
         <IconButton
           aria-label={`${edit.label} ${label}`}

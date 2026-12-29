@@ -198,7 +198,7 @@ impl HookRegistryStore {
             .collect()
     }
 
-    pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<ResolvedHookPluginView, String> {
+    pub fn update_enabled(&self, id: &str, enabled: bool) -> Result<String, String> {
         let plugins = self.discover();
         let plugin = plugins
             .iter()
@@ -212,8 +212,15 @@ impl HookRegistryStore {
             .plugins
             .get_mut(id)
             .ok_or("hook registry entry not found")?;
-        entry.enabled = enabled;
-        self.write_registry(&registry)?;
+        if entry.enabled != enabled {
+            entry.enabled = enabled;
+            self.write_registry(&registry)?;
+        }
+        Ok(plugin.manifest.name.clone())
+    }
+
+    pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<ResolvedHookPluginView, String> {
+        self.update_enabled(id, enabled)?;
         self.list()
             .into_iter()
             .find(|plugin| plugin.manifest.id == id)

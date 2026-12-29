@@ -31,7 +31,7 @@ use brz_mysql::{FromMysqlRow, Json, Mysql};
 use crate::attachments::context_store::{AttachmentMetadata, SubtaskContextRow};
 use crate::attachments::storage;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
+use brz_mysql::MysqlService;
 use wegent_storage::minio_client::MinioConfig;
 
 /// `PUBLIC_TEAM_ICON_ASSET_TYPE` (`resource_library.py:37`).
@@ -93,20 +93,19 @@ impl From<TeamIconAssetRow> for SubtaskContextRow {
     }
 }
 
-/// GET /api/resource-library/assets/team-icons/{asset_id}: the public team
-/// icon free function, injecting the process-lifetime application state.
 #[brz_http_server::get(
     "/api/resource-library/assets/team-icons/:asset_id",
     access = public
 )]
 async fn get_public_team_icon(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(attachment_http)] http: &brz_http::Client,
     asset_id: &str,
 ) -> Result<HttpResponse<Binary>, FastApiError> {
     let asset_id = asset_id
         .parse::<i64>()
         .map_err(|_| validation_error(asset_id))?;
-    team_icon(&state.mysql, &state.attachment_http, asset_id).await
+    team_icon(mysql, http, asset_id).await
 }
 
 /// `get_public_team_icon`: load the asset, gate on the public-asset marker,

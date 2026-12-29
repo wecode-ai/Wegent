@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, rename, rm } from 'node:fs/promises'
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
 import { readRawRequestBody } from '../modules/response-protocol.mjs'
@@ -201,6 +201,67 @@ async function verifySplitFind(control, left, right, timeoutMs) {
   await control.command('waitFor', side, { visible: true, timeoutMs })
 }
 
+async function verifySplitBrowserRefresh(control, panes, loads) {
+  const primary = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const timeoutMs = 5_000
+  const visible = { visible: true, timeoutMs }
+  const panel = '[data-testid="workspace-browser-panel"]:not(.hidden)'
+  const address = '[data-testid="workspace-browser-url-input"]'
+  const selected = '[role="tab"][data-testid^="right-workspace-browser-tab-"][aria-selected="true"]'
+  const focus = ({ pane, taskId }) => focusExistingTaskPane(control, pane, taskId, timeoutMs)
+  const expected = [0, 0]
+  const waitForLoad = async index => {
+    const title = `split-browser-${index}-${++expected[index]}`
+    await control.command('waitFor', `${panes[index].pane} ${selected}`, {
+      ...visible,
+      text: title,
+    })
+    assert.deepEqual(loads, expected, 'Only the requested page should load')
+  }
+  for (const [index, task] of panes.entries()) {
+    await focus(task)
+    const title = `section[data-focused="true"]:has(${task.pane}) [data-testid^="workbench-pane-title-"]`
+    await control.command('nativePress', title, { key: `${primary}+T` })
+    const input = `${task.pane} ${panel} ${address}`
+    await control.command('waitFor', input, visible)
+    await control.command('fill', input, { value: `${control.url}/split-browser/${index}` })
+    await control.command('submit', input)
+    await waitForLoad(index)
+  }
+  assert.equal(Number(await control.command('getElementCount', panel)), 2)
+  for (const index of [1, 0, 1, 0]) {
+    const task = panes[index]
+    await focus(task)
+    const owner = await control.command('getAttribute', `${task.pane} ${panel}`, {
+      value: 'data-embedded-browser-label',
+    })
+    assert.ok(owner)
+    await control.command('nativePress', `${task.pane} ${panel} ${address}`, {
+      key: `${primary}+F`,
+    })
+    const find = `[data-browser-find-owner=${JSON.stringify(owner)}] [data-testid="workspace-browser-find-input"]:focus`
+    await control.command('waitFor', find, visible)
+    assert.equal(
+      JSON.parse(
+        await control.command('activateApplicationMenu', 'body', {
+          value: JSON.stringify({ id: 'view.refresh' }),
+        })
+      ),
+      true
+    )
+    await waitForLoad(index)
+  }
+  for (const task of panes) {
+    await focus(task)
+    const tab = `${task.pane} ${selected}`
+    await control.command('hover', tab)
+    await control.command('clickWhenEnabled', `${tab} [data-testid$="-close-button"]`, {
+      timeoutMs,
+    })
+    await control.command('waitFor', `${task.pane} ${panel}`, { visible: false, timeoutMs })
+  }
+}
+
 async function waitForComposerImagePreview(control, selector, predicate, description, timeoutMs) {
   return waitForValue(
     async () => {
@@ -243,11 +304,22 @@ export function createDesktopScenario({
   uiTimeoutMs,
 }) {
   const recordedRequests = new Map()
+  const browserLoads = [0, 0]
   let retryFailuresRemaining = 1
   let responseSequence = 0
 
   return {
     async handleHttp(request, response, url) {
+      if (
+        request.method === 'GET' &&
+        ['/split-browser/0', '/split-browser/1'].includes(url.pathname)
+      ) {
+        const index = Number(url.pathname.at(-1))
+        const title = `split-browser-${index}-${++browserLoads[index]}`
+        response.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' })
+        response.end(`<title>${title}</title><p>${title}</p>`)
+        return true
+      }
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname)) {
         return false
       }
@@ -553,6 +625,14 @@ export function createDesktopScenario({
         { pane: rightTaskPane, taskId: rightTask.taskId, reply: `${RIGHT_BLANK_SEND_PROMPT}_DONE` },
         uiTimeoutMs
       )
+      await verifySplitBrowserRefresh(
+        control,
+        [
+          { pane: leftPane, taskId: leftTask.taskId },
+          { pane: rightTaskPane, taskId: rightTask.taskId },
+        ],
+        browserLoads
+      )
 
       // 6. Failure recovery in a fresh split blank pane: first turn fails with HTTP 500,
       // left task remains clean, and retrying succeeds without hanging or losing the attachment.
@@ -817,10 +897,10 @@ export function createDesktopScenario({
 
       const gitDir = join(workspacePath, '.git')
       const hiddenGitDir = join(workspacePath, '.git.e2e-hidden')
-      let gitHidden = false
+      await rename(gitDir, hiddenGitDir)
       try {
-        await rename(gitDir, hiddenGitDir)
-        gitHidden = true
+        // A missing marker lets Git discover the enclosing checkout and create a real worktree there.
+        await writeFile(gitDir, 'gitdir: .git.e2e-missing\n', { flag: 'wx' })
         await control.command('clickWhenEnabled', '[data-testid="send-message-button"]', {
           timeoutMs: uiTimeoutMs,
         })
@@ -847,10 +927,8 @@ export function createDesktopScenario({
         )
         assert.notEqual(restoredRetryImage.src, initialRetryImage.src)
       } finally {
-        if (gitHidden) {
-          await rename(hiddenGitDir, gitDir)
-          gitHidden = false
-        }
+        await rm(gitDir, { force: true })
+        await rename(hiddenGitDir, gitDir)
       }
 
       // Retry sending directly from the restored composer without re-attaching or re-typing.

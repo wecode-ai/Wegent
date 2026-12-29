@@ -1,5 +1,5 @@
 {
-  "revision": "a48dce2fe173",
+  "revision": "ab581e36f7c2",
   "tables": [
     {
       "table": "background_executions",
@@ -33,6 +33,7 @@
         "CREATE INDEX ix_kinds_id ON kinds (id)",
         "CREATE INDEX ix_kinds_kind ON kinds (kind)",
         "CREATE INDEX ix_kinds_kind_ns_active ON kinds (kind, namespace, is_active)",
+        "CREATE INDEX idx_kinds_owner_page ON kinds (user_id, kind, namespace, id)",
         "CREATE INDEX ix_kinds_user_kind_ns_active ON kinds (user_id, kind, namespace, is_active)"
       ]
     },
@@ -82,6 +83,8 @@
         "CREATE INDEX idx_exec_item_status ON loop_item_executions (loop_item_id, status)",
         "CREATE INDEX idx_exec_runtime_capacity ON loop_item_executions (executor_owner_user_id, runtime_instance_id, status)",
         "CREATE INDEX idx_exec_runtime_continuation ON loop_item_executions (runtime_task_id, executor_owner_user_id, loop_item_id, cloud_project_id, runtime_device_id)",
+        "CREATE INDEX idx_exec_runtime_device_status ON loop_item_executions (executor_owner_user_id, runtime_device_id, status)",
+        "CREATE INDEX idx_exec_project_status ON loop_item_executions (cloud_project_id, status)",
         "CREATE INDEX idx_exec_scope_status ON loop_item_executions (execution_scope, status)",
         "CREATE INDEX idx_exec_status_device ON loop_item_executions (status, execution_device_id)",
         "CREATE INDEX idx_exec_team_status ON loop_item_executions (team_id, status)"
@@ -114,6 +117,30 @@
         "CREATE INDEX ix_namespace_members_group_name ON namespace_members (group_name)",
         "CREATE INDEX ix_namespace_members_id ON namespace_members (id)",
         "CREATE INDEX ix_namespace_members_user_id ON namespace_members (user_id)"
+      ]
+    },
+    {
+      "table": "oauth_reviews",
+      "statements": [
+        "CREATE TABLE oauth_reviews (\n  id BIGINT NOT NULL AUTO_INCREMENT COMMENT 'Review sequence',\n  owner_id INT NOT NULL DEFAULT 0 COMMENT 'Applicant user ID',\n  client_kind_id INT NOT NULL DEFAULT 0 COMMENT 'OAuthClient resource ID, 0 for developer qualification',\n  client_id VARBINARY(100) NOT NULL DEFAULT '' COMMENT 'OAuth client ID or dev: followed by the applicant ID',\n  fingerprint VARBINARY(64) NOT NULL DEFAULT '' COMMENT 'Reviewed configuration digest, empty for developers',\n  developer_version VARBINARY(43) NOT NULL DEFAULT '' COMMENT 'Parent approval version, empty for developers',\n  version VARBINARY(43) NOT NULL DEFAULT '' COMMENT 'Case-sensitive review version',\n  status VARCHAR(12) NOT NULL DEFAULT 'pending' COMMENT 'Review decision',\n  purpose VARCHAR(500) NOT NULL DEFAULT '' COMMENT 'Declared usage',\n  reviewer_id INT NOT NULL DEFAULT 0 COMMENT 'Reviewer user ID, 0 while pending',\n  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Last review change',\n  PRIMARY KEY (owner_id, client_kind_id),\n  UNIQUE KEY uniq_id (id),\n  UNIQUE KEY uniq_version (version),\n  UNIQUE KEY uniq_client_id (client_id),\n  KEY idx_owner_page (owner_id, id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='OAuth developer and application reviews'"
+      ]
+    },
+    {
+      "table": "oauth_model_grants",
+      "statements": [
+        "CREATE TABLE oauth_model_grants (\n  id BIGINT NOT NULL AUTO_INCREMENT COMMENT 'Grant ID',\n  user_id INT NOT NULL DEFAULT 0 COMMENT 'Authorizing user ID',\n  review_version VARBINARY(43) NOT NULL DEFAULT '' COMMENT 'Approved application version',\n  cleanup_after DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00' COMMENT 'Earliest cleanup time in UTC',\n  PRIMARY KEY (id),\n  UNIQUE KEY uniq_user_review (user_id, review_version),\n  KEY idx_user_page (user_id, id),\n  KEY idx_cleanup_after (cleanup_after)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='OAuth model access grants'"
+      ]
+    },
+    {
+      "table": "oauth_model_sessions",
+      "statements": [
+        "CREATE TABLE oauth_model_sessions (\n  id BIGINT NOT NULL AUTO_INCREMENT COMMENT 'Session ID',\n  grant_id BIGINT NOT NULL DEFAULT 0 COMMENT 'Parent grant ID',\n  access_hash VARBINARY(64) NOT NULL DEFAULT '' COMMENT 'Access token digest',\n  refresh_hash VARBINARY(64) NOT NULL DEFAULT '' COMMENT 'Refresh token digest',\n  expires_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00' COMMENT 'Access expiration in UTC',\n  refresh_until DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00' COMMENT 'Refresh expiration in UTC',\n  PRIMARY KEY (id),\n  UNIQUE KEY uniq_access_hash (access_hash),\n  UNIQUE KEY uniq_refresh_hash (refresh_hash),\n  KEY idx_grant_refresh (grant_id, refresh_until),\n  KEY idx_refresh_until (refresh_until)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='OAuth model sessions'"
+      ]
+    },
+    {
+      "table": "oauth_model_usage",
+      "statements": [
+        "CREATE TABLE oauth_model_usage (\n  id BIGINT NOT NULL AUTO_INCREMENT COMMENT 'Call ID',\n  client_kind_id INT NOT NULL DEFAULT 0 COMMENT 'OAuthClient resource ID',\n  grant_id BIGINT NOT NULL DEFAULT 0 COMMENT 'Grant ID',\n  tokens BIGINT NOT NULL DEFAULT -1 COMMENT 'Reported tokens, -1 if unavailable',\n  completed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Completion time in UTC',\n  PRIMARY KEY (id),\n  KEY idx_client_page (client_kind_id, id),\n  KEY idx_grant_page (grant_id, id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='OAuth model call usage'"
       ]
     },
     {
@@ -292,7 +319,8 @@
       "table": "smart_app_submissions",
       "statements": [
         "CREATE TABLE smart_app_submissions (\n\tid BIGINT NOT NULL COMMENT 'Smart app submission primary key' AUTO_INCREMENT, \n\tsmart_app_id BIGINT NOT NULL COMMENT 'Target Smart app ID; logical reference without database foreign key' DEFAULT '0', \n\towner_user_id BIGINT NOT NULL COMMENT 'Submitting owner user ID' DEFAULT '0', \n\tversion VARCHAR(50) NOT NULL COMMENT 'Submitted semantic version' DEFAULT '', \n\tstatus VARCHAR(20) NOT NULL COMMENT 'Submission status: uploading, scanning, published, rejected, or cancelled' DEFAULT 'uploading', \n\tstaging_storage_key VARCHAR(500) NOT NULL COMMENT 'Temporary package object-storage key' DEFAULT '', \n\tsha256 VARCHAR(64) NOT NULL COMMENT 'Expected lowercase package SHA-256 hex digest' DEFAULT '', \n\tsize_bytes BIGINT NOT NULL COMMENT 'Expected package size in bytes' DEFAULT '0', \n\tmetadata_json JSON NOT NULL COMMENT 'Submission listing, asset, recipient, and extension snapshot' DEFAULT ('{}'), \n\terror_message VARCHAR(1000) NOT NULL COMMENT 'Rejected submission error; empty means no error' DEFAULT '', \n\tcreated_at DATETIME(6) NOT NULL COMMENT 'Creation time' DEFAULT CURRENT_TIMESTAMP(6), \n\tupdated_at DATETIME(6) NOT NULL COMMENT 'Last update time' DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6), \n\tPRIMARY KEY (id)\n)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='Two-phase Smart app publication submissions'",
-        "CREATE INDEX idx_smart_app_submissions_owner ON smart_app_submissions (owner_user_id, status)"
+        "CREATE INDEX idx_smart_app_submissions_owner ON smart_app_submissions (owner_user_id, status)",
+        "CREATE INDEX idx_smart_app_submissions_pending ON smart_app_submissions (smart_app_id, version, owner_user_id, status) COMMENT 'ab581e36f7c2:added'"
       ]
     },
     {
@@ -430,6 +458,8 @@
         "CREATE INDEX idx_loop_items_project_path ON loop_items (cloud_project_id, path)",
         "CREATE INDEX idx_loop_items_project_type ON loop_items (cloud_project_id, resource_type)",
         "CREATE INDEX idx_loop_items_status ON loop_items (status) COMMENT 'a48dce2fe173:replaced'",
+        "CREATE INDEX idx_project_automation_state ON loop_items (cloud_project_id, resource_type, deleted_at, status)",
+        "CREATE INDEX idx_loop_items_task_binding ON loop_items (resource_type, task_user_id, task_id, device_id)",
         "CREATE INDEX idx_loop_items_user_type_item ON loop_items (user_id, resource_type, loop_item_id)",
         "CREATE INDEX ix_loop_items_assignee_team_id ON loop_items (assignee_team_id)",
         "CREATE INDEX ix_loop_items_assignee_user_id ON loop_items (assignee_user_id)",

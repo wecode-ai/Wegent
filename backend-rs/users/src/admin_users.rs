@@ -24,12 +24,12 @@
 //! Sub-dependencies resolve before the endpoint's own query validation, so the
 //! sequence is authentication, then the admin check, then query validation.
 
+use brz_mysql::MysqlService;
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::{SessionUser, UserRow};
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 
 /// FastAPI `Query(1, ge=1)` default for `page`.
 const DEFAULT_PAGE: i64 = 1;
@@ -312,20 +312,19 @@ pub(crate) fn require_admin(role: &str) -> Result<(), FastApiError> {
     Ok(())
 }
 
-/// GET /api/admin/users: the admin user listing, injecting the process-lifetime
-/// application state.
+/// GET /api/admin/users.
 #[brz_http_server::get("/api/admin/users")]
 async fn list_all_users(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     query: brz_http_server::Query<UserListQuery>,
 ) -> Result<AdminUserListResponse, FastApiError> {
-    admin_users(state, &user, &query).await
+    admin_users(mysql, &user, &query).await
 }
 
 /// Handler body for `GET /api/admin/users`.
 async fn admin_users(
-    state: &AppState,
+    mysql: &MysqlService,
     user: &SessionUser,
     query: &UserListQuery,
 ) -> Result<AdminUserListResponse, FastApiError> {
@@ -334,8 +333,7 @@ async fn admin_users(
 
     // `query.count()`.
     let (count_statement, count_args) = count_sql(&params);
-    let count_row: Option<CountRow> = state
-        .mysql
+    let count_row: Option<CountRow> = mysql
         .fetch_optional(count_statement.as_str(), count_args)
         .await
         .map_err(|error| {
@@ -346,8 +344,7 @@ async fn admin_users(
 
     // `query.offset(...).limit(...).all()`.
     let (list_statement, list_args) = list_sql(&params);
-    let rows: Vec<UserRow> = state
-        .mysql
+    let rows: Vec<UserRow> = mysql
         .fetch_all(list_statement.as_str(), list_args)
         .await
         .map_err(|error| {

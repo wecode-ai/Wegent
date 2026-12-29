@@ -1,7 +1,11 @@
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import { promisify } from 'node:util'
-import { ownedProcessIdentityMatches, readNativeProcessIdentity } from './process-identity.mjs'
+import {
+  ownedProcessTree,
+  ownedProcessIdentityMatches,
+  readNativeProcessIdentity,
+} from './process-identity.mjs'
 
 const PROCESS_STOP_TIMEOUT_MS = 10_000
 const PROCESS_GROUP_GRACE_PERIOD_MS = 1_000
@@ -192,9 +196,15 @@ export function processIsAlive(processId) {
 
 export async function waitForOwnedProcessExit(
   snapshot,
-  { timeoutMs = PROCESS_STOP_TIMEOUT_MS, isAlive, readIdentity } = {}
+  { timeoutMs = PROCESS_STOP_TIMEOUT_MS, isAlive, readIdentity, requestQuit } = {}
 ) {
-  const targets = ownedProcessIdentities({ pid: snapshot.applicationPid }, snapshot)
+  let targets
+  try {
+    targets = ownedProcessIdentities({ pid: snapshot.applicationPid }, snapshot)
+  } finally {
+    // Even an invalid snapshot must not strand the host during teardown.
+    await requestQuit?.()
+  }
   // Preserve callers that supply their own instance-aware liveness diagnostic.
   if (isAlive && !readIdentity) {
     await waitForProcessIdsExit(
@@ -415,15 +425,23 @@ async function waitForWindowsOwnedProcessExit(targets, timeoutMs) {
   const instances = new Map()
   for (;;) {
     const survivors = []
-    for (const target of targets) {
-      if (!processIsAlive(target.pid)) continue
-      const identity = await collectWindowsProcessIdentity(target.pid)
+    const live = targets.filter(target => processIsAlive(target.pid))
+    if (!live.length) return
+    const remaining = deadline - Date.now()
+    if (remaining <= 0)
+      throw new Error(`Windows process exit deadline exceeded: ${live.map(item => item.pid)}`)
+    const identities = await windowsProcessRows(
+      live.map(item => item.pid),
+      remaining
+    )
+    for (const target of live) {
+      const identity = identities.get(target.pid)
       if (!identity) continue
-      const actual = { pid: identity.Id, startedAt: Date.parse(identity.StartedAt), precisionMs: 1 }
+      const actual = { ...identity, precisionMs: 1 }
       if (!ownedProcessIdentityMatches(target, actual)) continue
-      const pinned = instances.get(target.pid)
-      if (pinned && pinned !== identity.StartedAt) continue
-      instances.set(target.pid, identity.StartedAt)
+      const pinned = target.instanceToken ?? instances.get(target.pid)
+      if (pinned && pinned !== identity.instanceToken) continue
+      instances.set(target.pid, identity.instanceToken)
       survivors.push(target.pid)
     }
     if (survivors.length === 0) return
@@ -457,57 +475,69 @@ export function processInstanceMatches(expected, actual) {
   )
 }
 
-export async function collectWindowsProcessIdentity(processId) {
-  if (process.platform !== 'win32') return null
-  if (!Number.isInteger(processId) || processId <= 0) {
-    throw new Error('Process identity diagnostics require a positive process ID')
-  }
+// Query only ownership fields. The packaged explorer also samples CPU and
+// memory, which can exceed its collection deadline on busy release runners.
+export async function captureWindowsProcessTree(pid) {
+  const root = await collectWindowsProcessIdentity(pid)
+  if (!root) throw new Error('The connected Windows host exited before shutdown')
+  const rows = await windowsProcessRows()
+  if (rows.get(pid)?.instanceToken !== root.StartedAt)
+    throw new Error('Windows host identity changed during enumeration')
+  return ownedProcessTree(
+    { pid, startedAt: Date.parse(root.StartedAt) },
+    rows.values(),
+    Date.now(),
+    'win32'
+  )
+}
+
+async function windowsProcessRows(ids, timeout = WINDOWS_PROCESS_QUERY_TIMEOUT_MS) {
   const startedAt = Date.now()
+  const requested = ids && new Set(ids)
+  if (ids && (!ids.length || ids.some(id => !Number.isSafeInteger(id) || id <= 0)))
+    throw new Error('Process identity diagnostics require positive process IDs')
+  const filter = ids ? `-Filter '${ids.map(id => 'ProcessId = ' + id).join(' OR ')}'` : ''
   const { stdout } = await execFileAsync(
     'pwsh.exe',
     [
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      // CIM returns a snapshot, including creation time, without opening a second process handle.
       `$ErrorActionPreference = 'Stop'
-      $p = Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId = ${processId}' -Property ProcessId, Name, CreationDate
-      if ($null -eq $p) { return }
-      @{
-        Id = $p.ProcessId
-        ProcessName = [IO.Path]::GetFileNameWithoutExtension($p.Name)
-        StartedAt = $p.CreationDate.ToUniversalTime().ToString('o')
-      } | ConvertTo-Json -Compress`,
+      $rows = @(Get-CimInstance -ClassName Win32_Process ${filter} -Property ProcessId,ParentProcessId,Name,CreationDate |
+        Where-Object { $_.ProcessId -gt 0 } |
+        ForEach-Object {
+          @{
+            Id = $_.ProcessId
+            ParentId = $_.ParentProcessId
+            ProcessName = [IO.Path]::GetFileNameWithoutExtension($_.Name)
+            StartedAt = $_.CreationDate.ToUniversalTime().ToString('o')
+          }
+        })
+      ConvertTo-Json -InputObject $rows -Compress`,
     ],
-    {
-      encoding: 'utf8',
-      timeout: WINDOWS_PROCESS_QUERY_TIMEOUT_MS,
-      maxBuffer: 16 * 1024,
-      windowsHide: true,
-    }
-  ).catch(error => {
-    throw new Error(
-      `Windows process identity query failed: ${JSON.stringify({
-        processId,
-        elapsedMs: Date.now() - startedAt,
-        code: error.code ?? null,
-        signal: error.signal ?? null,
-        killed: error.killed ?? false,
-      })}`,
-      { cause: error }
-    )
-  })
+    { encoding: 'utf8', timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true }
+  )
+  const rows = new Map()
+  for (const identity of JSON.parse(stdout)) {
+    processInstanceMatches(identity, identity)
+    const { Id: pid, ParentId: parentPid, StartedAt: instanceToken, ProcessName: name } = identity
+    if ((requested && !requested.has(pid)) || rows.has(pid) || !Number.isInteger(parentPid))
+      throw new Error('Invalid Windows process identity')
+    rows.set(pid, { pid, parentPid, instanceToken, name, startedAt: Date.parse(instanceToken) })
+  }
   console.log('[desktop-e2e] Windows process identity query', {
-    processId,
+    requested: ids?.length ?? 'all',
+    returned: rows.size,
     elapsedMs: Date.now() - startedAt,
   })
-  const identity = stdout.trim() ? JSON.parse(stdout) : null
-  if (identity !== null) {
-    processInstanceMatches(identity, identity)
-    if (identity.Id !== processId)
-      throw new Error('Windows process identity returned the wrong PID')
-  }
-  return identity
+  return rows
+}
+
+export async function collectWindowsProcessIdentity(processId) {
+  if (process.platform !== 'win32') return null
+  const row = (await windowsProcessRows([processId])).get(processId)
+  return row ? { Id: row.pid, ProcessName: row.name, StartedAt: row.instanceToken } : null
 }
 
 export function processGroupIsAlive(processGroupId) {

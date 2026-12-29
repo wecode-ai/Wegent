@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-use super::{
-    AdminUserResponse, AppState, CountRow, FastApiError, USER_COLUMNS, UserRow, user_response,
-};
+use super::{AdminUserResponse, CountRow, FastApiError, USER_COLUMNS, UserRow, user_response};
 use brz_http_server::{Response, StatusCode};
+use brz_mysql::MysqlService;
 use brz_mysql::{MysqlTransaction, MysqlTransactionService};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
 use wegent_identity::auth::AdminUser;
+use wegent_identity::user_reader::UserByIdReader;
 
 fn bad(msg: impl Into<String>) -> FastApiError {
     FastApiError::detail(StatusCode::BAD_REQUEST, msg)
@@ -133,9 +134,12 @@ fn fields(body: &Value, create: bool) -> Result<Fields<'_>, FastApiError> {
         active,
     })
 }
-async fn invalidate(state: &AppState, id: i64, name: &str) -> Result<(), FastApiError> {
-    state
-        .user_reader
+async fn invalidate(
+    user_reader: &Arc<dyn UserByIdReader>,
+    id: i64,
+    name: &str,
+) -> Result<(), FastApiError> {
+    user_reader
         .invalidate_user_cache(id, name)
         .await
         .map_err(|_| FastApiError::internal())
@@ -169,16 +173,18 @@ async fn load(tx: &mut MysqlTransactionService, id: i64) -> Result<UserRow, Fast
     .map_err(|_| FastApiError::internal())?
     .ok_or_else(|| FastApiError::not_found(format!("User with id {id} not found")))
 }
-async fn refresh(state: &AppState, id: i64) -> Result<AdminUserResponse, FastApiError> {
+async fn refresh(mysql: &MysqlService, id: i64) -> Result<AdminUserResponse, FastApiError> {
     let id = i32::try_from(id).map_err(|_| FastApiError::internal())?;
-    let row = crate::users_me_update::refresh_user_row(state, id)
+    let row = crate::users_me_update::refresh_user_row(mysql, id)
         .await
         .map_err(|_| FastApiError::internal())?;
     Ok(user_response(&row))
 }
 #[brz_http_server::post("/api/admin/users")]
 async fn create_user(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
+    #[inject(onboarding)] onboarding: &Arc<wegent_onboarding::OnboardingResources>,
     #[auth] _admin: AdminUser,
     body: Value,
 ) -> Result<Response, FastApiError> {
@@ -195,7 +201,7 @@ async fn create_user(
     )?
     .unwrap_or("password");
     let id = transaction_outcome::run(
-        &state.mysql,
+        mysql,
         async |tx| {
             check_name(tx, name).await?;
             if password.is_none() && source == "password" {
@@ -218,18 +224,17 @@ async fn create_user(
                 .await
                 .map_err(|_| FastApiError::internal())?;
             let id = result.last_insert_id as i64;
-            invalidate(state, id, name).await?;
+            invalidate(user_reader, id, name).await?;
             Ok(Completion::Commit(id))
         },
         FastApiError::internal,
     )
     .await?;
-    let user = refresh(state, id).await?;
-    let onboarding = state.onboarding.clone();
-    let seed_tasks = state.seed_tasks.clone();
-    tokio::spawn(async move {
-        wegent_onboarding::new_user_resources::apply(&onboarding, seed_tasks.as_ref(), id).await
-    });
+    let user = refresh(mysql, id).await?;
+    let onboarding = onboarding.clone();
+    tokio::spawn(
+        async move { wegent_onboarding::new_user_resources::apply(&onboarding, id).await },
+    );
     Ok(Response::owned_bytes(
         StatusCode::CREATED,
         serde_json::to_vec(&user).map_err(|_| FastApiError::internal())?,
@@ -238,14 +243,15 @@ async fn create_user(
 }
 #[brz_http_server::put("/api/admin/users/:user_id")]
 async fn update_user(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
     #[auth] admin: AdminUser,
     user_id: i64,
     body: Value,
 ) -> Result<AdminUserResponse, FastApiError> {
     let input = fields(&body, false)?;
     transaction_outcome::run(
-        &state.mysql,
+        mysql,
         async |tx| {
             let row = load(tx, user_id).await?;
             if row.id == admin.0.id {
@@ -291,23 +297,24 @@ async fn update_user(
                 )
                 .await
                 .map_err(|_| FastApiError::internal())?;
-                invalidate(state,user_id,input.name.unwrap_or(&row.user_name)).await?;
+                invalidate(user_reader,user_id,input.name.unwrap_or(&row.user_name)).await?;
             }
             Ok(Completion::Commit(()))
         },
         FastApiError::internal,
     )
     .await?;
-    refresh(state, user_id).await
+    refresh(mysql, user_id).await
 }
 #[brz_http_server::delete("/api/admin/users/:user_id")]
 async fn delete_user(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
     #[auth] admin: AdminUser,
     user_id: i64,
 ) -> Result<Response, FastApiError> {
     transaction_outcome::run(
-        &state.mysql,
+        mysql,
         async |tx| {
             let row = load(tx, user_id).await?;
             if row.id == admin.0.id {
@@ -316,7 +323,7 @@ async fn delete_user(
             tx.execute(format!("DELETE FROM users WHERE users.id = {user_id}"), ())
                 .await
                 .map_err(|_| FastApiError::internal())?;
-            invalidate(state, user_id, &row.user_name).await?;
+            invalidate(user_reader, user_id, &row.user_name).await?;
             Ok(Completion::Commit(()))
         },
         FastApiError::internal,
@@ -333,14 +340,15 @@ fn reset_source(source: &str) -> Result<&str, FastApiError> {
 }
 #[brz_http_server::post("/api/admin/users/:user_id/reset-password")]
 async fn reset_user_password(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
     #[auth] _admin: AdminUser,
     user_id: i64,
     body: Value,
 ) -> Result<AdminUserResponse, FastApiError> {
     let password = string(&body, "new_password", true, 6, usize::MAX, &[])?.unwrap();
     transaction_outcome::run(
-        &state.mysql,
+        mysql,
         async |tx| {
             let row = load(tx, user_id).await?;
             let source = reset_source(&row.auth_source)?;
@@ -359,22 +367,23 @@ async fn reset_user_password(
             )
             .await
             .map_err(|_| FastApiError::internal())?;
-            invalidate(state, user_id, &row.user_name).await?;
+            invalidate(user_reader, user_id, &row.user_name).await?;
             Ok(Completion::Commit(()))
         },
         FastApiError::internal,
     )
     .await?;
-    refresh(state, user_id).await
+    refresh(mysql, user_id).await
 }
 #[brz_http_server::post("/api/admin/users/:user_id/toggle-status")]
 async fn toggle_user_status(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
     #[auth] admin: AdminUser,
     user_id: i64,
 ) -> Result<AdminUserResponse, FastApiError> {
     transaction_outcome::run(
-        &state.mysql,
+        mysql,
         async |tx| {
             let row = load(tx, user_id).await?;
             if row.id == admin.0.id {
@@ -390,13 +399,13 @@ async fn toggle_user_status(
             )
             .await
             .map_err(|_| FastApiError::internal())?;
-            invalidate(state, user_id, &row.user_name).await?;
+            invalidate(user_reader, user_id, &row.user_name).await?;
             Ok(Completion::Commit(()))
         },
         FastApiError::internal,
     )
     .await?;
-    refresh(state, user_id).await
+    refresh(mysql, user_id).await
 }
 #[test]
 fn validates_admin_changes_and_legacy_password_policy() {

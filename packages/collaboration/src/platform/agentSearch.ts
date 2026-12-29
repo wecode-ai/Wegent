@@ -6,7 +6,7 @@ import { useSyncExternalStore } from 'react'
 
 // Index only public text, keeping source order within each relevance tier.
 async function searchIndex<T>(
-  entries: readonly T[],
+  entries: Iterable<T>,
   fields: (item: T) => string[],
   signal: AbortSignal
 ) {
@@ -35,7 +35,7 @@ async function searchIndex<T>(
   return postings
 }
 
-export function createAgentSearch<T>(entries: readonly T[], fields: (item: T) => string[]) {
+export function createAgentSearch<T>(entries: Iterable<T>, fields: (item: T) => string[]) {
   return createAsyncResource('market-search', signal => searchIndex(entries, fields, signal))
 }
 

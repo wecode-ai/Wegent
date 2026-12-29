@@ -4,14 +4,6 @@
 
 import { DriveStep } from 'driver.js'
 
-export interface TourStepConfig {
-  element: string
-  popover: {
-    title: string
-    description: string
-  }
-}
-
 export const getTourSteps = (
   t: (key: string) => string,
   hasTeams: boolean,

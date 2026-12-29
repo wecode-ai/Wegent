@@ -4,9 +4,11 @@
 //! Board file, attachment and delivery tools. Every object lookup is scoped to
 //! the authorized project and (for attachments and deliveries) the actual Issue.
 use super::*;
+use crate::config::AuthConfig;
 use crate::delivery_storage;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use brz_mysql::FromMysqlRow;
+use brz_mysql::MysqlService;
 use wegent_project_coordination::{
     cloud_files::cloud_files,
     loop_item_attachments::{
@@ -66,7 +68,7 @@ fn check_size(size: Option<i64>) -> ToolResult<()> {
     Ok(())
 }
 async fn read(
-    state: &AppState,
+    attachment_http: &brz_http::Client,
     key: &str,
     mime: Option<&str>,
     filename: &str,
@@ -74,8 +76,7 @@ async fn read(
     if key.is_empty() {
         return Err("File not found");
     }
-    let bytes = match delivery_storage::read_object_limited(&state.attachment_http, key, INLINE + 1)
-        .await
+    let bytes = match delivery_storage::read_object_limited(attachment_http, key, INLINE + 1).await
     {
         Ok(bytes) => bytes,
         Err(delivery_storage::DeliveryReadError::TooLarge) => {
@@ -103,7 +104,9 @@ struct Parent {
     parent_id: Option<String>,
 }
 async fn parent_matches(
-    state: &AppState,
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    attachment_http: &brz_http::Client,
     user: &UserRow,
     permission: &ProjectAccess,
     bound: &str,
@@ -112,44 +115,45 @@ async fn parent_matches(
     let project = &permission.project;
     if matches!(project.task_provider().as_str(), "github" | "gitlab") {
         let ctx = brz_http_server::Context::current();
-        let http = state.attachment_http.with_context(&ctx);
+        let http = attachment_http.with_context(&ctx);
         let reads = wegent_project_coordination::ExternalIssueReads {
-            mysql: &state.mysql,
+            mysql,
             attachment_http: &http,
-            jwt_key: &state.auth.jwt_key,
+            jwt_key: &auth_config.jwt_key,
         };
-        let child = Box::pin(external_item(&reads, project, bound, user, true))
+        let child = Box::pin(external_item(&reads, project, bound, user, false))
             .await
             .map_err(|_| NOT_FOUND)?;
         return Ok(child.parent_id.as_deref() == Some(target));
     }
     let project = project.id.as_str();
-    let Some(child) = get_task_item(&state.mysql, bound)
+    let Some(child) = get_task_item(mysql, bound)
         .await
         .map_err(unavailable)?
         .filter(|i| i.cloud_project_id == project)
     else {
         return Ok(false);
     };
-    require_item_view_access(&state.mysql, &child, user.id)
+    require_item_view_access(mysql, &child, user.id)
         .await
         .map_err(|_| NOT_FOUND)?;
-    let row:Option<Parent>=state.mysql.fetch_optional("SELECT parent_id FROM loop_items WHERE id=? AND resource_type='task' AND cloud_project_id=?", (bound,project)).await.map_err(unavailable)?;
+    let row:Option<Parent>=mysql.fetch_optional("SELECT parent_id FROM loop_items WHERE id=? AND resource_type='task' AND cloud_project_id=?", (bound,project)).await.map_err(unavailable)?;
     Ok(row.and_then(|p| p.parent_id).as_deref() == Some(target))
 }
 
 pub(super) async fn execute(
-    state: &AppState,
+    projects: &wegent_project_coordination::ProjectState,
+    scan: &QueueScan,
     user: &UserRow,
     context: &Context,
     name: &str,
     args: &Value,
 ) -> ToolResult<Value> {
     let pid = context.project_id(arg(args, "space_id"))?;
-    let project = access(state, pid, user.id).await?;
+    let project = access(&projects.mysql, pid, user.id).await?;
     let id = &project.project.id;
     if name == "list_space_files" {
-        let list = cloud_files(&state.mysql, id, user.id, args["prefix"].as_str())
+        let list = cloud_files(&projects.mysql, id, user.id, args["prefix"].as_str())
             .await
             .map_err(unavailable)?;
         return Ok(serde_json::to_value(list).map_err(unavailable)?["items"].take());
@@ -159,10 +163,10 @@ pub(super) async fn execute(
             .parse::<i64>()
             .map_err(|_| "Invalid file_id")?
             .to_string();
-        let file:File=state.mysql.fetch_optional("SELECT object_key,name,content_type,size_bytes FROM loop_items WHERE id=? AND resource_type='file' AND cloud_project_id=?", (fid.as_str(),id.as_str())).await.map_err(unavailable)?.ok_or("File not found in this space")?;
+        let file:File=projects.mysql.fetch_optional("SELECT object_key,name,content_type,size_bytes FROM loop_items WHERE id=? AND resource_type='file' AND cloud_project_id=?", (fid.as_str(),id.as_str())).await.map_err(unavailable)?.ok_or("File not found in this space")?;
         check_size(file.size_bytes)?;
         return read(
-            state,
+            &projects.attachment_http,
             file.object_key
                 .as_deref()
                 .filter(|k| !k.is_empty())
@@ -182,7 +186,7 @@ pub(super) async fn execute(
     let item = if !requested.is_empty() {
         requested
     } else if matches!(name, "read_delivery" | "download_delivery_asset") && !context.executor {
-        inferred = deliveries::item_id(state, arg(args, "delivery_id")).await?;
+        inferred = deliveries::item_id(&projects.mysql, arg(args, "delivery_id")).await?;
         &inferred
     } else {
         bound
@@ -200,7 +204,17 @@ pub(super) async fn execute(
                 "This operation requires the delegated Issue",
             ));
         }
-        if !parent_matches(state, user, &project, bound, item).await? {
+        if !parent_matches(
+            &projects.mysql,
+            &scan.queue.auth,
+            &projects.attachment_http,
+            user,
+            &project,
+            bound,
+            item,
+        )
+        .await?
+        {
             return Ok(member_error(
                 "scope_violation",
                 "Target is outside the delegated Issue",
@@ -212,7 +226,7 @@ pub(super) async fn execute(
         "github" | "gitlab"
     ) {
         if name.ends_with("_attachment") || name == "list_item_attachments" {
-            let external = LoopItemRepository::new(&state.mysql)
+            let external = LoopItemRepository::new(&projects.mysql)
                 .find_external_project(item)
                 .await
                 .map_err(unavailable)?
@@ -220,32 +234,35 @@ pub(super) async fn execute(
             if external.id != *id || external.task_provider() != "gitlab" {
                 return Err(NOT_FOUND);
             }
-            return Box::pin(external_attachment(state, user, id, item, name, args)).await;
+            return Box::pin(external_attachment(projects, user, id, item, name, args)).await;
         }
         let ctx = brz_http_server::Context::current();
-        let http = state.attachment_http.with_context(&ctx);
+        let http = projects.attachment_http.with_context(&ctx);
         let reads = wegent_project_coordination::ExternalIssueReads {
-            mysql: &state.mysql,
+            mysql: &projects.mysql,
             attachment_http: &http,
-            jwt_key: &state.auth.jwt_key,
+            jwt_key: &scan.queue.auth.jwt_key,
         };
-        Box::pin(external_item(&reads, &project.project, item, user, true))
+        Box::pin(external_item(&reads, &project.project, item, user, false))
             .await
             .map_err(|_| NOT_FOUND)?;
         if name == "list_deliveries" {
-            Box::pin(crate::loop_tasks::assignments::ensure_shadow(
-                state, item, user.id,
-            ))
+            wegent_project_participation::issue_access::ensure_shadow(
+                scan.queue.project_issues(),
+                &projects.attachment_http,
+                item,
+                user.id,
+            )
             .await
             .map_err(unavailable)?;
         }
     }
-    let task = get_task_item(&state.mysql, item)
+    let task = get_task_item(&projects.mysql, item)
         .await
         .map_err(unavailable)?
         .filter(|i| i.cloud_project_id == *id)
         .ok_or(NOT_FOUND)?;
-    require_item_view_access(&state.mysql, &task, user.id)
+    require_item_view_access(&projects.mysql, &task, user.id)
         .await
         .map_err(|_| NOT_FOUND)?;
     if matches!(
@@ -257,7 +274,7 @@ pub(super) async fn execute(
             | "upload_delivery_asset"
             | "discard_delivery_draft"
     ) && !has_permission(&project.role, "Developer")
-        && !issue_invitation::permits_read(&state.mysql, item, user.id)
+        && !issue_invitation::permits_read(&projects.mysql, item, user.id)
             .await
             .map_err(unavailable)?
     {
@@ -266,7 +283,7 @@ pub(super) async fn execute(
     let public = project.project.public_id.as_deref();
     match name {
         "list_item_attachments" => {
-            let rows = list_attachments(&state.mysql, item)
+            let rows = list_attachments(&projects.mysql, item)
                 .await
                 .map_err(unavailable)?;
             Ok(json!(
@@ -278,7 +295,7 @@ pub(super) async fn execute(
         "upload_item_attachment" => {
             let bytes = decode(args)?;
             let ctx = brz_http_server::Context::current();
-            let http = state.attachment_http.with_context(&ctx);
+            let http = projects.attachment_http.with_context(&ctx);
             let upload = AttachmentUpload {
                 item_id: item,
                 user_id: user.id,
@@ -289,14 +306,14 @@ pub(super) async fn execute(
                 max_bytes: max_size(),
             };
             Ok(json!(
-                attachments::store_attachment(&state.mysql, &http, upload)
+                attachments::store_attachment(&projects.mysql, &http, upload)
                     .await
                     .map_err(unavailable)?
             ))
         }
         "read_item_attachment" | "delete_item_attachment" => {
             let aid = arg(args, "attachment_id");
-            let row = get_attachment(&state.mysql, aid)
+            let row = get_attachment(&projects.mysql, aid)
                 .await
                 .map_err(unavailable)?
                 .filter(|r| r.loop_item_id.as_deref() == Some(item))
@@ -309,30 +326,30 @@ pub(super) async fn execute(
             if name == "read_item_attachment" {
                 check_size(row.size_bytes)?;
                 return read(
-                    state,
+                    &projects.attachment_http,
                     key,
                     row.content_type.as_deref(),
                     row.display_name.as_deref().unwrap_or_default(),
                 )
                 .await;
             }
-            delivery_storage::delete_object(&state.attachment_http, key)
+            delivery_storage::delete_object(&projects.attachment_http, key)
                 .await
                 .map_err(unavailable)?;
-            state.mysql.execute("DELETE FROM loop_items WHERE id=? AND loop_item_id=? AND resource_type='attachment'",(aid,item)).await.map_err(unavailable)?;
+            projects.mysql.execute("DELETE FROM loop_items WHERE id=? AND loop_item_id=? AND resource_type='attachment'",(aid,item)).await.map_err(unavailable)?;
             Ok(json!({"deleted":true}))
         }
         _ => {
             Box::pin(
                 deliveries::Board {
-                    state,
+                    mysql: &projects.mysql,
                     user: user.id,
                     item,
                     project: id,
                     public: public.unwrap_or_default(),
                     task: context.task_id,
                 }
-                .execute(name, args),
+                .execute(scan, name, args),
             )
             .await
         }
@@ -340,22 +357,17 @@ pub(super) async fn execute(
 }
 
 async fn external_attachment(
-    state: &AppState,
+    service: &wegent_project_coordination::ProjectState,
     user: &UserRow,
     project: &str,
     item: &str,
     name: &str,
     args: &Value,
 ) -> ToolResult<Value> {
-    let service = state
-        .project_service
-        .get()
-        .and_then(std::sync::Weak::upgrade)
-        .ok_or(NOT_FOUND)?;
     let ctx = brz_http_server::Context::current();
-    let http = state.attachment_http.with_context(&ctx);
+    let http = service.attachment_http.with_context(&ctx);
     let reads = wegent_project_coordination::ExternalIssueReads {
-        mysql: &state.mysql,
+        mysql: &service.mysql,
         attachment_http: &http,
         jwt_key: &service.jwt_key,
     };
@@ -383,7 +395,7 @@ async fn external_attachment(
             .ok_or(MISSING)?
         ));
     }
-    let list = attachments::list_external_attachments(&service, item, user)
+    let list = attachments::list_external_attachments(service, item, user)
         .await
         .map_err(unavailable)?;
     let aid = arg(args, "attachment_id");
@@ -400,7 +412,7 @@ async fn external_attachment(
         return Ok(json!({"deleted":true}));
     }
     let (bytes, mime, filename) =
-        attachments::attachment_content_limited(&service, &http, aid, user, INLINE + 1)
+        attachments::attachment_content_limited(service, &http, aid, user, INLINE + 1)
             .await
             .map_err(|error| {
                 let error = error.into_fastapi();
@@ -463,7 +475,8 @@ mod permissions {
             &json!({"source":"project_automation","weworkSpaceProjectId":"42","weworkSpaceTaskId":"issue-1","dispatchRole":"executor"}),
         );
         let result = execute(
-            &state,
+            &crate::startup::routes::project_state(&state),
+            state.queue_scan(),
             &user,
             &context,
             "delete_item_attachment",

@@ -10,6 +10,7 @@ import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { SetStateAction } from 'react'
 import type { RuntimeTranscriptLoader } from '@/types/workbench'
 import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
+import { advancesHandoffSegment } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import {
   getRuntimeConversationMessages,
   getRuntimeConversationMetadata,
@@ -71,6 +72,7 @@ export function createWorkbenchPaneSessionSource(
   const lifecycleStore = initial.lifecycleStore
   const ownerKey = JSON.stringify([lifecycleStore.notificationScope, accountId ?? null])
   const listeners = new Set<() => void>()
+  const taskSummaryListeners = new Set<() => void>()
   const transcriptListeners = new Set<(textOnly?: boolean) => void>()
   let readerController = new AbortController()
   let goalReaderController = new AbortController()
@@ -424,6 +426,10 @@ export function createWorkbenchPaneSessionSource(
       if (!isActive()) return Promise.resolve(undefined)
       return bind().commands.forceStartQueuedMessage(...args)
     },
+    retryQueuedMessage: (...args: Parameters<PaneCommands['retryQueuedMessage']>) => {
+      if (!isActive()) return
+      return bind().commands.retryQueuedMessage(...args)
+    },
     resumeQueuedMessages: (...args: Parameters<PaneCommands['resumeQueuedMessages']>) => {
       if (!isActive()) return
       return bind().commands.resumeQueuedMessages(...args)
@@ -568,9 +574,6 @@ export function createWorkbenchPaneSessionSource(
           continue
         }
         const current = frame(readPresentedConversation)
-        lastFrame = current
-        lastExternal = external
-        lastState = state
         if (
           current.runtimeTaskLoadTarget &&
           current.threadGoal &&
@@ -590,6 +593,10 @@ export function createWorkbenchPaneSessionSource(
             continue
           }
         }
+        const taskChanged = lastFrame.taskLifecycle?.task !== current.taskLifecycle?.task
+        lastFrame = current
+        lastExternal = external
+        lastState = state
         const { messages, turns } = current
         const transcriptChanged =
           messages !== transcriptSnapshot.messages || turns !== transcriptSnapshot.turns
@@ -641,6 +648,7 @@ export function createWorkbenchPaneSessionSource(
         if (paneChanged) snapshot = next
         if (isActive()) diagnostics.observe(current)
         if (paneChanged) for (const listener of listeners) listener()
+        if (taskChanged) for (const listener of taskSummaryListeners) listener()
         if (transcriptChanged) for (const listener of transcriptListeners) listener(textOnly)
         streaming = false
       } while (publishAgain)
@@ -682,11 +690,17 @@ export function createWorkbenchPaneSessionSource(
         unsubscribeLifecycle = address
           ? lifecycleStore.subscribeTask(address, () => {
               if (!isActive()) return
-              reconcileGoal(target(), isCreatingRuntimeTask(lifecycleStore.getTask(address)))
-              // Publish lifecycle and transcript changes from the same turn together.
-              if (external.presentationActive && presentationActivity() === 'foreground')
-                publishConversation()
-              else publish()
+              const lifecycle = lifecycleStore.getTask(address)
+              reconcileGoal(target(), isCreatingRuntimeTask(lifecycle))
+              // A handoff must retarget commands before the next input. Ordinary turn
+              // metadata and the transcript share one foreground frame.
+              if (!external.presentationActive || presentationActivity() !== 'foreground') publish()
+              else if (
+                lifecycle?.task &&
+                advancesHandoffSegment(lastFrame.taskLifecycle?.task ?? null, lifecycle.task)
+              )
+                flushConversation()
+              else publishConversation()
             })
           : undefined
       }
@@ -743,7 +757,10 @@ export function createWorkbenchPaneSessionSource(
       if (readScopeChanged) {
         const targetContext = bind()
         if (targetContext.frame.runtimeTaskLoadTarget) {
-          hydrateRuntimePaneTranscript(targetContext, readerController.signal)
+          hydrateRuntimePaneTranscript(targetContext, readerController.signal, changes => {
+            state = { ...state, ...changes }
+            publish()
+          })
         } else {
           live.loadedRuntimeTranscriptKey = null
           state = {
@@ -769,6 +786,12 @@ export function createWorkbenchPaneSessionSource(
     },
     getSnapshot: () => snapshot,
     transcript,
+    subscribeTaskSummary(listener: () => void) {
+      taskSummaryListeners.add(listener)
+      return () => {
+        taskSummaryListeners.delete(listener)
+      }
+    },
     subscribe(next: PaneSessionExternal, listener: () => void) {
       const previousInputScope = currentInputScope()
       if (external.presentationActive && !next.presentationActive) {

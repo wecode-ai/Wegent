@@ -139,7 +139,13 @@ export function BranchSelector({
   }
 
   return (
-    <div className="min-w-0 max-w-72">
+    <div
+      className={
+        variant === 'workbar'
+          ? 'min-w-[6.5rem] max-w-[min(18rem,100%)] flex-1 basis-[6.5rem]'
+          : 'min-w-0 max-w-72'
+      }
+    >
       <BranchPicker
         closeSignal={revision}
         mobileSheet={mobileSheet}

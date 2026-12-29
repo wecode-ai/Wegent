@@ -3,9 +3,13 @@
 
 //! Project robot, Team and coordination-group assignment admission.
 
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_mysql::{MysqlError, MysqlResult, MysqlTransaction};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use super::{
     Effects, VERSION_CONFLICT,
@@ -20,7 +24,6 @@ use crate::{
     },
     http_compat::FastApiError,
     issue_write_schema::LoopNodeSchema,
-    state::AppState,
 };
 
 const PRIVATE_AGENT: &str = "Private Agent is not shared with this member";
@@ -80,9 +83,9 @@ async fn admit<T>(
     plan.await.map(Some)
 }
 
-pub(super) async fn routing_error(
+pub(crate) async fn routing_error(
     tx: &mut brz_mysql::MysqlTransactionService,
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     actor: i32,
     error: anyhow::Error,
 ) -> MysqlResult<FastApiError> {
@@ -93,7 +96,7 @@ pub(super) async fn routing_error(
     let Some(choice) = error.downcast_ref::<DeferredChoice>() else {
         return admission_error(error);
     };
-    let mysql = TransactionView::new(tx, &state.mysql);
+    let mysql = TransactionView::new(tx, lookup.mysql);
     let options = if choice.devices.is_empty() {
         wegent_workspaces::personal_selection_environments(&mysql, actor).await
     } else {
@@ -114,13 +117,19 @@ pub(super) async fn routing_error(
         Ok(values) => values,
         Err(error) => return Ok(error),
     };
-    let user = mysql
-        .fetch_one(crate::user_reader::USER_BY_ID_QUERY, (actor,))
-        .await?;
-    let catalog = crate::runner_cloud_models::RunnerCloudModels::new(state);
-    let models = match catalog.model_choices(&mysql, &user).await {
-        Ok(values) => values,
-        Err(error) => return Ok(error),
+    let fixed_native =
+        choice.model_policy["mode"] == "fixed" && choice.model_policy["model"]["source"] != "cloud";
+    let models = if choice.runtime == "acp" || fixed_native {
+        Vec::new()
+    } else {
+        let user = mysql
+            .fetch_one(crate::user_reader::USER_BY_ID_QUERY, (actor,))
+            .await?;
+        let catalog = crate::runner_cloud_models::RunnerCloudModels::new(lookup);
+        match catalog.model_choices(&mysql, &user).await {
+            Ok(values) => values,
+            Err(error) => return Ok(error),
+        }
     };
     let (code, message) = choice.detail();
     let mut body = json!({"detail":{"error_code":code,"message":message}});
@@ -169,7 +178,8 @@ fn admission_error(error: anyhow::Error) -> MysqlResult<FastApiError> {
 
 pub(super) async fn resolve(
     tx: &mut brz_mysql::MysqlTransactionService,
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     scope: &Scope<'_>,
     issue: &store::Node,
     input: &AssignmentInput,
@@ -245,12 +255,14 @@ pub(super) async fn resolve(
         let admission = match admit(
             origin,
             &issue.status,
-            assignments::agent_admission(state, issue, &agent, actor, context, "", None),
+            assignments::agent_admission(lookup, erp, issue, &agent, actor, context, "", None),
         )
         .await
         {
             Ok(value) => value,
-            Err(error) => return Ok(Err(routing_error(tx, state, scope.actor, error).await?)),
+            Err(error) => {
+                return Ok(Err(routing_error(tx, lookup, scope.actor, error).await?));
+            }
         };
         return Ok(Ok(Target {
             kind: "agent",
@@ -304,7 +316,8 @@ pub(super) async fn resolve(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn assign(
     tx: &mut brz_mysql::MysqlTransactionService,
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     scope: &Scope<'_>,
     item: &Item,
     input: &AssignmentInput,
@@ -318,14 +331,24 @@ pub(super) async fn assign(
         .await?
         .ok_or(MysqlError::RowNotFound)?;
     if input.assignee_type == AssigneeType::Group {
-        return assign_group(tx, state, project, issue, input, ordering, scope.actor).await;
+        return assign_group(
+            tx,
+            lookup,
+            erp,
+            project,
+            issue,
+            input,
+            ordering,
+            scope.actor,
+        )
+        .await;
     }
     let origin = if initial {
         Origin::Create
     } else {
         Origin::Reassign
     };
-    let target = match resolve(tx, state, scope, &issue, input, origin).await? {
+    let target = match resolve(tx, lookup, erp, scope, &issue, input, origin).await? {
         Ok(target) => target,
         Err(error) => return Ok(Err(error)),
     };
@@ -410,7 +433,7 @@ pub(super) async fn assign(
     }
     let schema = match schema {
         Some(schema) => schema,
-        None => std::sync::Arc::new(LoopNodeSchema::load(tx).await?),
+        None => Arc::new(LoopNodeSchema::load(tx).await?),
     };
     if !repository::update_on(
         tx,
@@ -446,9 +469,11 @@ pub(super) async fn assign(
     Ok(Ok(effects))
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 async fn assign_group(
     tx: &mut brz_mysql::MysqlTransactionService,
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     project: store::Node,
     issue: store::Node,
     input: &AssignmentInput,
@@ -456,7 +481,8 @@ async fn assign_group(
     actor: i32,
 ) -> MysqlResult<Result<Effects, FastApiError>> {
     let assignment = match groups::prepare_assignment(
-        state,
+        lookup,
+        erp,
         &project,
         issue,
         &input.assignee_id,
@@ -467,17 +493,27 @@ async fn assign_group(
     .await
     {
         Ok(assignment) => assignment,
-        Err(error) => return Ok(Err(routing_error(tx, state, actor, error).await?)),
+        Err(error) => {
+            return Ok(Err(routing_error(tx, lookup, actor, error).await?));
+        }
     };
     let changed = groups::apply_assignment_on(tx, &project, &assignment).await?;
-    finish_group(tx, state, &project, &assignment, input, ordering, changed)
-        .await
-        .map(Ok)
+    finish_group(
+        tx,
+        lookup.mysql,
+        &project,
+        &assignment,
+        input,
+        ordering,
+        changed,
+    )
+    .await
+    .map(Ok)
 }
 
 pub(super) async fn finish_group(
     tx: &mut brz_mysql::MysqlTransactionService,
-    state: &AppState,
+    mysql: &MysqlService,
     project: &store::Node,
     assignment: &groups::GroupAssignment,
     input: &AssignmentInput,
@@ -519,7 +555,7 @@ pub(super) async fn finish_group(
     } else if input.notify_assignee {
         let leader =
             authority::integer(&assignment.group["leader"]["id"]).ok_or(MysqlError::RowNotFound)?;
-        let mut payload = notifications::target(&state.mysql, project, issue, leader)
+        let mut payload = notifications::target(mysql, project, issue, leader)
             .await
             .map_err(dependency)?;
         payload["action"] = json!("coordinate_collaboration_group");

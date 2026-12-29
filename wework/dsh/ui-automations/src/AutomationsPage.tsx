@@ -24,7 +24,11 @@ import { canUseForProjectCreation, isCloudDevice, isRemoteDevice } from '@/lib/d
 import { buildRuntimeTaskRoute, navigateTo } from '@/lib/navigation'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
-import { getWorkbenchDeviceIds, resolveWorkbenchDeviceId } from '@/lib/workbench-device'
+import {
+  findWorkbenchDevice,
+  getWorkbenchDeviceIds,
+  resolveWorkbenchDeviceId,
+} from '@/lib/workbench-device'
 import { track } from '@/telemetry/client'
 import type { RuntimeTaskAddress, RuntimeTaskCreateRequest } from '@/types/api'
 import type {
@@ -37,7 +41,7 @@ import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-cor
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useCallback, useImperativeHandle, useMemo, useState, useSyncExternalStore } from 'react'
-import { createAutomationPageSource } from './automationPageSource'
+import { createAutomationPageSource, getScheduleCatalog } from './automationPageSource'
 
 import { AutomationEmptyState, AutomationListPane, type StatusFilter } from './AutomationListPane'
 import { useAutomationRunNavigation } from './useAutomationRunNavigation'
@@ -47,9 +51,13 @@ const EMPTY_AUTOMATION_RUNS: AutomationRun[] = []
 
 export function AutomationsPage({
   embedded = false,
+  active = true,
+  scheduleDirectory,
   standInOwner,
   standInDeviceId,
   initialAutomationId,
+  initialSchedule,
+  scheduleOwnerName,
   detailOnly = false,
   onClose,
   onEditorChange,
@@ -65,37 +73,80 @@ export function AutomationsPage({
   const { state, services, projectChat, openRuntimeTask, refreshWorkLists } = useWorkbench()
   const ownerUserId = standInOwner?.userId
   const ownerRoleId = standInOwner?.roleId
+  const assistantSchedule = Boolean(
+    standInOwner && !detailOnly && (scheduleOwnerName || initialSchedule)
+  )
   const automationApi = services.automationApi
   const ownerKey = JSON.stringify([
     state.user?.id,
     ownerUserId,
+    scheduleDirectory?.userId,
     ownerRoleId,
     standInDeviceId,
     initialAutomationId,
   ])
-  const [owner, setOwner] = useState(() => ({
-    api: automationApi,
-    key: ownerKey,
-    source: createAutomationPageSource({
+  const localDevices = useMemo(
+    () => state.devices.filter(device => !isCloudDevice(device) && !isRemoteDevice(device)),
+    [state.devices]
+  )
+
+  const defaultProjectTargetForDevice = (deviceId: string) => {
+    const projects = state.runtimeWork?.projects ?? []
+    if (state.currentRuntimeTask?.deviceId === deviceId && state.currentRuntimeTask.workspacePath) {
+      return automationProjectTargetForPath(
+        projects,
+        deviceId,
+        state.currentRuntimeTask.workspacePath
+      )
+    }
+    if (state.standaloneDeviceId === deviceId && state.standaloneWorkspacePath) {
+      return automationProjectTargetForPath(projects, deviceId, state.standaloneWorkspacePath)
+    }
+    const currentProjectWork = projects.find(
+      project => runtimeProjectUiId(project.project) === state.currentProject?.id
+    )
+    return currentProjectWork
+      ? (buildAutomationProjectOptions([currentProjectWork], deviceId)[0]?.target ?? null)
+      : null
+  }
+
+  function createDraft(template?: Partial<AutomationDraft>) {
+    const device = standInDeviceId
+      ? findWorkbenchDevice(state.devices, standInDeviceId)
+      : localDevices.find(canUseForProjectCreation)
+    const deviceId = standInDeviceId ?? device?.device_id ?? ''
+    const nextDraft = emptyAutomationDraft(
+      device && (isCloudDevice(device) || isRemoteDevice(device)) ? 'cloud' : 'local',
+      deviceId,
+      assistantSchedule ? null : defaultProjectTargetForDevice(deviceId),
+      projectChat.selectedModel,
+      projectChat.selectedModelOptions
+    )
+    if (template) Object.assign(nextDraft, template)
+    return nextDraft
+  }
+
+  function createOwner(schedule?: AutomationPageProps['initialSchedule']) {
+    const source = createAutomationPageSource({
       api: automationApi,
       userId: ownerUserId,
+      directoryUserId: scheduleDirectory?.userId,
       roleId: ownerRoleId,
       deviceId: standInDeviceId,
       initialAutomationId,
-    }),
-  }))
-  if (owner.api !== automationApi || owner.key !== ownerKey) {
-    setOwner({
-      api: automationApi,
-      key: ownerKey,
-      source: createAutomationPageSource({
-        api: automationApi,
-        userId: ownerUserId,
-        roleId: ownerRoleId,
-        deviceId: standInDeviceId,
-        initialAutomationId,
-      }),
     })
+    if (schedule && standInOwner && standInDeviceId) {
+      source.resolveInitialSelection()
+      source.setDraft(createDraft({ prompt: schedule.prompt }))
+      source.setDirty(Boolean(schedule.prompt.trim()))
+    }
+    return { api: automationApi, key: ownerKey, source }
+  }
+
+  // Consume the prompt once. A later change of owner must never inherit this draft.
+  const [owner, setOwner] = useState(() => createOwner(initialSchedule))
+  if (owner.api !== automationApi || owner.key !== ownerKey) {
+    setOwner(createOwner())
   }
   const source = owner.source
   const subscribeDraft = useCallback(
@@ -129,18 +180,39 @@ export function AutomationsPage({
     loadRuns,
   } = source
   const catalog = useSyncExternalStore(
-    source.subscribeCatalog,
+    active ? source.subscribeCatalog : subscribeIdleResource,
     source.catalog.getSnapshot,
     source.catalog.getSnapshot
   )
-  const automations = catalog.data ?? EMPTY_AUTOMATIONS
+  const items = catalog.data ?? EMPTY_AUTOMATIONS
+  const schedules = scheduleDirectory && getScheduleCatalog(scheduleDirectory, items, state.devices)
+  const automations = schedules?.visible ?? items
+  const currentDeviceLabel = t('standIn.current_device')
+  const scheduleTarget = (item: Automation) =>
+    schedules?.target(item, state.devices, currentDeviceLabel)
+  const executorKey = draft?.scheduleExecutor
+  const creatingInDirectory = !!executorKey && !editing
+  const executor =
+    executorKey && executorKey !== 'task' ? scheduleDirectory?.members.get(executorKey) : undefined
+  const missingExecutor = creatingInDirectory && executorKey !== 'task' && !executor
+  const calendarMode = Boolean(standInOwner || executor || missingExecutor)
+  const scheduleExecutors = useMemo(() => {
+    if (!creatingInDirectory || !scheduleDirectory) return
+    return [
+      ...Array.from(scheduleDirectory.members, ([value, member]) => ({
+        value,
+        label: member.name,
+      })),
+      { value: 'task', label: t('standIn.workspace.schedule_custom_task') },
+    ]
+  }, [creatingInDirectory, scheduleDirectory, t])
   const loading =
     (catalog.status === 'idle' || catalog.status === 'loading') && catalog.data === undefined
   const runRead = source.runsFor(selectedAutomationId)
   const subscribeRuns = useCallback(
     (notify: () => void) =>
-      runRead ? runRead.subscribe(notify, refreshWorkLists) : subscribeIdleResource(),
-    [runRead, refreshWorkLists]
+      active && runRead ? runRead.subscribe(notify, refreshWorkLists) : subscribeIdleResource(),
+    [active, runRead, refreshWorkLists]
   )
   const runSnapshot = useSyncExternalStore(
     subscribeRuns,
@@ -166,14 +238,15 @@ export function AutomationsPage({
   const [rowFocusRequest, setRowFocusRequest] = useState<{ id: string }>()
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const locale = i18n.language
-  useDOMEvent('window', WORKBENCH_AUTOMATIONS_CHANGED_EVENT, () => {
-    void loadAutomations()
-  })
-
-  const localDevices = useMemo(
-    () => state.devices.filter(device => !isCloudDevice(device) && !isRemoteDevice(device)),
-    [state.devices]
+  useDOMEvent(
+    'window',
+    WORKBENCH_AUTOMATIONS_CHANGED_EVENT,
+    () => {
+      void loadAutomations()
+    },
+    { enabled: active }
   )
+
   const cloudDevices = useMemo(
     () => state.devices.filter(device => isCloudDevice(device) || isRemoteDevice(device)),
     [state.devices]
@@ -193,46 +266,16 @@ export function AutomationsPage({
     })
   }, [automations, query, statusFilter])
 
-  const defaultProjectTargetForDevice = (deviceId: string) => {
-    const projects = state.runtimeWork?.projects ?? []
-    if (state.currentRuntimeTask?.deviceId === deviceId && state.currentRuntimeTask.workspacePath) {
-      return automationProjectTargetForPath(
-        projects,
-        deviceId,
-        state.currentRuntimeTask.workspacePath
-      )
-    }
-    if (state.standaloneDeviceId === deviceId && state.standaloneWorkspacePath) {
-      return automationProjectTargetForPath(projects, deviceId, state.standaloneWorkspacePath)
-    }
-    const currentProjectWork = projects.find(
-      project => runtimeProjectUiId(project.project) === state.currentProject?.id
-    )
-    return currentProjectWork
-      ? (buildAutomationProjectOptions([currentProjectWork], deviceId)[0]?.target ?? null)
-      : null
-  }
-
   const openCreate = (template?: Partial<AutomationDraft>) =>
     requestLeave(() => {
       setRowFocusRequest(undefined)
-      const device = standInDeviceId
-        ? state.devices.find(item => item.device_id === standInDeviceId)
-        : localDevices.find(canUseForProjectCreation)
-      const deviceId = standInDeviceId ?? device?.device_id ?? ''
-      const nextDraft = emptyAutomationDraft(
-        device && (isCloudDevice(device) || isRemoteDevice(device)) ? 'cloud' : 'local',
-        deviceId,
-        defaultProjectTargetForDevice(deviceId),
-        projectChat.selectedModel,
-        projectChat.selectedModelOptions
-      )
-      if (template) Object.assign(nextDraft, template)
+      const nextDraft = createDraft(template)
+      if (scheduleDirectory) nextDraft.scheduleExecutor = scheduleDirectory.preferred ?? 'task'
       source.resolveInitialSelection()
       setSelectedAutomationId(null)
       setEditing(null)
       setDraft(nextDraft)
-      setDirty(true)
+      setDirty((!assistantSchedule && !scheduleDirectory) || Boolean(template))
     })
 
   const openReviewTemplate = async () => {
@@ -273,6 +316,11 @@ export function AutomationsPage({
     requestLeave(() => {
       setRowFocusRequest(undefined)
       source.resolveInitialSelection()
+      if (scheduleDirectory && automation.taskRequest?.standInCalendar) {
+        const target = scheduleTarget(automation)
+        if (target) scheduleDirectory.open(automation.id, target)
+        return
+      }
       setSelectedAutomationId(automation.id)
       setEditing(automation)
       setDraft(automationDraftFromAutomation(automation))
@@ -280,7 +328,7 @@ export function AutomationsPage({
     })
 
   const updateDraft = <K extends keyof AutomationDraft>(key: K, value: AutomationDraft[K]) => {
-    if (key === 'name' || key === 'prompt') setDraftError(null)
+    if (key === 'name' || key === 'prompt' || key === 'scheduleExecutor') setDraftError(null)
     setDraft(current => (current ? { ...current, [key]: value } : current))
     setDirty(true)
   }
@@ -313,11 +361,20 @@ export function AutomationsPage({
 
   const buildMutation = (): AutomationMutation => {
     if (!draft) throw new Error('Automation draft is missing')
-    if (standInOwner) {
+    if (missingExecutor) throw new Error(t('standIn.workspace.schedule_no_owner'))
+    const calendarOwner = executor
+      ? { userId: executor.userId, roleId: executor.roleId }
+      : standInOwner
+    if (calendarOwner) {
+      const target = executor && findWorkbenchDevice(state.devices, executor.deviceId)
       return {
         id: editing?.id,
         version: editing?.version,
-        source: draft.source,
+        source: executor
+          ? target && (isCloudDevice(target) || isRemoteDevice(target))
+            ? 'cloud'
+            : 'local'
+          : draft.source,
         name: draft.name.trim(),
         description: '',
         prompt: draft.prompt.trim(),
@@ -328,9 +385,13 @@ export function AutomationsPage({
         notificationPolicy: draft.notificationPolicy,
         taskRequest: {
           schemaVersion: 2,
-          standInOwner: editing?.taskRequest?.standInOwner ?? standInOwner,
+          standInOwner: editing?.taskRequest?.standInOwner ?? calendarOwner,
           standInCalendar: draft.calendarTemplate ? { template: draft.calendarTemplate } : {},
-          deviceId: standInDeviceId ?? draft.deviceId,
+          deviceId:
+            editing?.taskRequest?.deviceId ??
+            executor?.deviceId ??
+            standInDeviceId ??
+            draft.deviceId,
           runtime: getDefaultRuntimeProvider().id,
           message: draft.prompt.trim(),
           title: draft.name.trim(),
@@ -433,7 +494,7 @@ export function AutomationsPage({
     try {
       const mutation = buildMutation()
       const response = editing
-        ? await automationApi.updateAutomation(editing.id, mutation)
+        ? await automationApi.updateAutomation(editing.id, mutation, editing.sourceDeviceId)
         : await automationApi.createAutomation(mutation)
       if (!isCurrent()) return
       setSelectedAutomationId(response.automation.id)
@@ -444,7 +505,7 @@ export function AutomationsPage({
       if (!isCurrent()) return
       if (detailOnly) {
         onClose?.()
-      } else if (standInOwner) {
+      } else if (standInOwner || executor) {
         if (editing) setRowFocusRequest({ id: response.automation.id })
         setSelectedAutomationId(null)
         setEditing(null)
@@ -469,7 +530,11 @@ export function AutomationsPage({
     const isCurrent = source.capture(true)
     if (!isCurrent()) return
     try {
-      const response = await automationApi.toggleAutomation(automation.id, !automation.enabled)
+      const response = await automationApi.toggleAutomation(
+        automation.id,
+        !automation.enabled,
+        automation.sourceDeviceId
+      )
       if (!isCurrent()) return
       setEditing(response.automation)
       await loadAutomations()
@@ -489,7 +554,7 @@ export function AutomationsPage({
     if (!isCurrent()) return
     setRunningId(automation.id)
     try {
-      await automationApi.runAutomationNow(automation.id)
+      await automationApi.runAutomationNow(automation.id, automation.sourceDeviceId)
       if (!isCurrent()) return
       await Promise.all([loadAutomations(), loadRuns(automation.id, refreshWorkLists)])
       if (!isCurrent()) return
@@ -513,7 +578,7 @@ export function AutomationsPage({
     const isCurrent = source.capture(true)
     if (!isCurrent()) return
     try {
-      await automationApi.deleteAutomation(automation.id)
+      await automationApi.deleteAutomation(automation.id, automation.sourceDeviceId)
       if (!isCurrent()) return
       setSelectedAutomationId(null)
       setEditing(null)
@@ -539,6 +604,7 @@ export function AutomationsPage({
       }
       if (standInOwner && editing) setRowFocusRequest({ id: editing.id })
       source.resolveInitialSelection()
+      setDraftError(null)
       setSelectedAutomationId(null)
       setEditing(null)
       setDraft(null)
@@ -557,7 +623,11 @@ export function AutomationsPage({
     onNavigate,
     onError: setError,
   })
-  const hasWorkspace = automations.length > 0 || Boolean(draft) || catalog.status === 'error'
+  const hasWorkspace =
+    Boolean(scheduleDirectory) ||
+    automations.length > 0 ||
+    Boolean(draft) ||
+    catalog.status === 'error'
 
   const content =
     detailOnly && !draft ? (
@@ -581,9 +651,10 @@ export function AutomationsPage({
       </div>
     ) : hasWorkspace ? (
       <>
-        {!detailOnly && (!standInOwner || !draft) && (
+        {!detailOnly && !creatingInDirectory && (!standInOwner || !draft) && (
           <AutomationListPane
-            calendar={Boolean(standInOwner)}
+            calendar={Boolean(standInOwner || scheduleDirectory)}
+            suggestSchedules={Boolean(scheduleDirectory)}
             automations={filteredAutomations}
             allAutomations={automations}
             query={query}
@@ -597,6 +668,17 @@ export function AutomationsPage({
             mobileDetailOpen={isMobile && Boolean(draft)}
             onQueryChange={setQuery}
             onFilterChange={setStatusFilter}
+            ownerLabel={
+              scheduleDirectory
+                ? item =>
+                    scheduleTarget(item)?.name ??
+                    t(
+                      item.taskRequest?.standInOwner
+                        ? 'standIn.workspace.schedule_unavailable'
+                        : 'standIn.workspace.schedule_custom_task'
+                    )
+                : undefined
+            }
             onSelect={selectAutomation}
             onCreate={openCreate}
             onReviewTemplate={
@@ -616,11 +698,21 @@ export function AutomationsPage({
         {draft ? (
           <AutomationDetailWorkspace
             dialogMode={detailOnly}
-            compact={Boolean(standInOwner)}
+            compact={calendarMode}
             validationError={draftError || (detailOnly ? error : null)}
             draft={draft}
-            calendarMode={Boolean(standInOwner)}
-            inheritStandIn={Boolean(standInOwner || editing?.taskRequest?.standInOwner)}
+            calendarMode={calendarMode}
+            scheduleExecutors={scheduleExecutors}
+            scheduleOwnerName={standInOwner ? scheduleOwnerName : undefined}
+            scheduleError={
+              missingExecutor
+                ? t('standIn.workspace.schedule_no_owner')
+                : assistantSchedule
+                  ? listError
+                  : null
+            }
+            saveUnavailable={missingExecutor || !automationApi}
+            inheritStandIn={calendarMode || Boolean(editing?.taskRequest?.standInOwner)}
             automation={editing}
             runs={runs}
             onOpenRun={openRun}
@@ -649,6 +741,7 @@ export function AutomationsPage({
     ) : (
       <AutomationEmptyState
         calendar={Boolean(standInOwner)}
+        assistantSchedule={assistantSchedule}
         loading={loading}
         error={error}
         query={query}
@@ -667,7 +760,7 @@ export function AutomationsPage({
       {' '}
       {requestDialogs}{' '}
       <div
-        className={`relative flex min-h-0 overflow-hidden bg-background text-text-primary ${standInOwner && !draft ? 'shrink-0' : 'h-full flex-1'}`}
+        className={`relative flex min-h-0 overflow-hidden bg-background text-text-primary ${standInOwner && !draft && (hasWorkspace || !assistantSchedule) ? 'shrink-0' : 'h-full flex-1'}`}
       >
         <ConfirmDialog
           open={pendingNavigation !== null}

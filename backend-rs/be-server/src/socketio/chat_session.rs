@@ -76,6 +76,7 @@ mod tests {
             user_id: 92,
             user_name: "xinyu60".into(),
             auth_type: "jwt",
+            personal_key_id: None,
             email: None,
         }
     }

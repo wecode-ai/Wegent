@@ -1,8 +1,10 @@
 //! Subscription follower selection and webhook protocols. Delivery is supplementary.
 use super::model::{self, Execution};
-use crate::AppState;
+use crate::config::AuthConfig;
+use crate::erp_provider::ErpProvider;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
@@ -11,7 +13,8 @@ use sha2::Sha256;
 use std::time::Duration;
 
 struct DingTalkContext<'a> {
-    app: &'a AppState,
+    mysql: &'a MysqlService,
+    erp: &'a dyn ErpProvider,
     http: &'a brz_http::Client,
 }
 
@@ -34,7 +37,9 @@ struct Channel {
 }
 
 pub(crate) async fn notify(
-    app: &AppState,
+    mysql: &MysqlService,
+    auth: &AuthConfig,
+    erp: &dyn ErpProvider,
     execution: &Execution,
     status: &str,
     directives: &super::directives::Directives,
@@ -43,8 +48,7 @@ pub(crate) async fn notify(
     // active subscription, then resolves the Team its `teamRef` names
     // (`:552-562`). The source builds a `subscription_info` string from the team
     // display name and never uses it, but the read stays part of the block.
-    let Some(subscription) =
-        model::subscription(&app.mysql, execution.subscription_id, true).await?
+    let Some(subscription) = model::subscription(mysql, execution.subscription_id, true).await?
     else {
         return Ok(());
     };
@@ -54,8 +58,7 @@ pub(crate) async fn notify(
             team_ref.get("namespace").and_then(|value| value.as_str()),
         )
     {
-        let _display_name: Option<brz_mysql::MysqlRow> = app
-            .mysql
+        let _display_name: Option<brz_mysql::MysqlRow> = mysql
             .fetch_optional(model::team_display_statement(), (team_name, namespace))
             .await?;
     }
@@ -63,12 +66,11 @@ pub(crate) async fn notify(
         .as_str()
         .filter(|v| !v.is_empty())
         .unwrap_or(&subscription.name);
-    let message = public_links(app, &format_message(name, status, &directives.content))?;
+    let message = public_links(auth, &format_message(name, status, &directives.content))?;
     let http = brz_http::Client::builder()
         .read_timeout(Duration::from_secs(30))
         .build()?;
-    let followers: Vec<Follow> = app
-        .mysql
+    let followers: Vec<Follow> = mysql
         .fetch_all(model::accepted_followers_statement(), (subscription.id,))
         .await?;
     for follower in followers {
@@ -81,8 +83,7 @@ pub(crate) async fn notify(
         if channels.peek().is_none() {
             continue;
         }
-        let user: Option<User> = app
-            .mysql
+        let user: Option<User> = mysql
             .fetch_optional(
                 format!(
                     "SELECT users.id AS users_id, users.user_name AS users_user_name, \
@@ -96,7 +97,7 @@ pub(crate) async fn notify(
                 (),
             )
             .await?;
-        let owner = model::subscription(&app.mysql, execution.subscription_id, true)
+        let owner = model::subscription(mysql, execution.subscription_id, true)
             .await?
             .map(|s| s.user_id);
         let bindings = user
@@ -108,8 +109,7 @@ pub(crate) async fn notify(
             if !binding.is_object() {
                 continue;
             }
-            let channel: Option<Channel> = app
-                .mysql
+            let channel: Option<Channel> = mysql
                 .fetch_optional(
                     format!("SELECT {} FROM kinds WHERE kinds.id = {channel_id} AND kinds.kind = 'Messager' AND kinds.is_active = true LIMIT 1",model::kind_projection()),
                     (),
@@ -120,7 +120,7 @@ pub(crate) async fn notify(
             let result = match spec["channelType"].as_str() {
                 Some("dingtalk") => {
                     let binding_config = if owner == Some(follower.follower_user_id) {
-                        model::subscription(&app.mysql, execution.subscription_id, true)
+                        model::subscription(mysql, execution.subscription_id, true)
                             .await?
                             .map(|s| {
                                 s.json.0["_internal"]["notification_channel_bindings"]
@@ -132,7 +132,11 @@ pub(crate) async fn notify(
                         Value::Null
                     };
                     dingtalk(
-                        DingTalkContext { app, http: &http },
+                        DingTalkContext {
+                            mysql,
+                            erp,
+                            http: &http,
+                        },
                         &spec["config"],
                         binding,
                         &binding_config,
@@ -185,7 +189,7 @@ fn format_message(name: &str, status: &str, summary: &str) -> String {
         "📬 订阅任务通知\n\n**订阅**: {name}\n\n**状态**: ❌ 执行失败\n\n**错误信息**:\n\n\n{preview}"
     )
 }
-fn public_links(app: &AppState, text: &str) -> Result<String> {
+fn public_links(auth_config: &AuthConfig, text: &str) -> Result<String> {
     let regex = regex::Regex::new(r"/api/attachments/(\d+)/download")?;
     let frontend = crate::config::env_or_dotenv("FRONTEND_URL")
         .unwrap_or_else(|| "http://localhost:3000".into());
@@ -197,36 +201,33 @@ fn public_links(app: &AppState, text: &str) -> Result<String> {
         result.push_str(&text[offset..m.start()]);
         let id = captures[1].parse::<i64>()?;
         let token = wegent_attachment_links::generate_public_attachment_token(
-            &app.auth,
+            auth_config,
             id,
             chrono::Duration::days(7),
             Utc::now(),
         )?;
-        let inner = format!(
-            "{}/download/shared?token={token}",
-            frontend.trim_end_matches('/')
-        );
-        let url = if let Some(external) = external.as_ref() {
-            let outer = format!(
-                "{}/download/shared?token={token}",
-                external.trim_end_matches('/')
-            );
-            let query = url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("target", "download/shared")
-                .append_pair("token", &token)
-                .append_pair("inner", &inner)
-                .append_pair("outer", &outer)
-                .finish();
-            format!("{}/jump?{query}", external.trim_end_matches('/'))
-        } else {
-            inner
-        };
+        let url = download_notification_url(&frontend, external.as_deref(), &token);
         result.push_str(&url);
         offset = m.end();
     }
     result.push_str(&text[offset..]);
     Ok(result)
 }
+
+fn download_notification_url(frontend: &str, external: Option<&str>, token: &str) -> String {
+    let inner = frontend.trim_end_matches('/');
+    let Some(outer) = external.map(|url| url.trim_end_matches('/')) else {
+        return format!("{inner}/download/shared?token={token}");
+    };
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("target", "download/shared")
+        .append_pair("token", token)
+        .append_pair("inner", inner)
+        .append_pair("outer", outer)
+        .finish();
+    format!("{outer}/jump?{query}")
+}
+
 fn secret(value: &Value, key: &str) -> Result<String> {
     let Some(raw) = value[key].as_str().filter(|v| !v.is_empty()) else {
         return Ok(String::new());
@@ -386,7 +387,7 @@ async fn dingtalk(
     message: &str,
     directives: &super::directives::Directives,
 ) -> Result<()> {
-    let DingTalkContext { app, http } = context;
+    let DingTalkContext { mysql, erp, http } = context;
     let client_id = config["client_id"].as_str().unwrap_or("");
     let client_secret = secret(config, "client_secret")?;
     if client_id.is_empty() || client_secret.is_empty() {
@@ -425,7 +426,7 @@ async fn dingtalk(
         {
             // Only per-message directives create mention targets. The removed
             // static group_mention_user_ids setting must not leak old targets.
-            let mentions = mentions(app, &directives.mentions).await;
+            let mentions = mentions(mysql, erp, &directives.mentions).await;
             card(
                 http,
                 &client_secret,
@@ -450,21 +451,24 @@ async fn dingtalk(
     }
     Ok(())
 }
-async fn mentions(app: &AppState, values: &[String]) -> Vec<(String, String)> {
+async fn mentions(
+    mysql: &MysqlService,
+    erp: &dyn ErpProvider,
+    values: &[String],
+) -> Vec<(String, String)> {
     let mut result = Vec::new();
     for value in values {
         let (id, provided) = value.split_once(':').unwrap_or((value.as_str(), ""));
         let mut name = provided.to_owned();
         if id.chars().all(|c| c.is_ascii_digit())
-            && let Some(employee) = app.erp.search_employee(id).await
+            && let Some(employee) = erp.search_employee(id).await
             && let Some(resolved) = employee.name.filter(|value| !value.is_empty())
         {
             name = resolved;
         }
         if id.chars().all(|c| c.is_ascii_digit())
             && name.is_empty()
-            && let Ok(Some(user)) = app
-                .mysql
+            && let Ok(Some(user)) = mysql
                 .fetch_optional::<_, _, brz_mysql::MysqlRow>(
                     "SELECT email FROM users WHERE user_name=? AND is_active=1 LIMIT 1",
                     (id,),
@@ -561,6 +565,26 @@ async fn card(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn download_jump_passes_only_base_urls_and_one_token() {
+        let inner = "https://internal.example/app/";
+        let outer = "https://external.example/";
+        let link = download_notification_url(inner, Some(outer), "a.b-c_d");
+        let url = url::Url::parse(&link).unwrap();
+        assert_eq!(url.path(), "/jump");
+        let params = url
+            .query_pairs()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(params["target"], "download/shared");
+        assert_eq!(params["token"], "a.b-c_d");
+        assert_eq!(params["inner"], "https://internal.example/app");
+        assert_eq!(params["outer"], "https://external.example");
+        assert_eq!(
+            download_notification_url(inner, None, "a.b-c_d"),
+            "https://internal.example/app/download/shared?token=a.b-c_d"
+        );
+    }
+
     #[test]
     fn followers_need_an_enabled_channel_before_loading_preferences() {
         for config in [

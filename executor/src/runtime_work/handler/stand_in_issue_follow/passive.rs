@@ -366,7 +366,16 @@ impl RuntimeWorkRpcHandler {
             .collect();
         let now = chrono::Utc::now().timestamp_millis();
         for (id, record) in &desired {
-            if let Some(previous) = existing.get(id.as_str()) {
+            // The active-page query deliberately omits history. Only look up
+            // missing, currently desired sources to retain revocation backoff.
+            let inactive = if !local && !existing.contains_key(id.as_str()) {
+                store
+                    .issue_comment_subscription(id)
+                    .map_err(settings_error)?
+            } else {
+                None
+            };
+            if let Some(previous) = existing.get(id.as_str()).copied().or(inactive.as_ref()) {
                 if previous["status"] == "active"
                     && same_activation(previous, &record["activation"])
                 {

@@ -89,6 +89,7 @@ const DEFAULT_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const APP_IPC_REQUEST_TIMEOUT_SECONDS: u64 = 75;
 const TRANSCRIPT_EXPORT_TIMEOUT_SECONDS: u64 = 10 * 60;
 const RESTORE_ACCOUNT_NATIVE: &str = "runtime.tasks.transcript.restore_account_native";
+const WORKBENCH_SETTINGS: &str = "runtime.workbench.settings";
 const ASSISTANT_SCHEDULE_CONFIRMATION: &str = "runtime.assistant_schedule.confirmation";
 // Python provisioning (uv + CPython) precedes the adapter's own action deadline.
 const PYTHON_AUTH_REQUEST_TIMEOUT_SECONDS: u64 =
@@ -100,7 +101,10 @@ fn app_ipc_request_timeout_seconds(method: Option<&str>) -> u64 {
             crate::plugin_configuration::REQUEST_TIMEOUT_SECONDS
         }
         Some(
-            "executor.plugin_auth.migrate" | "executor.plugin_auth.run" | "runtime.connections.cli",
+            "executor.plugin_auth.migrate"
+            | "executor.plugin_auth.run"
+            | "runtime.connections.cli"
+            | "runtime.connections.cliAction",
         ) => PYTHON_AUTH_REQUEST_TIMEOUT_SECONDS,
         Some(method) if method.starts_with("runtime.local_connector_auth.") => {
             PYTHON_AUTH_REQUEST_TIMEOUT_SECONDS
@@ -205,13 +209,8 @@ const APP_IPC_RENDERER_METHODS: &[&str] = &[
 ];
 const APP_IPC_WRITE_BUFFER_CAPACITY: usize = 8192;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LocalEndpointRole {
-    Client,
-    Owner,
-}
 pub use wegent_execution_contracts::ipc::{
-    AppIpcError, BackendConnectionHandler, RuntimeWorkHandler,
+    AppIpcError, BackendConnectionHandler, LocalEndpointRole, RuntimeWorkHandler,
 };
 
 #[derive(Clone)]
@@ -625,14 +624,18 @@ impl AppIpcServer {
         }
         if self.connection_read_only && method == "runtime.connections.host" {
             // The caller can publish its address, never its own tool authority.
-            if !params.is_object() {
+            let Some(object) = params.as_object_mut() else {
                 return Err(AppIpcError::new(
                     "bad_request",
                     "Connection host must be an object",
                 ));
-            }
-            params["dependencyReferences"] =
-                json!(self.connection_provider_declarations.references());
+            };
+            object.remove("providers");
+            object.remove("cliActionTools");
+            object.insert(
+                "dependencyReferences".into(),
+                json!(self.connection_provider_declarations.references()),
+            );
         }
         if self.connection_read_only
             && matches!(
@@ -651,9 +654,25 @@ impl AppIpcServer {
                 .handle_connection_read_rpc(method, params, grant)
                 .await;
         }
+        if self.connection_read_only && method == "runtime.connections.cliAction" {
+            let declarations = Arc::clone(&self.connection_provider_declarations);
+            let account = crate::plugin_account_auth::broker::account_scope();
+            return Box::pin(
+                crate::runtime_work::connection_action_lease::handle_cli_action(
+                    params,
+                    account,
+                    move |provider, source, alias, action_id| {
+                        declarations.action_tool(provider, source, alias, action_id)
+                    },
+                ),
+            )
+            .await;
+        }
         if matches!(
             method,
-            "runtime.connections.packages" | "runtime.connections.temporary.approved"
+            "runtime.connections.managedPackages"
+                | "runtime.connections.packages"
+                | "runtime.connections.temporary.approved"
         ) {
             let handler = self.runtime_work_handler.as_ref().ok_or_else(|| {
                 AppIpcError::new(
@@ -1152,10 +1171,10 @@ impl AppIpcServer {
             };
         }
 
-        if method == ASSISTANT_SCHEDULE_CONFIRMATION {
+        if matches!(method, ASSISTANT_SCHEDULE_CONFIRMATION | WORKBENCH_SETTINGS) {
             return Err(AppIpcError::new(
                 "permission_denied",
-                "Calendar confirmation requires the desktop owner stream",
+                "This operation requires the desktop owner stream",
             ));
         }
 
@@ -1180,7 +1199,7 @@ impl AppIpcServer {
                 ));
             };
             return handler
-                .handle_app_runtime_rpc(json!({"method": method, "payload": params}))
+                .handle_app_runtime_rpc(json!({"method": method, "payload": params}), role)
                 .await;
         }
 
@@ -1546,7 +1565,7 @@ impl AppIpcServer {
         let (priority_write_tx, mut priority_write_rx) =
             mpsc::channel::<Result<Vec<u8>, serde_json::Error>>(APP_IPC_WRITE_BUFFER_CAPACITY);
         let (event_write_tx, mut event_write_rx) =
-            mpsc::channel::<Value>(bulk_write_buffer_capacity);
+            mpsc::channel::<Arc<Value>>(bulk_write_buffer_capacity);
         // The socket owns the live confirmation capability. Neither the shared
         // event hub nor another endpoint can answer on its behalf.
         let calendar_owner = if role == LocalEndpointRole::Owner
@@ -1563,7 +1582,7 @@ impl AppIpcServer {
                 let message = tokio::select! {
                     biased;
                     Some(message) = priority_write_rx.recv() => message,
-                    Some(message) = event_write_rx.recv() => serde_json::to_vec(&message),
+                    Some(message) = event_write_rx.recv() => serde_json::to_vec(message.as_ref()),
                     else => break,
                 };
                 write_encoded_message(&mut writer, message)
@@ -1579,7 +1598,8 @@ impl AppIpcServer {
             .map_err(|error| format!("failed to queue app IPC ready event: {error}"))?;
 
         let mut reader = BufReader::new(reader);
-        let mut events = self.event_hub.subscribe_live();
+        // An unread receiver pins every shared event until the broadcast ring wraps.
+        let mut events = receive_events.then(|| self.event_hub.subscribe_live());
         let mut frame = Vec::new();
         let mut bulk_backpressure_reported = false;
         let read_requests = ConnectionReadRequests::new(
@@ -1630,19 +1650,25 @@ impl AppIpcServer {
                         && request_id.is_some() && self.private_endpoint_scope().is_none()
                     {
                         match method.as_deref() {
-                            Some(ASSISTANT_SCHEDULE_CONFIRMATION) => {
+                            Some(ASSISTANT_SCHEDULE_CONFIRMATION | WORKBENCH_SETTINGS) => {
                                 let result = serde_json::from_str::<serde_json::Map<String, Value>>(&request_line)
-                                    .map_err(|_| AppIpcError::new("bad_request", "Invalid calendar confirmation"))
+                                    .map_err(|_| AppIpcError::new("bad_request", "Invalid desktop owner response"))
                                     .and_then(|message| request_from_message(&message))
-                                    .and_then(|(_, params)| calendar_owner.as_ref()
-                                        .ok_or_else(|| AppIpcError::new("permission_denied", "Calendar confirmation is unavailable on this stream"))?
-                                        .respond(&params));
+                                    .and_then(|(method, params)| {
+                                        let owner = calendar_owner.as_ref()
+                                            .ok_or_else(|| AppIpcError::new("permission_denied", "Desktop owner stream required"))?;
+                                        if method == WORKBENCH_SETTINGS {
+                                            owner.respond_settings(&params)
+                                        } else {
+                                            owner.respond(&params)
+                                        }
+                                    });
                                 let response = match result {
                                     Ok(value) => json!({"type":"response","id":request_id,"ok":true,"result":value}),
                                     Err(error) => error_message(request_id.as_deref(),&error),
                                 };
                                 response_tx.send(serde_json::to_vec(&response)).await
-                                    .map_err(|_| "failed to deliver calendar confirmation response".to_owned())?;
+                                    .map_err(|_| "failed to deliver desktop owner response".to_owned())?;
                                 continue;
                             }
                             Some("runtime.tasks.sync_account_scope") => {
@@ -1656,7 +1682,9 @@ impl AppIpcServer {
                                 }
                                 continue;
                             }
-                            Some("runtime.tasks.send_personal_scoped") => {
+                            // Initial supervision may send the first follow-up before any
+                            // manual continuation. Bind both Owner frames in receive order.
+                            Some("runtime.tasks.create_personal_scoped" | "runtime.tasks.send_personal_scoped") => {
                                 if let Ok(Value::Object(mut message)) = serde_json::from_str::<Value>(&request_line) {
                                     if let Some(params) = message.get_mut("params").filter(|value| value.is_object()) {
                                         let generation = self.runtime_work_handler.as_ref()
@@ -1881,7 +1909,7 @@ impl AppIpcServer {
                         }
                     });
                 }
-                event = events.recv(), if receive_events => {
+                Some(event) = async { Some(events.as_mut()?.recv().await) } => {
                     match event {
                         Ok(message) => {
                             if is_bulk_app_ipc_event(&message) {
@@ -1904,7 +1932,7 @@ impl AppIpcServer {
                                                     "reason": "ipc_backpressure",
                                                 }),
                                             );
-                                            event_write_tx.send(lagged)
+                                            event_write_tx.send(Arc::new(lagged))
                                                 .await
                                                 .map_err(|error| format!(
                                                     "failed to queue app IPC backpressure event: {error}"
@@ -1940,7 +1968,7 @@ impl AppIpcServer {
                                     "reason": "app_ipc_backpressure",
                                 }),
                             );
-                            event_write_tx.send(message)
+                            event_write_tx.send(Arc::new(message))
                                 .await
                                 .map_err(|error| format!("failed to queue app IPC lag event: {error}"))?;
                         }
@@ -2233,7 +2261,11 @@ impl AppIpcServer {
                     command_key,
                     path,
                     args,
-                    string_field(&params, "stdin"),
+                    // File content must be saved exactly; `string_field` trims it.
+                    params
+                        .get("stdin")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                 )
                 .await,
             )
@@ -2878,12 +2910,29 @@ async fn handle_task_runtime_request(
             .map_err(task_runtime_error),
         "todos.list" => {
             let project_id = required_task_string(&params, "project_id")?;
-            serialize_task_value(
-                runtime
-                    .list_tasks(project_id)
-                    .await
-                    .map_err(task_runtime_error)?,
-            )
+            if params["hierarchy"] == true {
+                return runtime
+                    .stand_in_store()
+                    .hierarchy_candidates(project_id)
+                    .map_err(task_runtime_error);
+            }
+            let tasks = runtime
+                .list_tasks(project_id)
+                .await
+                .map_err(task_runtime_error)?;
+            tasks
+                .iter()
+                .map(serialize_todo)
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::Array)
+        }
+        "todos.get" if params["project_only"] == true && params.get("project_id").is_none() => {
+            let task_id = required_task_string(&params, "task_id")?;
+            let project_id = runtime
+                .stand_in_store()
+                .task_project_id(task_id)
+                .map_err(task_runtime_error)?;
+            Ok(json!({ "cloud_project_id": project_id }))
         }
         "todos.get" => {
             let project_id = required_task_string(&params, "project_id")?;
@@ -2892,7 +2941,13 @@ async fn handle_task_runtime_request(
                 .get_task(project_id, task_id)
                 .await
                 .map_err(task_runtime_error)?;
-            let mut value = serialize_task_value(&task)?;
+            let mut value = serialize_todo(&task)?;
+            if params["include_related_issues"] == true {
+                value["related_issues"] = runtime
+                    .stand_in_store()
+                    .related_issues(project_id, task_id)
+                    .map_err(task_runtime_error)?;
+            }
             if let Some(agent) = params.get("comment_agent_id").and_then(Value::as_str) {
                 value["comment_model"] = runtime
                     .comment_model(&task, agent)
@@ -3089,7 +3144,10 @@ async fn handle_task_runtime_request(
             let project = required_task_string(&params, "project_id")?;
             let issue = required_task_string(&params, "task_id")?;
             serialize_task_value(
-                json!({"items":runtime.stand_in_store().list_issue_human_requests(project,issue).map_err(task_runtime_error)?}),
+                runtime
+                    .stand_in_store()
+                    .issue_human_request_snapshot(project, issue)
+                    .map_err(task_runtime_error)?,
             )
         }
         "todos.humanRequests.assign" => {
@@ -3276,14 +3334,23 @@ async fn handle_task_runtime_request(
                     .map_err(task_runtime_error)?,
             )
         }
+        "runtime_tasks.resume_local_issue" => {
+            let device = required_task_string(&params, "device_id")?;
+            let task = required_task_string(&params, "task_id")?;
+            let active = runtime
+                .stand_in_store()
+                .resume_local_issue(device, task)
+                .map_err(task_runtime_error)?;
+            Ok(json!({"projectId":active.map(|row| row.cloud_project_id)}))
+        }
         "runtime_tasks.unbind" => {
             let device_id = required_task_string(&params, "device_id")?;
             let runtime_task_id = required_task_string(&params, "task_id")?;
             let item_id = params.get("item_id").and_then(Value::as_str);
-            runtime
+            let selected = runtime
                 .unbind_task(device_id, runtime_task_id, item_id)
                 .map_err(task_runtime_error)?;
-            Ok(json!({"unbound": true}))
+            Ok(json!({"unbound": true, "projectId": selected}))
         }
         "chat_agents.list" => {
             let project_id = required_task_string(&params, "project_id")?;
@@ -3745,6 +3812,24 @@ fn required_task_i64(params: &Value, key: &str) -> Result<i64, AppIpcError> {
         .get(key)
         .and_then(Value::as_i64)
         .ok_or_else(|| AppIpcError::new("bad_request", format!("{key} is required")))
+}
+
+// Local storage keeps tags in metadata. The Issue API also exposes them
+// on the record so list and detail consumers see the same labels.
+fn serialize_todo(task: &crate::task_runtime::LoopItem) -> Result<Value, AppIpcError> {
+    #[derive(serde::Serialize)]
+    struct Todo<'a> {
+        #[serde(flatten)]
+        task: &'a crate::task_runtime::LoopItem,
+        tags: &'a [Value],
+    }
+    serialize_task_value(Todo {
+        task,
+        tags: task.metadata["tags"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default(),
+    })
 }
 
 fn serialize_task_value(value: impl serde::Serialize) -> Result<Value, AppIpcError> {
@@ -4633,6 +4718,39 @@ mod tests {
             drop(write);
             drop(reader);
             server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn saving_a_workspace_file_keeps_its_exact_text() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let target = directory.path().join("notes.txt");
+        std::fs::write(&target, "original\n").expect("seed file");
+        let server = AppIpcServer::new();
+        let run = |command_key: &str, args: Value, stdin: Option<&str>| {
+            server.handle_device_command(json!({
+                "command_key": command_key,
+                "path": directory.path(),
+                "args": args,
+                "stdin": stdin,
+            }))
+        };
+
+        for content in ["  indented\nlast line \n\n", "\n", ""] {
+            let read = run("workspace_read_text_file", json!(["notes.txt"]), None)
+                .await
+                .expect("read file");
+            let revision = &read["stdout"]["revision"];
+            let saved = run(
+                "workspace_write_text_file",
+                json!(["notes.txt", revision]),
+                Some(content),
+            )
+            .await
+            .expect("save file");
+
+            assert_eq!(saved["success"], true, "{saved}");
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), content);
         }
     }
 

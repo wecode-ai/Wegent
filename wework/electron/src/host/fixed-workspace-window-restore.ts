@@ -1,7 +1,7 @@
 import { resolveDshAppRoute } from './dsh-app-route.js'
 
 export function isRetiredWorkspaceTabRoute(contentRoute: string): boolean {
-  return /^\/portable-history(?:[?#]|$)/.test(contentRoute)
+  return /^\/(?:portable-history|collaboration-exp)(?:[?#]|$)/.test(contentRoute)
 }
 
 export interface FixedWorkspaceWindowDescriptor {
@@ -22,6 +22,26 @@ function workspaceTabRoute(contentRoute: string, id: string, title: string): str
   target.searchParams.set('workspaceTab', id)
   target.searchParams.set('workspaceTabTitle', title)
   return `${target.pathname}${target.search}${target.hash}`
+}
+
+/**
+ * Moves the pinned tabs of a closed separate window back to the main window.
+ * Returns `null` when no pinned tab still belongs to that window.
+ */
+export function fixedTabsReturnedFromWindow(
+  fixedWorkspaceTabs: unknown,
+  windowLabel: string
+): unknown[] | null {
+  if (!Array.isArray(fixedWorkspaceTabs)) return null
+  let returned = false
+  const tabs = fixedWorkspaceTabs.map(tab => {
+    if (!tab || typeof tab !== 'object' || tab.windowLabel !== windowLabel) return tab
+    returned = true
+    const preference = { ...tab }
+    delete preference.windowLabel
+    return preference
+  })
+  return returned ? tabs : null
 }
 
 export function fixedWorkspaceWindowDescriptors(

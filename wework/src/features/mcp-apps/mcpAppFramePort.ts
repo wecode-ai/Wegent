@@ -1,4 +1,4 @@
-import { AppBridge, type McpUiDisplayMode } from '@modelcontextprotocol/ext-apps/app-bridge'
+import type { AppBridge, McpUiDisplayMode } from '@modelcontextprotocol/ext-apps/app-bridge'
 import { dequal } from 'dequal'
 import type { ToolBlock } from '@wegent/chat-core/runtime-conversation'
 import type { McpAppResult, McpAppResource } from '@/api/mcpApps'
@@ -9,10 +9,17 @@ import { forwardVisualizationWheel } from '@/components/chat/inlineVisualization
 import { appDocumentOrigin, appDocumentTransport } from './transport'
 import { appDisplayModes, appHostContext } from './hostContext'
 import { openAppNavigation } from './appNavigation'
-import { record, type AppDocument, type SessionAppDescriptor } from './mcpAppDocument'
+import {
+  isWorkbenchInteraction,
+  record,
+  type AppDocument,
+  type SessionAppDescriptor,
+} from './mcpAppDocument'
+
+export type FrameDocument = AppDocument & { AppBridge: typeof AppBridge }
 
 interface FrameInput {
-  document: AppDocument
+  document: FrameDocument
   descriptor: SessionAppDescriptor
   block: ToolBlock
   mode: McpUiDisplayMode
@@ -62,7 +69,7 @@ export function createMcpAppFramePort(host: FrameHost, wheelToken: string) {
     const assertCurrent = () => {
       if (!current()) throw new Error('MCP App has been closed')
     }
-    const app = new AppBridge(
+    const app = new initial.document.AppBridge(
       null,
       { name: 'Wework', version: '1.0.0' },
       {
@@ -150,9 +157,11 @@ export function createMcpAppFramePort(host: FrameHost, wheelToken: string) {
       assertCurrent()
       return {}
     }
+    // A completed interaction may shrink to a single line.
+    const minHeight = isWorkbenchInteraction(initial.descriptor) ? 0 : 120
     app.onsizechange = ({ height }) => {
-      if (current() && height && Number.isFinite(height))
-        host.resize(Math.max(120, Math.min(1200, height)))
+      if (current() && height && height > 0 && Number.isFinite(height))
+        host.resize(Math.max(minHeight, Math.min(1200, height)))
     }
     app.onrequestteardown = () => {
       if (current()) void host.close()

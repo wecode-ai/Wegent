@@ -78,7 +78,7 @@ Concurrent task reads in the hybrid workbench share an in-flight local device di
 
 ### macOS Renderer and Executor CPU Gates
 
-`node wework/scripts/profile-renderer.mjs --check` measures process CPU while idle, during one task, and during ten concurrent tasks. The Renderer limits are 3%, 15%, and 20%. The Executor limits for the same phases are 1.5%, 5%, and 10%.
+`node wework/scripts/profile-renderer.mjs --check` measures process CPU while idle, during one task, and during ten concurrent tasks. Renderer CPU usage must stay below 3%, 10%, and 20%, respectively. The Executor limits for the same phases are 1.5%, 5%, and 10%.
 
 If a later phase fails after idle sampling completes, `renderer-threshold-measurements.json` retains the starting and ending process CPU counters and timestamps in `idleCpuWindow`. A report with `incomplete: true` provides diagnostic evidence only and cannot establish a passing result.
 
@@ -269,6 +269,10 @@ When enabled, the facility writes bounded, redacted, one-line records to the exi
 Recorded fields are fixed: `event`, `requestId`, `source`, `windowLabel`, `appActive`, `dockVisible`, plus `pending` on `present-request` and `correlated` on `app-did-become-active`. `appActive` and `dockVisible` are sampled when each record is written. A `present-request` recorded while the app is already active is marked `pending=false` and does not join the correlation queue, because a later activation transition cannot explain it; pending requests older than 10 seconds expire (`expired=true`) instead of correlating a much later activation. One activation correlates at most one request; any other requests still queued when that activation arrives are superseded (`superseded=true`) so a later activation cannot misattribute them. The `window-focus` event is a marker written by the presentation path right after it focuses the window — it is not a subscription to native window-focus events. `correlated=false` on `app-did-become-active` marks an activation with no matching attributed request. The facility never logs URLs, scheme arguments, command arguments, paths, credentials, or user content, and a logging failure never blocks the presentation being described.
 
 ## Streaming Message Rendering
+
+To diagnose long conversations, hold the delta size and update count constant. Vary history length, subscriber count and fragments per frame independently. Measure CPU time separately for opening a conversation, returning to it, appending turns and completing a turn. Opening a snapshot requires reading the history. Text-only updates can reuse verified visible rows, layout signatures and heights. Check invalidation with equal-length edits, replies across turns and width changes.
+
+The executor flushes pending events in first-seen order within each task. Broadcast and replay share immutable events. When measuring reconnect cost, record both the journal size and the number of events returned after the cursor. For local transport, split the same NDJSON data into different chunk sizes. Check UTF-8 characters across boundaries, time to first event and the total message count. Frame limits apply to bytes per frame. Complete events can be delivered in the same read.
 
 The desktop conversation cache keeps the full executor text as deltas arrive and coalesces high-frequency presentation notifications. Shared Markdown batches appended text before passing it to Streamdown. Terminal and interactive updates publish immediately. The inline visualization callback changes only when its renderer or file-change summary changes, so text deltas do not cause extra Markdown renders.
 

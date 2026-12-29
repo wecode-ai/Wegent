@@ -34,4 +34,4 @@ mod submissions;
 
 pub use handler::{PluginAccess, plugin_access};
 pub use service::{MarketplaceQuery, list_plugins};
-pub use submissions::{private_install_conflict, restore_private_install};
+pub use submissions::{grants, private_install_conflict, restore_private_install};

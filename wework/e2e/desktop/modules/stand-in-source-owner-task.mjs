@@ -151,7 +151,7 @@ export function createSourceOwnerTaskStory(options) {
           })
         } else {
           assert.ok(output(body, reply))
-          events = [assistantMessage('【已处理】' + OWNER_RESULT)]
+          events = [assistantMessage('【已处理】【无需接手】' + OWNER_RESULT)]
         }
       } else if (latest.includes(`${MARKER}_WORKER`)) {
         events = checked(

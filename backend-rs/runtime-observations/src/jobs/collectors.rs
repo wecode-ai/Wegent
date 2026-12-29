@@ -17,7 +17,7 @@ pub(super) fn register(
                 &context,
                 "wegent:lock:runtime_observation_collectors",
                 Duration::from_secs(30),
-                collect_accounts(&state, &context),
+                || collect_accounts(&state, &context),
             )
             .await?
             .unwrap_or_else(|| json!({"skipped":"lock_busy"})))

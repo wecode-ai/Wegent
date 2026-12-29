@@ -358,6 +358,15 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await capture(control, '01-discover')
       await click(control, 'template-details-product-lifecycle')
       await wait(control, 'collaboration-template-preview', '发布交付')
+      await wait(control, 'template-preview-routing', '项目负责人')
+      const delivery = 'template-stage-main:stage-5'
+      await wait(control, delivery, '人工确认后发布并核验结果')
+      const deliveryText = await control.command('getText', testId(delivery))
+      assert.match(deliveryText, /交付负责人/)
+      assert.match(deliveryText, /发布清单、使用文档、交接与回滚预案/)
+      await control.command('waitFor', testId('template-use-existing') + ':enabled', {
+        visible: true,
+      })
       await capture(control, '02-preview')
       await openTemplateProject(control)
       await control.command(
@@ -440,21 +449,13 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await control.command('fill', testId('template-save-name'), { value: savedName })
       await capture(control, '04-name')
       await click(control, 'template-save-confirm')
-      await wait(control, 'collaboration-template-dialog', '已保存到我的模板')
+      await wait(control, 'project-template-save-result', '已同步到云端')
       await capture(control, '05-saved')
       const mine = await request('/api/v1/collaboration-templates')
       const saved = mine.items.find(item => item.displayName === savedName)
       assert.ok(saved, 'Desktop save did not reach the real Kind-backed API')
       const savedDefinition = await request(`/api/v1/collaboration-templates/${saved.id}`)
       assert.equal(savedDefinition.document.spec.resources.collaboration.groups.length, 1)
-      await click(control, 'template-publish')
-      await wait(control, 'collaboration-template-dialog', '其他人可以')
-      await wait(control, 'collaboration-template-dialog', savedName)
-      await capture(control, '06-publish-confirm')
-      await click(control, 'template-publish')
-      await wait(control, 'collaboration-template-dialog', '模板已发布')
-      await capture(control, '07-published')
-      await click(control, 'template-save-close')
       await verifyDeferredCreationRule(control, '07')
       await control.command('clickWhenEnabled', testId('project-template-import'), {
         timeoutMs: uiTimeoutMs,
@@ -515,6 +516,25 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await control.command('scrollIntoViewAsUser', row, { text: '内容审校' })
       await capture(control, '11-last-member')
       await verifyTemplateDeletion(control, { request, captureScreenshot })
+
+      // Reuse the project created above. Review the destination and cancel before writing.
+      await click(control, 'template-details-product-lifecycle')
+      await control.command('clickWhenEnabled', testId('template-use-existing'), {
+        timeoutMs: 5000,
+      })
+      await wait(control, 'template-destination-search', undefined, 5000)
+      await control.command('fill', testId('template-destination-search'), { value: projectName })
+      const destination = scoped('[data-testid^="template-project-"]')
+      await control.command('waitFor', destination, {
+        text: projectName,
+        visible: true,
+        timeoutMs: 5000,
+      })
+      await control.command('click', destination, { text: projectName })
+      await wait(control, 'template-project-changes', projectName, 5000)
+      await click(control, 'template-bindings-cancel')
+      await wait(control, 'template-destination-search', undefined, 5000)
+      await click(control, 'collaboration-template-close')
     },
   }
 }

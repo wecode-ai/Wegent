@@ -1,6 +1,8 @@
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
-import { Circle, Plug, Plus, Upload } from 'lucide-react'
+import { isElectronRuntime } from '@/lib/runtime-environment'
+import { Circle, Plug, Plus, Server, Upload } from 'lucide-react'
+import { navigateTo } from '@/lib/navigation'
 
 export function PluginCreateMenu({
   isOpen,
@@ -34,6 +36,12 @@ export function PluginCreateMenu({
       Upload,
       'plugins-import-plugin-option',
       t('workbench.plugins_import_plugin', '导入插件'),
+    ],
+    [
+      isElectronRuntime() ? () => navigateTo('/plugins/manage?tab=mcp&action=add') : undefined,
+      Server,
+      'plugins-add-mcp-option',
+      t('workbench.custom_mcp.add'),
     ],
     [
       onAddMarket,

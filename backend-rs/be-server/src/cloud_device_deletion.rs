@@ -5,16 +5,18 @@
 //! Managed cloud device removal via the distribution's cloud provider.
 
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_mysql::MysqlTransaction;
 use brz_redis::Redis;
+use brz_redis::RedisService;
 use serde_json::Value;
+use std::sync::Arc;
 
 use crate::device_identity::{DeviceKindRow, device_connection_route_id};
 use crate::device_identity_lock::{IDENTITY_LOCK_BODY_TIMEOUT, IdentityLock};
 use crate::device_records::lock_device_owner;
 use crate::devices::{internal_error, online_key};
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 
 pub use wegent_devices::cloud_device_deletion::CloudDeviceDestroyer;
 
@@ -28,21 +30,26 @@ const CLOUD_RECORDS_FOR_UPDATE: &str =
 const DEACTIVATE_RECORD: &str =
     "UPDATE kinds SET is_active = false, updated_at = now() WHERE id = ?";
 
-#[tracing::instrument(name = "device.cloud.delete", skip(state, spec))]
+#[tracing::instrument(
+    name = "device.cloud.delete",
+    skip(mysql, optional_redis, cloud_device_destroyer, spec)
+)]
 pub(crate) async fn delete_cloud_device(
-    state: &AppState,
+    mysql: &MysqlService,
+    optional_redis: Option<&RedisService>,
+    cloud_device_destroyer: &Option<Arc<dyn crate::cloud_device_deletion::CloudDeviceDestroyer>>,
     user_id: i64,
     record_id: i64,
     spec: &Value,
 ) -> Result<(), FastApiError> {
-    let provider = state.cloud_device_destroyer.as_ref().ok_or_else(|| {
+    let provider = cloud_device_destroyer.as_ref().ok_or_else(|| {
         FastApiError::detail(
             StatusCode::SERVICE_UNAVAILABLE,
             "Cloud device deletion is unavailable",
         )
     })?;
     let sandbox = sandbox_id(spec)?;
-    let redis = state.redis.as_ref().ok_or_else(status_unavailable)?;
+    let redis = optional_redis.ok_or_else(status_unavailable)?;
     provider.destroy(record_id, sandbox).await?;
     let lock = IdentityLock::acquire(redis, user_id)
         .await
@@ -59,7 +66,7 @@ pub(crate) async fn delete_cloud_device(
         })?;
     let outcome = tokio::time::timeout(
         IDENTITY_LOCK_BODY_TIMEOUT,
-        remove_cloud_records(state, redis, user_id, record_id, sandbox),
+        remove_cloud_records(mysql, redis, user_id, record_id, sandbox),
     )
     .await;
     if let Err(error) = lock.release().await {
@@ -72,14 +79,13 @@ pub(crate) async fn delete_cloud_device(
 }
 
 async fn remove_cloud_records<R: Redis>(
-    state: &AppState,
+    mysql: &MysqlService,
     redis: &R,
     user_id: i64,
     record_id: i64,
     sandbox: &str,
 ) -> Result<(), FastApiError> {
-    state
-        .mysql
+    mysql
         .with_transaction(async |transaction| {
             lock_device_owner(transaction, user_id).await?;
             let devices: Vec<DeviceKindRow> = transaction
@@ -152,7 +158,16 @@ mod tests {
         let state = crate::app_test_support::app(mysql);
         let spec = json!({"cloudConfig": {"sandboxId": "sandbox-2"}});
 
-        let error = delete_cloud_device(&state, 7, 42, &spec).await.unwrap_err();
+        let error = delete_cloud_device(
+            &state.mysql,
+            state.redis.as_ref(),
+            &state.cloud_device_destroyer,
+            7,
+            42,
+            &spec,
+        )
+        .await
+        .unwrap_err();
 
         assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
     }

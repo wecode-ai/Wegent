@@ -11,6 +11,7 @@ import {
   GripVertical,
   MoreHorizontal,
   Pencil,
+  RotateCcw,
   Trash2,
   Zap,
 } from 'lucide-react'
@@ -29,6 +30,7 @@ export interface ConversationQueuePanelProps {
   onCancelQueuedMessage?: (id: string) => void
   canCancelQueuedMessage?: (id: string) => boolean
   onForceStartQueuedMessage?: (id: string) => void
+  onRetryQueuedMessage?: (id: string) => void
   onSendQueuedAsGuidance?: (id: string) => void
   onInterruptAndSendQueuedMessage?: (id: string) => void
   onEditQueuedMessage?: (id: string) => void
@@ -51,6 +53,7 @@ export function ConversationQueuePanel({
   onCancelQueuedMessage,
   canCancelQueuedMessage,
   onForceStartQueuedMessage,
+  onRetryQueuedMessage,
   onSendQueuedAsGuidance,
   onInterruptAndSendQueuedMessage,
   onEditQueuedMessage,
@@ -177,6 +180,15 @@ export function ConversationQueuePanel({
                   runtimeQueuePosition={message.runtimeQueuePosition}
                   mode="queue"
                   onForceStart={message.sequenceTransfer ? undefined : onForceStartQueuedMessage}
+                  onRetry={
+                    message.status === 'failed' &&
+                    !message.runtimeQueued &&
+                    !message.sequenceTransfer &&
+                    message.deliveryMode !== 'guidance' &&
+                    canExpediteQueuedMessage?.(message.id) !== false
+                      ? onRetryQueuedMessage
+                      : undefined
+                  }
                   onGuide={
                     canExpediteQueuedMessage?.(message.id) === false
                       ? undefined
@@ -231,6 +243,7 @@ interface QueueRowProps {
   runtimeQueuePosition?: number | null
   mode: 'queue' | 'guidance'
   onForceStart?: (id: string) => void
+  onRetry?: (id: string) => void
   onGuide?: (id: string) => void
   onEdit?: (id: string) => void
   moves?: { up?: () => void; down?: () => void }
@@ -251,6 +264,7 @@ function QueueRow({
   runtimeQueuePosition,
   mode,
   onForceStart,
+  onRetry,
   onGuide,
   onEdit,
   moves,
@@ -260,7 +274,7 @@ function QueueRow({
 }: QueueRowProps) {
   const isBusy = status === 'sending'
   const isSendingGuidance = isBusy && deliveryMode === 'guidance'
-  const showInlineInterrupt = Boolean(onInterrupt) && !runtimeQueued
+  const showInlineInterrupt = Boolean(onInterrupt) && !runtimeQueued && !onRetry
   const statusText =
     status === 'failed'
       ? (error ?? t('conversation.queue.send_failed'))
@@ -314,6 +328,18 @@ function QueueRow({
         )}
       </span>
       <div className="flex shrink-0 items-center gap-1">
+        {onRetry && (
+          <ControlButton
+            variant="unstyled"
+            type="button"
+            data-testid={`queue-retry-button-${id}`}
+            onClick={() => onRetry(id)}
+            className={`${controlActionDensity.dense} inline-flex min-w-11 items-center justify-center gap-1 rounded-lg px-2 text-xs text-text-secondary hover:bg-muted hover:text-text-primary md:min-w-0`}
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t('common.retry')}</span>
+          </ControlButton>
+        )}
         {runtimeQueued && onForceStart && (
           <ControlButton
             variant="unstyled"
@@ -328,7 +354,7 @@ function QueueRow({
             <span>{t('workbench.runtime_follow_up_force_start')}</span>
           </ControlButton>
         )}
-        {mode === 'queue' && !runtimeQueued && !isSendingGuidance && onGuide && (
+        {mode === 'queue' && !runtimeQueued && !onRetry && !isSendingGuidance && onGuide && (
           <ControlButton
             variant="unstyled"
             type="button"

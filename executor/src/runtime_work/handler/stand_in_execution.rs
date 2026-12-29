@@ -18,6 +18,21 @@ fn issue_work_title(issue: &Value) -> &str {
     issue["title"].as_str().unwrap_or("Issue")
 }
 
+pub(super) fn assignment_wake_command(task: &str, assignment: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "stand-in-wake:{:x}",
+        Sha256::digest(json!([task, assignment]).to_string().as_bytes())
+    )
+}
+
+pub(super) fn latest_issue_assignment(issue: &Value) -> Option<&Value> {
+    issue["assignment_history"]
+        .as_array()
+        .or_else(|| issue["metadata"]["assignment_history"].as_array())
+        .and_then(|rows| rows.last())
+}
+
 /// Build the user-visible Issue prompt. The system prompt carries the untrusted
 /// content boundary, so internal labels must not leak into the conversation.
 fn issue_work_prompt(source: &str, issue: &Value, trigger_message: Option<&str>) -> String {
@@ -33,6 +48,10 @@ fn issue_work_prompt(source: &str, issue: &Value, trigger_message: Option<&str>)
         prompt.push_str(message);
     }
     prompt
+}
+
+fn previous_turn_busy() -> AppIpcError {
+    AppIpcError::new("stand_in_busy", "The previous Issue turn is still running")
 }
 
 impl RuntimeWorkRpcHandler {
@@ -343,10 +362,7 @@ impl RuntimeWorkRpcHandler {
                 .local_task_link(&task_id)
                 .is_some_and(|link| link.runtime_handle["origin"]["publicConversation"] == true);
         let mut origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":!independent_comment || preserved_public,"runtimeTaskId":task_id,"trigger":trigger,"triggerCommentId":config["triggerCommentId"],"standInId":config["id"],"roleName":config["name"],"userId":config["userId"],"deviceId":self.device_id,"askBeforeAct":config["handlingPolicy"]["askBeforeAct"] == true,"projectStore":config["projectStore"],"cloudProjectId":config["projectId"],"loopItemId":issue["id"],"humanAssignmentId":binding["humanAssignmentId"].as_str().unwrap_or_default(),"assignmentId":binding["assignmentId"],"dispatchId":binding["dispatchId"],"roundId":binding["dispatchRoundId"]});
-        let assignment = issue["assignment_history"]
-            .as_array()
-            .or_else(|| issue["metadata"]["assignment_history"].as_array())
-            .and_then(|rows| rows.last());
+        let assignment = latest_issue_assignment(issue);
         let actor = assignment.map_or(&issue["created_by_user_id"], |row| &row["by_user_id"]);
         if actor.is_i64() && actor == &config["userId"] {
             origin["assignedByOwner"] = json!(true);
@@ -447,7 +463,17 @@ impl RuntimeWorkRpcHandler {
             })).map_err(super::stand_in::settings_error)?;
             return Ok(());
         }
-        let (result, phase) = match self.prepare_stand_in_task(config, issue, binding).await {
+        // Avoid preparing a workspace while the same Issue conversation is occupied.
+        // create_stand_in_task repeats the check under its gate after preparation.
+        let prepared = if binding["dispatchRoundId"] == "direct"
+            && config["manual"] != true
+            && self.is_busy_local_task(&task_id)
+        {
+            Err(previous_turn_busy())
+        } else {
+            self.prepare_stand_in_task(config, issue, binding).await
+        };
+        let (result, phase) = match prepared {
             Ok(payload) => (
                 self.create_stand_in_task(config, issue, binding, payload)
                     .await,
@@ -457,13 +483,25 @@ impl RuntimeWorkRpcHandler {
         };
         if let Err(start_error) = &result {
             if let Err(error) =
-                self.record_assignment_start_failure(config, issue, binding, start_error)
+                self.record_assignment_start_outcome(config, issue, binding, start_error)
             {
                 log_executor_event(
-                    "Assignment failure receipt persistence failed",
+                    "Assignment start receipt persistence failed",
                     &[("code", error.code)],
                 );
             }
+        }
+        if result
+            .as_ref()
+            .is_err_and(|error| error.code == "stand_in_busy")
+        {
+            self.log_stand_in_decision(
+                config,
+                issue,
+                "dispatch_deferred",
+                json!({"taskId":task_id}),
+            );
+            return result;
         }
         let reason = if result.is_ok() {
             "dispatch_completed"
@@ -530,10 +568,7 @@ impl RuntimeWorkRpcHandler {
             )
             .map_err(|error| AppIpcError::new("stand_in_settings", error.to_string()))?;
         if retry && self.is_busy_local_task(&task_id) {
-            return Err(AppIpcError::new(
-                "stand_in_busy",
-                "The previous Issue turn is still running",
-            ));
+            return Err(previous_turn_busy());
         }
         self.accept_stand_in_assignment(config, issue, binding)
             .await?;
@@ -543,19 +578,14 @@ impl RuntimeWorkRpcHandler {
             "task_binding_created",
             json!({"taskId":task_id,"retry":retry}),
         );
-        use sha2::{Digest, Sha256};
         let explicit_retry = config["manual"] == true
             && existing
                 .as_ref()
                 .is_some_and(|task| matches!(task.status.as_str(), "failed" | "archived"));
         if !explicit_retry {
-            payload["commandId"] = json!(format!(
-                "stand-in-wake:{:x}",
-                Sha256::digest(
-                    json!([task_id, binding["humanAssignmentId"]])
-                        .to_string()
-                        .as_bytes()
-                )
+            payload["commandId"] = json!(assignment_wake_command(
+                &task_id,
+                &binding["humanAssignmentId"]
             ));
         }
         if let Some(id) = config["issueFeedbackId"].as_str() {

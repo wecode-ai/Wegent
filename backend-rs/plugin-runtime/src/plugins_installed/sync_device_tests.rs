@@ -10,6 +10,48 @@ use crate::plugins_installed::write_coordination::coordination_error;
 use serde_json::json;
 
 #[test]
+fn legacy_executor_must_match_the_live_personal_key_and_exact_runtime() {
+    use super::sync_device_reconcile::validate_legacy_route;
+    use crate::device_identity::{DeviceBinding, DeviceKindRow};
+    let binding = DeviceBinding::from_owned_record(7,&DeviceKindRow {
+        id: 17, name:"cloud".into(),json:json!({"spec":{"deviceType":"cloud","deviceId":"runtime-route","runtimeInstanceId":"instance"}})
+    }).unwrap();
+    let mut route = OnlineRoute {
+        binding,
+        runtime_device_id: "runtime-route".into(),
+        runtime_instance_id: Some("instance".into()),
+        socket_id: "socket".into(),
+        online: json!({"personal_key_id":42}),
+    };
+    assert_eq!(
+        validate_legacy_route("runtime-route", 42, &route, true),
+        Ok(())
+    );
+    assert_eq!(
+        validate_legacy_route("cloud", 42, &route, true),
+        Err("legacy_route_mismatch")
+    );
+    assert_eq!(
+        validate_legacy_route("runtime-route", 43, &route, true),
+        Err("legacy_key_mismatch")
+    );
+    assert_eq!(
+        validate_legacy_route("runtime-route", 42, &route, false),
+        Err("legacy_protocol")
+    );
+    route.online = json!({});
+    assert_eq!(
+        validate_legacy_route("runtime-route", 42, &route, true),
+        Err("legacy_key_mismatch")
+    );
+    route.runtime_instance_id = None;
+    assert_eq!(
+        validate_legacy_route("runtime-route", 42, &route, true),
+        Err("legacy_route_mismatch")
+    );
+}
+
+#[test]
 fn sync_query_matches_python_validation_result() {
     use brz_http_server::{EphemeralBytesArena, IntoHttpError, ResponseBody, StatusCode};
 
@@ -364,9 +406,45 @@ fn expired_deadline_reports_the_acknowledgement_timeout_message() {
     let result = snapshot_failure("app-record-273921", &None, error_text(&RpcError::Timeout));
     assert!(!result.success);
     assert_eq!(
-        reconciliation_failure_detail(&result),
+        reconciliation_failure_detail(&result, None),
         "Plugin reconciliation failed: Device capability sync acknowledgement timed out"
     );
+}
+
+#[test]
+fn versioned_rejection_is_distinct_from_dispatch_failure_without_confirming_a_snapshot() {
+    use super::sync_device_reconcile::failure_reason;
+    let payload = json!({"plugin_sync": {"version": 2}, "plugins": []});
+    let capability_error = "Device plugin sync capability changed; retry synchronization";
+    // Even a device message identical to a local error must not determine the category.
+    let ack = json!({"success": false, "error": capability_error});
+    let rejected = versioned_ack_failure("device", &None, &payload, &ack).unwrap();
+    assert!(!rejected.acknowledged);
+    assert_eq!(failure_reason(&rejected, None), "device_rejected");
+    let changed = snapshot_failure("device", &None, capability_error);
+    assert_eq!(failure_reason(&changed, None), "capability_changed");
+}
+
+#[test]
+fn reconciliation_diagnostics_allow_only_known_device_codes() {
+    use super::sync_device_reconcile::failure_reason;
+    let mut result = SyncResult::from_ack(
+        "device",
+        &serde_json::json!({
+            "success": false, "error": "private detail",
+            "plugins": [{"status": "failed", "error_code": "private code"}]
+        }),
+    );
+    assert_eq!(
+        failure_reason(&result, result.plugins.first()),
+        "plugin_failed"
+    );
+    result.plugins[0].error_code = "PLUGIN_DOWNLOAD_FAILED".into();
+    assert_eq!(
+        failure_reason(&result, result.plugins.first()),
+        "PLUGIN_DOWNLOAD_FAILED"
+    );
+    assert_eq!(failure_reason(&result, None), "device_rejected");
 }
 
 #[test]

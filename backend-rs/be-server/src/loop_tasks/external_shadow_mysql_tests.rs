@@ -8,11 +8,14 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use brz_mysql::{Json, MysqlRow, MysqlService};
+use brz_mysql::{Json, MysqlRow, MysqlService, MysqlTransaction};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::super::assignments::ensure_shadow;
+use wegent_project_participation::issue_access::ensure_shadow;
+
+#[path = "feedback_submission_tests.rs"]
+mod feedback;
 
 struct Provider {
     base: String,
@@ -26,12 +29,14 @@ impl Provider {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let calls = Arc::new(AtomicUsize::new(0));
         let captured = calls.clone();
+        let board = Arc::new(tokio::sync::Mutex::new(issue(provider, 186)));
         let provider = provider.to_owned();
         let barrier = concurrent.then(|| Arc::new(tokio::sync::Barrier::new(2)));
         let task = tokio::spawn(async move {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let calls = captured.clone();
+                let board = board.clone();
                 let provider = provider.clone();
                 let barrier = barrier.clone();
                 tokio::spawn(async move {
@@ -42,7 +47,11 @@ impl Provider {
                         assert!(count > 0);
                         request.extend_from_slice(&chunk[..count]);
                     }
-                    let request = String::from_utf8(request).unwrap();
+                    let (request, mut body) = {
+                        let end = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+                        let body = request.split_off(end + 4);
+                        (String::from_utf8(request).unwrap(), body)
+                    };
                     let path = request
                         .lines()
                         .next()
@@ -60,7 +69,33 @@ impl Provider {
                         13 => 503,
                         _ => 200,
                     };
-                    let body = issue(&provider, number).to_string();
+                    let body = if number == 186 {
+                        let mut current = board.lock().await;
+                        if request.starts_with("PUT ") {
+                            let len = request
+                                .lines()
+                                .find_map(|line| {
+                                    let (key, value) = line.split_once(':')?;
+                                    key.eq_ignore_ascii_case("content-length")
+                                        .then(|| value.trim().parse::<usize>().unwrap())
+                                })
+                                .unwrap();
+                            let received = body.len();
+                            body.resize(len, 0);
+                            socket.read_exact(&mut body[received..]).await.unwrap();
+                            let update: Value = serde_json::from_slice(&body).unwrap();
+                            if let Some(labels) = update["labels"].as_str() {
+                                current["labels"] = json!(labels.split(',').collect::<Vec<_>>());
+                            } else {
+                                let labels = current["labels"].as_array_mut().unwrap();
+                                labels.retain(|l| *l != update["remove_labels"]);
+                                labels.push(update["add_labels"].clone());
+                            }
+                        }
+                        current.to_string()
+                    } else {
+                        issue(&provider, number).to_string()
+                    };
                     socket.write_all(format!(
                         "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
                     ).as_bytes()).await.unwrap();
@@ -84,6 +119,9 @@ fn issue(provider: &str, number: i64) -> Value {
         "wegent:priority:high".to_owned(),
         "topic".to_owned(),
     ];
+    if number == 186 {
+        labels[1] = "wegent:status:inbox".into();
+    }
     if matches!(number, 11 | 12) {
         labels.push("wegent:security:related".into());
     }
@@ -127,8 +165,14 @@ impl Fixture {
                 .unwrap()
                 .replace('-', "")
         );
+        // Match assignment_access.sql for joins between runs and executions.
         admin
-            .execute(format!("CREATE DATABASE {database}"), ())
+            .execute(
+                format!(
+                    "CREATE DATABASE {database} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+                ),
+                (),
+            )
             .await
             .unwrap();
         let mysql = MysqlService::connect(&format!(
@@ -162,7 +206,18 @@ impl Fixture {
                     .rsplit('.')
                     .next()
                     .unwrap();
-                format!("`{column}` TEXT")
+                let data_type = match column {
+                    "executor_owner_user_id" | "assigner_user_id" | "team_id" => {
+                        "INT NOT NULL DEFAULT 0"
+                    }
+                    // Admission relies on the schema to seed the optimistic lock.
+                    "version" | "attempt_no" => "INT NOT NULL DEFAULT 1",
+                    "status" => "VARCHAR(24) NOT NULL DEFAULT 'queued'",
+                    "execution_scope" => "VARCHAR(160) NOT NULL DEFAULT ''",
+                    name if name.ends_with("_at") => "DATETIME",
+                    _ => "TEXT",
+                };
+                format!("`{column}` {data_type}")
             })
             .collect::<Vec<_>>()
             .join(",");
@@ -222,7 +277,14 @@ async fn external_shadow_creation_preserves_provider_access_and_replays() {
         let server = Provider::start(provider, false).await;
         let fixture = Fixture::new(provider, &server.base).await;
         let state = crate::app_test_support::app(fixture.mysql.clone());
-        ensure_shadow(&state, "EXT-9", 7).await.unwrap();
+        ensure_shadow(
+            state.execution_queue().project_issues(),
+            &state.attachment_http,
+            "EXT-9",
+            7,
+        )
+        .await
+        .unwrap();
         let row: MysqlRow = fixture.mysql.fetch_one("SELECT id,title,description,parent_id,status,priority,metadata FROM loop_items WHERE id='EXT-9'", ()).await.unwrap();
         assert_eq!(
             row.get_required::<String>("title").unwrap(),
@@ -240,7 +302,14 @@ async fn external_shadow_creation_preserves_provider_access_and_replays() {
             json!({"tags":["topic"],"external_shadow":true})
         );
         fixture.mysql.execute("UPDATE loop_items SET title='Preserved',version=9,metadata=JSON_OBJECT('local',true) WHERE id='EXT-9'", ()).await.unwrap();
-        ensure_shadow(&state, "EXT-9", 7).await.unwrap();
+        ensure_shadow(
+            state.execution_queue().project_issues(),
+            &state.attachment_http,
+            "EXT-9",
+            7,
+        )
+        .await
+        .unwrap();
         assert_eq!(server.calls.load(Ordering::SeqCst), 1);
         let row: (String, i64, Json<Value>) = fixture
             .mysql
@@ -262,14 +331,35 @@ async fn shadow_creation_rejects_invisible_missing_and_unrelated_issues() {
     let fixture = Fixture::new("gitlab", &provider.base).await;
     let state = crate::app_test_support::app(fixture.mysql.clone());
 
-    let error = ensure_shadow(&state, "EXT-9", 9).await.unwrap_err();
+    let error = ensure_shadow(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        "EXT-9",
+        9,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(error.status(), brz_http_server::StatusCode::NOT_FOUND);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
     for (item, user) in [("EXT-10", 7), ("EXT-11", 8), ("missing-local", 7)] {
-        let error = ensure_shadow(&state, item, user).await.unwrap_err();
+        let error = ensure_shadow(
+            state.execution_queue().project_issues(),
+            &state.attachment_http,
+            item,
+            user,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.status(), brz_http_server::StatusCode::NOT_FOUND);
     }
-    let error = ensure_shadow(&state, "EXT-13", 7).await.unwrap_err();
+    let error = ensure_shadow(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        "EXT-13",
+        7,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(error.status(), brz_http_server::StatusCode::BAD_GATEWAY);
     let count: i64 = fixture
         .mysql
@@ -281,7 +371,14 @@ async fn shadow_creation_rejects_invisible_missing_and_unrelated_issues() {
         .unwrap();
     assert_eq!(count, 0);
 
-    ensure_shadow(&state, "EXT-12", 8).await.unwrap();
+    ensure_shadow(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        "EXT-12",
+        8,
+    )
+    .await
+    .unwrap();
     let assignee: i32 = fixture
         .mysql
         .fetch_one(
@@ -293,7 +390,31 @@ async fn shadow_creation_rejects_invisible_missing_and_unrelated_issues() {
     assert_eq!(assignee, 8);
     fixture.mysql.execute("INSERT INTO loop_items(id,resource_type,cloud_project_id,description,created_by_user_id,created_at,updated_at) VALUES ('local-item','task','1001','Local task',7,NOW(),NOW())", ()).await.unwrap();
     let calls = provider.calls.load(Ordering::SeqCst);
-    ensure_shadow(&state, "local-item", 7).await.unwrap();
+    ensure_shadow(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        "local-item",
+        7,
+    )
+    .await
+    .unwrap();
+    fixture
+        .mysql
+        .execute(
+            "UPDATE loop_items SET deleted_at=NOW() WHERE id='EXT-12'",
+            (),
+        )
+        .await
+        .unwrap();
+    let error = ensure_shadow(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        "EXT-12",
+        8,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.status(), brz_http_server::StatusCode::NOT_FOUND);
     assert_eq!(provider.calls.load(Ordering::SeqCst), calls);
     fixture.close().await;
 }
@@ -314,8 +435,22 @@ async fn shadow_creation_preserves_legacy_unset_columns() {
     fixture.mysql.execute("ALTER TABLE loop_items MODIFY assignee_user_id INT NOT NULL DEFAULT 0, MODIFY deleted_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:01'", ()).await.unwrap();
     let state = crate::app_test_support::app(fixture.mysql.clone());
 
-    ensure_shadow(&state, "EXT-9", 7).await.unwrap();
-    ensure_shadow(&state, "EXT-12", 8).await.unwrap();
+    ensure_shadow(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        "EXT-9",
+        7,
+    )
+    .await
+    .unwrap();
+    ensure_shadow(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        "EXT-12",
+        8,
+    )
+    .await
+    .unwrap();
 
     let row: (i32, String, i64) = fixture.mysql.fetch_one("SELECT assignee_user_id, CAST(deleted_at AS CHAR), (public_id IS NULL AND project_key IS NULL AND storage_prefix IS NULL) FROM loop_items WHERE id='EXT-9'", ()).await.unwrap();
     assert_eq!(row, (0, "1970-01-01 00:00:01".into(), 1));
@@ -337,8 +472,18 @@ async fn simultaneous_shadow_creation_keeps_one_row() {
     let state = crate::app_test_support::app(fixture.mysql.clone());
 
     let (first, second) = tokio::join!(
-        ensure_shadow(&state, "EXT-9", 7),
-        ensure_shadow(&state, "EXT-9", 7),
+        ensure_shadow(
+            state.execution_queue().project_issues(),
+            &state.attachment_http,
+            "EXT-9",
+            7
+        ),
+        ensure_shadow(
+            state.execution_queue().project_issues(),
+            &state.attachment_http,
+            "EXT-9",
+            7
+        ),
     );
 
     first.unwrap();
@@ -389,7 +534,16 @@ async fn bind_new_item_returns_persisted_binding_before_replication() {
     ).await.unwrap();
     let input = serde_json::from_value(json!({"deviceId":"device","taskId":"session"})).unwrap();
 
-    let binding = bind_task(&state, "EXT-1", 7, &input).await.unwrap();
+    let binding = bind_task(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        state.task_store.as_ref(),
+        "EXT-1",
+        7,
+        &input,
+    )
+    .await
+    .unwrap();
     let response = crate::json_contract_tests::serialized(binding).unwrap();
     let id: String = writer.mysql.fetch_one(
         "SELECT id FROM loop_items WHERE resource_type='execution' AND loop_item_id='EXT-1' AND task_id='session'",
@@ -397,6 +551,131 @@ async fn bind_new_item_returns_persisted_binding_before_replication() {
     ).await.unwrap();
     assert_eq!(response["id"], id);
     assert_eq!(response["loop_item_id"], "EXT-1");
+    writer.mysql.execute(
+        "INSERT INTO loop_items(id,resource_type,cloud_project_id,created_by_user_id,description,created_at,updated_at)
+         VALUES ('EXT-2','task','1001',7,'',NOW(),NOW())",
+        (),
+    ).await.unwrap();
+    for target in ["EXT-2", "EXT-1", "EXT-2"] {
+        let binding = bind_task(
+            state.execution_queue().project_issues(),
+            &state.attachment_http,
+            state.task_store.as_ref(),
+            target,
+            7,
+            &input,
+        )
+        .await
+        .unwrap();
+        let actual = crate::json_contract_tests::serialized(binding).unwrap();
+        assert_eq!(actual["loop_item_id"], target);
+        if target == "EXT-1" {
+            assert_eq!(actual["id"], id);
+        }
+        let links:Vec<String>=writer.mysql.fetch_all(
+            "SELECT loop_item_id FROM loop_items WHERE resource_type='execution' AND task_user_id=7 AND task_id='session'
+             AND unlinked_at IS NULL ORDER BY sort_order DESC, linked_at DESC, id DESC",()
+        ).await.unwrap();
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0], target);
+        assert_ne!(links[0], links[1]);
+    }
+    use wegent_project_coordination::loop_tasks::task_binding::{
+        selection_after_unlink, unlink_on,
+    };
+    // A newer retained link loses its project grant. Neither reads nor the
+    // writer's unlink receipt should install it as the task context.
+    writer.mysql.execute(
+        "INSERT INTO loop_items(id,resource_type,project_key,name,description,status,created_by_user_id,metadata,created_at,updated_at)
+         VALUES ('1002','project','HIDDEN','Other project','','active',8,JSON_OBJECT('task_provider','local','default_issue_security','open'),NOW(),NOW())",()
+    ).await.unwrap();
+    writer.mysql.execute("INSERT INTO kinds(id,user_id,kind,name,namespace,json,is_active) VALUES (102,8,'CollaborationWorkspace','other','default',JSON_OBJECT(),1)",()).await.unwrap();
+    writer.mysql.execute("INSERT INTO resource_members (id,resource_type,resource_id,entity_type,entity_id,user_id,role,status) VALUES
+         (4,'CloudProject',1002,'workspace','102',8,'Maintainer','approved'),
+         (5,'CloudProject',1002,'user','7',8,'Maintainer','approved')",()).await.unwrap();
+    writer.mysql.execute(
+        "INSERT INTO loop_items(id,resource_type,cloud_project_id,created_by_user_id,description,created_at,updated_at)
+         VALUES ('HIDDEN-1','task','1002',8,'',NOW(),NOW())",()
+    ).await.unwrap();
+    bind_task(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        state.task_store.as_ref(),
+        "HIDDEN-1",
+        7,
+        &input,
+    )
+    .await
+    .unwrap();
+    let repository = super::super::loop_repository::LoopItemRepository::new(&writer.mysql);
+    assert_eq!(
+        repository
+            .find_cloud_context_binding(7, "device", "session")
+            .await
+            .unwrap()
+            .unwrap()
+            .loop_item_id
+            .as_deref(),
+        Some("HIDDEN-1")
+    );
+    writer
+        .mysql
+        .execute("DELETE FROM resource_members WHERE id=5", ())
+        .await
+        .unwrap();
+    let current = repository
+        .find_cloud_context_binding(7, "device", "session")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.loop_item_id.as_deref(), Some("EXT-2"));
+    let recover = |expected| selection_after_unlink(&mysql, 7, "device", "session", expected);
+    assert!(recover(Some(&id)).await.unwrap().is_none());
+    let recovery = recover(None).await.unwrap().unwrap().next.unwrap();
+    assert_eq!(recovery["loop_item_id"], "EXT-2");
+    mysql
+        .with_transaction(async |tx| {
+            let stale =
+                unlink_on(tx, 7, "device", "session", Some("EXT-2"), Some(&id), true).await?;
+            assert!(stale.is_none());
+            let current = unlink_on(tx, 7, "device", "session", None, None, true)
+                .await?
+                .unwrap();
+            assert_eq!(current.next.unwrap()["id"], id);
+            let last = unlink_on(tx, 7, "device", "session", Some("EXT-1"), Some(&id), true)
+                .await?
+                .unwrap();
+            assert!(last.next.is_none());
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    assert!(recover(Some(&id)).await.unwrap().unwrap().next.is_none());
+
+    // Even when no link is visible, the next selection must outrank a revoked link.
+    let conditional = serde_json::from_value(json!({
+        "deviceId":"device", "taskId":"session", "expectedBindingId":"", "expectedProjectId":"1001"
+    }))
+    .unwrap();
+    bind_task(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        state.task_store.as_ref(),
+        "EXT-1",
+        7,
+        &conditional,
+    )
+    .await
+    .unwrap();
+    writer.mysql.execute("INSERT INTO resource_members (id,resource_type,resource_id,entity_type,entity_id,user_id,role,status)
+        VALUES (5,'CloudProject',1002,'user','7',8,'Maintainer','approved')",()).await.unwrap();
+    let restored = repository
+        .find_cloud_context_binding(7, "device", "session")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.loop_item_id.as_deref(), Some("EXT-1"));
     mysql.close().await;
     writer.close().await;
     reader.close().await;
@@ -411,16 +690,40 @@ async fn shadow_reads_observe_the_primary_before_replication() {
     let mysql = split_mysql(&writer, &reader);
     let state = crate::app_test_support::app(mysql.clone());
 
-    ensure_shadow(&state, "EXT-9", 7).await.unwrap();
-    let item = super::super::loop_repository::LoopItemRepository::new(&mysql)
-        .get_task_item_entity("EXT-9")
-        .await
-        .unwrap()
-        .unwrap();
+    let item = wegent_project_participation::issue_access::load_shadow(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        "EXT-9",
+        7,
+    )
+    .await
+    .unwrap();
     assert_eq!(item.id, "EXT-9");
-    super::super::assignments::require_issue_read_for_user(&state, "EXT-9", 7)
+    writer
+        .mysql
+        .execute(
+            "UPDATE loop_items SET title='Saved on writer' WHERE id='EXT-9'",
+            (),
+        )
         .await
         .unwrap();
+    let stored = wegent_project_participation::issue_access::load_shadow(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        "EXT-9",
+        7,
+    )
+    .await
+    .unwrap();
+    assert_eq!(stored.title.as_deref(), Some("Saved on writer"));
+    wegent_project_participation::issue_access::require_issue_read_for_user(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        "EXT-9",
+        7,
+    )
+    .await
+    .unwrap();
     let count: i64 = reader
         .mysql
         .fetch_one("SELECT COUNT(*) FROM loop_items WHERE id='EXT-9'", ())
@@ -434,3 +737,251 @@ async fn shadow_reads_observe_the_primary_before_replication() {
     writer.close().await;
     reader.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; invoked by the Backend Rust CI job"]
+async fn automation_reads_its_external_issue_before_replication() {
+    use wegent_project_coordination::{project_issues, project_store};
+
+    let provider = Provider::start("gitlab", false).await;
+    let writer = Fixture::new("gitlab", &provider.base).await;
+    let reader = Fixture::new("gitlab", &provider.base).await;
+    let mysql = split_mysql(&writer, &reader);
+    let state = crate::app_test_support::app(mysql.clone());
+    let project = project_store::get(&mysql, "project", "1001")
+        .await
+        .unwrap()
+        .unwrap();
+    let issues = state.execution_queue().project_issues();
+
+    let created = project_issues::load(&issues, &project, "EXT-9", 7)
+        .await
+        .unwrap();
+    assert_eq!(created.id, "EXT-9");
+    assert_eq!(created.status, "in_progress");
+    assert_eq!(created.metadata.0["tags"], json!(["topic"]));
+
+    // Only the writer has the current assignment. Refreshing provider fields must preserve it.
+    writer.mysql.execute(
+        "UPDATE loop_items SET status='pending',metadata=JSON_SET(metadata,'$.collaboration_group_assignment_key','current') WHERE id='EXT-9'",
+        (),
+    ).await.unwrap();
+    let refreshed = project_issues::load(&issues, &project, "EXT-9", 7)
+        .await
+        .unwrap();
+    assert_eq!(refreshed.status, "in_progress");
+    assert_eq!(
+        refreshed.metadata.0["collaboration_group_assignment_key"],
+        "current"
+    );
+    assert!(
+        project_store::get(&reader.mysql, "task", "EXT-9")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    mysql.close().await;
+    writer.close().await;
+    reader.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; invoked by the Backend Rust CI job"]
+async fn external_creation_dispatches_one_manager_and_replays_the_provider_receipt() {
+    use crate::background_jobs::project::{groups, queue};
+    use wegent_project_coordination::{project_issues, project_store as store};
+    let provider = Provider::start("gitlab", false).await;
+    let writer = Fixture::new("gitlab", &provider.base).await;
+    let reader = Fixture::new("gitlab", &provider.base).await;
+    let mysql = split_mysql(&writer, &reader);
+    let state = crate::app_test_support::app(mysql.clone());
+    let db = &writer.mysql;
+    db.execute(crate::app_test_support::PROJECT_CHAT_MESSAGES_DDL, ())
+        .await
+        .unwrap();
+    db.execute("ALTER TABLE loop_item_executions MODIFY id BIGINT AUTO_INCREMENT PRIMARY KEY, ADD INDEX idx_exec_scope_status(execution_scope,status)",()).await.unwrap();
+    db.execute("INSERT INTO loop_items(id,resource_type,cloud_project_id,task_id,status,description,metadata,created_at,updated_at) VALUES ('run','automation_run','1001','EXT-186','pending','',?,NOW(),NOW()),('rule','automation_rule','1001',NULL,'enabled','',JSON_OBJECT(),NOW(),NOW())",
+       (Json(json!({"event":{"type":"task.created","subject_id":"EXT-186","payload":{"assignee_user_id":null,"assignee_group_id":null}}})),)).await.unwrap();
+    let project = store::get(db, "project", "1001").await.unwrap().unwrap();
+    let run = store::get(db, "automation_run", "run")
+        .await
+        .unwrap()
+        .unwrap();
+    let rule = store::get(db, "automation_rule", "rule")
+        .await
+        .unwrap()
+        .unwrap();
+    let issues = state.execution_queue().project_issues();
+    // Adjacent, not-yet-indexed Issues used to take conflicting gap locks.
+    // Concurrent discovery of the same ID must also return one primary row
+    // even when all preflight reads go to a replica without these tasks.
+    let load = |id| project_issues::load(&issues, &project, id, 7);
+    let (first, second, third, duplicate) = tokio::join!(
+        load(&run.task_id),
+        load("EXT-187"),
+        load("EXT-188"),
+        load(&run.task_id),
+    );
+    let mut issue = first.unwrap();
+    assert_eq!(second.unwrap().id, "EXT-187");
+    assert_eq!(third.unwrap().id, "EXT-188");
+    assert_eq!(duplicate.unwrap().id, issue.id);
+    let (count,): (i64,) = db
+        .fetch_one(
+            "SELECT COUNT(*) FROM loop_items WHERE id IN ('EXT-186','EXT-187','EXT-188') AND resource_type='task' AND cloud_project_id='1001'",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(count, 3);
+    assert_eq!(issue.status, "inbox");
+    // Simulate a lost provider response before committing the prepared manager admission.
+    let sync = |target| {
+        project_issues::assign_external(&issues, &project, &issue, "group", target, Some(&run))
+    };
+    assert!(sync("101").await.unwrap());
+    assert!(!sync("102").await.unwrap());
+    use wegent_project_coordination::project_execution::dispatch as envelope;
+    let group = json!({"id":"101","name":"Team","leader":{"kind":"agent","id":"leader"},
+        "instructions":"核验😀".repeat(10000),
+        "members":[{"kind":"agent","id":"dev"},{"kind":"agent","id":"diagnosis"},{"kind":"agent","id":"qa"}]});
+    issue.metadata.0["collaboration_group"] = json!({"id":"101","name":"Team"});
+    issue.metadata.0["collaboration_group_assignment_key"] = json!("key");
+    let admission = queue::Admission {
+        owner: 7,
+        assigner: 7,
+        agent_id: "leader".into(),
+        team_id: 0,
+        environment: "cloud".into(),
+        device_id: "runner".into(),
+        context: json!({"dispatch_protocol_version":2,"dispatch_role":"manager","dispatch_id":"collaboration-group:101:key","assignment_key":"key","collaboration_group":envelope::group_reference(&group)}),
+        runtime_selection: json!({"executor_kind":"collaboration_group_dispatch"}),
+        config: json!({}),
+        requires_approval: false,
+        waiting_runtime: false,
+    };
+    let plan = groups::GroupAssignment {
+        automation: Value::Null,
+        issue,
+        group,
+        key: "key".into(),
+        actor: 7,
+        admission: Some(admission),
+    };
+    groups::dispatch_prepared(
+        state.execution_queue(),
+        &state.issue_page_cache,
+        &project,
+        &rule,
+        &run,
+        "101",
+        plan,
+        false,
+    )
+    .await
+    .unwrap();
+    let queued = store::get(db, "automation_run", "run")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(queued.status, "queued");
+    assert_eq!(queued.metadata.0["provider_group_intent"], "1:101");
+    let rows:Vec<(String,String,String)>=db.fetch_all("SELECT agent_id,status,runtime_task_id FROM loop_item_executions WHERE automation_run_id='run'",()).await.unwrap();
+    assert_eq!(
+        rows,
+        vec![("leader".into(), "queued".into(), "codex-queue-1".into())]
+    );
+    check_dispatch_storage(&mysql, db).await;
+    let current = store::get(db, "task", "EXT-186").await.unwrap().unwrap();
+    assert_eq!(current.status, "in_progress");
+    assert_eq!(
+        current.metadata.0["collaboration_group_assignment_key"],
+        "key"
+    );
+    assert!(
+        !project_issues::assign_external(&issues, &project, &current, "group", "101", Some(&run))
+            .await
+            .unwrap()
+    );
+    let board = project_issues::load(&issues, &project, "EXT-186", 7)
+        .await
+        .unwrap();
+    assert_eq!(board.status, "in_progress");
+    assert_eq!(board.metadata.0["tags"], json!(["topic"]));
+    assert_eq!(board.metadata.0["collaboration_group"]["id"], "101");
+    verify_manager_handoff(db, &board).await;
+    verify_question_audience(db).await;
+    // A manager can wait longer than the dispatch lease for its member.
+    // A successful decision must settle the receipt and clear the stale error.
+    db.with_transaction(async |tx| {
+        use wegent_project_coordination::project_execution::{COLUMNS, Execution};
+        tx.execute(
+            "UPDATE loop_item_executions SET status='claimed',sync_state='stale',error_message='lease expired' WHERE id=1",
+            (),
+        ).await?;
+        let row: Execution = tx.fetch_one(
+            format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=1 FOR UPDATE"),
+            (),
+        ).await?;
+        crate::issue_assignment::complete_manager_dispatch(tx, &state.mysql, &row, Some("awaiting PR")).await?;
+        let (status, sync, error, note, run): (String, String, String, String, String) = tx.fetch_one(
+            "SELECT e.status,e.sync_state,e.error_message,e.execution_note,r.status FROM loop_item_executions e \
+             JOIN loop_items r ON r.id=e.automation_run_id WHERE e.id=1",
+            (),
+        ).await?;
+        assert_eq!([status, sync, error, note, run], ["completed", "in_sync", "", "awaiting PR", "succeeded"]);
+        Ok(())
+    }).await.unwrap();
+    use wegent_project_coordination::{
+        board_snapshot::repository::ProjectRow, cloud_projects::LOOP_ITEMS_COLUMNS,
+        loop_item_pages::GitLabManagerStatus,
+    };
+    let p: ProjectRow = db
+        .fetch_one(
+            format!("SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items WHERE loop_items.id='1001'"),
+            (),
+        )
+        .await
+        .unwrap();
+    let ctx = brz_http_server::Context::current();
+    let http = state.attachment_http.with_context(&ctx);
+    let update = GitLabManagerStatus {
+        item: "EXT-186",
+        group: "101",
+        previous: "in_progress",
+        target: "in_review",
+    };
+    let sync = || update.sync(&http, &state.auth.jwt_key, db, &p, "Owner", 7);
+    let start = provider.calls.load(Ordering::SeqCst);
+    sync().await.unwrap();
+    sync().await.unwrap();
+    assert_eq!(provider.calls.load(Ordering::SeqCst), start + 3);
+    for (group, previous) in [("102", "in_review"), ("101", "in_progress")] {
+        let rejected = GitLabManagerStatus {
+            group,
+            previous,
+            target: "completed",
+            ..update
+        };
+        assert!(
+            rejected
+                .sync(&http, &state.auth.jwt_key, db, &p, "Owner", 7)
+                .await
+                .is_err()
+        );
+    }
+    let after = project_issues::load(&issues, &project, "EXT-186", 7)
+        .await
+        .unwrap();
+    assert_eq!(after.status, "in_review");
+    assert_eq!(after.metadata.0["tags"], json!(["topic"]));
+    assert_eq!(after.metadata.0["collaboration_group"]["id"], "101");
+    dispatch_storage::verify_review_assignment(db).await;
+    mysql.close().await;
+    writer.close().await;
+    reader.close().await;
+}
+
+#[path = "external_shadow_dispatch_tests.rs"]
+mod dispatch_storage;
+use dispatch_storage::{check_dispatch_storage, verify_manager_handoff, verify_question_audience};

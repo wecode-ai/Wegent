@@ -1,4 +1,3 @@
-import { skillInventory } from './skillInventory'
 import type {
   ExternalContentImportOption,
   RuntimeProviderPluginService,
@@ -10,6 +9,7 @@ import {
   readCodexAuthorizationApps,
   resolveCodexConnectorApp,
 } from './connectorAuthorization'
+import { customMcp } from './customMcp'
 import { ExpiredPluginInventoryRequest } from './installedCatalog'
 import {
   applyInstalledPluginsToMarketplaceItems,
@@ -20,7 +20,6 @@ import {
   normalizeMarketplaceSource,
   peekLocalCodexPluginsReadState,
   peekLocalInstalledPluginInventory,
-  pluginEnabledConfigKeyPath,
   pluginMarketplaceIdentity,
   readLocalInstalledInventoryFromDisk,
   readPluginReconciliationInventory,
@@ -29,6 +28,7 @@ import { reconcileCodexInstallations } from './pluginInstallation'
 import {
   createLocalProjectDevicePluginApi,
   createRemoteProjectDevicePluginApi,
+  writeDevicePluginEnabled,
 } from './projectDevicePlugins'
 import {
   isOpenAiOfficialRemoteMarketplaceItem,
@@ -36,6 +36,7 @@ import {
   RemotePluginCatalogIdentityChanged,
   RemotePluginCatalogStorageError,
 } from './remoteCatalog'
+import { skillInventory } from './skillInventory'
 
 const EXTERNAL_IMPORT_SOURCES: readonly ExternalContentImportOption[] = [
   { id: 'codex', name: 'Codex', supportsAccountSignIn: true },
@@ -44,19 +45,12 @@ const EXTERNAL_IMPORT_SOURCES: readonly ExternalContentImportOption[] = [
 
 export const codexPluginService: RuntimeProviderPluginService = {
   skillInventory,
+  customMcp,
   externalImportSources: EXTERNAL_IMPORT_SOURCES,
   createLocalPluginApi: createLocalCodexPluginApi,
   createLocalProjectDevicePluginApi,
   createRemoteProjectDevicePluginApi,
-  writeDevicePluginEnabled: (pluginId, enabled, request) =>
-    request('runtime.codex.app_server.request', {
-      method: 'config/value/write',
-      params: {
-        keyPath: pluginEnabledConfigKeyPath(pluginId),
-        value: enabled,
-        mergeStrategy: 'upsert',
-      },
-    }),
+  writeDevicePluginEnabled,
   createHomeInitializationSource: skip => createCodexHomeInitializationSource(skip),
   clearReadStateCache: clearLocalCodexPluginsReadStateCache,
   peekReadState: peekLocalCodexPluginsReadState,

@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 import { act, useState, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { setupTestRoot } from "../test/setupTestRoot";
 import { renderToStaticMarkup } from "react-dom/server";
 import { browserMarkdownServices } from '../markdown/MarkdownServices'
+import { codeHighlightClient } from '../markdown/codeHighlightClient'
+import { highlightCode } from '../markdown/highlightCode'
 import { WindowedMarkdownChunk } from "../markdown/WindowedMarkdownChunk";
 import {
   createMarkdownWindowingScope,
   MarkdownWindowingContext,
 } from "../markdown/MarkdownWindowingScope";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { TurnFileChangesSummary } from "@wegent/chat-core/runtime";
 import { createCollaborationTranslator } from "../i18n";
 import { CollaborationTheme } from "../theme";
@@ -25,19 +27,10 @@ import { AssistantErrorCard } from "./AssistantErrorCard";
 import { GitAccountConfigurationProvider } from "../controls/GitAccountConfiguration";
 import { projectRuntimePaneTranscript } from "@wegent/chat-core/runtime-transcript-page";
 import { AssistantMessage } from "./AssistantMessage";
+import { getAssistantRenderProjection, getAssistantSearchRegions } from './assistantMessagePresentation'
+import { projectConversationSearchRegion } from './conversationSearchProjection'
 
-let container: HTMLDivElement;
-let root: Root;
-beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  container.remove();
-});
+const view = setupTestRoot();
 function element(id: string) {
   const target = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
   if (!target) throw new Error(`Missing control ${id}`);
@@ -45,7 +38,7 @@ function element(id: string) {
 }
 function render(children: ReactNode, locale: "en" | "zh-CN" = "en") {
   act(() =>
-    root.render(
+    view.root.render(
       <CollaborationTheme mode="dark">
         <ConversationTranslationProvider
           translate={createCollaborationTranslator(locale)}
@@ -77,6 +70,67 @@ const summary: TurnFileChangesSummary = {
 };
 
 describe("shared conversation cards without Electron", () => {
+  it('removes one authorization record split across a processing step', () => {
+    const before = 'Saved.\n\nconnector_auth_required'
+    const after = 'connectorSlug=docs\nSign in to continue.'
+    const message = {
+      id: 'split',
+      role: 'assistant' as const,
+      status: 'done' as const,
+      createdAt: '',
+      content: `${before}\n\n${after}`,
+      blocks: [{
+        type: 'text' as const, id: 'step', subtaskId: 'turn', status: 'done' as const,
+        content: 'Checking access', createdAt: 0,
+      }],
+      runtimeDisplayItems: [
+        { type: 'assistant_text' as const, id: 'first', content: before },
+        { type: 'block' as const, id: 'step' },
+        { type: 'assistant_text' as const, id: 'last', content: after },
+      ],
+    }
+    const { segments } = getAssistantRenderProjection(message)
+    expect(segments.map(item => item.kind === 'content' ? item.content : item.id))
+      .toEqual(['Saved.', 'step', 'Sign in to continue.'])
+    const regions = getAssistantSearchRegions(message).map(item => projectConversationSearchRegion(item))
+    expect(regions.map(item => item.text)).toEqual(['Saved.', 'Checking access', 'Sign in to continue.'])
+    expect(regions[2].sources[0].sourceStart).toBe(after.indexOf('Sign in'))
+  })
+
+  it('keeps example code and original search offsets when a reply also requests authorization', async ({ onTestFinished }) => {
+    // The code block's scroll area observes its viewport in a browser.
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
+    const highlight = vi.spyOn(codeHighlightClient, 'highlight').mockImplementation(
+      async (code, language) => highlightCode(code, language)
+    )
+    const copy = vi.spyOn(browserMarkdownServices, 'copyText').mockResolvedValueOnce(undefined)
+    onTestFinished(() => {
+      copy.mockRestore()
+      highlight.mockRestore()
+      vi.unstubAllGlobals()
+    })
+    const example = '```text\nconnector_auth_required connectorSlug=example\n```'
+    const record = 'connector_auth_required\npluginKey=gitlab\nconnectorSlug=wework-gitlab-cli-' +
+      'a'.repeat(64) + '\ninstance=https://git.example.com'
+    const prose = 'Merge request created'
+    const content = `${example}\n\n${record}\n${prose}`
+    const message = { id: 'mixed', role: 'assistant', status: 'done', createdAt: '', content } as const
+    render(<AssistantMessage message={message} devices={[]} imageServices={{} as never} />)
+    const body = element('assistant-message-content').textContent
+    expect(body).toContain('connectorSlug=example')
+    expect(body).toContain(prose)
+    expect(body).not.toContain('wework-gitlab-cli-')
+    const search = projectConversationSearchRegion(getAssistantSearchRegions(message)[0])
+    expect(search.text).not.toContain('git.example.com')
+    expect(search.sources.at(-1)?.sourceStart).toBe(content.indexOf(prose))
+    await act(async () => element('copy-message-button').click())
+    expect(copy).toHaveBeenCalledWith(`${example}\n\n${prose}`)
+  })
+
   it("renders an external assistant message as a standalone assistant bubble", () => {
     const transcript = projectRuntimePaneTranscript({
       runtime: "codex",
@@ -139,12 +193,12 @@ describe("shared conversation cards without Electron", () => {
         "Review the members’ tool settings",
       );
       expect(
-        container.querySelector(
+        view.container.querySelector(
           '[data-testid="assistant-error-switch-model-retry"]',
         ),
       ).toBeNull();
       expect(
-        container.querySelector('[data-testid="assistant-error-retry"]'),
+        view.container.querySelector('[data-testid="assistant-error-retry"]'),
       ).toBeNull();
       act(() => element("assistant-error-details-toggle").click());
       expect(element("assistant-error-details").textContent).toContain(
@@ -183,7 +237,7 @@ describe("shared conversation cards without Electron", () => {
     act(() => element("assistant-error-retry").click());
     expect(retry).toHaveBeenCalledWith(message);
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="assistant-error-switch-model-retry"]',
       ),
     ).toBeNull();
@@ -275,7 +329,7 @@ describe("shared conversation cards without Electron", () => {
       const retry = element("assistant-error-retry");
       const switchModel = element("assistant-error-switch-model-retry");
       expect(retry.textContent).toBe("Retry");
-      const recovery = container.querySelector<HTMLButtonElement>(
+      const recovery = view.container.querySelector<HTMLButtonElement>(
         '[data-testid="assistant-error-continue-in-new-conversation"]',
       );
       if (type === "llm_error") {
@@ -330,7 +384,7 @@ describe("shared conversation cards without Electron", () => {
       expect(element("assistant-error-description").textContent).toContain(
         description,
       );
-      expect(container.textContent).not.toContain("app-server");
+      expect(view.container.textContent).not.toContain("app-server");
       expect(
         element("assistant-error-details-toggle").getAttribute("aria-expanded"),
       ).toBe("false");
@@ -338,7 +392,7 @@ describe("shared conversation cards without Electron", () => {
       expect(element("assistant-error-details").textContent).toBe(error);
       act(() => element("assistant-error-details-toggle").click());
       expect(
-        container.querySelector('[data-testid="assistant-error-details"]'),
+        view.container.querySelector('[data-testid="assistant-error-details"]'),
       ).toBeNull();
     },
   );
@@ -361,7 +415,7 @@ describe("shared conversation cards without Electron", () => {
     );
     act(() => element("revert-file-changes-button").click());
     const dialog = document.querySelector('[role="dialog"]')!;
-    expect(container.contains(dialog)).toBe(false);
+    expect(view.container.contains(dialog)).toBe(false);
     expect(
       dialog.closest<HTMLElement>(".collaboration-theme")?.dataset.theme,
     ).toBe("dark");
@@ -448,8 +502,8 @@ describe("shared conversation cards without Electron", () => {
   });
 
   it("captures the selected occurrence and its source message instead of matching the first occurrence", () => {
-    container.innerHTML = '<article data-message-id="source"><div data-message-selectable-text>repeat then repeat</div></article>';
-    const body = container.querySelector('[data-message-selectable-text]')!;
+    view.container.innerHTML = '<article data-message-id="source"><div data-message-selectable-text>repeat then repeat</div></article>';
+    const body = view.container.querySelector('[data-message-selectable-text]')!;
     const range = document.createRange();
     range.setStart(body.firstChild!, 12);
     range.setEnd(body.firstChild!, 18);
@@ -458,7 +512,7 @@ describe("shared conversation cards without Electron", () => {
     selection.removeAllRanges();
     selection.addRange(range);
     const state = createMessageTextSelectionState("conversation", false, true);
-    const detach = state.attach(container);
+    const detach = state.attach(view.container);
     try {
       state.update();
       expect(state.getSnapshot().textSelection).toMatchObject({
@@ -471,13 +525,13 @@ describe("shared conversation cards without Electron", () => {
   });
 
   it('forwards only the selected prose of one message and keeps tool output out', () => {
-    container.innerHTML = `<article data-message-id="first">
+    view.container.innerHTML = `<article data-message-id="first">
       <section><div data-message-selectable-text>before <strong>one</strong></div>
       <div>tool output</div><div data-message-selectable-text>two after</div></section>
       <div data-message-id="nested"><div data-message-selectable-text>nested reply</div></div>
       <div data-message-selectable-text>final answer</div>
     </article><article data-message-id="next"><div data-message-selectable-text>other</div></article>`
-    const [first, last, , answer, other] = container.querySelectorAll('[data-message-selectable-text]')
+    const [first, last, , answer, other] = view.container.querySelectorAll('[data-message-selectable-text]')
     const range = document.createRange()
     range.selectNodeContents(first.querySelector('strong')!)
     range.getBoundingClientRect = () => new DOMRect(100, 100, 40, 20)
@@ -485,7 +539,7 @@ describe("shared conversation cards without Electron", () => {
     selection.removeAllRanges()
     selection.addRange(range)
     const state = createMessageTextSelectionState('side', false, true, 'text')
-    const detach = state.attach(container)
+    const detach = state.attach(view.container)
     try {
       state.update()
       expect(state.getSnapshot().textSelection?.text).toBe('one')
@@ -509,11 +563,11 @@ describe("shared conversation cards without Electron", () => {
   })
 
   it('copies the live range across messages without claiming editor or cleared selections', () => {
-    container.innerHTML = '<article>first</article><article>second</article><textarea></textarea>'
-    const [first, second] = container.querySelectorAll('article')
+    view.container.innerHTML = '<article>first</article><article>second</article><textarea></textarea>'
+    const [first, second] = view.container.querySelectorAll('article')
     const selection = document.getSelection()!
     const state = createMessageTextSelectionState('conversation', false, true)
-    const detach = state.attach(container)
+    const detach = state.attach(view.container)
     document.addEventListener('copy', state.copy)
     const setData = vi.fn()
     function copy(target: EventTarget) {
@@ -526,7 +580,7 @@ describe("shared conversation cards without Electron", () => {
       selection.setBaseAndExtent(first.firstChild!, 3, second.firstChild!, 3)
       expect(copy(document)).toBe(true)
       expect(setData).toHaveBeenCalledWith('text/plain', selection.toString())
-      expect(copy(container.querySelector('textarea')!)).toBe(false)
+      expect(copy(view.container.querySelector('textarea')!)).toBe(false)
       selection.removeAllRanges()
       expect(copy(document)).toBe(false)
       expect(setData).toHaveBeenCalledOnce()
@@ -538,8 +592,8 @@ describe("shared conversation cards without Electron", () => {
   })
 
   it("extracts code selection without code toolbar text or embedded theme CSS", () => {
-    container.innerHTML = '<article data-message-id="code-source"><div data-message-selectable-text><p>The path is:</p><div data-testid="markdown-code-block"><div><span data-testid="markdown-code-block-language">plaintext</span><button>Copy code</button></div><style data-pierre-code-theme>.pierre-code-block { color: red }</style><pre><code><span>/Users</span><span>/axb/work</span></code></pre></div></div></article>';
-    const code = container.querySelector('code')!;
+    view.container.innerHTML = '<article data-message-id="code-source"><div data-message-selectable-text><p>The path is:</p><div data-testid="markdown-code-block"><div><span data-testid="markdown-code-block-language">plaintext</span><button>Copy code</button></div><style data-pierre-code-theme>.pierre-code-block { color: red }</style><pre><code><span>/Users</span><span>/axb/work</span></code></pre></div></div></article>';
+    const code = view.container.querySelector('code')!;
     const range = document.createRange();
     range.setStart(code.lastChild!.firstChild!, 0);
     range.setEnd(code.lastChild!.firstChild!, 9);
@@ -548,7 +602,7 @@ describe("shared conversation cards without Electron", () => {
     selection.removeAllRanges();
     selection.addRange(range);
     const state = createMessageTextSelectionState("conversation", false, true);
-    const detach = state.attach(container);
+    const detach = state.attach(view.container);
     try {
       state.update();
       const captured = state.getSnapshot().textSelection!;
@@ -571,8 +625,8 @@ describe("shared conversation cards without Electron", () => {
   });
 
   it("captures all prose segments of one message and retains hard breaks", () => {
-    container.innerHTML = '<article data-message-id="segments"><div data-message-selectable-text><p>alpha<br>beta</p></div><button>Tool details</button><div data-message-selectable-text><p>gamma beta</p></div></article>';
-    const body = container.querySelectorAll('[data-message-selectable-text]')[1];
+    view.container.innerHTML = '<article data-message-id="segments"><div data-message-selectable-text><p>alpha<br>beta</p></div><button>Tool details</button><div data-message-selectable-text><p>gamma beta</p></div></article>';
+    const body = view.container.querySelectorAll('[data-message-selectable-text]')[1];
     const range = document.createRange();
     range.setStart(body.firstChild!.firstChild!, 6);
     range.setEnd(body.firstChild!.firstChild!, 10);
@@ -581,11 +635,11 @@ describe("shared conversation cards without Electron", () => {
     selection.removeAllRanges();
     selection.addRange(range);
     const state = createMessageTextSelectionState("conversation", false, true);
-    const detach = state.attach(container);
+    const detach = state.attach(view.container);
     try {
       state.update();
       expect(state.getSnapshot().textSelection).toMatchObject({ text: "beta", content: "alpha\nbeta\n\ngamma beta", start: 18 });
-      range.setStart(container.querySelector('[data-message-selectable-text]')!.firstChild!.firstChild!, 0);
+      range.setStart(view.container.querySelector('[data-message-selectable-text]')!.firstChild!.firstChild!, 0);
       state.update();
       expect(state.getSnapshot().textSelection?.text).toBe("alpha\nbeta\n\ngamma beta");
     } finally {
@@ -597,20 +651,20 @@ describe("shared conversation cards without Electron", () => {
   it("retains offscreen Markdown placeholder prose around the selected chunk", () => {
     vi.stubGlobal("IntersectionObserver", class {});
     try {
-      container.innerHTML = renderToStaticMarkup(
+      view.container.innerHTML = renderToStaticMarkup(
         <article data-message-id="windowed"><div data-message-selectable-text>
           <WindowedMarkdownChunk chunkIndex={0} content="Before selection" eager={false}><p>Before selection</p></WindowedMarkdownChunk>
           <p data-selected>Selected prose</p>
           <WindowedMarkdownChunk chunkIndex={2} content="After selection" eager={false}><p>After selection</p></WindowedMarkdownChunk>
         </div></article>
       );
-      expect(container.querySelectorAll('[data-markdown-window-placeholder]')).toHaveLength(2);
+      expect(view.container.querySelectorAll('[data-markdown-window-placeholder]')).toHaveLength(2);
       const range = document.createRange();
-      range.selectNodeContents(container.querySelector('[data-selected]')!);
+      range.selectNodeContents(view.container.querySelector('[data-selected]')!);
       range.getBoundingClientRect = () => new DOMRect(100, 100, 40, 20);
       document.getSelection()!.addRange(range);
       const state = createMessageTextSelectionState("conversation", false, true);
-      const detach = state.attach(container);
+      const detach = state.attach(view.container);
       state.update();
       const capture = state.getSnapshot().textSelection!;
       expect(capture.content).toContain("Before selection");
@@ -650,12 +704,12 @@ describe("shared conversation cards without Electron", () => {
     );
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
       function (this: HTMLElement) {
-        return this === container
+        return this === view.container
           ? new DOMRect(0, 0, width, 600)
           : new DOMRect(0, top, width, 200);
       },
     );
-    const scrollRef = { current: container };
+    const scrollRef = { current: view.container };
     const firstLayout = vi.fn();
     const secondLayout = vi.fn();
     const first = createMarkdownWindowingScope(scrollRef, firstLayout);
@@ -665,7 +719,7 @@ describe("shared conversation cards without Electron", () => {
       content = "Measured prose",
     ) =>
       act(() =>
-        root.render(
+        view.root.render(
           <MarkdownWindowingContext.Provider value={scope}>
             <div data-message-row>
               <WindowedMarkdownChunk
@@ -680,7 +734,7 @@ describe("shared conversation cards without Electron", () => {
         ),
       );
     const placeholder = () =>
-      container.querySelector<HTMLElement>(
+      view.container.querySelector<HTMLElement>(
         "[data-markdown-window-placeholder]",
       );
     const move = (nextTop: number) => {
@@ -699,7 +753,7 @@ describe("shared conversation cards without Electron", () => {
     try {
       mount(first);
       expect(placeholder()).toBeNull();
-      const chunk = container.querySelector("[data-markdown-window-chunk]")!;
+      const chunk = view.container.querySelector("[data-markdown-window-chunk]")!;
       expect(firstLayout.mock.calls.filter(([, materialized]) => materialized)).toEqual([
         [chunk, true],
       ]);
@@ -725,7 +779,7 @@ describe("shared conversation cards without Electron", () => {
       move(3000);
       expect(placeholder()?.dataset.markdownPlaceholderRowWidth).toBe("640");
     } finally {
-      act(() => root.render(null));
+      act(() => view.root.render(null));
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
     }
@@ -809,7 +863,7 @@ describe("shared conversation cards without Electron", () => {
     }
     expect(popup.dataset.theme).toBe("dark");
     expect(popup.style.left).toBe("50px");
-    expect(container.contains(popup)).toBe(false);
+    expect(view.container.contains(popup)).toBe(false);
     expect(
       document.querySelector('[data-testid="ask-selection-in-sidebar-button"]'),
     ).toBeNull();
@@ -844,7 +898,7 @@ it.each([undefined, "assistant_message"])(
         }}
       />,
     );
-    const body = container.querySelector(
+    const body = view.container.querySelector(
       '[data-testid="assistant-message-content"]',
     )!;
     expect(body.querySelectorAll("br")).toHaveLength(source ? 2 : 0);

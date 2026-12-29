@@ -36,6 +36,38 @@ fn image_turn_stores_the_selected_generation_size() {
 }
 
 #[test]
+fn video_turn_stores_the_selected_video_model_and_settings() {
+    let payload = ChatSendPayload::parse(&json!({
+        "team_id": 1,
+        "message": "Make a video",
+        "task_type": "video",
+        "force_override_bot_model": "Seedance-2.6",
+        "generate_params": {
+            "model": "Seedance-2.6",
+            "model_display_name": "Seedance 2.6",
+            "resolution": "720p",
+            "ratio": "adaptive",
+            "duration": 10,
+            "generation_mode_id": "omni_reference"
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        payload.user_result(payload.generation_options().as_ref(), None),
+        Some(json!({
+            "video_config": {
+                "model": "Seedance-2.6",
+                "model_display_name": "Seedance 2.6",
+                "resolution": "720p",
+                "ratio": "adaptive",
+                "duration": 10,
+                "generation_mode_id": "omni_reference"
+            }
+        }))
+    );
+}
+
+#[test]
 fn payload_requires_the_source_required_fields() {
     let missing_team = ChatSendPayload::parse(&json!({"message": "x"})).unwrap_err();
     assert!(missing_team.contains("team_id"), "{missing_team}");
@@ -93,11 +125,12 @@ fn a_group_chat_requires_the_team_mention() {
 #[test]
 fn the_ack_matches_the_recorded_shape() {
     assert_eq!(
-        success_ack(893_490_636_671_579, 893_490_636_671_583, 3),
+        success_ack(893_490_636_671_579, 893_490_636_671_583, 3, false),
         json!({
             "task_id": 893_490_636_671_579_i64,
             "subtask_id": 893_490_636_671_583_i64,
             "message_id": 3,
+            "assistant_scheduled": false,
         })
     );
 }
@@ -163,7 +196,9 @@ fn the_ack_message_id_is_the_user_subtask_number() {
     let ids = wegent_task_store::message_pair::next_message_ids(Some(2));
     assert_eq!(ids.next_message_id, 3);
     assert_eq!(ids.parent_id, 2);
-    assert_eq!(success_ack(1, 2, ids.next_message_id)["message_id"], 3);
+    let ack = success_ack(1, 2, ids.next_message_id, true);
+    assert_eq!(ack["message_id"], 3);
+    assert_eq!(ack["assistant_scheduled"], true);
 }
 
 #[test]
@@ -257,7 +292,7 @@ fn the_form_scan_uses_the_recorded_desc_statement() {
 }
 
 #[tokio::test]
-async fn only_subscription_sends_switch_to_the_bounded_form_projection() {
+async fn the_form_candidate_query_uses_the_bounded_projection() {
     use crate::sql_test_support::mysql_rows::MysqlRows;
 
     for subscription in [false, true] {
@@ -272,6 +307,7 @@ async fn only_subscription_sends_switch_to_the_bounded_form_projection() {
             validate_interactive_form_answer_on(
                 &mut &fixture.mysql,
                 "subtasks",
+                RouteKey::Task(42),
                 42,
                 None,
                 subscription,
@@ -339,6 +375,7 @@ async fn an_expired_native_form_allows_a_new_message_and_rejects_a_late_answer()
             let send = validate_interactive_form_answer_on(
                 &mut &fixture.mysql,
                 "subtasks",
+                RouteKey::Task(42),
                 42,
                 None,
                 subscription,
@@ -348,6 +385,7 @@ async fn an_expired_native_form_allows_a_new_message_and_rejects_a_late_answer()
             let submit = validate_interactive_form_answer_on(
                 &mut &fixture.mysql,
                 "subtasks",
+                RouteKey::Task(42),
                 42,
                 answer.as_object(),
                 subscription,
@@ -355,11 +393,11 @@ async fn an_expired_native_form_allows_a_new_message_and_rejects_a_late_answer()
             .await
             .unwrap();
             if expired {
-                assert!(send.is_ok(), "{send:?}");
+                assert!(!send.unwrap());
                 assert_eq!(submit.unwrap_err()["error"], "interactive_form_not_pending");
             } else {
                 assert_eq!(send.unwrap_err()["error"], "pending_interactive_form");
-                assert!(submit.is_ok(), "{submit:?}");
+                assert!(submit.unwrap());
             }
         }
     }
@@ -494,7 +532,9 @@ impl crate::request_sql::RequestSql for RecordingSql {
 #[tokio::test]
 async fn the_transaction_reads_users_before_the_team() {
     let mut sql = RecordingSql::default();
-    let outcome = resolve_scope_on(&mut sql, 6501, 110_467, None, "tasks")
+    let mysql = crate::sql_test_support::mysql_rows::MysqlRows::start(|_| Vec::new()).await;
+    let store = crate::task_store::DefaultTaskStore::new(mysql.mysql.clone());
+    let outcome = resolve_scope_on(&mut sql, 6501, 110_467, None, &store)
         .await
         .expect("no database failure");
     assert!(outcome.is_err(), "the recording has no user");
@@ -598,9 +638,9 @@ fn the_post_commit_refresh_pairs_follow_the_source_commit_points() {
     let source = include_str!("handle.rs");
     let production = source.split("#[cfg(test)]").next().expect("production");
     let post_commit = production
-        .split("Ok(Ok(turn)) => {")
-        .nth(1)
-        .expect("post-commit branch");
+        .split_once("match outcome {")
+        .expect("post-commit branch")
+        .1;
     assert_eq!(post_commit.matches("refresh_task_from_writer(").count(), 2);
     assert_eq!(
         post_commit.matches("refresh_subtask_from_writer(").count(),
@@ -759,10 +799,38 @@ async fn device_rest_bot_reads_use_the_deployment_index_and_data_cache() {
         brz_mysql::MysqlService::connect_lazy("mysql://test:test@127.0.0.1:1/test").unwrap();
     let mut app = crate::app_test_support::app(mysql);
     Arc::get_mut(&mut app).unwrap().redis = Some(redis.clone());
-    assert!(handle::bot_reader(&app, true).kind_store().redis.is_none());
+    assert!(
+        handle::bot_reader(
+            &app.mysql,
+            &app.entity_resolvers,
+            &app.erp,
+            app.kind_cache_redis.as_ref(),
+            true
+        )
+        .kind_store()
+        .redis
+        .is_none()
+    );
     Arc::get_mut(&mut app).unwrap().kind_cache_redis = Some(redis);
-    assert!(handle::bot_reader(&app, false).kind_store().redis.is_none());
-    let cache = handle::bot_reader(&app, true);
+    assert!(
+        handle::bot_reader(
+            &app.mysql,
+            &app.entity_resolvers,
+            &app.erp,
+            app.kind_cache_redis.as_ref(),
+            false
+        )
+        .kind_store()
+        .redis
+        .is_none()
+    );
+    let cache = handle::bot_reader(
+        &app.mysql,
+        &app.entity_resolvers,
+        &app.erp,
+        app.kind_cache_redis.as_ref(),
+        true,
+    );
     let mut sql = RecordingSql::default();
     let team = json!({"spec":{"members":[{"botRef":{"name":"assistant","namespace":"default"}}]}});
     let bots = resolution::resolve_team_bots_on(&mut sql, &cache, 17, &team)

@@ -24,7 +24,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2.workspace = true
 yaml-rust2.workspace = true
-zip = { workspace = true, features = ["deflate"] }
+zip.workspace = true
 tracing.workspace = true
 wegent-access.workspace = true
 wegent-backend-config.workspace = true

@@ -1,8 +1,10 @@
 import { getMarkdownAttachmentId } from '../../../packages/collaboration/src/markdown/assistantMarkdownLinks'
-import { mobileAttachmentRequest, resolveMobileFileLink } from '@/domain/mobileFiles'
+import { mobileAttachmentRequest, mobileFileKey, resolveMobileFileLink } from '@/domain/mobileFiles'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
-import type { MobileFileStore } from './mobileFileStore'
-import { mobileAbortError, throwIfAborted } from './mobileAbort'
+import type { MobileFileRequest } from '@/types/files'
+import { throwIfAborted } from './mobileAbort'
+import type { MobileFileLease, MobileFileStore } from './mobileFileStore'
+import { createMarkdownReadQueue } from './markdownReadQueue'
 
 export function resolveMarkdownResource(
   href: string,
@@ -17,46 +19,79 @@ export function resolveMarkdownResource(
   return resolved.request
 }
 
-// Bound automatic device reads across all mounted messages, leaving manual previews independent.
-export function createMarkdownImageLoader(store: MobileFileStore) {
-  const waiting = new Set<() => void>()
-  let active = 0
+// Timeline attachments, Markdown images and visualizations share one queue.
+export function createBoundedImageLoader(
+  store: MobileFileStore,
+  enqueue = createMarkdownReadQueue()
+) {
+  const pending = new Map<string, ReturnType<typeof start>>()
+
+  function start(key: string, request: MobileFileRequest) {
+    const controller = new AbortController()
+    const readers = { count: 0, lease: undefined as MobileFileLease | undefined }
+    const read = enqueue(controller.signal, async () => {
+      const lease = await store.acquire(request, {
+        signal: controller.signal,
+        complete: true,
+        image: true,
+      })
+      if (!lease.document.mimeType.startsWith('image/') || !lease.document.size) {
+        lease.invalidate()
+        lease.release()
+        throw new Error('无法预览此图片')
+      }
+      readers.lease = lease
+      if (!readers.count) lease.release()
+      return lease
+    }).finally(() => {
+      if (pending.get(key)?.controller === controller) pending.delete(key)
+    })
+    const entry = { controller, read, readers }
+    pending.set(key, entry)
+    return entry
+  }
+
+  // Markdown and tool output can subscribe to the same file in one render.
+  return async (request: MobileFileRequest, signal: AbortSignal): Promise<MobileFileLease> => {
+    throwIfAborted(signal)
+    const key = mobileFileKey(request)
+    const entry = pending.get(key) ?? start(key, request)
+    entry.readers.count++
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      if (--entry.readers.count) return
+      if (pending.get(key) === entry) {
+        pending.delete(key)
+        entry.controller.abort()
+      }
+      entry.readers.lease?.release()
+    }
+    signal.addEventListener('abort', release, { once: true })
+    try {
+      const lease = await entry.read
+      throwIfAborted(signal)
+      return { ...lease, release }
+    } finally {
+      signal.removeEventListener('abort', release)
+    }
+  }
+}
+
+export function createMarkdownImageLoader(
+  store: MobileFileStore,
+  loadRequest = createBoundedImageLoader(store)
+) {
   return async (
-    href: string,
+    source: string | MobileFileRequest,
     owner: MobileWorkspaceFileTarget | null,
     apiBaseUrl: string,
     signal: AbortSignal
   ) => {
     throwIfAborted(signal)
-    const request = resolveMarkdownResource(href, owner, apiBaseUrl)
-    if (active >= 2) {
-      await new Promise<void>((resolve, reject) => {
-        const cancel = () => {
-          waiting.delete(resume)
-          reject(mobileAbortError())
-        }
-        const resume = () => {
-          waiting.delete(resume)
-          signal.removeEventListener('abort', cancel)
-          resolve()
-        }
-        signal.addEventListener('abort', cancel, { once: true })
-        waiting.add(resume)
-      })
-    } else active++
-    try {
-      throwIfAborted(signal)
-      const lease = await store.acquire(request, { signal, complete: true })
-      if (!lease.document.mimeType.startsWith('image/') || !lease.document.size) {
-        store.invalidate(request, lease.document.uri)
-        lease.release()
-        throw new Error('无法预览此图片')
-      }
-      return lease
-    } finally {
-      const next = waiting.values().next().value
-      if (next) next()
-      else active--
-    }
+    const request =
+      typeof source === 'string' ? resolveMarkdownResource(source, owner, apiBaseUrl) : source
+    return loadRequest(request, signal)
   }
 }

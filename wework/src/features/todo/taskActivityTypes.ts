@@ -24,6 +24,7 @@ export interface TaskActivityViewProps {
   project: CloudProject
   task: CloudLoopItem
   currentUserId?: string | number
+  onCommentPersisted?: () => void
   onTaskRead?: (task: CloudLoopItem) => void
   onTaskUpdated?: (task: CloudLoopItem) => void
   projectChatAgentApi?: ReturnType<typeof createProjectChatAgentApi>

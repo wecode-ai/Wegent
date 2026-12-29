@@ -220,17 +220,6 @@ export function SkillReferenceConflictDialog({
 }
 
 /**
- * Helper function to check if an error is a skill reference error
- */
-export function isSkillReferenceError(error: unknown): error is { detail: SkillReferenceError } {
-  if (typeof error !== 'object' || error === null) return false
-  const err = error as { detail?: unknown }
-  if (typeof err.detail !== 'object' || err.detail === null) return false
-  const detail = err.detail as { code?: string }
-  return detail.code === 'SKILL_REFERENCED'
-}
-
-/**
  * Helper function to parse skill reference error from API response
  */
 export function parseSkillReferenceError(errorMessage: string): SkillReferenceError | null {

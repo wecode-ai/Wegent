@@ -25,7 +25,10 @@ import {
   responseCompleted,
   responseCreated,
 } from '../modules/response-protocol.mjs'
+import { reasoningEvents } from '../modules/streaming-text-fixture.mjs'
 
+const PROGRESS = '我会先检查现有角色，再提交草稿。'
+const INTERNAL = 'IDENTITY_INTERNAL_PROGRESS_MUST_STAY_HIDDEN'
 const ROOT = '[data-testid="stand-in-overview"]'
 const CHAT = `${ROOT} [data-testid="stand-in-conversation"]`
 const INPUT = `${CHAT} [data-testid="chat-message-input"]`
@@ -89,9 +92,14 @@ export function createDesktopScenario({
         if (requests.length === 1) {
           const receipt = assistantMessage('收到，我来拟定评审角色。')
           receipt.item.phase = 'commentary'
-          const progress = assistantMessage('IDENTITY_INTERNAL_PROGRESS_MUST_STAY_HIDDEN')
+          const progress = assistantMessage(PROGRESS)
           progress.item.phase = 'commentary'
-          events = [receipt, progress, ...events]
+          events = [
+            ...reasoningEvents('identity-reasoning', INTERNAL),
+            receipt,
+            progress,
+            ...events,
+          ]
         }
         if (tool.mode === 'direct') sentProposal = true
       }
@@ -197,11 +205,11 @@ export function createDesktopScenario({
       await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
         text: '收到，我来拟定评审角色。',
       })
-      assert.ok(
-        !(await control.command('getText', CHAT)).includes(
-          'IDENTITY_INTERNAL_PROGRESS_MUST_STAY_HIDDEN'
-        )
-      )
+      await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
+        text: PROGRESS,
+        visible: true,
+      })
+      assert.ok(!(await control.command('getText', CHAT)).includes(INTERNAL))
       assert.equal(
         (
           await requestExecutor(

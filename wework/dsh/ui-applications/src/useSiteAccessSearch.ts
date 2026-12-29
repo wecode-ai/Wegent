@@ -49,9 +49,10 @@ export function useSiteAccessSearch(query: string, api: SitesApi, departmentShar
     }
     for (const group of groups.items ?? []) {
       const entityId = String(group.id)
-      results.set('namespace:' + entityId, {
+      const entityType = group.entity_type ?? 'namespace'
+      results.set(entityType + ':' + entityId, {
         target: {
-          entityType: 'namespace',
+          entityType,
           entityId,
           displayName: group.display_name || group.name,
         },

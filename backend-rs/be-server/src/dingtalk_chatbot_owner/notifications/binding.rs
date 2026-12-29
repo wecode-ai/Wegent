@@ -3,29 +3,87 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Persist the sender's notification address and advance an optional developer
-//! binding session. A group notification sends the group identity to the UI;
-//! it never edits a subscription on the user's behalf.
+//! binding session, committing existing subscription settings before notifying the UI.
 
 use anyhow::{Result, ensure};
 use brz_mysql::{MysqlService, MysqlTransaction};
-use brz_redis::{Redis, RedisService};
+use brz_redis::{Redis, RedisService, SetExpiration, SetOptions};
 use serde_json::{Value, json};
-use wegent_channel_streaming::dingtalk_chatbot::ResolvedChatbotMessage;
+use wegent_channel_streaming::dingtalk_chatbot::{ChatbotMessage, ResolvedChatbotMessage};
 use wegent_python_compat::json_compat::python_truthy;
+use wegent_subscriptions::{
+    BindingConfirmation, ConfirmedBinding, binding_log_id, confirm_developer_binding,
+    invalidate_kind_cache, pending_binding_index, pending_binding_key, pending_binding_start_keys,
+};
 
 use super::super::conversation::primary_value;
+use crate::transaction_outcome::{self, Completion};
 
-const PREFIX: &str = "subscription:binding:pending:";
+const READ_PENDING: &str = r#"
+local function session_id(raw)
+  if not raw or raw == "" then return "" end
+  local ok, data = pcall(cjson.decode,raw)
+  if not ok or type(data) ~= "table" or type(data.session_id) ~= "string" then return "" end
+  return data.session_id
+end
+local index = redis.call("get",KEYS[1])
+if not index then return nil end
+-- Only the current and displaced targets must wait for the start to settle.
+local undo = redis.call("get",KEYS[4])
+local lease = undo and redis.call("get",KEYS[5])
+if lease then
+  local saved = cjson.decode(undo)
+  if (not saved[4] or saved[4] == lease) and (index == KEYS[2] or saved[1][1] == KEYS[2]) then
+    -- Attribute first delivery to the session visible before this start.
+    -- An empty marker means neither the old nor the candidate owned it.
+    if not redis.call("get",KEYS[3]) then
+      local previous
+      if saved[1][1] == KEYS[2] then
+        if index == KEYS[2] then previous = saved[2][1]
+        else previous = redis.call("get",KEYS[2]) end
+      end
+      redis.call("setex",KEYS[3],600,session_id(previous))
+    end
+    return redis.error_reply("Subscription binding start is still settling")
+  end
+end
+if index ~= KEYS[2] then return nil end
+local pending = redis.call("get",KEYS[2])
+if not pending then return nil end
+local session = ARGV[1]
+if session == "" then
+  session = session_id(pending)
+  if session == "" then return pending end
+end
+local attempt = redis.call("get",KEYS[3])
+if attempt and attempt ~= session then return nil end
+if not attempt then redis.call("setex",KEYS[3],600,session) end
+return pending
+"#;
 
 // An inbound message must not clear a newer binding started while we were
 // reading the pending payload. Leave integer IDs as bytes throughout.
 const UPDATE_PENDING: &str = r#"
-if redis.call("get",KEYS[1]) ~= KEYS[2] then return 0 end
+local index = redis.call("get",KEYS[1])
+if not index then return 0 end
+-- An in-flight start may still roll back to this committed confirmation.
+local undo = redis.call("get",KEYS[3])
+local lease = undo and redis.call("get",KEYS[4])
+if lease then
+  local saved = cjson.decode(undo)
+  if (not saved[4] or saved[4] == lease) and (index == KEYS[2] or saved[1][1] == KEYS[2]) then
+    return redis.error_reply("Subscription binding start is still settling")
+  end
+end
+if index ~= KEYS[2] then return 0 end
 local current = redis.call("get",KEYS[2])
-if not current then redis.call("del",KEYS[1]); return 0 end
+if not current then redis.call("del",KEYS[1]); return 2 end
 if current ~= ARGV[1] then return 0 end
+-- Publish before mutating the pending state so a delivery failure can retry.
+if ARGV[3] ~= "" and redis.call("publish","socketio",ARGV[3]) == 0 then return -1 end
+if redis.call("publish","socketio",ARGV[4]) == 0 then return -1 end
 if ARGV[2] == "" then
-  redis.call("del",KEYS[1],KEYS[2])
+  return 10 + redis.call("del",KEYS[1],KEYS[2])
 else
   redis.call("setex",KEYS[2],600,ARGV[2])
   redis.call("setex",KEYS[1],600,KEYS[2])
@@ -40,6 +98,89 @@ pub(crate) async fn bind(
 ) -> Result<()> {
     let user = message.user_id();
     let source = message.message();
+    let index = pending_binding_index(user);
+    // Pin the attempt before an address error can ask DingTalk to redeliver.
+    let prepared = prepare_delivery(redis, user, source, &index).await;
+    if let Err(error) = record_address(mysql, user, source).await {
+        if matches!(prepared, Ok(None)) {
+            fence_unbound_delivery(redis, message).await;
+        }
+        return Err(error);
+    }
+    let Some((mut prepared, delivery)) = prepared? else {
+        return Ok(());
+    };
+    // A private confirmation can advance the same attempt once before the
+    // group confirmation. Never reprocess against a replacement generation.
+    for _ in 0..2 {
+        let session = prepared.session_id.clone();
+        let Some((pending, confirmed)) =
+            confirm_pending(mysql, redis, user, source, &index, &delivery, prepared).await?
+        else {
+            return Ok(());
+        };
+        if publish_completion(redis, &index, user, pending, confirmed).await? {
+            return Ok(());
+        }
+        let Some(current) = prepare_pending(redis, user, source, &index)
+            .await?
+            .filter(|current| current.session_id == session)
+        else {
+            return Ok(());
+        };
+        prepared = current;
+    }
+    anyhow::bail!("DingTalk binding changed while publishing")
+}
+
+async fn prepare_delivery(
+    redis: &RedisService,
+    user: i64,
+    source: &ChatbotMessage,
+    index: &str,
+) -> Result<Option<(PendingBinding, String)>> {
+    let key = pending_binding_key(user, source.channel_id());
+    let delivery = delivery_key(user, source);
+    let [undo, lease] = pending_binding_start_keys(index);
+    let raw: Option<String> = redis
+        .eval(
+            READ_PENDING,
+            [
+                index,
+                key.as_str(),
+                delivery.as_str(),
+                undo.as_str(),
+                lease.as_str(),
+            ],
+            [""],
+        )
+        .await?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    Ok(parse_pending(user, source, &key, &raw)?.map(|pending| (pending, delivery)))
+}
+
+fn delivery_key(user: i64, source: &ChatbotMessage) -> String {
+    let message_id = source.message_id();
+    let id = message_id
+        .as_deref()
+        .unwrap_or_else(|| source.stream_message_id());
+    let channel = source.channel_id();
+    format!("subscription:binding:delivery:{user}:{channel}:{id}")
+}
+
+pub(crate) async fn fence_unbound_delivery(redis: &RedisService, message: &ResolvedChatbotMessage) {
+    let delivery = delivery_key(message.user_id(), message.message());
+    let options = SetOptions::default()
+        .with_expiration(SetExpiration::Seconds(600))
+        .if_absent();
+    if let Err(error) = redis.set_with(delivery.as_str(), "", options).await {
+        tracing::warn!(%error, "Could not fence DingTalk delivery without a binding");
+    }
+}
+
+async fn record_address(mysql: &MysqlService, user: i64, source: &ChatbotMessage) -> Result<()> {
     let channel = source.channel_id();
     let conversation = source.conversation_id().unwrap_or_default();
     let address = json!({
@@ -70,61 +211,244 @@ pub(crate) async fn bind(
         })
         .await?;
 
-    let index = format!("{PREFIX}index:{user}");
-    let Some(key) = primary_value(redis, &index).await? else {
-        return Ok(());
+    Ok(())
+}
+
+async fn confirm_pending(
+    mysql: &MysqlService,
+    redis: &RedisService,
+    user: i64,
+    source: &ChatbotMessage,
+    index: &str,
+    delivery: &str,
+    prepared: PendingBinding,
+) -> Result<Option<(PendingBinding, Option<ConfirmedBinding>)>> {
+    let channel = source.channel_id();
+    let conversation = source.conversation_id().unwrap_or_default();
+    let [undo, lease] = pending_binding_start_keys(index);
+    transaction_outcome::run(
+        mysql,
+        async |tx| {
+            let owner: Option<i64> = tx
+                .fetch_optional("SELECT id FROM users WHERE id=? FOR UPDATE", (user,))
+                .await?;
+            if owner.is_none() {
+                return Ok(Completion::Rollback(None));
+            }
+            let current: Option<String> = redis
+                .eval(
+                    READ_PENDING,
+                    [
+                        index,
+                        prepared.key.as_str(),
+                        delivery,
+                        undo.as_str(),
+                        lease.as_str(),
+                    ],
+                    [prepared.session_id.as_str()],
+                )
+                .await?;
+            let Some(current) = current else {
+                return Ok(Completion::Rollback(None));
+            };
+            let pending = if current == prepared.raw {
+                prepared
+            } else {
+                // A private message can advance the same attempt while the
+                // group message waits for the user lock.
+                let Some(current) = parse_pending(user, source, &prepared.key, &current)?
+                    .filter(|current| current.session_id == prepared.session_id)
+                else {
+                    return Ok(Completion::Rollback(None));
+                };
+                current
+            };
+            let confirmed = if let Some(subscription_id) = pending.subscription_id {
+                let Some(binding) = confirm_developer_binding(
+                    tx,
+                    BindingConfirmation {
+                        subscription_id,
+                        user_id: user,
+                        channel_id: channel,
+                        session_id: &pending.session_id,
+                        group: pending
+                            .update
+                            .group_info
+                            .then_some((conversation, pending.group_name.as_str())),
+                        completed: pending.update.payload["completed"] == true,
+                    },
+                )
+                .await?
+                else {
+                    return Ok(Completion::Rollback(None));
+                };
+                Some(binding)
+            } else {
+                None
+            };
+            Ok(Completion::Commit(Some((pending, confirmed))))
+        },
+        || anyhow::anyhow!("DingTalk binding transaction failed"),
+    )
+    .await
+}
+
+struct PendingBinding {
+    key: String,
+    raw: String,
+    next: String,
+    session_id: String,
+    subscription_id: Option<i64>,
+    group_name: String,
+    update: Update,
+}
+
+async fn prepare_pending(
+    redis: &RedisService,
+    user: i64,
+    source: &ChatbotMessage,
+    index: &str,
+) -> Result<Option<PendingBinding>> {
+    let Some(key) = primary_value(redis, index).await? else {
+        return Ok(None);
     };
     let key = std::str::from_utf8(key.as_ref())?;
-    ensure!(
-        key.starts_with(&format!("{PREFIX}{user}:")),
-        "Unexpected binding index"
-    );
-    let initial = primary_value(redis, key).await?;
-    let raw = initial
-        .as_ref()
-        .map(|v| std::str::from_utf8(v.as_ref()))
-        .transpose()?
-        .unwrap_or_default();
-    let mut pending: Value = if raw.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_str(raw)?
+    let channel = source.channel_id();
+    if key != pending_binding_key(user, channel) {
+        return Ok(None);
+    }
+    let Some(initial) = primary_value(redis, key).await? else {
+        return Ok(None);
     };
-    let mut update = None;
-    let mut next = String::new();
-    if !pending.is_null() {
-        ensure!(pending["user_id"] == user, "Unexpected binding owner");
-        let Some(change) = advance(&mut pending, channel, source.is_group(), conversation) else {
-            return Ok(());
-        };
-        if change.payload["completed"] != true {
-            next = pending.to_string()
-        }
-        update = Some(change);
+    parse_pending(user, source, key, std::str::from_utf8(initial.as_ref())?)
+}
+
+fn parse_pending(
+    user: i64,
+    source: &ChatbotMessage,
+    key: &str,
+    raw: &str,
+) -> Result<Option<PendingBinding>> {
+    let channel = source.channel_id();
+    let mut pending: Value = serde_json::from_str(raw)?;
+    ensure!(pending["user_id"] == user, "Unexpected binding owner");
+    if binding_id(&pending["channel_id"]) != Some(channel) {
+        return Ok(None);
     }
+    let Some(session) = pending["session_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+    else {
+        return Ok(None);
+    };
+    let conversation = source.conversation_id().unwrap_or_default();
+    let Some(mut update) = advance(&mut pending, channel, source.is_group(), conversation) else {
+        return Ok(None);
+    };
+    let completed = update.payload["completed"] == true;
+    let next = if completed {
+        String::new()
+    } else {
+        pending.to_string()
+    };
+    update.payload["session_id"] = json!(session);
+    let subscription_id = update.payload["subscription_id"]
+        .as_i64()
+        .filter(|id| *id > 0);
+    ensure!(
+        pending["subscription_id"].is_null() || subscription_id.is_some(),
+        "Invalid binding subscription"
+    );
+    Ok(Some(PendingBinding {
+        key: key.to_owned(),
+        raw: raw.to_owned(),
+        next,
+        update,
+        session_id: session,
+        subscription_id,
+        group_name: source
+            .conversation_title()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Group Chat")
+            .to_owned(),
+    }))
+}
+
+async fn publish_completion(
+    redis: &RedisService,
+    index: &str,
+    user: i64,
+    mut pending: PendingBinding,
+    confirmed: Option<ConfirmedBinding>,
+) -> Result<bool> {
+    if let Some((id, (namespace, name))) = pending.subscription_id.zip(
+        confirmed
+            .as_ref()
+            .and_then(|result| result.cache_identity.as_ref()),
+    ) {
+        invalidate_kind_cache(Some(redis), "Subscription", id, user, namespace, name).await;
+    }
+    let mut group = pending.update.group_info.then(|| {
+        json!({
+            "channel_id": pending.update.payload["channel_id"],
+            "group_name": pending.group_name,
+            "group_conversation_id": pending.update.payload["conversation_id"],
+            "session_id": pending.session_id,
+        })
+    });
+    if let Some(confirmed) = confirmed {
+        let snapshot = confirmed.snapshot.into_payload();
+        if let Some(group) = group.as_mut().and_then(Value::as_object_mut) {
+            group.insert("subscription_id".into(), json!(pending.subscription_id));
+            if let Some(group_name) = confirmed.group_name {
+                group.insert("group_name".into(), json!(group_name));
+            }
+            group.extend(snapshot.clone());
+        }
+        if let Some(payload) = pending.update.payload.as_object_mut() {
+            payload.extend(snapshot);
+        }
+    }
+    let group_event = group.map_or_else(String::new, |payload| {
+        event_message(user, "subscription:group_info_received", payload)
+    });
+    let channel_id = binding_id(&pending.update.payload["channel_id"]);
+    let update_event = event_message(
+        user,
+        "subscription:group_binding_updated",
+        pending.update.payload,
+    );
+    let [undo, lease] = pending_binding_start_keys(index);
     let applied: i64 = redis
-        .eval(UPDATE_PENDING, [index.as_str(), key], (raw, next.as_str()))
-        .await?;
-    if applied != 1 {
-        return Ok(());
-    }
-    if let Some(update) = update {
-        if update.group_info {
-            let name = source
-                .conversation_title()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Group Chat");
-            emit(redis,user,"subscription:group_info_received",json!({"channel_id":channel,"group_name":name,"group_conversation_id":conversation})).await;
-        }
-        emit(
-            redis,
-            user,
-            "subscription:group_binding_updated",
-            update.payload,
+        .eval(
+            UPDATE_PENDING,
+            [index, pending.key.as_str(), undo.as_str(), lease.as_str()],
+            (
+                pending.raw.as_str(),
+                pending.next.as_str(),
+                group_event,
+                update_event,
+            ),
         )
-        .await;
+        .await?;
+    ensure!(
+        applied >= 0,
+        "DingTalk binding confirmation has no Socket.IO subscriber"
+    );
+    let cleared = (10..=12).contains(&applied);
+    if cleared || applied == 2 {
+        tracing::info!(
+            user_id = user,
+            channel_id = ?channel_id,
+            subscription_id = ?pending.subscription_id,
+            binding_attempt = binding_log_id(&pending.session_id),
+            redis_outcome = if cleared { "cleared" } else { "stale_index_deleted" },
+            deleted_keys = if cleared { applied - 10 } else { 1 },
+            "DingTalk binding Redis update finished"
+        );
     }
-    Ok(())
+    Ok(applied == 1 || cleared)
 }
 
 fn preferences(raw: &str, channel: i64, address: Value) -> String {
@@ -142,6 +466,10 @@ fn preferences(raw: &str, channel: i64, address: Value) -> String {
 struct Update {
     group_info: bool,
     payload: Value,
+}
+
+fn binding_id(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| value.as_str()?.parse().ok())
 }
 
 fn advance(pending: &mut Value, channel: i64, group: bool, conversation: &str) -> Option<Update> {
@@ -166,10 +494,7 @@ fn advance(pending: &mut Value, channel: i64, group: bool, conversation: &str) -
     "completed":completed,
     "status":if completed{"success"}else{"partial"}
     });
-    if let Some(subscription) = pending["subscription_id"]
-        .as_i64()
-        .or_else(|| pending["subscription_id"].as_str()?.parse().ok())
-    {
+    if let Some(subscription) = binding_id(&pending["subscription_id"]) {
         payload["subscription_id"] = json!(subscription);
     }
     Some(Update {
@@ -178,11 +503,8 @@ fn advance(pending: &mut Value, channel: i64, group: bool, conversation: &str) -
     })
 }
 
-async fn emit(redis: &RedisService, user: i64, event: &str, payload: Value) {
-    let message = json!({"method":"emit","event":event,"data":[payload],"namespace":"/chat","room":format!("user:{user}")});
-    if let Err(error) = redis.publish("socketio", message.to_string()).await {
-        tracing::warn!(%error,event,"DingTalk subscription update could not be sent");
-    }
+fn event_message(user: i64, event: &str, payload: Value) -> String {
+    json!({"method":"emit","event":event,"data":[payload],"namespace":"/chat","room":format!("user:{user}")}).to_string()
 }
 
 #[cfg(test)]

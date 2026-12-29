@@ -171,25 +171,28 @@ export function createPaneCoreCommands(sessionOwner: PaneCommandContext) {
     const { setCodeCommentContexts } = sessionOwner.actions
 
     setCodeCommentContexts(current => {
-      const replacementById = new Map(contexts.map(context => [context.id, context]))
-      const existingOrder = current
-        .filter(context => hasBrowserAnnotationScope(context, scope))
-        .map(context => context.id)
-      const orderedReplacement = [
-        ...existingOrder
-          .map(id => replacementById.get(id))
-          .filter((context): context is CodeCommentContext => Boolean(context)),
-        ...contexts.filter(context => !existingOrder.includes(context.id)),
-      ]
-      if (existingOrder.length === 0) return [...current, ...orderedReplacement]
-
-      let replacementInserted = false
-      return current.flatMap(context => {
-        if (!hasBrowserAnnotationScope(context, scope)) return [context]
-        if (replacementInserted) return []
-        replacementInserted = true
-        return orderedReplacement
-      })
+      // The host restores the same comment IDs after a reload, with a new page session.
+      const pending = new Map(contexts.map(context => [context.id, context]))
+      const next: CodeCommentContext[] = []
+      let changed = false
+      for (const context of current) {
+        if (context.browserAnnotation?.scope.browserTabId === scope.browserTabId) {
+          const replacement = pending.get(context.id)
+          if (replacement) {
+            next.push(replacement)
+            pending.delete(context.id)
+            changed = true
+            continue
+          }
+          if (hasBrowserAnnotationScope(context, scope)) {
+            changed = true
+            continue
+          }
+        }
+        next.push(context)
+      }
+      if (!changed && !pending.size) return current
+      return next.concat([...pending.values()])
     })
   }
 

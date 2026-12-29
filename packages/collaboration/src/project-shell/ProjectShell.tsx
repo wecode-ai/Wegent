@@ -3,6 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { CollaborationParentLink } from '../platform/CollaborationSectionHeader'
+import {
+  CollaborationCollapsedSidebarControl,
+  useCollaborationSidebarControl,
+} from '../platform/CollaborationSidebarControl'
 import { Folder } from 'lucide-react'
 import {
   createContext,
@@ -150,6 +154,8 @@ export function ProjectShell({
   })
   const [level, setLevel] = useState(0)
   const [navigationCompact, setNavigationCompact] = useState(false)
+  const sidebarControl = useCollaborationSidebarControl()
+  const showSidebarExpand = Boolean(sidebarControl?.collapsed && sidebarControl.onExpand)
   const workbenchMenu = useContext(ProjectWorkbenchMenu)
   const projectNavigation = useContext(ProjectWorkbenchContext)
   const workbench = projectNavigation !== null
@@ -175,8 +181,12 @@ export function ProjectShell({
       if (width <= 0) return
       setNavigationCompact(width < (workbench ? 640 : 720))
       const style = getComputedStyle(header)
+      const sidebarToggleWidth = showSidebarExpand ? 36 : 0
       const availableWidth =
-        width - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0)
+        width -
+        (parseFloat(style.paddingLeft) || 0) -
+        (parseFloat(style.paddingRight) || 0) -
+        sidebarToggleWidth
       const rememberWidth = (
         key: keyof typeof naturalWidthsRef.current,
         element: HTMLElement | null
@@ -239,6 +249,7 @@ export function ProjectShell({
     level,
     placement,
     sidebarCollapsed,
+    showSidebarExpand,
     workbench,
   ])
 
@@ -269,6 +280,9 @@ export function ProjectShell({
         }`}
       >
         {dragRegion}
+        {showSidebarExpand && (
+          <CollaborationCollapsedSidebarControl className="relative z-10 mr-2" />
+        )}
         {backAction}
         <div
           ref={titleRef}

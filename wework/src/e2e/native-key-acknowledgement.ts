@@ -11,17 +11,29 @@ export async function sendNativeKeyAndWait(
     acknowledge = resolve
     reject = rejectEvent
   })
+  const describe = (node: EventTarget | null) =>
+    node instanceof Element ? (node.getAttribute('data-testid') ?? node.tagName) : null
+  let receivedBy: string | null = null
   const record = (event: KeyboardEvent) => {
-    if (event.isTrusted && event.composedPath()[0] === target) {
+    if (!event.isTrusted) return
+    const origin = event.composedPath()[0]
+    receivedBy = describe(origin)
+    if (origin === target) {
       observe?.('native-event')
       acknowledge()
     }
   }
   window.addEventListener(type, record, true)
-  const timeout = window.setTimeout(
-    () => reject(new Error(`Native ${type} did not reach its target`)),
-    10_000
-  )
+  const timeout = window.setTimeout(() => {
+    const details = {
+      target: describe(target),
+      connected: target.isConnected,
+      receivedBy,
+      active: describe(document.activeElement),
+      focused: document.hasFocus(),
+    }
+    reject(new Error(`Native ${type} did not reach its target: ${JSON.stringify(details)}`))
+  }, 10_000)
   try {
     await Promise.all([
       Promise.resolve()

@@ -18,7 +18,8 @@ impl RuntimeWorkRpcHandler {
             return Ok(true);
         }
         // An event needs its own turn when the active turn can have owner permissions.
-        if task_permissions(link).is_some()
+        if context.ci_only()
+            || task_permissions(link).is_some()
             || crate::runtime_work::conversation_sessions::is_stand_in_issue_origin(
                 &link.runtime_handle["origin"],
             )
@@ -43,16 +44,17 @@ impl RuntimeWorkRpcHandler {
             self.save_event_subscription(id, record)?;
             return Ok(true);
         }
-        let display = event_user_message_presentation(record);
-        let mut presentation = display.clone();
+        let thread = runtime_session_id_from_link(link)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| invalid("Event conversation has no native session"))?;
+        let mut presentation = event_user_message_presentation(record);
         presentation["clientUserMessageId"] = json!(operation);
-        self.store.update_task(task, |link| {
-            append_runtime_handle_user_message_presentation(&mut link.runtime_handle, presentation);
-        });
+        presentation["sessionThreadId"] = json!(thread);
+        self.store
+            .upsert_user_message_presentation(task, presentation, |_| {})
+            .ok_or_else(|| AppIpcError::new("storage_error", "Cannot save event guidance"))?;
         let facts = prompt_text(&request.prompt);
         let mut guidance_context = ExecutionRequest::default();
-        let thread = runtime_session_id_from_link(link)
-            .ok_or_else(|| invalid("Event conversation has no native session"))?;
         self.append_connection_event_context(task, &thread, &mut guidance_context)
             .await;
         let additional_context = guidance_context

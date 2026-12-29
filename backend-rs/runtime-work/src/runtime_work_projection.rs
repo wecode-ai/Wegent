@@ -828,3 +828,33 @@ pub(crate) struct RuntimeWorkListResponse {
 
 mod conversations;
 mod detail;
+
+impl RuntimeWorkListResponse {
+    pub(crate) fn active_project_addresses(
+        &self,
+        id: Option<i64>,
+        key: Option<&str>,
+    ) -> Vec<crate::NormalizedAddress> {
+        let mut addresses = Vec::new();
+        for work in &self.projects {
+            if id.is_some_and(|id| work.project.id != Some(id))
+                || key.is_some_and(|key| work.project.key != key)
+            {
+                continue;
+            }
+            for workspace in &work.device_workspaces {
+                for task in &workspace.tasks {
+                    if task.status.as_deref() != Some("archived") {
+                        addresses.push(crate::NormalizedAddress::new(
+                            workspace.device_id.clone(),
+                            Some(&workspace.workspace_path),
+                            &task.task_id,
+                            None,
+                        ));
+                    }
+                }
+            }
+        }
+        addresses
+    }
+}

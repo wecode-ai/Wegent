@@ -5,20 +5,29 @@ use super::{ProjectAccess, SendRequest, ack_error, reply, require_scope};
 use crate::background_jobs::project::{notifications, store};
 #[cfg(test)]
 use crate::board_snapshot::repository::BoardSnapshotRepository;
+use crate::config::AuthConfig;
 use crate::socketio::{
     issue_discussion::publish_comment_on,
     project_chat_mentions::{self, Mention},
     project_chat_messages::{self as messages, InsertMessage, uuid4},
 };
+#[cfg(test)]
 use crate::state::AppState;
 use crate::transaction_outcome::run_mysql_with_deadlock_retry_options;
 use brz_mysql::{MysqlIsolationLevel, MysqlTransaction, MysqlTransactionOptions};
+use brz_redis::RedisService;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
+use wegent_project_notifications::IssueImRecipientResolver;
 
 /// `ProjectChatService.send`: dedupe, reply context, insert, refresh, view.
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn send_message(
-    state: &AppState,
+    mysql: &brz_mysql::MysqlService,
+    redis: Option<&RedisService>,
+    auth_config: &AuthConfig,
+    attachment_http: &brz_http::Client,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     user_id: i64,
     user_name: &str,
     request: &SendRequest,
@@ -26,7 +35,9 @@ pub(super) async fn send_message(
 ) -> Result<(Value, bool), Value> {
     if request.mentions.iter().any(|mention| !mention.is_user()) {
         require_scope(
-            state,
+            mysql,
+            auth_config,
+            attachment_http,
             user_id,
             &request.project_id,
             request.task_id.as_deref(),
@@ -38,8 +49,7 @@ pub(super) async fn send_message(
     // A retry must still return its durable receipt when the original reply
     // target or mentioned users have since disappeared.
     if (request.reply_to_message_id.is_some() || !request.mentions.is_empty())
-        && let Some(receipt) = state
-            .mysql
+        && let Some(receipt) = mysql
             .with_transaction(async |tx| {
                 previous_receipt(tx, user_id, request, access, false).await
             })
@@ -48,13 +58,15 @@ pub(super) async fn send_message(
     {
         return receipt.map(|view| (view, false));
     }
-    project_chat_mentions::validate_agents(state, &request.project_id, &request.mentions).await?;
-    let reply = reply::resolve(state, request).await?;
+    project_chat_mentions::validate_agents(mysql, &request.project_id, &request.mentions).await?;
+    let reply = reply::resolve(mysql, request).await?;
     let mut mentions = request.mentions.clone();
     let mut metadata = Map::new();
     reply.apply_stand_in(&mut mentions, &mut metadata);
     let (recipients, mut target) = project_chat_mentions::recipients(
-        state,
+        mysql,
+        auth_config,
+        attachment_http,
         user_id,
         access,
         request.task_id.as_deref(),
@@ -104,7 +116,7 @@ pub(super) async fn send_message(
         options = options.with_isolation_level(MysqlIsolationLevel::ReadCommitted);
     }
     let (saved, created, pending) =
-        run_mysql_with_deadlock_retry_options(&state.mysql, options, async |tx| {
+        run_mysql_with_deadlock_retry_options(mysql, options, async |tx| {
             let item = match request.task_id.as_deref() {
                 Some(id) if external => store::locked(tx, "task", id).await?,
                 Some(id) => Some(
@@ -159,7 +171,7 @@ pub(super) async fn send_message(
         .await
         .map_err(send_error)??;
     for notification in pending {
-        notifications::deliver(state, notification).await;
+        notifications::deliver(mysql, redis, issue_im_recipient, notification).await;
     }
     Ok((saved, created))
 }
@@ -248,7 +260,19 @@ pub(crate) async fn verify_concurrent_send(
         model: None,
         mentions: vec![],
     };
-    let send = || send_message(state, 8, "Member", &request, &access);
+    let send = || {
+        send_message(
+            &state.mysql,
+            state.redis.as_ref(),
+            &state.auth,
+            &state.attachment_http,
+            state.issue_im_recipient.as_deref(),
+            8,
+            "Member",
+            &request,
+            &access,
+        )
+    };
     let (first, second) = tokio::join!(send(), send());
     let (view, created) = first.expect("initial comment receipt");
     let (other, repeated) = second.expect("concurrent comment receipt");
@@ -264,15 +288,35 @@ pub(crate) async fn verify_concurrent_send(
     assert_eq!(view["actorUserId"], "8");
     assert_eq!(other["actorUserId"], "8");
     request.reply_to_message_id = Some("removed-message".into());
-    let (retry, created) = send_message(state, 8, "Member", &request, &access)
-        .await
-        .expect("saved receipt");
+    let (retry, created) = send_message(
+        &state.mysql,
+        state.redis.as_ref(),
+        &state.auth,
+        &state.attachment_http,
+        state.issue_im_recipient.as_deref(),
+        8,
+        "Member",
+        &request,
+        &access,
+    )
+    .await
+    .expect("saved receipt");
     assert!(!created);
     assert_eq!(retry["messageId"], view["messageId"]);
     request.task_id = None;
-    let rejected = send_message(state, 8, "Member", &request, &access)
-        .await
-        .expect_err("different discussion");
+    let rejected = send_message(
+        &state.mysql,
+        state.redis.as_ref(),
+        &state.auth,
+        &state.attachment_http,
+        state.issue_im_recipient.as_deref(),
+        8,
+        "Member",
+        &request,
+        &access,
+    )
+    .await
+    .expect_err("different discussion");
     assert_eq!(rejected["error"]["code"], "MESSAGE_CONFLICT");
     verify_mention_notice(writer, &access, request).await
 }
@@ -301,9 +345,19 @@ async fn verify_mention_notice(
         Mention::user(7, "Owner".into()),
         Mention::user(8, "Member".into()),
     ];
-    let (_, created) = send_message(&app, 8, "Member", &request, access)
-        .await
-        .expect("authorized mention");
+    let (_, created) = send_message(
+        &app.mysql,
+        app.redis.as_ref(),
+        &app.auth,
+        &app.attachment_http,
+        app.issue_im_recipient.as_deref(),
+        8,
+        "Member",
+        &request,
+        access,
+    )
+    .await
+    .expect("authorized mention");
     assert!(created);
     let notices: Vec<(i64, brz_mysql::Json<Value>)> = mysql.fetch_all(
         "SELECT user_id,payload FROM wework_notifications WHERE kind='mention' AND actor_user_id=8",

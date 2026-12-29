@@ -173,6 +173,9 @@ classify_path() {
       changed[wegent_cli]=true
       changed[platform_e2e]=true
       ;;
+    piece-runtime/* | piece-browser/* | examples/activepieces/*)
+      changed[platform_e2e]=true
+      ;;
     docs/*/wegent/developer-guide/collaboration-permissions.md)
       changed[backend]=true
       ;;
@@ -256,6 +259,11 @@ classify_path() {
       changed[wework]=true
       changed[wework_e2e]=true
       ;;
+    # Mobile continuation uses the real stand-in cloud checkpoint.
+    wework-mobile/src/services/remoteMessages.ts | \
+      wework-mobile/src/services/devicePinSession.ts | wework-mobile/src/hooks/mobileFollowUp.ts)
+      changed[wework_e2e]=true
+      ;;
     # Phone-local payloads reuse the existing real native lifecycle checkpoint.
     wework-mobile/src/services/localRuntimeApi*)
       changed[wework_e2e]=true
@@ -265,6 +273,11 @@ classify_path() {
       wework-mobile/src/domain/mobileSubagents* | \
       wework-mobile/src/domain/mobileProcessingBlocks* | \
       wework-mobile/src/services/mobileTranscriptTransfer*)
+      changed[wework_e2e]=true
+      ;;
+    # Remote files, child transcripts and interactive replies share the remote task checkpoint.
+    wework-mobile/src/services/mobileRemoteFiles.ts | wework-mobile/src/services/mobileSubagentTranscript.ts | \
+      wework-mobile/src/components/AssistantMarkdown* | wework-mobile/src/services/mobileVisualization*)
       changed[wework_e2e]=true
       ;;
     # Mobile file browsing reuses the real cloud-device file protocol checkpoint.

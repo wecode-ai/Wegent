@@ -14,6 +14,25 @@ import type {
   UnifiedModel,
 } from "@wegent/chat-core/models";
 
+/** Keep host identities outside the display model, even for same-name options. */
+export function modelFieldCatalog<T>(
+  items: readonly T[],
+  getModel: (item: T) => UnifiedModel,
+  getKey: (item: T, index: number) => string
+) {
+  const models: UnifiedModel[] = []
+  const byKey = new Map<string, UnifiedModel>()
+  const byModel = new Map<UnifiedModel, { item: T; index: number; key: string }>()
+  items.forEach((item, index) => {
+    const model = getModel(item)
+    const key = getKey(item, index)
+    models.push(model)
+    byKey.set(key, model)
+    byModel.set(model, { item, index, key })
+  })
+  return { models, byKey, byModel, getValue: (model: UnifiedModel) => byModel.get(model)!.key }
+}
+
 interface ModelCatalogIndex {
   byKey: ReadonlyMap<string, UnifiedModel>
   persistentModels: UnifiedModel[]

@@ -1,3 +1,5 @@
+import { getSubagentConversationId } from '@/components/chat/blocks/subagentPresentation'
+import type { SubagentBlock } from '@/types/workbench'
 import { formatOperationError } from '@/lib/operation-error'
 import type { TFunction } from 'i18next'
 import type { RuntimeTaskAddress } from '@/types/api'
@@ -6,7 +8,7 @@ import type { DesktopPaneWorkspaceState } from './desktopPaneWorkspaceState'
 
 export interface DesktopPaneSubagentInput {
   currentRuntimeTask: RuntimeTaskAddress | null
-  selectedSubagentStatus: string | undefined
+  selectedSubagent: SubagentBlock | undefined
   loadRuntimeTranscriptForPane: WorkbenchContextValue['loadRuntimeTranscriptForPane']
   tChat: TFunction<'chat'>
 }
@@ -25,6 +27,13 @@ export function createDesktopPaneSubagents(state: DesktopPaneWorkspaceState) {
   let generation = 0
   let previousLoader: DesktopPaneSubagentInput['loadRuntimeTranscriptForPane'] | null = null
   return {
+    matchesScope(next: DesktopPaneSubagentInput) {
+      return (
+        previousLoader === next.loadRuntimeTranscriptForPane &&
+        (input?.currentRuntimeTask === next.currentRuntimeTask ||
+          scope === JSON.stringify(next.currentRuntimeTask))
+      )
+    },
     reconcile(next: DesktopPaneSubagentInput) {
       input = next
       const nextScope = JSON.stringify(next.currentRuntimeTask)
@@ -35,20 +44,21 @@ export function createDesktopPaneSubagents(state: DesktopPaneWorkspaceState) {
         requested.clear()
         lastAttempt = null
         if (Object.keys(state.getSnapshot().subagentTranscripts).length)
-          state.setSubagentTranscripts({})
+          state.resetSubagentTranscripts()
       }
-      const threadId = state.getSnapshot().selectedSubagentConversationId
-      if (
-        !next.currentRuntimeTask ||
-        !threadId ||
-        (next.selectedSubagentStatus !== 'done' && next.selectedSubagentStatus !== 'error') ||
-        requested.has(threadId)
-      )
-        return
+      const selected = next.selectedSubagent
+      if (!next.currentRuntimeTask || !selected) return
+      const { status } = selected
+      if (status !== 'done' && status !== 'error') return
+      // Only subagents backed by a separate child thread need a transcript fetch.
+      // Inline subagents (such as Claude Code or Antigravity) already carry children/output.
+      if (!selected.agentThreadId && !selected.agentId) return
+      const threadId = getSubagentConversationId(selected)
+      if (requested.has(threadId)) return
       if (
         lastAttempt?.task === next.currentRuntimeTask &&
         lastAttempt.thread === threadId &&
-        lastAttempt.status === next.selectedSubagentStatus &&
+        lastAttempt.status === status &&
         lastAttempt.loader === next.loadRuntimeTranscriptForPane &&
         lastAttempt.tChat === next.tChat
       )
@@ -56,16 +66,13 @@ export function createDesktopPaneSubagents(state: DesktopPaneWorkspaceState) {
       lastAttempt = {
         task: next.currentRuntimeTask,
         thread: threadId,
-        status: next.selectedSubagentStatus,
+        status,
         loader: next.loadRuntimeTranscriptForPane,
         tChat: next.tChat,
       }
       requested.add(threadId)
       const version = generation
-      state.setSubagentTranscripts(current => ({
-        ...current,
-        [threadId]: { loading: true, messages: [], error: null },
-      }))
+      state.setSubagentTranscript(threadId, { loading: true, messages: [], error: null })
       void next
         .loadRuntimeTranscriptForPane(
           { ...next.currentRuntimeTask, threadId },
@@ -73,25 +80,23 @@ export function createDesktopPaneSubagents(state: DesktopPaneWorkspaceState) {
         )
         .then(transcript => {
           if (version !== generation) return
-          state.setSubagentTranscripts(current => ({
-            ...current,
-            [threadId]: { loading: false, messages: transcript.messages, error: null },
-          }))
+          state.setSubagentTranscript(threadId, {
+            loading: false,
+            messages: transcript.messages,
+            error: null,
+          })
         })
         .catch(error => {
           if (version !== generation) return
           requested.delete(threadId)
-          state.setSubagentTranscripts(current => ({
-            ...current,
-            [threadId]: {
-              loading: false,
-              messages: [],
-              error: formatOperationError(
-                error,
-                (input ?? next).tChat('subagent.history_load_failed')
-              ),
-            },
-          }))
+          state.setSubagentTranscript(threadId, {
+            loading: false,
+            messages: [],
+            error: formatOperationError(
+              error,
+              (input ?? next).tChat('subagent.history_load_failed')
+            ),
+          })
         })
     },
     suspend() {

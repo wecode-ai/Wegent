@@ -238,6 +238,20 @@ fn the_reported_start_rewrites_the_epoch_sentinels() {
 }
 
 #[test]
+fn cancellation_ack_preserves_only_the_current_server_stop() {
+    use wegent_project_coordination::project_execution::STALL_NOTE;
+    let mut execution = row("cancel_requested", "running", None);
+    execution.execution_note = Some(STALL_NOTE.to_owned());
+    assert_eq!(execution.stall_note("cancelled"), Some(STALL_NOTE));
+    assert_eq!(execution.stop_note("completed"), None);
+    execution.execution_note = Some("manual stop".into());
+    assert_eq!(execution.stop_note("cancelled"), Some("manual stop"));
+    assert_eq!(execution.stall_note("cancelled"), None);
+    execution.status = Some("running".into());
+    assert_eq!(execution.stop_note("cancelled"), None);
+}
+
+#[test]
 fn the_stall_snapshot_separates_the_transition_note_from_the_content() {
     let mut execution = row("cancel_requested", "running", Some("stall_timeout"));
     execution.execution_note = Some(String::new());

@@ -4,16 +4,19 @@
 
 //! Connect synchronous stream consumers to gateway execution completion.
 
+use crate::task_store::TaskStore;
 use brz_mysql::Mysql;
+use brz_mysql::MysqlService;
 use brz_redis::Redis;
 use serde_json::Value;
+use std::sync::Arc;
 use wegent_responses_streaming::{sse_protocol::Failure, sse_sync};
 
 use crate::executor_manager::ExecutorManager;
 use crate::internal_callback::ProcessLocalEmit;
 use crate::internal_callback::completion::{self, Tables};
 use crate::internal_callback::event::{EventType, ExecutionEvent};
-use crate::state::AppState;
+use crate::responses::dispatch::DispatchResources;
 
 use super::dispatch::ExecutionRequest;
 
@@ -21,10 +24,10 @@ pub(crate) use sse_sync::{Collected, DispatchAcceptance};
 
 /// The dependencies one chat-shell SSE consumer needs.
 ///
-/// The synchronous create branch builds this from `AppState`; the background
+/// The synchronous create branch builds this from `DispatchResources`; the background
 /// dispatch worker owns its handles in
 /// [`crate::responses::dispatch::ConsumerState`] and upgrades the request-time
-/// `Weak<AppState>` for the completion notification path. Keeping the inputs
+/// `Weak<DispatchResources>` for the completion notification path. Keeping the inputs
 /// explicit lets a focused test drive the real consumer through the worker with
 /// recording MySQL/Redis doubles.
 pub(crate) struct ConsumerContext<'a, M: Mysql, R: Redis> {
@@ -33,8 +36,8 @@ pub(crate) struct ConsumerContext<'a, M: Mysql, R: Redis> {
     pub redis: Option<&'a R>,
     pub tables: Tables,
     pub executor_manager: &'a ExecutorManager,
-    /// `Completion.app`: the subscription notification handler reads it.
-    pub app: Option<&'a AppState>,
+    /// Execution callbacks and follow-up dispatch for a live worker.
+    pub app: Option<&'a Arc<DispatchResources>>,
     /// `/chat` dispatch: forward every parsed event to the Socket.IO emitter
     /// and emit the dispatcher's START frame before the stream opens, exactly
     /// like `WebSocketResultEmitter`.
@@ -51,16 +54,16 @@ pub(crate) struct ConsumerContext<'a, M: Mysql, R: Redis> {
     pub recover_terminal: bool,
 }
 
-impl<'a> ConsumerContext<'a, brz_mysql::MysqlService, brz_redis::RedisService> {
+impl<'a> ConsumerContext<'a, MysqlService, brz_redis::RedisService> {
     /// The production context for one request whose dispatch runs inside the
     /// request (the synchronous create branch and the background job paths).
-    pub(crate) fn from_app(state: &'a AppState) -> Self {
+    pub(crate) fn from_dispatch(state: &'a Arc<DispatchResources>) -> Self {
         Self {
             package_mode: false,
-            mysql: &state.mysql,
-            redis: state.redis.as_ref(),
-            tables: crate::internal_callback::tables(state),
-            executor_manager: &state.executor_manager,
+            mysql: &state.requests.mysql,
+            redis: state.requests.redis.as_ref(),
+            tables: crate::internal_callback::tables(&state.requests.task_store),
+            executor_manager: &state.hooks.mutations.executor_manager,
             app: Some(state),
             forward: false,
             start_data: Value::Null,
@@ -83,16 +86,23 @@ pub(crate) async fn collect<M: Mysql, R: Redis + Clone>(
         let app = ctx
             .app
             .ok_or("Embedded Chat dispatch lost application state")?;
-        if let Err(error) = claim_embedded_dispatch(app, request).await {
+        if let Err(error) =
+            claim_embedded_dispatch(&app.requests.mysql, &app.requests.task_store, request).await
+        {
             if error == wegent_responses_streaming::streaming_bridge::SUBTASK_NOT_DISPATCHABLE
-                && let Some(redis) = app.redis.as_ref()
+                && let Some(redis) = app.requests.redis.as_ref()
             {
                 let mut cancelled =
                     ExecutionEvent::new(EventType::Cancelled, request.task_id, request.subtask_id);
                 cancelled.message_id = message_id;
-                if let Err(error) =
-                    crate::internal_callback::close_project_chat_stream(app, redis, &cancelled)
-                        .await
+                if let Err(error) = crate::internal_callback::close_project_chat_stream(
+                    &app.requests.mysql,
+                    &app.requests.task_store,
+                    &app.recovery_mode,
+                    redis,
+                    &cancelled,
+                )
+                .await
                 {
                     let mut pending = cancelled.to_value();
                     pending[crate::internal_callback::recovery::EMBEDDED_CHAT] =
@@ -136,16 +146,17 @@ pub(crate) async fn collect<M: Mysql, R: Redis + Clone>(
 }
 
 pub(super) async fn claim_embedded_dispatch(
-    app: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     request: &ExecutionRequest,
 ) -> Result<(), String> {
     let (task_id, subtask_id) = (request.task_id, request.subtask_id);
-    let tables = crate::internal_callback::tables(app);
-    let (tasks, subtasks) = completion::resolve_tables(Some(app), tables, task_id)
+    let tables = crate::internal_callback::tables(task_store);
+    let (tasks, subtasks) = completion::resolve_tables(Some(task_store.as_ref()), tables, task_id)
         .await
         .map_err(|error| error.to_string())?;
     let ready = wegent_execution_completion::persist::claim_embedded_chat_dispatch(
-        &app.mysql, &tasks, &subtasks, task_id, subtask_id,
+        mysql, &tasks, &subtasks, task_id, subtask_id,
     )
     .await
     .map_err(|error| error.to_string())?;
@@ -200,7 +211,7 @@ impl<M: Mysql, R: Redis> sse_sync::ExecutionLifecycle for ConsumerContext<'_, M,
             return Ok(());
         };
         let completion = completion::Completion {
-            app: self.app,
+            hooks: self.app.map(|app| app.hooks.as_ref()),
             mysql: self.mysql,
             redis,
             tables: self.tables,
@@ -299,7 +310,7 @@ impl<M: Mysql, R: Redis> sse_sync::ExecutionLifecycle for ConsumerContext<'_, M,
             return;
         };
         let completion = completion::Completion {
-            app: self.app,
+            hooks: self.app.map(|app| app.hooks.as_ref()),
             mysql: self.mysql,
             redis,
             tables: self.tables,

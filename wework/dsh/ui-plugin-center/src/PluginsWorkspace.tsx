@@ -1,7 +1,8 @@
-import { CapabilityWorkspace } from './capabilities/CapabilityWorkspace'
+import { PluginDeviceProvider } from '@/features/device-management/PluginDeviceView'
 import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
 import { pluginMarketplaceCacheKey } from '@/features/plugins/pluginMarketplaceCache'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
+import { CapabilityWorkspace } from './capabilities/CapabilityWorkspace'
 import { renderInstalledPluginWorkspace } from './workspace/renderInstalledPluginWorkspace'
 import { renderMarketplacePluginWorkspace } from './workspace/renderMarketplacePluginWorkspace'
 import { renderPluginCatalogWorkspace } from './workspace/renderPluginCatalogWorkspace'
@@ -13,7 +14,11 @@ export function PluginsWorkspace(props: Parameters<typeof usePluginsWorkspaceCon
     pluginMarketplaceCacheKey(props.cloudApiBaseUrl, props.cloudToken),
     isDesktopRuntime() ? getKnownLocalExecutorDeviceId() : '',
   ])
-  return <PluginsWorkspaceContent key={key} {...props} />
+  return (
+    <PluginDeviceProvider key={key}>
+      <PluginsWorkspaceContent {...props} />
+    </PluginDeviceProvider>
+  )
 }
 
 function PluginsWorkspaceContent(props: Parameters<typeof usePluginsWorkspaceController>[0]) {

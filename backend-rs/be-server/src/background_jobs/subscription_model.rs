@@ -219,13 +219,48 @@ impl FromMysqlRow for Execution {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// Only non-sensitive, bounded fields cross the queue boundary. In particular,
+/// the resolved prompt can contain arbitrary webhook data and stays in MySQL.
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
+pub(crate) struct CreatedInputs {
+    pub user_id: i64,
+    pub inbox_message_id: i64,
+    pub trigger_type: String,
+}
+
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 pub(crate) struct Execute {
     pub subscription_id: i64,
     pub execution_id: i64,
     #[serde(default)]
     pub timeout_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<CreatedInputs>,
 }
+impl Execute {
+    pub(super) fn new(row: &Subscription, execution: &Execution) -> Self {
+        let created = matches!(
+            execution.trigger_type.as_str(),
+            "cron" | "one_time" | "interval" | "manual" | "webhook"
+        )
+        .then(|| CreatedInputs {
+            user_id: execution.user_id,
+            inbox_message_id: execution.inbox_message_id,
+            trigger_type: execution.trigger_type.clone(),
+        });
+        Self {
+            subscription_id: row.id,
+            execution_id: execution.id,
+            created,
+            timeout_seconds: Some(
+                row.json.0["spec"]["timeoutSeconds"]
+                    .as_u64()
+                    .unwrap_or_else(|| setting("FLOW_DEFAULT_TIMEOUT_SECONDS", 600)),
+            ),
+        }
+    }
+}
+
 pub(crate) fn setting(name: &str, default: u64) -> u64 {
     crate::config::env_or_dotenv(name)
         .and_then(|v| v.parse().ok())
@@ -269,14 +304,6 @@ pub(crate) async fn subscription<M: Mysql>(
 ) -> Result<Option<Subscription>> {
     Ok(mysql
         .fetch_optional(subscription_statement(active), (id,))
-        .await?)
-}
-pub(crate) async fn execution<M: Mysql>(mysql: &M, id: i64) -> Result<Option<Execution>> {
-    Ok(mysql
-        .fetch_optional(
-            format!("SELECT {EXECUTION_COLUMNS} FROM background_executions WHERE id=?"),
-            (id,),
-        )
         .await?)
 }
 pub(crate) fn trigger_config(value: &Value) -> Value {

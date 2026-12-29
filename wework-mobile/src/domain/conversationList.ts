@@ -1,3 +1,4 @@
+import { RUNTIME_PROJECT_TASK_PREVIEW_LIMIT } from '../../../packages/chat-core/src/runtime-sidebar'
 import type { ConversationItem, RuntimeDeviceWorkspace, RuntimeProjectWork } from '@/types/runtime'
 
 export interface ConversationProjectGroup {
@@ -8,6 +9,13 @@ export interface ConversationProjectGroup {
   projectWork?: RuntimeProjectWork
   workspace: RuntimeDeviceWorkspace | undefined
   conversations: ConversationItem[]
+  activeIndices: number[]
+}
+
+export interface ProjectConversationPosition {
+  projectKey: string
+  index: number
+  activeBefore: number
 }
 
 export interface ConversationListPresentation {
@@ -15,6 +23,8 @@ export interface ConversationListPresentation {
   pinnedProjects: ConversationProjectGroup[]
   projects: ConversationProjectGroup[]
   standalone: ConversationItem[]
+  searching: boolean
+  previewPositions: ReadonlyMap<string, ReadonlyMap<string, ProjectConversationPosition>>
 }
 
 interface ProjectWorkspace {
@@ -25,9 +35,11 @@ interface ProjectWorkspace {
 
 export function buildConversationList(
   conversations: readonly ConversationItem[],
-  workspaces: readonly ProjectWorkspace[]
+  workspaces: readonly ProjectWorkspace[],
+  searching = false
 ): ConversationListPresentation {
   const projects = new Map<string, ConversationProjectGroup>()
+  const previewPositions = new Map<string, Map<string, ProjectConversationPosition>>()
   const locations = new Map<string, ConversationProjectGroup>()
   for (const { projectName, projectWork, workspace } of workspaces) {
     const location = workspaceKey(workspace.deviceId, workspace.workspacePath)
@@ -50,6 +62,7 @@ export function buildConversationList(
       workspace,
       projectWork,
       conversations: [],
+      activeIndices: [],
     }
     projects.set(key, group)
     locations.set(location, group)
@@ -63,11 +76,11 @@ export function buildConversationList(
       standalone.push(conversation)
       continue
     }
-    const key = workspaceKey(conversation.address.deviceId, conversation.sourceWorkspacePath)
-    let group =
-      conversation.projectKey && conversation.projectStateDeviceId
-        ? projects.get(JSON.stringify([conversation.projectStateDeviceId, conversation.projectKey]))
-        : locations.get(key)
+    const hasIdentity = conversation.projectKey && conversation.projectStateDeviceId
+    const key = hasIdentity
+      ? JSON.stringify([conversation.projectStateDeviceId, conversation.projectKey])
+      : workspaceKey(conversation.address.deviceId, conversation.sourceWorkspacePath)
+    let group = hasIdentity ? projects.get(key) : locations.get(key)
     if (!group) {
       group = {
         key,
@@ -76,10 +89,29 @@ export function buildConversationList(
         detail: workspaceDetail(conversation.projectName, conversation.sourceWorkspacePath),
         workspace: undefined,
         conversations: [],
+        activeIndices: [],
       }
       projects.set(key, group)
+      if (!hasIdentity) locations.set(key, group)
     }
-    group.conversations.push(conversation)
+    const index = group.conversations.push(conversation) - 1
+    if (searching || index < RUNTIME_PROJECT_TASK_PREVIEW_LIMIT) continue
+    // Index the tail while grouping so selection and expansion never scan a project.
+    if (conversation.running || conversation.queued) {
+      group.activeIndices.push(index)
+      continue
+    }
+    const { deviceId, taskId } = conversation.address
+    let positions = previewPositions.get(deviceId)
+    if (!positions) {
+      positions = new Map()
+      previewPositions.set(deviceId, positions)
+    }
+    positions.set(taskId, {
+      projectKey: group.key,
+      index,
+      activeBefore: group.activeIndices.length,
+    })
   }
 
   const orderedProjects = [...projects.values()].sort(
@@ -93,6 +125,8 @@ export function buildConversationList(
   )
   return {
     pinned,
+    searching,
+    previewPositions,
     pinnedProjects: orderedProjects.filter(group => group.projectWork?.project.pinned),
     projects: orderedProjects.filter(group => !group.projectWork?.project.pinned),
     standalone,

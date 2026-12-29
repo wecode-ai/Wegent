@@ -3,12 +3,17 @@
 
 //! Local provider adapter for the board operation's per-entry transaction.
 use super::*;
+use crate::background_jobs::robot::QueueContext;
+use crate::erp_provider::ErpProvider;
+use crate::user_reader::UserByIdReader;
 use crate::{
     issue_assignment::board::Board, issue_notification::Notification,
     issue_write_schema::json_literal,
 };
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlError, MysqlResult, MysqlTransactionService as Tx};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use wegent_backend_persistence::sql_support::quote_sql_literal as literal;
 use wegent_project_coordination::{
     cloud_projects::{AccessSession, ProjectAccessRow, project_access_details},
@@ -40,32 +45,32 @@ impl Created {
         }
         Ok(())
     }
-    pub(crate) async fn publish(self, state: &AppState) {
-        crate::issue_notification::deliver(state, self.notices);
-        if let Some(effects) = self.effects
-            && let Some(app) = state.completion_app.get().and_then(|app| app.upgrade())
-        {
-            effects.deliver(&app, &self.project).await;
+    pub(crate) async fn publish(self, queue: &Arc<QueueContext>) {
+        crate::issue_notification::deliver(
+            &queue.mysql,
+            queue.redis.as_ref(),
+            queue.socketio_redis.as_ref(),
+            self.notices,
+        );
+        if let Some(effects) = self.effects {
+            effects.deliver(queue, &self.project).await;
         }
     }
 }
 
 pub(super) async fn access(
     tx: &mut Tx,
-    state: &AppState,
+    mysql: &MysqlService,
     project: i64,
     actor: i32,
 ) -> MysqlResult<Option<ProjectAccessRow>> {
     project_access_details(
-        &TransactionView::new(tx, &state.mysql),
+        &TransactionView::new(tx, mysql),
         project,
         actor,
         AccessSession::Request,
     )
     .await
-}
-pub(super) async fn parent(tx: &mut Tx, id: &str) -> MysqlResult<Option<repository::Parent>> {
-    tx.fetch_optional(format!("SELECT {CLOUD_CONTEXT_COLUMNS} FROM loop_items WHERE loop_items.id = {} AND loop_items.resource_type IN ('task')",literal(id)),()).await
 }
 pub(super) async fn lock_assignment(tx: &mut Tx, id: &str) -> MysqlResult<()> {
     let _:(String,)=tx.fetch_one(format!("SELECT loop_items.id AS loop_items_id FROM loop_items WHERE loop_items.id = {} AND loop_items.resource_type IN ('task') FOR UPDATE",literal(id)),()).await?;
@@ -75,6 +80,8 @@ pub(super) async fn lock_assignment(tx: &mut Tx, id: &str) -> MysqlResult<()> {
 pub(crate) async fn create(
     tx: &mut Tx,
     board: &Board<'_>,
+    user_reader: &Arc<dyn UserByIdReader>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     schema: &LoopNodeSchema,
     body: Value,
 ) -> Result<Created, FastApiError> {
@@ -83,7 +90,7 @@ pub(crate) async fn create(
         .await
         .map_err(HttpError::internal)?
         .ok_or_else(cloud_project_not_found)?;
-    let row = access(tx, board.state, board.project, user.id)
+    let row = access(tx, board.lookup.mysql, board.project, user.id)
         .await
         .map_err(HttpError::internal)?
         .ok_or_else(cloud_project_not_found)?;
@@ -111,7 +118,8 @@ pub(crate) async fn create(
         "open"
     };
     let (saved, selected) = Box::pin(write_issue(
-        board.state,
+        board.lookup,
+        erp,
         tx,
         board.project,
         Arc::new(user),
@@ -152,7 +160,7 @@ pub(crate) async fn create(
             ));
         }
     }
-    let response = board.created_response(tx, &saved.item).await?;
+    let response = board.created_response(tx, user_reader, &saved.item).await?;
     let event = if let Some(rule) = selected {
         automation::enqueue(
             tx,

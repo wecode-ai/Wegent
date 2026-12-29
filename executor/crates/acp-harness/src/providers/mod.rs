@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod antigravity;
+pub(crate) use antigravity::authenticate_gemini;
 
 use crate::models::Models;
 use crate::modes::SessionModes;

@@ -22,6 +22,10 @@ export { OPENCODE_ACP_PROVIDER_ID } from './contracts'
 export { ProjectPluginsUnsupportedError } from './pluginContracts'
 export type {
   ConfiguredRuntimeMarketplace,
+  CustomMcpConfig,
+  CustomMcpEdit,
+  CustomMcpList,
+  CustomMcpService,
   ExternalContentImportOption,
   ExternalContentImportResult,
   ExternalContentSource,

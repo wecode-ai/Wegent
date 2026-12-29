@@ -71,6 +71,8 @@ async fn plugin_reconcile_uses_one_account_request_for_every_registered_device_t
                     assert_eq!(query["device_id"], "record-route-42");
                     assert_eq!(query["reconcile"], "true");
                     assert_eq!(query["trigger"], "periodic");
+                    assert_eq!(query["healthy"], "true");
+                    assert_eq!(query["applied_revision"], "0");
                     requests.send(("account", headers["x-request-id"].to_str().unwrap().to_owned())).unwrap();
                     Json(json!({"success":true}))
                 }
@@ -108,6 +110,7 @@ async fn plugin_reconcile_uses_one_account_request_for_every_registered_device_t
                 },
                 client::PluginReconcileTrigger::Periodic,
                 &sequence,
+                Some(0),
             ),
         )
         .await
@@ -173,6 +176,11 @@ async fn registration_starts_bounded_plugin_reconcile_without_waiting_for_http()
                         query["trigger"],
                         if call < 2 { "registration" } else { "periodic" }
                     );
+                    assert_eq!(
+                        query.get("healthy").map(String::as_str),
+                        (call >= 2).then_some("false")
+                    );
+                    assert!(!query.contains_key("applied_revision"));
                     started.notify_one();
                     if call == 0 {
                         release.notified().await;

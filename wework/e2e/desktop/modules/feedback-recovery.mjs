@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { delimiter, join } from 'node:path'
 import { commandOutputAsync, fetchJson, repoDir } from './shared.mjs'
+import { waitForValue } from './wait.mjs'
 
 const endpoint = '/api/v1/feedback'
 const selector = id => `[data-testid="task-feedback-${id}"]`
@@ -36,6 +37,42 @@ async function reviewFeedback(control, projectId) {
   await control.command('waitFor', selector('preview-list'), { visible: true })
 }
 
+async function assertFeedbackAutomation(cloud, projectId, expected, cursor) {
+  const read = () =>
+    cloud.queryDatabase(
+      `SELECT resource_type, task_id, status FROM loop_items
+      WHERE cloud_project_id = %s AND (resource_type = 'automation_run'
+        OR (resource_type = 'incoming_event' AND title = 'task.created'))`,
+      [projectId]
+    )
+  const rows = expected
+    ? await waitForValue(
+        read,
+        values =>
+          values.some(row => row.resource_type === 'automation_run' && row.status === 'succeeded'),
+        'Feedback retry did not dispatch the original Issue',
+        5000
+      )
+    : await read()
+  const runs = rows.filter(row => row.resource_type === 'automation_run')
+  assert.equal(rows.length - runs.length, expected, 'Unexpected feedback creation event count')
+  assert.equal(runs.length, expected, 'Unexpected feedback dispatch count')
+  const headers = { Authorization: `Bearer ${cloud.authToken}` }
+  const { events } = await fetchJson(
+    `${cloud.backendUrl}/api/v1/stand-in-issue-events?after=${cursor}`,
+    { headers }
+  )
+  const assignments = events
+    .map(event => event.payload)
+    .filter(payload => payload.projectId === String(projectId) && payload.assignmentId)
+  assert.equal(assignments.length, expected, 'Unexpected feedback assignment wakeups')
+  if (!expected) return
+  assert.equal(runs[0].task_id, 'FEEDBACK-1')
+  assert.equal(assignments[0].itemId, 'FEEDBACK-1')
+  const issue = await fetchJson(`${cloud.backendUrl}/api/v1/loop-items/FEEDBACK-1`, { headers })
+  assert.equal(issue.human_task_binding?.assignmentId, assignments[0].assignmentId)
+}
+
 async function assertPersistedFeedback(cloud, control, projectId) {
   const rows = await cloud.queryDatabase(
     `SELECT t.id AS item_id, JSON_UNQUOTE(JSON_EXTRACT(t.metadata, '$.feedback_report_id')) AS report_id,
@@ -59,6 +96,9 @@ export async function verifyFeedbackRecovery(control, cloud, api, storage) {
   const projectId = cloud.backendEnv.WEWORK_FEEDBACK_PROJECT_ID
   await seedBoard(cloud)
   await reviewFeedback(control, projectId)
+  const { cursor } = await fetchJson(`${cloud.backendUrl}/api/v1/stand-in-issue-events`, {
+    headers: { Authorization: `Bearer ${cloud.authToken}` },
+  })
   const writes = []
   const lookups = []
   const uploads = []
@@ -87,6 +127,7 @@ export async function verifyFeedbackRecovery(control, cloud, api, storage) {
     await advance('unknown')
     assert.ok(writes[0]?.committedResponseDropped && uploads[0]?.fault === 'disconnect')
     await advance('partial')
+    await assertFeedbackAutomation(cloud, projectId, 0, cursor)
     assert.equal(writes.length, 1)
     assert.equal(lookups.length, 1)
     await advance('unknown')
@@ -97,6 +138,7 @@ export async function verifyFeedbackRecovery(control, cloud, api, storage) {
     assert.equal(lookups.length, 2)
     assert.equal(uploads.filter(entry => entry.status === 200).length, 1)
     await assertPersistedFeedback(cloud, control, projectId)
+    await assertFeedbackAutomation(cloud, projectId, 1, cursor)
     await control.command('clickWhenEnabled', selector('close-button'))
     await control.command('waitFor', selector('dialog-overlay'), { visible: false })
   } finally {

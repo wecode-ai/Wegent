@@ -34,6 +34,7 @@
 //! application-owned Task/Workspace storage adapter and best-effort errors.
 
 use brz_http_server::{Html, StatusCode};
+use brz_redis::RedisService;
 use brz_redis::{Redis, RedisKey2, SetExpiration, SetOptions};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -41,7 +42,6 @@ use serde_json::{Map, Value, json};
 use crate::config::OidcConfig;
 use crate::http_compat::FastApiError;
 use crate::oidc_service::OidcError;
-use crate::state::AppState;
 #[cfg(test)]
 use crate::user_reader::USER_ENTITY_BY_ID_QUERY;
 #[cfg(test)]
@@ -159,7 +159,8 @@ const ERROR_PAGE_SUFFIX: &str = r#"</p>
 /// authentication dependency, so the route is public.
 #[brz_http_server::get("/api/auth/oidc/cli-callback", access = public)]
 async fn cli_oidc_callback(
-    #[inject(state)] app: &AppState,
+    #[inject(login)] login: &crate::state::LoginResources,
+    #[inject(redis)] redis: &Option<RedisService>,
     code: Option<String>,
     state: Option<String>,
     error: Option<String>,
@@ -175,7 +176,7 @@ async fn cli_oidc_callback(
     // source's own `now > payload["exp"]` comparison is unreachable because
     // PyJWT already rejects an expired token inside this `try` block, and both
     // failures answer the same page.
-    let claims = match decode_state(&app.oidc_config, &state) {
+    let claims = match decode_state(&login.oidc_config, &state) {
         Ok(claims) => claims,
         Err(reason) => {
             tracing::error!(%reason, "CLI callback: invalid state parameter");
@@ -186,19 +187,14 @@ async fn cli_oidc_callback(
     // `if error:` — Python truthiness, so an empty value falls through.
     if let Some(error) = error.filter(|value| !value.is_empty()) {
         tracing::error!(%error, "CLI OIDC callback error");
-        store_session(
-            app.redis.as_ref(),
-            &claims.session_id,
-            &failed_session(&error),
-        )
-        .await;
+        store_session(redis.as_ref(), &claims.session_id, &failed_session(&error)).await;
         return Ok(error_page(&format!("Authentication failed: {error}")));
     }
 
-    match complete_login(app, &code, claims.nonce.as_deref()).await {
+    match complete_login(login, &code, claims.nonce.as_deref()).await {
         Ok((user_name, access_token)) => {
             store_session(
-                app.redis.as_ref(),
+                redis.as_ref(),
                 &claims.session_id,
                 &success_session(&access_token, &user_name),
             )
@@ -208,7 +204,7 @@ async fn cli_oidc_callback(
         }
         Err(message) => {
             store_session(
-                app.redis.as_ref(),
+                redis.as_ref(),
                 &claims.session_id,
                 &failed_session(&message),
             )
@@ -266,7 +262,7 @@ fn decode_state(config: &OidcConfig, state: &str) -> Result<CliStateClaims, Stri
 /// token. Any failure becomes the `str(e)` the source interpolates into
 /// `"Authentication failed: {e}"`.
 async fn complete_login(
-    app: &AppState,
+    app: &crate::state::LoginResources,
     code: &str,
     nonce: Option<&str>,
 ) -> Result<(String, String), String> {
@@ -336,12 +332,7 @@ async fn complete_login(
     let employee_id = clean_string(user_data.get("userid"));
     let user = users::resolve_user(&app.mysql, &user_name, &email, employee_id.as_deref()).await?;
     if user.created {
-        wegent_onboarding::new_user_resources::apply(
-            &app.onboarding,
-            app.seed_tasks.as_ref(),
-            i64::from(user.id),
-        )
-        .await;
+        wegent_onboarding::new_user_resources::apply(&app.onboarding, i64::from(user.id)).await;
     }
     if !user.is_active {
         return Err("User not active".to_string());
@@ -357,7 +348,7 @@ async fn complete_login(
 
 /// `oidc_service.get_metadata()["userinfo_endpoint"]`; `get_user_info` treats
 /// a missing endpoint as a warning and returns no claims.
-async fn userinfo_endpoint(app: &AppState) -> Option<String> {
+async fn userinfo_endpoint(app: &crate::state::LoginResources) -> Option<String> {
     app.oidc
         .get_metadata()
         .await
@@ -452,7 +443,7 @@ fn source_status(detail: &str) -> u16 {
 /// `cache_manager.set(session_key, value, expire=300)`: one `SET key value EX
 /// 300` over the process Redis service. The source logs and swallows every
 /// failure, and an unavailable service degrades the same way.
-async fn store_session(redis: Option<&brz_redis::RedisService>, session_id: &str, payload: &str) {
+async fn store_session(redis: Option<&RedisService>, session_id: &str, payload: &str) {
     let Some(redis) = redis else {
         return;
     };

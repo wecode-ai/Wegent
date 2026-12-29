@@ -613,6 +613,11 @@ fn runtime_event_request_from_link(link: &RuntimeTaskLink) -> ExecutionRequest {
             json!(link.project_plugin_ids),
         );
     }
+    if request.extra.contains_key("runtime_permission_profile")
+        || request.extra.contains_key("runtimePermissionProfile")
+    {
+        return request;
+    }
     if let Some(permission_mode) = link
         .runtime_handle
         .get("modelSelection")
@@ -638,7 +643,10 @@ fn runtime_event_request_from_link(link: &RuntimeTaskLink) -> ExecutionRequest {
     request
 }
 
-fn store_runtime_execution_request(runtime_handle: &mut Value, request: &ExecutionRequest) {
+pub(in crate::runtime_work::handler) fn store_runtime_execution_request(
+    runtime_handle: &mut Value,
+    request: &ExecutionRequest,
+) {
     let mut persisted = request.clone();
     persisted.task_id.clear();
     persisted.subtask_id.clear();
@@ -746,8 +754,28 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
     if !runtime_handle.is_object() {
         *runtime_handle = json!({});
     }
+    // A queued CI command may start after its subscription has already closed.
+    // Keep only its command identity, never replay the event keys.
+    if control::connection_events::ci::is_ci_input(request) {
+        if let Some(command) = request
+            .extra
+            .get("runtime_command_id")
+            .and_then(Value::as_str)
+        {
+            runtime_handle["delegatedCiClosedCommand"] = json!(command);
+        }
+    }
     stand_in_role_delegation::retain_issue_coordination_grant(runtime_handle, request);
     if let Some(runtime_handle) = runtime_handle.as_object_mut() {
+        if let Some(mode) = request
+            .extra
+            .get("claude_permission_mode")
+            .and_then(Value::as_str)
+            .filter(|mode| crate::runtime_work::store::HandoffTaskMetadataPatch::valid_claude_mode(mode))
+        {
+            runtime_handle.insert("claudePermissionMode".into(), Value::from(mode));
+        }
+        runtime_handle.remove("execution_request");
         runtime_handle.insert(
             "executionRequest".to_owned(),
             serde_json::to_value(persisted).unwrap_or_else(|_| json!({})),
@@ -858,6 +886,7 @@ mod stand_in_request_snapshot_tests {
         request
             .extra
             .insert("standInManualConfirmation".into(), json!(true));
+        request.extra.insert("standInManualDispatch".into(), json!(true));
         request.extra.insert(
             "runtime_command_input".into(),
             json!({"message":"Do not retain command payload"}),
@@ -883,6 +912,7 @@ mod stand_in_request_snapshot_tests {
         }
         let execution = &saved["executionRequest"];
         assert!(execution.get("standInManualConfirmation").is_none());
+        assert!(execution.get("standInManualDispatch").is_none());
         assert!(execution.get("runtime_command_input").is_none());
         assert_eq!(execution["subtask_id"], "");
         assert_eq!(execution["model_config"]["max_output_tokens"], 16_384);

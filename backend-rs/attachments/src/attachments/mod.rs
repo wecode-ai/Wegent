@@ -46,7 +46,7 @@
 pub mod auth;
 pub use wegent_http_compat::content_type;
 pub mod context_store;
-pub(crate) mod crypto;
+pub(crate) use wegent_attachment_store::crypto;
 mod delete;
 pub mod detail;
 pub mod detail_response;
@@ -61,5 +61,10 @@ pub mod playback;
 pub use wegent_storage::s3_signing;
 pub mod share_token;
 pub mod shared_download;
-pub mod storage;
+pub mod storage {
+    pub use wegent_attachment_store::{MinioStorageError, get_attachment_binary_data};
+    pub(super) use wegent_attachment_store::{
+        extract_attachment_id, get_attachment_binary_data_with_diagnostics,
+    };
+}
 pub mod upload;

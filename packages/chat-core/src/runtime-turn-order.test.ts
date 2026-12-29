@@ -60,6 +60,17 @@ describe("latest-page reconciliation with itemless historical turns", () => {
 });
 
 describe("native positions mixed with streamed turns", () => {
+  it('keeps separate persisted turns when a page starts with a reused assistant item ID', () => {
+    const reply = (id: string, index: number): RuntimeConversationTurn => ({
+      id, position: index, runtimeMessageIndex: index, status: 'done',
+      items: [{ type: 'assistant_text', id: 'shared', content: id, createdAt: '' }],
+    })
+    const newer = reply('newer', 16)
+    const earlier = reply('earlier', 5)
+    const history = hydrateRuntimeConversationTurns([newer], [earlier], [])
+    expect(projectRuntimeConversationTurns(history).map(message => message.content))
+      .toEqual(['earlier', 'newer'])
+  })
   it('keeps overlapping rollout positions ordered across multiple history pages', () => {
     const current = { ...latest, position: 10 }
     const previous = { ...older, sessionOffset: -1, position: 100 }
@@ -465,6 +476,34 @@ describe("native positions mixed with streamed turns", () => {
     expect(ids(changed)).toEqual(['latest', 'older'])
   })
 
+  it('keeps long reply prefixes immutable and indexed across tail updates', () => {
+    let reads = 0
+    const items = Array.from({ length: 300 }, (_, index) => ({
+      get id() {
+        if (index === 0) reads++
+        return String(index)
+      },
+      type: 'assistant_text' as const,
+      content: 'reply',
+      createdAt: '2026-10-20T02:32:26Z',
+    }))
+    const live = reduceRuntimeConversationTurns([{ id: 't', status: 'streaming', items }], {
+      type: 'block_created',
+      subtaskId: 't',
+      block: { type: 'text', id: 'tail', subtaskId: 't', content: 'a', status: 'streaming', createdAt: 1 },
+    })
+    reads = 0
+    const updated = reduceRuntimeConversationTurns(live, {
+      type: 'block_updated',
+      subtaskId: 't',
+      blockId: 'tail',
+      updates: { content: 'ab' },
+    })
+    expect(reads).toBe(0)
+    expect(live[0].items.at(-1)).toMatchObject({ block: { content: 'a' } })
+    expect(updated[0].items.at(-1)).toMatchObject({ block: { content: 'ab' } })
+  })
+
   it('indexes new assistant IDs without changing older snapshots on discard', () => {
     const initial = hydrateRuntimeConversationTurns(
       [],
@@ -520,6 +559,23 @@ describe("native positions mixed with streamed turns", () => {
       expect(page(removed, id)).toEqual(['canonical', 'older', 'latest'])
     }
     expect(page(removed, 'runtime-reasoning:latest')).toEqual(['canonical', 'older'])
+
+    // A frozen reply can reuse a streamed ID without invalidating the loaded tail.
+    const frozen = {
+      ...older,
+      id: 'frozen',
+      sessionOffset: -1,
+      position: 1,
+      runtimeMessageIndex: 1,
+      items: [{ ...older.items[0], id: 'output' }],
+    }
+    const changed: (string | null)[] = []
+    const history = hydrateRuntimeConversationTurns(live, [frozen], [], false, [], prefix => {
+      changed.push(...prefix.map(turn => turn.id))
+    })
+    expect(changed).toEqual(['frozen', 'older'])
+    expect(history.map(turn => turn.id)).toEqual(['frozen', 'older', 'latest'])
+    expect(history[2]).toBe(live[1])
   })
 
   const streamed = (id: string): RuntimeConversationTurn => ({

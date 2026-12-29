@@ -653,7 +653,7 @@ jobs:
             .github/scripts/restore-macos-e2e-runtime-oci.sh \
               "$RUNNER_TEMP/native-prebuilds/wegent-$component" "wegent-$component" "$reference"
           done
-          .github/scripts/build-macos-e2e-runtimes.sh \
+          WEWORK_DESKTOP_E2E=true .github/scripts/build-macos-e2e-runtimes.sh \
             "$RUNNER_TEMP/native-prebuilds/wegent-executor" \
             "$RUNNER_TEMP/native-prebuilds/wegent-backend-rs"
 

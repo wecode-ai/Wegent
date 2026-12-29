@@ -1,9 +1,11 @@
 import { useRunnerUi } from './runnerUi'
-import { runnerModelDisplayName } from './runnerModelCatalog'
-import { Cloud, Laptop } from 'lucide-react'
+import { modelFieldCatalog } from '../controls/model-selector-utils'
+import { ModelSelector } from '../controls/ModelSelector'
+import { useMediaQuery } from '../media-query'
+import { runnerModelCatalog, runnerModelDisplayName } from './runnerModelCatalog'
 import { useMemo } from 'react'
 import { runnerModelIdentity, runnerModelKey, type RunnerEnvironment } from './runnerRouting'
-import { SelectField, type SelectFieldOption } from '../controls/SelectField'
+
 import { Button as ControlButton } from '../markdown/Button'
 import { AgentEnvironmentPicker } from './AgentEnvironmentPicker'
 import type { useAgentRouting } from './useAgentRouting'
@@ -190,68 +192,86 @@ export function AgentModelFields({
     })
   }, [chooseAtRuntime, modelValue, routing.model, routing.candidates])
 
-  const options = useMemo(() => {
-    const items: SelectFieldOption<string>[] = []
-    if (!selectionOnly)
-      items.push({ value: 'user_select', label: t('workbench.runner_user_select') })
-    if (routing.model && !routing.modelAvailable) {
-      const unavailable =
-        !routing.persistedModelSupported && !routing.loading && !routing.nativeLoading
-      items.push({
-        value: runnerModelKey(routing.model),
-        disabled: !routing.persistedModelSupported,
-        label:
-          routing.model.model_id +
-          (unavailable ? ` · ${t('workbench.runner_model_unavailable')}` : ''),
-      })
+  const isMobile = useMediaQuery('(max-width: 767px)')
+  const { models, modelsByKey, cloudCatalogModels, runtime } = routing
+  const catalog = useMemo(() => {
+    const entries = runnerModelCatalog(
+      models.filter(model => model.source !== 'cloud'),
+      cloudCatalogModels,
+      runtime
+    )
+    const byKey = new Map(entries.map(entry => [runnerModelKey(entry.identity), entry.model]))
+    const ordered = []
+    for (const key of modelsByKey.keys()) {
+      const model = byKey.get(key)
+      if (model) ordered.push({ key, model })
     }
-    for (const [value, model] of routing.modelsByKey) {
-      const cloud = model.source === 'cloud'
-      const Icon = cloud ? Cloud : Laptop
+    return modelFieldCatalog(ordered, entry => entry.model, entry => entry.key)
+  }, [models, modelsByKey, cloudCatalogModels, runtime])
+  const getLabel = useMemo(() => {
+    type Model = (typeof catalog.models)[number]
+    const labels = new WeakMap<Model, string>()
+    return (model: Model) => {
+      const cached = labels.get(model)
+      if (cached !== undefined) return cached
+      const runner = modelsByKey.get(catalog.getValue(model))!
       const provider =
-        model.runtime === 'acp' ? (model.account_label || model.provider) + ' · ' : ''
-      const name = runnerModelDisplayName(model, (key, fallback) =>
+        runner.runtime === 'acp' ? (runner.account_label || runner.provider) + ' · ' : ''
+      const name = runnerModelDisplayName(runner, (key, fallback) =>
         t(key, { defaultValue: fallback })
       )
-      const source = t(cloud ? 'workbench.runner_model_cloud' : 'workbench.runner_model_native')
-      items.push({
-        value,
-        label: `${provider}${name} · ${source}`,
-        icon: <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-text-secondary" />,
-      })
+      const source = t(
+        runner.source === 'cloud'
+          ? 'workbench.runner_model_cloud'
+          : 'workbench.runner_model_native'
+      )
+      const label = provider + name + ' · ' + source
+      labels.set(model, label)
+      return label
     }
-    return items
-  }, [
-    routing.loading,
-    routing.nativeLoading,
-    routing.model,
-    routing.modelAvailable,
-    routing.modelsByKey,
-    routing.persistedModelSupported,
-    selectionOnly,
-    t,
-  ])
-
+  }, [catalog, modelsByKey, t])
+  const unavailable = !routing.persistedModelSupported && !routing.loading && !routing.nativeLoading
   return (
     <div className="min-w-0 space-y-1.5 text-sm text-text-secondary">
       <label className="block space-y-1.5">
         <span>{t('workbench.agent_creator_model')}</span>
-        <SelectField
-          accessibleLabel={t('workbench.agent_creator_model')}
-          className="w-full"
-          testId={`${prefix}-model`}
-          options={options}
-          placeholder={t('workbench.agent_creator_model_placeholder')}
-          disabled={disabled || routing.loading || !environmentSelected || options.length === 0}
-          value={modelValue}
-          onChange={selectedValue => {
-            if (selectedValue === 'user_select') {
+        <ModelSelector
+          translate={(key, fallback, options) => t(key, { defaultValue: fallback, ...options })}
+          isMobile={isMobile}
+          emptyState={<p>{t('workbench.runner_no_models')}</p>}
+          buttonAriaLabel={t('workbench.agent_creator_model')}
+          buttonClassName="w-full"
+          buttonTestId={prefix + '-model'}
+          models={catalog.models}
+          selectedModel={catalog.byKey.get(modelValue) ?? null}
+          selectedModelOptions={{}}
+          field={{
+            value: modelValue,
+            grouped: false,
+            getValue: catalog.getValue,
+            getLabel,
+            placeholder: routing.model
+              ? routing.model.model_id +
+                (unavailable ? ' · ' + t('workbench.runner_model_unavailable') : '')
+              : t('workbench.agent_creator_model_placeholder'),
+            defaultOption: selectionOnly
+              ? undefined
+              : { value: 'user_select', label: t('workbench.runner_user_select') },
+          }}
+          disabled={
+            disabled ||
+            routing.loading ||
+            !environmentSelected ||
+            (selectionOnly && !models.length && !routing.model)
+          }
+          onSelectModel={model => {
+            if (!model) {
               routing.setModelMode('user_select')
               routing.setModel(null)
               return
             }
-            const selected = routing.modelsByKey.get(selectedValue)
-            if (!selected) return
+            const selected = modelsByKey.get(catalog.getValue(model))
+            if (!selected) return false
             routing.setModelMode('fixed')
             routing.setModel(
               runnerModelIdentity({ ...selected, source: selected.source ?? 'native' })

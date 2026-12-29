@@ -46,7 +46,7 @@ export async function verifyAssistantTeamCreation(
     )
     await control.command(
       'waitFor',
-      `${select('stand-in-manual-tool-review')}[aria-checked="false"]`,
+      `${mode}:is([aria-label*="AI 审核高危命令"], [aria-label*="Review risky commands with AI"])`,
       { visible: true, timeoutMs: 5000 }
     )
     await click('stand-in-back')

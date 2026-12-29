@@ -264,15 +264,16 @@ pub(super) fn capability(name: &str) -> Value {
         | "unarchive_conversation"
         | "cancel_conversation"
         | "guide_conversation" => action(),
-        "get_conversation_goal" => action_with(
+        "get_conversation_goal" | "set_conversation_goal" => action_with(
             "goal",
             json!({"type":["object","null"],"properties":{
             "objective":string(),"status":string(),"tokenBudget":{"type":["integer","null"]}}}),
         ),
         "clear_conversation_goal" => action_with("cleared", json!({"type":"boolean"})),
-        "get_conversation_supervisor" | "clear_conversation_supervisor" => {
-            action_with("supervisor", supervisor())
-        }
+        "get_conversation_supervisor"
+        | "set_conversation_supervisor"
+        | "run_conversation_supervisor_now"
+        | "clear_conversation_supervisor" => action_with("supervisor", supervisor()),
         "present_interaction" => object(json!({"title":string()}), &["title"]),
         "list_automations" => object(json!({"items":array(automation())}), &["items"]),
         "get_automation" | "create_automation" | "update_automation" | "toggle_automation" => {
@@ -285,6 +286,10 @@ pub(super) fn capability(name: &str) -> Value {
         "run_automation" => object(json!({"run":nullable(run())}), &["run"]),
         "list_automation_runs" => object(json!({"items":array(run())}), &["items"]),
         "get_runtime_settings" => settings(),
+        "get_workbench_settings" | "update_workbench_settings" => object(
+            json!({"settings":{"type":"object"},"schema":{"type":"object"}}),
+            &["settings", "schema"],
+        ),
         "get_runtime_capacity" => capacity(),
         "list_models" => model_catalog(),
         _ => super::catalog::assistants::output(name)

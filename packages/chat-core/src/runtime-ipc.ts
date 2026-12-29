@@ -1,5 +1,12 @@
 import { createSocketClient, type AuthenticatedSocketClient, type SocketAccount } from "./socket";
-import { readRuntimeTranscript } from "./runtime-transcript-transport";
+import {
+  decodeBrowserGzipJson,
+  readRuntimeTranscript,
+  TRANSCRIPT_ACK_TIMEOUT_MS,
+  TRANSCRIPT_FRAME_MS,
+  TRANSCRIPT_TIMEOUT_MS,
+} from './runtime-transcript-transport'
+import { subscribeToRequest } from './request-cache'
 
 export interface RuntimeEvent {
   event: string;
@@ -12,14 +19,10 @@ const REQUEST_EVENT = "runtime:request";
 const RUNTIME_EVENT = "runtime:event";
 const ACK_TIMEOUT_MS = 75_000;
 const TRANSCRIPT_SEARCH_TIMEOUT_MS = 120_000;
-export const RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS = 15_000;
+export const RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS = TRANSCRIPT_ACK_TIMEOUT_MS
 const RUNTIME_RPC_COMPRESSED_ENCODING = "gzip+base64+json";
 const RPC_ACK_GRACE_MS = 10_000;
 const MAX_COMMAND_TIMEOUT_SECONDS = 600;
-
-interface DecompressionStreamConstructor {
-  new (format: string): TransformStream<Uint8Array, Uint8Array>;
-}
 
 export interface RuntimeIpcClientOptions {
   socketBaseUrl: string | (() => string | Promise<string>);
@@ -47,6 +50,7 @@ export interface CloudRuntimeIpcClient {
     params?: Record<string, unknown>,
     deviceId?: string,
     timeoutMs?: number,
+    signal?: AbortSignal,
   ) => Promise<T>;
   subscribe: (handler: (event: RuntimeEvent) => void) => Promise<() => void>;
   reconnect: () => Promise<void>;
@@ -69,6 +73,10 @@ export function createCloudRuntimeIpcClient(
     logger: console,
   });
 
+  const lifetime = new AbortController()
+  const session = options.account
+    ? AbortSignal.any([lifetime.signal, options.account.signal])
+    : lifetime.signal
   return {
     request<T>(
       method: string,
@@ -76,23 +84,25 @@ export function createCloudRuntimeIpcClient(
       deviceId?: string,
       timeoutMs = method === "runtime.tasks.transcript.search"
         ? TRANSCRIPT_SEARCH_TIMEOUT_MS
-        : ACK_TIMEOUT_MS,
+        : method === 'runtime.tasks.transcript' ? TRANSCRIPT_ACK_TIMEOUT_MS : ACK_TIMEOUT_MS,
+      signal?: AbortSignal,
     ): Promise<T> {
+      const requestSignal = signal ? AbortSignal.any([session, signal]) : session
       if (
         method === "runtime.tasks.transcript" &&
         params.transcriptProtocolVersion === undefined
       ) {
-        return readRuntimeTranscript<T>(params, (query) =>
-          emitRuntimeRequest<unknown>(
-            client,
-            method,
-            query,
-            deviceId,
-            timeoutMs,
-          ),
-        );
+        return readRuntimeTranscript<T>(
+          params,
+          (query, chunkSignal, concurrent) => {
+            // Either reply may be queued behind its sibling on the same connection.
+            const budget = timeoutMs + (concurrent ? TRANSCRIPT_FRAME_MS : 0)
+            return emitRuntimeRequest(client, method, query, deviceId, budget, chunkSignal)
+          },
+          { signal: requestSignal }
+        )
       }
-      return emitRuntimeRequest<T>(client, method, params, deviceId, timeoutMs);
+      return emitRuntimeRequest<T>(client, method, params, deviceId, timeoutMs, requestSignal)
     },
     async subscribe(
       handler: (event: RuntimeEvent) => void,
@@ -130,6 +140,7 @@ export function createCloudRuntimeIpcClient(
       await client.ensureConnected();
     },
     dispose() {
+      lifetime.abort()
       client.dispose();
     },
   };
@@ -141,7 +152,9 @@ async function emitRuntimeRequest<T>(
   params: Record<string, unknown>,
   deviceId?: string,
   timeoutMs = ACK_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<T> {
+  signal?.throwIfAborted()
   const requestId = `cloud-runtime-${globalThis.crypto.randomUUID()}`;
   const startedAt = Date.now();
   const targetDeviceId = deviceId ?? deviceIdFromParams(params);
@@ -154,8 +167,9 @@ async function emitRuntimeRequest<T>(
     device_id: targetDeviceId,
   });
   try {
-    await client.ensureConnected();
+    await subscribeToRequest(client.ensureConnected(), signal)
   } catch (error) {
+    signal?.throwIfAborted()
     console.warn("[Wework] Cloud runtime RPC connection failed", {
       request_id: requestId,
       method,
@@ -164,6 +178,7 @@ async function emitRuntimeRequest<T>(
     });
     throw error;
   }
+  signal?.throwIfAborted()
   const relayTimeoutSeconds = resolveRelayTimeoutSeconds(
     method,
     params,
@@ -179,8 +194,15 @@ async function emitRuntimeRequest<T>(
     let settled = false;
     const cleanup = () => {
       globalThis.clearTimeout(timeout);
+      signal?.removeEventListener('abort', onAbort)
       client.socket.off("disconnect", onDisconnect);
     };
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(signal?.reason)
+    }
     const onDisconnect = (reason: string) => {
       if (settled) return;
       settled = true;
@@ -207,6 +229,7 @@ async function emitRuntimeRequest<T>(
       reject(new Error(`${method} timed out`));
     }, acknowledgementTimeoutMs);
 
+    signal?.addEventListener('abort', onAbort, { once: true })
     client.socket.on("disconnect", onDisconnect);
     if (!client.socket.connected) {
       onDisconnect("connection closed before request");
@@ -283,8 +306,12 @@ async function emitRuntimeRequest<T>(
           );
           return;
         }
-        void decodeRuntimeIpcResult<T>(ack.result ?? null).then(
+        void decodeRuntimeIpcResult<T>(ack.result ?? null, signal).then(
           (result) => {
+            if (signal?.aborted) {
+              reject(signal.reason)
+              return
+            }
             console.debug("[Wework] Cloud runtime RPC request finished", {
               request_id: requestId,
               method,
@@ -311,34 +338,15 @@ async function emitRuntimeRequest<T>(
   });
 }
 
-async function decodeRuntimeIpcResult<T>(result: unknown): Promise<T> {
+async function decodeRuntimeIpcResult<T>(result: unknown, signal?: AbortSignal): Promise<T> {
   if (!isCompressedRuntimeIpcResult(result)) {
     return result as T;
   }
 
-  const DecompressionStreamCtor = (
-    globalThis as unknown as {
-      DecompressionStream?: DecompressionStreamConstructor;
-    }
-  ).DecompressionStream;
-  if (!DecompressionStreamCtor) {
-    throw new Error("Runtime RPC gzip decompression is not supported");
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('Runtime RPC gzip decompression is not supported')
   }
-
-  const binary = globalThis.atob(result.payload);
-  const payload = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    payload[index] = binary.charCodeAt(index);
-  }
-  const source = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(payload);
-      controller.close();
-    },
-  });
-  const stream = source.pipeThrough(new DecompressionStreamCtor("gzip"));
-  const decoded = await new Response(stream).text();
-  return JSON.parse(decoded) as T;
+  return decodeBrowserGzipJson(result.payload, signal) as Promise<T>
 }
 
 function isCompressedRuntimeIpcResult(
@@ -359,6 +367,9 @@ function resolveRelayTimeoutSeconds(
   params: Record<string, unknown>,
   timeoutMs: number,
 ): number {
+  if (method === 'runtime.tasks.transcript') {
+    return Math.ceil(Math.min(timeoutMs, TRANSCRIPT_TIMEOUT_MS) / 1000)
+  }
   if (method !== "device.execute_command") {
     return Math.ceil(timeoutMs / 1000);
   }

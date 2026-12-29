@@ -137,10 +137,7 @@ fn source_task_starts_once_retains_review_and_delivers_to_its_source_without_per
         "WEGENT_STANDALONE_WORKSPACE_ROOT",
         root.path().to_str().unwrap(),
     );
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let result = handler
                 .stand_in_task_operation(identity.clone(), "create_task", args.clone())
@@ -321,62 +318,58 @@ fn manually_authorized_source_task_and_result_pass_native_queue_admission_with_a
             settings["primary"]["connections"][0]["policy"]["automatic"] = json!(false);
         }
         store.save_personal_stand_in(7, "mac", settings).unwrap();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                admit_host_manual_source_grant(&handler, &identity).await;
-                let result = handler
-                    .stand_in_task_operation(identity.clone(), "create_task", args)
-                    .await
-                    .unwrap();
-                assert_eq!(result["accepted"], true);
-                let id = result["taskId"].as_str().unwrap();
-                let mut turn = {
-                    let scheduler = handler.turn_scheduler.lock().unwrap();
-                    scheduler
-                        .queued_turns
-                        .iter()
-                        .find(|turn| turn.local_task_id == id)
-                        .unwrap()
-                        .clone()
-                };
-                handler.validate_automatic_turn(&turn).await.unwrap();
-                handler
-                    .refresh_stand_in_confirmation(id, &mut turn.request)
-                    .unwrap();
-                assert!(crate::runtime_work::stand_in_requires_confirmation(
-                    &turn.request
-                ));
-                handler.turn_scheduler.lock().unwrap().queued_turns.clear();
-                let mut child = handler.local_task_link(id).unwrap();
-                child.status = "done".into();
-                child.completed_at = Some(123);
-                let delivery = handler.stand_in_result_delivery(&child).unwrap();
-                assert_eq!(delivery["manualStandInConfirmation"], true);
-                let mut request: ExecutionRequest =
-                    serde_json::from_value(delivery["executionRequest"].clone()).unwrap();
-                apply_runtime_payload_metadata(&mut request, &delivery);
-                request.extra.insert(
-                    "standInAutomaticVersion".into(),
-                    turn.request.extra["standInAutomaticVersion"].clone(),
-                );
-                turn.local_task_id = identity.task_id.clone();
-                turn.request = request;
-                handler.validate_automatic_turn(&turn).await.unwrap();
-                handler
-                    .refresh_stand_in_confirmation(&identity.task_id, &mut turn.request)
-                    .unwrap();
-                assert!(crate::runtime_work::stand_in_requires_confirmation(
-                    &turn.request
-                ));
-                // Revoking the host's exact message grant also revokes queued workers and results.
-                handler.store.update_task(&identity.task_id, |link| {
-                    link.runtime_handle["executionRequest"]["standInSourceBindings"] = json!([]);
-                });
-                assert!(handler.source_task_parent(&child).is_err());
-                assert!(handler.validate_automatic_turn(&turn).await.is_err());
+        crate::test_env::runtime().block_on(async {
+            admit_host_manual_source_grant(&handler, &identity).await;
+            let result = handler
+                .stand_in_task_operation(identity.clone(), "create_task", args)
+                .await
+                .unwrap();
+            assert_eq!(result["accepted"], true);
+            let id = result["taskId"].as_str().unwrap();
+            let mut turn = {
+                let scheduler = handler.turn_scheduler.lock().unwrap();
+                scheduler
+                    .queued_turns
+                    .iter()
+                    .find(|turn| turn.local_task_id == id)
+                    .unwrap()
+                    .clone()
+            };
+            handler.validate_automatic_turn(&turn).await.unwrap();
+            handler
+                .refresh_stand_in_confirmation(id, &turn.runtime, &mut turn.request)
+                .unwrap();
+            assert!(crate::runtime_work::stand_in_requires_confirmation(
+                &turn.request
+            ));
+            handler.turn_scheduler.lock().unwrap().queued_turns.clear();
+            let mut child = handler.local_task_link(id).unwrap();
+            child.status = "done".into();
+            child.completed_at = Some(123);
+            let delivery = handler.stand_in_result_delivery(&child).unwrap();
+            assert_eq!(delivery["manualStandInConfirmation"], true);
+            let mut request: ExecutionRequest =
+                serde_json::from_value(delivery["executionRequest"].clone()).unwrap();
+            apply_runtime_payload_metadata(&mut request, &delivery);
+            request.extra.insert(
+                "standInAutomaticVersion".into(),
+                turn.request.extra["standInAutomaticVersion"].clone(),
+            );
+            turn.local_task_id = identity.task_id.clone();
+            turn.request = request;
+            handler.validate_automatic_turn(&turn).await.unwrap();
+            handler
+                .refresh_stand_in_confirmation(&identity.task_id, &turn.runtime, &mut turn.request)
+                .unwrap();
+            assert!(crate::runtime_work::stand_in_requires_confirmation(
+                &turn.request
+            ));
+            // Revoking the host's exact message grant also revokes queued workers and results.
+            handler.store.update_task(&identity.task_id, |link| {
+                link.runtime_handle["executionRequest"]["standInSourceBindings"] = json!([]);
             });
+            assert!(handler.source_task_parent(&child).is_err());
+            assert!(handler.validate_automatic_turn(&turn).await.is_err());
+        });
     }
 }

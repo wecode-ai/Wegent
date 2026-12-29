@@ -1,3 +1,4 @@
+import { createModelSelectionIndex } from '@wegent/chat-core/runtime-model-selection'
 import type { RuntimeContextUsage, UnifiedModel } from '@/types/api'
 import { resolveRuntimeProviderExtension } from '@/providers'
 import { getCloudModelUpstreamApiFormat } from '@wegent/chat-core/model-execution'
@@ -133,6 +134,17 @@ export function applyModelContextWindowOverride(
     ...usage,
     modelContextWindow: contextWindow,
   }
+}
+
+const selectionIndexes = new WeakMap<UnifiedModel[], ReturnType<typeof createModelSelectionIndex>>()
+
+export function runtimeModelSelectionIndex(models: UnifiedModel[]) {
+  let index = selectionIndexes.get(models)
+  if (!index) {
+    index = createModelSelectionIndex(models)
+    selectionIndexes.set(models, index)
+  }
+  return index
 }
 
 export {

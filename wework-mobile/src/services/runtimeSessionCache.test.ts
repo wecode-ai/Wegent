@@ -3,8 +3,20 @@ import { RuntimeSessionCache } from './runtimeSessionCache'
 import { MobileRuntimeCache, type RuntimeCacheSnapshot } from './runtimeCache'
 import type { DeviceInfo } from '@/types/runtime'
 const files = vi.hoisted(() => new Map<string, string>())
+vi.mock('expo-crypto', async () => ({ randomUUID: (await import('node:crypto')).randomUUID }))
+vi.mock('expo-secure-store', () => {
+  const data = new Map<string, string>()
+  return {
+    WHEN_UNLOCKED_THIS_DEVICE_ONLY: 1,
+    getItemAsync: async (key: string) => data.get(key) ?? null,
+    setItemAsync: async (key: string, value: string) => {
+      data.set(key, value)
+    },
+  }
+})
 vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///documents/',
+  cacheDirectory: 'file:///cache/',
   getInfoAsync: async (path: string) => ({ exists: files.has(path) }),
   makeDirectoryAsync: async () => {},
   readAsStringAsync: async (path: string) => files.get(path),
@@ -62,6 +74,36 @@ describe('phone and Backend cache ownership', () => {
       (await userA.read()).devices.some(row => row.device_id.startsWith('mobile-local:'))
     ).toBe(false)
     expect(Object.keys((await userA.read()).workByDevice)).not.toContain(localId)
+  })
+  it('isolates local task previews from account changes and rejects foreign profiles', async () => {
+    const local = MobileRuntimeCache.local(scope)
+    const address = { deviceId: localId, taskId: 'task' }
+    const session = new RuntimeSessionCache(
+      local,
+      new MobileRuntimeCache('https://example.test/api', 1),
+      scope
+    )
+    const store = session.preview(address)!
+    const row = {
+      id: 'row',
+      role: 'assistant' as const,
+      content: 'one',
+      status: 'completed' as const,
+      createdAt: 1,
+    }
+    await Promise.all([store.write([row]), store.write([{ ...row, content: 'two' }])])
+    const offline = new RuntimeSessionCache(local, null, scope)
+    expect((await offline.preview(address)!.read())[0].content).toBe('two')
+    expect(session.preview({ ...address, deviceId: otherLocalId })).toBeUndefined()
+    expect(offline.preview({ ...address, deviceId: 'remote' })).toBeUndefined()
+    expect(
+      session.preview({ ...address, projectSession: { projectId: 'project', issueId: 'issue' } })
+    ).toBeUndefined()
+    const path = [...files.keys()][0]
+    files.set(path, '{')
+    await expect(store.read()).rejects.toThrow()
+    await store.write([row])
+    expect(await store.read()).toEqual([row])
   })
   it('keeps APP work under its canonical execution target rather than its registration alias', async () => {
     const cache = new RuntimeSessionCache(

@@ -50,6 +50,7 @@ export function TemplateCreateSection({
   const store = useCollaborationTemplateStore()
   const m = templateMessages[locale]
   const [document, setDocument] = useState(initialTemplate ?? null)
+  const assignment = document?.spec.resources.collaboration.project.taskAssignment
   const [selectionVersion, setSelectionVersion] = useState(0)
   const navigation = useMemo(
     () => configurationHost?.navigation ?? createTemplatePageNavigation(store),
@@ -186,10 +187,12 @@ export function TemplateCreateSection({
           )}
         </div>
       </div>
-      {setup.location === 'local' &&
-        document?.spec.resources.collaboration.project.taskAssignment && (
-          <p className="collaboration-template-muted">{m.externalBoardDraft}</p>
-        )}
+      {assignment && (
+        <p className="collaboration-template-muted">
+          {assignment.enabled ? m.routingSetup : m.routingDisabled}
+          {setup.location === 'local' && ' ' + m.externalBoardDraft}
+        </p>
+      )}
       {document && configurationHost && (
         <>
           <p className="collaboration-template-muted" data-testid="project-create-template-summary">

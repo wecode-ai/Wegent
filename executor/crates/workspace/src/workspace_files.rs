@@ -196,6 +196,18 @@ fn sha256_revision(bytes: &[u8]) -> String {
 }
 
 pub fn read_file_chunk(root: &Path, args: &[String]) -> Result<Value, String> {
+    read_chunk(root, args, None)
+}
+
+pub fn read_attachment_chunk(root: &Path, args: &[String], limit: u64) -> Result<Value, String> {
+    read_chunk(root, args, Some(limit))
+}
+
+fn read_chunk(
+    root: &Path,
+    args: &[String],
+    attachment_limit: Option<u64>,
+) -> Result<Value, String> {
     if args.len() != 2 || args[0].trim().is_empty() {
         return Err("File name and offset are required".to_owned());
     }
@@ -203,10 +215,14 @@ pub fn read_file_chunk(root: &Path, args: &[String]) -> Result<Value, String> {
         .parse::<u64>()
         .map_err(|_| "File offset must be a non-negative integer".to_owned())?;
     let target = resolve_workspace_file(root, &args[0])?;
-    let metadata =
-        fs::metadata(&target).map_err(|error| format!("Failed to read file metadata: {error}"))?;
     let mut file =
         fs::File::open(&target).map_err(|error| format!("Failed to open file: {error}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("Failed to read file metadata: {error}"))?;
+    if attachment_limit.is_some_and(|limit| metadata.len() > limit) {
+        return Err("Attachment exceeds maximum readable size".into());
+    }
     use std::io::{Read, Seek, SeekFrom};
     file.seek(SeekFrom::Start(offset))
         .map_err(|error| format!("Failed to seek file: {error}"))?;
@@ -215,7 +231,7 @@ pub fn read_file_chunk(root: &Path, args: &[String]) -> Result<Value, String> {
         .read(&mut bytes)
         .map_err(|error| format!("Failed to read file: {error}"))?;
     bytes.truncate(bytes_read);
-    Ok(json!({
+    let mut chunk = json!({
         "path": target.to_string_lossy(),
         "name": target.file_name().and_then(|name| name.to_str()).unwrap_or_default(),
         "content_base64": base64_encode(&bytes),
@@ -223,7 +239,21 @@ pub fn read_file_chunk(root: &Path, args: &[String]) -> Result<Value, String> {
         "eof": offset.saturating_add(bytes_read as u64) >= metadata.len(),
         "size": metadata.len(),
         "modified_at": modified_at(metadata.modified().ok()),
-    }))
+    });
+    // Pin the bytes of a multi-part attachment once, using the already authorized open file.
+    // Later chunks can come from another handle even when size and timestamps are unchanged.
+    if attachment_limit.is_some() && offset == 0 && metadata.len() > bytes_read as u64 {
+        let mut digest = Sha256::new();
+        digest.update(&bytes);
+        let remaining = metadata.len() - bytes_read as u64;
+        let read = std::io::copy(&mut file.take(remaining + 1), &mut digest)
+            .map_err(|error| format!("Failed to read attachment: {error}"))?;
+        if read != remaining {
+            return Err("Attachment changed during read".into());
+        }
+        chunk["attachment_sha256"] = json!(format!("{:x}", digest.finalize()));
+    }
+    Ok(chunk)
 }
 
 pub fn resolve_workspace_file(root: &Path, name: &str) -> Result<PathBuf, String> {
@@ -479,6 +509,16 @@ mod tests {
             MAX_BINARY_CHUNK_BYTES.div_ceil(3) * 4
         );
         assert_eq!(chunk["eof"], false);
+        assert!(chunk.get("attachment_sha256").is_none());
+        let args = ["image.png".to_owned(), "0".to_owned()];
+        let size = MAX_BINARY_CHUNK_BYTES as u64 + 1;
+        let root = directory.path().canonicalize().unwrap();
+        let attachment = read_attachment_chunk(&root, &args, size).unwrap();
+        assert_eq!(
+            attachment["attachment_sha256"],
+            format!("{:x}", Sha256::digest(fs::read(&target).unwrap()))
+        );
+        assert!(read_attachment_chunk(&root, &args, size - 1).is_err());
         assert!(
             serde_json::to_vec(&chunk).unwrap().len() < SOCKET_IO_MAX_PAYLOAD_BYTES,
             "encoded chunk must fit within the backend Socket.IO payload limit"

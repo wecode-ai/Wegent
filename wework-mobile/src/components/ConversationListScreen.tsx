@@ -1,15 +1,18 @@
 import type { ConversationMenuActions } from './ConversationMenu'
-import { ConversationListRow } from './ConversationListRow'
-import { ConversationDeviceStrip } from './ConversationDeviceStrip'
-import { ProjectMenu, type ProjectMenuActions } from './ProjectMenu'
+import { ConversationDrawerAction } from './ConversationDrawerAction'
+import { ConversationListRow, type GroupedCardPosition } from './ConversationListRow'
+import { ConversationProjectRow } from './ConversationProjectRow'
+import { AnimatedSectionChevron } from './FolderToggleIcons'
+import type { ProjectMenuActions } from './ProjectMenu'
 import type { RuntimeFailureAction } from '@/hooks/useRuntimeFailures'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useIsFocused } from '@react-navigation/native'
 import type { GlassColorScheme } from 'expo-glass-effect'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { LinearGradient } from 'expo-linear-gradient'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
+  AccessibilityInfo,
   BackHandler,
-  VirtualizedList,
   Keyboard,
   Platform,
   Pressable,
@@ -17,15 +20,18 @@ import {
   StyleSheet,
   TextInput,
   View,
+  VirtualizedList,
 } from 'react-native'
 import { KeyboardAvoidingView, useKeyboardState } from 'react-native-keyboard-controller'
-import { ActivityIndicator, Portal, Text, useTheme, type MD3Theme } from 'react-native-paper'
+import { ActivityIndicator, Portal, Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { buildConversationList, workspaceKey } from '@/domain/conversationList'
 import {
   buildProjectRows,
   projectRowAt,
+  resizeProjectPreview,
+  revealSelectedConversation,
   toggleProjectRow,
   type ConversationRow,
   type ProjectRows,
@@ -33,18 +39,14 @@ import {
 import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
 import {
   DRAWER_DOCK_HEIGHT,
-  DRAWER_DOCK_HORIZONTAL_INSET,
   DRAWER_EDGE_INSET,
   DRAWER_HEADER_HEIGHT,
-  DRAWER_HEADER_HORIZONTAL_INSET,
+  conversationListLayout as layout,
   drawerBottomOffset,
   drawerTopPadding,
 } from '@/domain/drawerLayout'
-import {
-  mobileCreatableDevices,
-  mobileProjectCreatableDevices,
-  onlineDevicesFirst,
-} from '@/domain/deviceOrdering'
+import { mobileCreatableDevices, mobileProjectCreatableDevices } from '@/domain/deviceOrdering'
+import { mobileTokens } from '@/mobileTokens'
 import type {
   ConversationItem,
   DeviceInfo,
@@ -59,7 +61,8 @@ import {
   WorkbenchMenuGlyph,
 } from './WorkbenchGlassControls'
 import { WorkbenchTabContent } from './WorkbenchTabContent'
-import { WorkbenchSidebar } from './WorkbenchSidebar'
+import { conversationListStyles } from './conversationListStyles'
+import { useDrawer } from './workspaceContext'
 import {
   beginMobileDiagnostic,
   diagnosticsEnabled,
@@ -71,9 +74,8 @@ import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 interface ConversationListScreenProps {
   active?: boolean
   bottomDockOffset?: number
-  userLabel?: string
   failures: RuntimeFailureAction[]
-  onRetryFailure: (failure: RuntimeFailureAction) => Promise<void>
+  devicePinScope: string
   showDeviceFilters?: boolean
   conversations: ConversationItem[]
   devices: DeviceInfo[]
@@ -91,9 +93,6 @@ interface ConversationListScreenProps {
   refreshing: boolean
   onSearch: (value: string) => void
   onRefresh: () => Promise<void>
-  onRefreshDevices?: () => Promise<unknown>
-  onSelectDevice: (deviceId: string) => void
-  onSelectAllDevices: () => void
   onSelectConversation: (item: ConversationItem) => void
   onNewConversation: (workspace?: RuntimeDeviceWorkspace) => void
   onNewProject: () => void
@@ -109,10 +108,24 @@ const sections = [
   { section: 'tasks', title: '任务' },
 ] as const
 type DrawerSection = (typeof sections)[number]['section']
+type GroupedRowMeta = {
+  cardPosition: GroupedCardPosition
+  showSeparator: boolean
+  pinnedSection?: boolean
+  sectionKey?: DrawerSection
+  sectionIndex?: number
+}
 type DrawerItem =
-  | ConversationRow
+  | (ConversationRow & GroupedRowMeta)
   | { type: 'section'; section: DrawerSection; title: string; expanded: boolean }
   | { type: 'empty' }
+
+function cardPositionFor(index: number, total: number): GroupedCardPosition {
+  if (total <= 1) return 'single'
+  if (index === 0) return 'first'
+  if (index === total - 1) return 'last'
+  return 'middle'
+}
 
 function drawerData(rows: ProjectRows, collapsed: ReadonlySet<DrawerSection>) {
   const { groups } = rows
@@ -144,23 +157,58 @@ function drawerItemAt(
       continue
     }
     if (section === 'tasks')
-      return { type: 'conversation', conversation: groups.standalone[index]! }
+      return {
+        type: 'conversation',
+        conversation: groups.standalone[index]!,
+        cardPosition: cardPositionFor(index, counts.tasks),
+        showSeparator: index > 0,
+        sectionKey: 'tasks',
+        sectionIndex: index,
+      }
     if (section === 'pinned') {
+      const cardPosition = cardPositionFor(index, counts.pinned)
       if (index < groups.pinned.length)
-        return { type: 'conversation', conversation: groups.pinned[index]! }
-      index -= groups.pinned.length
+        return {
+          type: 'conversation',
+          conversation: groups.pinned[index]!,
+          cardPosition,
+          showSeparator: index > 0,
+          pinnedSection: true,
+          sectionKey: 'pinned',
+          sectionIndex: index,
+        }
+      const row = projectRowAt(rows.pinned!, index - groups.pinned.length)
+      return {
+        ...row,
+        cardPosition,
+        showSeparator: index > 0 && row.type === 'project',
+        sectionKey: 'pinned',
+        sectionIndex: index,
+      }
     }
-    return projectRowAt(rows[section]!, index)
+    const row = projectRowAt(rows.projects!, index)
+    return {
+      ...row,
+      cardPosition: cardPositionFor(index, counts.projects),
+      showSeparator: index > 0 && row.type === 'project',
+      sectionKey: 'projects',
+      sectionIndex: index,
+    }
   }
   return { type: 'empty' }
 }
 
-function drawerKey(item: DrawerItem) {
+// VirtualizedList shallow-compares items on window changes. Pass the stable key
+// instead of a fresh row object, then read the current row at render time.
+function drawerKeyAt(data: ReturnType<typeof drawerData>, index: number) {
+  const item = drawerItemAt(data, index)
   switch (item.type) {
     case 'conversation':
       return runtimeTaskKey(item.conversation.address)
     case 'project':
       return 'project:' + item.group.key
+    case 'preview':
+      return 'preview:' + item.group.key
     case 'section':
       return item.section + '-title'
     case 'empty':
@@ -168,41 +216,25 @@ function drawerKey(item: DrawerItem) {
   }
 }
 
-const SEARCH_LINE_HEIGHT = 22
-const searchVerticalInset = (44 - SEARCH_LINE_HEIGHT) / 2
-
 export function ConversationListScreen(props: ConversationListScreenProps) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const insets = useSafeAreaInsets()
   const navigationFocused = useIsFocused()
   const focused = navigationFocused && (props.active ?? true)
   const recording = useSyncExternalStore(subscribeDiagnostics, diagnosticsEnabled)
   const keyboardVisible = useKeyboardState(state => state.isVisible)
-  const styles = useMemo(() => createStyles(theme.colors), [theme.colors])
+  const headerTop = drawerTopPadding(insets.top)
+  const bottomInset = props.bottomDockOffset ?? drawerBottomOffset(insets.bottom, keyboardVisible)
+  const styles = useMemo(() => conversationListStyles(theme.colors, tokens), [theme.colors, tokens])
   const glassColorScheme: GlassColorScheme = theme.dark ? 'dark' : 'light'
   const [actionsVisible, setActionsVisible] = useState(false)
   const [openSwipeKey, setOpenSwipeKey] = useState<string | null>(null)
   useEffect(() => {
     setOpenSwipeKey(null)
   }, [props.selectedDeviceId, props.allDevicesSelected, props.search, focused])
-  const [refreshingDevices, setRefreshingDevices] = useState(false)
-  const deviceRefreshPending = useRef(false)
-  const refreshDevices = async () => {
-    if (!props.onRefreshDevices || deviceRefreshPending.current) return
-    deviceRefreshPending.current = true
-    setRefreshingDevices(true)
-    try {
-      await props.onRefreshDevices()
-    } catch {
-      // Discovery records its own source-specific avatar retry.
-    } finally {
-      deviceRefreshPending.current = false
-      setRefreshingDevices(false)
-    }
-  }
-  const [sidebarVisible, setSidebarVisible] = useState(false)
+  const drawer = useDrawer()
   const [searchVisible, setSearchVisible] = useState(Boolean(props.search))
-  const [showAllDevices, setShowAllDevices] = useState(false)
   const [collapsedSections, setCollapsedSections] = useState<Set<DrawerSection>>(
     () => new Set(['pinned'])
   )
@@ -213,10 +245,6 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
   const onlineDeviceIds = useMemo(
     () => new Set(onlineDevices.map(device => device.device_id)),
     [onlineDevices]
-  )
-  const displayedDevices = useMemo(
-    () => (showAllDevices ? onlineDevicesFirst(props.devices) : onlineDevices),
-    [showAllDevices, props.devices, onlineDevices]
   )
   const creatableDeviceIds = useMemo(
     () => new Set(mobileCreatableDevices(props.devices).map(device => device.device_id)),
@@ -237,6 +265,15 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     : props.selectedDeviceId && onlineDeviceIds.has(props.selectedDeviceId)
       ? props.selectedDeviceId
       : (onlineDevices[0]?.device_id ?? null)
+  const activeDeviceLabel = useMemo(() => {
+    if (props.showDeviceFilters === false) return null
+    if (props.allDevicesSelected) return '全部设备'
+    return (
+      onlineDevices.find(device => device.device_id === selectedDeviceId)?.name ??
+      onlineDevices[0]?.name ??
+      null
+    )
+  }, [onlineDevices, props.allDevicesSelected, props.showDeviceFilters, selectedDeviceId])
   const query = props.search.trim().toLocaleLowerCase()
   const { groups, conversationCount } = useMemo(() => {
     const matches = new Set<string>()
@@ -267,7 +304,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
           matches.has(workspaceKey(workspace.deviceId, workspace.workspacePath)))
     )
     return {
-      groups: buildConversationList(conversations, workspaces),
+      groups: buildConversationList(conversations, workspaces, Boolean(query)),
       conversationCount: conversations.length,
     }
   }, [props.conversations, props.workspaces, onlineDeviceIds, selectedDeviceId, query])
@@ -308,11 +345,69 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     props.failures.length,
     onlineDevices.length,
   ])
-  const [rows, setRows] = useState(() => buildProjectRows(groups))
-  if (rows.groups !== groups) setRows(buildProjectRows(groups, rows))
-  const drawerItems = useMemo(() => drawerData(rows, collapsedSections), [rows, collapsedSections])
+  const [reduceMotion, setReduceMotion] = useState(false)
+  const [rows, setRows] = useState(() =>
+    buildProjectRows(groups, undefined, query, props.devicePinScope)
+  )
+  if (rows.groups !== groups || rows.scope !== props.devicePinScope)
+    setRows(buildProjectRows(groups, rows, query, props.devicePinScope))
+  const drawerItems = useMemo(
+    () => drawerData(revealSelectedConversation(rows, props.currentAddress), collapsedSections),
+    [rows, props.currentAddress, collapsedSections]
+  )
+  const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const revealScopeRef = useRef<{
+    kind: 'project' | 'section'
+    key: string
+    controller: AbortController
+  } | null>(null)
+
+  const clearToggleAnimation = useCallback(() => {
+    if (revealTimerRef.current) {
+      clearTimeout(revealTimerRef.current)
+      revealTimerRef.current = null
+    }
+    revealScopeRef.current?.controller.abort()
+    revealScopeRef.current = null
+  }, [])
+
+  useEffect(
+    () => clearToggleAnimation,
+    [clearToggleAnimation, props.selectedDeviceId, props.allDevicesSelected, props.search, focused]
+  )
+
+  useEffect(() => {
+    if (typeof AccessibilityInfo?.isReduceMotionEnabled !== 'function') return
+    let active = true
+    void AccessibilityInfo.isReduceMotionEnabled().then(enabled => {
+      if (active) setReduceMotion(enabled)
+    })
+    const subscription = AccessibilityInfo.addEventListener?.(
+      'reduceMotionChanged',
+      setReduceMotion
+    )
+    return () => {
+      active = false
+      subscription?.remove()
+    }
+  }, [])
+
+  const triggerToggleAnimation = useCallback(
+    (revealScope: { kind: 'project' | 'section'; key: string } | null) => {
+      clearToggleAnimation()
+      if (reduceMotion || !revealScope) return
+      revealScopeRef.current = { ...revealScope, controller: new AbortController() }
+      revealTimerRef.current = setTimeout(() => {
+        // Stop admitting rows, but keep late starters interruptible until they finish.
+        revealTimerRef.current = null
+      }, 440)
+    },
+    [reduceMotion, clearToggleAnimation]
+  )
 
   const toggleSection = (section: DrawerSection) => {
+    const opening = collapsedSections.has(section)
+    triggerToggleAnimation(opening ? { kind: 'section', key: section } : null)
     setCollapsedSections(current => {
       const next = new Set(current)
       if (next.has(section)) next.delete(section)
@@ -321,13 +416,16 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     })
   }
 
-  const toggleProject = (key: string) => setRows(current => toggleProjectRow(current, key))
+  const toggleProject = useCallback(
+    (key: string, expanded: boolean) => {
+      triggerToggleAnimation(!expanded ? { kind: 'project', key } : null)
+      setRows(current => toggleProjectRow(current, key))
+    },
+    [triggerToggleAnimation]
+  )
 
   useEffect(() => {
-    if (!focused) {
-      setActionsVisible(false)
-      setSidebarVisible(false)
-    }
+    if (!focused) setActionsVisible(false)
   }, [focused])
 
   useEffect(() => {
@@ -352,10 +450,11 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
 
   return (
     <KeyboardAvoidingView
+      {...(focused && !actionsVisible && !searchVisible && !openSwipeKey && drawer?.panHandlers)}
       automaticOffset
       behavior="height"
       enabled={focused}
-      style={[styles.panel, { paddingTop: drawerTopPadding(insets.top) }]}
+      style={[styles.panel, { paddingTop: headerTop, paddingBottom: bottomInset }]}
       testID="conversation-list-keyboard"
     >
       <View style={styles.header}>
@@ -382,11 +481,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
           </LiquidGlassSurface>
         ) : (
           <>
-            <WorkbenchGlassButton
-              label="打开侧边栏"
-              onPress={() => setSidebarVisible(true)}
-              testID="drawer-close"
-            >
+            <WorkbenchGlassButton label="打开侧边栏" onPress={drawer?.open} testID="drawer-close">
               <WorkbenchMenuGlyph />
             </WorkbenchGlassButton>
             <Pressable
@@ -397,8 +492,26 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
               style={styles.titleButton}
               testID="drawer-actions"
             >
-              <Text style={styles.headerTitle}>Wework</Text>
-              <Ionicons color={theme.colors.onSurfaceVariant} name="chevron-down" size={14} />
+              <View style={styles.titleRow}>
+                <Text style={styles.headerTitle}>Wework</Text>
+                <Ionicons color={theme.colors.onSurfaceVariant} name="chevron-down" size={14} />
+              </View>
+              {activeDeviceLabel ? (
+                <View style={styles.headerDeviceRow}>
+                  <View
+                    style={[
+                      styles.headerDeviceDot,
+                      {
+                        backgroundColor:
+                          onlineDevices.length > 0 ? tokens.onlineDot : tokens.offlineDot,
+                      },
+                    ]}
+                  />
+                  <Text numberOfLines={1} style={styles.headerDeviceLabel}>
+                    {activeDeviceLabel}
+                  </Text>
+                </View>
+              ) : null}
             </Pressable>
           </>
         )}
@@ -415,15 +528,6 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
         </WorkbenchGlassButton>
       </View>
 
-      <WorkbenchSidebar
-        failures={props.failures}
-        onRetryFailure={props.onRetryFailure}
-        onDismiss={() => setSidebarVisible(false)}
-        onSettings={props.onSettings}
-        userLabel={props.userLabel ?? ''}
-        visible={focused && sidebarVisible}
-      />
-
       {focused && actionsVisible ? (
         <Portal>
           <Pressable
@@ -436,10 +540,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
             <Pressable
               accessibilityViewIsModal
               onPress={event => event.stopPropagation()}
-              style={[
-                styles.actionsPositioner,
-                { top: drawerTopPadding(insets.top) + DRAWER_HEADER_HEIGHT - 4 },
-              ]}
+              style={[styles.actionsPositioner, { top: headerTop + DRAWER_HEADER_HEIGHT - 4 }]}
               testID="drawer-actions-menu"
             >
               <LiquidGlassSurface
@@ -449,7 +550,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                 isInteractive
                 style={styles.actionsGlass}
               >
-                <DrawerAction
+                <ConversationDrawerAction
                   icon="folder-outline"
                   disabled={!canCreateProject}
                   label="新建项目"
@@ -461,7 +562,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                   testID="drawer-new-project"
                 />
                 {props.onArchives ? (
-                  <DrawerAction
+                  <ConversationDrawerAction
                     icon="archive-outline"
                     label="已归档会话"
                     onPress={() => {
@@ -471,7 +572,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                     testID="drawer-archives"
                   />
                 ) : null}
-                <DrawerAction
+                <ConversationDrawerAction
                   icon="settings-outline"
                   label="设置"
                   onPress={() => {
@@ -480,24 +581,24 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                   }}
                   testID="drawer-settings"
                 />
-                {props.showDeviceFilters !== false && props.onRefreshDevices && (
-                  <DrawerAction
+                {props.showDeviceFilters !== false && drawer?.refreshDevices && (
+                  <ConversationDrawerAction
                     icon="refresh-outline"
-                    label={refreshingDevices ? '正在刷新设备列表' : '刷新设备列表'}
-                    disabled={refreshingDevices}
+                    label={drawer.refreshingDevices ? '正在刷新设备列表' : '刷新设备列表'}
+                    disabled={drawer.refreshingDevices}
                     onPress={() => {
-                      void refreshDevices()
+                      void drawer.refreshDevices?.()
                     }}
                     testID="drawer-refresh-devices"
                   />
                 )}
-                {props.showDeviceFilters !== false && (
-                  <DrawerAction
-                    icon={showAllDevices ? 'eye-off-outline' : 'eye-outline'}
-                    label={showAllDevices ? '仅显示在线设备' : '显示全部设备'}
+                {props.showDeviceFilters !== false && drawer && (
+                  <ConversationDrawerAction
+                    icon={drawer.showAllDevices ? 'eye-off-outline' : 'eye-outline'}
+                    label={drawer.showAllDevices ? '仅显示在线设备' : '显示全部设备'}
                     onPress={() => {
                       setActionsVisible(false)
-                      setShowAllDevices(current => !current)
+                      drawer.toggleOfflineDevices()
                     }}
                     testID="drawer-toggle-offline-devices"
                   />
@@ -509,12 +610,10 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
       ) : null}
 
       <WorkbenchTabContent>
-        <VirtualizedList<DrawerItem>
+        <VirtualizedList<string>
           contentContainerStyle={[
             styles.list,
-            props.bottomDockOffset
-              ? { paddingBottom: props.bottomDockOffset + DRAWER_DOCK_HEIGHT + DRAWER_EDGE_INSET }
-              : null,
+            searchVisible && { paddingBottom: DRAWER_EDGE_INSET },
           ]}
           onLayout={
             recording
@@ -529,22 +628,10 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
           }
           data={drawerItems}
           getItemCount={data => (props.loading ? 0 : data.count)}
-          getItem={drawerItemAt}
+          getItem={drawerKeyAt}
           windowSize={5}
-          ListHeaderComponent={
-            props.showDeviceFilters === false ? null : (
-              <ConversationDeviceStrip
-                active={focused}
-                allDevicesSelected={props.allDevicesSelected}
-                devices={displayedDevices}
-                onSelectAllDevices={props.onSelectAllDevices}
-                onSelectDevice={props.onSelectDevice}
-                selectedDeviceId={selectedDeviceId}
-              />
-            )
-          }
           ListEmptyComponent={props.loading ? <ActivityIndicator style={styles.loader} /> : null}
-          keyExtractor={drawerKey}
+          keyExtractor={key => key}
           keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           keyboardShouldPersistTaps="handled"
           refreshControl={
@@ -555,99 +642,128 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
               tintColor={theme.colors.onSurfaceVariant}
             />
           }
-          renderItem={({ item }) => {
+          renderItem={({ item: key, index }) => {
+            const item = drawerItemAt(drawerItems, index)
             if (item.type === 'section') {
               return (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{ expanded: item.expanded }}
-                  onPress={() => toggleSection(item.section)}
-                  style={({ pressed }) => [
-                    styles.sectionHeader,
-                    item.section === 'tasks' && styles.tasksSectionHeader,
-                    pressed && styles.rowPressed,
-                  ]}
-                  testID={`section-${item.section}-toggle`}
+                <View
+                  style={[styles.sectionRow, item.section !== 'pinned' && styles.sectionRowSpaced]}
                 >
-                  <Text style={styles.sectionTitle} variant="titleMedium">
-                    {item.title}
-                  </Text>
-                  <Ionicons
-                    color={theme.colors.onSurfaceVariant}
-                    name={item.expanded ? 'chevron-down' : 'chevron-forward'}
-                    size={18}
-                  />
-                </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: item.expanded }}
+                    hitSlop={6}
+                    onPress={() => toggleSection(item.section)}
+                    style={({ pressed }) => [styles.sectionHeader, pressed && styles.rowPressed]}
+                    testID={`section-${item.section}-toggle`}
+                  >
+                    <Text style={styles.sectionTitle} variant="titleMedium">
+                      {item.title}
+                    </Text>
+                    <AnimatedSectionChevron
+                      color={theme.colors.onSurfaceVariant}
+                      expanded={item.expanded}
+                      reduceMotion={reduceMotion}
+                    />
+                  </Pressable>
+                  {item.section === 'projects' ? (
+                    <Pressable
+                      accessibilityLabel="新建项目"
+                      accessibilityRole="button"
+                      accessibilityState={{ disabled: !canCreateProject }}
+                      disabled={!canCreateProject}
+                      hitSlop={6}
+                      onPress={props.onNewProject}
+                      style={({ pressed }) => [
+                        styles.sectionAction,
+                        pressed && styles.rowPressed,
+                        !canCreateProject && { opacity: 0.38 },
+                      ]}
+                      testID="section-projects-new-project"
+                    >
+                      <Ionicons color={theme.colors.onSurfaceVariant} name="add" size={16} />
+                      <Text style={styles.sectionActionLabel} variant="labelMedium">
+                        新建
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
               )
             }
             if (item.type === 'project') {
               const { group } = item
-              const canCreateWorkspace = Boolean(
-                group.workspace && creatableDeviceIds.has(group.workspace.deviceId)
-              )
               return (
-                <View style={styles.projectRow}>
+                <ConversationProjectRow
+                  group={group}
+                  expanded={item.expanded}
+                  showSeparator={item.showSeparator}
+                  canCreateWorkspace={Boolean(
+                    group.workspace && creatableDeviceIds.has(group.workspace.deviceId)
+                  )}
+                  reduceMotion={reduceMotion}
+                  styles={styles}
+                  actions={props.projectActions}
+                  onToggle={toggleProject}
+                  onNewConversation={props.onNewConversation}
+                />
+              )
+            }
+            if (item.type === 'preview') {
+              const action = (limit?: number) => {
+                const more = limit !== undefined
+                const label = more ? '显示更多' : '收起'
+                return (
                   <Pressable
                     accessibilityRole="button"
-                    onPress={() => toggleProject(group.key)}
-                    style={({ pressed }) => [styles.projectMain, pressed && styles.rowPressed]}
-                    testID={`project-${group.name}`}
+                    accessibilityLabel={`${label}「${item.group.name}」的会话`}
+                    onPress={() =>
+                      setRows(current => resizeProjectPreview(current, item.group.key, limit))
+                    }
+                    style={({ pressed }) => [previewStyles.action, pressed && styles.rowPressed]}
+                    testID={`project-${more ? 'show-more' : 'show-less'}-${item.group.key}`}
                   >
+                    <Text style={styles.sectionActionLabel} variant="bodySmall">
+                      {label}
+                    </Text>
                     <Ionicons
-                      color={theme.colors.onBackground}
-                      name={item.expanded ? 'folder-open-outline' : 'folder-outline'}
-                      size={23}
-                    />
-                    <View style={styles.projectLabel}>
-                      <Text numberOfLines={1} style={styles.projectName} variant="titleMedium">
-                        {group.name}
-                      </Text>
-                      {group.projectWork?.project.pinned ? (
-                        <Ionicons
-                          name="pin-outline"
-                          size={16}
-                          color={theme.colors.onSurfaceVariant}
-                        />
-                      ) : null}
-                      {group.detail ? (
-                        <Text numberOfLines={1} style={styles.projectDetail}>
-                          {group.detail}
-                        </Text>
-                      ) : null}
-                    </View>
-                  </Pressable>
-                  {group.projectWork && props.projectActions ? (
-                    <ProjectMenu
-                      hasTasks={group.hasTasks}
-                      project={group.projectWork}
-                      actions={props.projectActions}
-                    />
-                  ) : null}
-                  <Pressable
-                    accessibilityLabel={`在 ${group.name} 中新建聊天`}
-                    accessibilityRole="button"
-                    accessibilityState={{ disabled: !canCreateWorkspace }}
-                    disabled={!canCreateWorkspace}
-                    onPress={() => props.onNewConversation(group.workspace)}
-                    style={styles.projectComposeGlass}
-                    testID={`workspace-new-${group.workspace?.deviceId ?? 'none'}-${group.workspace?.workspacePath ?? group.name}`}
-                  >
-                    <Ionicons
-                      color={
-                        canCreateWorkspace ? theme.colors.onSurfaceVariant : theme.colors.outline
-                      }
-                      name="create-outline"
-                      size={22}
+                      color={theme.colors.onSurfaceVariant}
+                      name={more ? 'chevron-down' : 'chevron-up'}
+                      size={14}
                     />
                   </Pressable>
+                )
+              }
+              return (
+                <View style={previewStyles.row}>
+                  {item.nextLimit !== undefined && action(item.nextLimit)}
+                  {item.less && action()}
                 </View>
               )
             }
             if (item.type === 'conversation') {
               const conversation = item.conversation
-              const key = runtimeTaskKey(conversation.address)
+              const reveal = revealTimerRef.current !== null ? revealScopeRef.current : null
+              const revealIndex =
+                !reduceMotion && reveal
+                  ? reveal.kind === 'project' &&
+                    item.projectKey === reveal.key &&
+                    item.childIndex !== undefined &&
+                    item.childIndex < 16
+                    ? item.childIndex
+                    : reveal.kind === 'section' &&
+                        item.sectionKey === reveal.key &&
+                        item.sectionIndex !== undefined &&
+                        item.sectionIndex < 16
+                      ? item.sectionIndex
+                      : undefined
+                  : undefined
               return (
                 <ConversationListRow
+                  cardPosition={item.cardPosition}
+                  showSeparator={item.showSeparator}
+                  pinned={item.pinnedSection}
+                  revealIndex={revealIndex}
+                  revealSignal={revealIndex !== undefined ? reveal?.controller.signal : undefined}
                   conversation={conversation}
                   selected={
                     props.currentAddress?.deviceId === conversation.address.deviceId &&
@@ -674,212 +790,61 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
               </View>
             )
           }}
-          onScrollBeginDrag={() => setOpenSwipeKey(null)}
+          onScrollBeginDrag={() => {
+            setOpenSwipeKey(null)
+            clearToggleAnimation()
+          }}
           showsVerticalScrollIndicator={false}
           testID="conversation-list"
         />
       </WorkbenchTabContent>
 
       {!searchVisible ? (
-        <View
-          style={[
-            styles.bottomDock,
-            {
-              bottom: props.bottomDockOffset ?? drawerBottomOffset(insets.bottom, keyboardVisible),
-            },
-          ]}
-        >
-          <WorkbenchGlassDock
-            label="新聊天"
-            disabled={!canCreate}
-            onPress={() => props.onNewConversation()}
-            testID="drawer-new-conversation"
-            placeholder="向 Wework 提问"
-            leading={
-              <Ionicons
-                color={canCreate ? theme.colors.onBackground : theme.colors.onSurfaceVariant}
-                name="add"
-                size={26}
-              />
+        <>
+          <LinearGradient
+            colors={
+              theme.dark
+                ? ['rgba(11,12,14,0)', 'rgba(11,12,14,0.88)', 'rgba(11,12,14,1)']
+                : ['rgba(244,245,247,0)', 'rgba(244,245,247,0.9)', 'rgba(244,245,247,1)']
             }
+            locations={[0, 0.45, 1]}
+            pointerEvents="none"
+            style={[styles.bottomFade, { height: bottomInset + 2 * DRAWER_DOCK_HEIGHT }]}
           />
-        </View>
+          <View style={[styles.bottomDock, { bottom: bottomInset }]}>
+            <WorkbenchGlassDock
+              label="新聊天"
+              disabled={!canCreate}
+              onPress={() => props.onNewConversation()}
+              testID="drawer-new-conversation"
+              placeholder="向 Wework 提问"
+              centered
+              leading={
+                <Ionicons
+                  color={canCreate ? theme.colors.onBackground : theme.colors.onSurfaceVariant}
+                  name="add"
+                  size={24}
+                />
+              }
+              trailing={
+                <Ionicons color={theme.colors.onSurfaceVariant} name="mic-outline" size={20} />
+              }
+            />
+          </View>
+        </>
       ) : null}
     </KeyboardAvoidingView>
   )
 }
 
-function DrawerAction({
-  disabled = false,
-  icon,
-  label,
-  onPress,
-  showAddBadge = false,
-  testID,
-}: {
-  disabled?: boolean
-  icon: keyof typeof Ionicons.glyphMap
-  label: string
-  onPress: () => void
-  showAddBadge?: boolean
-  testID: string
-}) {
-  const theme = useTheme()
-  return (
-    <Pressable
-      disabled={disabled}
-      accessibilityState={{ disabled }}
-      accessibilityLabel={label}
-      accessibilityRole="button"
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.actionRow,
-        pressed && styles.actionRowPressed,
-        disabled && { opacity: 0.4 },
-      ]}
-      testID={testID}
-    >
-      <View style={styles.actionIconCircle}>
-        <Ionicons color={theme.colors.onSurface} name={icon} size={22} />
-        {showAddBadge ? (
-          <View style={[styles.actionAddBadge, { backgroundColor: theme.colors.primary }]}>
-            <Ionicons color={theme.colors.onPrimary} name="add" size={13} />
-          </View>
-        ) : null}
-      </View>
-      <Text numberOfLines={1} style={styles.actionLabel} variant="titleMedium">
-        {label}
-      </Text>
-    </Pressable>
-  )
-}
-
-function createStyles(colors: MD3Theme['colors']) {
-  return StyleSheet.create({
-    panel: { flex: 1, backgroundColor: colors.background },
-    header: {
-      height: DRAWER_HEADER_HEIGHT,
-      paddingHorizontal: DRAWER_HEADER_HORIZONTAL_INSET,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: 12,
-    },
-    titleButton: {
-      minHeight: 44,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 8,
-    },
-    headerTitle: { fontSize: 17, fontWeight: '600', color: colors.onBackground },
-    glassFallback: { backgroundColor: colors.surface, borderColor: colors.outlineVariant },
-    actionsBackdrop: { position: 'absolute', inset: 0 },
-    actionsPositioner: { position: 'absolute', alignSelf: 'center', width: 240 },
-    actionsGlass: { padding: 8, borderRadius: 28, overflow: 'hidden' },
-    loader: { flex: 1 },
-    list: { paddingTop: 4, paddingBottom: 104, flexGrow: 1 },
-    sectionHeader: {
-      minHeight: 50,
-      marginHorizontal: 16,
-      paddingHorizontal: 4,
-      borderRadius: 12,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-    },
-    tasksSectionHeader: { marginTop: 20 },
-    sectionTitle: { color: colors.onBackground, fontSize: 16, fontWeight: '600' },
-    projectRow: {
-      minHeight: 48,
-      paddingLeft: 20,
-      paddingRight: 12,
-      flexDirection: 'row',
-      alignItems: 'center',
-    },
-    projectMain: {
-      minHeight: 48,
-      flex: 1,
-      minWidth: 0,
-      borderRadius: 12,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 12,
-    },
-    projectLabel: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
-    projectName: { flexShrink: 1, color: colors.onBackground, fontSize: 17, fontWeight: '500' },
-    projectDetail: { flexShrink: 2, color: colors.onSurfaceVariant, fontSize: 17 },
-    projectComposeGlass: {
-      width: 44,
-      height: 44,
-      marginLeft: 8,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    rowSelected: { backgroundColor: colors.surfaceVariant },
-    rowPressed: { backgroundColor: colors.surfaceVariant },
-    rowTitle: { flex: 1, color: colors.onBackground, fontSize: 17, fontWeight: '400' },
-    empty: {
-      flex: 1,
-      minHeight: 220,
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 8,
-      padding: 32,
-    },
-    muted: { color: colors.onSurfaceVariant, textAlign: 'center' },
-    bottomDock: {
-      position: 'absolute',
-      left: DRAWER_DOCK_HORIZONTAL_INSET,
-      right: DRAWER_DOCK_HORIZONTAL_INSET,
-    },
-    searchGlass: { height: 44, borderRadius: 22, flex: 1 },
-    searchBox: {
-      height: 44,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-      paddingHorizontal: 14,
-    },
-    searchInput: {
-      flex: 1,
-      color: colors.onBackground,
-      fontSize: 17,
-      lineHeight: SEARCH_LINE_HEIGHT,
-      paddingVertical: searchVerticalInset,
-      paddingHorizontal: 0,
-      includeFontPadding: false,
-    },
-  })
-}
-
-const styles = StyleSheet.create({
-  actionRow: {
-    height: 58,
-    paddingHorizontal: 8,
-    borderRadius: 20,
+const previewStyles = StyleSheet.create({
+  row: { flexDirection: 'row', marginLeft: 44, gap: layout.iconGap },
+  action: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: layout.gutter,
+    paddingHorizontal: layout.horizontalPadding,
+    minHeight: layout.rowHeight,
+    borderRadius: 10,
   },
-  actionRowPressed: { backgroundColor: 'rgba(128,128,128,0.16)' },
-  actionIconCircle: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(128,128,128,0.18)',
-  },
-  actionAddBadge: {
-    position: 'absolute',
-    right: 0,
-    bottom: 0,
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  actionLabel: { flex: 1, fontSize: 17, fontWeight: '500' },
 })

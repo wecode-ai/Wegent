@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use crate::config::AuthConfig;
+use crate::user_reader::UserByIdReader;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use wegent_backend_persistence::{
     sql_support::quote_sql_literal as q,
     transaction_outcome::{Completion, run},
@@ -75,15 +79,27 @@ fn plan(rows: &[Sibling], request: &Request) -> ToolResult<Order> {
 }
 
 pub(super) async fn execute(
-    state: &AppState,
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    user_reader: &Arc<dyn UserByIdReader>,
+    attachment_http: &brz_http::Client,
     user: &UserRow,
     project: i64,
     raw: &Value,
 ) -> ToolResult<Value> {
-    let permission = access(state, project, user.id).await?;
+    let permission = access(mysql, project, user.id).await?;
     let p = &permission.project;
     if matches!(p.task_provider().as_str(), "github" | "gitlab") {
-        return list(state, user, project, false).await;
+        return list(
+            mysql,
+            auth_config,
+            user_reader,
+            attachment_http,
+            user,
+            project,
+            false,
+        )
+        .await;
     }
     if !has_permission(&permission.role, "Developer") {
         return Err("Insufficient permission");
@@ -113,7 +129,7 @@ pub(super) async fn execute(
         Some(id) => format!("parent_id={}", q(id)),
     };
     let rows: Vec<TaskItemFullRow> = run(
-        &state.mysql,
+        mysql,
         async |tx| {
             if !filter.is_empty() {
                 let ids = req.item_ids.iter().map(|id| q(id)).collect::<std::collections::BTreeSet<_>>();
@@ -137,8 +153,8 @@ pub(super) async fn execute(
         || "Board data unavailable",
     ).await?;
     let reads = LoopItemReads {
-        mysql: &state.mysql,
-        user_reader: state.user_reader.as_ref(),
+        mysql,
+        user_reader: user_reader.as_ref(),
     };
     let visibility = p.visibility();
     let facts = ProjectFacts {
@@ -179,4 +195,38 @@ fn reorder_preserves_hidden_and_other_lane_slots() {
     );
     request.item_ids = vec!["other".into()];
     assert!(plan(&rows, &request).is_err());
+}
+
+#[brz_http_server::post("/api/v1/cloud-projects/:project_id/loop-items/reorder")]
+async fn reorder_loop_items(
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
+    #[inject(attachment_http)] attachment_http: &brz_http::Client,
+    project_id: i64,
+    #[auth] user: wegent_identity::flexible_auth::FlexibleUser,
+    body: Value,
+) -> Result<Value, FastApiError> {
+    use brz_http_server::StatusCode;
+    let items = execute(
+        mysql,
+        auth_config,
+        user_reader,
+        attachment_http,
+        &user,
+        project_id,
+        &body,
+    )
+    .await
+    .map_err(|reason| match reason {
+        "Insufficient permission" => FastApiError::forbidden(reason),
+        "TODO not found" | NOT_FOUND => FastApiError::not_found(reason),
+        "Invalid reorder request"
+        | "TODO not found in lane"
+        | "Reorder requires a local Issue provider" => {
+            FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, reason)
+        }
+        _ => FastApiError::internal(),
+    })?;
+    Ok(json!({"items":items}))
 }

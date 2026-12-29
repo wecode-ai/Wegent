@@ -152,6 +152,9 @@ export function deviceAuthTarget(target: LocalConnectorAuthTarget): LocalConnect
 }
 
 interface LocalConnectorAuthHealthOptions {
+  chatRecovery?: boolean
+  chatSyncWaitMs?: number
+  sdkRejection?: string
   bypassCache?: boolean
   prepareRuntime?: boolean
 }
@@ -216,6 +219,9 @@ async function callLocalConnectorAuth(
       pluginRoot: target.pluginRoot ?? undefined,
       sessionId: sessionId ?? undefined,
       ...(options.prepareRuntime ? { prepareRuntime: true } : {}),
+      ...(options.chatRecovery ? { chatRecovery: true } : {}),
+      ...(options.chatSyncWaitMs != null ? { chatSyncWaitMs: options.chatSyncWaitMs } : {}),
+      ...(options.sdkRejection ? { sdkRejection: options.sdkRejection } : {}),
       ...(target.preferLocalLogin ? { preferLocalLogin: true } : {}),
       ...(target.instance ? { instance: target.instance } : {}),
       ...(target.purpose ? { purpose: target.purpose } : {}),
@@ -249,7 +255,13 @@ export function localConnectorAuthHealth(
   ) {
     return Promise.resolve(cached.result)
   }
-  const requestKey = JSON.stringify([key, healthOptions.prepareRuntime === true])
+  const requestKey = JSON.stringify([
+    key,
+    healthOptions.prepareRuntime === true,
+    healthOptions.chatRecovery === true,
+    healthOptions.chatSyncWaitMs ?? null,
+    healthOptions.sdkRejection ?? null,
+  ])
   const pending = pendingHealth.get(requestKey)
   if (pending) return pending
   const request = callLocalConnectorAuth('health', target, undefined, healthOptions).then(
@@ -264,6 +276,7 @@ export function localConnectorAuthHealth(
       if (
         // A completed transfer may replace the CLI profile with a managed
         // logout target. Coalesce concurrent reads, but resolve it on reopen.
+        !healthOptions.sdkRejection &&
         target.purpose !== 'local_with_sync' &&
         !result.localSyncPending &&
         localQrManageActionFromHealth(result) === 'logout' &&

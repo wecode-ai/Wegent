@@ -72,8 +72,10 @@ export function IssueActivityPanel({
 }: {
   commentActions?: import('./issueCommentActions').CommentIssueActions
   commentAssignment?: import('./useCommentAssignment').CommentAssignment
-  api: Pick<SharedWorkspaceApi, 'assignments' | 'comments' | 'activity'> &
-    Partial<Pick<SharedWorkspaceApi, 'attachments' | 'runtime' | 'taskBindings' | 'issues' | 'executions'>>
+  api: Pick<SharedWorkspaceApi, 'assignments' | 'comments' | 'activity' | 'cancelExternalTask'> &
+    Partial<
+      Pick<SharedWorkspaceApi, 'attachments' | 'runtime' | 'taskBindings' | 'issues' | 'executions'>
+    >
   issue: CollaborationIssue
   project?: CollaborationProject
   onTaskUpdated?(issue: CollaborationIssue): void
@@ -100,22 +102,6 @@ export function IssueActivityPanel({
         ? new Map(members.map(member => [String(member.user_id), member.user_name]))
         : undefined,
     [members, project?.project_store]
-  )
-  const platformTaskBindings = useMemo(
-    () => {
-      const bindings = new Map<number, SharedIssueDetailTaskBinding>()
-      for (const binding of taskBindings) {
-        if (
-          binding.backend_task_id &&
-          binding.loop_item_id === issue.id &&
-          binding.cloud_project_id === issue.cloud_project_id
-        ) {
-          bindings.set(binding.backend_task_id, binding)
-        }
-      }
-      return bindings
-    },
-    [taskBindings, issue.id, issue.cloud_project_id]
   )
   const latestComments = useRef(comments)
   latestComments.current = comments
@@ -151,16 +137,17 @@ export function IssueActivityPanel({
     cardTestIdPrefix: 'collaboration-chat-card-',
   })
   const threads = useMemo(() => groupIssueTimelineThreads(chat.messages), [chat.messages])
+  const executionsById = useMemo(() => new Map(executions.map(run => [run.id, run])), [executions])
   const addressedMessages = useMemo(
     () =>
       chat.messages.map(
         message =>
           messageRuntimeExecutionTarget(
             message,
-            executions.find(run => run.id === Number(message.metadata.execution_id))
+            executionsById.get(Number(message.metadata.execution_id))
           )?.activityMessage ?? message
       ),
-    [chat.messages, executions]
+    [chat.messages, executionsById]
   )
   // Project chat is the canonical PC activity stream. REST records describe
   // the same work and belong only to hosts without a project-chat transport.
@@ -212,7 +199,11 @@ export function IssueActivityPanel({
               <BrowserIssueActivityTools
                 loadQueue={
                   queue && !issue.invited_only
-                    ? () => queue.list(issue.cloud_project_id, { issueId: issue.id, status: 'queued' })
+                    ? () =>
+                        queue.list(issue.cloud_project_id, {
+                          issueId: issue.id,
+                          status: 'queued',
+                        })
                     : undefined
                 }
                 key={issue.id}
@@ -326,8 +317,8 @@ export function IssueActivityPanel({
                     }
                     remove={api.attachments ? id => api.attachments!.remove(id) : undefined}
                     translate={translate}
-                    executions={executions}
-                    platformTaskBindings={platformTaskBindings}
+                    executionsById={executionsById}
+                    currentExecution={issue}
                     singleExecutionForMessage={message =>
                       isSingleActivityExecution(addressedMessages, message)
                     }
@@ -341,6 +332,8 @@ export function IssueActivityPanel({
                     }
                     onOpenExecution={onOpenExecution}
                     requireNativeHistoryGrant={project?.project_store === 'backend'}
+                    viewerUserId={chat.currentUserId}
+                    cancelExternalTask={api.cancelExternalTask}
                     onStopExecution={api.runtime ? cancellation.stop : undefined}
                     stoppingMessageId={cancellation.stoppingMessageId}
                     onOpenAttachment={onOpenAttachment}
@@ -379,7 +372,9 @@ export function IssueActivityPanel({
                   : undefined
               const canOpenBoundTask =
                 project?.project_store !== 'backend' ||
-                (boundTask && boundTask.task_user_id > 0 && boundTask.task_user_id === project.current_user_id)
+                (boundTask &&
+                  boundTask.task_user_id > 0 &&
+                  boundTask.task_user_id === project.current_user_id)
               return (
                 <IssueActivityCard key={`${entry.kind}:${id}`}>
                   <IssueActivityMessage
@@ -414,7 +409,11 @@ export function IssueActivityPanel({
                             type="button"
                             className="task-detail-ai-run-open-task"
                             data-testid={`collaboration-open-execution-${entry.run.id}`}
-                            disabled={!canOpenBoundTask || !onOpenExecution || !executionRuntimeAddress(entry.run)}
+                            disabled={
+                              !canOpenBoundTask ||
+                              !onOpenExecution ||
+                              !executionRuntimeAddress(entry.run)
+                            }
                             onClick={() => {
                               const address = executionRuntimeAddress(entry.run)
                               if (address && canOpenBoundTask)

@@ -8,6 +8,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 
+import { issueGroupLabel } from '../issueGroupLabel'
 import { IssueDetailAttachments } from './IssueDetailCore'
 import { formatIssueAttachmentSize } from './issueAttachmentSize'
 import {
@@ -37,7 +38,17 @@ describe('IssueDetailCore', () => {
     expect(issueCreationAssignment('group:8', '', true)).toEqual({ assignee_group_id: '8' })
   })
   it('retains collaboration group ownership when opening an Issue', () => {
-    expect(issueAssigneeTarget({ assignee_group_id: 'squad-1' })).toBe('group:squad-1')
+    const item = {
+      assignee_group_id: 'squad-1',
+      assignee_group_name: '产品全流程小组',
+      assignee_agent_id: 'dev',
+      assignee_agent_name: '研发工程师',
+    }
+    expect(issueAssigneeTarget(item)).toBe('group:squad-1')
+    expect(issueGroupLabel(item, { leader: '项目负责人' })).toBe(
+      '产品全流程小组 · 项目负责人 → 研发工程师',
+    )
+    expect(issueGroupLabel({ ...item, assignee_group_id: null })).toBeNull()
     expect(parseIssueAssigneeTarget('group:squad-1')).toEqual({
       assigneeUserId: null,
       assigneeAgentId: null,

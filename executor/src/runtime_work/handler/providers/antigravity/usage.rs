@@ -29,6 +29,12 @@ const CONFIG_FILE_LIMIT: u64 = 256 * 1024;
 const CACHE_FILE_LIMIT: u64 = 64 * 1024;
 
 const AUTH_STATE_FILES: &[&str] = &[
+    "antigravity-oauth-token",
+    "antigravity-oauth-token-unified",
+    "antigravity-oauth-token-unified-session",
+    "jetski-standalone-oauth-token",
+    "jetski-standalone-oauth-token-unified",
+    "jetski-standalone-oauth-token-unified-session",
     "authstore.enc",
     "authstore.key",
     "acp-auth-state.json",

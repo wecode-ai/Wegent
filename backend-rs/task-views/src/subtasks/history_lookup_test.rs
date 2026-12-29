@@ -139,6 +139,7 @@ async fn history_page_resolves_cached_bot_and_populates_public_model_cache() {
         .await
         .unwrap();
     let state = TaskViewsState {
+        publish_invitation: Arc::new(|_, _| Box::pin(async {})),
         mysql: mysql.mysql.clone(),
         redis: Some(redis.clone()),
         entity_resolvers: wegent_access::permissions::EntityResolvers::public(mysql.mysql.clone()),

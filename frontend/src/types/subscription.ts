@@ -17,8 +17,6 @@ export type SubscriptionVisibility = 'public' | 'private' | 'market'
 export type SubscriptionTriggerType = 'cron' | 'interval' | 'one_time' | 'event'
 
 // Event trigger sub-type enumeration
-export type SubscriptionEventType = 'webhook' | 'git_push' | 'inbox_message'
-
 export type SubscriptionExecutionTargetType = 'managed' | 'local' | 'cloud' | 'remote'
 
 export interface SubscriptionExecutionTarget {
@@ -37,37 +35,6 @@ export type BackgroundExecutionStatus =
   | 'CANCELLED'
 
 // Trigger configuration types
-export interface CronTriggerConfig {
-  expression: string
-  timezone?: string
-  workday_only?: boolean
-}
-
-export interface IntervalTriggerConfig {
-  value: number
-  unit: 'minutes' | 'hours' | 'days'
-}
-
-export interface OneTimeTriggerConfig {
-  execute_at: string // ISO datetime string
-}
-
-export interface GitPushEventConfig {
-  repository: string
-  branch?: string
-}
-
-export interface EventTriggerConfig {
-  event_type: SubscriptionEventType
-  git_push?: GitPushEventConfig
-}
-
-export type SubscriptionTriggerConfig =
-  | CronTriggerConfig
-  | IntervalTriggerConfig
-  | OneTimeTriggerConfig
-  | EventTriggerConfig
-
 // Model reference for Subscription
 export interface SubscriptionModelRef {
   name: string
@@ -290,17 +257,6 @@ export interface BackgroundExecutionListResponse {
   items: BackgroundExecution[]
 }
 
-// Timeline filter options
-export interface SubscriptionTimelineFilter {
-  time_range?: 'today' | '7d' | '30d' | 'custom'
-  start_date?: string
-  end_date?: string
-  status?: BackgroundExecutionStatus[]
-  subscription_ids?: number[]
-  team_ids?: number[]
-  task_types?: SubscriptionTaskType[]
-}
-
 // ========== Subscription Follow/Visibility Types ==========
 
 // Follow type enumeration
@@ -462,11 +418,6 @@ export interface RentalCountResponse {
 export type NotificationLevel = 'silent' | 'default' | 'notify'
 
 // Subscription follow config
-export interface SubscriptionFollowConfig {
-  notification_level: NotificationLevel
-  notification_channel_ids?: number[]
-}
-
 // Follow subscription request with notification settings
 export interface FollowSubscriptionRequest {
   notification_level?: NotificationLevel

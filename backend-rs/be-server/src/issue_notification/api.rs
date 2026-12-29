@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{AppState, Notification, deliver, project};
+use super::{Notification, deliver, project};
+use crate::config::AuthConfig;
 use crate::http_compat::FastApiError as Error;
 use brz_http_server::{Response, StatusCode};
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlResult, MysqlRow, MysqlTransaction};
+use brz_redis::RedisService;
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Value, json};
 use wegent_backend_persistence::{
@@ -126,11 +129,11 @@ fn mark_all_read_sql(user_id: i32, now: NaiveDateTime) -> String {
 
 #[brz_http_server::post("/api/v1/wework-notifications/read-all")]
 async fn mark_all_read(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: TransactionSessionUser,
 ) -> Result<Response, Error> {
     run(
-        &state.mysql,
+        mysql,
         async |tx| {
             let actor = session_user_in_transaction(tx, &user.user_name)
                 .await
@@ -158,12 +161,12 @@ fn read_all_only_updates_the_callers_unread_rows() {
 
 #[brz_http_server::post("/api/v1/wework-notifications/:notification_id/read")]
 async fn mark_read(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: TransactionSessionUser,
     notification_id: &str,
 ) -> Result<Value, Error> {
     run(
-        &state.mysql,
+        mysql,
         async |tx| {
             let actor = session_user_in_transaction(tx, &user.user_name)
                 .await
@@ -272,11 +275,23 @@ impl Create {
 #[brz_http_server::post("/api/v1/wework-notifications")]
 async fn create(
     #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
     #[auth] user: TransactionFlexibleUser,
     body: Value,
 ) -> Result<Response, Error> {
-    let value = send(http, state, Sender::Http(user), body).await?;
+    let value = send(
+        http,
+        mysql,
+        redis.as_ref(),
+        auth_config,
+        socketio_redis.as_ref(),
+        Sender::Http(user),
+        body,
+    )
+    .await?;
     Ok(Response::owned_bytes(
         StatusCode::CREATED,
         serde_json::to_vec(&value).map_err(|_| Error::internal())?,
@@ -289,12 +304,15 @@ pub(crate) enum Sender<'a> {
 }
 pub(crate) async fn send(
     http: brz_http::RequestHttp<'_>,
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    auth_config: &AuthConfig,
+    socketio_redis: Option<&RedisService>,
     user: Sender<'_>,
     body: Value,
 ) -> Result<Value, Error> {
     let (notice, stored) = run(
-        &state.mysql,
+        mysql,
         async move |tx| {
             let session;
             let actor = match user {
@@ -316,7 +334,7 @@ pub(crate) async fn send(
                     project,
                     args.item_id.as_deref(),
                     &http,
-                    &state.auth.jwt_key,
+                    &auth_config.jwt_key,
                 )
                 .await?
             } else if actor.id != recipient {
@@ -367,7 +385,7 @@ pub(crate) async fn send(
         }
         value
     });
-    deliver(state, vec![notice]);
+    deliver(mysql, redis, socketio_redis, vec![notice]);
     Ok(value)
 }
 

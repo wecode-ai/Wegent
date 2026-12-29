@@ -27,7 +27,7 @@ pub async fn run(state: &Arc<VideoJobs>, context: &JobContext) -> Result<Value> 
         context,
         "wegent:lock:video_recovery",
         Duration::from_secs(120),
-        recover(state, context),
+        || recover(state, context),
     )
     .await?
     .unwrap_or_else(|| json!({"status":"locked"})))
@@ -116,6 +116,8 @@ async fn recover(state: &Arc<VideoJobs>, context: &JobContext) -> Result<Value> 
                 intent_result: job.get("intent_result").cloned(),
                 poll_count: job["poll_count"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32,
                 last_progress: job["progress"].as_i64().unwrap_or(0),
+                provider_failures: 0,
+                result_pending: false,
                 card_context: has_card.then(|| {
                     json!({
                         "query_url": job["query_url"],

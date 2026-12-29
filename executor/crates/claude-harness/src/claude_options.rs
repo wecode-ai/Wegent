@@ -6,7 +6,10 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path};
 
 use serde_json::{Map, Value};
 
-use crate::{mcp_utils::replace_mcp_server_variables, protocol::ExecutionRequest};
+use crate::{
+    mcp_utils::{replace_mcp_server_variables, replace_variables_recursive},
+    protocol::ExecutionRequest,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClaudeOptions {
@@ -74,13 +77,48 @@ fn extract_mcp_templates(
     global_mcps: &BTreeMap<String, Value>,
     normalize: fn(&Value) -> Value,
 ) -> BTreeMap<String, Value> {
-    let mut servers = collect_mcp_servers_for_claude(request, primary_bot(request), global_mcps);
+    let servers = collect_mcp_servers_for_claude(request, primary_bot(request), global_mcps);
+    resolve_template_routes(servers, request, normalize)
+}
+
+/// Bind routing fields using only the current member's sanitized context.
+pub fn member_mcp_templates(bot: &Value, request: &ExecutionRequest) -> BTreeMap<String, Value> {
+    let mut servers = Vec::new();
+    append_mcp_servers(&mut servers, bot_mcp_servers(bot));
+    resolve_template_routes(servers, request, Value::clone)
+}
+
+fn resolve_template_routes(
+    mut servers: Vec<Value>,
+    request: &ExecutionRequest,
+    normalize: fn(&Value) -> Value,
+) -> BTreeMap<String, Value> {
+    // Routing fields can appear in tool names, warnings and command arguments.
+    // Never interpolate transport credentials into a native Team's public metadata.
+    let context = std::cell::LazyCell::new(|| {
+        if wegent_execution_contracts::is_coordinate_team(request)
+            && request.bot.as_array().is_some_and(|bots| bots.len() > 1)
+        {
+            serde_json::json!({
+                "task_id": request.task_id,
+                "subtask_id": request.subtask_id,
+                "team_namespace": request.team_namespace,
+                "team_name": request.extra.get("team_name"),
+                "team_id": request.extra.get("team_id"),
+            })
+        } else {
+            request.variable_context()
+        }
+    });
     for server in &mut servers {
         // Resolve routing metadata before indexing and transport normalization.
         // Transport values remain templates for service-local credential binding.
         for key in ["name", "type"] {
-            if let Some(value) = server.get_mut(key) {
-                *value = replace_mcp_server_variables(value, Some(request));
+            if let Some(value) = server
+                .get_mut(key)
+                .filter(|v| v.as_str().is_some_and(|s| s.contains("${{")))
+            {
+                *value = replace_variables_recursive(value, Some(&context));
             }
         }
     }

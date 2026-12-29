@@ -60,11 +60,19 @@ export function defineIntegration(run) {
         claim: (collection, key, signature, output, options) =>
           call('data.claim', { collection, key, signature, output, detail: options?.detail }),
         put: (collection, key, value, revision = 0, options) => {
-          data.push({ collection, key, value, revision, newerBy: options?.newerBy })
+          data.push({
+            collection,
+            key,
+            value,
+            revision,
+            newerBy: options?.newerBy,
+            issueKey: options?.issueKey,
+          })
         },
       },
       actions: {
         status: (id, key) => call('actions.status', { id, key }),
+        result: (id, key) => call('actions.result', { id, key }),
         propose: (id, key, body) => {
           actions.push({ id, key, body })
         },

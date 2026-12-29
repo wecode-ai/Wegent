@@ -22,14 +22,14 @@ use super::{
 };
 use crate::{
     board_snapshot::repository::datetime_is_unset,
-    cloud_projects::{LOOP_ITEMS_COLUMNS, members::active_project_participant_ids},
+    cloud_projects::{LOOP_ITEMS_COLUMNS, members::active_participants_on},
     loop_tasks::loop_repository::COORDINATION_COLUMNS,
     project_group_access::{coordination_key, member_id, participants},
 };
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn require_current_group(
-    mysql: &impl Mysql,
+    mut mysql: &impl Mysql,
     redis: Option<&brz_redis::RedisService>,
     execution: &QueueExecution,
     issue: &IssueMeta,
@@ -94,17 +94,23 @@ pub(super) async fn require_current_group(
         .iter()
         .map(|member| member_identity(member))
         .collect();
-    let humans = active_project_participant_ids(
-        mysql,
+    let Ok(members) = participants(&snapshot) else {
+        return Ok(false);
+    };
+    let selected = members
+        .iter()
+        .filter(|m| m["kind"] == "human")
+        .filter_map(|m| member_id(m).parse::<i32>().ok())
+        .collect();
+    let humans = active_participants_on(
+        &mut mysql,
         project_id,
         access.workspace_id,
         &access.membership_mode,
         "Developer",
+        Some(&selected),
     )
     .await?;
-    let Ok(members) = participants(&snapshot) else {
-        return Ok(false);
-    };
     // Snapshot roles are ordered and can refer to the same participant.
     for member in members {
         let (kind, id) = member_identity(member);

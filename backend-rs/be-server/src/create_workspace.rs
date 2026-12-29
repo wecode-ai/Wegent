@@ -2,9 +2,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{http_compat::FastApiError as Error, state::AppState};
+use crate::http_compat::FastApiError as Error;
+use crate::permissions::EntityResolvers;
 use brz_http_server::{Response, StatusCode};
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
+use brz_redis::RedisService;
 use serde_json::{Value, json};
 use wegent_identity::flexible_auth::FlexibleUser;
 
@@ -82,7 +85,9 @@ struct Dates {
 
 #[brz_http_server::post("/api/v1/workspaces")]
 async fn create_workspace(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
     #[auth] user: FlexibleUser,
     body: Value,
 ) -> Result<Response, Error> {
@@ -90,9 +95,9 @@ async fn create_workspace(
     let owner = user.id;
     if args.namespace != "default"
         && !crate::permissions::check_group_permission_for_names(
-            &state.mysql,
-            &state.entity_resolvers,
-            state.redis.as_ref(),
+            mysql,
+            resolvers,
+            redis.as_ref(),
             i64::from(owner),
             std::slice::from_ref(&args.namespace),
             "Developer",
@@ -115,8 +120,7 @@ async fn create_workspace(
         "spec":{"description":args.description,"isDefault":args.is_default,"executionEnvironment":{}},
         "status":{"state":"active","version":1}
     });
-    let (id, dates) = state
-        .mysql
+    let (id, dates) = mysql
         .with_transaction(async |tx| {
             let id = tx.execute(
             "INSERT INTO kinds(user_id,kind,name,namespace,json,is_active,created_at,updated_at)

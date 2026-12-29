@@ -19,7 +19,6 @@ tokio = { workspace = true, features = ["process", "rt", "time"] }
 tracing = { workspace = true }
 url = { workspace = true }
 wegent-connector-apps = { workspace = true }
-wegent-identity = { workspace = true }
 wegent-project-coordination = { workspace = true }
 wegent-storage = { workspace = true }
 yaml-rust2 = { workspace = true }

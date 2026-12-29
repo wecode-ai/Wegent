@@ -56,6 +56,18 @@ impl Default for ShutdownState {
     }
 }
 
+/// Socket.IO workers can outlive their senders. Stop them on every gateway
+/// exit, including failed binds and cancellation, without publishing to Redis.
+pub(crate) struct GatewayWorkers<'a>(&'a ShutdownState);
+
+impl Drop for GatewayWorkers<'_> {
+    fn drop(&mut self) {
+        if !self.0.is_terminating() {
+            self.0.begin(true);
+        }
+    }
+}
+
 pub(crate) struct ActiveStream {
     shutdown: Arc<ShutdownState>,
     id: i64,
@@ -92,8 +104,11 @@ impl ShutdownState {
         self.state.borrow().cycle.is_some()
     }
 
-    // Manual draining is reversible. Only the process signal may tear down
-    // the Socket.IO workers that cannot be restarted by /shutdown/reset.
+    pub(crate) fn gateway_workers(&self) -> GatewayWorkers<'_> {
+        GatewayWorkers(self)
+    }
+
+    // A manual drain is reversible. Only gateway termination stops workers.
     pub(crate) async fn wait(&self) {
         let mut changes = self.state.subscribe();
         let _ = changes.wait_for(|state| state.terminating).await;

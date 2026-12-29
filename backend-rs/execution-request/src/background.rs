@@ -9,7 +9,7 @@ use serde_json::Value;
 use wegent_http_compat::FastApiError;
 
 pub(super) async fn build(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     is_subscription: bool,
     preload_skills: &[Value],
@@ -36,7 +36,7 @@ pub(super) async fn build(
             continue;
         }
         let Some(bot) = resolution::resolve_bot(
-            state.mysql,
+            &state.mysql,
             input.team.user_id,
             reference["namespace"].as_str().unwrap_or("default"),
             reference["name"].as_str().unwrap_or(""),

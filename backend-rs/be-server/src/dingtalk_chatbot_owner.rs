@@ -14,7 +14,7 @@ use wegent_channel_streaming::dingtalk_chatbot::{
 };
 use wegent_channel_streaming::dingtalk_socket::StreamEvent;
 
-use crate::AppState;
+use crate::RuntimeResources;
 use crate::dingtalk_chatbot_task::{LegacyDingTalkSelection, LegacyDingTalkTurn};
 use crate::responses::create::session::{self, ChatSessionSetup};
 use crate::task_source_group::get_or_create_task_source_group_on;
@@ -63,13 +63,16 @@ pub struct DingTalkDispatch<'a> {
 
 pub enum ChatbotOutcome {
     Handled,
+    RetryBinding,
     Submitted { delivery_id: i64 },
 }
 
 /// Own the ordinary text branch with the deployment's real mapper and durable
 /// delivery implementation. The same primary services are used for recovery.
 pub struct DingTalkChatbotOwner<'a, M, D> {
-    pub state: &'a AppState,
+    pub state: &'a RuntimeResources,
+    pub decision_http: &'a brz_http::Client,
+    pub onboarding: &'a wegent_onboarding::OnboardingResources,
     /// Primary-only reader for current account and Messager authority.
     pub primary_mysql: &'a MysqlService,
     pub redis: &'a RedisService,
@@ -97,72 +100,92 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
         let Some(message) = resolve_account(self.primary_mysql, self.mapper, message, true).await?
         else {
             return address
-                .send(self.state, "用户未注册，请先登录 Wegent 系统")
+                .send(
+                    &self.state.attachment_http,
+                    "用户未注册，请先登录 Wegent 系统",
+                )
                 .await;
         };
         if message.created() {
-            wegent_onboarding::new_user_resources::apply(
-                &wegent_onboarding::state::AppState {
-                    mysql: self.state.mysql.clone(),
-                    redis: self.state.redis.clone(),
-                    entity_resolvers: self.state.entity_resolvers.clone(),
-                    task_store: std::sync::Arc::clone(&self.state.task_store),
-                },
-                self.state.seed_tasks.as_ref(),
-                message.user_id(),
-            )
-            .await;
+            wegent_onboarding::new_user_resources::apply(self.onboarding, message.user_id()).await;
         }
         if let Err(error) = notifications::bind(self.primary_mysql, self.redis, &message).await {
             tracing::warn!(channel_id, %error, "DingTalk notification binding update failed");
+            return Ok(ChatbotOutcome::RetryBinding);
         }
-        let media = media::Media::download(self.state, self.primary_mysql, message.message()).await;
+        let result = self.dispatch_chat(&message, &address).await;
+        if result.is_err() {
+            notifications::fence_unbound_delivery(self.redis, &message).await;
+        }
+        result
+    }
+
+    async fn dispatch_chat(
+        &self,
+        message: &ResolvedChatbotMessage,
+        address: &notifications::Reply,
+    ) -> Result<ChatbotOutcome> {
+        let media =
+            media::Media::download(self.decision_http, self.primary_mysql, message.message()).await;
         if media.prompt().is_empty() {
-            return address.send(self.state, "消息内容为空，请重新发送").await;
+            return address
+                .send(&self.state.attachment_http, "消息内容为空，请重新发送")
+                .await;
         }
         if !message.message().is_group() {
-            commands::touch(self.redis, &message).await?;
-            if let Some(reply) = runtime::answer_quoted(self.state, self.redis, &message).await? {
-                return address.send(self.state, &reply).await;
+            commands::touch(self.redis, message).await?;
+            if let Some(reply) = runtime::answer_quoted(self.state, self.redis, message).await? {
+                return address.send(&self.state.attachment_http, &reply).await;
             }
         }
         if let Some(reply) =
-            commands::handle(self.state, self.primary_mysql, self.redis, &message).await?
+            commands::handle(self.state, self.primary_mysql, self.redis, message).await?
         {
-            return address.send(self.state, &reply).await;
+            return address.send(&self.state.attachment_http, &reply).await;
         }
         if !message.message().is_group()
-            && let Some(reply) = runtime::route(self.state, self.redis, &message, &media).await?
+            && let Some(reply) = runtime::route(self.state, self.redis, message, &media).await?
         {
-            return address.send(self.state, &reply).await;
+            return address.send(&self.state.attachment_http, &reply).await;
         }
-        let device = runtime::device(self.state, self.redis, &message).await?;
+        let device = runtime::device(&self.state.requests.mysql, self.redis, message).await?;
         let device_id = match &device {
-            Some(runtime::Device::Reject(reason)) => return address.send(self.state, reason).await,
+            Some(runtime::Device::Reject(reason)) => {
+                return address.send(&self.state.attachment_http, reason).await;
+            }
             Some(runtime::Device::Local(id)) => Some(id.as_str()),
             _ => None,
         };
-        let Some(turn) = LegacyDingTalkTurn::from_message(&message, media.prompt()) else {
-            return address.send(self.state, "消息内容为空，请重新发送").await;
+        let Some(turn) = LegacyDingTalkTurn::from_message(message, media.prompt()) else {
+            return address
+                .send(&self.state.attachment_http, "消息内容为空，请重新发送")
+                .await;
         };
-        let conversation = Conversation::new(&message);
+        let conversation = Conversation::new(message);
         let selection = selection::resolve(
             self.state,
             self.primary_mysql,
             self.redis,
-            &message,
+            message,
             device_id,
             device.is_some(),
         )
         .await?;
         if let Some(warning) = selection.cloud_model_warning.as_deref() {
-            return address.send(self.state, warning).await;
+            return address.send(&self.state.attachment_http, warning).await;
         }
         self.delivery
             .validate_selection(message.user_id(), &selection.bot_ids)
             .await?;
         let now = chrono::Local::now().naive_local();
-        let ids = media.persist(self.state, message.user_id(), 0).await;
+        let ids = media
+            .persist(
+                &self.state.requests.mysql,
+                &self.state.attachment_upload,
+                message.user_id(),
+                0,
+            )
+            .await;
         let options = TurnOptions {
             image_turn: media.is_image_turn(),
             task_mode: device.is_some(),
@@ -170,10 +193,16 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
             attachment_ids: &ids,
         };
         let result = self
-            .persist(&message, &turn, &conversation, &selection, now, options)
+            .persist(message, &turn, &conversation, &selection, now, options)
             .await;
         if !matches!(result, Ok(Some(_))) {
-            media::discard(self.state, message.user_id(), &ids).await;
+            media::discard(
+                &self.state.requests.mysql,
+                &self.state.attachment_upload,
+                message.user_id(),
+                &ids,
+            )
+            .await;
         }
         let Some((task_id, expired, delivery_id)) = result? else {
             return Ok(ChatbotOutcome::Handled);
@@ -184,7 +213,7 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
         if expired
             && address
                 .send(
-                    self.state,
+                    &self.state.attachment_http,
                     &selection::expired_notice(self.conversation_timeout),
                 )
                 .await
@@ -208,10 +237,10 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
         let timestamp = now.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
         let candidate = conversation.candidate(self.redis).await?;
         transaction_outcome::run(
-            &self.state.mysql,
+            &self.state.requests.mysql,
             async |tx| {
                 let resumed = conversation::resume(
-                    self.state.task_store.as_ref(),
+                    self.state.requests.task_store.as_ref(),
                     tx,
                     candidate,
                     message.user_id(),
@@ -244,13 +273,15 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
                     project_id,
                     timestamp: &timestamp,
                 })?;
-                let setup = session::setup_chat_session(self.state.task_store.as_ref(), tx, &input)
-                    .await
-                    .map_err(|error| {
-                        anyhow::anyhow!("DingTalk task preparation failed: {error:?}")
-                    })?;
+                let setup = session::setup_chat_session(
+                    self.state.requests.task_store.as_ref(),
+                    tx,
+                    &input,
+                )
+                .await
+                .map_err(|error| anyhow::anyhow!("DingTalk task preparation failed: {error:?}"))?;
                 media::link(
-                    self.state,
+                    &self.state.requests.task_store,
                     tx,
                     message.user_id(),
                     &setup,

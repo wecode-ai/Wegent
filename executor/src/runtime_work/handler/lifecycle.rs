@@ -11,7 +11,27 @@ use crate::runtime_work::{
 use crate::runtime_work::lifecycle::*;
 use wegent_protocol::chat_errors::error_info;
 
-fn clear_preparation_failure(link: &mut RuntimeTaskLink) {
+// Only accepted native boundaries can retire recommendations. Reprojecting a
+// snapshot, entering the queue or recovering the same turn must not change them.
+fn project_native_turn(link: &mut RuntimeTaskLink, state: &NativeExecutionState) {
+    if link.status == "archived" {
+        return;
+    }
+    if let (Some(turn), Some(supervisor)) = (&state.latest_turn_id, &mut link.supervisor) {
+        let previous = link
+            .execution_state
+            .as_ref()
+            .filter(|prior| prior.epoch == state.epoch)
+            .and_then(|prior| prior.latest_turn_id.as_deref())
+            .or_else(|| link.runtime_handle["lastTurnId"].as_str());
+        if Some(turn.as_str()) != previous {
+            supervisor.supersede_pending();
+        }
+    }
+    project_native_execution(link, state);
+}
+
+pub(super) fn clear_preparation_failure(link: &mut RuntimeTaskLink) {
     if let Some(handle) = link.runtime_handle.as_object_mut() {
         if handle.remove("startupFailure").is_some() {
             handle.remove("lastError");
@@ -64,17 +84,21 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn native_task_holds_capacity(&self, task_id: &str) -> bool {
         self.store
-            .read_task(task_id, |link| {
-                link.runtime == "codex"
-                    && native_execution_state(link).is_some_and(|state| {
-                        state.process_generation.is_some()
-                            && state.phase != NativeExecutionPhase::Idle
-                            && !state.awaits_admission()
-                    })
-            })
+            .read_task(task_id, native_task_holds_capacity_for_link)
             .unwrap_or(false)
     }
+}
 
+pub(super) fn native_task_holds_capacity_for_link(link: &RuntimeTaskLink) -> bool {
+    link.runtime == "codex"
+        && native_execution_state(link).is_some_and(|state| {
+            state.process_generation.is_some()
+                && state.phase != NativeExecutionPhase::Idle
+                && !state.awaits_admission()
+        })
+}
+
+impl RuntimeWorkRpcHandler {
     pub(super) fn release_settled_native_capacity(
         &self,
         task_id: &str,
@@ -181,7 +205,7 @@ impl RuntimeWorkRpcHandler {
             state.revision = next_runtime_event_sequence().to_string();
             state.updated_at = now_ms();
             clear_preparation_failure(link);
-            project_native_execution(link, &state);
+            project_native_turn(link, &state);
             changed = true;
         });
         if let Some(link) = link.filter(|_| changed) {
@@ -594,7 +618,7 @@ impl RuntimeWorkRpcHandler {
                 link.goal_execution_status = Some("running".to_owned());
                 goal_recovered = true;
             }
-            project_native_execution(link, &state);
+            project_native_turn(link, &state);
             if let (Some(thread), Some(outcome)) = (thread_id.as_deref(), state.outcome.as_deref())
             {
                 super::stand_in_subagents::record_native_child_parent_outcome(
@@ -615,7 +639,10 @@ impl RuntimeWorkRpcHandler {
         let Some(link) = updated.filter(|_| changed) else {
             return;
         };
-        if !started && link.runtime_handle["portableInitialCodexTurn"].is_object() {
+        if !started
+            && link.active_segment_id.is_none()
+            && link.runtime_handle["portableInitialCodexTurn"].is_object()
+        {
             log_executor_event(
                 "codex portable terminal admission",
                 &[
@@ -627,6 +654,23 @@ impl RuntimeWorkRpcHandler {
         if goal_recovered {
             self.persist_active_goal_thread(task_id);
         }
+        // Capture the exact turn before publishing idle permits the next admission.
+        let terminal_snapshot = (owned_turn && result.is_some()).then(|| {
+            let delivery = link.thread_id.as_ref().and_then(|thread| {
+                let mut routing = self
+                    .thread_event_routing
+                    .lock()
+                    .expect("thread event routing lock");
+                let route = routing.routes.get_mut(thread)?;
+                if route.nested || route.local_task_id != task_id {
+                    return None;
+                }
+                route
+                    .chat_delivery
+                    .take_if(|delivery| delivery.matches(&turn_id))
+            });
+            (link.clone(), delivery)
+        });
         if let Some(execution_id) = settling_execution_id.filter(|_| {
             native_execution_state(&link).is_some_and(|state| {
                 state.phase == NativeExecutionPhase::Idle
@@ -635,12 +679,40 @@ impl RuntimeWorkRpcHandler {
         }) {
             self.mark_active_local_execution_native_turn_settled(task_id, execution_id);
         }
-        let terminal_snapshot = (owned_turn && result.is_some()).then(|| link.clone());
+        if owned_turn
+            && settling_execution_id.is_some()
+            && request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                == Some(&Value::Bool(true))
+        {
+            if let Some(completed) = result.as_ref().filter(|turn| {
+                matches!(
+                    turn.outcome,
+                    ExecutionOutcome::Completed { .. }
+                        | ExecutionOutcome::WaitingForUserInput { .. }
+                ) && !turn.thread_id.trim().is_empty()
+            }) {
+                if !self.settle_codex_handoff(task_id, request, Some(&completed.thread_id)) {
+                    // The terminal receipt reports the persistence failure. Release
+                    // native capacity without publishing or syncing a successful reply.
+                    if let Some(state) = native_execution_state(&link) {
+                        self.release_settled_native_capacity(task_id, &state);
+                    }
+                    return;
+                }
+            }
+        }
         self.publish_native_execution(task_id, request, link);
-        if let (Some(result), Some(snapshot)) = (result, terminal_snapshot) {
+        if let (Some(result), Some((snapshot, delivery))) = (result, terminal_snapshot) {
             self.persist_portable_codex_completion(&snapshot, &turn_id, &result);
             let event_request = self.request_for_codex_event(task_id, request, Some(&turn_id));
-            self.publish_native_turn_result(task_id, &event_request, &turn_id, snapshot, result);
+            self.publish_native_turn_result(
+                task_id,
+                &event_request,
+                &turn_id,
+                snapshot,
+                result,
+                delivery,
+            );
         }
     }
 
@@ -651,6 +723,7 @@ impl RuntimeWorkRpcHandler {
         turn_id: &str,
         snapshot: RuntimeTaskLink,
         result: crate::agents::CodexAppServerTurn,
+        delivery: Option<crate::plugin_account_auth::broker::chat::Delivery>,
     ) {
         let mut data = json!({"turnId": turn_id, "itemId": result.response_item_id,
             "startedAt": result.started_at_ms, "completedAt": result.completed_at_ms,
@@ -681,10 +754,14 @@ impl RuntimeWorkRpcHandler {
             }
             _ => return,
         };
+        if let Some(delivery) = delivery {
+            delivery.finish(turn_id, event, &mut data);
+        }
         data["task"] = self.local_task_json_with_permissions(snapshot);
-        emit_response_event(
+        crate::runtime_work::events::broadcast_shell_response_event(
             &self.event_tx,
             &self.device_id,
+            "codex",
             event,
             task_id,
             request,
@@ -753,6 +830,14 @@ impl RuntimeWorkRpcHandler {
         let Some(state) = native_execution_state(&link) else {
             return;
         };
+        if state.outcome.is_some()
+            && crate::runtime_work::store::issue_publications::has_pending(
+                &link,
+                crate::runtime_work::store::issue_publications::PUBLIC_REPLIES,
+            )
+        {
+            self.sync_public_issue_replies(task_id);
+        }
         self.release_settled_native_capacity(task_id, &state);
         self.project_runtime_link_status_now(&link);
         if state.phase == NativeExecutionPhase::Idle {
@@ -818,7 +903,7 @@ mod publication_tests {
                 }]
             }),
         );
-        handler.publish_native_turn_result("task", &request, "turn", snapshot, result);
+        handler.publish_native_turn_result("task", &request, "turn", snapshot, result, None);
         let event = receiver.try_recv().unwrap();
         assert_eq!(event["payload"]["subtaskId"], "turn");
         assert_eq!(

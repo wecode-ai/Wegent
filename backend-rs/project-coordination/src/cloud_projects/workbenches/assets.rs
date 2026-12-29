@@ -87,7 +87,6 @@ fn asset_query() -> &'static str {
         let access=include_str!("../collaboration_access.sql")
           .replace("{columns}", "loop_items.id")
           .replace("{parent_filter}"," AND resource_id=(SELECT project_id FROM active_release)")
-          .replace("{membership_filter}"," AND ((resource_type='CloudProject' AND resource_id=(SELECT project_id FROM active_release)) OR (resource_type='Workspace' AND resource_id IN (SELECT workspace_id FROM parents)))")
           .replace("{candidate_filter}"," AND loop_items.id=(SELECT CAST(project_id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_bin FROM active_release)")
           .replace("'{user_id}'","(SELECT CAST(user_id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci FROM active_release)")
           .replace("{user_id}","(SELECT user_id FROM active_release)")

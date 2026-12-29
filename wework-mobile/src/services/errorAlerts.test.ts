@@ -3,7 +3,7 @@ import { Alert, Platform } from 'react-native'
 import type { AlertButton } from 'react-native'
 
 vi.mock('react-native', () => ({ Alert: { alert: vi.fn() }, Platform: { OS: 'ios' } }))
-const clipboard = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
+const clipboard = vi.hoisted(() => vi.fn().mockResolvedValue(true))
 vi.mock('expo-clipboard', () => ({ setStringAsync: clipboard }))
 const buttons = () => vi.mocked(Alert.alert).mock.calls.at(-1)![2]!
 const button = (text: string): AlertButton => buttons().find(button => button.text === text)!
@@ -113,6 +113,16 @@ describe('native error alerts', () => {
     await vi.waitFor(() => expect(Alert.alert).toHaveBeenCalledTimes(2))
     expect(retry).toHaveBeenCalledOnce()
     expect(vi.mocked(Alert.alert).mock.calls[1]![0]).toBe('访问权限不足')
+  })
+
+  it('allows copying a short follow-up rejection and reports a refused clipboard write', async () => {
+    const { showErrorAlert } = await import('./errorAlerts')
+    clipboard.mockResolvedValueOnce(false)
+    showErrorAlert('当前回复已结束', { title: '发送失败', copyMessage: true })
+    button('复制详情').onPress?.()
+    await vi.waitFor(() => expect(Alert.alert).toHaveBeenCalledTimes(2))
+    expect(clipboard).toHaveBeenCalledWith('当前回复已结束')
+    expect(vi.mocked(Alert.alert).mock.calls[1]![0]).toBe('无法复制错误详情')
   })
 
   it('copies only redacted diagnostic details on explicit request', async () => {

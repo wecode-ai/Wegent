@@ -165,3 +165,44 @@ fn agent_project_agreements_use_session_routes() {
         .fold(0, |bits, (_, v)| bits | v);
     assert_eq!(bits, (1 << 1) | (1 << 5));
 }
+
+#[test]
+fn project_aliases_are_registered_with_the_same_methods() {
+    const GET: u16 = 1 << 1;
+    const PATCH: u16 = 1 << 4;
+    const POST: u16 = 1 << 5;
+    let mut routes = wegent_project_coordination::registered_routes();
+    routes.extend(
+        brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
+            .into_iter()
+            .flat_map(|entry| (entry.0.routes)())
+            .map(|route| (route.path, route.methods)),
+    );
+    for (method, suffix) in [
+        (POST, ""),
+        (GET, "/:project_id/board-snapshot"),
+        (GET, "/:project_id/chat-agents"),
+        (GET, "/:project_id/delivery-files"),
+        (GET, "/:project_id/files"),
+        (GET, "/:project_id/task-attachments"),
+        (GET, "/files/:file_id/access"),
+        (PATCH, "/:project_id"),
+        (PATCH, "/:project_id/chat-agents/:agent_id"),
+        (POST, "/:project_id/chat-agents"),
+        (POST, "/:project_id/execution-environments"),
+        (POST, "/:project_id/loop-items/:item_id/assign"),
+        (POST, "/:project_id/members"),
+    ] {
+        for prefix in ["/api/v1/projects", "/api/v1/cloud-projects"] {
+            let path = format!("{prefix}{suffix}");
+            assert_eq!(
+                routes
+                    .iter()
+                    .filter(|(candidate, methods)| *candidate == path && methods & method != 0)
+                    .count(),
+                1,
+                "{path} method {method}"
+            );
+        }
+    }
+}

@@ -206,7 +206,7 @@ impl BridgeHost for UnavailableHost {
         panic!("scripted bridge already holds a subscription")
     }
 
-    async fn settle_device_admission_failure(&self, _: &ExecutionRequest, _: &str) -> bool {
+    async fn settle_device_admission_failure(&self, _: DeviceAdmissionFailure<'_>) -> bool {
         false
     }
 
@@ -241,23 +241,26 @@ async fn image_stream_uses_the_runtime_request_and_forwards_image_blocks() {
         ..ExecutionRequest::default()
     };
     let input = BridgeInput {
-        model_string: "image-agent",
-        previous_response_id: None,
+        response: ResponseObject::in_progress(
+            TEST_TASK_ID,
+            TEST_CREATED_AT,
+            "image-agent",
+            None,
+            None,
+        ),
         request_id: "test",
-        created_at: TEST_CREATED_AT,
         target_url: Some(&url),
     };
-    let mut bridge = Bridge::new(
-        Box::new(UnavailableHost),
-        None,
-        &request,
-        &input,
-        Mode::ChatShell,
-    )
-    .unwrap();
-    assert_eq!(bridge.url, url);
-    assert_eq!(bridge.body["subtask_id"], TEST_SUBTASK_ID);
-    assert_eq!(bridge.body["model_config"]["protocol"], "gpt-image");
+    let mut bridge = Bridge::chat_shell(Box::new(UnavailableHost), None, &request, input).unwrap();
+    let Mode::ChatShell {
+        url: target, body, ..
+    } = &bridge.mode
+    else {
+        panic!("image streams require a Chat Shell request");
+    };
+    assert_eq!(target, &url);
+    assert_eq!(body["subtask_id"], TEST_SUBTASK_ID);
+    assert_eq!(body["model_config"]["protocol"], "gpt-image");
 
     let event = json!({
         "type": "chunk",
@@ -289,22 +292,18 @@ async fn image_stream_uses_the_runtime_request_and_forwards_image_blocks() {
 fn callback_bridge(payloads: Vec<Vec<u8>>) -> (Bridge, std::sync::Arc<std::sync::Mutex<bool>>) {
     let (subscription, connected) =
         super::super::callback_source::test_support::scripted_source(payloads);
-    let mut queue = VecDeque::new();
-    for event in framing_events(TEST_TASK_ID, TEST_CREATED_AT, "test-model", None) {
-        queue.push_back(event);
-    }
+    let response =
+        ResponseObject::in_progress(TEST_TASK_ID, TEST_CREATED_AT, "test-model", None, None);
+    let queue = framing_events(&response).into();
     let mut poll = tokio::time::interval(CANCEL_POLL_INTERVAL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let bridge = Bridge {
         host: Box::new(UnavailableHost),
-        http: HttpClient::builder().build().expect("client"),
-        url: String::new(),
-        body: Value::Null,
-        image_stream: false,
         request_id: "test".to_string(),
         task_id: TEST_TASK_ID,
         subtask_id: TEST_SUBTASK_ID,
         message_id: Some(2),
+        user_id: 7,
         redis: None,
         emitter: None,
         cancel_key: "chat:cancel:test".to_string(),
@@ -318,12 +317,7 @@ fn callback_bridge(payloads: Vec<Vec<u8>>) -> (Bridge, std::sync::Arc<std::sync:
         frames: SseFrames::default(),
         poll,
         queue,
-        state: ResponseState::new(
-            format!("resp_{TEST_TASK_ID}"),
-            "test-model".to_string(),
-            TEST_CREATED_AT,
-            None,
-        ),
+        state: ResponseState::new(response),
         tool_states: HashMap::new(),
         device_text: DeviceTextOffsets::default(),
         registered: false,

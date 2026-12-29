@@ -18,17 +18,21 @@ mod git_info;
 mod request;
 
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use serde_json::Value;
 use wegent_backend_persistence::sql_support::quote_sql_literal;
+use wegent_identity::user_reader::UserByIdReader;
 
 use crate::auth::{SessionUser, UserRow};
 use crate::http_compat::FastApiError;
 use crate::json_compat::python_json_value;
-use crate::state::AppState;
+use crate::state::{DefaultDeviceNotifier, ProfileUpdates};
+use crate::user_profile::UserViewExtension;
 use crate::user_reader::USER_ENTITY_BY_ID_QUERY;
 use crate::users_me::{UserView, current_user_response, stored_git_info};
 use request::UserUpdate;
+use std::sync::Arc;
 
 /// `shared.utils.crypto`-backed `security.get_password_hash` cost
 /// (`passlib` `CryptContext(schemes=["bcrypt"])` default).
@@ -65,7 +69,9 @@ fn remaining_tokens(
 
 #[brz_http_server::delete("/api/users/me/git-token/*git_domain")]
 async fn delete_git_token(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
+    #[inject(user_profile)] user_profile: &Arc<dyn crate::user_profile::UserViewExtension>,
     #[auth] user: SessionUser,
     git_domain: &str,
     query: brz_http_server::Query<DeleteGitTokenQuery>,
@@ -79,20 +85,21 @@ async fn delete_git_token(
     });
     let bad_request = |message| FastApiError::detail(StatusCode::BAD_REQUEST, message);
     flush_user(
-        state,
+        mysql,
+        user_reader,
         user.id,
         &user.user_name,
         step2_plan(true, changes.as_slice()),
     )
     .await
     .map_err(bad_request)?;
-    let refreshed = read_user(state, user.id)
+    let refreshed = read_user(mysql, user.id)
         .await
         .map_err(bad_request)?
         .into_user_row();
     Ok(current_user_response(
         &refreshed,
-        state.user_profile.current_user_ext(&refreshed),
+        user_profile.current_user_ext(&refreshed),
         stored_git_info(&refreshed),
     ))
 }
@@ -118,21 +125,41 @@ fn delete_token_prefers_id_and_falls_back_to_all_domain_matches() {
     );
 }
 
-/// `PUT /api/users/me`: the update free function, injecting the
-/// process-lifetime application state.
+struct PreferenceUpdate<'a> {
+    profile: &'a dyn UserViewExtension,
+    notifier: &'a Arc<dyn DefaultDeviceNotifier>,
+}
+
+/// `PUT /api/users/me`.
 #[brz_http_server::put("/api/users/me")]
 async fn update_current_user_route(
-    #[inject(state)] state: &AppState,
+    #[inject(updates)] updates: &ProfileUpdates,
+    #[inject(user_profile)] profile: &Arc<dyn UserViewExtension>,
+    #[inject(device_notifier)] notifier: &Arc<dyn DefaultDeviceNotifier>,
     #[auth] user: SessionUser,
     body: Value,
 ) -> Result<UserView, FastApiError> {
-    update_current_user(state, user.0, body).await
+    let update = UserUpdate::decode_with(body, profile.as_ref())?;
+    let preferences = PreferenceUpdate {
+        profile: profile.as_ref(),
+        notifier,
+    };
+    // The endpoint wraps `update_current_user` + `_build_user_response` in a
+    // `try/except Exception` that re-raises `HTTPException(400, str(error))`.
+    let refreshed = apply_update(updates, &user.0, &update, Some(preferences))
+        .await
+        .map_err(|detail| FastApiError::detail(StatusCode::BAD_REQUEST, detail))?;
+    Ok(current_user_response(
+        &refreshed,
+        profile.current_user_ext(&refreshed),
+        stored_git_info(&refreshed),
+    ))
 }
 
 /// Update a login's repository accounts with the same provider validation,
 /// credential persistence and account cache invalidation as a profile edit.
 pub async fn update_git_accounts(
-    state: &AppState,
+    updates: &ProfileUpdates,
     user: &UserRow,
     entries: Vec<serde_json::Map<String, Value>>,
 ) -> Result<(), String> {
@@ -140,26 +167,7 @@ pub async fn update_git_accounts(
         git_info: Some(entries),
         ..Default::default()
     };
-    apply_update(state, user, &update).await.map(|_| ())
-}
-
-/// Handler body for `PUT /api/users/me`.
-async fn update_current_user(
-    state: &AppState,
-    user: UserRow,
-    body: Value,
-) -> Result<UserView, FastApiError> {
-    let update = UserUpdate::decode_with(body, state.user_profile.as_ref())?;
-    // The endpoint wraps `update_current_user` + `_build_user_response` in a
-    // `try/except Exception` that re-raises `HTTPException(400, str(error))`.
-    let refreshed = apply_update(state, &user, &update)
-        .await
-        .map_err(|detail| FastApiError::detail(StatusCode::BAD_REQUEST, detail))?;
-    Ok(current_user_response(
-        &refreshed,
-        state.user_profile.current_user_ext(&refreshed),
-        stored_git_info(&refreshed),
-    ))
+    apply_update(updates, user, &update, None).await.map(|_| ())
 }
 
 /// One changed `users` column in table order, holding the value the source
@@ -197,17 +205,18 @@ fn step2_plan(dirty: bool, changes: &[Change]) -> Step2Plan<'_> {
 /// single `UPDATE`, invalidate the user cache, commit and refresh. The returned
 /// `Err` is the source exception message.
 async fn apply_update(
-    state: &AppState,
+    updates: &ProfileUpdates,
     user: &UserRow,
     update: &UserUpdate,
+    preferences: Option<PreferenceUpdate<'_>>,
 ) -> Result<UserRow, String> {
     if let Some(incoming) = update.git_info.as_deref()
-        && state.user_git_info_mask.prevalidate(incoming)?
+        && updates.user_git_info_mask.prevalidate(incoming)?
     {
-        let validated = git_info::validate_entries(&state.git_http, incoming).await?;
-        state
+        let validated = git_info::validate_entries(&updates.git_http, incoming).await?;
+        updates
             .user_git_info_mask
-            .save_validated(&state.git_http, incoming, &validated)
+            .save_validated(&updates.git_http, incoming, &validated)
             .await?;
     }
     let mut new_user_name: Option<String> = None;
@@ -215,7 +224,7 @@ async fn apply_update(
     let mut new_git_info: Option<Vec<Value>> = None;
     let mut new_hash: Option<String> = None;
     let mut new_preferences: Option<String> = None;
-    let mut target_change: Option<String> = None;
+    let mut target_change = None;
     // Every source `if obj_in.<field>:` block assigns the ORM attribute, which
     // marks the row dirty. The `after_update` listener then invalidates the
     // cache during flush even when SQLAlchemy emits no `UPDATE` because each
@@ -224,7 +233,7 @@ async fn apply_update(
 
     // `if obj_in.user_name:` — uniqueness against the deployment reader.
     if let Some(name) = update.user_name.as_deref().filter(|name| !name.is_empty()) {
-        if let Some(existing) = state
+        if let Some(existing) = updates
             .user_reader
             .get_by_name(name)
             .await
@@ -246,7 +255,7 @@ async fn apply_update(
     // `if obj_in.git_info is not None:` — validate and merge the credentials.
     if let Some(incoming) = update.git_info.as_deref() {
         let existing = user.git_info.0.to_value();
-        let merged = git_info::merge(&state.git_http, &existing, incoming).await?;
+        let merged = git_info::merge(&updates.git_http, &existing, incoming).await?;
         // `if user.email is None or user.email == ""`.
         let current_email = new_email.clone().or_else(|| user.email.clone());
         if current_email.as_deref().is_none_or(str::is_empty)
@@ -257,7 +266,9 @@ async fn apply_update(
         {
             new_email = Some(email.to_string());
         }
-        new_git_info = Some(merged);
+        if existing.as_array() != Some(&merged) {
+            new_git_info = Some(merged);
+        }
         dirty = true;
     }
 
@@ -272,10 +283,12 @@ async fn apply_update(
     }
 
     // `if obj_in.preferences is not None:` — merge the exclude_unset document.
-    if let Some(dump) = update.preferences_dump(state.user_profile.as_ref()) {
-        let (document, changed_target) = merge_preferences(&user.preferences, &dump)?;
+    if let Some(PreferenceUpdate { profile, notifier }) = preferences
+        && let Some(fields) = update.preferences_dump(profile)
+    {
+        let (document, changed_target) = merge_preferences(&user.preferences, fields)?;
         new_preferences = Some(document);
-        target_change = changed_target;
+        target_change = changed_target.map(|target| (target, Arc::clone(notifier)));
         dirty = true;
     }
 
@@ -305,9 +318,7 @@ async fn apply_update(
             value: email,
         });
     }
-    if let Some(git_info) =
-        new_git_info.filter(|merged| Value::Array(merged.clone()) != user.git_info.0.to_value())
-    {
+    if let Some(git_info) = new_git_info {
         changes.push(Change {
             column: "git_info",
             value: python_json_value(&Value::Array(git_info)),
@@ -321,15 +332,21 @@ async fn apply_update(
     }
 
     let plan = step2_plan(dirty, &changes);
-    flush_user(state, user.id, &cache_name, plan).await?;
+    flush_user(
+        &updates.mysql,
+        &updates.user_reader,
+        user.id,
+        &cache_name,
+        plan,
+    )
+    .await?;
 
     // `db.refresh(user)`: re-read the row after the commit.
-    let mut refreshed = read_user(state, user.id).await?;
+    let mut refreshed = read_user(&updates.mysql, user.id).await?;
 
     // Source detaches this after the first refresh, before the optional
     // deployment-specific masking commit. Keep the originating request context.
-    if let Some(target) = target_change {
-        let notifier = std::sync::Arc::clone(&state.device_notifier);
+    if let Some((target, notifier)) = target_change {
         let user_id = user.id;
         tokio::spawn(async move {
             notifier.changed(user_id, &target).await;
@@ -340,12 +357,20 @@ async fn apply_update(
     // refreshed `git_info` and commits it a second time whenever the masked
     // document is not `None`. The source wraps it in `try/except Exception:
     // pass`, so a failed second write keeps the pre-mask row.
-    if let Some(masked) = state
+    if let Some(masked) = updates
         .user_git_info_mask
         .masked_git_info(&refreshed.git_info.0.to_value())
         .await
     {
-        match write_masked_git_info(state, user.id, &cache_name, masked).await {
+        match write_masked_git_info(
+            &updates.mysql,
+            &updates.user_reader,
+            user.id,
+            &cache_name,
+            masked,
+        )
+        .await
+        {
             Ok(row) => refreshed = row,
             Err(error) => {
                 tracing::warn!(%error, user_id = user.id, "git_info masking write failed");
@@ -358,9 +383,12 @@ async fn apply_update(
 
 /// `userReader.invalidate_user_cache` (`UserService` `_on_change`): the
 /// `user:v2:data:{id}` and `user:v2:idx:name:{name}` deletion.
-async fn invalidate_user_cache(state: &AppState, id: i32, cache_name: &str) -> Result<(), String> {
-    state
-        .user_reader
+async fn invalidate_user_cache(
+    user_reader: &Arc<dyn UserByIdReader>,
+    id: i32,
+    cache_name: &str,
+) -> Result<(), String> {
+    user_reader
         .invalidate_user_cache(i64::from(id), cache_name)
         .await
         .map_err(|error| error.to_string())
@@ -368,9 +396,8 @@ async fn invalidate_user_cache(state: &AppState, id: i32, cache_name: &str) -> R
 
 /// `db.get(User, id)`: the refreshed response row with the unlabeled column
 /// projection, as one text `COM_QUERY` with the primary key inlined.
-async fn read_user(state: &AppState, id: i32) -> Result<UserEntityRow, String> {
-    let row: Option<UserEntityRow> = state
-        .mysql
+async fn read_user(mysql: &MysqlService, id: i32) -> Result<UserEntityRow, String> {
+    let row: Option<UserEntityRow> = mysql
         .fetch_optional(user_by_id_text_query(id), ())
         .await
         .map_err(|error| error.to_string())?;
@@ -378,8 +405,8 @@ async fn read_user(state: &AppState, id: i32) -> Result<UserEntityRow, String> {
 }
 
 /// Refresh a committed user directly from MySQL, bypassing cached lookups.
-pub(crate) async fn refresh_user_row(state: &AppState, id: i32) -> Result<UserRow, String> {
-    read_user(state, id).await.map(UserEntityRow::into_user_row)
+pub(crate) async fn refresh_user_row(mysql: &MysqlService, id: i32) -> Result<UserRow, String> {
+    read_user(mysql, id).await.map(UserEntityRow::into_user_row)
 }
 
 /// The source's PyMySQL driver renders `db.refresh(user)` as a single text
@@ -394,7 +421,8 @@ fn user_by_id_text_query(id: i32) -> String {
 /// git_info=…, updated_at=now()`, cache invalidation, `COMMIT`, then
 /// `db.refresh`.
 async fn write_masked_git_info(
-    state: &AppState,
+    mysql: &MysqlService,
+    user_reader: &Arc<dyn UserByIdReader>,
     id: i32,
     cache_name: &str,
     masked: Value,
@@ -404,13 +432,14 @@ async fn write_masked_git_info(
         value: python_json_value(&masked),
     };
     flush_user(
-        state,
+        mysql,
+        user_reader,
         id,
         cache_name,
         step2_plan(true, std::slice::from_ref(&change)),
     )
     .await?;
-    read_user(state, id).await
+    read_user(mysql, id).await
 }
 
 /// `security.get_password_hash`: `passlib` bcrypt hashing, bounded on the
@@ -426,7 +455,8 @@ async fn hash_credential(credential: String) -> Result<String, String> {
 /// the changed columns, in table order, as one text `COM_QUERY` with the values
 /// inlined the way the source's PyMySQL driver renders them.
 async fn flush_user(
-    state: &AppState,
+    mysql: &MysqlService,
+    user_reader: &Arc<dyn UserByIdReader>,
     id: i32,
     cache_name: &str,
     plan: Step2Plan<'_>,
@@ -434,15 +464,14 @@ async fn flush_user(
     if !plan.commit {
         return Ok(());
     }
-    state
-        .mysql
+    mysql
         .with_transaction(async |tx| {
             if let Some(changes) = plan.update {
                 tx.execute(update_statement(id, changes).as_str(), ())
                     .await?;
             }
             if plan.invalidate {
-                invalidate_user_cache(state, id, cache_name)
+                invalidate_user_cache(user_reader, id, cache_name)
                     .await
                     .map_err(|reason| brz_mysql::MysqlError::InvalidQuery { reason })?;
             }
@@ -475,10 +504,9 @@ fn update_statement(id: i32, changes: &[Change]) -> String {
 /// changed it.
 fn merge_preferences(
     stored: &str,
-    dump: &serde_json::Map<String, Value>,
+    incoming: serde_json::Map<String, Value>,
 ) -> Result<(String, Option<String>), String> {
     let existing = parse_stored_preferences(stored)?;
-    let incoming = dump.clone();
     let old_target = existing.get("default_execution_target").cloned();
     let new_target = incoming.get("default_execution_target").cloned();
     let mut merged = existing;
@@ -563,7 +591,7 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
-        let (document, target) = merge_preferences(stored, &dump).unwrap();
+        let (document, target) = merge_preferences(stored, dump).unwrap();
         assert_eq!(
             document,
             r#"{"keep": 1, "wework_new_chat_model_selection": {"modelName": "\u516c\u7f51", "modelType": "public"}, "tail": true}"#
@@ -606,7 +634,7 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
-        let (document, target) = merge_preferences(&stored, &dump).unwrap();
+        let (document, target) = merge_preferences(&stored, dump).unwrap();
         assert_eq!(
             document, stored,
             "an unchanged merge must render byte-identical to the stored row"
@@ -653,7 +681,7 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
-        let (document, _) = merge_preferences(stored, &dump).unwrap();
+        let (document, _) = merge_preferences(stored, dump).unwrap();
         assert_eq!(
             document,
             r#"{"employee_id": "1", "send_key": "cmd_enter", "wework_project_execution_mode": "git_worktree"}"#
@@ -669,14 +697,14 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
-        let (_, target) = merge_preferences(stored, &dump).unwrap();
+        let (_, target) = merge_preferences(stored, dump).unwrap();
         assert_eq!(target.as_deref(), Some("device-9"));
 
         let unchanged = json!({"default_execution_target": "cloud"})
             .as_object()
             .unwrap()
             .clone();
-        assert_eq!(merge_preferences(stored, &unchanged).unwrap().1, None);
+        assert_eq!(merge_preferences(stored, unchanged).unwrap().1, None);
     }
 
     /// An empty stored document is `{}`; a non-object document is the source's

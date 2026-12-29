@@ -3,12 +3,32 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Select before creating an Issue. Persist the event in the Issue transaction.
-use super::{AppState, FastApiError, Input, StatusCode, Value, json};
+use super::{FastApiError, Input, StatusCode, Value, json};
+use crate::background_jobs::project::AutomationGateway;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
 use wegent_project_coordination::project_store::{self as store, LIVE, TASK_RULE_PATH};
 use wegent_project_scheduler::AutomationEvent;
 
 use wegent_storage::s3_signing::hex_sha256;
+
+impl super::Created {
+    pub(super) fn id(&self) -> Result<&str, FastApiError> {
+        match self {
+            Self::Local(saved) => Ok(&saved.item.id),
+            Self::External(value, ..) => value["id"].as_str().ok_or_else(FastApiError::internal),
+        }
+    }
+    pub(super) fn event_payload(&self) -> Value {
+        match self {
+            Self::Local(saved) => {
+                wegent_project_coordination::loop_tasks::item_response::creation_event_payload(
+                    &saved.item,
+                )
+            }
+            Self::External(value, ..) => value.clone(),
+        }
+    }
+}
 
 #[derive(Debug, FromMysqlRow)]
 struct Candidate {
@@ -48,6 +68,7 @@ fn choose(
     Ok(rules.pop())
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Selection {
     pub(super) id: String,
     pub(super) subscription_id: Option<String>,
@@ -55,7 +76,9 @@ pub(super) struct Selection {
     pub(super) feedback: Option<Feedback>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) enum Feedback {
+    Submission,
     SourceRevision(String),
     Receipt(String),
 }
@@ -267,7 +290,7 @@ pub(crate) async fn create_missing_hook(
     }))
 }
 
-pub(super) fn public_id(hook: &str, issue: &str) -> String {
+pub(crate) fn public_id(hook: &str, issue: &str) -> String {
     hex_sha256(json!(["task.created", hook, issue]).to_string().as_bytes())[..36].to_string()
 }
 
@@ -325,7 +348,9 @@ pub(super) async fn enqueue(
             metadata["feedback_handoff_revision"] = json!(revision)
         }
         // Recovery must also pick up the destination when its wake-up is lost.
-        Some(Feedback::Receipt(_)) => metadata["native_dispatch"] = json!(true),
+        Some(Feedback::Receipt(_) | Feedback::Submission) => {
+            metadata["native_dispatch"] = json!(true)
+        }
         None => {}
     }
     // A legacy consumer does not know the creation provider or local alias.
@@ -344,9 +369,9 @@ pub(super) async fn enqueue(
     Ok(Some(id))
 }
 
-pub(super) async fn dispatch(state: &AppState, event: Option<String>) {
+pub(super) async fn dispatch(automation: &AutomationGateway, event: Option<String>) {
     if let Some(id) = event
-        && let Err(error) = state.process_issue_automation(&id).await
+        && let Err(error) = automation.process_issue_automation(&id).await
     {
         tracing::error!(%id,%error,"Issue automation dispatch failed after creation");
     }

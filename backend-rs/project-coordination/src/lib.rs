@@ -28,6 +28,7 @@ pub mod loop_item_pages;
 mod loop_items;
 pub mod loop_node_storage;
 pub mod loop_tasks;
+mod polling_provider;
 pub mod project_authority;
 pub mod project_change_requests;
 pub mod project_chat_message;
@@ -39,6 +40,7 @@ pub mod project_profile;
 pub mod project_routing_diagnostics;
 pub mod project_runner_recovery;
 pub mod project_store;
+pub use polling_provider::polling_provider_token;
 
 pub mod cloud_files;
 mod cloud_project_automations;
@@ -174,16 +176,6 @@ pub fn routes(
     brz_http_server::handlers!(state, mysql, attachment_http; group = project_coordination)
 }
 
-/// Registered paths and method bits used by the gateway ownership tests.
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_project_coordination::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_project_coordination);
 
 use wegent_http_compat::validation::query_bool;

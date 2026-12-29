@@ -143,6 +143,28 @@ test('diagnostics rejects a report without the reviewed destination binding', as
   expect(collect).toHaveBeenCalledWith({ action: 'submit-feedback-report', ...target, ...report })
 })
 
+test('offers feedback only while a usable destination is confirmed', async () => {
+  const { channel, request } = setup()
+  const changes: (boolean | null)[] = []
+  const stop = channel.watchAvailability(available => changes.push(available))
+  expect(changes).toEqual([])
+  await channel.destination()
+  expect(request).toHaveBeenCalledTimes(1)
+  request.mockResolvedValueOnce(new Response(null, { status: 403 }))
+  await channel.destination()
+  request.mockResolvedValueOnce(Response.json({ state: 'unconfigured' }))
+  await channel.destination()
+  request.mockResolvedValueOnce(
+    Response.json({ state: 'configured', project_id: '42', accepts_bundle: false })
+  )
+  await channel.destination()
+  expect(changes).toEqual([true, null, null, false])
+  stop()
+  request.mockResolvedValueOnce(Response.json({ state: 'configured', project_id: '42' }))
+  await channel.destination()
+  expect(changes).toHaveLength(4)
+})
+
 test('coalesces concurrent checks but never caches a previous grant or denial', async () => {
   const { channel, request } = setup()
   const [first, second] = await Promise.all([channel.destination(), channel.destination()])

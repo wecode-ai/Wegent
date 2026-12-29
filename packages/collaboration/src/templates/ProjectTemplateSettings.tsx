@@ -13,7 +13,7 @@ import { templateFailureMessage, templateMessages } from './messages'
 import { TemplateDialog } from './TemplateDialog'
 import { CollaborationTemplatePage } from './CollaborationTemplatePage'
 import { ProjectTemplateApplyDialog } from './ProjectTemplateApplyDialog'
-import { TemplateSaveDialog } from './TemplateSaveDialog'
+import { TemplateSaveDialog, TemplateSaveResult } from './TemplateSaveDialog'
 import type { CollaborationTemplate } from './types'
 import { readTemplateAgents } from './agents'
 import { ProjectSettingsPage } from '../project-manage/ProjectSettingsPage'
@@ -63,6 +63,7 @@ export function ProjectTemplateSettings({
   const [failure, setFailure] = useState<{ error: unknown } | null>(null)
   const [choosing, setChoosing] = useState(false)
   const [selected, setSelected] = useState<CollaborationTemplate | null>(null)
+  const [savedIdentity, setSavedIdentity] = useState<string>()
   const [saving, setSaving] = useState<CollaborationTemplate | null>(null)
   const [selectionScope, setSelectionScope] = useState(resource)
   if (selectionScope !== resource) {
@@ -72,6 +73,7 @@ export function ProjectTemplateSettings({
     setChoosing(false)
     setSelected(null)
     setSaving(null)
+    setSavedIdentity(undefined)
   }
   const groups = state.data?.groups ?? []
   const configurationProject = state.data?.project ?? project
@@ -138,7 +140,12 @@ export function ProjectTemplateSettings({
       <section className="flex flex-wrap items-start justify-between gap-4 border-b border-border py-5">
         <div className="min-w-0 flex-1">
           <h2 className="text-base font-medium">{m.saveTitle}</h2>
-          <p className="mt-1 text-sm text-text-secondary">{m.saveHint}</p>
+          <TemplateSaveResult
+            store={store}
+            identity={savedIdentity}
+            locale={locale}
+            hint={m.saveHint}
+          />
         </div>
         <ControlButton
           variant="outline"
@@ -231,6 +238,11 @@ export function ProjectTemplateSettings({
           document={saving}
           store={store}
           locale={locale}
+          onSaved={identity => {
+            if (!resource.hasSubscribers()) return
+            setSavedIdentity(identity)
+            setSaving(null)
+          }}
           onClose={() => setSaving(null)}
         />
       )}

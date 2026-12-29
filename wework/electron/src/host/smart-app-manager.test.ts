@@ -24,6 +24,11 @@ vi.mock('electron', () => ({
   net: { fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init) },
 }))
 
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...fs, rm: vi.fn(fs.rm) }
+})
+
 const roots: string[] = []
 const runtimeManagers: WorkbenchRuntimeManager[] = []
 
@@ -448,7 +453,19 @@ describe('SmartAppManager', () => {
       },
     })
 
-    await manager.delete(created.id, true)
+    manager.storeProxyToken(created.id, 'primary')
+    manager.storeAdditionalProxyTokens(created.id, ['secondary'])
+    manager.storeContextToken(created.id, 'context')
+    manager.storeDecisionToken(created.id, 'decision')
+    await expect(manager.delete(created.id, false, created)).rejects.toThrow('Installation changed')
+    expect(await manager.list(created.id)).toMatchObject([{ id: created.id }])
+    await expect(manager.delete(created.id, true, updated)).resolves.toEqual({
+      proxyToken: 'primary',
+      additionalProxyTokens: ['secondary'],
+      contextToken: 'context',
+      decisionToken: 'decision',
+    })
+    expect(manager.takeProxyToken(created.id)).toBeNull()
     await expect(
       readFile(join(created.packagePath, 'plugin-manifest.json'), 'utf8')
     ).resolves.toContain('"created-app"')
@@ -473,9 +490,13 @@ describe('SmartAppManager', () => {
     const manifestPath = join(created.packagePath, 'plugin-manifest.json')
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as WorkbenchAppManifest
     manifest.version = '0.2.0'
+    manifest.displayName = 'Revised title'
     await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
     await writeFile(join(created.packagePath, '.env.local'), 'TOKEN=development-only\n')
 
+    await expect(manager.listSummaries()).resolves.toEqual([
+      { id: created.id, displayName: 'Refresh App' },
+    ])
     await expect(manager.list()).resolves.toContainEqual(
       expect.objectContaining({
         id: created.id,
@@ -483,6 +504,11 @@ describe('SmartAppManager', () => {
         state: 'installed',
       })
     )
+    await expect(manager.listSummaries()).resolves.toEqual([
+      { id: created.id, displayName: 'Revised title' },
+    ])
+    await manager.delete(created.id, false)
+    await expect(manager.listSummaries()).resolves.toEqual([])
   })
 
   test('grants the decision capability from the manifest declaration alone', async () => {
@@ -784,6 +810,25 @@ describe('SmartAppManager', () => {
     expect(manager.takeAdditionalProxyTokens('app-1')).toEqual(['second-token'])
     expect(manager.takeAdditionalProxyTokens('app-1')).toEqual([])
     expect(manager.takeContextToken('app-1')).toBe('context-token')
+  })
+
+  test('keeps the installation and route registrations available after a failed package removal', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-smart-app-uninstall-'))
+    roots.push(root)
+    const archivePath = await createSmartAppArchive(root, validManifest())
+    const manager = createManager(root)
+    const preview = await manager.preview(archivePath)
+    const app = await manager.install({ archivePath, expectedSha256: preview.sha256 })
+    manager.storeContextToken(app.id, 'context-token')
+    const busy = Object.assign(new Error('Package busy'), { code: 'EBUSY' })
+    vi.mocked(rm).mockRejectedValueOnce(busy)
+    await expect(manager.delete(app.id, false, app)).rejects.toBe(busy)
+    expect(await manager.list(app.id)).toMatchObject([{ id: app.id }])
+    await expect(manager.delete(app.id, false, app)).resolves.toMatchObject({
+      contextToken: 'context-token',
+    })
+    expect(await manager.list(app.id)).toEqual([])
+    await expect(stat(app.packagePath)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   test('drops cached route tokens when an installation is deleted', async () => {

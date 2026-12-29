@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Dynamic registrations are shared by redirect URI and provider profile.
+//! Client registrations are shared by redirect URI and provider profile.
 //! A connection references a registration, never the current app's credentials.
 use brz_http_server::StatusCode;
 use brz_mysql::{Mysql, MysqlError, MysqlResult, MysqlTransaction};
@@ -11,7 +11,7 @@ use wegent_identity::sql_support::quote_sql_literal;
 
 use super::{
     FastApiError, Session, detail, grant, internal,
-    provider::{DynamicClient, Metadata},
+    provider::{Metadata, RegisteredClient},
 };
 use crate::{
     apps_installed::{
@@ -24,7 +24,7 @@ use crate::{
 
 pub(super) struct Registration {
     pub id: i64,
-    pub client: DynamicClient,
+    pub client: RegisteredClient,
 }
 
 #[derive(PartialEq)]
@@ -88,15 +88,25 @@ impl Profile {
             return None;
         }
         let decoded = decrypt_sensitive_data(spec["clientEncrypted"].as_str()?).ok()?;
-        let client: DynamicClient = serde_json::from_str(&decoded).ok()?;
+        let client: RegisteredClient = serde_json::from_str(&decoded).ok()?;
         (client.resource == self.resource && !client.client_id.is_empty()).then_some(Registration {
             id: row.kinds_id,
             client,
         })
     }
 
-    pub fn matches_callback(&self, client: &DynamicClient, session: &Session) -> bool {
-        Some(client.client_id.as_str()) == session.client_id.as_deref()
+    pub fn matches_callback(&self, client: &RegisteredClient, session: &Session) -> bool {
+        let mode_matches = match session.configured_epoch.as_ref() {
+            Some(epoch) => {
+                client.registration_endpoint.is_none()
+                    && epoch == &self.epoch
+                    && Some(client.authorization_endpoint.as_str())
+                        == session.authorization_endpoint.as_deref()
+            }
+            None => client.registration_endpoint.is_some(),
+        };
+        mode_matches
+            && Some(client.client_id.as_str()) == session.client_id.as_deref()
             && Some(client.redirect_uri.as_str()) == session.redirect_uri.as_deref()
             && Some(client.token_endpoint.as_str()) == session.token_endpoint.as_deref()
             && client.oauth_scope == self.scope
@@ -148,7 +158,7 @@ impl Profile {
         &self,
         mysql: &impl Mysql,
         metadata: &Metadata,
-        client: DynamicClient,
+        client: RegisteredClient,
     ) -> Result<Registration, FastApiError> {
         let name = self.name(metadata, &client.redirect_uri);
         let encrypted =
@@ -164,10 +174,10 @@ impl Profile {
         tx: &mut impl MysqlTransaction,
         name: &str,
         encrypted: &str,
-        client: DynamicClient,
+        client: RegisteredClient,
     ) -> MysqlResult<Result<Registration, FastApiError>> {
         let predicate = format!(
-            "kinds.id = {} AND kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' AND kinds.user_id = 0",
+            "kinds.id = {} AND (kinds.kind = 'ConnectorApp' OR kinds.kind = 'PersonalConnectorApp') AND kinds.namespace = 'system' AND kinds.user_id = 0",
             self.app_id
         );
         let row = grant::locked_kind(tx, &predicate).await?;
@@ -265,13 +275,13 @@ mod tests {
     #[test]
     fn callback_matches_registration_and_shared_session() {
         let mut profile = profile();
-        let client = DynamicClient {
+        let client = RegisteredClient {
             client_id: "example".into(),
             resource: profile.resource.clone(),
             issuer: "https://id.example".into(),
             authorization_endpoint: "https://id.example/authorize".into(),
             token_endpoint: "https://id.example/token".into(),
-            registration_endpoint: "https://id.example/register".into(),
+            registration_endpoint: Some("https://id.example/register".into()),
             redirect_uri: "https://app.example/callback".into(),
             oauth_scope: None,
         };
@@ -296,5 +306,17 @@ mod tests {
         session.client_id = Some(client.client_id.clone());
         session.token_endpoint = None;
         assert!(!profile.matches_callback(&client, &session));
+
+        let client = RegisteredClient {
+            registration_endpoint: None,
+            ..client
+        };
+        session.token_endpoint = Some(client.token_endpoint.clone());
+        session.authorization_endpoint = Some(client.authorization_endpoint.clone());
+        assert!(!profile.matches_callback(&client, &session));
+        session.configured_epoch = Some("old".into());
+        assert!(!profile.matches_callback(&client, &session));
+        session.configured_epoch = Some(profile.epoch.clone());
+        assert!(profile.matches_callback(&client, &session));
     }
 }

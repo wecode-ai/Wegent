@@ -1,5 +1,5 @@
 import { STAND_IN_DINGTALK_PROVIDER, type StandInRole } from '@/api/personalStandIn'
-import type { ConnectionProviderDescriptor, StandInExecutorApi } from '@/api/standIn'
+import type { StandInExecutorApi } from '@/api/standIn'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { SettingsRow, SettingsSwitch } from '@/components/settings/settings-ui'
 import {
@@ -8,10 +8,10 @@ import {
 } from '@/features/dsh-runtime/EmbeddedAutomations'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import { useTranslation } from '@/hooks/useTranslation'
-import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
+import { ConnectionProviderStatus } from './ConnectionProviderStatus'
 import type { CollaborationProject, TagDraftStore } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Clock, Folder, GitBranch, Loader2, Mail, MessageSquare } from 'lucide-react'
+import { Clock, Folder, GitBranch, LayoutGrid, Mail, MessageSquare } from 'lucide-react'
 import {
   useCallback,
   useContext,
@@ -22,17 +22,19 @@ import {
   useSyncExternalStore,
   type Ref,
 } from 'react'
-import { StandInConnectionCatalog } from './StandInConnectionCatalog'
+import { ConnectionRow, StandInConnectionCatalog } from './StandInConnectionCatalog'
+import { AssistantConnectorMarket } from './AssistantConnectorMarket'
 import { ConnectionScopeNavigation } from './connectionScopeNavigation'
+import { ConnectionScopeRow } from './ConnectionScopeList'
 import { StandInConnectionForm } from './StandInConnectionForm'
 import { ConnectionFixedTrigger } from './ConnectionScopeFields'
 import { StandInConnectionHeader } from './StandInConnectionHeader'
 import { StandInConnections, type StandInProjectNavigationHandle } from './StandInConnections'
 import {
+  ASSISTANT_MARKET_VIEW,
   connectionConfigurationChanges,
   createConnectionSettingsModel,
   hasConnectionDraft,
-  providerPackageName,
   rebaseConnectionDraft,
 } from './standInConnectionSettingsModel'
 import { EMAIL_PROVIDER, StandInEmailConnections } from './StandInEmailConnections'
@@ -104,6 +106,8 @@ export function StandInConnectionSettings({
     </p>
   )
   const timeTitle = t('standIn.workspace.time_connection')
+  const marketTitle = t('standIn.market.title')
+  const marketSummary = t('standIn.market.summary')
   const projectsTitle = t('standIn.personal.collaboration')
   const unavailableTitle = t('standIn.workspace.connection_unavailable')
   const input = useMemo(
@@ -112,6 +116,7 @@ export function StandInConnectionSettings({
       deviceId,
       locale: i18n.language,
       timeTitle,
+      marketTitle,
       projectsTitle,
       unavailableTitle,
       onScheduleDirtyChange,
@@ -124,6 +129,7 @@ export function StandInConnectionSettings({
       deviceId,
       i18n.language,
       timeTitle,
+      marketTitle,
       projectsTitle,
       unavailableTitle,
       onScheduleDirtyChange,
@@ -139,12 +145,18 @@ export function StandInConnectionSettings({
   )
   const state = useSyncExternalStore(subscribe, model.getSnapshot, model.getSnapshot)
   const { view } = state
+  const matches = state.api === api && state.deviceId === deviceId && state.locale === i18n.language
+  const providers = matches ? state.providers : []
+  const loading = view !== 'time' && (matches ? state.loading : Boolean(api))
+  const visibleError = matches ? state.error : null
+  const provider = matches ? state.provider : undefined
   const scopeEditor =
     view === 'projects' ||
     view === 'time' ||
     view === STAND_IN_DINGTALK_PROVIDER ||
     view === EMAIL_PROVIDER ||
-    Boolean(view?.startsWith(GIT_CONNECTION_PREFIX))
+    Boolean(view?.startsWith(GIT_CONNECTION_PREFIX)) ||
+    Boolean(provider?.channel === 'email' || provider?.resourceSelection === 'list')
   const setView = model.setView
   const [scheduleEditorOpen, setScheduleEditorOpen] = useState(false)
   const scheduleEditorChanged = useCallback(
@@ -246,11 +258,7 @@ export function StandInConnectionSettings({
       requestLeave(action)
     },
   }))
-  const matches = state.api === api && state.deviceId === deviceId && state.locale === i18n.language
-  const providers = matches ? state.providers : []
-  const loading = view !== 'time' && (matches ? state.loading : Boolean(api))
-  const visibleError = matches ? state.error : null
-  const provider = matches ? state.provider : undefined
+  const marketOpen = view === ASSISTANT_MARKET_VIEW
   const collaboration = effectiveProjectSource(role.collaboration)
   const calendarPolicy = role.calendar?.policy
   const updatesCurrentScope = hasConnectionDraft(role, savedConfiguration, view)
@@ -263,7 +271,7 @@ export function StandInConnectionSettings({
       : Boolean(view && role.connections?.some(row => row.providerId === view))
   const receiving = view === 'projects' ? collaboration.enabled : role.enabled
   const scopeStatus =
-    view && view !== 'time' && !updatesCurrentScope
+    view && view !== 'time' && !marketOpen && !updatesCurrentScope
       ? !hasScope
         ? 'standIn.workspace.connection_not_configured'
         : !receiving
@@ -277,7 +285,7 @@ export function StandInConnectionSettings({
         data-testid="stand-in-connections-pending"
         className="text-sm text-text-secondary"
       >
-        {t('standIn.workspace.connection_pending')}
+        {t(marketOpen ? 'standIn.market.watchPending' : 'standIn.workspace.connection_pending')}
       </p>
     ) : scopeStatus ? (
       <p
@@ -296,17 +304,14 @@ export function StandInConnectionSettings({
         : provider
           ? {
               icon:
-                provider.id === EMAIL_PROVIDER
+                provider.channel === 'email' || provider.id === EMAIL_PROVIDER
                   ? Mail
-                  : provider.id.startsWith(GIT_CONNECTION_PREFIX)
+                  : provider.channel === 'git' || provider.id.startsWith(GIT_CONNECTION_PREFIX)
                     ? GitBranch
                     : MessageSquare,
               title: provider.displayName,
             }
           : null
-  const install = model.install
-  const enableDependencies = model.enableDependencies
-  const enablePlugin = model.enablePlugin
   const installing = matches && state.installing
   const enabling = matches && state.enabling
   const pendingOperations = matches ? state.pendingOperations : undefined
@@ -326,7 +331,36 @@ export function StandInConnectionSettings({
           (updatesCurrentScope ||
             scopeStatus === 'standIn.workspace.connection_receiving_paused') &&
           status}
-        {view ? (
+        {!view && scheduling && (
+          <ConnectionRow
+            testId="stand-in-add-marketplace-connection"
+            icon={LayoutGrid}
+            name={marketTitle}
+            summary={marketSummary}
+            summaryLabel={marketSummary}
+            disabled={disabled}
+            onSelect={() => setView(ASSISTANT_MARKET_VIEW)}
+          />
+        )}
+        {scheduling && (!view || marketOpen) && savedConfiguration && (
+          <AssistantConnectorMarket
+            assistantId={scheduling.roleId}
+            userId={scheduling.userId}
+            role={role}
+            savedConnections={savedConfiguration.connections}
+            onChange={onChange}
+            onBrowse={() => setView(ASSISTANT_MARKET_VIEW)}
+            disabled={disabled}
+            summary={!marketOpen}
+          />
+        )}
+        {marketOpen ? (
+          !savedConfiguration && (
+            <p role="status" className="text-sm text-text-secondary">
+              {t('standIn.market.saveAssistant')}
+            </p>
+          )
+        ) : view ? (
           <>
             {view === 'time' && scheduling ? (
               <div
@@ -454,18 +488,8 @@ export function StandInConnectionSettings({
                 <ConnectionProviderStatus
                   provider={provider}
                   disabled={disabled || loading}
-                  installing={installing}
-                  enabling={enabling}
-                  canEnableDependencies={Boolean(api.enableConnectionDependencies)}
-                  canEnablePlugin={
-                    deviceId === localDeviceId &&
-                    Boolean(providerPackageName(provider)) &&
-                    Boolean(api.enableConnectionPlugin)
-                  }
-                  onInstall={() => void install(provider)}
-                  onEnableDependencies={() => void enableDependencies(provider)}
-                  onEnablePlugin={() => void enablePlugin(provider)}
-                  onRefresh={() => model.reload()}
+                  model={model}
+                  local={deviceId === localDeviceId}
                 />
                 {state.detailResolved &&
                 ['unchecked', 'ready', 'auth_required'].includes(provider.availability.status) &&
@@ -512,28 +536,30 @@ export function StandInConnectionSettings({
                     onChange={onChange}
                     onReady={model.reload}
                   />
+                ) : provider.id !== EMAIL_PROVIDER &&
+                  !(
+                    provider.availability.status === 'unchecked' &&
+                    (loading || (matches && state.accountLoading))
+                  ) ? (
+                  <UnavailableSourceConnections
+                    role={role}
+                    providerId={provider.id}
+                    disabled={disabled || loading}
+                    onChange={onChange}
+                  />
                 ) : null}
-                {provider.id !== EMAIL_PROVIDER &&
-                  !['ready', 'auth_required'].includes(provider.availability.status) && (
-                    <UnavailableSourceConnections
-                      role={role}
-                      providerId={provider.id}
-                      disabled={disabled || loading}
-                      onChange={onChange}
-                    />
-                  )}
               </>
-            ) : (
+            ) : !loading ? (
               <div className="space-y-3">
-                {!loading && <p role="status">{t('standIn.workspace.connection_unavailable')}</p>}
+                <p role="status">{t('standIn.workspace.connection_unavailable')}</p>
                 <UnavailableSourceConnections
                   role={role}
                   providerId={view}
-                  disabled={disabled || loading}
+                  disabled={disabled}
                   onChange={onChange}
                 />
               </div>
-            )}
+            ) : null}
           </>
         ) : (
           <>
@@ -559,17 +585,22 @@ export function StandInConnectionSettings({
             {t('standIn.workspace.loading_connections')}
           </p>
         )}
-        {view && !['time', 'projects'].includes(view) && !provider && !loading && !visibleError && (
-          <ControlButton
-            variant="outline"
-            size="sm"
-            type="button"
-            data-testid="stand-in-provider-retry"
-            onClick={() => model.reload()}
-          >
-            {t('standIn.workspace.connection_retry')}
-          </ControlButton>
-        )}
+        {view &&
+          !marketOpen &&
+          !['time', 'projects'].includes(view) &&
+          !provider &&
+          !loading &&
+          !visibleError && (
+            <ControlButton
+              variant="outline"
+              size="sm"
+              type="button"
+              data-testid="stand-in-provider-retry"
+              onClick={() => model.reload()}
+            >
+              {t('standIn.workspace.connection_retry')}
+            </ControlButton>
+          )}
         {visibleError && view !== 'projects' && (
           <div role="alert" className="flex flex-col items-start gap-2.5">
             <p className="text-sm text-error">{visibleError}</p>
@@ -611,104 +642,6 @@ export function StandInConnectionSettings({
   )
 }
 
-function ConnectionProviderStatus({
-  provider,
-  disabled,
-  installing,
-  enabling,
-  canEnableDependencies,
-  canEnablePlugin,
-  onInstall,
-  onEnableDependencies,
-  onEnablePlugin,
-  onRefresh,
-}: {
-  provider: ConnectionProviderDescriptor
-  disabled: boolean
-  installing: boolean
-  enabling: boolean
-  canEnableDependencies: boolean
-  canEnablePlugin: boolean
-  onInstall(): void
-  onEnableDependencies(): void
-  onEnablePlugin(): void
-  onRefresh(): void
-}) {
-  const { t } = useTranslation('common')
-  const status = provider.availability.status
-  if (['unchecked', 'ready', 'auth_required'].includes(status)) return null
-  const message = provider.availability.code
-    ? getStandInErrorMessage({ code: provider.availability.code })
-    : t('standIn.workspace.connection_status_' + status, {
-        defaultValue: t('standIn.workspace.connection_unavailable'),
-      })
-  return (
-    <div className="flex flex-col items-start gap-2.5">
-      <p className={status === 'error' ? 'text-sm text-error' : 'text-sm text-text-secondary'}>
-        {message}
-      </p>
-      {status === 'dependency_missing' ? (
-        <ControlButton
-          variant="primary"
-          size="sm"
-          type="button"
-          data-testid={`stand-in-install-dependencies-${provider.id}`}
-          disabled={disabled || installing}
-          onClick={onInstall}
-        >
-          {installing && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
-          {t(
-            installing
-              ? 'standIn.workspace.installing_dependencies'
-              : 'standIn.workspace.install_dependencies'
-          )}
-        </ControlButton>
-      ) : status === 'dependency_disabled' && canEnableDependencies ? (
-        <ControlButton
-          variant="primary"
-          size="sm"
-          type="button"
-          data-testid={`stand-in-enable-dependencies-${provider.id}`}
-          disabled={disabled || enabling}
-          onClick={onEnableDependencies}
-        >
-          {enabling && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
-          {t(
-            enabling ? 'standIn.workspace.enabling_plugin' : 'standIn.workspace.enable_dependencies'
-          )}
-        </ControlButton>
-      ) : (status === 'plugin_disabled' || status === 'plugin_unavailable') && canEnablePlugin ? (
-        <ControlButton
-          variant="primary"
-          size="sm"
-          type="button"
-          data-testid={`stand-in-enable-plugin-${provider.id}`}
-          disabled={disabled || enabling}
-          onClick={onEnablePlugin}
-        >
-          {enabling && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
-          {t(
-            enabling
-              ? 'standIn.workspace.enabling_plugin'
-              : 'standIn.workspace.enable_connection_plugin'
-          )}
-        </ControlButton>
-      ) : (
-        <ControlButton
-          variant="outline"
-          size="sm"
-          type="button"
-          data-testid={`stand-in-refresh-provider-${provider.id}`}
-          disabled={disabled}
-          onClick={onRefresh}
-        >
-          {t('standIn.workspace.connection_retry')}
-        </ControlButton>
-      )}
-    </div>
-  )
-}
-
 function UnavailableSourceConnections({
   role,
   providerId,
@@ -726,35 +659,25 @@ function UnavailableSourceConnections({
   return (
     <section className="space-y-2">
       <h4 className="text-sm font-medium">{t('standIn.workspace.connection_scope')}</h4>
-      {rows.map(source => (
-        <div
-          key={JSON.stringify([source.profile, source.kind, source.id])}
-          className="flex items-center gap-2"
-        >
-          <span className="min-w-0 flex-1 break-words text-sm">
-            {source.name}
-            <span className="block text-text-muted">
-              {source.configurationSummary ??
-                t('standIn.workspace.connection_default_configuration')}
-            </span>
-          </span>
-          <ControlButton
-            variant="unstyled"
-            type="button"
+      <ul className="divide-y divide-border">
+        {rows.map(source => (
+          <ConnectionScopeRow
+            key={JSON.stringify([source.profile, source.kind, source.id])}
+            name={source.name}
+            description={
+              source.configurationSummary ?? t('standIn.workspace.connection_default_configuration')
+            }
+            removeTestId={`stand-in-disconnect-${source.providerId}-${source.id}`}
             disabled={disabled}
-            data-testid={`stand-in-disconnect-${source.providerId}-${source.id}`}
-            onClick={() =>
+            onRemove={() =>
               onChange({
                 ...role,
                 connections: (role.connections ?? []).filter(row => row !== source),
               })
             }
-            className="min-h-11 shrink-0 px-2 text-sm underline"
-          >
-            {t('standIn.workspace.remove_connection', { name: source.name })}
-          </ControlButton>
-        </div>
-      ))}
+          />
+        ))}
+      </ul>
     </section>
   )
 }

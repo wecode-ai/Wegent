@@ -20,22 +20,37 @@ fn cloud_model_support_checks_reported_runtimes_before_catalog_models() {
     ));
 }
 
-// Source seqs 4852141 / 4852165: the historical binding reads two distinct
-// statements, not a UNION.
 #[tokio::test]
-async fn historical_binding_reads_match_the_recorded_statements() {
-    use crate::sql_test_support::KindQueryCapture;
-    let mysql = KindQueryCapture::default();
-    let binding = historical_issue_binding(&mysql, "WEWORK116DFF-37")
-        .await
-        .expect("captured");
-    assert_eq!(binding, IssueBinding::Unbound);
-    let queries: Vec<String> = mysql.queries().into_iter().map(|q| q.sql).collect();
-    assert_eq!(queries.len(), 2);
-    assert!(queries[0].contains("SELECT DISTINCT loop_item_executions.executor_owner_user_id"));
-    assert!(queries[0].contains("loop_item_executions.runtime_device_id != ''"));
-    assert!(queries[1].contains("SELECT DISTINCT loop_items.task_user_id"));
-    assert!(queries[1].contains("loop_items.resource_type IN ('execution')"));
+async fn only_agent_claims_bind_their_own_issue_without_history_queries() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let issue = |metadata| IssueMeta {
+        cloud_project_id: "1".into(),
+        metadata,
+    };
+    let issues = HashMap::from([
+        (
+            "personal".into(),
+            issue(json!({"runner_binding_conflict": true})),
+        ),
+        ("fresh".into(), issue(json!({}))),
+        (
+            "claimed".into(),
+            issue(json!({"runner_binding":{"environment_id":"42"}})),
+        ),
+    ]);
+    for id in ["fresh", "personal"] {
+        assert_eq!(
+            issue_binding(&mysql, id, Some(&issues)).await.unwrap(),
+            IssueBinding::Unbound
+        );
+    }
+    assert_eq!(
+        issue_binding(&mysql, "claimed", Some(&issues))
+            .await
+            .unwrap(),
+        IssueBinding::Device("42".into())
+    );
+    assert!(mysql.queries().is_empty());
 }
 
 // Source seq 4852260: the recovery availability probe.
@@ -113,4 +128,85 @@ async fn invalid_explicit_binding_does_not_fall_back_to_any_device() {
         IssueBinding::Unavailable
     );
     assert!(mysql.queries().is_empty());
+}
+
+#[tokio::test]
+async fn unshare_reuses_device_reads_but_never_another_executions_consent() {
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+    let db = MysqlRows::start_results(|sql| {
+        if sql.contains("FROM kinds") {
+            let device = vec![
+                ("kinds_id", Cell::I64(88)),
+                ("kinds_name", Cell::Text("desktop".into())),
+                ("kinds_json", Cell::Text("{}".into())),
+            ];
+            (device.clone(), vec![device])
+        } else {
+            (
+                vec![
+                    ("resource_members_role", Cell::Text("Developer".into())),
+                    ("resource_members_status", Cell::Text("approved".into())),
+                ],
+                vec![],
+            )
+        }
+    })
+    .await;
+    let access = ExecutionGrant {
+        role: "Developer".into(),
+        workspace_id: Some(7),
+        default_issue_security: "open",
+        membership_mode: "inherit".into(),
+        revoked_devices: BTreeSet::new(),
+    };
+    let mut task = QueueExecution {
+        id: 1,
+        loop_item_id: "i".into(),
+        cloud_project_id: "9".into(),
+        agent_id: None,
+        team_id: None,
+        assigner_user_id: 12,
+        status: "running".into(),
+        execution_environment: "local".into(),
+        executor_owner_user_id: 12,
+        execution_device_id: Some("desktop".into()),
+        runtime_device_id: None,
+        automation_run_id: None,
+        selection: json!({"runner_routing":{"execution_policy":{"mode":"fixed","environment_id":"88"}}}),
+        origin: Value::Null,
+        runtime_request: Value::Null,
+    };
+    let mut cache = super::super::revocation::DeviceChecks::default();
+    for i in 0..128 {
+        let agent = ChatAgentRow {
+            id: format!("agent-{i}"),
+            cloud_project_id: task.cloud_project_id.clone(),
+            status: "active".into(),
+            created_by_user_id: Some(12),
+            deleted_at: None,
+            metadata: Some(Json(
+                json!({"device_id":"desktop","authorization_version":if i%8==7 {0}else{2}}),
+            )),
+            name: None,
+            title: None,
+        };
+        task.agent_id = Some(agent.id.clone());
+        task.id = i + 1;
+        task.assigner_user_id = if i % 2 == 0 { 12 } else { 13 };
+        task.automation_run_id = (i % 4 == 2).then(|| "automated".to_owned());
+        let authorized = execution_device_authorized(
+            &db.mysql,
+            &task,
+            "desktop",
+            &access,
+            Some(&agent),
+            Some(&mut cache),
+        )
+        .await
+        .unwrap();
+        assert_eq!(authorized, i % 4 == 0 || i % 8 == 7);
+        if i == 1 || i == 127 {
+            assert_eq!(db.queries().len(), 2);
+        }
+    }
 }

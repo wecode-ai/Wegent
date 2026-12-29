@@ -4,23 +4,67 @@
 
 //! Bind Socket.IO Runtime calls to the application's transport handles.
 
+use crate::config::AuthConfig;
+use crate::socketio_rpc::SocketIoRpc;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
+use std::sync::Arc;
 use wegent_runtime_work::{RuntimeExecutionProxy, RuntimeRequestServices, RuntimeRpcServices};
 
-use crate::AppState;
+/// Dependencies shared by device continuations and IM runtime commands.
+pub struct RuntimeResources {
+    pub(crate) requests: Arc<wegent_execution_request::RequestServices>,
+    pub(crate) devices: Arc<wegent_devices::DevicesState>,
+    pub(crate) attachment_http: brz_http::Client,
+    pub(crate) attachment_upload: Arc<dyn crate::attachments::upload::AttachmentUploadBackend>,
+}
 
-pub(crate) fn transport(app: &AppState) -> RuntimeRpcServices<'_> {
-    RuntimeRpcServices {
-        redis: app.redis.as_ref(),
-        publish_redis: app.socketio_redis.as_ref().or(app.redis.as_ref()),
-        socketio_rpc: app.socketio_rpc.as_deref(),
+impl RuntimeResources {
+    pub(crate) fn services(&self) -> RuntimeRequestServices<'_> {
+        request_services(
+            &self.requests.mysql,
+            self.requests.redis.as_ref(),
+            &self.requests.auth,
+            &self.devices.socketio_rpc,
+            self.devices.socketio_redis.as_ref(),
+        )
     }
 }
 
-pub(crate) fn request_services(app: &AppState) -> RuntimeRequestServices<'_> {
+impl crate::AppState {
+    pub fn runtime_resources(&self) -> Arc<RuntimeResources> {
+        Arc::new(RuntimeResources {
+            requests: self.execution_requests().clone(),
+            devices: self.devices().clone(),
+            attachment_http: self.attachment_http.clone(),
+            attachment_upload: self.attachment_upload.clone(),
+        })
+    }
+}
+
+pub(crate) fn transport<'a>(
+    redis: Option<&'a RedisService>,
+    socketio_rpc: &'a Option<Arc<SocketIoRpc>>,
+    socketio_redis: Option<&'a RedisService>,
+) -> RuntimeRpcServices<'a> {
+    RuntimeRpcServices {
+        redis,
+        publish_redis: socketio_redis.or(redis),
+        socketio_rpc: socketio_rpc.as_deref(),
+    }
+}
+
+pub(crate) fn request_services<'a>(
+    mysql: &'a MysqlService,
+    redis: Option<&'a RedisService>,
+    auth_config: &'a AuthConfig,
+    socketio_rpc: &'a Option<Arc<SocketIoRpc>>,
+    socketio_redis: Option<&'a RedisService>,
+) -> RuntimeRequestServices<'a> {
     RuntimeRequestServices {
-        auth: &app.auth,
-        mysql: &app.mysql,
-        transport: transport(app),
+        auth: auth_config,
+        mysql,
+        transport: transport(redis, socketio_rpc, socketio_redis),
         proxy: &AccountProxy,
     }
 }
@@ -29,11 +73,7 @@ pub(crate) struct AccountProxy;
 
 #[async_trait::async_trait]
 impl RuntimeExecutionProxy for AccountProxy {
-    async fn execution_proxy_url(
-        &self,
-        mysql: &brz_mysql::MysqlService,
-        user_id: i32,
-    ) -> Option<String> {
+    async fn execution_proxy_url(&self, mysql: &MysqlService, user_id: i32) -> Option<String> {
         crate::users_me_proxy_config::execution_proxy_url(mysql, user_id)
             .await
             .ok()
@@ -62,6 +102,31 @@ fn runtime_work_handlers_are_registered_once() {
         (Method::POST, POST, "/api/runtime-work/goal/get"),
         (Method::POST, POST, "/api/runtime-work/goal/set"),
         (Method::POST, POST, "/api/runtime-work/goal/clear"),
+        (
+            Method::POST,
+            POST,
+            "/api/runtime-work/archived-conversations/delete-bulk",
+        ),
+        (
+            Method::POST,
+            POST,
+            "/api/runtime-work/archived-conversations/delete",
+        ),
+        (
+            Method::POST,
+            POST,
+            "/api/runtime-work/archived-conversations/archive-project",
+        ),
+        (
+            Method::POST,
+            POST,
+            "/api/runtime-work/archived-conversations/archive",
+        ),
+        (
+            Method::POST,
+            POST,
+            "/api/runtime-work/archived-conversations/list",
+        ),
         (Method::GET, GET, "/api/runtime-work/im-notifications"),
         (
             Method::PUT,
@@ -80,7 +145,7 @@ fn runtime_work_handlers_are_registered_once() {
     }
 }
 
-pub(crate) struct DeviceRuntime(pub(crate) crate::config::AuthConfig);
+pub(crate) struct DeviceRuntime(pub(crate) AuthConfig);
 
 impl DeviceRuntime {
     fn services<'a>(

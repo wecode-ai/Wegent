@@ -80,28 +80,42 @@ pub(super) async fn verify(state: &AppState) {
     assert_eq!(editable, [(3102,), (3107,)], "Maintainer and owner only");
     for id in [3103, 3104, 3105, 3106, 3108] {
         assert_eq!(
-            create_issue(state, user(7), invitation(&[3101, id]))
-                .await
-                .unwrap_err()
-                .status(),
+            create_issue(
+                &state.mysql,
+                &state.redis,
+                &state.issue_im_recipient,
+                user(7),
+                invitation(&[3101, id])
+            )
+            .await
+            .unwrap_err()
+            .status(),
             StatusCode::UNPROCESSABLE_ENTITY,
             "ineligible agent {id}"
         );
     }
     let mut body = invitation(&[3101, 3102]);
     body.assignee_resource = Some(agent(3102));
-    let row = create_issue(state, user(7), body).await.unwrap();
+    let row = create_issue(
+        &state.mysql,
+        &state.redis,
+        &state.issue_im_recipient,
+        user(7),
+        body,
+    )
+    .await
+    .unwrap();
     assert_eq!(row.metadata.0.participants, [8]);
     agent_runs::verify_receipt_recovery(state, &row.id, user).await;
     assert_eq!(
-        processing_resource(state, user(7), &row.id, "agent", "3101")
+        processing_resource(&state.mysql, user(7), &row.id, "agent", "3101")
             .await
             .unwrap(),
         json!({"team_id":3101,"name":"Direct","instructions":""})
     );
     for id in [8, 9] {
         assert_eq!(
-            processing_resource(state, user(id), &row.id, "agent", "3101")
+            processing_resource(&state.mysql, user(id), &row.id, "agent", "3101")
                 .await
                 .unwrap_err()
                 .status(),
@@ -110,7 +124,7 @@ pub(super) async fn verify(state: &AppState) {
         );
     }
     assert_eq!(
-        processing_resource(state, user(7), &row.id, "agent", "3107")
+        processing_resource(&state.mysql, user(7), &row.id, "agent", "3107")
             .await
             .unwrap_err()
             .status(),
@@ -118,15 +132,29 @@ pub(super) async fn verify(state: &AppState) {
         "an owned agent must still be invited to the Issue"
     );
     assert_eq!(
-        update_issue(state, user(8), &row.id, assignment(&row, 3101))
-            .await
-            .unwrap_err()
-            .status(),
+        update_issue(
+            &state.mysql,
+            &state.redis,
+            &state.issue_im_recipient,
+            user(8),
+            &row.id,
+            assignment(&row, 3101)
+        )
+        .await
+        .unwrap_err()
+        .status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    let row = update_issue(state, user(7), &row.id, assignment(&row, 3101))
-        .await
-        .unwrap();
+    let row = update_issue(
+        &state.mysql,
+        &state.redis,
+        &state.issue_im_recipient,
+        user(7),
+        &row.id,
+        assignment(&row, 3101),
+    )
+    .await
+    .unwrap();
     project_boundary(state, &row).await;
     owner_deactivation(state, &row).await;
     group_revocation(state, &row).await;
@@ -141,24 +169,37 @@ async fn owner_deactivation(state: &AppState, row: &Issue) {
     };
     set_active(false).await.unwrap();
     assert_eq!(
-        processing_resource(state, user(7), &row.id, "agent", "3101")
+        processing_resource(&state.mysql, user(7), &row.id, "agent", "3101")
             .await
             .unwrap_err()
             .status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        update_issue(state, user(7), &row.id, assignment(row, 3102))
-            .await
-            .unwrap_err()
-            .status(),
+        update_issue(
+            &state.mysql,
+            &state.redis,
+            &state.issue_im_recipient,
+            user(7),
+            &row.id,
+            assignment(row, 3102)
+        )
+        .await
+        .unwrap_err()
+        .status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
     assert_eq!(
-        create_issue(state, user(7), invitation(&[3107, 3101]))
-            .await
-            .unwrap_err()
-            .status(),
+        create_issue(
+            &state.mysql,
+            &state.redis,
+            &state.issue_im_recipient,
+            user(7),
+            invitation(&[3107, 3101])
+        )
+        .await
+        .unwrap_err()
+        .status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
     set_active(true).await.unwrap();
@@ -176,37 +217,52 @@ async fn project_boundary(state: &AppState, row: &Issue) {
     };
     for id in [3101, 3102] {
         assert_eq!(
-            create_loop_issue(state, user(7), request(id))
-                .await
-                .unwrap_err()
-                .status(),
+            create_loop_issue(
+                &state.mysql,
+                state.redis.as_ref(),
+                state.issue_im_recipient.as_deref(),
+                user(7),
+                request(id)
+            )
+            .await
+            .unwrap_err()
+            .status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
     }
     project_grant(state, &request).await;
-    create_loop_issue(state, user(7), request(3107))
-        .await
-        .unwrap();
+    create_loop_issue(
+        &state.mysql,
+        state.redis.as_ref(),
+        state.issue_im_recipient.as_deref(),
+        user(7),
+        request(3107),
+    )
+    .await
+    .unwrap();
     let target = ProjectInput {
         project_id: "1001".into(),
         version: row.version,
         status: None,
     };
     assert_eq!(
-        associate_project(state, user(7), &row.id, target)
+        associate_project(&state.mysql, user(7), &row.id, target)
             .await
             .unwrap_err()
             .status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
     assert_eq!(
-        get_issue(state, user(7), &row.id).await.unwrap().version,
+        get_issue(&state.mysql, user(7), &row.id)
+            .await
+            .unwrap()
+            .version,
         row.version
     );
 }
 
 async fn group_revocation(state: &AppState, row: &Issue) {
-    let use_agent = |id| processing_resource(state, user(id), &row.id, "agent", "3102");
+    let use_agent = |id| processing_resource(&state.mysql, user(id), &row.id, "agent", "3102");
     assert_eq!(use_agent(8).await.unwrap()["name"], "By group");
     // The same user's workspace membership remains approved throughout.
     for (role, status) in [
@@ -229,10 +285,17 @@ async fn group_revocation(state: &AppState, row: &Issue) {
         );
     }
     assert_eq!(
-        update_issue(state, user(8), &row.id, assignment(row, 3102))
-            .await
-            .unwrap_err()
-            .status(),
+        update_issue(
+            &state.mysql,
+            &state.redis,
+            &state.issue_im_recipient,
+            user(8),
+            &row.id,
+            assignment(row, 3102)
+        )
+        .await
+        .unwrap_err()
+        .status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
     assert_eq!(use_agent(7).await.unwrap()["team_id"], 3102);
@@ -248,6 +311,15 @@ async fn group_revocation(state: &AppState, row: &Issue) {
 }
 
 async fn direct_revocation(state: &AppState, row: &Issue) {
+    use crate::collaboration_agent_access::instance::{set, verify_direct_visibility};
+
+    // Both users participate in the Issue, but only one has a direct grant.
+    let address = set(state, user(9), 3101, None, true)
+        .await
+        .unwrap()
+        .unwrap();
+    verify_direct_visibility(state, || user(7), Some(&address)).await;
+    verify_direct_visibility(state, || user(8), None).await;
     // A prior consistent read in the transaction must not preserve an old grant.
     state.mysql.with_transaction(async |tx| {
         let (status,): (String,) = tx.fetch_one(
@@ -262,33 +334,66 @@ async fn direct_revocation(state: &AppState, row: &Issue) {
         assert!(participants::resolve(tx, 7, &[agent(3101)], None).await?.is_none());
         Ok(())
     }).await.unwrap();
+    verify_direct_visibility(state, || user(7), None).await;
+    verify_direct_visibility(state, || user(9), Some(&address)).await;
     assert_eq!(
-        processing_resource(state, user(7), &row.id, "agent", "3101")
+        processing_resource(&state.mysql, user(7), &row.id, "agent", "3101")
             .await
             .unwrap_err()
             .status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        create_issue(state, user(7), invitation(&[3101]))
-            .await
-            .unwrap_err()
-            .status(),
+        create_issue(
+            &state.mysql,
+            &state.redis,
+            &state.issue_im_recipient,
+            user(7),
+            invitation(&[3101])
+        )
+        .await
+        .unwrap_err()
+        .status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
     let mut edit = assignment(row, 3101);
     edit.title = "Existing work".into();
-    let updated = update_issue(state, user(7), &row.id, edit).await.unwrap();
+    let updated = update_issue(
+        &state.mysql,
+        &state.redis,
+        &state.issue_im_recipient,
+        user(7),
+        &row.id,
+        edit,
+    )
+    .await
+    .unwrap();
     assert_eq!(updated.metadata.0.resource_participants[0].name, "Direct");
     assert_eq!(updated.metadata.0.assignee_resource, Some(agent(3101)));
     let mut clear = assignment(&updated, 3101);
     clear.assignee_resource = None;
-    let unassigned = update_issue(state, user(7), &row.id, clear).await.unwrap();
+    let unassigned = update_issue(
+        &state.mysql,
+        &state.redis,
+        &state.issue_im_recipient,
+        user(7),
+        &row.id,
+        clear,
+    )
+    .await
+    .unwrap();
     assert_eq!(
-        update_issue(state, user(7), &row.id, assignment(&unassigned, 3101))
-            .await
-            .unwrap_err()
-            .status(),
+        update_issue(
+            &state.mysql,
+            &state.redis,
+            &state.issue_im_recipient,
+            user(7),
+            &row.id,
+            assignment(&unassigned, 3101)
+        )
+        .await
+        .unwrap_err()
+        .status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
 }
@@ -297,7 +402,13 @@ async fn project_grant(state: &AppState, request: impl Fn(i64) -> CreateLoopIssu
     let create = || {
         let mut body = request(3101);
         body.request_id = Some("02".repeat(16));
-        create_loop_issue(state, user(7), body)
+        create_loop_issue(
+            &state.mysql,
+            state.redis.as_ref(),
+            state.issue_im_recipient.as_deref(),
+            user(7),
+            body,
+        )
     };
     state.mysql.execute(
         "INSERT INTO loop_items(id,resource_type,cloud_project_id,status,description,metadata,created_by_user_id)

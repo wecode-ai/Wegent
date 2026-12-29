@@ -4,18 +4,28 @@
 //! Write the Issue assignment event, current assignee and durable notification
 //! in the transaction that owns the Issue.
 
+mod approval;
 mod archive;
 mod cleanup;
+mod comments;
 mod completion;
+mod events;
+use crate::user_reader::UserByIdReader;
+use brz_mysql::MysqlService;
 pub(crate) use completion::board;
+use wegent_project_coordination::loop_item_pages::IssuePageCache;
 mod content;
 mod external;
+pub(crate) mod hierarchy;
 pub(crate) mod inbox;
 mod initial;
 mod journal;
 pub(crate) use journal::record_round_owner;
 mod manager;
-pub(crate) use manager::Manager;
+pub(crate) use manager::{
+    Manager, complete_manager_dispatch, current_comment_wait, require_dispatch_devices,
+    require_review_followup,
+};
 pub(crate) mod notification;
 mod patch;
 mod position;
@@ -27,6 +37,7 @@ pub(crate) use repository::{active_assignee, refresh_on};
 mod request;
 mod runner;
 pub(crate) use initial::{InitialAssignment, InitialEffects, initial_assignment};
+pub(crate) use runner::routing_error;
 
 use std::sync::Arc;
 
@@ -57,10 +68,10 @@ use self::{
 };
 use crate::{
     background_jobs::project::{notifications, store},
+    background_jobs::{project::AutomationGateway, robot::QueueScan},
     http_compat::FastApiError,
     issue_write_schema::LoopNodeSchema,
     project_activity_comments::{change_recipients_for_item_on, queue_item_changes},
-    state::AppState,
 };
 
 const VERSION_CONFLICT: &str = "Issue assignment version changed";
@@ -81,6 +92,7 @@ struct Effects {
     notification: Option<notifications::Pending>,
     human_notice: Option<crate::issue_notification::Notification>,
     previous_user: Option<i32>,
+    inbox_recipient: Option<i32>,
     queued: Option<i64>,
     enqueued: bool,
     robot_creator: Option<(i64, String)>,
@@ -94,8 +106,11 @@ impl Effects {
 }
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/loop-items/:item_id/assign")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn assign_loop_item(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(queue_scan)] scan: &Arc<QueueScan>,
+    #[inject(issue_page_cache)] issue_page_cache: &IssuePageCache,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
     #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     project_id: &str,
     item_id: &str,
@@ -103,7 +118,9 @@ async fn assign_loop_item(
     body: Value,
 ) -> Result<LoopItemResponse, FastApiError> {
     assign(
-        state,
+        scan,
+        issue_page_cache,
+        user_reader,
         http,
         Some(parse_project_id(project_id)?),
         item_id,
@@ -113,8 +130,36 @@ async fn assign_loop_item(
     .await
 }
 
+#[brz_http_server::post("/api/v1/projects/:project_id/loop-items/:item_id/assign")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
+async fn assign_loop_item_alias(
+    #[inject(queue_scan)] scan: &Arc<QueueScan>,
+    #[inject(issue_page_cache)] issue_page_cache: &IssuePageCache,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
+    #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
+    project_id: &str,
+    item_id: &str,
+    #[auth] principal: TransactionFlexibleUser,
+    body: Value,
+) -> Result<LoopItemResponse, FastApiError> {
+    assign_loop_item(
+        scan,
+        issue_page_cache,
+        user_reader,
+        http,
+        project_id,
+        item_id,
+        principal,
+        body,
+    )
+    .await
+}
+
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(crate) async fn write_board_item(
-    state: &Arc<AppState>,
+    scan: &Arc<QueueScan>,
+    automation: &AutomationGateway,
+    user_reader: &Arc<dyn UserByIdReader>,
     user: UserRow,
     project: i64,
     item_id: &str,
@@ -123,10 +168,12 @@ pub(crate) async fn write_board_item(
     body: Value,
 ) -> Result<Value, FastApiError> {
     let ctx = brz_http_server::Context::current();
-    let http = state.attachment_http.with_context(&ctx);
+    let http = scan.attachment_http.with_context(&ctx);
     if assignment {
         let item = assign(
-            state,
+            scan,
+            &automation.issue_page_cache,
+            user_reader,
             http,
             Some(project),
             item_id,
@@ -137,11 +184,13 @@ pub(crate) async fn write_board_item(
         serde_json::to_value(item).map_err(|_| FastApiError::internal())
     } else {
         patch::patch_body(
-            state,
+            scan,
+            automation,
+            user_reader,
             http,
             item_id,
             wegent_identity::flexible_auth::FlexibleUser(user),
-            false,
+            patch::Caller::Board,
             body,
         )
         .await
@@ -154,20 +203,22 @@ enum Actor {
     Verified(Box<UserRow>, Option<Box<Item>>, Option<Value>),
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 async fn assign(
-    state: &Arc<AppState>,
+    scan: &Arc<QueueScan>,
+    issue_page_cache: &IssuePageCache,
+    user_reader: &Arc<dyn UserByIdReader>,
     http: brz_http::RequestHttp<'_>,
     expected_project: Option<i64>,
     item_id: &str,
     principal: Actor,
     input: AssignmentInput,
 ) -> Result<LoopItemResponse, FastApiError> {
-    let redeliver = input.redeliver;
     // The Issue lock and version guard serialize an assignment. As with
     // automated dispatch, do not gap-lock adjacent projects' queue entries.
     let options = store::automation_write_options();
     let (saved, publication) = wegent_backend_persistence::transaction_outcome::run_with_options(
-        &state.mysql,
+        &scan.queue.mysql,
         options,
         async move |tx| {
             let mut input = input;
@@ -177,7 +228,8 @@ async fn assign(
             {
                 handoff = Box::pin(manager.prepare(
                     tx,
-                    state,
+                    scan.queue.resource_lookup(),
+                    &scan.queue.erp,
                     user.id,
                     expected_project,
                     item_id,
@@ -187,7 +239,8 @@ async fn assign(
             }
             let saved = Box::pin(assign_on(
                 tx,
-                state,
+                scan,
+                issue_page_cache,
                 http,
                 expected_project,
                 item_id,
@@ -204,7 +257,7 @@ async fn assign(
             let publication = if let Some(handoff) = handoff
                 && enqueued
             {
-                Box::pin(handoff.complete(tx, state))
+                Box::pin(handoff.complete(tx, &scan.queue.mysql))
                     .await
                     .map_err(assignment_write_error)?
             } else {
@@ -221,19 +274,42 @@ async fn assign(
     )
     .await?;
     if let Some(effects) = publication
-        && let Err(error) = crate::background_jobs::robot::projection::publish(state, effects).await
+        && let Err(error) = crate::background_jobs::robot::projection::publish(
+            &scan.queue.mysql,
+            scan.queue.redis.as_ref(),
+            scan.queue.recipient.as_deref(),
+            effects,
+        )
+        .await
     {
         tracing::warn!(%error,"Manager handoff publication failed after commit");
     }
 
+    respond(
+        scan,
+        user_reader,
+        item_id,
+        saved,
+        expected_project.is_none(),
+    )
+    .await
+}
+
+async fn respond(
+    scan: &Arc<QueueScan>,
+    user_reader: &Arc<dyn UserByIdReader>,
+    item_id: &str,
+    saved: Outcome,
+    refresh: bool,
+) -> Result<LoopItemResponse, FastApiError> {
     let saved = match saved {
         Outcome::Native(saved) => *saved,
         Outcome::External(saved) => {
-            let response = Box::pin(saved.response(state)).await?;
-            let state = Arc::clone(state);
+            let response = Box::pin(saved.response(scan)).await?;
+            let scan = Arc::clone(scan);
             tokio::spawn(async move {
                 if let Err(error) = Box::pin(
-                    crate::background_jobs::robot::consume_queues_background(&state),
+                    crate::background_jobs::robot::consume_queues_background(&scan),
                 )
                 .await
                 {
@@ -243,13 +319,14 @@ async fn assign(
             return Ok(response);
         }
     };
-    finish_assignment(state, item_id, saved, redeliver, expected_project.is_none()).await
+    finish_assignment(scan, user_reader, item_id, saved, refresh).await
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn assign_on(
     tx: &mut brz_mysql::MysqlTransactionService,
-    state: &Arc<AppState>,
+    scan: &QueueScan,
+    issue_page_cache: &IssuePageCache,
     http: brz_http::RequestHttp<'_>,
     expected_project: Option<i64>,
     item_id: &str,
@@ -279,7 +356,8 @@ async fn assign_on(
         }
         return Ok(Box::pin(external::assign(
             tx,
-            state,
+            scan,
+            issue_page_cache,
             &http,
             actor,
             project,
@@ -374,7 +452,8 @@ async fn assign_on(
     } else {
         Box::pin(runner::assign(
             tx,
-            state,
+            scan.queue.resource_lookup(),
+            &scan.queue.erp,
             &scope,
             &item,
             assignment,
@@ -396,36 +475,46 @@ async fn assign_on(
 }
 
 async fn finish_assignment(
-    state: &Arc<AppState>,
+    scan: &Arc<QueueScan>,
+    user_reader: &Arc<dyn UserByIdReader>,
     item_id: &str,
     saved: SavedAssignment,
-    redeliver: bool,
     refresh_queues: bool,
 ) -> Result<LoopItemResponse, FastApiError> {
     if let Some(notice) = saved.effects.human_notice {
-        crate::issue_notification::deliver(state, vec![notice]);
+        crate::issue_notification::deliver(
+            &scan.queue.mysql,
+            scan.queue.redis.as_ref(),
+            scan.queue.socketio_redis.as_ref(),
+            vec![notice],
+        );
     }
     if let Some(notification) = saved.effects.notification {
         // The durable notice was committed. IM delivery runs independently of the refresh.
-        let state = Arc::clone(state);
-        tokio::spawn(async move {
-            notifications::deliver(&state, notification).await;
-        });
+        notifications::spawn_delivery(&scan.queue, notification);
     }
-    let item = state
+    let item = scan
+        .queue
         .mysql
         .with_transaction(async |tx| repository::refresh_on(&mut &mut *tx, item_id).await)
         .await
         .map_err(assignment_write_error)?;
     let project_number = parse_project_id(&item.cloud_project_id)?;
     if let Some(execution) = saved.effects.queued {
-        crate::background_jobs::robot::wake_after_enqueue(state, execution).await;
+        crate::background_jobs::robot::wake_after_enqueue(&scan.queue, execution).await;
     }
     if let Some((user, agent)) = saved.effects.robot_creator {
-        push::robot_creator(state, &item.cloud_project_id, user, &agent).await;
+        push::robot_creator(
+            scan.queue.redis.as_ref(),
+            scan.queue.socketio_redis.as_ref(),
+            &item.cloud_project_id,
+            user,
+            &agent,
+        )
+        .await;
     }
     let recipients = change_recipients_for_item_on(
-        &mut &state.mysql,
+        &mut &scan.queue.mysql,
         item_id,
         item.cloud_project_id.clone(),
         item.version,
@@ -434,27 +523,39 @@ async fn finish_assignment(
     )
     .await
     .map_err(assignment_write_error)?;
-    queue_item_changes(state.redis.clone(), item_id, recipients, "assignment");
-    members::project_entity(&state.mysql, project_number)
+    queue_item_changes(scan.queue.redis.clone(), item_id, recipients, "assignment");
+    members::project_entity(&scan.queue.mysql, project_number)
         .await
         .map_err(assignment_write_error)?
         .ok_or_else(HttpError::internal_detail)?;
-    let response = project_response(state, &item, &saved.actor, &saved.access).await?;
+    let response = project_response(
+        &scan.queue.mysql,
+        user_reader,
+        &item,
+        &saved.actor,
+        &saved.access,
+    )
+    .await?;
     let users = [saved.effects.previous_user, item.assignee_user_id];
-    let notify = redeliver || users[0] != users[1];
+    let notify = saved.effects.inbox_recipient.is_some() || users[0] != users[1];
     if refresh_queues || notify {
-        let state = Arc::clone(state);
+        let scan = Arc::clone(scan);
         tokio::spawn(async move {
             if refresh_queues
                 && let Err(error) = Box::pin(
-                    crate::background_jobs::robot::consume_queues_background(&state),
+                    crate::background_jobs::robot::consume_queues_background(&scan),
                 )
                 .await
             {
                 tracing::warn!(%error,"failed to refresh robot queues after item update");
             }
             if notify {
-                push::assignments_changed(&state, users).await;
+                push::assignments_changed(
+                    scan.queue.redis.as_ref(),
+                    scan.queue.socketio_redis.as_ref(),
+                    users,
+                )
+                .await;
             }
         });
     }
@@ -539,31 +640,31 @@ async fn assign_human(
         input.redeliver,
     )
     .await?;
-    let notified = input.notify_assignee && (input.redeliver || previous_assignee != Some(id));
-    let (inbox, notification) = if notified {
-        let Some(user) = active_assignee(tx, id).await? else {
-            return Ok(Err(inactive_recipient()));
-        };
-        let refreshed;
-        let actor = if separate_actor_session && actor.id != id {
-            refreshed = repository::user_by_id(tx, actor.id).await?;
-            refreshed.as_ref().unwrap_or(actor)
-        } else {
-            actor
-        };
-        let advance = inbox::stage(tx, scope, id, &assignment.id).await?;
-        let notification = notification::stage(
+    let changed = previous_assignee != Some(id);
+    let notify = input.notify_assignee && (input.redeliver || changed);
+    let refreshed = if notify && separate_actor_session && actor.id != id {
+        repository::user_by_id(tx, actor.id).await?
+    } else {
+        None
+    };
+    let wake = input.wake_assistant(assignment.created, changed);
+    let inbox = if wake {
+        Some(inbox::stage(tx, scope, id, &assignment.id).await?)
+    } else {
+        None
+    };
+    let notification = if notify {
+        notification::stage(
             tx,
             &access.project,
             item,
-            actor,
+            refreshed.as_ref().unwrap_or(actor),
             (id, &user),
             &assignment.id,
         )
-        .await?;
-        (Some(advance), notification)
+        .await?
     } else {
-        (None, None)
+        None
     };
     let schema = match schema {
         Some(schema) => schema,
@@ -602,6 +703,7 @@ async fn assign_human(
     Ok(Ok(Effects {
         human_notice: notification,
         previous_user: previous_assignee,
+        inbox_recipient: wake.then_some(id),
         ..Effects::default()
     }))
 }
@@ -622,16 +724,17 @@ pub(crate) fn inactive_recipient() -> FastApiError {
 }
 
 async fn project_response(
-    state: &AppState,
+    mysql: &MysqlService,
+    user_reader: &Arc<dyn UserByIdReader>,
     item: &wegent_project_coordination::loop_tasks::loop_repository::TaskItemFullRow,
     actor: &UserRow,
     access: &ItemReadAccess,
 ) -> Result<LoopItemResponse, FastApiError> {
-    project_response_on(state, &state.mysql, item, actor, access).await
+    project_response_on(user_reader, mysql, item, actor, access).await
 }
 
 async fn project_response_on(
-    state: &AppState,
+    user_reader: &Arc<dyn UserByIdReader>,
     mysql: &impl brz_mysql::Mysql,
     item: &wegent_project_coordination::loop_tasks::loop_repository::TaskItemFullRow,
     actor: &UserRow,
@@ -642,7 +745,7 @@ async fn project_response_on(
     let facts = access.project_facts(project_number, &visibility);
     let reads = LoopItemReads {
         mysql,
-        user_reader: state.user_reader.as_ref(),
+        user_reader: user_reader.as_ref(),
     };
     let response = if access.invited_only {
         response_values_for_invited_item(&reads, item, actor, &facts).await?
@@ -689,6 +792,48 @@ mod tests {
         assert_eq!(
             error.body_json(),
             serde_json::json!({"detail":"Issue recipient must be an active user"})
+        );
+    }
+}
+
+#[test]
+fn collaboration_write_routes_registered() {
+    let routes =
+        brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>()
+            .flat_map(|entry| (entry.0.routes)())
+            .collect::<Vec<_>>();
+    for (method, path) in [
+        (32, "/api/v1/loop-items/:item_id/restore"),
+        (32, "/api/v1/loop-items/:item_id/comments"),
+        (32, "/api/v1/loop-items/:item_id/assignments"),
+        (1, "/api/v1/loop-items/:item_id/assignments/:assignment_id"),
+        (
+            32,
+            "/api/v1/loop-items/:item_id/tasks/:binding_id/change-requests",
+        ),
+        (32, "/api/v1/loop-items/:item_id/collaborators"),
+        (32, "/api/v1/cloud-projects/:project_id/loop-items/reorder"),
+        (32, "/api/v1/cloud-projects/:project_id/message-imports"),
+        (32, "/api/v1/projects/:project_id/message-imports"),
+        (32, "/api/v1/cloud-projects/:project_id/executions/batch"),
+        (
+            32,
+            "/api/v1/cloud-projects/:project_id/executions/assignment-status",
+        ),
+        (
+            32,
+            "/api/v1/cloud-projects/:project_id/executions/manager-decision",
+        ),
+        (
+            64,
+            "/api/v1/cloud-projects/:project_id/executions/:execution_id/runtime",
+        ),
+    ] {
+        assert!(
+            routes
+                .iter()
+                .any(|r| r.path == path && r.methods & method != 0),
+            "{path}"
         );
     }
 }

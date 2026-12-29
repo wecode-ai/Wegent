@@ -21,14 +21,15 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config import settings
+from app.ipc.model_lookup import scoped_model
+from app.ipc.models import SummaryExecutor, extract_and_process_model_config
 from app.models.kind import Kind
 from app.models.knowledge import KnowledgeDocument
-from app.schemas.summary import DocumentSummary, KnowledgeBaseSummary
-from app.services.background_chat_executor import (
-    BackgroundChatExecutor,
+from app.schemas.background_task import (
     BackgroundTaskConfig,
     BackgroundTaskResult,
 )
+from app.schemas.summary import DocumentSummary, KnowledgeBaseSummary
 
 logger = logging.getLogger(__name__)
 
@@ -184,10 +185,6 @@ class SummaryService:
         Returns:
             Processed model config dict or None if not configured
         """
-        from app.services.chat.config.model_resolver import (
-            extract_and_process_model_config,
-        )
-
         kb_json = kb.json or {}
         spec = kb_json.get("spec", {})
         summary_model_ref = spec.get("summaryModelRef")
@@ -213,49 +210,19 @@ class SummaryService:
             f"namespace={model_namespace}, type={model_type}"
         )
 
-        # Lookup model based on type
-        model_spec = None
-        if model_type == "public":
-            # Query public model from Kind table (user_id=0)
-            public_model = (
-                self.db.query(Kind)
-                .filter(
-                    Kind.user_id == 0,
-                    Kind.kind == "Model",
-                    Kind.name == model_name,
-                    Kind.namespace == "default",
-                    Kind.is_active == True,
-                )
-                .first()
+        model = scoped_model(
+            self.db,
+            name=model_name,
+            namespace=model_namespace,
+            model_type=model_type,
+            user_id=user_id,
+        )
+        if model is None:
+            logger.warning(
+                "[SummaryService] Model not found: %s/%s", model_namespace, model_name
             )
-            if public_model:
-                model_json = public_model.json or {}
-                model_spec = model_json.get("spec", {})
-            else:
-                logger.warning(f"[SummaryService] Public model not found: {model_name}")
-                return None
-        else:
-            # Query user or group model from Kind table
-            query = self.db.query(Kind).filter(
-                Kind.kind == "Model",
-                Kind.name == model_name,
-                Kind.namespace == model_namespace,
-                Kind.is_active == True,
-            )
-
-            if model_type == "user":
-                query = query.filter(Kind.user_id == user_id)
-
-            model = query.first()
-            if model:
-                model_json = model.json or {}
-                model_spec = model_json.get("spec", {})
-            else:
-                logger.warning(
-                    f"[SummaryService] Model not found: name={model_name}, "
-                    f"namespace={model_namespace}, type={model_type}"
-                )
-                return None
+            return None
+        model_spec = (model.json or {}).get("spec", {})
 
         # Extract and process model config (decrypt API key, resolve placeholders, etc.)
         if model_spec:
@@ -461,7 +428,7 @@ class SummaryService:
             logger.info(
                 f"[SummaryService] Starting summary generation: document_id={document_id}"
             )
-            executor = BackgroundChatExecutor.with_managed_sessions(user_id)
+            executor = SummaryExecutor(user_id)
             result = await executor.execute(
                 system_prompt=DOCUMENT_SUMMARY_PROMPT,
                 user_message=f"Please generate a summary for the following document:\n\n{truncated_content}",
@@ -747,7 +714,7 @@ class SummaryService:
         truncated_aggregation: str,
         model_config: Dict[str, Any],
     ) -> BackgroundTaskResult:
-        executor = BackgroundChatExecutor.with_managed_sessions(user_id)
+        executor = SummaryExecutor(user_id)
         return await executor.execute(
             system_prompt=KB_SUMMARY_PROMPT,
             user_message=(

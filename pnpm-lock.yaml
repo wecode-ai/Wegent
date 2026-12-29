@@ -25,6 +25,9 @@ importers:
       '@noble/hashes':
         specifier: 2.0.1
         version: 2.0.1
+      '@scure/base':
+        specifier: 2.4.0
+        version: 2.4.0
       esbuild:
         specifier: 0.28.1
         version: 0.28.1
@@ -573,6 +576,9 @@ importers:
       fflate:
         specifier: 0.8.3
         version: 0.8.3
+      github-slugger:
+        specifier: 2.0.0
+        version: 2.0.0
       jszip:
         specifier: 3.10.1
         version: 3.10.1
@@ -850,6 +856,9 @@ importers:
       mermaid:
         specifier: 11.15.0
         version: 11.15.0(patch_hash=4942cd6c7680950e5d9b659c31069ee65bbe8a3a8274d1be4669202e1cc30a1e)
+      parse5:
+        specifier: 8.0.1
+        version: 8.0.1
       plantuml-encoder:
         specifier: 1.4.0
         version: 1.4.0
@@ -898,6 +907,9 @@ importers:
       remark-parse:
         specifier: ^11.0.0
         version: 11.0.0
+      saxes:
+        specifier: 6.0.0
+        version: 6.0.0
       semver:
         specifier: 7.8.5
         version: 7.8.5
@@ -4156,6 +4168,9 @@ packages:
 
   '@rushstack/eslint-patch@1.16.1':
     resolution: {integrity: sha512-TvZbIpeKqGQQ7X0zSCvPH9riMSFQFSggnfBjFZ1mEoILW+UuXCKwOoPcgjMwiUtRqFZ8jWhPJc4um14vC6I4ag==}
+
+  '@scure/base@2.4.0':
+    resolution: {integrity: sha512-thZ1TuJwFwBblOhgsjDKvvGirBxNp+wSvY/DR6tJBJOTDhdAAcHJ8Vbr2eFnqaxeca4+t0i9KBf+uHYGWwZORg==}
 
   '@sentry-internal/browser-utils@8.55.2':
     resolution: {integrity: sha512-GnKod+gL/Y+1FUM/RGV8q6le1CoyiGbT40MitEK7eVwWe+bfTRq1gN7ioupyHFMUg1RlQkDQ4/sENmio/uow5A==}
@@ -13702,6 +13717,8 @@ snapshots:
   '@rtsao/scc@1.1.0': {}
 
   '@rushstack/eslint-patch@1.16.1': {}
+
+  '@scure/base@2.4.0': {}
 
   '@sentry-internal/browser-utils@8.55.2':
     dependencies:

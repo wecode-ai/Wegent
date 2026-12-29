@@ -116,10 +116,6 @@ export function useDesktopWorkbenchLayoutModel({
     listDeviceDirectories: onListDeviceDirectories,
     createDeviceDirectory: onCreateDeviceDirectory,
     cloneGitRepository: onCloneGitRepository,
-    listImPrivateSessions: onListImPrivateSessions,
-    getImNotificationSettings: onGetImNotificationSettings,
-    subscribeRuntimeTaskNotifications: onSubscribeRuntimeTaskNotifications,
-    unsubscribeRuntimeTaskNotifications: onUnsubscribeRuntimeTaskNotifications,
     projectChat,
     sendRuntimePaneMessage,
     services,
@@ -181,16 +177,13 @@ export function useDesktopWorkbenchLayoutModel({
     loadTranscript: onLoadRuntimeTranscriptForPane,
     services,
     blankPaneKey,
-    get workItemSurfaceOpen() {
-      return workItemSurfaceOpen
+    get showHarnessSessions() {
+      return showHarnessSessions
     },
     get sidebarCollapsed() {
       return sidebarCollapsed
     },
     activatePane: splitGroups.activatePane,
-    get getImSettings() {
-      return onGetImNotificationSettings
-    },
   })
   const layoutSnapshot = useSyncExternalStore(
     layoutObservation.subscribe,
@@ -214,7 +207,6 @@ export function useDesktopWorkbenchLayoutModel({
     standalonePreferNativeLocalPicker,
     projectWorkEditProject,
     searchOpen,
-    imNotificationSettings,
     notice,
     projectCreateRequest,
   } = layoutSnapshot
@@ -250,27 +242,28 @@ export function useDesktopWorkbenchLayoutModel({
   const standInOpen = !routeWorkItemsOpen && standInContentRoute.split('?')[0] === '/stand-in'
   const standInActive = standInOpen && routeActive && !settingsOpen
   const [standInRetention, setStandInRetention] = useState({
-    open: standInOpen,
     visited: standInActive,
     contentRoute: standInContentRoute,
     entryKey: 0,
   })
   if (
-    standInRetention.open !== standInOpen ||
     (standInOpen && standInRetention.contentRoute !== standInContentRoute) ||
     (standInActive && !standInRetention.visited)
   ) {
     setStandInRetention({
-      open: standInOpen,
       visited: standInRetention.visited || standInActive,
       contentRoute: standInOpen ? standInContentRoute : standInRetention.contentRoute,
-      entryKey: standInRetention.entryKey + (standInOpen ? 1 : 0),
+      // Revealing an already mounted assistant must not replay its entry intent.
+      entryKey:
+        standInRetention.entryKey + Number(standInRetention.contentRoute !== standInContentRoute),
     })
   }
   const taskBoardOpen = !standInOpen && taskView === 'default-work-items'
   const routedDefaultWorkItemsOpen =
     routeWorkItemsOpen && projectSpaceRouteTargetsDefaultWorkItems(activeProjectSpaceContentRoute)
   const workItemSurfaceOpen = routeWorkItemsOpen || taskBoardOpen
+  const showHarnessSessions =
+    !workItemSurfaceOpen && !workspaceTabs?.focusedWindow && isLocalHarnessAvailable()
   const runtimeTaskLifecycle = useRuntimeTaskLifecycleStoreSnapshot(
     undefined,
     routeActive && workItemSurfaceOpen
@@ -282,7 +275,7 @@ export function useDesktopWorkbenchLayoutModel({
     'window',
     WEWORK_LOCAL_HARNESS_SESSIONS_CHANGED_EVENT,
     layoutSession.onHarnessSessionsChanged,
-    { enabled: !workItemSurfaceOpen && isLocalHarnessAvailable() }
+    { enabled: showHarnessSessions }
   )
   useDOMEvent(
     'window',
@@ -314,10 +307,13 @@ export function useDesktopWorkbenchLayoutModel({
     activateBlankComposer()
     onNewChat()
   }, [activateBlankComposer, onNewChat])
-  const startStandaloneChatOutsideHarness = useCallback(() => {
-    activateBlankComposer()
-    onStartStandaloneChat()
-  }, [activateBlankComposer, onStartStandaloneChat])
+  const startStandaloneChatOutsideHarness = useCallback(
+    (deviceId?: string) => {
+      activateBlankComposer()
+      onStartStandaloneChat(deviceId)
+    },
+    [activateBlankComposer, onStartStandaloneChat]
+  )
   const selectProjectOutsideHarness = useCallback(
     (projectId: number) => {
       activateBlankComposer()
@@ -577,7 +573,8 @@ export function useDesktopWorkbenchLayoutModel({
     onResizeStateChange: setSidebarResizing,
   })
   useDesktopSidebarToggleRequest(
-    () => updateSidebarCollapsed(!effectiveSidebarCollapsed),
+    workspaceTabs?.focusedWindow?.expand ??
+      (() => updateSidebarCollapsed(!effectiveSidebarCollapsed)),
     routeActive && !settingsOpen && !routeWorkItemsOpen
   )
   useWorkbenchShellEventHandlers({
@@ -587,55 +584,6 @@ export function useDesktopWorkbenchLayoutModel({
     onOpenCloudDeviceSettings: openCloudDeviceSettings,
     onOpenTaskSearch: () => setSearchOpen(true),
   })
-  const refreshImNotificationSettings = layoutSession.refreshImSettings
-  const toggleRuntimeTaskNotification = useCallback(
-    async (address: RuntimeTaskAddress, subscribed: boolean) => {
-      const scope = layoutSession.captureOwner()
-      if (subscribed) {
-        if (!onUnsubscribeRuntimeTaskNotifications) return
-        try {
-          await onUnsubscribeRuntimeTaskNotifications(address)
-          if (!scope.isCurrent()) return
-          await refreshImNotificationSettings()
-        } catch {
-          if (!scope.isCurrent()) return
-          setNotice({
-            message: t('workbench.global_im_notifications_unavailable'),
-            tone: 'error',
-          })
-        }
-        return
-      }
-
-      try {
-        if (!onSubscribeRuntimeTaskNotifications || !onListImPrivateSessions) return
-        const { items } = await onListImPrivateSessions()
-        if (!scope.isCurrent()) return
-        if (!items.length) {
-          setNotice({ message: t('workbench.im_connections_required'), tone: 'error' })
-          return
-        }
-        await onSubscribeRuntimeTaskNotifications({
-          address,
-          sessionKeys: items.map(session => session.session_key),
-        })
-        if (!scope.isCurrent()) return
-        await refreshImNotificationSettings()
-      } catch {
-        if (!scope.isCurrent()) return
-        setNotice({ message: t('workbench.global_im_notifications_unavailable'), tone: 'error' })
-      }
-    },
-    [
-      layoutSession,
-      onUnsubscribeRuntimeTaskNotifications,
-      refreshImNotificationSettings,
-      setNotice,
-      t,
-      onSubscribeRuntimeTaskNotifications,
-      onListImPrivateSessions,
-    ]
-  )
   return {
     routeActive,
     t,
@@ -701,7 +649,6 @@ export function useDesktopWorkbenchLayoutModel({
     standalonePreferNativeLocalPicker,
     projectWorkEditProject,
     searchOpen,
-    imNotificationSettings,
     notice,
     projectCreateRequest,
     setCurrentPath,
@@ -746,6 +693,5 @@ export function useDesktopWorkbenchLayoutModel({
     collapseSidebar,
     sidebarWidth,
     handleSidebarResizeStart,
-    toggleRuntimeTaskNotification,
   }
 }

@@ -34,7 +34,7 @@ interface GroupPermissions {
  * Hook providing group-level permission checks for resource CRUD operations.
  *
  * Centralizes the duplicated permission logic found in ModelList, ShellList,
- * RetrieverList, TeamList, and BotList components.
+ * RetrieverList, and TeamList components.
  *
  * @param options.scope       - Current scope context (personal/group/all)
  * @param options.groupName   - Current group name (required when scope='group')

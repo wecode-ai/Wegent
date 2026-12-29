@@ -67,6 +67,15 @@ classify_wework_path() {
       select_target "core:local-artifact-declaration"
       return
       ;;
+    wework/e2e/desktop/modules/plugin-personal-sharing.mjs)
+      select_target "cloud:plugin-toggle-persistence"
+      select_target "cloud:plugin-write-coordination"
+      return
+      ;;
+    wework/e2e/desktop/modules/plugin-local-sync.mjs)
+      select_target "cloud:plugin-write-coordination"
+      return
+      ;;
     wework/e2e/desktop/scenarios/plugin-installation.scenario.mjs | \
       wework/scripts/plugin-personal-runtime.test.mjs | \
       wework/e2e/desktop/modules/plugin-personal-version-flow.mjs | \

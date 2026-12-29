@@ -4,7 +4,7 @@ use super::*;
 use crate::cloud_projects::issue_creation::workflow;
 use brz_mysql::{MysqlRow, MysqlTransactionService};
 
-pub(super) fn reject(reason: &str) -> FastApiError {
+pub(in crate::issue_assignment) fn reject(reason: &str) -> FastApiError {
     FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, reason.to_owned())
 }
 
@@ -32,41 +32,13 @@ fn tags(value: &Value) -> Result<Value, FastApiError> {
     Ok(json!(tags))
 }
 
-async fn parent(
-    tx: &mut MysqlTransactionService,
-    item: &Item,
-    parent: &str,
-) -> Result<(), FastApiError> {
-    let mut seen = std::collections::BTreeSet::from([item.entity.id.clone()]);
-    let mut current = parent.to_owned();
-    if current == item.entity.id {
-        return Err(reject("TODO cannot be its own parent"));
-    }
-    loop {
-        if !seen.insert(current.clone()) {
-            return Err(reject("TODO hierarchy cannot contain a cycle"));
-        }
-        let row = repository::item_on(&mut &mut *tx, &current, false)
-            .await
-            .map_err(assignment_write_error)?
-            .ok_or_else(|| reject("Parent TODO not found"))?;
-        if row.entity.cloud_project_id != item.entity.cloud_project_id {
-            return Err(reject("Parent TODO must belong to the same project"));
-        }
-        match row.entity.parent_id.filter(|id| !id.is_empty()) {
-            Some(next) => current = next,
-            None => break,
-        }
-    }
-    Ok(())
-}
-
 pub(in crate::issue_assignment) async fn apply(
     tx: &mut MysqlTransactionService,
     item: &mut Item,
     actor: i32,
     access: &ItemReadAccess,
     body: &Value,
+    schema: Option<&LoopNodeSchema>,
     updates: &mut Vec<String>,
 ) -> Result<bool, FastApiError> {
     if body.get("archived").is_some() {
@@ -97,14 +69,27 @@ pub(in crate::issue_assignment) async fn apply(
         updates.push(format!("priority={}", quote_sql_literal(value)));
     }
     if let Some(value) = content::text_field(body, "parent_id")? {
-        if let Some(id) = value {
-            parent(tx, item, id).await?;
-        }
-        changed |= item.entity.parent_id.as_deref() != value;
-        updates.push(format!(
-            "parent_id={}",
-            quote_sql_literal(value.unwrap_or_default())
-        ));
+        let sql = match value {
+            Some(id) => {
+                hierarchy::require_parent(tx, actor, id, Some(&item.entity.id)).await?;
+                quote_sql_literal(id)
+            }
+            None => {
+                let loaded;
+                let schema = match schema {
+                    Some(schema) => schema,
+                    None => {
+                        loaded = LoopNodeSchema::load(tx)
+                            .await
+                            .map_err(assignment_write_error)?;
+                        &loaded
+                    }
+                };
+                schema.unset("parent_id", "''").to_owned()
+            }
+        };
+        changed |= item.entity.parent_id.as_deref().filter(|v| !v.is_empty()) != value;
+        updates.push(format!("parent_id={sql}"));
         item.entity.parent_id = value.map(str::to_owned);
     }
     if !body["position"].is_null() {

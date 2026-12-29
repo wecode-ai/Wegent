@@ -92,9 +92,11 @@ async fn publish(args: &[String]) -> Result<(), String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(name);
-    let digest = format!("{:x}", Sha256::digest(&package.bytes));
     let filename = format!("{}.zip", plugin_directory_name(&plugin_root));
-    let slug = name.to_ascii_lowercase();
+    let slug = regex::Regex::new("[^a-z0-9._-]+")
+        .expect("plugin slug pattern")
+        .replace_all(&name.to_lowercase(), "-")
+        .into_owned();
     let route = publish_route(&request)?;
     let mut result = plugin_result(
         &plugin_root,
@@ -115,7 +117,9 @@ async fn publish(args: &[String]) -> Result<(), String> {
         display_name,
         version,
         filename: &filename,
-        digest: &digest,
+        digest: result["sha256"]
+            .as_str()
+            .ok_or("missing plugin package digest")?,
         package: &package.bytes,
     };
     let outcome = match route {
@@ -162,6 +166,70 @@ fn publish_route(request: &Value) -> Result<PublishRoute, String> {
     }
 }
 
+async fn share_existing(
+    client: &reqwest::Client,
+    backend: &str,
+    token: &str,
+    slug: &str,
+    request: &Value,
+    targets: &[Value],
+) -> Result<Option<PublishOutcome>, String> {
+    let marketplace = format!("{backend}/api/plugins/marketplace");
+    let changed = "Sharing settings changed. Reopen the share dialog to review them.";
+    let plugin_id = match request.get("sourcePluginId") {
+        // The dialog saw no published source. Init and complete both protect
+        // against a concurrent first publication.
+        Some(Value::Null) => return Ok(None),
+        Some(id) => id.as_i64().filter(|id| *id > 0).ok_or(changed)?,
+        None => {
+            let listing = send_json(
+                client
+                    .get(&marketplace)
+                    .query(&[("owned_slug", slug)])
+                    .bearer_auth(token),
+                "find owned personal plugin",
+            )
+            .await?;
+            match listing["items"].as_array().ok_or(changed)?.as_slice() {
+                [] => return Ok(None),
+                [item] if item["visibility"] == "personal" && item["accessRole"] == "owner" => {
+                    item["id"].as_i64().ok_or(changed)?
+                }
+                _ => return Err(changed.to_owned()),
+            }
+        }
+    };
+    let url = format!("{marketplace}/{plugin_id}/access");
+    let revision = match request["expectedAccessRevision"].as_str() {
+        Some(revision) => revision.to_owned(),
+        None => {
+            // A direct CLI invocation has no prior audience to edit.
+            let access =
+                send_json(client.get(&url).bearer_auth(token), "read plugin access").await?;
+            if access["scope"] != "private" || targets.is_empty() {
+                return Err(changed.to_owned());
+            }
+            access["accessRevision"].as_str().ok_or(changed)?.to_owned()
+        }
+    };
+    send_json(
+        client.put(url).bearer_auth(token).json(&json!({
+            "scope": if targets.is_empty() { "private" } else { "restricted" },
+            "targets": targets,
+            "allowCopy": !targets.is_empty() && request["allowCopy"] == true,
+            "expectedAccessRevision": revision,
+        })),
+        "update personal plugin access",
+    )
+    .await?;
+    // The result describes the workspace bytes. Only an upload can publish them.
+    Ok(Some(PublishOutcome {
+        status: "ready",
+        plugin_id: Some(plugin_id),
+        submission_id: None,
+    }))
+}
+
 async fn publish_legacy_submission(
     client: &reqwest::Client,
     backend: &str,
@@ -169,14 +237,25 @@ async fn publish_legacy_submission(
     artifact: &PublishArtifact<'_>,
     request: &Value,
 ) -> Result<PublishOutcome, String> {
-    let targets = request
-        .get("targets")
-        .cloned()
-        .unwrap_or_else(|| Value::Array(Vec::new()));
+    let targets = match request.get("targets") {
+        Some(value) => value
+            .as_array()
+            .ok_or("invalid plugin share targets")?
+            .as_slice(),
+        None => &[],
+    };
     let allow_copy = request
         .get("allowCopy")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let sharing = request["intent"] == "restricted" || !targets.is_empty() || allow_copy;
+    if sharing {
+        if let Some(outcome) =
+            share_existing(client, backend, token, artifact.slug, request, targets).await?
+        {
+            return Ok(outcome);
+        }
+    }
     let initialized = send_json(
         client
             .post(format!("{backend}/api/plugins/submissions/init"))
@@ -190,6 +269,7 @@ async fn publish_legacy_submission(
                 "sizeBytes": artifact.package.len(),
                 "listingType": artifact.listing_type,
                 "purpose": "restricted_share",
+                "reuseExistingListingType": sharing,
                 "visibility": "personal",
                 "targets": targets,
                 "allowCopy": allow_copy,

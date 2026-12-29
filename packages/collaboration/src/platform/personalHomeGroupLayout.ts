@@ -78,10 +78,11 @@ export class PersonalHomeGroupLayout<Group extends { view: PersonalHomeGroupView
   private overrideCount = 0
   private snapshot?: PersonalHomeGroupLayoutSnapshot
 
-  constructor(compare: (left: Group, right: Group) => number) {
+  constructor(compare: (left: Group, right: Group) => number, units: 'pixels' | 'rows' = 'pixels') {
     const compareItems = (left: PositionedGroup<Group>, right: PositionedGroup<Group>) =>
       compare(left.group, right.group)
-    const measure = (item: PositionedGroup<Group>) => item.height
+    const measure = (item: PositionedGroup<Group>) =>
+      units === 'rows' ? 1 + (item.collapsed ? 0 : item.view.count) : item.height
     this.expanded = new OrderedItemList(compareItems, measure)
     this.collapsed = new OrderedItemList(compareItems, measure)
     this.current = this.expanded.snapshot()

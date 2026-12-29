@@ -5,8 +5,15 @@ import {
   mergeDeviceLists,
   type WorkbenchDeviceResolver as SharedWorkbenchDeviceResolver,
 } from '@wegent/chat-core/runtime-device-identity'
+import type { RegisteredDeviceNames } from '@/types/devices'
 import { getLocalRuntimeSourceIdentity } from './local-runtime-sidebar-identity'
-import { isRemoteTaskDevice } from './device-capabilities'
+import {
+  isCloudDevice,
+  isRemoteDevice,
+  isRemoteTaskDevice,
+  isUsableDevice,
+  isWeWorkCompatibleDevice,
+} from './device-capabilities'
 import type {
   DeviceInfo,
   ProjectWithTasks,
@@ -29,9 +36,95 @@ interface CachedDeviceLookup {
   hasLocalDevice: boolean
 }
 const deviceAliasIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
+
+export interface WorkbenchDeviceSummary {
+  readonly onlineCount: number
+  readonly onlineCloudDeviceCount: number
+  readonly preferredCloudDeviceId?: string
+}
+
+interface DeviceActions {
+  targets: Set<string>
+  summary: WorkbenchDeviceSummary
+}
+const actionsByList = new WeakMap<DeviceInfo[], DeviceActions>()
+
+function canStartStandaloneTask(device: DeviceInfo) {
+  return (
+    (device.device_type === 'local' || isRemoteTaskDevice(device)) &&
+    isUsableDevice(device) &&
+    isWeWorkCompatibleDevice(device)
+  )
+}
+
+// Collect task eligibility and device navigation in the same inventory pass.
+function collectDeviceActions(previous?: DeviceActions) {
+  let targets = previous?.targets ?? new Set<string>()
+  let onlineCount = 0
+  let onlineCloudDeviceCount = 0
+  let preferred: DeviceInfo | undefined
+
+  function add(device: DeviceInfo, original?: DeviceInfo) {
+    const wasEligible = previous?.targets.has(device.device_id) ?? false
+    const eligible = original === device ? wasEligible : canStartStandaloneTask(device)
+    if (eligible !== wasEligible) {
+      // Preserve row grouping for busy/idle transitions and name updates.
+      if (targets === previous?.targets) targets = new Set(targets)
+      if (eligible) targets.add(device.device_id)
+      else targets.delete(device.device_id)
+    }
+
+    // Busy devices are online in the footer. The connection dialog counts idle hosts.
+    if (!isUsableDevice(device)) return
+    onlineCount++
+    if (!isCloudDevice(device) && !isRemoteDevice(device)) return
+    if (device.status === 'online') onlineCloudDeviceCount++
+    if (!eligible) return
+    if (
+      !preferred ||
+      (device.status === 'online' && preferred.status === 'busy') ||
+      (device.status === preferred.status &&
+        (device.name || device.device_id).localeCompare(preferred.name || preferred.device_id) < 0)
+    ) {
+      preferred = device
+    }
+  }
+
+  function finish(): DeviceActions {
+    return {
+      targets,
+      summary: {
+        onlineCount,
+        onlineCloudDeviceCount,
+        preferredCloudDeviceId: preferred?.device_id,
+      },
+    }
+  }
+  return { add, finish }
+}
+
+function deviceActions(devices: DeviceInfo[]) {
+  const cached = actionsByList.get(devices)
+  if (cached) return cached
+  const index = collectDeviceActions()
+  for (const device of devices) index.add(device)
+  const result = index.finish()
+  actionsByList.set(devices, result)
+  return result
+}
+
+export function standaloneTaskTargets(devices: DeviceInfo[]): ReadonlySet<string> {
+  return deviceActions(devices).targets
+}
+
+export function workbenchDeviceSummary(devices: DeviceInfo[]) {
+  return deviceActions(devices).summary
+}
+
 const registrationIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
 const deletedDeviceIdsByList = new WeakMap<readonly DeviceInfo[], readonly string[]>()
-const registeredDeviceIdsByList = new WeakMap<readonly DeviceInfo[], readonly string[]>()
+const registeredNamesByList = new WeakMap<readonly DeviceInfo[], RegisteredDeviceNames>()
+const noRegisteredNames: RegisteredDeviceNames = new Map()
 const deviceLookups = new WeakMap<DeviceInfo[], CachedDeviceLookup>()
 
 function getCachedDeviceLookup(devices: DeviceInfo[]): CachedDeviceLookup {
@@ -72,35 +165,30 @@ export function getRegisteredWorkbenchDevice(devices: DeviceInfo[], id: string) 
   return position == null ? undefined : devices[position]
 }
 
-export function attachRegisteredDeviceIds<T extends DeviceInfo[]>(
-  devices: T,
-  registeredDeviceIds: readonly string[] | undefined,
-  excludedDevices?: readonly DeviceInfo[]
-): T {
-  if (!registeredDeviceIds || registeredDeviceIds.length === 0) return devices
-  const excluded = new Set<string>()
-  if (excludedDevices) {
-    for (const device of excludedDevices) {
-      for (const id of getWorkbenchDeviceIds(device)) excluded.add(id)
-    }
+/** Keep registration metadata independent of which devices can accept tasks. */
+export function indexRegisteredDeviceNames(
+  registrations: DeviceInfo[],
+  localAliases: ReadonlySet<string>,
+  previous: RegisteredDeviceNames
+): RegisteredDeviceNames {
+  const names = new Map<string, string | null>()
+  let unchanged = true
+  for (const [id, position] of getWorkbenchDeviceAliasIndex(registrations)) {
+    // A peer can share a local alias but still have its own registered route.
+    if (localAliases.has(id)) continue
+    const name = position == null ? null : registrations[position].name?.trim() || null
+    names.set(id, name)
+    if (previous.get(id) !== name) unchanged = false
   }
-  const normalized = new Set<string>()
-  for (const rawId of registeredDeviceIds) {
-    const trimmed = rawId?.trim()
-    if (trimmed && !excluded.has(trimmed)) normalized.add(trimmed)
-  }
-  if (normalized.size === 0) return devices
-  const sorted = [...normalized].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
-  registeredDeviceIdsByList.set(devices, sorted)
-  return devices
+  return unchanged && previous.size === names.size ? previous : names
 }
 
-export function readRegisteredDeviceIds(devices: readonly DeviceInfo[]): readonly string[] {
-  const fromMap = registeredDeviceIdsByList.get(devices)
-  if (fromMap) return fromMap
-  const inline = (devices as { registeredDeviceIds?: readonly string[] }).registeredDeviceIds
-  if (!Array.isArray(inline) || inline.length === 0) return []
-  return inline
+export function attachRegisteredDeviceNames(devices: DeviceInfo[], names: RegisteredDeviceNames) {
+  if (names.size) registeredNamesByList.set(devices, names)
+}
+
+export function readRegisteredDeviceNames(devices: readonly DeviceInfo[]): RegisteredDeviceNames {
+  return registeredNamesByList.get(devices) ?? noRegisteredNames
 }
 
 export function attachDeletedDeviceIds<T extends DeviceInfo[]>(
@@ -154,17 +242,25 @@ export function getWorkbenchDeviceAliasIndex(devices: DeviceInfo[]) {
 /** For metadata-only updates that preserve every device's identity and list position. */
 export function mapWorkbenchDeviceMetadata(
   devices: DeviceInfo[],
-  update: (device: DeviceInfo) => DeviceInfo
+  update: (device: DeviceInfo) => DeviceInfo,
+  change: 'status' | 'slots' = 'status'
 ) {
-  const next = devices.map(update)
+  const actions = actionsByList.get(devices)
+  const indexUpdate = actions && change === 'status' ? collectDeviceActions(actions) : undefined
+  const next = devices.map(device => {
+    const updated = update(device)
+    indexUpdate?.add(updated, device)
+    return updated
+  })
+  if (actions) actionsByList.set(next, indexUpdate?.finish() ?? actions)
   const index = deviceAliasIndexes.get(devices)
   if (index) deviceAliasIndexes.set(next, index)
   const registrations = registrationIndexes.get(devices)
   if (registrations) registrationIndexes.set(next, registrations)
   const deleted = deletedDeviceIdsByList.get(devices)
   if (deleted) deletedDeviceIdsByList.set(next, deleted)
-  const registered = registeredDeviceIdsByList.get(devices)
-  if (registered) registeredDeviceIdsByList.set(next, registered)
+  const registered = registeredNamesByList.get(devices)
+  if (registered) registeredNamesByList.set(next, registered)
   return next
 }
 

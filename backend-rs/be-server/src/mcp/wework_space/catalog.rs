@@ -118,7 +118,7 @@ pub(super) fn group(name: &str) -> Option<Group> {
     })
 }
 pub(super) async fn execute(
-    state: &Arc<AppState>,
+    resources: &BoardResources,
     user: UserRow,
     c: &Context,
     name: &str,
@@ -140,12 +140,50 @@ pub(super) async fn execute(
     {
         return Err("Dispatch role cannot perform this operation");
     }
+    let project = &resources.project;
+    let scan = &resources.scan;
     match group {
-        Group::Reads => Box::pin(reads::execute(state, &user, c, name, a)).await,
-        Group::Writes => Box::pin(writes::execute(state, user, c, name, a)).await,
-        Group::Files => Box::pin(files::execute(state, &user, c, name, a)).await,
-        Group::Spaces => spaces::execute(state, &user, c, name, a).await,
-        Group::Notify => notify::send(state, &user, c, a).await,
-        Group::Workflow => workflow::execute(state, &user, c, name, a).await,
+        Group::Reads => Box::pin(reads::execute(project, scan, &user, c, name, a)).await,
+        Group::Writes => {
+            Box::pin(writes::execute(
+                project,
+                scan,
+                &resources.automation,
+                &resources.issue_notices,
+                user,
+                c,
+                name,
+                a,
+            ))
+            .await
+        }
+        Group::Files => Box::pin(files::execute(project, scan, &user, c, name, a)).await,
+        Group::Spaces => spaces::execute(project, &user, c, name, a).await,
+        Group::Notify => {
+            notify::send(
+                &project.mysql,
+                project.redis.as_ref(),
+                &scan.queue.auth,
+                &project.attachment_http,
+                scan.queue.socketio_redis.as_ref(),
+                &user,
+                c,
+                a,
+            )
+            .await
+        }
+        Group::Workflow => {
+            workflow::execute(
+                project,
+                scan,
+                &resources.task_store,
+                &resources.frontend_url,
+                &user,
+                c,
+                name,
+                a,
+            )
+            .await
+        }
     }
 }

@@ -178,16 +178,22 @@ describe('TaskSessionProvider', () => {
     })
   })
 
-  it('opens the task room immediately when selecting a task without runtime check gating', async () => {
-    render(
-      <TaskSessionProvider>
-        <SessionProbe />
-      </TaskSessionProvider>
-    )
+  const renderTree = () => (
+    <TaskSessionProvider>
+      <SessionProbe />
+    </TaskSessionProvider>
+  )
+
+  async function renderSession() {
+    render(renderTree())
 
     await waitFor(() => {
       expect(sessionProbe.current).not.toBeNull()
     })
+  }
+
+  it('opens the task room immediately when selecting a task without runtime check gating', async () => {
+    await renderSession()
 
     act(() => {
       sessionProbe.current?.selectTask(createTask())
@@ -208,11 +214,7 @@ describe('TaskSessionProvider', () => {
     mockJoinTask.mockImplementation(() => new Promise(() => {}))
     mockedTaskApis.getTaskDetail.mockImplementation(() => new Promise(() => {}))
 
-    render(
-      <TaskSessionProvider>
-        <SessionProbe />
-      </TaskSessionProvider>
-    )
+    render(renderTree())
 
     await waitFor(() => {
       expect(sessionProbe.current).not.toBeNull()
@@ -243,15 +245,7 @@ describe('TaskSessionProvider', () => {
       message_id: 1,
     })
 
-    render(
-      <TaskSessionProvider>
-        <SessionProbe />
-      </TaskSessionProvider>
-    )
-
-    await waitFor(() => {
-      expect(sessionProbe.current).not.toBeNull()
-    })
+    await renderSession()
 
     mockedTaskApis.getTaskDetail.mockClear()
 
@@ -274,15 +268,7 @@ describe('TaskSessionProvider', () => {
   })
 
   it('uses runtime check only for later consistency recovery', async () => {
-    render(
-      <TaskSessionProvider>
-        <SessionProbe />
-      </TaskSessionProvider>
-    )
-
-    await waitFor(() => {
-      expect(sessionProbe.current).not.toBeNull()
-    })
+    await renderSession()
 
     act(() => {
       sessionProbe.current?.selectTask(createTask())
@@ -316,12 +302,6 @@ describe('TaskSessionProvider', () => {
 
   it('keeps pending recovery and joins after the socket connects', async () => {
     mockIsConnected = false
-
-    const renderTree = () => (
-      <TaskSessionProvider>
-        <SessionProbe />
-      </TaskSessionProvider>
-    )
 
     const { rerender } = render(renderTree())
 
@@ -364,15 +344,7 @@ describe('TaskSessionProvider', () => {
       return Promise.resolve(createTaskDetail())
     })
 
-    render(
-      <TaskSessionProvider>
-        <SessionProbe />
-      </TaskSessionProvider>
-    )
-
-    await waitFor(() => {
-      expect(sessionProbe.current).not.toBeNull()
-    })
+    await renderSession()
 
     act(() => {
       sessionProbe.current?.selectTask(createTask())
@@ -408,15 +380,7 @@ describe('TaskSessionProvider', () => {
       active_stream: { subtask_id: 88, cursor: 12 },
     })
 
-    render(
-      <TaskSessionProvider>
-        <SessionProbe />
-      </TaskSessionProvider>
-    )
-
-    await waitFor(() => {
-      expect(sessionProbe.current).not.toBeNull()
-    })
+    await renderSession()
 
     act(() => {
       sessionProbe.current?.selectTask(createTask())
@@ -451,15 +415,7 @@ describe('TaskSessionProvider', () => {
         })
     )
 
-    render(
-      <TaskSessionProvider>
-        <SessionProbe />
-      </TaskSessionProvider>
-    )
-
-    await waitFor(() => {
-      expect(sessionProbe.current).not.toBeNull()
-    })
+    await renderSession()
 
     act(() => {
       sessionProbe.current?.selectTask(createTask())
@@ -493,15 +449,7 @@ describe('TaskSessionProvider', () => {
         })
     )
 
-    render(
-      <TaskSessionProvider>
-        <SessionProbe />
-      </TaskSessionProvider>
-    )
-
-    await waitFor(() => {
-      expect(sessionProbe.current).not.toBeNull()
-    })
+    await renderSession()
 
     act(() => {
       sessionProbe.current?.selectTask(createTask())
@@ -539,15 +487,7 @@ describe('TaskSessionProvider', () => {
   it('clears access denied state when selecting no task', async () => {
     mockedTaskApis.getTaskDetail.mockRejectedValue(new ApiError('Forbidden', 403))
 
-    render(
-      <TaskSessionProvider>
-        <SessionProbe />
-      </TaskSessionProvider>
-    )
-
-    await waitFor(() => {
-      expect(sessionProbe.current).not.toBeNull()
-    })
+    await renderSession()
 
     act(() => {
       sessionProbe.current?.selectTask(createTask())
@@ -598,15 +538,7 @@ describe('TaskSessionProvider', () => {
       })
     })
 
-    render(
-      <TaskSessionProvider>
-        <SessionProbe />
-      </TaskSessionProvider>
-    )
-
-    await waitFor(() => {
-      expect(sessionProbe.current).not.toBeNull()
-    })
+    await renderSession()
 
     act(() => {
       sessionProbe.current?.selectTask(previousTask)
@@ -662,15 +594,7 @@ describe('TaskSessionProvider', () => {
         })
     )
 
-    render(
-      <TaskSessionProvider>
-        <SessionProbe />
-      </TaskSessionProvider>
-    )
-
-    await waitFor(() => {
-      expect(sessionProbe.current).not.toBeNull()
-    })
+    await renderSession()
 
     act(() => {
       sessionProbe.current?.selectTask(createTask({ id: 713, title: 'Full task' }))
@@ -695,15 +619,7 @@ describe('TaskSessionProvider', () => {
   })
 
   it('keeps selectTask stable after selecting a task', async () => {
-    render(
-      <TaskSessionProvider>
-        <SessionProbe />
-      </TaskSessionProvider>
-    )
-
-    await waitFor(() => {
-      expect(sessionProbe.current).not.toBeNull()
-    })
+    await renderSession()
 
     const initialSelectTask = sessionProbe.current?.selectTask
 

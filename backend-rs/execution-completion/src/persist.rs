@@ -482,7 +482,7 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
         .await;
     }
     if let Err(failure) =
-        session::cleanup_streaming_state(ctx.redis, subtask_id, Some(task_id)).await
+        session::cleanup_settled_streaming_state(ctx.redis, subtask_id, task_id).await
     {
         tracing::warn!(%failure, task_id, subtask_id, "callback streaming cleanup failed");
     }

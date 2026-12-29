@@ -321,12 +321,21 @@ function isImageSource(value: string): boolean {
 
 function WebSearchBlockDetail({ block }: { block: ToolBlock }) {
   const items = getWebSearchActivityItems([block])
+  const errorText = block.status === 'error' ? stringifyToolValue(block.toolOutput) : ''
 
-  if (items.length === 0) return null
+  if (items.length === 0 && !errorText) return null
 
   return (
-    <div data-testid="web-search-block-detail">
+    <div data-testid="web-search-block-detail" className="flex min-w-0 flex-col gap-2">
       <WebSearchActivityRows items={items} />
+      {errorText ? (
+        <pre
+          className="max-h-48 max-w-full overflow-auto rounded-md bg-code-bg px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap break-words text-text-secondary"
+          data-testid="web-search-error-output"
+        >
+          {errorText}
+        </pre>
+      ) : null}
     </div>
   )
 }

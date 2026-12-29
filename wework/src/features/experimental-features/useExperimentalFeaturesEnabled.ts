@@ -1,12 +1,13 @@
-import {
-  useAppPreferenceFeatureState,
-  type AppPreferenceFeatureState,
-} from './useAppPreferenceFeatureState'
+import { useResolvedAppPreferences } from '@/features/app-preferences/useAppPreferencesState'
 
-export type ExperimentalFeaturesState = AppPreferenceFeatureState
+export interface ExperimentalFeaturesState {
+  enabled: boolean
+  loaded: boolean
+}
 
 export function useExperimentalFeaturesState(): ExperimentalFeaturesState {
-  return useAppPreferenceFeatureState('experimentalFeaturesEnabled')
+  const state = useResolvedAppPreferences()
+  return { enabled: state.preferences.experimentalFeaturesEnabled === true, loaded: state.loaded }
 }
 
 export function useExperimentalFeaturesEnabled(): boolean {

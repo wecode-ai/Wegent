@@ -38,6 +38,7 @@ pub struct Launch {
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
     profile: SessionProfile,
+    gemini_proxy: bool,
     mcp_servers: Arc<Vec<ConfiguredMcpServer>>,
     read_only: Option<ReadOnlyProcess>,
 }
@@ -61,6 +62,7 @@ impl Launch {
             cwd,
             env: BTreeMap::new(),
             profile: SessionProfile::Standard,
+            gemini_proxy: false,
             mcp_servers: Arc::default(),
             read_only: None,
         }
@@ -231,6 +233,10 @@ pub enum AcpError {
     UnsupportedProtocol,
     #[error("This ACP agent cannot restore an existing session")]
     ResumeUnavailable,
+    #[error("This ACP agent does not support session forks. Update the agent to use side chat.")]
+    ForkUnavailable,
+    #[error("The source conversation changed. Open a new side chat.")]
+    ForkSourceChanged,
     #[error("The selected model was not advertised by the ACP session")]
     ModelUnavailable,
     #[error("The ACP connection is closed")]
@@ -293,6 +299,16 @@ pub struct AcpSession {
     ready: bool,
 }
 
+#[derive(Clone, Copy)]
+pub enum SessionStart<'a> {
+    New,
+    Resume(&'a str),
+    Fork {
+        parent: &'a str,
+        is_current: &'a (dyn Fn(&str) -> bool + Sync),
+    },
+}
+
 impl AcpSession {
     fn reports_prompt_progress(&self) -> bool {
         self.profile.reports_prompt_progress()
@@ -302,7 +318,18 @@ impl AcpSession {
         launch: &Launch,
         resume_session_id: Option<&str>,
     ) -> Result<Self, AcpError> {
+        Self::open(
+            launch,
+            resume_session_id.map_or(SessionStart::New, SessionStart::Resume),
+        )
+        .await
+    }
+
+    pub async fn open(launch: &Launch, start: SessionStart<'_>) -> Result<Self, AcpError> {
         let (mut transport, initialization) = initialize(launch).await?;
+        if launch.gemini_proxy {
+            providers::authenticate_gemini(&mut transport, &initialization).await?;
+        }
         if launch
             .read_only
             .as_ref()
@@ -336,30 +363,50 @@ impl AcpSession {
             .to_str()
             .ok_or(AcpError::InvalidResponse("workspace path must be UTF-8"))?;
         let mut params = json!({"cwd": cwd, "mcpServers": mcp_servers});
-        let method = if let Some(session_id) = resume_session_id {
-            params["sessionId"] = json!(session_id);
-            resume_method(capabilities).ok_or(AcpError::ResumeUnavailable)?
-        } else {
-            "session/new"
+        let method = match start {
+            SessionStart::New => "session/new",
+            SessionStart::Resume(id) => {
+                params["sessionId"] = json!(id);
+                resume_method(capabilities).ok_or(AcpError::ResumeUnavailable)?
+            }
+            SessionStart::Fork { parent, is_current } => {
+                if !capabilities["sessionCapabilities"]["fork"].is_object() {
+                    return Err(AcpError::ForkUnavailable);
+                }
+                // Keychain access and ACP initialization may have suspended this operation.
+                if !is_current(cwd) {
+                    return Err(AcpError::ForkSourceChanged);
+                }
+                params["sessionId"] = json!(parent);
+                "session/fork"
+            }
         };
         let mut updates = Value::Null;
         let mut metadata = complete_request(&mut transport, method, params, |frame| {
             remember_setup_update(&mut updates, frame);
         })
         .await?;
-        let returned_session = metadata.get("sessionId");
-        if resume_session_id.is_some_and(|expected| {
-            returned_session.is_some_and(|actual| actual.as_str() != Some(expected))
-        }) {
-            return Err(AcpError::InvalidResponse(
-                "provider returned a different session ID",
-            ));
+        let returned = metadata.get("sessionId");
+        let session_id = match start {
+            SessionStart::Resume(expected) => {
+                if returned.is_some_and(|actual| actual.as_str() != Some(expected)) {
+                    return Err(AcpError::InvalidResponse(
+                        "provider returned a different session ID",
+                    ));
+                }
+                Some(expected)
+            }
+            SessionStart::Fork { parent, .. } => Some(
+                returned
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty() && *id == id.trim() && *id != parent)
+                    .ok_or(AcpError::InvalidResponse("invalid fork session ID"))?,
+            ),
+            SessionStart::New => returned.and_then(Value::as_str),
         }
-        let session_id = resume_session_id
-            .or_else(|| returned_session.and_then(Value::as_str))
-            .filter(|value| !value.is_empty())
-            .ok_or(AcpError::InvalidResponse("missing session ID"))?
-            .to_owned();
+        .filter(|value| !value.is_empty())
+        .ok_or(AcpError::InvalidResponse("missing session ID"))?
+        .to_owned();
         apply_setup_updates(&mut metadata, updates, &session_id);
         let models = launch.profile.models(&metadata);
         let modes = SessionModes::from_metadata(&metadata);
@@ -603,8 +650,10 @@ fn frame_is_request(frame: &Value) -> bool {
 
 fn response(method: &'static str, mut frame: Value) -> Result<Value, AcpError> {
     if let Some(code) = frame["error"]["code"].as_i64() {
-        if matches!(method, "session/new" | "session/resume" | "session/load")
-            && code == -32000
+        if matches!(
+            method,
+            "session/new" | "session/resume" | "session/load" | "session/fork"
+        ) && code == -32000
             && frame["error"]["message"].as_str() == Some("Authentication required")
         {
             return Err(AcpError::AuthenticationRequired);

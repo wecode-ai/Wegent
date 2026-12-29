@@ -28,6 +28,7 @@ mod admin_public_models;
 mod admin_public_shells;
 mod admin_public_writes;
 mod admin_templates;
+pub mod marketplace_execution;
 mod marketplace_tags;
 mod resource_library_listings;
 mod resource_library_tags;
@@ -56,14 +57,4 @@ pub fn routes(
     brz_http_server::handlers!(state = state)
 }
 
-/// Registered paths and method bits used by the gateway ownership tests.
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_http_apis::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_http_apis);

@@ -101,6 +101,7 @@ export interface DesktopRuntimeOptions {
     hostPipe: HostPipeServer
     principal: string
   }
+  workbenchSettings?: ManagedExecutorRuntimeOptions['workbenchSettings']
   onExecutorEvent?: (event: string, payload: Record<string, unknown>) => void
   onExecutorRestarted?: () => void
   createCoreDsh?: (options: DshRuntimeOptions) => CoreDshHandle
@@ -393,6 +394,10 @@ export class DesktopRuntime {
     return this.requiredCoreDshPlugins().list()
   }
 
+  pluginSettingsPage(target: string | undefined, offset: number, count: number) {
+    return this.requiredCoreDshPlugins().settingsPage(target, offset, count)
+  }
+
   async isolateFailedStartupPlugin(name: string): Promise<boolean> {
     if (this.startupPluginOverrides.has(name)) return false
     const entries = await this.requiredCoreDshPlugins().startupPluginEntries(name)
@@ -414,8 +419,12 @@ export class DesktopRuntime {
     return this.requiredCoreDshPlugins().update(name)
   }
 
-  setCoreDshPluginEnabled(name: string, enabled: boolean): Promise<CoreDshPlugin[]> {
-    return this.requiredCoreDshPlugins().setEnabled(name, enabled)
+  setCoreDshPluginEnabled(
+    name: string,
+    enabled: boolean,
+    verify?: () => Promise<void>
+  ): Promise<CoreDshPlugin[]> {
+    return this.requiredCoreDshPlugins().setEnabled(name, enabled, verify)
   }
 
   uninstallCoreDshPlugin(name: string): Promise<CoreDshPlugin[]> {
@@ -672,6 +681,7 @@ export class DesktopRuntime {
             token: this.deferredExecutorEndpoint.token,
           }
         : {}),
+      workbenchSettings: this.options.workbenchSettings,
       onEvent: this.options.onExecutorEvent,
       onRestarted: () => {
         if (

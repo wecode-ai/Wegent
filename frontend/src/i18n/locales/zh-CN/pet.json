@@ -51,7 +51,6 @@
     "modelLabel": "模型",
     "modelPlaceholder": "使用默认模型",
     "modelSearch": "搜索模型...",
-    "noModelFound": "未找到模型",
     "useDefaultModel": "使用默认模型",
     "loading": "正在整理这段对话里的协作习惯和方法...",
     "resultTitle": "标题",

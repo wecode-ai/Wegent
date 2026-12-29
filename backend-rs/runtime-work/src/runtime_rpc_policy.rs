@@ -12,7 +12,7 @@ use crate::remote_control_is_enabled;
 use super::runtime_rpc::Route;
 use super::runtime_work_project_snapshot::PROJECT_TASK_SNAPSHOT_METHOD;
 
-const PERSONAL_TASK_METHODS: [&str; 31] = [
+const PERSONAL_TASK_METHODS: [&str; 34] = [
     "runtime.tasks.create",
     "runtime.tasks.open_platform_task",
     "runtime.tasks.list",
@@ -25,6 +25,8 @@ const PERSONAL_TASK_METHODS: [&str; 31] = [
     "runtime.tasks.cancel",
     "runtime.text.predict_reply",
     "runtime.text.cancel",
+    "runtime.composer.catalog.read",
+    "runtime.composer.plugin_image.read",
     "runtime.tasks.sequence.get",
     "runtime.tasks.sequence.append",
     "runtime.tasks.sequence.change",
@@ -34,6 +36,7 @@ const PERSONAL_TASK_METHODS: [&str; 31] = [
     "runtime.worktrees.capabilities",
     "runtime.worktrees.preflight",
     "runtime.workspace.read",
+    "runtime.projects.browse_directories",
     "runtime.projects.upsert_local",
     "runtime.workspaces.rename",
     "runtime.workspaces.remove",
@@ -146,6 +149,17 @@ pub(super) enum TaskScope {
 }
 
 impl TaskScope {
+    // Raw client RPCs must not acquire permission to replace a running turn.
+    pub(super) fn consent_method<'a>(&self, method: &'a str, compiled: bool) -> &'a str {
+        if matches!(self, Self::Personal)
+            && compiled
+            && method == "runtime.tasks.interrupt_and_send"
+        {
+            "runtime.tasks.send"
+        } else {
+            method
+        }
+    }
     pub(super) fn for_read(project_read: bool) -> Self {
         if project_read {
             Self::ProjectRead
@@ -269,9 +283,38 @@ mod tests {
             authorize(&target, "runtime.tasks.guidance", false),
             Some(TaskGrant::Unscoped)
         );
+        assert_eq!(
+            authorize(&target, "runtime.projects.browse_directories", false),
+            Some(TaskGrant::Unscoped)
+        );
         target.online["runtime_features"]["remoteTaskAccess"]["enabled"] = json!(false);
+        assert!(authorize(&target, "runtime.projects.browse_directories", true).is_none());
         assert!(authorize(&target, "runtime.tasks.send", false).is_none());
         assert!(authorize(&target, "runtime.tasks.guidance", false).is_none());
+    }
+
+    #[test]
+    fn only_compiled_personal_interrupts_share_send_consent() {
+        let method = "runtime.tasks.interrupt_and_send";
+        let target = route(json!({"version":1,"enabled":true}));
+        let granted = |scope: TaskScope, compiled| {
+            let consent = scope.consent_method(method, compiled);
+            scope.authorize(&target, consent, &Value::Null)
+        };
+        assert_eq!(
+            granted(TaskScope::Personal, true),
+            Some(TaskGrant::Unscoped)
+        );
+        assert!(granted(TaskScope::Personal, false).is_none());
+        assert!(granted(TaskScope::ProjectRead, true).is_none());
+        assert!(granted(TaskScope::ImQuestionAnswer, true).is_none());
+        let disabled = route(json!({"version":1,"enabled":false}));
+        let consent = TaskScope::Personal.consent_method(method, true);
+        assert!(
+            TaskScope::Personal
+                .authorize(&disabled, consent, &Value::Null)
+                .is_none()
+        );
     }
 
     #[test]
@@ -280,6 +323,7 @@ mod tests {
         for method in [
             "executor.remote_task_access.update",
             "device.execute_command",
+            "runtime.diagnostics.tail_logs",
             "runtime.connections.subscriptions.cancel",
             "runtime.connections.observations.refresh",
             "runtime.connections.observers.start",
@@ -321,6 +365,8 @@ mod tests {
         }
         for method in [
             "runtime.stand_in.binding",
+            "runtime.connections.subscriptions.cancel",
+            "runtime.connections.observations.refresh",
             "runtime.connections.host",
             "runtime.connections.cli",
             "runtime.connections.mcp",

@@ -15,11 +15,15 @@ use super::{
     protocol::{self, InboundMessage, RpcRequest},
     tools, transport,
 };
+use crate::config::AuthConfig;
+use crate::task_store::TaskStore;
+use crate::user_reader::UserByIdReader;
 use crate::{
     auth::{self, UserRow},
-    state::AppState,
+    background_jobs::{project::AutomationGateway, robot::QueueScan},
 };
 use brz_http_server::{Response, StatusCode};
+use brz_mysql::MysqlService;
 use catalog::listing;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -36,11 +40,26 @@ use wegent_project_coordination::{
     },
 };
 
+/// Dependencies shared by the MCP board tool dispatcher.
+pub(crate) struct BoardResources {
+    pub project: Arc<wegent_project_coordination::ProjectState>,
+    pub scan: Arc<QueueScan>,
+    pub automation: Arc<AutomationGateway>,
+    pub task_store: Arc<dyn TaskStore>,
+    pub issue_notices: crate::cloud_projects::issue_creation::delivery::Queue,
+    pub frontend_url: String,
+}
+
+#[cfg(test)]
+fn test_resources(app: &crate::AppState) -> BoardResources {
+    crate::startup::routes::board_resources(app, crate::startup::routes::project_state(app))
+}
+
 const SERVER: &str = "wegent-wework-space-mcp";
 #[brz_http_server::post("/mcp/wework-space/sse",access=public)]
 #[allow(clippy::too_many_arguments)]
 async fn internal_board_post(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(board_resources)] resources: &BoardResources,
     #[header("accept")] accept: Option<&str>,
     #[header("content-type")] content_type: Option<&str>,
     #[header("mcp-protocol-version")] protocol_version: Option<&str>,
@@ -51,7 +70,7 @@ async fn internal_board_post(
     body: &[u8],
 ) -> Response {
     wework_space_sse_post(
-        state,
+        resources,
         accept,
         content_type,
         protocol_version,
@@ -95,7 +114,7 @@ async fn internal_board_get(
 #[brz_http_server::post("/api/mcp/wework-space/sse",access=public)]
 #[allow(clippy::too_many_arguments)]
 async fn wework_space_sse_post(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(board_resources)] resources: &BoardResources,
     #[header("accept")] accept: Option<&str>,
     #[header("content-type")] content_type: Option<&str>,
     #[header("mcp-protocol-version")] protocol_version: Option<&str>,
@@ -112,7 +131,7 @@ async fn wework_space_sse_post(
                     Ok(tool) => {
                         let source = (device.is_some() || task.is_some())
                             .then(|| json!({"device_id":device,"task_id":task}));
-                        let result = call_with_source(state, authorization, tool, source)
+                        let result = call_with_source(resources, authorization, tool, source)
                             .await
                             .unwrap_or_else(|message| json!({"error":message}));
                         protocol::success_body(&request.id, &text(result))
@@ -297,19 +316,20 @@ impl Context {
 }
 
 async fn caller(
-    state: &AppState,
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    task_store: &Arc<dyn TaskStore>,
     authorization: Option<&str>,
     manager: bool,
 ) -> ToolResult<(UserRow, Context)> {
-    if let Some(identity) = authorization::identity(state, authorization) {
-        let mut context = authorization::resolve(state, &identity, manager).await?;
+    if let Some(identity) = authorization::identity(auth_config, authorization) {
+        let mut context = authorization::resolve(mysql, task_store, &identity, manager).await?;
         context.device_manager_execution_id = identity.device_manager_execution_id;
         context.subtask_id = Some(identity.subtask_id);
         context.task_id = Some(identity.task_id);
         context.member_management_restricted |=
             identity.project_group_execution || identity.device_manager_execution_id.is_some();
-        let user: Option<UserRow> = state
-            .mysql
+        let user: Option<UserRow> = mysql
             .fetch_optional(
                 wegent_identity::user_reader::USER_BY_ID_QUERY,
                 (identity.user_id,),
@@ -318,14 +338,14 @@ async fn caller(
             .map_err(unavailable)?;
         return Ok((user.filter(|u| u.is_active != 0).ok_or(AUTH)?, context));
     }
-    let user = auth::get_current_user(&state.auth, &state.mysql, authorization)
+    let user = auth::get_current_user(auth_config, mysql, authorization)
         .await
         .map_err(|_| AUTH)?;
     Ok((user, Context::default()))
 }
 
-async fn access(state: &AppState, project_id: i64, user_id: i32) -> ToolResult<ProjectAccess> {
-    BoardSnapshotRepository::new(&state.mysql)
+async fn access(mysql: &MysqlService, project_id: i64, user_id: i32) -> ToolResult<ProjectAccess> {
+    BoardSnapshotRepository::new(mysql)
         .require_cloud_project_role_fresh(project_id, user_id)
         .await
         .map_err(unavailable)?
@@ -378,7 +398,7 @@ fn member_project(context: &Context, space: &Space) -> Result<i64, Value> {
 }
 
 async fn search_members(
-    state: &AppState,
+    mysql: &MysqlService,
     user_id: i32,
     context: &Context,
     space: &Space,
@@ -388,7 +408,7 @@ async fn search_members(
         Ok(id) => id,
         Err(error) => return Ok(error),
     };
-    let permission = BoardSnapshotRepository::new(&state.mysql)
+    let permission = BoardSnapshotRepository::new(mysql)
         .require_cloud_project_role_fresh(id, user_id)
         .await
         .map_err(unavailable)?;
@@ -405,10 +425,9 @@ async fn search_members(
             "A username or email query is required",
         ));
     }
-    let users =
-        wegent_backend_users::users_search::search_active_users(&state.mysql, user_id, query, 20)
-            .await
-            .map_err(unavailable)?;
+    let users = wegent_backend_users::users_search::search_active_users(mysql, user_id, query, 20)
+        .await
+        .map_err(unavailable)?;
     Ok(json!({"users":users}))
 }
 
@@ -416,7 +435,7 @@ async fn search_members(
 /// the effective human roster, direct and inherited roles, project duties,
 /// membership mode and version.
 async fn list_members(
-    state: &AppState,
+    mysql: &MysqlService,
     user_id: i32,
     context: &Context,
     space: &Space,
@@ -428,13 +447,13 @@ async fn list_members(
     // `require_cloud_project_role(db, project_id, actor)` answers 404 for a
     // missing project and 403 below Viewer; the MCP handler renders both as the
     // same `not_found` failure.
-    let permission = match access(state, id, user_id).await {
+    let permission = match access(mysql, id, user_id).await {
         Ok(permission) => permission,
         Err(NOT_FOUND) => return Ok(member_error("not_found", "Target is unavailable")),
         Err(message) => return Err(message),
     };
     let members = wegent_project_coordination::board_snapshot::members::list_project_members(
-        &state.mysql,
+        mysql,
         &permission.project,
         id,
         permission.workspace_id,
@@ -451,43 +470,76 @@ async fn list_members(
 
 #[cfg(test)]
 async fn call(
-    state: &Arc<AppState>,
+    state: &Arc<crate::AppState>,
     authorization: Option<&str>,
     tool: BoardTool,
 ) -> ToolResult<Value> {
-    call_with_source(state, authorization, tool, None).await
+    call_with_source(&test_resources(state), authorization, tool, None).await
 }
 
 async fn call_with_source(
-    state: &Arc<AppState>,
+    resources: &BoardResources,
     authorization: Option<&str>,
     tool: BoardTool,
     source: Option<Value>,
 ) -> ToolResult<Value> {
+    let projects = &resources.project;
+    let scan = &resources.scan;
     let manager = matches!(&tool,BoardTool::Extended(name,_) if matches!(name.as_str(),"submit_workflow_plan"|"update_issue_status"));
-    let (user, mut context) = caller(state, authorization, manager).await?;
+    let (user, mut context) = caller(
+        &projects.mysql,
+        &scan.queue.auth,
+        &resources.task_store,
+        authorization,
+        manager,
+    )
+    .await?;
     context.automation_source = source;
     if let BoardTool::BatchUpdateBoardItems(arguments) = tool {
-        return batch::execute(state, &user, &context, batch::NAME, arguments).await;
+        return batch::execute(
+            scan,
+            &projects.user_reader,
+            &user,
+            &context,
+            batch::NAME,
+            arguments,
+        )
+        .await;
     }
     if let BoardTool::BatchAssignBoardItems(arguments) = tool {
-        return batch::execute(state, &user, &context, batch::ASSIGN_NAME, arguments).await;
+        return batch::execute(
+            scan,
+            &projects.user_reader,
+            &user,
+            &context,
+            batch::ASSIGN_NAME,
+            arguments,
+        )
+        .await;
     }
     if let BoardTool::BatchCreateBoardItems(arguments) = tool {
-        return batch::execute(state, &user, &context, batch::CREATE_NAME, arguments).await;
+        return batch::execute(
+            scan,
+            &projects.user_reader,
+            &user,
+            &context,
+            batch::CREATE_NAME,
+            arguments,
+        )
+        .await;
     }
     let id = match &tool {
         BoardTool::Extended(name, args) => {
-            return catalog::execute(state, user, &context, name, args).await;
+            return catalog::execute(resources, user, &context, name, args).await;
         }
         BoardTool::GetBoardOperation(arguments) => {
-            return batch::read(state, &user, &context, arguments).await;
+            return batch::read(scan, &projects.user_reader, &user, &context, arguments).await;
         }
         BoardTool::BatchUpdateBoardItems(_)
         | BoardTool::BatchAssignBoardItems(_)
         | BoardTool::BatchCreateBoardItems(_) => unreachable!(),
         BoardTool::SearchSpaceMemberCandidates { space, query } => {
-            return search_members(state, user.id, &context, space, query).await;
+            return search_members(&projects.mysql, user.id, &context, space, query).await;
         }
         BoardTool::AddSpaceMember {
             space,
@@ -498,14 +550,9 @@ async fn call_with_source(
                 Ok(id) => id,
                 Err(error) => return Ok(error),
             };
-            let project = state
-                .project_service
-                .get()
-                .and_then(std::sync::Weak::upgrade)
-                .ok_or("Board data unavailable")?;
             let body = json!({"user_id":user_id,"role":role.as_deref().unwrap_or("Developer")});
             return match wegent_project_coordination::cloud_projects::members::invite_member(
-                &project, id, user.id, &body,
+                projects, id, user.id, &body,
             )
             .await
             {
@@ -523,7 +570,7 @@ async fn call_with_source(
             };
         }
         BoardTool::ListSpaceMembers { space } => {
-            return list_members(state, user.id, &context, space).await;
+            return list_members(&projects.mysql, user.id, &context, space).await;
         }
         BoardTool::ListBoardItems {
             space_id,
@@ -542,11 +589,11 @@ async fn call_with_source(
             context.project_id(&space.space_id)?
         }
     };
-    let permission = access(state, id, user.id).await?;
+    let permission = access(&projects.mysql, id, user.id).await?;
     let sql = format!(
         "SELECT {WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_COLUMNS} \nFROM loop_items \nWHERE loop_items.id = {id} AND loop_items.resource_type IN ('project')"
     );
-    let project: ProjectListRow = state
+    let project: ProjectListRow = projects
         .mysql
         .fetch_optional(sql, ())
         .await
@@ -580,7 +627,16 @@ async fn call_with_source(
             ))
         }
         BoardTool::ListBoardItems { participating, .. } => {
-            list(state, &user, id, participating).await
+            list(
+                &projects.mysql,
+                &scan.queue.auth,
+                &projects.user_reader,
+                &projects.attachment_http,
+                &user,
+                id,
+                participating,
+            )
+            .await
         }
     }
 }
@@ -619,17 +675,25 @@ fn items_sql(
     sql
 }
 
-async fn list(state: &AppState, user: &UserRow, id: i64, participating: bool) -> ToolResult<Value> {
+async fn list(
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    user_reader: &Arc<dyn UserByIdReader>,
+    attachment_http: &brz_http::Client,
+    user: &UserRow,
+    id: i64,
+    participating: bool,
+) -> ToolResult<Value> {
     // loop_item_service.list performs its own check after the tool's project lookup.
-    let permission = access(state, id, user.id).await?;
+    let permission = access(mysql, id, user.id).await?;
     let project = &permission.project;
     if matches!(project.task_provider().as_str(), "github" | "gitlab") {
         let context = brz_http_server::Context::current();
-        let http = state.attachment_http.with_context(&context);
+        let http = attachment_http.with_context(&context);
         let reads = wegent_project_coordination::ExternalIssueReads {
-            mysql: &state.mysql,
+            mysql,
             attachment_http: &http,
-            jwt_key: &state.auth.jwt_key,
+            jwt_key: &auth_config.jwt_key,
         };
         let mut items = wegent_project_coordination::loop_item_pages::list_external_items(
             &reads,
@@ -648,7 +712,7 @@ async fn list(state: &AppState, user: &UserRow, id: i64, participating: bool) ->
             let sql = format!(
                 "SELECT loop_items.id AS loop_items_id \nFROM loop_items \nWHERE loop_items.cloud_project_id = '{id}' AND {live}{filter} AND loop_items.resource_type IN ('task')"
             );
-            let ids: Vec<(String,)> = state.mysql.fetch_all(sql, ()).await.map_err(unavailable)?;
+            let ids: Vec<(String,)> = mysql.fetch_all(sql, ()).await.map_err(unavailable)?;
             let ids: std::collections::BTreeSet<_> = ids.into_iter().map(|(id,)| id).collect();
             items.retain(|item| ids.contains(&item.id));
         }
@@ -661,10 +725,10 @@ async fn list(state: &AppState, user: &UserRow, id: i64, participating: bool) ->
         project.default_issue_security(),
         participating,
     );
-    let rows: Vec<TaskItemFullRow> = state.mysql.fetch_all(sql, ()).await.map_err(unavailable)?;
+    let rows: Vec<TaskItemFullRow> = mysql.fetch_all(sql, ()).await.map_err(unavailable)?;
     let reads = LoopItemReads {
-        mysql: &state.mysql,
-        user_reader: state.user_reader.as_ref(),
+        mysql,
+        user_reader: user_reader.as_ref(),
     };
     let visibility = project.visibility();
     let facts = ProjectFacts {

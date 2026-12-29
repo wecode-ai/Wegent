@@ -15,6 +15,10 @@
 //! than sharing the registration worker.
 //!
 
+use crate::config::AuthConfig;
+use crate::socketio_rpc::SocketIoRpc;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,12 +26,12 @@ use std::time::Duration;
 use brz_mysql::FromMysqlRow;
 use tokio::sync::mpsc;
 
-use crate::state::AppState;
 use crate::user_reader::USER_BY_ID_QUERY;
 use crate::users_runtime_configs::{
     KindDocumentRow, PROXY_CONFIG_KIND, PROXY_CONFIG_NAME, RUNTIME_CONFIG_KIND, auth_file_for_sync,
     execution_config_from_documents, fetch_kind_in_transaction,
 };
+use wegent_devices::DevicesState;
 
 use super::device_heartbeat::CODEX_RUNTIME;
 
@@ -43,14 +47,16 @@ pub(crate) struct RuntimeAuthSyncJob {
 /// The worker loop. Runs until the queue closes or the process shuts down.
 pub(crate) async fn run_worker(
     mut jobs: mpsc::Receiver<RuntimeAuthSyncJob>,
-    state: Arc<AppState>,
+    state: Arc<DevicesState>,
+    auth: AuthConfig,
+    shutdown: Arc<crate::shutdown_state::ShutdownState>,
     inflight: Arc<Mutex<HashSet<InflightKey>>>,
 ) {
     loop {
         let job = tokio::select! {
             job = jobs.recv() => job,
             () = tokio::time::sleep(Duration::from_secs(1)) => {
-                if state.shutdown.is_terminating() {
+                if shutdown.is_terminating() {
                     return;
                 }
                 continue;
@@ -59,10 +65,19 @@ pub(crate) async fn run_worker(
         let Some(job) = job else {
             return;
         };
-        if state.shutdown.is_terminating() {
+        if shutdown.is_terminating() {
             return;
         }
-        sync_after_heartbeat(&state, job.user_id, &job.device_id).await;
+        sync_after_heartbeat(
+            &state.mysql,
+            state.redis.as_ref(),
+            &auth,
+            &state.socketio_rpc,
+            state.socketio_redis.as_ref(),
+            job.user_id,
+            &job.device_id,
+        )
+        .await;
         inflight
             .lock()
             .expect("runtime auth sync inflight")
@@ -80,9 +95,16 @@ struct UserPreferencesRow {
 /// `_sync_runtime_auth_for_heartbeat_device`'s session work: the user lookup
 /// and both kind lookups share one transaction, which commits when the
 /// callback returns.
-async fn sync_after_heartbeat(state: &AppState, user_id: i64, device_id: &str) {
-    let documents = state
-        .mysql
+async fn sync_after_heartbeat(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    auth_config: &AuthConfig,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    socketio_redis: Option<&RedisService>,
+    user_id: i64,
+    device_id: &str,
+) {
+    let documents = mysql
         .with_transaction(async |transaction| {
             let Some(preferences) = read_runtime_auth_documents(transaction, user_id).await? else {
                 return Ok(None);
@@ -133,7 +155,11 @@ async fn sync_after_heartbeat(state: &AppState, user_id: i64, device_id: &str) {
     if let Some(config) = config.as_ref()
         && let Ok(Some(content)) = auth_file_for_sync(config)
         && super::runtime_request::sync_runtime_auth_file(
-            state,
+            mysql,
+            redis,
+            auth_config,
+            socketio_rpc,
+            socketio_redis,
             user_id,
             device_id,
             CODEX_RUNTIME,

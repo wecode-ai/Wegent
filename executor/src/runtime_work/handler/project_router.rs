@@ -2,7 +2,8 @@
 use super::stand_in::settings_error;
 use super::*;
 use crate::task_runtime::{
-    project_router_store::context_id, LocalComment, LoopItem, TaskRuntimeError,
+    project_router_store::{context_id, tracking_context_id},
+    LocalComment, LoopItem, TaskRuntimeError,
 };
 
 #[path = "project_router_assessment.rs"]
@@ -56,7 +57,7 @@ impl RuntimeWorkRpcHandler {
         );
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         let id = context_id(&target);
-        let gate = self.task_send_gate(&id);
+        let gate = self.task_send_gate_for_canonical_id(&tracking_context_id(&target));
         let _guard = gate.lock().await;
         self.current_project_router_context(&target).await?;
         store
@@ -199,8 +200,22 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn project_cloud_feed(
         &self,
         target: &Value,
-        after: Option<i64>,
+        cursor: Option<(i64, &Value)>,
         events: &[Value],
+    ) -> Result<Value, AppIpcError> {
+        self.project_cloud_source(
+            target,
+            cursor,
+            &LocalTaskStore::project_router_cloud_point_keys(events),
+        )
+        .await
+    }
+
+    async fn project_cloud_source(
+        &self,
+        target: &Value,
+        cursor: Option<(i64, &Value)>,
+        keys: &[Value],
     ) -> Result<Value, AppIpcError> {
         let project = target["projectId"].as_str().unwrap_or_default();
         let group = target["groupId"].as_str().unwrap_or_default();
@@ -209,10 +224,49 @@ impl RuntimeWorkRpcHandler {
             reqwest::Method::POST,
             &format!("/v1/cloud-projects/{project}/coordinator-bindings/{group}/source"),
             Some(&json!({"deviceId":target["deviceId"],
-                "generation":target["binding"]["generation"],"after":after,
-                "refresh":LocalTaskStore::project_router_cloud_point_keys(events)})),
+                "generation":target["binding"]["generation"],"after":cursor.map(|c|c.0),"issueAfter":cursor.map(|c|c.1),
+                "refresh":keys})),
         )
         .await
+    }
+
+    // Pending events and in-flight work each have a one-page budget.
+    async fn project_cloud_snapshot_page(
+        &self,
+        target: &Value,
+        state: &Value,
+        after: i64,
+        pending: &[Value],
+    ) -> Result<Value, AppIpcError> {
+        let ids = LocalTaskStore::project_router_cloud_tracked_ids(state);
+        let mut keys = LocalTaskStore::project_router_cloud_point_keys(pending);
+        keys.extend(
+            ids.iter()
+                .map(|id| json!({"kind":"issue","entityId":id,"issueId":id})),
+        );
+        let cursor = Some((after, &state["cloudIssueCursor"]));
+        let mut page = if keys.len() <= 100 {
+            let mut page = self.project_cloud_source(target, cursor, &keys).await?;
+            let rows = page["refreshed"]
+                .as_array_mut()
+                .filter(|rows| rows.len() == keys.len())
+                .ok_or_else(|| {
+                    AppIpcError::new("source_invalid", "Incomplete project work refresh")
+                })?;
+            let tracked = rows.split_off(pending.len());
+            page["tracked"] = Value::Array(tracked);
+            page
+        } else {
+            let (events, work) = keys.split_at(pending.len());
+            let (mut page, mut tracked) = tokio::try_join!(
+                self.project_cloud_source(target, cursor, events),
+                self.project_cloud_source(target, None, work),
+            )?;
+            page["tracked"] = tracked["refreshed"].take();
+            page
+        };
+        page["trackedIds"] = json!(ids);
+        Ok(page)
     }
 
     async fn project_router_source_events(
@@ -386,7 +440,7 @@ impl RuntimeWorkRpcHandler {
             state["error"].clone()
         };
         Ok(
-            json!({"contextId":id,"lastCheckAt":state["lastCheckAt"],"nextCheckAt":state["nextWakeAt"],"running":matches!(state["batch"]["status"].as_str(), Some("pending" | "dispatching")),"questions":state["questions"],"error":error,"dispatchFailed":state["batch"]["dispatchFailed"]==true,"lastBatch":state["lastBatch"]["id"]}),
+            json!({"contextId":id,"lastReviewAt":state["lastReviewAt"],"nextReviewAt":state["nextReviewAt"],"lastReview":state["lastReview"],"lastCheckAt":state["lastCheckAt"],"nextCheckAt":state["nextWakeAt"],"running":matches!(state["batch"]["status"].as_str(), Some("pending" | "dispatching")),"questions":state["questions"],"error":error,"dispatchFailed":state["batch"]["dispatchFailed"]==true,"lastBatch":state["lastBatch"]["id"]}),
         )
     }
 
@@ -400,7 +454,7 @@ impl RuntimeWorkRpcHandler {
             AppIpcError::new("bad_request", "Missing project coordination context")
         })?;
         let target = store.project_router_target(id).map_err(settings_error)?;
-        let gate = self.task_send_gate(id);
+        let gate = self.task_send_gate_for_canonical_id(&tracking_context_id(&target));
         let _guard = gate.lock().await;
         match method {
             "runtime.coordination.status" => {
@@ -445,7 +499,7 @@ impl RuntimeWorkRpcHandler {
                         .project_router_cloud_request(&target)
                         .map_err(settings_error)?;
                     let page = self
-                        .project_cloud_feed(&target, Some(after), &pending)
+                        .project_cloud_snapshot_page(&target, &state, after, &pending)
                         .await?;
                     return store
                         .project_router_cloud_snapshot(
@@ -505,7 +559,11 @@ fn cloud_event(row: &Value) -> Result<Option<Value>, TaskRuntimeError> {
             ))
         }
     };
-    let version = json!(["cloud-sequence", row["sequence"]]);
+    let version = if row["sequence"].is_null() {
+        item["version"].clone()
+    } else {
+        json!(["cloud-sequence", row["sequence"]])
+    };
     source_event(kind, id, &version, timestamp, &item, comment, binding)
         .map(Some)
         .map_err(|error| TaskRuntimeError::Invalid(error.message))
@@ -569,7 +627,12 @@ fn project_processing_due(state: &Value) -> bool {
     if state["batch"].is_object() {
         return state["batch"]["status"] != "failed";
     }
-    if state["sourceMore"] == true {
+    if state["sourceMore"] == true
+        || state["nextReviewAt"]
+            .as_str()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .is_some_and(|at| at <= chrono::Utc::now())
+    {
         return true;
     }
     let now = chrono::Utc::now();
@@ -584,7 +647,7 @@ fn project_processing_due(state: &Value) -> bool {
 }
 
 fn shared_issue(issue: &Value) -> Value {
-    json!({"id":issue["id"],"title":issue["title"],"description":issue["description"],"status":issue["status"],"priority":issue["priority"],"version":issue["version"],"created_at":issue["created_at"],"updated_at":issue["updated_at"]})
+    json!({"id":issue["id"],"title":issue["title"],"description":issue["description"],"status":issue["status"],"priority":issue["priority"],"executionState":issue["execution_state"],"version":issue["version"],"created_at":issue["created_at"],"updated_at":issue["updated_at"]})
 }
 
 fn shared_participant(member: &Value) -> Value {
@@ -614,6 +677,7 @@ fn work_binding(issue: &Value) -> Value {
                     | "claimed"
                     | "running"
                     | "cancel_requested"
+                    | "cancelled"
             )
         )
         || issue["status"] == "completed";

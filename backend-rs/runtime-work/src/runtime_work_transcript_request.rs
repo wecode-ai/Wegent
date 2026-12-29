@@ -82,6 +82,15 @@ pub(crate) fn runtime_address_team_id(handle: Option<&Value>) -> Option<i64> {
 /// flags the caller supplied.
 pub fn transcript_payload(request: &TranscriptRequest, address: &NormalizedAddress) -> Value {
     let mut payload = address.payload();
+    if request.project_session.is_none()
+        && let Some(thread_id) = request
+            .thread_view_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    {
+        payload.insert("threadId".to_string(), Value::String(thread_id.to_string()));
+    }
     if let Some(limit) = request.limit {
         payload.insert("limit".to_string(), Value::from(limit));
     }
@@ -154,6 +163,7 @@ pub struct TranscriptRequest {
     pub device_id: String,
     pub workspace_path: Option<String>,
     pub local_task_id: String,
+    pub thread_view_id: Option<String>,
     pub runtime_handle: Option<Value>,
     pub limit: Option<i64>,
     pub project_session: Option<ProjectSessionRequest>,
@@ -176,6 +186,46 @@ pub struct ProjectSessionRequest {
     pub issue_id: String,
 }
 
+/// Shared Pydantic fields before address normalization.
+pub(super) struct TaskAddress {
+    pub device_id: String,
+    pub workspace_path: Option<String>,
+    pub task_id: String,
+    pub runtime_handle: Option<Value>,
+}
+
+pub(super) fn decode_task_address(
+    object: &Map<String, Value>,
+    errors: &mut Vec<Value>,
+) -> Option<TaskAddress> {
+    let device_id = required_nonempty(object, "deviceId", &["deviceId", "device_id"], errors);
+    let workspace_path = optional_string_field(
+        object,
+        "workspacePath",
+        &["workspacePath", "workspace_path"],
+        errors,
+    );
+    let local_task_id = required_nonempty(
+        object,
+        "taskId",
+        &["taskId", "localTaskId", "local_task_id"],
+        errors,
+    );
+    let runtime_handle = optional_object_field(
+        object,
+        "runtimeHandle",
+        &["runtimeHandle", "runtime_handle"],
+        errors,
+    );
+
+    Some(TaskAddress {
+        device_id: device_id?,
+        workspace_path: workspace_path?,
+        task_id: local_task_id?,
+        runtime_handle: runtime_handle?,
+    })
+}
+
 impl TranscriptRequest {
     /// Decode and validate the request body; any failure renders the
     /// application's 422 body.
@@ -194,24 +244,12 @@ impl TranscriptRequest {
             )]);
         };
         let mut errors = Vec::new();
-        let device_id =
-            required_nonempty(object, "deviceId", &["deviceId", "device_id"], &mut errors);
-        let workspace_path = optional_string_field(
+        let address = decode_task_address(object, &mut errors);
+        // A task address can carry a stale threadId. Only an explicit view selects a thread.
+        let thread_view_id = optional_string_field(
             object,
-            "workspacePath",
-            &["workspacePath", "workspace_path"],
-            &mut errors,
-        );
-        let local_task_id = required_nonempty(
-            object,
-            "taskId",
-            &["taskId", "localTaskId", "local_task_id"],
-            &mut errors,
-        );
-        let runtime_handle = optional_object_field(
-            object,
-            "runtimeHandle",
-            &["runtimeHandle", "runtime_handle"],
+            "threadViewId",
+            &["threadViewId", "thread_view_id"],
             &mut errors,
         );
         let limit = optional_bounded_int(object, "limit", 1, 200, &mut errors);
@@ -285,36 +323,34 @@ impl TranscriptRequest {
             ));
         }
         match (
-            device_id,
-            local_task_id,
+            address,
             project_session,
             include_full_content,
             conversation_context_only,
         ) {
-            (
-                Some(device_id),
-                Some(local_task_id),
-                Some(project_session),
-                Some(include),
-                Some(only),
-            ) if errors.is_empty() => Ok(Self {
-                device_id,
-                workspace_path: workspace_path.flatten(),
-                local_task_id,
-                runtime_handle: runtime_handle.flatten(),
-                limit: limit.flatten(),
-                project_session,
-                before_cursor: before_cursor.flatten(),
-                after_cursor: after_cursor.flatten(),
-                include_full_content: include,
-                conversation_context_only: only,
-                refresh: refresh.flatten(),
-                navigation_only: navigation_only.flatten(),
-                interaction_history_only: interaction_history_only.flatten(),
-                reconcile_client_user_message_ids: reconcile_client_user_message_ids.flatten(),
-                transcript_protocol_version: transcript_protocol_version.flatten(),
-                transcript_transfer: transcript_transfer.flatten(),
-            }),
+            (Some(address), Some(project_session), Some(include), Some(only))
+                if errors.is_empty() =>
+            {
+                Ok(Self {
+                    device_id: address.device_id,
+                    workspace_path: address.workspace_path,
+                    local_task_id: address.task_id,
+                    thread_view_id: thread_view_id.flatten(),
+                    runtime_handle: address.runtime_handle,
+                    limit: limit.flatten(),
+                    project_session,
+                    before_cursor: before_cursor.flatten(),
+                    after_cursor: after_cursor.flatten(),
+                    include_full_content: include,
+                    conversation_context_only: only,
+                    refresh: refresh.flatten(),
+                    navigation_only: navigation_only.flatten(),
+                    interaction_history_only: interaction_history_only.flatten(),
+                    reconcile_client_user_message_ids: reconcile_client_user_message_ids.flatten(),
+                    transcript_protocol_version: transcript_protocol_version.flatten(),
+                    transcript_transfer: transcript_transfer.flatten(),
+                })
+            }
             _ => Err(errors),
         }
     }
@@ -496,7 +532,7 @@ fn optional_project_session(
     })
 }
 
-fn bool_field(
+pub(super) fn bool_field(
     object: &Map<String, Value>,
     alias: &str,
     names: &[&str],
@@ -894,7 +930,7 @@ mod tests {
         let request = TranscriptRequest::validated(&json!({
             "deviceId": "app-record-274348",
             "taskId": "01a21264",
-            "threadId": "01a21264",
+            "threadId": "previous-thread",
             "workspacePath": "/Users/example/workspace/sample-project",
             "limit": 5,
             "transcriptProtocolVersion": 2,
@@ -920,6 +956,38 @@ mod tests {
                 },
             })
         );
+    }
+
+    #[test]
+    fn payload_forwards_explicit_thread_id_for_owned_device_subagent_view() {
+        let request = TranscriptRequest::validated(&json!({
+            "deviceId": "app-record-274348",
+            "taskId": "parent-task",
+            "threadId": "previous-thread",
+            "thread_view_id": "subagent-thread-1",
+            "includeFullContent": true,
+            "transcriptProtocolVersion": 2,
+        }))
+        .expect("valid request");
+        assert_eq!(request.thread_view_id.as_deref(), Some("subagent-thread-1"));
+        let payload = transcript_payload(&request, &normalized_address(&request));
+        assert_eq!(payload["threadId"], json!("subagent-thread-1"));
+    }
+
+    #[test]
+    fn payload_omits_caller_thread_id_for_project_session_scope() {
+        let request = TranscriptRequest::validated(&json!({
+            "deviceId": "app-record-274348",
+            "taskId": "bound-task",
+            "threadViewId": "unrelated-thread",
+            "projectSession": {
+                "projectId": "proj-1",
+                "issueId": "issue-1",
+            },
+        }))
+        .expect("valid request");
+        let payload = transcript_payload(&request, &normalized_address(&request));
+        assert!(payload.get("threadId").is_none());
     }
 
     #[test]

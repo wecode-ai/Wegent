@@ -14,12 +14,17 @@
 //! watcher updates and projects a terminal update into the project chat before
 //! the (unported) IM notification fan-out.
 
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::sync::Arc;
+use wegent_project_notifications::IssueImRecipientResolver;
 
 use brz_mysql::MysqlTransaction as _;
 use brz_socket_io::ClientError;
 use serde_json::{Value, json};
+use wegent_project_coordination::project_execution::manager_reply::ManagerAnswer;
 
+use super::device_runtime_event::Projection;
 use crate::socketio::device_lifecycle::publish_room_event;
 use crate::socketio::device_runtime_event::{
     PROJECT_CHAT_CREATED_EVENT, RUNTIME_NAMESPACE, project_chat_room,
@@ -27,7 +32,6 @@ use crate::socketio::device_runtime_event::{
 use crate::socketio::runtime::SocketRuntime;
 use crate::socketio::runtime_projection::{self, RuntimeIdentity};
 use crate::socketio::session::SessionSnapshot;
-use crate::state::AppState;
 
 use super::chat_support::internal_error;
 
@@ -56,7 +60,8 @@ const ACCEPTED_STATUSES: [&str; 5] = [
 
 /// `on_runtime_tasks_accept`.
 pub(crate) async fn accept(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
     runtime: &Arc<SocketRuntime>,
     snapshot: &SessionSnapshot,
     data: &Value,
@@ -92,7 +97,7 @@ pub(crate) async fn accept(
     let accepted = payload.get("accepted").is_some_and(python_truthy);
     let error = payload.get("error").and_then(Value::as_str);
 
-    let Some(row) = execution_identity(state, execution_id).await? else {
+    let Some(row) = execution_identity(mysql, execution_id, accepted).await? else {
         return Ok(identity_mismatch());
     };
     if row.executor_owner_user_id != user_id
@@ -106,14 +111,17 @@ pub(crate) async fn accept(
         if row.status != "claimed" {
             return Ok(json!({"success": ACCEPTED_STATUSES.contains(&row.status.as_str())}));
         }
-        return accept_claimed(state, runtime, &row).await;
+        return accept_claimed(mysql, redis, runtime, &row).await;
     }
-    reject_claimed(state, &row, error).await
+    reject_claimed(mysql, &row, error).await
 }
 
 /// One `loop_item_executions` identity row.
+#[derive(brz_mysql::FromMysqlRow)]
 struct ExecutionRow {
     id: i64,
+    loop_item_id: Option<String>,
+    answer_origin: Option<brz_mysql::Json<Value>>,
     executor_owner_user_id: i64,
     runtime_device_id: String,
     runtime_instance_id: String,
@@ -124,54 +132,43 @@ struct ExecutionRow {
 
 /// `db.get(LoopItemExecution, execution_id)`.
 async fn execution_identity(
-    state: &AppState,
+    mysql: &MysqlService,
     execution_id: i64,
+    accepted: bool,
 ) -> Result<Option<ExecutionRow>, ClientError> {
-    #[derive(brz_mysql::FromMysqlRow)]
-    struct Row {
-        id: i64,
-        executor_owner_user_id: i64,
-        runtime_device_id: String,
-        runtime_instance_id: String,
-        runtime_task_id: String,
-        status: String,
-        version: i64,
-    }
-    let row: Option<Row> = state
-        .mysql
+    let origin = if accepted {
+        "NULL"
+    } else {
+        "CASE WHEN execution_scope LIKE 'comment:%' AND JSON_VALID(execution_payload) THEN JSON_OBJECT(
+            'manager_question_root_id', execution_payload->'$.origin_context.manager_question_root_id',
+            'collaboration_dispatch_execution_id', execution_payload->'$.origin_context.collaboration_dispatch_execution_id',
+            'dispatch_role', execution_payload->'$.origin_context.dispatch_role') END"
+    };
+    mysql
         .fetch_optional(
-            "SELECT id, executor_owner_user_id, runtime_device_id, runtime_instance_id, \
-             runtime_task_id, status, version FROM loop_item_executions WHERE id = ?",
+            format!("SELECT id, loop_item_id, executor_owner_user_id, runtime_device_id, runtime_instance_id,
+             runtime_task_id, status, version, {origin} AS answer_origin FROM loop_item_executions WHERE id = ?"),
             (execution_id,),
         )
         .await
         .map_err(|error| {
             tracing::error!(%error, execution_id, "runtime.tasks.accept identity read failed");
             internal_error()
-        })?;
-    Ok(row.map(|row| ExecutionRow {
-        id: row.id,
-        executor_owner_user_id: row.executor_owner_user_id,
-        runtime_device_id: row.runtime_device_id,
-        runtime_instance_id: row.runtime_instance_id,
-        runtime_task_id: row.runtime_task_id,
-        status: row.status,
-        version: row.version,
-    }))
+        })
 }
 
 /// Record Runtime acceptance. The first running event promotes the execution
 /// to running. The pending project-chat activity is committed with the ACK.
 async fn accept_claimed(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
     runtime: &Arc<SocketRuntime>,
     row: &ExecutionRow,
 ) -> Result<Value, ClientError> {
     let now = chrono::Utc::now().naive_utc();
     let expires_at =
         now + chrono::Duration::seconds(super::execution_aggregate::DEFAULT_LEASE_SECONDS);
-    let (accepted, activity) = state
-        .mysql
+    let (accepted, activity) = mysql
         .with_transaction(async |transaction| {
             let updated = transaction
                 .execute(
@@ -196,14 +193,14 @@ async fn accept_claimed(
             internal_error()
         })?;
     if let Some(activity) = activity {
-        emit_project_message(state, runtime, &activity).await;
+        emit_project_message(redis, runtime, &activity).await;
     }
     Ok(json!({"success": accepted}))
 }
 
 /// `loop_item_execution_service.fail(requeue=False)` for an Executor rejection.
 async fn reject_claimed(
-    state: &AppState,
+    mysql: &MysqlService,
     row: &ExecutionRow,
     error: Option<&str>,
 ) -> Result<Value, ClientError> {
@@ -211,10 +208,20 @@ async fn reject_claimed(
         .filter(|value| !value.is_empty())
         .unwrap_or("Executor rejected runtime task creation");
     let now = utc_now();
-    let executed = state
-        .mysql
+    let answer = row
+        .answer_origin
+        .as_ref()
+        .and_then(|origin| ManagerAnswer::from_origin(row.id, &origin.0));
+    let executed = mysql
         .with_transaction(async |transaction| {
-            transaction
+            if answer.is_some() {
+                runtime_projection::lifecycle::lock_issue_version(
+                    transaction,
+                    row.loop_item_id.as_deref(),
+                )
+                .await?;
+            }
+            let result = transaction
                 .execute(
                     "UPDATE loop_item_executions SET status='failed', error_message=?, \
                      execution_note='runtime_start_rejected', \
@@ -229,7 +236,13 @@ async fn reject_claimed(
                         row.version,
                     ),
                 )
-                .await
+                .await?;
+            if result.rows_affected == 1
+                && let Some(answer) = &answer
+            {
+                answer.restore(transaction).await?;
+            }
+            Ok(result)
         })
         .await
         .map_err(|error| {
@@ -241,7 +254,7 @@ async fn reject_claimed(
 
 /// `on_runtime_task_updated`.
 pub(crate) async fn updated(
-    state: &AppState,
+    projection: Projection<'_>,
     runtime: &Arc<SocketRuntime>,
     snapshot: &SessionSnapshot,
     data: &Value,
@@ -281,7 +294,7 @@ pub(crate) async fn updated(
         );
         return Ok(json!({"success": true, "notified": 0, "skipped": "non_terminal"}));
     }
-    if super::device_runtime_event::platform_mirror(state, snapshot, data, None)
+    if super::device_runtime_event::platform_mirror(projection.task_store, snapshot, data, None)
         .await
         .map_err(|error| {
             tracing::warn!(%error, "runtime task projection identity rejected");
@@ -297,7 +310,9 @@ pub(crate) async fn updated(
         "runtime.task.completed"
     };
     project_terminal_update(
-        state,
+        projection.mysql,
+        projection.redis,
+        projection.recipient,
         runtime,
         user_id,
         &device_id,
@@ -316,7 +331,9 @@ pub(crate) async fn updated(
 /// watcher update.
 #[allow(clippy::too_many_arguments)]
 async fn project_terminal_update(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    recipient: Option<&dyn IssueImRecipientResolver>,
     runtime: &Arc<SocketRuntime>,
     user_id: i64,
     device_id: &str,
@@ -339,8 +356,12 @@ async fn project_terminal_update(
     let Some(identity) = RuntimeIdentity::parse(&envelope) else {
         return;
     };
-    match runtime_projection::project(state, runtime, user_id, device_id, &identity).await {
-        Ok(Some(projected)) => emit_project_message(state, runtime, &projected.message).await,
+    match runtime_projection::project(
+        mysql, redis, recipient, runtime, user_id, device_id, &identity,
+    )
+    .await
+    {
+        Ok(Some(projected)) => emit_project_message(redis, runtime, &projected.message).await,
         Ok(None) => {}
         Err(error) => {
             tracing::error!(%error, device_id, "runtime task terminal projection failed");
@@ -349,7 +370,11 @@ async fn project_terminal_update(
 }
 
 /// `emit(PROJECT_CHAT_CREATED_EVENT, message, room=project_chat_room(...))`.
-async fn emit_project_message(state: &AppState, runtime: &Arc<SocketRuntime>, message: &Value) {
+async fn emit_project_message(
+    redis: Option<&RedisService>,
+    runtime: &Arc<SocketRuntime>,
+    message: &Value,
+) {
     let shared = super::project_chat_messages::shared_message_payload(message);
     let message = &shared;
     let project_id = message
@@ -366,7 +391,7 @@ async fn emit_project_message(state: &AppState, runtime: &Arc<SocketRuntime>, me
         tracing::warn!(%error, room, "project chat terminal local delivery failed");
     }
     publish_room_event(
-        state,
+        redis,
         PROJECT_CHAT_CREATED_EVENT,
         message,
         RUNTIME_NAMESPACE,

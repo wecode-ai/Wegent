@@ -15,7 +15,7 @@ use std::{
 
 pub(super) type Admission<'a> = dyn Fn() -> Result<(), AuthError> + Sync + 'a;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Hash)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionRequest {
     pub installed_plugin_id: u64,
@@ -30,17 +30,17 @@ pub async fn execute<T: super::PluginAuthTransport>(
     executor_home: &Path,
     request: ExecutionRequest,
 ) -> Result<String, AuthError> {
-    execute_checked(transport, executor_home, request, None, &|| Ok(())).await
+    execute_checked(transport, executor_home, &request, None, &|| Ok(())).await
 }
 
 pub(super) async fn execute_checked<T: super::PluginAuthTransport>(
     transport: T,
     executor_home: &Path,
-    request: ExecutionRequest,
+    request: &ExecutionRequest,
     expected_checksum: Option<&str>,
     admit: &Admission<'_>,
 ) -> Result<String, AuthError> {
-    validate_request(&request)?;
+    validate_request(request)?;
     let output_limit = if request.args[0] == DINGTALK_SOURCE_IMAGE_COMMAND {
         if expected_checksum.is_none()
             || !matches!(
@@ -57,12 +57,11 @@ pub(super) async fn execute_checked<T: super::PluginAuthTransport>(
         super::process::MAX_STDOUT_BYTES
     };
     let installed_ids = [request.installed_plugin_id];
-    let connector_slug = request.connector_slug.clone();
     after_runtime_preparation(
         super::migration::ensure_registered_python(
             executor_home,
             &installed_ids,
-            Some(&connector_slug),
+            Some(&request.connector_slug),
         ),
         execute_inner(
             transport,
@@ -89,27 +88,27 @@ async fn after_runtime_preparation<T>(
 async fn execute_inner<T: super::PluginAuthTransport>(
     transport: T,
     executor_home: &Path,
-    request: ExecutionRequest,
+    request: &ExecutionRequest,
     expected_checksum: Option<&str>,
     output_limit: u64,
     admit: &Admission<'_>,
 ) -> Result<String, AuthError> {
     let gateway = NativeAuthGateway::new(transport.for_plugin(request.installed_plugin_id, true));
     let (package, credential, generation) =
-        match execution_credential(&gateway, executor_home, &request, expected_checksum).await {
+        match execution_credential(&gateway, executor_home, request, expected_checksum).await {
             Ok(value) => value,
             Err(error) => {
                 super::recovery::request_after_failure(
                     transport,
                     executor_home,
-                    &request,
+                    request,
                     error,
                     None,
                 );
                 return Err(error);
             }
         };
-    verify_execution_package(&package, &request, expected_checksum)?;
+    verify_execution_package(&package, request, expected_checksum)?;
     let root = resolve_managed_package(executor_home, &package)?;
     let adapter = NativeAdapter::load(&root, &package.connector_slug, &package.auth_definition)?;
     let interpreter = interpreter_for(&package.auth_definition)?;
@@ -128,12 +127,16 @@ async fn execute_inner<T: super::PluginAuthTransport>(
         .await;
     let output = match result {
         Ok(output) => output,
+        Err(error @ AuthError(super::broker::chat::AUTH_REQUIRED)) => {
+            super::broker::chat::request_login(generation);
+            return Err(error);
+        }
         Err(error) => {
             if generation.is_some() {
                 super::recovery::request_after_failure(
                     transport,
                     executor_home,
-                    &request,
+                    request,
                     error,
                     generation.as_ref(),
                 );
@@ -148,7 +151,7 @@ async fn execute_inner<T: super::PluginAuthTransport>(
                 "installed_plugin_id",
                 request.installed_plugin_id.to_string(),
             ),
-            ("connector_slug", request.connector_slug),
+            ("connector_slug", request.connector_slug.clone()),
             ("stdout_bytes", output.len().to_string()),
         ],
     );

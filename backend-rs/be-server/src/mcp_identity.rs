@@ -32,6 +32,7 @@
 
 use brz_http_server::{EphemeralBytesArena, IntoHttpError, Response, StatusCode};
 use brz_mysql::Mysql;
+use brz_mysql::MysqlService;
 use brz_redis::Redis;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 
@@ -41,7 +42,6 @@ use crate::headers::OwnedHeaders;
 use crate::http_compat::FastApiError;
 use crate::responses::error::{RateLimitError, rate_limit_exceeded};
 use crate::responses::rate_limit::{self, RateLimit};
-use crate::state::AppState;
 
 /// `settings.RATE_LIMIT_MCP_IDENTITY` (`app/core/config.py`),
 /// default `60/minute`.
@@ -109,7 +109,9 @@ struct IdentityRequest<'a> {
 /// reaches the body (the rate limiter runs before the token check).
 #[brz_http_server::get("/api/external/mcp-identity/userinfo", access = public)]
 async fn read_mcp_identity_userinfo(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<brz_redis::RedisService>,
+    #[inject(auth_config)] auth_config: &AuthConfig,
     #[header("authorization")] authorization: Option<&str>,
     #[header("x-api-key")] x_api_key: Option<&str>,
     #[header("wegent-source")] wegent_source: Option<&str>,
@@ -121,7 +123,7 @@ async fn read_mcp_identity_userinfo(
         wegent_source,
         x_forwarded_for,
     };
-    run(&state.auth, &state.mysql, state.redis.as_ref(), &request).await
+    run(auth_config, mysql, redis.as_ref(), &request).await
 }
 
 /// The endpoint body, kept generic so tests can supply query and Redis doubles.

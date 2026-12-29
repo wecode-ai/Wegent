@@ -1,7 +1,19 @@
+import { useState } from 'react'
+import { BrowserChoice } from '@/features/browser-tabs/BrowserChoice'
+import type { BrowserDataRange } from '@/features/browser-tabs/browserProfile'
+import type { EmbeddedBrowserDataKind } from '@/lib/embedded-browser'
+import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
 import { useTranslation } from '@/hooks/useTranslation'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Loader2, Trash2, X } from 'lucide-react'
+
+const timed = ['history', 'downloads', 'permissions'] as const
+const allKinds = [...timed, 'cookies', 'cache', 'storage'] as const
+export type BrowserClearSelected = (
+  kinds: EmbeddedBrowserDataKind[],
+  range: BrowserDataRange
+) => void
 
 export function ClearBrowserDataDialog({
   loading,
@@ -10,9 +22,20 @@ export function ClearBrowserDataDialog({
 }: {
   loading: boolean
   onCancel: () => void
-  onConfirm: () => void
+  onConfirm: BrowserClearSelected
 }) {
   const { t } = useTranslation('common')
+  const [range, setRange] = useState<BrowserDataRange>('all')
+  const [selected, setSelected] = useState<EmbeddedBrowserDataKind[]>([
+    'history',
+    'downloads',
+    'cookies',
+    'cache',
+    'storage',
+  ])
+  const allowed = (kind: EmbeddedBrowserDataKind) =>
+    range === 'all' || timed.some(item => item === kind)
+  const kinds = selected.filter(allowed)
 
   return (
     <div
@@ -58,6 +81,43 @@ export function ClearBrowserDataDialog({
             <X className="h-4 w-4" />
           </ControlButton>
         </div>
+        <div className="mt-4 flex items-center justify-between gap-3 text-sm">
+          {t('workbench.browser_range_label')}
+          <BrowserChoice
+            value={range}
+            disabled={loading}
+            testId="browser-clear-range"
+            label={t('workbench.browser_range_label')}
+            options={(['hour', 'day', 'week', 'month', 'all'] as const).map(value => ({
+              value,
+              label: t(`workbench.browser_range_${value}`),
+            }))}
+            onChange={setRange}
+          />
+        </div>
+        <div className="mt-3 grid gap-2 text-sm">
+          {allKinds.map(kind => (
+            <label
+              key={kind}
+              className="flex items-center gap-2 text-text-primary has-[:disabled]:text-text-muted"
+            >
+              <Checkbox
+                data-testid={'browser-clear-kind-' + kind}
+                disabled={loading || !allowed(kind)}
+                checked={kinds.includes(kind)}
+                onCheckedChange={value =>
+                  setSelected(current =>
+                    value ? [...current, kind] : current.filter(item => item !== kind)
+                  )
+                }
+              />
+              {t(`workbench.browser_data_${kind}`)}
+            </label>
+          ))}
+        </div>
+        {range !== 'all' && (
+          <p className="mt-3 text-xs text-text-secondary">{t('workbench.browser_range_hint')}</p>
+        )}
         <div className="mt-5 flex justify-end gap-2">
           <ControlButton
             variant="ghost"
@@ -72,8 +132,8 @@ export function ClearBrowserDataDialog({
           <ControlButton
             type="button"
             data-testid="browser-clear-data-confirm"
-            disabled={loading}
-            onClick={onConfirm}
+            disabled={loading || !kinds.length}
+            onClick={() => onConfirm(kinds, range)}
             variant="destructive"
             size="sm"
           >

@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Best-effort IM delivery after a user's default execution target changes.
-use crate::{auth::UserRow, state::AppState, user_reader::USER_BY_ID_QUERY};
+use crate::{auth::UserRow, user_reader::USER_BY_ID_QUERY};
 use brz_http::Client;
+use brz_mysql::MysqlService;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -57,9 +58,14 @@ fn message(cloud: bool, name: Option<&str>) -> String {
     }
 }
 
-pub(crate) async fn notify(app: &AppState, user_id: i32, cloud: bool, device_name: Option<&str>) {
-    let user: Option<UserRow> = match app
-        .mysql
+pub(crate) async fn notify(
+    mysql: &MysqlService,
+    running: &std::sync::OnceLock<crate::dingtalk_chatbot_runtime::ChannelStatus>,
+    user_id: i32,
+    cloud: bool,
+    device_name: Option<&str>,
+) {
+    let user: Option<UserRow> = match mysql
         .fetch_optional(USER_BY_ID_QUERY.replacen('?', &user_id.to_string(), 1), ())
         .await
     {
@@ -84,14 +90,14 @@ pub(crate) async fn notify(app: &AppState, user_id: i32, cloud: bool, device_nam
         return;
     };
     for (channel_id, binding) in channels {
-        let kind = match binding.channel_type {
-            Channel::Dingtalk => "dingtalk",
-            Channel::Telegram => "telegram",
-        };
-        if !app.im_channel_running(channel_id, kind) {
+        if !matches!(binding.channel_type, Channel::Dingtalk)
+            || !running
+                .get()
+                .is_some_and(|status| status.is_running(channel_id))
+        {
             continue;
         }
-        if deliver(app, &client, channel_id, &binding, &text)
+        if deliver(mysql, &client, channel_id, &binding, &text)
             .await
             .is_none()
         {
@@ -112,7 +118,7 @@ fn enabled(spec: &Value, channel: Channel) -> bool {
 }
 
 async fn deliver(
-    app: &AppState,
+    mysql: &MysqlService,
     client: &Client,
     id: i64,
     binding: &Binding,
@@ -121,7 +127,7 @@ async fn deliver(
     let sql = format!(
         "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.id = {id} AND kinds.kind = 'Messager' AND kinds.is_active = true \n LIMIT 1"
     );
-    let row: OwnedKindRow = app.mysql.fetch_optional(sql, ()).await.ok()??;
+    let row: OwnedKindRow = mysql.fetch_optional(sql, ()).await.ok()??;
     let spec = &row.json.0["spec"];
     // Recheck eligibility in case the channel changed after the runtime lookup.
     if row.user_id != 0 || !enabled(spec, binding.channel_type) {

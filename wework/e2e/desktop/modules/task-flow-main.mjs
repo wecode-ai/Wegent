@@ -1,8 +1,11 @@
+import { waitForValue } from './wait.mjs'
+import { RIGHT_TAB_BAR } from './workspace-tab-selectors.mjs'
 import {
   openProjectConversation,
   submitProjectConversation,
   verifyCompletedProjectConversation,
 } from './project-conversation-flow.mjs'
+import { openComposerPluginPicker } from './plugin-regression-fixture.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { chatGptTimeoutUrl } from './chatgpt-timeout.mjs'
 import {
@@ -127,6 +130,7 @@ import {
   clearDesktopE2EResultActive,
   compactDesktopE2EResult,
   markDesktopE2EResultActive,
+  removeResultPath,
 } from '../result-retention.mjs'
 
 import {
@@ -551,13 +555,7 @@ async function sendProjectAiCheckpointPrompt(
 async function waitForProjectComposerPlugin(control) {
   const itemTestId = `composer-plugin-picker-item-plugin:${PLUGIN_NAME}`
   const itemSelector = `[data-testid="${itemTestId}"]`
-  const snapshot = JSON.parse(await control.command('snapshot', 'body'))
-  if (!snapshot.testIds.includes('composer-plugin-picker')) {
-    await control.command('click', '[data-testid="composer-plugin-picker-button"]')
-  }
-  await control.command('waitFor', '[data-testid="composer-plugin-picker"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
+  await openComposerPluginPicker(control)
   await control.command('fill', '[data-testid="composer-plugin-picker-search"]', {
     value: PLUGIN_DISPLAY_NAME,
   })
@@ -569,7 +567,7 @@ async function waitForProjectComposerPlugin(control) {
 
 async function selectRememberedTaskModel(control) {
   await selectE2EModel(control, REMEMBERED_TASK_MODEL_ID, REMEMBERED_TASK_MODEL_LABEL)
-  await control.command('click', '[data-testid="model-selector-button"]')
+  await control.command('click', '[data-testid="model-selector-button"]', { visible: true })
   await control.command('waitFor', '[data-testid="model-control-reasoning-high"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     visible: true,
@@ -637,7 +635,7 @@ async function verifyProjectAiSettings({
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await waitForE2EModelLabel(control, [REMEMBERED_TASK_MODEL_LABEL])
-  await control.command('click', '[data-testid="model-selector-button"]')
+  await control.command('click', '[data-testid="model-selector-button"]', { visible: true })
   assert.match(
     await control.command('getText', '[data-testid="model-control-reasoning-slider"]'),
     /High|高/,
@@ -758,7 +756,15 @@ async function verifyProjectAiSettings({
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await waitForE2EModelLabel(control, [PROJECT_AI_MODEL_LABEL])
-  await control.command('click', '[data-testid="quick-phrase-button"]')
+  await waitForComposerFocus(
+    control,
+    DEFAULT_STEP_TIMEOUT_MS,
+    'The new project conversation did not focus the composer before opening quick phrases'
+  )
+  await control.command('clickWhenEnabled', '[data-testid="quick-phrase-button"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command('waitFor', '[data-testid="quick-phrase-menu"]', {
     text: PROJECT_QUICK_PHRASE_TITLE,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -879,7 +885,7 @@ async function verifyProjectAiSettings({
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await waitForE2EModelLabel(control, [PROJECT_AI_MODEL_LABEL])
-  await control.command('click', '[data-testid="model-selector-button"]')
+  await control.command('click', '[data-testid="model-selector-button"]', { visible: true })
   assert.match(
     await control.command('getText', '[data-testid="model-control-reasoning-slider"]'),
     /High|高/,
@@ -1524,6 +1530,9 @@ async function main() {
             ? CLOUD_DEVICE_LIFECYCLE_LATEST_VERSION
             : undefined,
         managedCloudIdentity: CLOUD_ONLY,
+        managedConnectionPackages:
+          desktopScenario?.managedConnectionPackages ??
+          Boolean(desktopScenario?.prepareRemoteExecutor),
         modelServerUrl: control.url,
         modelCatalogOverrides: desktopScenario?.cloudModelCatalogOverrides ?? [],
         remoteExecutorType: desktopScenario?.remoteExecutorType,
@@ -1545,7 +1554,9 @@ async function main() {
       })
       const servicesReady = Promise.all([
         executorBinary ?? control.guard(buildExecutor()),
-        control.guard(cloudEnvironment.startBackend()),
+        control.guard(
+          cloudEnvironment.startBackend({ seedCloudModels: desktopScenario?.requiresCloudModels })
+        ),
       ])
       if (
         desktopScenario?.preparesBundledRuntime &&
@@ -1595,7 +1606,9 @@ async function main() {
             desktopAppPromise,
             cloudEnvironment.startRemoteExecutor(
               desktopScenario?.prepareRemoteExecutor
-                ? await desktopScenario.prepareRemoteExecutor(executorBinary)
+                ? await cloudEnvironment.observePreparation('remote-executor-prepare', () =>
+                    desktopScenario.prepareRemoteExecutor(executorBinary)
+                  )
                 : executorBinary,
               permissionModes
                 ? ({ appEnvironment }) => Object.assign(appEnvironment, permissionEnvironment)
@@ -3189,13 +3202,13 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
 
-    let associatedTaskTabTestId = null
+    let associatedTaskTabSelector = null
     if (
       shouldRunDesktopCheckpoint('core-task-flow') ||
       shouldRunDesktopCheckpoint('task-board-association')
     ) {
       phase = 'project-space-default-association-setup'
-      associatedTaskTabTestId = await verifyDefaultTaskBoardAssociation(control)
+      associatedTaskTabSelector = await verifyDefaultTaskBoardAssociation(control)
     }
 
     if (MIXED_TOOL_TURNS_ONLY) {
@@ -3307,9 +3320,9 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       })
       const initialTaskRequest = initialTask.request
       taskRowTestId = initialTask.taskRowTestId
-      if (associatedTaskTabTestId) {
+      if (associatedTaskTabSelector) {
         phase = 'project-space-running-task-synchronized'
-        await verifyTrackedTaskRunningStatus(control, associatedTaskTabTestId)
+        await verifyTrackedTaskRunningStatus(control, associatedTaskTabSelector)
       }
       if (shouldRunDesktopCheckpoint('task-board-association')) {
         phase = 'project-space-task-board-association'
@@ -3319,11 +3332,11 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           text: COMPLETION_TEXT,
           timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
         })
-        await verifyLocalBoardUnread(control, associatedTaskTabTestId)
+        await verifyLocalBoardUnread(control, associatedTaskTabSelector)
         phase = 'project-space-default-issue-context-enriched'
         await enrichTrackedDefaultIssueTitle(
           control,
-          associatedTaskTabTestId,
+          associatedTaskTabSelector,
           `WEWORK_DESKTOP_E2E_TASK ${DEFAULT_ISSUE_ADDITIONAL_CONTEXT}`
         )
         control.setScenario('checkpoint_task')
@@ -3356,7 +3369,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
             timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
           }
         )
-        await verifyExistingTaskBoardAssociation(control, associatedTaskTabTestId, {
+        await verifyExistingTaskBoardAssociation(control, associatedTaskTabSelector, {
           captureScreenshots: false,
         })
         phase = 'late-bound-project-space-attachment-tools'
@@ -3497,9 +3510,9 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         '0',
         'Private IM connects through stand-in settings instead of a task binding'
       )
-      if (associatedTaskTabTestId) {
+      if (associatedTaskTabSelector) {
         phase = 'project-space-selected-task-tracked'
-        await verifyExplicitlyTrackedTask(control, associatedTaskTabTestId)
+        await verifyExplicitlyTrackedTask(control, associatedTaskTabSelector)
       }
       if (MESSAGE_RESTORATION_ONLY) {
         await verifyFollowUpMessageRestoration({
@@ -4309,8 +4322,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       await captureVerificationScreenshot(control, 'file-panel-anchor-01-before-open.png')
 
       await control.command('click', filePanelLinkSelector)
-      const linkedFileWorkspaceSelector = '[data-workspace-tab-content][aria-hidden="false"]'
-      const activeLinkedFileTabSelector = `${linkedFileWorkspaceSelector} [data-testid^="right-workspace-file-tab-"][role="tab"][aria-selected="true"]`
+      const activeLinkedFileTabSelector = `${RIGHT_TAB_BAR} [data-testid^="right-workspace-file-tab-"][role="tab"][aria-selected="true"]`
       await control.command('waitFor', activeLinkedFileTabSelector, {
         text: FILE_PANEL_LINK_NAME,
         visible: true,
@@ -4322,8 +4334,8 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         visible: true,
       })
       assert.ok(linkedFileTabId, 'The linked file did not activate its workspace tab')
-      const linkedFileTabSelector = `${linkedFileWorkspaceSelector} [data-testid=${JSON.stringify(linkedFileTabId)}]`
-      const linkedFileTabCloseSelector = `${linkedFileWorkspaceSelector} [data-testid=${JSON.stringify(`${linkedFileTabId}-close-button`)}]`
+      const linkedFileTabSelector = `${RIGHT_TAB_BAR} [data-testid=${JSON.stringify(linkedFileTabId)}]`
+      const linkedFileTabCloseSelector = `${RIGHT_TAB_BAR} [data-testid=${JSON.stringify(`${linkedFileTabId}-close-button`)}]`
       assert.equal(
         await control.command('getText', '[data-testid="workspace-file-path"]'),
         join(workspacePath, FILE_PANEL_LINK_NAME).replaceAll('\\', '/'),
@@ -4384,12 +4396,11 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         )}`
       )
       await control.command('click', linkedFileTabCloseSelector)
-      await waitForSnapshot(
-        control,
-        snapshot => !snapshot.testIds.includes(linkedFileTabId),
+      await waitForValue(
+        () => control.command('getElementCount', linkedFileTabSelector),
+        count => Number(count) === 0,
         'The file panel remained open after the anchor regression check',
-        DEFAULT_STEP_TIMEOUT_MS,
-        linkedFileWorkspaceSelector
+        DEFAULT_STEP_TIMEOUT_MS
       )
       await control.command('finishAnimations', 'body')
       const filePanelScrollerAfterClose = await waitForElementWidth(
@@ -4483,19 +4494,18 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         firstTaskWorkspacePath,
         'The first task did not expose a workspace path for review restoration'
       )
-      const activeWorkspaceTabSelector = '[data-tab-kind="task"][aria-selected="true"]'
+      const activeWorkspaceTabSelector = '[data-workspace-tab-content][aria-hidden="false"]'
       await control.command('waitFor', activeWorkspaceTabSelector, {
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       })
-      const activeWorkspaceTabTestId = await control.command(
+      const activeWorkspaceTabId = await control.command(
         'getAttribute',
         activeWorkspaceTabSelector,
-        { value: 'data-testid' }
+        { value: 'data-workspace-tab-content', visible: true }
       )
-      const activeWorkspaceTabId = activeWorkspaceTabTestId.replace('workspace-tab-select-', '')
       assert.ok(
-        activeWorkspaceTabId === 'fixed-task' || activeWorkspaceTabId.startsWith('task-'),
-        `Expected an active task workspace tab, received ${activeWorkspaceTabTestId}`
+        activeWorkspaceTabId === 'fixed-task' || activeWorkspaceTabId?.startsWith('task-'),
+        `Expected an active task workspace tab, received ${activeWorkspaceTabId}`
       )
       const activeTaskWorkbenchSelector =
         `[data-testid="workspace-tab-content-${activeWorkspaceTabId}"] ` +
@@ -5280,12 +5290,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     await runTeardownStep('desktop scenario', async () => desktopScenario?.cleanup?.())
     await runTeardownStep('default upgrade Home', async () => {
       if (upgradeHome?.external && teardownFailures.length === 0) {
-        await rm(upgradeHome.homePath, {
-          recursive: true,
-          force: true,
-          maxRetries: 20,
-          retryDelay: 100,
-        })
+        await removeResultPath(upgradeHome.homePath)
       }
     })
     await runTeardownStep('desktop controller', async () => {

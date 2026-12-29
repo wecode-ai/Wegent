@@ -1,3 +1,4 @@
+import { issueGroupLabel } from '../issueGroupLabel'
 import { DialogSurface } from '../controls/DialogSurface'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
 import { TextField as ControlInput } from '../controls/TextField'
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react'
 import { type PlatformMessages } from './platformMessages'
 import { ProjectCreationAction } from './ProjectCreationAction'
+import { CollaborationCollapsedSidebarControl } from './CollaborationSidebarControl'
 import { type CollaborationLocale } from '../i18n'
 import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import type { CollaborationIssue, CollaborationProject, CollaborationWorkspace } from '../types'
@@ -44,9 +46,12 @@ export function PageHeader({
 }) {
   return (
     <header className="collaboration-platform-page-header">
-      <div>
-        <h1>{title}</h1>
-        <p>{subtitle}</p>
+      <div className="flex items-start gap-2">
+        <CollaborationCollapsedSidebarControl />
+        <div>
+          <h1>{title}</h1>
+          <p>{subtitle}</p>
+        </div>
       </div>
       {action}
     </header>
@@ -358,7 +363,7 @@ function formatOperationTime(locale: CollaborationLocale, value: string): string
 function workItemOwner(item: WorkspaceMyWorkItem, messages: PlatformMessages) {
   if (item.assignee_group_id) {
     return {
-      name: item.assignee_group_name || messages.group,
+      name: issueGroupLabel(item, { group: messages.group }) ?? messages.group,
       kind: messages.group,
       icon: UsersRound,
     }
@@ -551,7 +556,7 @@ export function WorkItemsPage({
         <div className="collaboration-home-work-groups">
           <section data-testid="collaboration-work-group-assigned">
             <h2 className="collaboration-home-work-group-title">
-              {locale === 'zh-CN' ? '待我处理' : 'Assigned to me'}
+              {messages.assignedIssues}
             </h2>
             <div className="collaboration-home-work-list">
               {items.map(item => (
@@ -694,7 +699,7 @@ export function WorkspaceProjectPicker({
                   ? 'collaboration-project-workspace-cloud-login'
                   : 'collaboration-project-workspace-cloud-create'
               }
-              onClick={cloudLoginRequired ? cloudAccess.requestLogin : onCreateCloudWorkspace}
+              onClick={cloudLoginRequired ? () => cloudAccess.requestLogin() : onCreateCloudWorkspace}
             >
               <span className="collaboration-project-card-mark">
                 <Cloud aria-hidden="true" />

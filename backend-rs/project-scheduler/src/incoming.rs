@@ -121,7 +121,7 @@ impl ContinuationQueue {
                 let next: Option<(String,)> = tx
                     .fetch_optional(
                         format!(
-                            "SELECT id FROM loop_items FORCE INDEX (PRIMARY)
+                            "SELECT id FROM loop_items
                  WHERE id=(SELECT id FROM loop_items
                            WHERE {key}>? AND {key}<? ORDER BY {key} LIMIT 1)
                  AND storage_prefix>? AND storage_prefix<? AND resource_type='incoming_event'

@@ -54,7 +54,7 @@ fn a_vanished_installation_maps_to_the_source_not_found() {
 }
 
 #[tokio::test]
-async fn an_empty_installation_scope_acquires_no_lease_key() {
+async fn an_empty_installation_scope_skips_sql_and_acquires_no_lease_key() {
     let redis = LeaseRedis::default();
     let mut transaction = RevisionTransaction::default();
     let lease =
@@ -63,14 +63,22 @@ async fn an_empty_installation_scope_acquires_no_lease_key() {
             .unwrap();
     assert_eq!(lease.installation_ids().map(<[i64]>::len), Some(0));
     assert!(redis.owners.lock().unwrap().is_empty());
-    assert!(
-        transaction
-            .statements
-            .iter()
-            .any(|sql| sql.contains("kinds.id IN (NULL) AND (1 != 1)")),
-        "the source renders an empty IN expansion"
-    );
+    assert!(transaction.statements.is_empty());
     lease.verify_owned().await.unwrap();
+}
+
+#[tokio::test]
+async fn installation_scope_distinguishes_all_from_batched_ids() {
+    let mut tx = RevisionTransaction::default();
+    installation_scope(&mut tx, 23, None).await.unwrap();
+    assert_eq!(tx.statements.len(), 1);
+    assert!(!tx.statements[0].contains("kinds.id IN"));
+
+    tx.statements.clear();
+    let ids: Vec<_> = (1..=1025).rev().chain([1]).collect();
+    installation_scope(&mut tx, 23, Some(&ids)).await.unwrap();
+    assert_eq!(tx.statements.len(), 2);
+    assert!(tx.statements[1].ends_with("kinds.id IN (1025)"));
 }
 
 #[test]
@@ -763,6 +771,7 @@ impl Redis for LeaseRedis {
 #[derive(Default)]
 struct RevisionTransaction {
     statements: Vec<String>,
+    after_write: Option<Box<dyn Fn(usize) + Send + Sync>>,
     rows_affected: u64,
     next_revision: Option<i64>,
     inserted_user: Option<i64>,
@@ -795,6 +804,9 @@ impl MysqlTransaction for RevisionTransaction {
             self.next_revision = first_argument;
         }
         self.statements.push(sql.as_ref().to_string());
+        if let Some(after_write) = &self.after_write {
+            after_write(self.statements.len());
+        }
         Ok(MysqlExecution {
             rows_affected: self.rows_affected,
             last_insert_id: 0,
@@ -1018,6 +1030,54 @@ async fn stale_owner_cannot_validate_or_release_the_successor_lease() {
         redis.owners.lock().unwrap().get(key),
         Some(&"successor".to_string())
     );
+}
+
+#[tokio::test]
+async fn batch_checks_scale_with_leases_and_reject_replacement_during_the_last_write() {
+    for replace in [false, true] {
+        let redis = LeaseRedis::default();
+        let revisions: Vec<_> = (1..=4)
+            .map(|id| scoped::PluginRevision {
+                id,
+                name: format!("plugin-{id}"),
+                revision: 0,
+            })
+            .collect();
+        let names = revisions.iter().map(|row| row.name.clone()).collect();
+        let lease = PluginWriteLease::acquire_names(Some(&redis), 23, names)
+            .await
+            .unwrap();
+        let key = "wegent:plugin-write:23:plugin-1";
+        let owners = redis.owners.clone();
+        let count = revisions.len();
+        let mut tx = RevisionTransaction {
+            rows_affected: 1,
+            after_write: Some(Box::new(move |written| {
+                if replace && written == count {
+                    owners
+                        .lock()
+                        .unwrap()
+                        .insert(key.into(), "successor".into());
+                }
+            })),
+            ..Default::default()
+        };
+        let start = redis.commands.lock().unwrap().len();
+        let result = lease.commit_plugin_revisions(&mut tx, revisions).await;
+        assert_eq!(tx.statements.len(), count);
+        assert!(redis.commands.lock().unwrap().len() - start <= 2 * count);
+        lease.release().await;
+        if replace {
+            assert_eq!(
+                plugin_write_error_code(&result.unwrap_err()),
+                Some("plugin_write_lease_lost")
+            );
+            assert_eq!(redis.owners.lock().unwrap()[key], "successor");
+        } else {
+            result.unwrap();
+            assert!(redis.owners.lock().unwrap().is_empty());
+        }
+    }
 }
 
 #[tokio::test]

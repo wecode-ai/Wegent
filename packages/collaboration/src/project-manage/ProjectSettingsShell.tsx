@@ -3,6 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { CollaborationParentLink } from '../platform/CollaborationSectionHeader'
+import {
+  CollaborationCollapsedSidebarControl,
+  useCollaborationSidebarControl,
+} from '../platform/CollaborationSidebarControl'
 import { Folder } from 'lucide-react'
 import { createContext, useContext, useState, type ComponentType, type ReactNode } from 'react'
 import { TabsList, TabsRoot, TabsTab } from '../controls/Tabs'
@@ -46,6 +50,8 @@ export function ProjectSettingsShell({
   scopeKey?: string
 }) {
   const project = useContext(ProjectSettingsNavigation)
+  const sidebarControl = useCollaborationSidebarControl()
+  const showSidebarExpand = Boolean(sidebarControl?.collapsed && sidebarControl.onExpand)
   const [internalSelectedId, setInternalSelectedId] = useState(sections[0]?.id ?? '')
   const selectedId = selectedSectionId ?? internalSelectedId
   const selected =
@@ -76,6 +82,7 @@ export function ProjectSettingsShell({
     >
       {layout === 'tabs' ? (
         <aside className={studio.settingsMenu}>
+          {showSidebarExpand && <CollaborationCollapsedSidebarControl />}
           {project && (
             <CollaborationParentLink
               icon={Folder}
@@ -126,6 +133,9 @@ export function ProjectSettingsShell({
         </aside>
       ) : (
         <aside className="collaboration-workspace-menu w-full shrink-0 overflow-x-auto border-b border-border px-3 py-2 md:w-44 md:overflow-y-auto md:border-b-0 md:border-r md:py-5">
+          {showSidebarExpand && (
+            <CollaborationCollapsedSidebarControl className="mb-2" />
+          )}
           <h2
             className="sr-only px-2 pb-2 text-xs font-medium text-text-secondary md:not-sr-only"
             data-testid={`${testId}-group-settings`}

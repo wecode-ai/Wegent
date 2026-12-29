@@ -783,6 +783,8 @@ async fn a_versioned_record_checks_the_lease_at_each_source_boundary() {
     });
     let result = SyncResult {
         device_binding: None,
+        executor_version: None,
+        versioned_rejection: false,
         scope: Value::Null,
         plugin_sync: Some(json!({"version": 2, "generation": 163, "complete": true})),
         desired_plugin_snapshot: Some(snapshot),

@@ -7,6 +7,7 @@ import { useNotificationTaskSource } from './NotificationTaskSourceContext'
 import {
   PendingCommandApprovalContext,
   PendingInteractionCountContext,
+  PendingQueueContext,
   ProjectAssignmentCountContext,
   RuntimeInteractionsContext,
 } from './RuntimeInteractionsContext'
@@ -70,7 +71,11 @@ export function RuntimeInteractionsProvider({
     observation.getSnapshot,
     observation.getSnapshot
   )
-  const projectIssues = usePendingProjectIssues(snapshot.value, snapshot.questionIssues)
+  const projectIssues = usePendingProjectIssues(
+    snapshot.value,
+    snapshot.questionIssues,
+    tabs.focusedWindow ? null : source
+  )
   const refreshInteractions = snapshot.value.refresh
   const refreshProjectIssues = projectIssues.refresh
   const refresh = useCallback(async () => {
@@ -90,6 +95,29 @@ export function RuntimeInteractionsProvider({
     }),
     [snapshot.value, drafts, replyDrafts, setDraft, discardDraft, projectIssues, refresh]
   )
+  const count = value.pending.length + projectIssues.count
+  const { pendingById } = snapshot
+  const firstQuestion = value.pending[0]
+  const firstIssue = projectIssues.first
+  const project =
+    firstIssue && (!firstQuestion || firstIssue.timestamp > firstQuestion.createdAt)
+      ? firstIssue
+      : undefined
+  const request = project ? undefined : firstQuestion
+  const questionCount = value.pending.length
+  const { pendingProjectCount: projectCount, projectItemsSupported: projectsSupported } = value
+  const queue = useMemo(
+    () => ({
+      count,
+      questionCount,
+      projectCount,
+      projectsSupported,
+      request,
+      project,
+      pendingById,
+    }),
+    [count, questionCount, projectCount, projectsSupported, request, project, pendingById]
+  )
   useDOMEvent<StorageEvent>('window', 'storage', store.handleStorage)
   useDOMEvent('window', NOTIFICATION_PREFERENCES_CHANGED_EVENT, store.refreshPreferences)
   return (
@@ -98,7 +126,7 @@ export function RuntimeInteractionsProvider({
         <PendingCommandApprovalContext.Provider value={snapshot.value.pendingCommandApproval}>
           <QuestionDiscussionProvider accountKey={accountKey}>
             <ProjectAssignmentCountContext.Provider value={projectIssues.assignmentCount}>
-              {children}
+              <PendingQueueContext.Provider value={queue}>{children}</PendingQueueContext.Provider>
             </ProjectAssignmentCountContext.Provider>
           </QuestionDiscussionProvider>
         </PendingCommandApprovalContext.Provider>

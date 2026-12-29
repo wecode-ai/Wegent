@@ -2,6 +2,9 @@ import type { DeviceSessionTransport, DeviceSessionType } from './device-session
 import type { CloudDeviceUpgradeReminderInfo } from '@wegent/chat-core/execution-project'
 import type { RuntimeFeatureSet } from './api'
 
+/** Registered aliases remain known even when their name is missing or ambiguous. */
+export type RegisteredDeviceNames = ReadonlyMap<string, string | null>
+
 export interface DeviceInfo {
   id: number
   device_id: string

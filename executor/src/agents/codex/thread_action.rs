@@ -10,6 +10,29 @@ pub(crate) struct ModelActionRegistration {
     _control_context: Option<Arc<crate::task_runtime::mcp_http::ControlMcpExecution>>,
 }
 
+impl ModelActionRegistration {
+    /// A recovered native Goal needs inference, not the rejected action's MCP authority.
+    pub(crate) fn inference_only(&self) -> Option<Self> {
+        Some(Self {
+            _model_route: Some(self._model_route.clone()?),
+            _control_context: None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shares_proxy_token(&self, other: &Self) -> bool {
+        self._model_route
+            .as_ref()
+            .zip(other._model_route.as_ref())
+            .is_some_and(|(left, right)| left.0 == right.0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_inference_only(&self) -> bool {
+        self._model_route.is_some() && self._control_context.is_none()
+    }
+}
+
 struct ThreadActionActivity {
     client: CodexAppServerClient,
     thread_id: Option<String>,
@@ -48,7 +71,7 @@ impl CodexAppServerClient {
         retain_registration: impl FnOnce(Option<ModelActionRegistration>) + Send,
     ) -> Result<String, String> {
         ensure_codex_mcp_endpoints().await?;
-        let launch = {
+        let mut launch = {
             let _launch = crate::services::capability_activation::begin_execution().await;
             let owner = self.for_request(request)?;
             let _snapshot = owner.state.config_snapshot().await?;
@@ -58,12 +81,12 @@ impl CodexAppServerClient {
                 gateway_credentials,
             )?
         };
+        self.prepare_thread_policy(request, &mut launch).await?;
         let mut params = thread_resume_params(thread_id, request, &launch);
         params["excludeTurns"] = json!(true);
         if let Some(path) = thread_path {
             params["path"] = json!(path);
         }
-        self.ensure_process_for_launch_config(&launch).await?;
         let process_generation = self.current_process_generation().await;
         let gate = self.thread_lifecycle_gate(thread_id).await;
         let _admission = gate.lock().await;

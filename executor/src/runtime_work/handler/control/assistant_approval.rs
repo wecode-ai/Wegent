@@ -1,5 +1,6 @@
-//! One native decision per frozen calendar write. Only the desktop Owner stream
-//! can retrieve or decide a prompt. Never publish its contents on the event hub.
+//! Private desktop Owner channel. Neither calendar decisions nor configuration
+//! requests may pass through the public event hub or replay log.
+mod settings;
 use super::super::runtime_owner::connection_owner_key;
 use super::*;
 use uuid::Uuid;
@@ -11,8 +12,9 @@ static DESKTOP_OWNERS: Mutex<Vec<Weak<AssistantApprovalOwner>>> = Mutex::new(Vec
 
 pub(crate) struct AssistantApprovalOwner {
     runtime: broadcast::Sender<Value>,
-    writer: mpsc::Sender<Value>,
+    writer: mpsc::Sender<Arc<Value>>,
     pending: Mutex<Option<Pending>>,
+    settings: settings::Requests,
 }
 
 struct Pending {
@@ -73,9 +75,9 @@ impl AssistantApprovalOwner {
         let deadline = tokio::time::Instant::now() + APPROVAL_TIMEOUT;
         let (sender, result) = oneshot::channel();
         // The private writer bypasses event broadcasting, persistence and replay.
-        self.writer.try_send(json!({
+        self.writer.try_send(Arc::new(json!({
             "type":"event", "event":"runtime.assistant_schedule.confirmation", "payload":{"requestId":id.to_string()}
-        })).map_err(|_| unavailable())?;
+        }))).map_err(|_| unavailable())?;
         *pending = Some(Pending {
             id,
             preview: Some(preview),
@@ -125,6 +127,7 @@ impl AssistantApprovalOwner {
     }
 
     pub(crate) fn invalidate(&self) {
+        self.settings.invalidate();
         if let Ok(mut slot) = self.pending.lock() {
             slot.take();
         }
@@ -151,9 +154,9 @@ impl Drop for Decision {
             if let Ok(mut slot) = owner.pending.lock() {
                 if let Some(pending) = slot.take_if(|pending| pending.id == self.id) {
                     if pending.preview.is_none() {
-                        let _ = owner.writer.try_send(json!({
+                        let _ = owner.writer.try_send(Arc::new(json!({
                             "type":"event", "event":"runtime.assistant_schedule.dismiss", "payload":{"requestId":self.id.to_string()}
-                        }));
+                        })));
                     }
                 }
             }
@@ -164,7 +167,7 @@ impl Drop for Decision {
 impl RuntimeWorkRpcHandler {
     pub(crate) fn attach_assistant_schedule_owner(
         runtime: &broadcast::Sender<Value>,
-        writer: &mpsc::Sender<Value>,
+        writer: &mpsc::Sender<Arc<Value>>,
     ) -> Option<Arc<AssistantApprovalOwner>> {
         let mut owners = DESKTOP_OWNERS.lock().ok()?;
         owners.retain(|binding| binding.strong_count() != 0);
@@ -180,6 +183,7 @@ impl RuntimeWorkRpcHandler {
             runtime: runtime.clone(),
             writer: writer.clone(),
             pending: Mutex::new(None),
+            settings: Default::default(),
         });
         owners.push(Arc::downgrade(&owner));
         Some(owner)

@@ -28,6 +28,7 @@ pub(super) async fn verify_terminal_callbacks(writer: &MysqlService) -> anyhow::
     std::sync::Arc::get_mut(&mut app).unwrap().redis = Some(redis);
 
     verify_device_dispatch_persists_failure_without_redis(writer).await?;
+    crate::background_jobs::subscription::stop::verify_recovery(app.dispatch_resources()).await?;
     verify_subscription_cancel_lifecycle(writer, &app).await?;
     verify_cancel_access_and_device_routing(writer, &app).await?;
     verify_live_chat_cancel_preserves_registration(writer, &app).await?;
@@ -104,7 +105,7 @@ async fn verify_device_dispatch_persists_failure_without_redis(
         ..Default::default()
     };
     let failure = crate::responses::create::seam::dispatch_responses_device(
-        &app,
+        app.dispatch_resources(),
         &mut request,
         "offline-test-device",
         false,
@@ -127,7 +128,7 @@ async fn dispatch_to_offline_device(app: &crate::state::AppState, retry_index_wr
         ..Default::default()
     };
     let error = crate::responses::create::seam::dispatch_responses_device(
-        app,
+        app.dispatch_resources(),
         &mut request,
         "offline-test-device",
         retry_index_write,
@@ -239,11 +240,6 @@ async fn verify_device_dispatch_terminal_race(
     Arc::get_mut(&mut lagging_app)
         .expect("unique lagging app")
         .redis = app.redis.clone();
-    lagging_app
-        .completion_app
-        .set(Arc::downgrade(&lagging_app))
-        .ok();
-
     let replica_task = lagging_app
         .task_store
         .get_task(12)
@@ -321,7 +317,7 @@ async fn verify_online_device_cannot_dispatch_a_terminal_turn(
         ..Default::default()
     };
     let error = crate::responses::create::seam::dispatch_responses_device(
-        app,
+        app.dispatch_resources(),
         &mut request,
         DEVICE_ROUTE,
         false,
@@ -380,7 +376,8 @@ async fn verify_device_dispatch_retries_failed_terminal_read(
         "a failed writer read must not publish a synthetic failure"
     );
 
-    crate::internal_callback::recovery::retry_device_dispatch(app, 12, 43).await?;
+    crate::internal_callback::recovery::retry_device_dispatch(app.dispatch_resources(), 12, 43)
+        .await?;
     let message = tokio::time::timeout(Duration::from_secs(2), subscription.next_message())
         .await??
         .expect("terminal recovery replays the committed callback");
@@ -392,7 +389,8 @@ async fn verify_device_dispatch_retries_failed_terminal_read(
         ("COMPLETED".into(), "COMPLETED".into())
     );
 
-    crate::internal_callback::recovery::retry_device_dispatch(app, 12, 43).await?;
+    crate::internal_callback::recovery::retry_device_dispatch(app.dispatch_resources(), 12, 43)
+        .await?;
     assert!(
         tokio::time::timeout(Duration::from_millis(200), subscription.next_message())
             .await
@@ -518,7 +516,7 @@ async fn terminal_callback(
         _ => unreachable!(),
     };
     crate::internal_callback::handle_callback(
-        app,
+        app.dispatch_resources(),
         serde_json::json!({
             "task_id": 12,
             "subtask_id": 43,
@@ -547,6 +545,51 @@ async fn verify_cancel_callback_order(
     writer: &MysqlService,
     app: &crate::state::AppState,
 ) -> anyhow::Result<()> {
+    let redis = app.redis.as_ref().expect("Redis fixture");
+    for latest in ["RUNNING", "PENDING"] {
+        reset_callback_state(writer, "CANCELLING").await?;
+        writer
+            .execute("UPDATE subtasks SET status = ? WHERE id = 43", (latest,))
+            .await?;
+        writer
+            .execute("UPDATE subtasks SET status = 'RUNNING' WHERE id = 42", ())
+            .await?;
+        crate::internal_callback::session::set_task_streaming_status(redis, 12, 43, 7, "owner")
+            .await?;
+        crate::internal_callback::session::add_text_content(redis, 42, "older partial").await?;
+        crate::internal_callback::handle_callback(
+            app.dispatch_resources(),
+            serde_json::json!({
+                "task_id": 12, "subtask_id": 42, "event_type": "response.incomplete", "data": {}
+            }),
+        )
+        .await
+        .expect("cancel the older assistant while the latest is still active");
+        let older: String = writer
+            .fetch_one("SELECT status FROM subtasks WHERE id = 42", ())
+            .await?;
+        assert_eq!(older, "CANCELLED");
+        assert_eq!(
+            callback_statuses(writer).await?,
+            ("CANCELLING".into(), latest.into())
+        );
+        let marker: Option<String> = redis.get("chat:task_streaming:12").await?;
+        let marker: serde_json::Value =
+            serde_json::from_str(&marker.expect("newer turn marker")).expect("marker json");
+        assert_eq!(
+            marker["subtask_id"].as_i64(),
+            Some(43),
+            "the older turn must keep the newer turn's marker"
+        );
+        assert!(
+            crate::internal_callback::session::get_streaming_content(redis, 42)
+                .await
+                .is_none(),
+            "the settled turn's own streaming keys are cleaned"
+        );
+        crate::internal_callback::session::clear_task_streaming_status(redis, 12).await?;
+    }
+
     for (first, second, status) in [
         ("done", "cancelled", "COMPLETED"),
         ("error", "cancelled", "FAILED"),
@@ -668,6 +711,7 @@ async fn cancel_as(
         user_id,
         user_name: String::new(),
         auth_type: "jwt",
+        personal_key_id: None,
         email: None,
     };
     let claims =
@@ -676,7 +720,14 @@ async fn cancel_as(
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims)?);
     let token = format!("header.{payload}.signature");
     let session = crate::socketio::chat_session::ChatSession::new(&identity, Some(&token), None);
-    crate::socketio::chat_control::cancel(app, &runtime, &session, "test-socket", data).await?;
+    crate::socketio::chat_control::cancel(
+        app.dispatch_resources(),
+        &runtime,
+        &session,
+        "test-socket",
+        data,
+    )
+    .await?;
     Ok(())
 }
 

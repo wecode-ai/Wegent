@@ -44,3 +44,29 @@ test('secondary preference stores do not change the collection capability', asyn
   expect(setCollectionEnabled).not.toHaveBeenCalled()
   unsubscribe()
 })
+
+test('reordering steps preserves private attachments without permitting path injection', async () => {
+  const { quickPhraseService } = await import('@/desktop/quickPhraseService')
+  const target = 'release'
+  const step = { mode: 'plan' as const, content: 'Plan' }
+  const saved = [
+    { id: target, title: 'Release', steps: [{ ...step, attachmentPaths: ['private'] }] },
+  ] satisfies typeof defaultAppPreferences.quickPhrases
+  const { settings } = quickPhraseService({ target }, saved)
+  if (!('steps' in settings) || !settings.steps) throw new Error('Expected a group')
+  const attachmentRef = settings.steps[0].attachmentRef
+  expect(attachmentRef).toBeTruthy()
+  const apply = (steps: unknown[], entries = saved) =>
+    quickPhraseService({ target, patch: { steps } }, entries)
+  expect(() =>
+    apply(
+      [{ ...step, attachmentRef }],
+      [{ ...saved[0], steps: [{ ...step, attachmentPaths: ['changed'] }] }]
+    )
+  ).toThrow()
+  const result = apply([step, { ...step, attachmentRef }])
+  expect(JSON.stringify(result.settings)).not.toContain('private')
+  expect(result.edit?.next?.steps?.[1]?.attachmentPaths).toEqual(['private'])
+  expect(() => apply([step])).toThrow()
+  expect(() => apply([{ ...step, attachmentRef, attachmentPaths: ['other'] }])).toThrow()
+})

@@ -1,58 +1,34 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { refundDesk } from '../../../../examples/project-integrations/agent-workflows/refund/service.mjs'
-import { fileURLToPath } from 'node:url'
 import { ACTIVE_COMPOSER_SELECTOR, ACTIVE_WORKBENCH_SELECTOR, selectE2EModel } from './shared.mjs'
-import { build } from '../../../../packages/smart-app-sdk/build.mjs'
 import { startBrowserDemo } from '../../../../examples/project-integrations/browser-session.mjs'
-import { buildEditor } from '../../../../examples/project-workbench/weibo-hot-editor/build.mjs'
-import { signalStore } from '../../../../examples/project-workbench/weibo-hot-editor/lib/weiboEdition.js'
-import { teamStore } from '../../../../examples/project-workbench/weibo-hot-editor/lib/weiboTeam.js'
 import {
   ensureExperimentalFeaturesDisabled,
   ensureExperimentalFeaturesEnabled,
 } from './preferences-automation-flows.mjs'
 import { waitForValue } from './wait.mjs'
+import { selectDesktopView } from './workbench-navigation.mjs'
 
-const source = fileURLToPath(
-  new URL('../../../../examples/project-workbench/customer-service/', import.meta.url)
-)
 const selector = id => `[data-testid="${id}"]`
 
-/** Package the actual examples in-process with the production SDK. */
-async function projectBundle(resultDir, compile) {
-  const stage = await mkdtemp(join(resultDir, 'project-app-'))
-  try {
-    const root = await compile(join(stage, 'release'))
-    const files = {}
-    const manifest = await readFile(join(root, 'project-app.json'))
-    for (const path of await readdir(join(root, 'dist'), {
-      recursive: true,
-      withFileTypes: true,
-    })) {
-      if (!path.isFile()) continue
-      const file = join(path.parentPath, path.name)
-      files[file.slice(root.length + 1).replaceAll('\\', '/')] = await readFile(file, 'base64')
-    }
-    return {
-      manifest: JSON.parse(manifest.toString('utf8')),
-      files,
-    }
-  } finally {
-    await rm(stage, { recursive: true, force: true })
-  }
+export async function loadProjectWorkbenches() {
+  const client = process.env.WEWORK_E2E_SOCKET_IO_CLIENT
+  if (client)
+    return JSON.parse(await readFile(join(dirname(client), 'project-workbenches.json'), 'utf8'))
+  const { buildProjectWorkbenches } =
+    await import('../../../scripts/lib/project-workbench-fixtures.mjs')
+  return buildProjectWorkbenches()
 }
 
 export async function verifyProjectWorkbench(
   control,
-  { scoped, request, project, resultDir, capture }
+  { scoped, request, project, fixtures, capture }
 ) {
-  const { manifest, files } = await projectBundle(resultDir, destination =>
-    build(source, destination)
-  )
+  const { manifest, files } = fixtures.customer
   const endpoint = `/api/v1/cloud-projects/${project.id}/workbenches`
   const click = target => control.command('clickWhenEnabled', target, { timeoutMs: 5000 })
   const wait = (target, visible = true) =>
@@ -105,8 +81,8 @@ export async function verifyProjectWorkbench(
     draft.includes(project.name) && draft.includes('ZIP'),
     'The unsent builder draft should identify the project and deliverable'
   )
-  await click(selector('workspace-tab-select-fixed-board'))
-  await click(selector('workbench-install-' + release.id))
+  await selectDesktopView(control, 'board', 5000)
+  await click(scoped(selector('workbench-install-' + release.id)))
   await click(selector('workbench-save'))
   await wait(selector('workbench-save'), false)
   const { installations } = await request(endpoint)
@@ -147,8 +123,8 @@ export async function verifyProjectWorkbench(
 }
 
 // Exercise the actual project package and opt-in host controls without an external tenant.
-export async function verifyDeviceFeedWorkbench(control, { scoped, request, project, resultDir }) {
-  const { manifest, files } = await projectBundle(resultDir, buildEditor)
+export async function verifyDeviceFeedWorkbench(control, { scoped, request, project, fixtures }) {
+  const { manifest, files } = fixtures.editor
   const endpoint = `/api/v1/cloud-projects/${project.id}/workbenches`
   const post = body =>
     request(endpoint, {
@@ -186,6 +162,7 @@ export async function verifyDeviceFeedWorkbench(control, { scoped, request, proj
         installation,
         request,
         colleague: { send, token, member },
+        fixtures,
       })
     } finally {
       await send(roster + '/' + member.id, null, null, 'DELETE')
@@ -210,7 +187,16 @@ export async function verifyDeviceFeedWorkbench(control, { scoped, request, proj
 // permissions, session payloads and revisions cross the real desktop and backend.
 async function verifyEditorialDesk(
   control,
-  { click, wait, scoped, endpoint, installation, request, colleague }
+  {
+    click,
+    wait,
+    scoped,
+    endpoint,
+    installation,
+    request,
+    colleague,
+    fixtures: { signalStore, teamStore },
+  }
 ) {
   const post = (path, body) =>
     request(path, { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(5000) })
@@ -294,7 +280,8 @@ async function verifyEditorialDesk(
       endpoint + '/' + installation.id + '/sessions',
       ticket.key,
       copy,
-      rows[1].topic
+      rows[1].topic,
+      teamStore
     )
     await call('data.delete', { ...teamStore, key: assigned.key, revision: assigned.revision })
     assert.equal(
@@ -310,7 +297,14 @@ async function verifyEditorialDesk(
 }
 
 // A second project member opens their own session, without reusing the manager's session.
-async function verifyWriterInbox({ send, token, member }, path, submittedKey, copy, topic) {
+async function verifyWriterInbox(
+  { send, token, member },
+  path,
+  submittedKey,
+  copy,
+  topic,
+  teamStore
+) {
   const { sessionId, context } = await send(path, { dataOnly: true }, token)
   const call = async (method, params = {}) =>
     (
@@ -751,11 +745,126 @@ async function verifyProjectAction(control, scoped, click) {
   }
 }
 
+// Reuse the demo's HttpOnly login from the crawler and the same CI checkpoint.
+async function verifyBrowserPost(control, scoped, click, demo) {
+  const definition = {
+    version: 1,
+    id: 'deviceLabel',
+    name: 'Device label',
+    sdk: true,
+    sources: [{ kind: 'browser', id: 'desk', access: 'site', url: demo.url + '/sample/desk' }],
+    actions: [
+      {
+        id: 'label',
+        kind: 'browserPost',
+        sourceId: 'desk',
+        path: '/sample/labels',
+        encoding: 'form',
+        review: 'required',
+        account: { selector: '#operator', fromBinding: 'operator' },
+        fields: { tags: { type: 'string', array: 'brackets', required: true } },
+        resultFields: ['receipt', 'tags.length'],
+      },
+    ],
+    program: `async ({actions,state}) => {
+      const result = await actions.result('label','EQ-14')
+      if (result.status === 'sent') state.set('receipt', result.fields)
+      else actions.propose('label','EQ-14',{tags:['A&B','C +']})
+    }`,
+  }
+  const wait = (id, text, visible = true) =>
+    control.command('waitFor', scoped(selector(id)), { visible, text, timeoutMs: 8000 })
+  await control.command('selectFile', scoped(selector('integration-file')), {
+    filename: 'label.json',
+    mimeType: 'application/json',
+    value: Buffer.from(JSON.stringify(definition)).toString('base64'),
+  })
+  await wait('integration-post-setting-operator')
+  await control.command('fill', scoped(selector('integration-post-setting-operator')), {
+    value: 'demo',
+  })
+  await click('integration-preview')
+  await wait('integration-action-0', 'EQ-14')
+  assert.equal(demo.labels.length, 0)
+  await click('integration-save')
+  await wait('integration-confirm-0')
+  assert.equal(demo.labels.length, 0)
+  await click('integration-confirm-0')
+  await wait('integration-confirm-0', undefined, false)
+  assert.deepEqual(demo.labels, ['tags%5B%5D=A%26B&tags%5B%5D=C+%2B'])
+  await click('integration-sync-deviceLabel')
+  await wait('integration-action-0', undefined, false)
+  const inspect = 'integration-inspect-deviceLabel'
+  if (
+    (await control.command('getAttribute', scoped(selector(inspect)), {
+      value: 'aria-expanded',
+    })) !== 'true'
+  )
+    await click(inspect)
+  await wait('integration-checkpoint-deviceLabel', 'label-1')
+  const checkpoint = await control.command(
+    'getText',
+    scoped(selector('integration-checkpoint-deviceLabel')),
+    { visible: true }
+  )
+  assert.doesNotMatch(checkpoint, /not requested/)
+  assert.match(checkpoint, /"tags\.length":\s*2\b/)
+  assert.doesNotMatch(checkpoint, /A&B|C \+/)
+  assert.equal(demo.labels.length, 1)
+  await click('integration-access-deviceLabel')
+  await click('integration-remove-deviceLabel')
+  await click('integration-remove-confirm-deviceLabel')
+  await wait('integration-program-deviceLabel', undefined, false)
+}
+
+async function verifyBrowserSignInEntry(control, scoped, click, demo) {
+  const definition = {
+    version: 1,
+    id: 'signIn',
+    name: 'Sign-in required',
+    sources: [{ id: 'desk', kind: 'browser', url: demo.url + '/sample/desk', access: 'site' }],
+    issues: true,
+    program: "async ({browser}) => { await browser('desk').text('body'); return {issues:[]} }",
+  }
+  await control.command('selectFile', scoped(selector('integration-file')), {
+    filename: 'sign-in.json',
+    mimeType: 'application/json',
+    value: Buffer.from(JSON.stringify(definition)).toString('base64'),
+  })
+  const steps = scoped(selector('integration-browser-steps'))
+  const panel = selector('collaboration-embedded-browser-panel')
+  await click('integration-preview')
+  await control.command('waitFor', steps, {
+    text: 'browserBlocked',
+    visible: true,
+    timeoutMs: 8000,
+  })
+  await control.command('waitFor', panel, { visible: false, timeoutMs: 3000 })
+  await click('integration-open-source-desk')
+  const address = panel + ' ' + selector('workspace-browser-url-input')
+  await control.command('waitFor', address, { visible: true, timeoutMs: 5000 })
+  await waitForValue(
+    () => control.command('getValue', address),
+    url => url === demo.url + '/sign-in',
+    'The declared source should reach the sign-in page in the collaboration browser',
+    5000
+  )
+  await click('collaboration-embedded-browser-close')
+  await control.command('waitFor', panel, { visible: false, timeoutMs: 3000 })
+  await control.command('waitFor', steps, {
+    text: 'browserBlocked',
+    visible: true,
+    timeoutMs: 3000,
+  })
+  await click('integration-cancel')
+}
+
 // Exercise a real login cookie, live JSON requests and dynamic non-table content.
 // Preview must leave the project empty for the existing board assertion.
 async function verifyBrowserCrawler(control, scoped, click) {
   const demo = await startBrowserDemo(0)
   try {
+    await verifyBrowserSignInEntry(control, scoped, click, demo)
     const program = {
       version: 1,
       id: 'catalog',
@@ -792,6 +901,7 @@ async function verifyBrowserCrawler(control, scoped, click) {
       timeoutMs: 8000,
     })
     await click('integration-cancel')
+    await verifyBrowserPost(control, scoped, click, demo)
   } finally {
     await demo.close()
   }

@@ -19,6 +19,9 @@
 //! so slow executor-manager HTTP cannot delay delivery or later handlers.
 mod events;
 mod sweep_cleanup;
+use crate::task_view_state::CompletionHooks;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 pub(crate) use sweep_cleanup::cleanup_inline_execution;
 mod handlers;
 pub(crate) use handlers::subscription::CleanupJob as SubscriptionCleanupJob;
@@ -32,8 +35,6 @@ mod tests;
 
 #[cfg(test)]
 mod persist_running_tests;
-
-use std::borrow::Cow;
 
 use brz_mysql::{Mysql, MysqlResult};
 use brz_redis::Redis;
@@ -94,17 +95,41 @@ pub(crate) async fn complete_executor_failure<M: Mysql, R: Redis>(
     } else {
         Some(Value::Object(collect::failure_details(message, code)))
     };
+    settle_executor_failure(
+        mysql,
+        tables,
+        ctx,
+        task_id,
+        subtask_id,
+        (message, code),
+        result,
+    )
+    .await
+    .ok()
+    .flatten()
+}
+
+/// A durable dispatch must distinguish failed storage from an already settled
+/// turn. Pre-dispatch failures have no streaming content to collect.
+pub(crate) async fn settle_executor_failure<M: Mysql, R: Redis>(
+    mysql: &M,
+    tables: Tables,
+    ctx: Option<&Completion<'_, M, R>>,
+    task_id: i64,
+    subtask_id: i64,
+    (message, code): (&str, &str),
+    result: Option<Value>,
+) -> MysqlResult<Option<Value>> {
     let (task_table, subtask_table) = resolve_tables(
-        ctx.and_then(|ctx| ctx.app),
+        ctx.and_then(|ctx| ctx.storage().task_store),
         ctx.map_or(tables, |ctx| ctx.tables),
         task_id,
     )
     .await
     .inspect_err(|error| {
         tracing::warn!(%error, task_id, subtask_id, "executor failure table read failed");
-    })
-    .ok()?;
-    let (row, metrics_message, labels) = persist::persist_executor_failure(
+    })?;
+    let Some((row, metrics_message, labels)) = persist::persist_executor_failure(
         mysql,
         &task_table,
         &subtask_table,
@@ -116,8 +141,10 @@ pub(crate) async fn complete_executor_failure<M: Mysql, R: Redis>(
     .await
     .inspect_err(
         |error| tracing::warn!(%error, task_id, subtask_id, "executor failure transaction failed"),
-    )
-    .ok()??;
+    )?
+    else {
+        return Ok(None);
+    };
     metrics::record(
         &row,
         "FAILED",
@@ -151,12 +178,12 @@ pub(crate) async fn complete_executor_failure<M: Mysql, R: Redis>(
         )
         .await;
     }
-    result
+    Ok(result)
 }
 
 /// The deployment inputs one completion flow renders.
 pub(crate) struct Completion<'a, M: Mysql, R: Redis> {
-    pub(crate) app: Option<&'a crate::AppState>,
+    pub(crate) hooks: Option<&'a CompletionHooks>,
     pub(crate) mysql: &'a M,
     pub(crate) redis: &'a R,
     pub(crate) tables: Tables,
@@ -173,24 +200,14 @@ impl<M: Mysql, R: Redis> Completion<'_, M, R> {
             mysql: self.mysql,
             redis: self.redis,
             tables: self.tables,
-            task_store: self.app.map(|app| app.task_store.as_ref()),
+            task_store: self
+                .hooks
+                .map(|hooks| hooks.mutations.views.task_store.as_ref()),
         }
     }
 }
 
-/// Resolve the physical tables together before opening a writer transaction.
-pub(crate) async fn resolve_tables(
-    app: Option<&crate::AppState>,
-    templates: Tables,
-    task_id: i64,
-) -> MysqlResult<(Cow<'static, str>, Cow<'static, str>)> {
-    wegent_execution_completion::resolve_tables(
-        app.map(|app| app.task_store.as_ref()),
-        templates,
-        task_id,
-    )
-    .await
-}
+pub(crate) use wegent_execution_completion::resolve_tables;
 
 /// One `TaskCompletedEvent` (`app/core/events.py`).
 ///
@@ -252,7 +269,7 @@ pub(crate) async fn reject_dispatch<M: Mysql, R: Redis>(
     ))
     .await?;
     if matches!(committed, Some(persist::Transition::Committed(_))) {
-        let (table, _) = resolve_tables(ctx.app, ctx.tables, task_id).await?;
+        let (table, _) = resolve_tables(ctx.storage().task_store, ctx.tables, task_id).await?;
         if let Some(user_id) = events::resolve_owner_user_id(ctx.mysql, &table, task_id).await {
             events::dispatch(
                 ctx,
@@ -293,7 +310,8 @@ pub(crate) async fn complete_with_delivery<M: Mysql, R: Redis>(
     delivery: Delivery<'_>,
     source: Option<&Value>,
 ) -> MysqlResult<Option<TerminalCompletion>> {
-    let (task_table, _) = resolve_tables(ctx.app, ctx.tables, event.task_id).await?;
+    let (task_table, _) =
+        resolve_tables(ctx.storage().task_store, ctx.tables, event.task_id).await?;
     let user_id = task_status_user_id(ctx.mysql, &task_table, event.task_id).await;
     let result = finish_terminal_event(
         ctx,
@@ -348,8 +366,8 @@ pub(crate) async fn complete_device_timeout<M: Mysql, R: Redis>(
 
 /// Complete an event whose Socket.IO status frame requires the task owner.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn complete_terminal<M: Mysql, R: Redis>(
-    ctx: &Completion<'_, M, R>,
+pub(crate) async fn complete_terminal(
+    ctx: &Completion<'_, MysqlService, RedisService>,
     task_id: i64,
     subtask_id: i64,
     status: &str,
@@ -363,7 +381,7 @@ pub(crate) async fn complete_terminal<M: Mysql, R: Redis>(
     // active state, read before the event is emitted so the Socket.IO status
     // frame can address `user:{id}`. The source reads it before the emit step;
     // that step is Redis-only here, so the read keeps its wire position.
-    let (task_table, _) = resolve_tables(ctx.app, ctx.tables, task_id).await?;
+    let (task_table, _) = resolve_tables(ctx.storage().task_store, ctx.tables, task_id).await?;
     let user_id = task_status_user_id(ctx.mysql, &task_table, task_id).await;
     let completion = complete_terminal_event(
         ctx,
@@ -393,17 +411,17 @@ pub(crate) async fn complete_terminal<M: Mysql, R: Redis>(
 /// `_publish_task_completed_event` owner read (`is_active_query()`) happens,
 /// inside [`finish_terminal`].
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn complete_terminal_event<M: Mysql, R: Redis>(
-    ctx: &Completion<'_, M, R>,
+pub(crate) fn complete_terminal_event<'a>(
+    ctx: &'a Completion<'a, MysqlService, RedisService>,
     task_id: i64,
     subtask_id: i64,
-    status: &str,
-    result: Option<&Value>,
-    error: Option<&str>,
-    error_code: Option<&str>,
-    executor_name: Option<&str>,
-    executor_namespace: Option<&str>,
-) -> MysqlResult<Option<TerminalCompletion>> {
+    status: &'a str,
+    result: Option<&'a Value>,
+    error: Option<&'a str>,
+    error_code: Option<&'a str>,
+    executor_name: Option<&'a str>,
+    executor_namespace: Option<&'a str>,
+) -> impl Future<Output = MysqlResult<Option<TerminalCompletion>>> + Send + 'a {
     finish_terminal_event(
         ctx,
         task_id,
@@ -418,87 +436,90 @@ pub(crate) async fn complete_terminal_event<M: Mysql, R: Redis>(
         None,
         false,
     )
-    .await
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn finish_terminal_event<M: Mysql, R: Redis>(
-    ctx: &Completion<'_, M, R>,
+pub(crate) fn finish_terminal_event<'a, M: Mysql, R: Redis>(
+    ctx: &'a Completion<'a, M, R>,
     task_id: i64,
     subtask_id: i64,
-    status: &str,
-    result: Option<&Value>,
-    error: Option<&str>,
-    error_code: Option<&str>,
-    executor_name: Option<&str>,
-    executor_namespace: Option<&str>,
-    device_attempt: Option<&DeviceAttempt<'_>>,
-    delivery: Option<(Delivery<'_>, Option<&Value>)>,
+    status: &'a str,
+    result: Option<&'a Value>,
+    error: Option<&'a str>,
+    error_code: Option<&'a str>,
+    executor_name: Option<&'a str>,
+    executor_namespace: Option<&'a str>,
+    device_attempt: Option<&'a DeviceAttempt<'a>>,
+    delivery: Option<(Delivery<'a>, Option<&'a Value>)>,
     subscription_stream: bool,
-) -> MysqlResult<Option<TerminalCompletion>> {
-    let storage = CompletionStore {
-        subscription_stream,
-        ..ctx.storage()
-    };
-    let final_result = collect::collect_completed_result(
-        &storage, task_id, subtask_id, status, result, error, error_code,
-    )
-    .await?;
+) -> impl Future<Output = MysqlResult<Option<TerminalCompletion>>> + 'a {
+    // Share persistence and publication across the callback, device, SSE and
+    // timeout paths without embedding the whole terminal future in every event.
+    Box::pin(async move {
+        let storage = CompletionStore {
+            subscription_stream,
+            ..ctx.storage()
+        };
+        let final_result = collect::collect_completed_result(
+            &storage, task_id, subtask_id, status, result, error, error_code,
+        )
+        .await?;
 
-    let committed = Box::pin(persist::persist_terminal_transition(
-        &storage,
-        task_id,
-        subtask_id,
-        status,
-        final_result.as_ref(),
-        error,
-        error_code,
-        executor_name,
-        executor_namespace,
-        device_attempt,
-        delivery,
-    ))
-    .await;
-    let Some(transition) = committed.inspect_err(|failure| {
-        tracing::error!(%failure, task_id, subtask_id, status, "terminal persistence failed");
-    })?
-    else {
-        tracing::info!(
-            task_id,
-            subtask_id,
-            status,
-            "terminal event already settled or stale"
-        );
-        return Ok(None);
-    };
-
-    let (task, final_result, replay_error, replay_source) = match transition {
-        persist::Transition::Committed(task) => (task, final_result, None, None),
-        persist::Transition::Replay {
-            task,
-            result,
-            error,
-            source,
-        } => (task, result, Some(error), source),
-    };
-    if replay_error.is_none() {
-        events::publish_task_completed(
-            ctx,
+        let committed = persist::persist_terminal_transition(
+            &storage,
             task_id,
             subtask_id,
             status,
             final_result.as_ref(),
             error,
-            subscription_stream,
+            error_code,
+            executor_name,
+            executor_namespace,
+            device_attempt,
+            delivery,
         )
         .await;
-    }
+        let Some(transition) = committed.inspect_err(|failure| {
+            tracing::error!(%failure, task_id, subtask_id, status, "terminal persistence failed");
+        })?
+        else {
+            tracing::info!(
+                task_id,
+                subtask_id,
+                status,
+                "terminal event already settled or stale"
+            );
+            return Ok(None);
+        };
 
-    Ok(Some(TerminalCompletion {
-        result: final_result,
-        user_id: None,
-        task,
-        replay_error,
-        replay_source,
-    }))
+        let (task, final_result, replay_error, replay_source) = match transition {
+            persist::Transition::Committed(task) => (task, final_result, None, None),
+            persist::Transition::Replay {
+                task,
+                result,
+                error,
+                source,
+            } => (task, result, Some(error), source),
+        };
+        if replay_error.is_none() {
+            events::publish_task_completed(
+                ctx,
+                task_id,
+                subtask_id,
+                status,
+                final_result.as_ref(),
+                error,
+                subscription_stream,
+            )
+            .await;
+        }
+
+        Ok(Some(TerminalCompletion {
+            result: final_result,
+            user_id: None,
+            task,
+            replay_error,
+            replay_source,
+        }))
+    })
 }

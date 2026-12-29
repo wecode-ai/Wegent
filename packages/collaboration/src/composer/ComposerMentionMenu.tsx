@@ -8,6 +8,7 @@ import {
   Cloud,
   File,
   Folder,
+  Globe2,
   Laptop,
   MessageCircle,
   Package,
@@ -186,13 +187,15 @@ export function ComposerMentionMenu<
                 ? candidate.enabled
                 : row.kind !== 'files-action' || canBrowseFiles
             const Icon = externalCandidate
-              ? externalCandidate.type === 'agent'
-                ? Bot
-                : externalCandidate.type === 'group'
-                  ? UsersRound
-                  : externalCandidate.type === 'issue'
-                    ? ClipboardList
-                    : UserRound
+              ? externalCandidate.type === 'browser'
+                ? Globe2
+                : externalCandidate.type === 'agent'
+                  ? Bot
+                  : externalCandidate.type === 'group'
+                    ? UsersRound
+                    : externalCandidate.type === 'issue'
+                      ? ClipboardList
+                      : UserRound
               : pathItem
                 ? pathItem.matchType === 'directory'
                   ? Folder
@@ -285,6 +288,11 @@ export function ComposerMentionMenu<
                 onMouseEnter={() => enabled && onHighlight(index)}
                 onPointerEnter={() => enabled && onHighlight(index)}
                 onClick={() => enabled && onSelect(index)}
+                style={
+                  externalCandidate?.type === 'browser' && rows.length > 24
+                    ? { contentVisibility: 'auto', containIntrinsicBlockSize: 'auto 32px' }
+                    : undefined
+                }
                 className={[controlOption, index === selectedIndex ? 'bg-muted' : ''].join(' ')}
               >
                 <Icon className="h-3.5 w-3.5 shrink-0 text-text-secondary" />

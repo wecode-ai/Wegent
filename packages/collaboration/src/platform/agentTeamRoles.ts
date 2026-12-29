@@ -28,7 +28,7 @@ export function collaborationGroupAgentId(agent: CollaborationAgent) {
 
 type TeamRosterEntry = Pick<
   CollaborationGroup,
-  'owner_type' | 'owner_id' | 'id' | 'name' | 'leader' | 'members'
+  'owner_type' | 'owner_id' | 'id' | 'name' | 'leader' | 'members' | 'template_source'
 >
 
 // A project directory also contains rosters owned by its workspace.
@@ -131,6 +131,9 @@ export function createTeamGroups(scopeId: string, load: () => Promise<Collaborat
         roster = readRoster()
       return roster
     },
+    getSavedTeam(group: TeamRosterEntry) {
+      return data?.byKey.get(teamKey(group)) ?? group
+    },
     getTeam(key: string | undefined) {
       return key === undefined ? undefined : (data?.draftBases?.get(key) ?? data?.byKey.get(key))
     },
@@ -153,6 +156,8 @@ export function createTeamGroups(scopeId: string, load: () => Promise<Collaborat
       data.byKey.set(key, saved)
       if (!previous || !sameTeamRoster(previous, saved))
         data.roster = teamRoster([...data.byKey.values()])
+      // Publish new duties without rebuilding the stable hierarchy.
+      roster = readRoster()
       listeners.forEach(listener => listener())
     },
   }

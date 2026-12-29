@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::config::AuthConfig;
+use brz_mysql::MysqlService;
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
@@ -12,7 +14,6 @@ use crate::board_snapshot::{
     members::list_project_members,
     repository::{ProjectAccess, has_permission},
 };
-use crate::state::AppState;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Mention {
@@ -67,12 +68,12 @@ impl Mention {
 }
 
 pub(super) async fn validate_agents(
-    state: &AppState,
+    mysql: &MysqlService,
     project_id: &str,
     mentions: &[Mention],
 ) -> Result<(), Value> {
     for mention in mentions.iter().filter(|mention| !mention.is_user()) {
-        if !load_agent(state, &mention.id).await.is_ok_and(|agent| {
+        if !load_agent(mysql, &mention.id).await.is_ok_and(|agent| {
             agent.cloud_project_id.as_deref() == Some(project_id)
                 && agent.status.as_deref() == Some("active")
                 && crate::board_snapshot::repository::datetime_is_unset(agent.deleted_at)
@@ -87,7 +88,9 @@ pub(super) async fn validate_agents(
 }
 
 pub(super) async fn recipients(
-    state: &AppState,
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    attachment_http: &brz_http::Client,
     actor: i64,
     access: &ProjectAccess,
     task: Option<&str>,
@@ -110,7 +113,7 @@ pub(super) async fn recipients(
         .parse()
         .map_err(|_| ack_error("INVALID_MESSAGE", "invalid project id"))?;
     let members: HashSet<i64> = list_project_members(
-        &state.mysql,
+        mysql,
         project,
         project_id,
         access.workspace_id,
@@ -140,14 +143,22 @@ pub(super) async fn recipients(
             continue;
         }
         if let Some(task) = task {
-            let (_, issue) = require_scope(state, user, &project.id, Some(task), false)
-                .await
-                .map_err(|error| match error {
-                    ScopeError::NotFound(_) | ScopeError::Forbidden(_) => {
-                        ack_error("INVALID_MESSAGE", "Mentioned user cannot view this issue")
-                    }
-                    _ => error.ack(),
-                })?;
+            let (_, issue) = require_scope(
+                mysql,
+                auth_config,
+                attachment_http,
+                user,
+                &project.id,
+                Some(task),
+                false,
+            )
+            .await
+            .map_err(|error| match error {
+                ScopeError::NotFound(_) | ScopeError::Forbidden(_) => {
+                    ack_error("INVALID_MESSAGE", "Mentioned user cannot view this issue")
+                }
+                _ => error.ack(),
+            })?;
             if let Some(issue) = issue {
                 target["itemTitle"] = json!(issue.title().unwrap_or(task));
             }

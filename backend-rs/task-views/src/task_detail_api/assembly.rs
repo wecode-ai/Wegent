@@ -11,6 +11,7 @@
 //! (task_detail_helpers.py).
 use brz_json::RawJson;
 use brz_json::{JsonProjection, OpaqueJson, raw_json, raw_null};
+use futures_util::future::BoxFuture;
 use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
@@ -80,7 +81,7 @@ pub use wegent_task_store::prompt::extract_display_prompt;
 /// from the resolved model row: `public` only for a row whose `user_id` is 0,
 /// and `user` otherwise — including a model ref that resolved to no row, which
 /// the source's `model and model.user_id == 0` test also maps to `user`.
-fn bind_model_type(model_owner: Option<i64>) -> &'static str {
+pub(super) fn bind_model_type(model_owner: Option<i64>) -> &'static str {
     if model_owner == Some(0) {
         "public"
     } else {
@@ -150,7 +151,24 @@ struct WorkspaceRepositoryInput {
 }
 
 /// The `get_task_detail` chain: dependency sequence plus response assembly.
-pub async fn build_task_detail(
+/// HTTP, cancellation and Socket.IO share the same compiled future.
+pub fn build_task_detail<'a>(
+    state: &'a TaskViewsState,
+    task_id: i64,
+    user_id: i64,
+    client_origin: Option<&'a str>,
+    subtasks_ordered_in_sql: bool,
+) -> BoxFuture<'a, anyhow::Result<TaskDetailOutcome>> {
+    Box::pin(assemble(
+        state,
+        task_id,
+        user_id,
+        client_origin,
+        subtasks_ordered_in_sql,
+    ))
+}
+
+async fn assemble(
     state: &TaskViewsState,
     task_id: i64,
     user_id: i64,

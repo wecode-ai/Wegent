@@ -167,6 +167,26 @@ pub struct SyncDeviceUser {
     /// The still-unverified personal device key when `reconcile=true`; the
     /// handler resolves it inside the request-session transaction.
     pub api_key: Option<String>,
+    pub legacy_candidate: bool,
+}
+
+// Pre-trigger Executor used a bare reqwest POST with these two fields in
+// order. Wework manual and uninstall requests set a JSON content type.
+// The gateway supplies X-Request-ID even when Executor did not send it.
+// This is only a candidate until the authenticated socket key and route match.
+pub(super) fn legacy_timer_request<'a>(
+    query: &str,
+    header: impl Fn(&str) -> Option<&'a [u8]>,
+) -> bool {
+    query
+        .strip_prefix("device_id=")
+        .and_then(|tail| tail.strip_suffix("&reconcile=true"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('&'))
+        && header("accept") == Some(b"*/*")
+        && ["content-type", "origin", "user-agent", "transfer-encoding"]
+            .iter()
+            .all(|name| header(name).is_none())
+        && header("content-length").is_none_or(|length| length == b"0")
 }
 
 /// `AuthFailure` challenge for `_get_plugin_sync_user`'s device-key rejection.
@@ -202,6 +222,10 @@ impl brz_http_server::Authenticator<SyncDeviceUser> for crate::auth::AppAuthenti
             return Ok(SyncDeviceUser {
                 user_name: String::new(),
                 api_key: Some(token.to_string()),
+                legacy_candidate: legacy_timer_request(
+                    request.query().unwrap_or_default(),
+                    |name| request.header(name),
+                ),
             });
         }
         verified_user_name(
@@ -212,6 +236,7 @@ impl brz_http_server::Authenticator<SyncDeviceUser> for crate::auth::AppAuthenti
         .map(|user_name| SyncDeviceUser {
             user_name,
             api_key: None,
+            legacy_candidate: false,
         })
         .map_err(|error| match error {
             AuthError::NotAuthenticated => {
@@ -287,7 +312,7 @@ pub(super) fn reconcile_flag(value: Option<&str>) -> Result<bool, &str> {
 pub(crate) async fn verify_personal_api_key_on<Q>(
     query: &mut Q,
     api_key: &str,
-) -> MysqlResult<Option<UserRecord>>
+) -> MysqlResult<Option<(UserRecord, i64)>>
 where
     Q: MysqlExecutor,
 {
@@ -319,7 +344,9 @@ where
         return Ok(None);
     };
     let user = UserRecord::from_mysql_row(&owner)?;
-    Ok(user.is_active.then_some(user))
+    Ok(user
+        .is_active
+        .then_some((user, record.get_required("api_keys_id")?)))
 }
 
 /// The owner read `verify_api_key` issues after it resolves the key
@@ -466,6 +493,45 @@ mod tests {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
+
+    #[test]
+    fn only_bare_legacy_executor_requests_are_candidates() {
+        let query = "device_id=runtime-route&reconcile=true";
+        let candidate = |query: &str, extra: &str| {
+            legacy_timer_request(query, |name| match name {
+                "accept" => Some(b"*/*"),
+                "x-request-id" => Some(b"1234abcd"),
+                name if name == extra => Some(b"present"),
+                _ => None,
+            })
+        };
+        assert!(candidate(query, ""));
+        for header in [
+            "content-type",
+            "origin",
+            "user-agent",
+            "content-length",
+            "transfer-encoding",
+        ] {
+            assert!(!candidate(query, header), "{header}");
+        }
+        for extra in [
+            "trigger=registration",
+            "trigger=manual",
+            "trigger=",
+            "force=true",
+            "healthy=false",
+            "applied_revision=2",
+            "device_id=other",
+        ] {
+            assert!(!candidate(&format!("{query}&{extra}"), ""));
+            assert!(!candidate(
+                &format!("device_id=runtime-route&{extra}&reconcile=true"),
+                ""
+            ));
+        }
+        assert!(!legacy_timer_request(query, |_| None));
+    }
 
     fn make_token(key: &str, claims: &str) -> String {
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);

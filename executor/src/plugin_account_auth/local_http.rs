@@ -833,11 +833,15 @@ async fn native_response(
     let value = if status.is_success() {
         value
     } else {
-        failed(
+        let mut rejection = failed(
             value["detail"]
                 .as_str()
                 .unwrap_or("plugin_auth_exchange_rejected"),
-        )
+        );
+        if value["code"] == super::broker::chat::AUTH_REQUIRED {
+            rejection["code"] = json!(super::broker::chat::AUTH_REQUIRED);
+        }
+        rejection
     };
     Ok(NativeResponse {
         value,

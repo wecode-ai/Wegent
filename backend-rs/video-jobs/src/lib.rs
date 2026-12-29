@@ -8,7 +8,7 @@
 mod card;
 mod create;
 
-pub use create::dispatch;
+pub use create::{VideoInput, dispatch, normalize_prompt, start_tool};
 mod poll;
 mod recovery;
 mod schedule;
@@ -86,6 +86,12 @@ pub struct Poll {
     pub poll_count: u32,
     #[serde(default)]
     pub last_progress: i64,
+    /// Consecutive provider status/result request failures for this attempt.
+    #[serde(default)]
+    pub provider_failures: u32,
+    /// The provider reported completion; resume directly with the result fetch.
+    #[serde(default)]
+    pub result_pending: bool,
     #[serde(default)]
     pub card_context: Option<Value>,
     #[serde(default)]
@@ -128,4 +134,7 @@ fn interval() -> i64 {
 }
 fn maximum() -> u32 {
     u32::try_from(setting("VIDEO_MAX_POLL_COUNT", 600)).unwrap_or(u32::MAX)
+}
+fn maximum_provider_failures() -> u32 {
+    u32::try_from(setting("VIDEO_MAX_PROVIDER_FAILURES", 5)).unwrap_or(u32::MAX)
 }

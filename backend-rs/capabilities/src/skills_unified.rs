@@ -19,7 +19,11 @@
 //! Result JSON is assembled with insertion-ordered `serde_json` maps
 //! (`preserve_order`), matching the source response field order.
 use crate::json_compat::OptionalOpaqueJsonExt;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::collections::HashSet;
+use std::sync::Arc;
+use wegent_directory::erp_provider::ErpProvider;
 
 use brz_http_server::StatusCode;
 use brz_json::RawJson;
@@ -28,7 +32,6 @@ use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 
 use crate::auth::UserRow;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 use group_members::namespace_id_by_name;
 pub(crate) use group_members::{direct_member_role, direct_member_role_on};
 
@@ -708,27 +711,31 @@ pub async fn ordered_group_skill_ids<M: Mysql>(
         .collect())
 }
 
-/// GET /api/v1/kinds/skills/unified: the unified-skills free function,
-/// injecting the process-lifetime application state.
+/// GET /api/v1/kinds/skills/unified.
 #[brz_http_server::get("/api/v1/kinds/skills/unified")]
 async fn list_unified_skills(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(erp)] erp: &Arc<dyn ErpProvider + Send + Sync>,
+    #[inject(entity_resolvers)] entity_resolvers: &wegent_access::permissions::EntityResolvers,
     #[auth] current_user: crate::auth::SessionUser,
     query: brz_http_server::Query<UnifiedParams>,
 ) -> Result<Vec<SkillItem>, FastApiError> {
-    unified_skills(state, &current_user, &query).await
+    unified_skills(mysql, redis, erp, entity_resolvers, &current_user, &query).await
 }
 
 /// Handler body for `GET /api/v1/kinds/skills/unified`.
 async fn unified_skills(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: &Option<RedisService>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
+    entity_resolvers: &wegent_access::permissions::EntityResolvers,
     user: &crate::auth::SessionUser,
     params: &UnifiedParams,
 ) -> Result<Vec<SkillItem>, FastApiError> {
-    let mysql = &state.mysql;
     let erp = ErpContext {
-        erp: state.erp.as_ref(),
-        redis: state.redis.as_ref(),
+        erp: erp.as_ref(),
+        redis: redis.as_ref(),
     };
 
     // FastAPI validates the endpoint's own `Query` bounds before the handler
@@ -754,11 +761,10 @@ async fn unified_skills(
     let mut group_namespaces: Vec<String> = Vec::new();
     let mut group_shared_skill_ids: HashSet<i32> = HashSet::new();
     if scope != "group" || group_name.is_none() {
-        group_namespaces =
-            match get_user_groups(mysql, &erp, &state.entity_resolvers, user.id).await {
-                Ok(groups) => groups,
-                Err(error) => return Err(dependency_error(error)),
-            };
+        group_namespaces = match get_user_groups(mysql, &erp, entity_resolvers, user.id).await {
+            Ok(groups) => groups,
+            Err(error) => return Err(dependency_error(error)),
+        };
         group_namespaces.retain(|group| group != "default");
         if !group_namespaces.is_empty() {
             group_shared_skill_ids =

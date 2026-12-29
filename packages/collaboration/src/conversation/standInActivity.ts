@@ -1,9 +1,11 @@
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
+import { isConnectorAuthContinuation } from './connectorAuth'
 
-export function isHostActivityMessage(message: Pick<WorkbenchMessage, 'role' | 'source'>): boolean {
+export function isHostActivityMessage(message: Pick<WorkbenchMessage, 'id' | 'role' | 'source'>): boolean {
   return (
     message.role === 'user' &&
-    ['stand_in_activity', 'connection_event'].includes(message.source?.source ?? '')
+    (isConnectorAuthContinuation(message) ||
+      ['stand_in_activity', 'connection_event'].includes(message.source?.source ?? ''))
   )
 }
 

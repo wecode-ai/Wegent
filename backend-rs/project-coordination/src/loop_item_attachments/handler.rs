@@ -74,6 +74,18 @@ pub(super) async fn item_role(
     item: &AttachmentTaskRow,
     user_id: i32,
 ) -> Result<String, HttpError> {
+    Ok(visible_project(mysql, item, user_id)
+        .await?
+        .map(|a| a.role)
+        .unwrap_or_else(|| "Developer".into()))
+}
+
+/// An invitation permits item access but does not confer a project role.
+pub async fn visible_project(
+    mysql: &impl brz_mysql::Mysql,
+    item: &AttachmentTaskRow,
+    user_id: i32,
+) -> Result<Option<crate::board_snapshot::repository::ProjectAccess>, HttpError> {
     let project_number: i64 = item
         .project()
         .ok_or_else(HttpError::todo_not_found)?
@@ -89,7 +101,7 @@ pub(super) async fn item_role(
             .await
             .map_err(HttpError::internal)?
         {
-            return Ok("Developer".into());
+            return Ok(None);
         }
         return Err(HttpError::cloud_project_not_found());
     };
@@ -103,7 +115,7 @@ pub(super) async fn item_role(
     }
 
     if has_permission(role, "Maintainer") {
-        return Ok(access.role);
+        return Ok(Some(access));
     }
 
     // `item_security(item, project)`: the item's explicit level when it is a
@@ -114,14 +126,14 @@ pub(super) async fn item_role(
         _ => default_security,
     };
     if security == "open" {
-        return Ok(access.role);
+        return Ok(Some(access));
     }
     if LoopItemRepository::new(mysql)
         .is_related_item(&item.id, user_id)
         .await
         .map_err(HttpError::internal)?
     {
-        return Ok(access.role);
+        return Ok(Some(access));
     }
     Err(HttpError::todo_not_found())
 }

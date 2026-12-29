@@ -27,7 +27,12 @@ fn point_sql() -> String {
 #[test]
 fn cp02_cp03_cp04_cp06_sources_are_explicit_and_public_is_read_only() {
     let sql = list_sql(None);
-    assert!(sql.contains("HAVING COUNT(DISTINCT entity_id) = 1"));
+    assert!(sql.contains("other_parent.resource_id = parents.project_id"));
+    assert!(
+        sql.contains("other_parent.entity_type = 'workspace' AND other_parent.status = 'approved'")
+    );
+    assert!(sql.contains("other_parent.entity_id <> parents.entity_id"));
+    assert!(sql.contains("WHERE other_parent.id IS NULL"));
     assert!(sql.contains("WHEN 'Owner' THEN 1"));
     assert!(sql.contains("WHEN 'Reporter' THEN 4"));
     assert!(sql.contains("THEN 4 END AS public_priority"));

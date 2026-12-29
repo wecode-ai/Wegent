@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use wegent_python_compat::json_compat::OptionalOpaqueJsonExt;
 
 use super::assembly::{
-    extract_display_prompt, iso_timestamp, sanitize_client_payload, shell_type_of,
+    bind_model_type, extract_display_prompt, iso_timestamp, sanitize_client_payload, shell_type_of,
 };
 use super::models::{
     BotSummaryResponse, ContextBriefResponse, SubtaskBotResponse, SubtaskResponse, TeamBotResponse,
@@ -607,11 +607,7 @@ async fn build_bot_summary(
                 agent_config.insert("bind_model".into(), json!(name));
                 agent_config.insert(
                     "bind_model_type".into(),
-                    json!(if model.user_id == user_id {
-                        "user"
-                    } else {
-                        "public"
-                    }),
+                    json!(bind_model_type(Some(model.user_id))),
                 );
             }
         }
@@ -924,7 +920,7 @@ mod json_contract_tests {
                 output.push(wegent_backend_test_support::serialized(brief).unwrap());
             }
         }
-        wegent_backend_test_support::assert_fixture("task_contexts", output);
+        wegent_backend_test_support::assert_fixture_variants("task_contexts", output);
     }
     #[test]
     fn subtask_json_baseline() {

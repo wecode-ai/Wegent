@@ -1,5 +1,7 @@
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { WorkspaceTitleTab } from './WorkspaceTitleTab'
+import { BrowserTabMedia } from './BrowserTabMedia'
+import type { MenuTarget } from './BrowserTabMenu'
 
 import type { LucideIcon } from 'lucide-react'
 import {
@@ -15,7 +17,7 @@ import {
   SquareTerminal,
 } from 'lucide-react'
 import type { ComponentType } from 'react'
-import { useCallback, useState } from 'react'
+import { memo, useCallback, useState } from 'react'
 
 import { AssistantMarkdown } from '@/components/chat/AssistantMarkdown'
 
@@ -27,7 +29,7 @@ import { getPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 
 import { type WorkspaceAddMenuItem } from './WorkspaceAddMenu'
-import { WorkspaceBrowserPanel } from './WorkspaceBrowserPanelContainer'
+import { WorkspaceBrowserPanel } from './WorkspacePanelViews'
 import { workspaceFileTabLabel } from './workspaceFileTabs'
 
 import { WorkspaceFileIcon } from './WorkspaceFileIcon'
@@ -49,24 +51,48 @@ import type {
 } from './RightWorkspacePanel.types'
 
 import {
+  isRightWorkspaceBrowserTab,
   getRightWorkspaceShortcuts,
   getRightWorkspaceTabTestId,
 } from './rightWorkspacePanelHelpers'
 
-export function RightWorkspaceBrowserPanelSlot({
+export const RightWorkspaceBrowserPanelSlot = memo(function RightWorkspaceBrowserPanelSlot({
   tab,
   active,
+  closeBrowserTab,
+  onBrowserPanelRequest,
+  onSelectTabIndex,
+  suggestTabs,
   expanded,
   state,
   transferFromLabel,
   codeCommentCount,
   codeCommentContexts,
   browserAnnotationCommand,
+  onAttachBrowserImage,
   onAddCodeComment,
   onReplaceBrowserCodeComments,
   onRemoveBrowserCodeComments,
   onBrowserStateChange,
 }: RightWorkspaceBrowserPanelSlotProps) {
+  const handleClose = useCallback(
+    (closedNativeLabel: string) => closeBrowserTab(tab, closedNativeLabel),
+    [closeBrowserTab, tab]
+  )
+  const handlePanelRequest = useCallback(
+    (visible: boolean, nativeLabel: string) => onBrowserPanelRequest?.(tab, visible, nativeLabel),
+    [onBrowserPanelRequest, tab]
+  )
+  const handleMediaChange = useCallback(
+    (media: RightWorkspaceBrowserPanelSlotProps['state']['media']) =>
+      onBrowserStateChange(tab, { media }),
+    [onBrowserStateChange, tab]
+  )
+  const handleDocumentChange = useCallback(
+    (documentId?: string, activity?: RightWorkspaceBrowserPanelSlotProps['state']['activity']) =>
+      onBrowserStateChange(tab, { documentId, activity }),
+    [onBrowserStateChange, tab]
+  )
   const handleDownloadActivityChange = useCallback(
     (hasActiveDownload: boolean) => onBrowserStateChange(tab, { hasActiveDownload }),
     [onBrowserStateChange, tab]
@@ -102,6 +128,14 @@ export function RightWorkspaceBrowserPanelSlot({
       expanded={expanded}
       hideToolbar={Boolean(state.developmentPreview)}
       label={state.label}
+      ownerLabel={state.ownerLabel}
+      tabTitle={state.customTitle || state.title}
+      suggestTabs={suggestTabs}
+      onCloseBrowserTab={handleClose}
+      onPanelRequest={handlePanelRequest}
+      onSelectTabIndex={onSelectTabIndex}
+      onMediaChange={handleMediaChange}
+      onDocumentChange={handleDocumentChange}
       transferFromLabel={transferFromLabel}
       transferredNativeLabel={transferFromLabel ? state.nativeLabel : null}
       transferredUrl={transferFromLabel ? state.url : null}
@@ -110,6 +144,7 @@ export function RightWorkspaceBrowserPanelSlot({
       codeCommentCount={codeCommentCount}
       codeCommentContexts={codeCommentContexts}
       browserAnnotationCommand={browserAnnotationCommand}
+      onAttachBrowserImage={onAttachBrowserImage}
       onAddCodeComment={onAddCodeComment}
       onReplaceBrowserCodeComments={onReplaceBrowserCodeComments}
       onRemoveBrowserCodeComments={onRemoveBrowserCodeComments}
@@ -122,7 +157,7 @@ export function RightWorkspaceBrowserPanelSlot({
       onUrlChange={handleUrlChange}
     />
   )
-}
+})
 
 export function SmartAppDevelopmentPreviewState({
   status,
@@ -275,9 +310,10 @@ export function SmartAppDevelopmentVerification({
   )
 }
 
-export function RightWorkspaceTitleTab({
+export const RightWorkspaceTitleTab = memo(function RightWorkspaceTitleTab({
   tab,
   active,
+  pinned = false,
   label,
   title,
   filePath,
@@ -286,11 +322,15 @@ export function RightWorkspaceTitleTab({
   iconSrc,
   loading = false,
   agentActive = false,
+  onMenu,
+  media,
+  activity,
   onSelect,
   onClose,
 }: {
   tab: RightWorkspacePanelTab
   active: boolean
+  pinned?: boolean
   label: string
   title?: string
   filePath?: string
@@ -299,17 +339,29 @@ export function RightWorkspaceTitleTab({
   iconSrc?: string | null
   loading?: boolean
   agentActive?: boolean
-  onSelect: () => void
-  onClose: () => void
+  onMenu?: (target: MenuTarget) => void
+  media?: RightWorkspaceBrowserState['media']
+  activity?: RightWorkspaceBrowserState['activity']
+  onSelect: (tab: RightWorkspacePanelTab) => void
+  onClose: (tab: RightWorkspacePanelTab) => void
 }) {
   return (
     <WorkspaceTitleTab
       testId={getRightWorkspaceTabTestId(tab)}
       active={active}
+      pinned={pinned}
       label={filePath ? workspaceFileTabLabel(filePath) : label}
       title={title ?? filePath}
-      onSelect={onSelect}
-      onClose={onClose}
+      indicator={
+        media || activity ? <BrowserTabMedia media={media} activity={activity} /> : undefined
+      }
+      onMenu={
+        onMenu && isRightWorkspaceBrowserTab(tab)
+          ? position => onMenu({ tab, position })
+          : undefined
+      }
+      onSelect={() => onSelect(tab)}
+      onClose={() => onClose(tab)}
       icon={
         filePath ? (
           <WorkspaceFileIcon path={filePath} testId={`${getRightWorkspaceTabTestId(tab)}-icon`} />
@@ -326,7 +378,7 @@ export function RightWorkspaceTitleTab({
       }
     />
   )
-}
+})
 
 export function RightWorkspaceTabIcon({
   icon: Icon,

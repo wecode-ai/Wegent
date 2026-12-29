@@ -15,9 +15,9 @@ projectTest(
   async ({ page, request, browser, scheduledProject }, testInfo) => {
     await page.setViewportSize({ width: 1280, height: 830 })
     await page.goto('/collaboration')
-    await expect(page.getByTestId('collaboration-primary-issues-assigned')).toBeVisible()
-    await expect(page.getByTestId('collaboration-primary-issues-participating')).toBeVisible()
     await expect(page.getByTestId('collaboration-primary-home')).toHaveText(/^(Home|首页)$/)
+    await expect(page.getByTestId('personal-home-scope-assigned')).toBeVisible()
+    await expect(page.getByTestId('personal-home-scope-participating')).toBeVisible()
     const directory = await webApi<{ users: { id: number; user_name: string }[] }>(
       page,
       `/api/users/search?q=${encodeURIComponent(REGULAR_USER.username)}&limit=20`
@@ -70,12 +70,14 @@ projectTest(
       const recipientPage = await context.newPage()
       await recipientPage.goto(shareLink)
       const dialog = recipientPage.getByTestId('independent-issue-dialog')
-      await expect(
-        recipientPage.getByTestId('collaboration-primary-issues-assigned')
-      ).toHaveAttribute('aria-current', 'page')
+      const home = recipientPage.getByTestId('collaboration-primary-home')
+      await expect(home).toHaveAttribute('aria-current', 'page')
+      const assigned = recipientPage.getByTestId('collaboration-primary-issues-assigned')
+      await expect(assigned).toHaveAttribute('aria-current', 'page')
+      await expect(assigned).toHaveText(/^(Assigned to me|分给我的)$/)
       await expect(
         recipientPage.getByTestId('personal-issues-assigned').getByRole('heading', { level: 1 })
-      ).toHaveText(/^(Needs my action|待我处理)$/)
+      ).toHaveText(/^(My work|我的工作)$/)
       await expect(recipientPage.getByTestId(`independent-issue-${issue.id}`)).toBeVisible()
       const issueTitle = dialog.getByTestId('cloud-todo-detail-title')
       await expect(issueTitle).toBeVisible()
@@ -99,11 +101,14 @@ projectTest(
         fullPage: true,
       })
       await recipientPage.getByTestId('mobile-task-sidebar-toggle').click()
-      const mobileAssigned = recipientPage.getByTestId('collaboration-primary-issues-assigned')
+      await home.click()
+      await expect(dialog).toBeHidden()
+      const mobileAssigned = recipientPage.getByTestId('personal-home-scope-assigned')
       await expect(mobileAssigned).toBeVisible()
       await mobileAssigned.click()
-      await expect(dialog).toBeHidden()
-      await expect(recipientPage.getByTestId('personal-issues-assigned')).toBeVisible()
+      await expect(mobileAssigned).toHaveAttribute('aria-pressed', 'true')
+      await expect(recipientPage.getByTestId('personal-home-items-region')).toBeVisible()
+      await expect(recipientPage.getByTestId(`independent-issue-${issue.id}`)).toBeVisible()
 
       await recipientPage.setViewportSize({ width: 1280, height: 830 })
       await recipientPage.evaluate(() => localStorage.setItem('wegent.theme', 'dark'))

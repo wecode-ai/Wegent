@@ -54,7 +54,14 @@ impl PersistedLocalExecution {
         }
         // Completion and its message must survive even if the process exits before
         // the separate in-memory execution control has been released.
-        if let Some(message) = latest_message {
+        // An ACP preparation failure has no new assistant message. The last
+        // message still belongs to the preceding, successfully completed turn.
+        let failed_before_launch = task.runtime == "acp"
+            && task.status == "failed"
+            && !task.running
+            && task.completed_at.is_some()
+            && task.runtime_handle["startupFailure"]["failedAt"].as_i64() == task.completed_at;
+        if let Some(message) = latest_message.filter(|_| !failed_before_launch) {
             let status = message.get("status").and_then(serde_json::Value::as_str);
             if message.get("role").and_then(serde_json::Value::as_str) == Some("assistant")
                 && matches!(status, Some("done" | "failed" | "cancelled"))

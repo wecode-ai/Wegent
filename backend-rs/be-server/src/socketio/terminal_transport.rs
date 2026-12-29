@@ -4,6 +4,9 @@
 
 //! Wires terminal delivery to the shared Socket.IO runtime.
 
+use crate::socketio_rpc::SocketIoRpc;
+use brz_redis::RedisService;
+use std::sync::Arc;
 use std::time::Duration;
 
 use brz_socket_io::ClientError;
@@ -15,16 +18,23 @@ use super::runtime::{
     EXECUTOR_NAMESPACE, SocketRuntime, TERMINAL_NAMESPACE, TerminalRoomBinding, deliver_local_emit,
 };
 use super::session::SessionSnapshot;
-use crate::state::AppState;
+use wegent_runtime_work::RuntimeRpcServices;
 
 pub(super) struct SocketTerminalTransport<'a> {
-    app: &'a AppState,
+    rpc: RuntimeRpcServices<'a>,
     runtime: &'a SocketRuntime,
 }
 
 impl<'a> SocketTerminalTransport<'a> {
-    pub(super) fn new(app: &'a AppState, runtime: &'a SocketRuntime) -> Self {
-        Self { app, runtime }
+    pub(super) fn new(
+        redis: &'a Option<RedisService>,
+        socketio_rpc: &'a Option<Arc<SocketIoRpc>>,
+        socketio_redis: &'a Option<RedisService>,
+        runtime: &'a SocketRuntime,
+    ) -> Self {
+        let rpc =
+            crate::runtime_work::transport(redis.as_ref(), socketio_rpc, socketio_redis.as_ref());
+        Self { rpc, runtime }
     }
 
     pub(super) async fn relay_device_event(
@@ -44,8 +54,7 @@ impl<'a> SocketTerminalTransport<'a> {
                 .unwrap_or_default(),
             socket_id,
         };
-        wegent_terminal::relay_device_event(self.app.redis.as_ref(), self, &executor, data, output)
-            .await
+        wegent_terminal::relay_device_event(self.rpc.redis, self, &executor, data, output).await
     }
 }
 
@@ -64,7 +73,7 @@ impl TerminalTransport for SocketTerminalTransport<'_> {
     }
 
     async fn online_socket(&self, user_id: i64, device_id: &str) -> Result<String, ()> {
-        let redis = self.app.redis.as_ref().ok_or(())?;
+        let redis = self.rpc.redis.ok_or(())?;
         let online = crate::device_online_state::read_online_state_with(redis, user_id, device_id)
             .await
             .map_err(|_| ())?;
@@ -92,7 +101,7 @@ impl TerminalTransport for SocketTerminalTransport<'_> {
                 .map_err(|error| error.to_string());
         }
         wegent_runtime_work::call_socketio_event(
-            crate::runtime_work::transport(self.app),
+            self.rpc,
             user_id,
             socket_id,
             EXECUTOR_NAMESPACE,
@@ -115,7 +124,7 @@ impl TerminalTransport for SocketTerminalTransport<'_> {
             tracing::warn!(%error, "terminal:input delivery failed");
         }
         publish_room_event(
-            self.app,
+            self.rpc.redis,
             event.event_name(),
             payload,
             EXECUTOR_NAMESPACE,
@@ -134,7 +143,7 @@ impl TerminalTransport for SocketTerminalTransport<'_> {
             tracing::warn!(%error, "terminal auth_error local delivery failed");
         }
         publish_room_event(
-            self.app,
+            self.rpc.redis,
             "auth_error",
             payload,
             TERMINAL_NAMESPACE,
@@ -145,7 +154,7 @@ impl TerminalTransport for SocketTerminalTransport<'_> {
 
     async fn publish_browser_event(&self, event: &str, room: &str, payload: &Value) {
         deliver_local_emit(TERMINAL_NAMESPACE, event, room, None, payload).await;
-        publish_room_event(self.app, event, payload, TERMINAL_NAMESPACE, room).await;
+        publish_room_event(self.rpc.redis, event, payload, TERMINAL_NAMESPACE, room).await;
     }
 
     async fn call_browser_exit(
@@ -162,8 +171,8 @@ impl TerminalTransport for SocketTerminalTransport<'_> {
                 .ok();
         }
         // Register the callback before publishing to a remote browser.
-        let rpc = self.app.socketio_rpc.as_ref()?;
-        let redis = self.app.redis.as_ref()?;
+        let rpc = self.rpc.socketio_rpc?;
+        let redis = self.rpc.redis?;
         let call = rpc.begin(socket_id, TERMINAL_NAMESPACE).ok()?;
         let data = crate::json_compat::python_json_value(&Value::Array(vec![payload.clone()]));
         let message = crate::socketio_emit::emit_message_with_callback(

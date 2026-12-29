@@ -32,6 +32,8 @@ export interface Automation {
   id: string
   version: number
   source: AutomationSource
+  /** IPC route that returned the entry, independent of its saved execution settings. */
+  sourceDeviceId?: string
   name: string
   description: string
   prompt: string

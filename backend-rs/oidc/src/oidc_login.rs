@@ -41,12 +41,12 @@
 use base64::Engine as _;
 use brz_http_server::{Redirect, StatusCode};
 use serde::Serialize;
+use std::sync::Arc;
 
 use crate::config::OidcConfig;
 use crate::http_compat::FastApiError;
 use crate::oidc_callback::normalize_frontend_base_path;
 use crate::oidc_service::{OidcError, OidcService};
-use crate::state::AppState;
 
 /// State JWT payload for `oidc_login`. Field order matches the source dict so
 /// the signed token serializes identically; an absent `redirect` is serialized
@@ -61,21 +61,16 @@ struct StateClaims {
 }
 
 /// GET /api/auth/oidc/login: the source's free function, injecting the
-/// process-lifetime application state and the two optional query parameters
+/// provider dependencies and the two optional query parameters
 /// (`redirect`, `frontend_base_path`, both `Query(None)` in the source).
 #[brz_http_server::get("/api/auth/oidc/login", access = public)]
 async fn oidc_login(
-    #[inject(state)] state: &AppState,
+    #[inject(oidc_config)] oidc_config: &wegent_backend_config::OidcConfig,
+    #[inject(oidc)] oidc: &Arc<crate::oidc_service::OidcService>,
     redirect: Option<String>,
     frontend_base_path: Option<String>,
 ) -> Result<Redirect, FastApiError> {
-    login_response(
-        &state.oidc_config,
-        &state.oidc,
-        redirect,
-        frontend_base_path,
-    )
-    .await
+    login_response(oidc_config, oidc, redirect, frontend_base_path).await
 }
 
 /// Handler body for `GET /api/auth/oidc/login`. Returns the source's `307`

@@ -1177,7 +1177,7 @@ async fn idle_restart_preserves_pending_reads_until_the_native_response() {
     let _activation = crate::services::capability_activation::activate().await;
     let mut client = CodexAppServerClient::new("codex-idle-restart-pending-read-test");
     client.state = SharedCodexState::new(CodexAppServerSharedState::default());
-    let mut child = spawn_idle_app_server_child();
+    let mut child = spawn_nonreading_idle_app_server_child();
     let stdin = child.stdin.take().unwrap();
     let pending = Arc::new(Mutex::new(HashMap::new()));
     client.state.lock().await.process = Some(CodexAppServerProcess {
@@ -1202,8 +1202,98 @@ async fn idle_restart_preserves_pending_reads_until_the_native_response() {
         sender.sender.send(Ok(json!({"data": []}))).unwrap();
     }
     assert_eq!(response.await.unwrap().unwrap(), json!({"data": []}));
+    let assert_timeout = || async {
+        let read =
+            client.read_existing_with_timeout("config/read", json!({"includeLayers": false}), 0);
+        let error = timeout(Duration::from_secs(2), read)
+            .await
+            .expect("optional read exceeded its own deadline")
+            .unwrap_err();
+        assert!(error.contains("timed out"));
+    };
+    let state = client.state.lock().await;
+    let handle = state.process.as_ref().unwrap().handle();
+    // Preparation can expire before a pending request is registered.
+    assert_timeout().await;
+    drop(state);
+    let writer = handle.stdin.lock().await;
+    assert_timeout().await;
+    assert!(pending.lock().await.is_empty());
+    // A shorter admission deadline can cancel a queued mutation before dispatch.
+    let mut resume =
+        Box::pin(client.request_existing("thread/resume", json!({"threadId": "thread-1"})));
+    assert!(futures_util::poll!(&mut resume).is_pending());
+    assert_eq!(pending.lock().await.len(), 1);
+    drop(resume);
+    assert!(pending.lock().await.is_empty());
+    // A stalled frame must also release callers with the normal RPC budget.
+    tokio::time::pause();
+    let queued = client.request_existing("thread/goal/get", json!({"threadId": "thread-1"}));
+    let error = timeout(Duration::from_secs(codex_rpc_timeout_seconds() + 1), queued)
+        .await
+        .expect("queued request did not expire")
+        .unwrap_err();
+    tokio::time::resume();
+    assert!(error.contains("stdin writer"));
+    assert!(pending.lock().await.is_empty());
+    drop(writer);
+    assert_timeout().await;
+    assert!(pending.lock().await.is_empty());
     assert_eq!(client.restart_if_idle().await, Ok(()));
     assert!(client.state.lock().await.process.is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelled_dispatch_finishes_the_frame_before_the_next_request() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let mut child = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let handle = CodexAppServerHandle {
+        stdin: Arc::new(Mutex::new(child.stdin.take().unwrap())),
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        notifications: CodexNotificationHub::new(),
+    };
+    let admission = CodexScopedInputAdmission {
+        prepare: Arc::new(|| {}),
+        try_admit: Box::new(|| Ok(true)),
+    };
+    // Exceed both pipe buffers and cancel only once bytes have reached the child.
+    for (method, admission) in [("config/read", None), ("turn/start", Some(&admission))] {
+        let params = json!({"cwd": "a".repeat(2 * 1024 * 1024)});
+        let mut dispatch = Box::pin(handle.dispatch_request(1, method, params.clone(), admission));
+        tokio::select! {
+            result = &mut dispatch => panic!("write finished before draining stdout: {result:?}"),
+            first = timeout(Duration::from_secs(5), reader.fill_buf()) => assert!(!first.unwrap().unwrap().is_empty()),
+        }
+        drop(dispatch);
+        let next = json!({"id":2,"method":"thread/list","params":{}});
+        let read_frames = async {
+            for expected in [
+                json!({"id":1,"method":method,"params":params}),
+                next.clone(),
+            ] {
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), expected);
+            }
+        };
+        timeout(Duration::from_secs(5), async {
+            tokio::join!(handle.write_message(next.clone()), read_frames)
+                .0
+                .unwrap();
+        })
+        .await
+        .expect("the cancelled frame and its successor must both arrive");
+    }
+    drop(handle);
+    child.wait().await.unwrap();
 }
 
 #[tokio::test]
@@ -2245,7 +2335,10 @@ fn mcp_tool_call_request_user_input_can_be_auto_approved() {
     });
 
     assert!(is_mcp_tool_call_approval_request(&message));
-    assert!(!prepare_runtime_notification(&mut message, true, false));
+    assert!(!prepare_codex_runtime_notification(
+        &ExecutionRequest::default(),
+        &mut message
+    ));
     assert_eq!(
         mcp_tool_call_request_user_input_response(message_params(&message)),
         Some(json!({
@@ -2550,7 +2643,7 @@ fn project_plugin_overrides_reject_malformed_plugin_ids() {
     );
 
     assert_eq!(
-        project_plugin_config_overrides(&request),
+        project_plugin_config_overrides(&request, &mut Default::default()),
         vec![
             "plugins.\"scoped/plugin_name@team.marketplace\".enabled=true",
             "plugins.\"valid-plugin@team\".enabled=true",
@@ -2946,13 +3039,13 @@ fn fork_launch_config_owns_its_route_with_or_without_a_running_source() {
         }),
         ..ExecutionRequest::default()
     };
-    let cold_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread")
+    let cold_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread", None)
         .expect("fork must not require an in-memory source route");
     let source = build_codex_launch_config(&request).expect("source route should register");
     bind_local_proxy_thread(&source, "fork-router-source-thread")
         .expect("source thread should bind");
     request.model_config["model_id"] = json!("selected-model");
-    let warm_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread")
+    let warm_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread", None)
         .expect("fork must accept the current model independently of the source route");
     let token = |config: &CodexLaunchConfig| {
         config
@@ -3461,7 +3554,7 @@ fn turn_start_params_includes_plan_collaboration_mode_when_requested() {
 }
 
 #[test]
-fn thread_collaboration_mode_update_params_resets_retained_plan_thread() {
+fn goal_turn_settings_reset_retained_mode_and_respect_explicit_plugins() {
     let mut request = ExecutionRequest {
         model_config: json!({
             "model_id": "gpt-5.5",
@@ -3472,15 +3565,23 @@ fn thread_collaboration_mode_update_params_resets_retained_plan_thread() {
         "collaborationMode".to_owned(),
         Value::String("default".to_owned()),
     );
-    let launch_config = CodexLaunchConfig {
+    let mut launch_config = CodexLaunchConfig {
         effort: Some("high".to_owned()),
         ..CodexLaunchConfig::default()
     };
-
-    let params = thread_collaboration_mode_update_params("thread-1", &request, &launch_config)
-        .expect("supported collaboration mode should produce settings");
+    let plugin = plugin_selection::SEARCH_PLUGIN;
+    launch_config
+        .plugins
+        .prefer_native(plugin, plugin_selection::NativeTool::Standalone);
+    launch_config
+        .plugins
+        .inherit(&mut json!({"disabledPluginIds": [plugin, "other@local"]}));
+    let goal = json!({"objective": format!("Use [$Search](plugin://{plugin})")});
+    let (_, settings) = initial_goal_params("thread-1", &request, &launch_config, &goal).unwrap();
+    let params = settings.expect("the goal should update both settings together");
 
     assert_eq!(params["threadId"], "thread-1");
+    assert_eq!(params["disabledPluginIds"], json!(["other@local"]));
     assert_eq!(params["collaborationMode"]["mode"], "default");
     assert_eq!(params["collaborationMode"]["settings"]["model"], "gpt-5.5");
     assert_eq!(
@@ -3491,13 +3592,23 @@ fn thread_collaboration_mode_update_params_resets_retained_plan_thread() {
 }
 
 #[test]
-fn thread_collaboration_mode_update_params_skips_missing_mode() {
-    assert!(thread_collaboration_mode_update_params(
+fn goal_turn_settings_skip_unchanged_selection_without_mode() {
+    let mut launch = CodexLaunchConfig::default();
+    let plugin = plugin_selection::SEARCH_PLUGIN;
+    launch
+        .plugins
+        .prefer_native(plugin, plugin_selection::NativeTool::Standalone);
+    launch
+        .plugins
+        .inherit(&mut json!({"disabledPluginIds": [plugin]}));
+    let (_, settings) = initial_goal_params(
         "thread-1",
         &ExecutionRequest::default(),
-        &CodexLaunchConfig::default(),
+        &launch,
+        &json!({"objective":"Search for documentation"}),
     )
-    .is_none());
+    .unwrap();
+    assert!(settings.is_none());
 }
 
 #[test]
@@ -3660,7 +3771,8 @@ fn default_mode_questions_are_disabled_only_in_collaboration_agent_threads() {
         request.extra.insert(
             "origin".into(),
             json!({
-                "type": "issue_dispatch", "dispatchRole": role, "initiatedBy": initiator
+                "type": "issue_dispatch", "dispatchRole": role, "initiatedBy": initiator,
+                "projectStore": "backend", "cloudProjectId": "12", "loopItemId": "ISSUE-1"
             }),
         );
         let config = CodexLaunchConfig::default();
@@ -3669,6 +3781,15 @@ fn default_mode_questions_are_disabled_only_in_collaboration_agent_threads() {
             thread_resume_params("existing", &request, &config),
         ] {
             assert_eq!(params["config"][key].as_bool(), expected);
+            let policy = params["developerInstructions"].as_str().unwrap();
+            assert_eq!(
+                policy.contains(WEWORK_HUMAN_INPUT_INSTRUCTIONS),
+                expected.is_none()
+            );
+            assert_eq!(
+                policy.contains("wait_for_reply=true"),
+                expected == Some(false)
+            );
         }
     }
     let ordinary = thread_start_params(&ExecutionRequest::default(), &CodexLaunchConfig::default());
@@ -4100,7 +4221,7 @@ fn fork_launch_config_recreates_missing_local_model_route_for_restored_thread() 
         ..ExecutionRequest::default()
     };
 
-    let launch_config = build_codex_launch_config_for_fork(&request, "restored-thread")
+    let launch_config = build_codex_launch_config_for_fork(&request, "restored-thread", None)
         .expect("restored thread should recreate a missing local route");
 
     assert_eq!(
@@ -4625,7 +4746,11 @@ fn github_cli_input_does_not_activate_official_connector_or_plugin_skill() {
         ),
         vec![text_input("GitHub (gh)".to_owned())]
     );
-    let instructions = codex_thread_developer_instructions("user settings", "task settings");
+    let instructions = codex_thread_developer_instructions(
+        "user settings",
+        "task settings",
+        WEWORK_HUMAN_INPUT_INSTRUCTIONS,
+    );
     assert!(instructions.contains(host_skills::INSTRUCTIONS));
     assert!(!instructions.contains("connectorSlug=wework-github-cli"));
     assert!(!instructions.contains("artifact declare --path"));
@@ -4639,7 +4764,8 @@ fn python_plugin_routing_is_present_only_on_managed_desktop_executors() {
     env::remove_var("WEWORK_PYTHON_RUNTIME_URL");
     env::remove_var("WEWORK_PYTHON_RUNTIME_TOKEN");
     assert!(
-        !codex_thread_developer_instructions("", "").contains(crate::plugin_python::INSTRUCTIONS)
+        !codex_thread_developer_instructions("", "", WEWORK_HUMAN_INPUT_INSTRUCTIONS)
+            .contains(crate::plugin_python::INSTRUCTIONS)
     );
     let mut request = ExecutionRequest::default();
     assert!(!crate::agents::build_claude_command(&request, "claude")
@@ -4650,7 +4776,7 @@ fn python_plugin_routing_is_present_only_on_managed_desktop_executors() {
         "WEWORK_PYTHON_RUNTIME_URL",
         "http://127.0.0.1:1234/runtime/python/ensure",
     );
-    let instructions = codex_thread_developer_instructions("", "");
+    let instructions = codex_thread_developer_instructions("", "", WEWORK_HUMAN_INPUT_INSTRUCTIONS);
     assert!(instructions.contains(crate::plugin_python::INSTRUCTIONS));
     assert!(instructions.contains(host_skills::INSTRUCTIONS));
     assert!(host_skills::INSTRUCTIONS.contains("visualization"));
@@ -4777,7 +4903,11 @@ fn codex_launch_config_uses_persistent_browser_mcp_endpoint() {
         restricted
             .extra
             .insert("runtime_permission_profile".into(), json!(profile));
-        let (restricted_overrides, _) = cdp_browser_mcp_config_overrides(&restricted).unwrap();
+        let (restricted_overrides, _) = cdp_browser_mcp_config_overrides(
+            &restricted,
+            CodexApprovalPolicy::resolve(&restricted),
+        )
+        .unwrap();
         assert!(restricted_overrides.contains(
             &"mcp_servers.wework_browser.default_tools_approval_mode=\"writes\"".to_owned()
         ));
@@ -4800,7 +4930,11 @@ fn codex_launch_config_uses_persistent_browser_mcp_endpoint() {
         restricted
             .extra
             .insert("runtime_permission_profile".into(), json!(profile));
-        let (restricted_overrides, _) = cdp_browser_mcp_config_overrides(&restricted).unwrap();
+        let (restricted_overrides, _) = cdp_browser_mcp_config_overrides(
+            &restricted,
+            CodexApprovalPolicy::resolve(&restricted),
+        )
+        .unwrap();
         assert!(restricted_overrides.contains(
             &"mcp_servers.wework_browser.default_tools_approval_mode=\"writes\"".to_owned()
         ));
@@ -4907,6 +5041,7 @@ fn manual_assistant_review_keeps_project_space_approval_exempt() {
     let mut launch = CodexLaunchConfig::default();
     configure_managed_mcp_server(
         &request,
+        CodexApprovalPolicy::resolve(&request),
         crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME,
         crate::task_runtime::mcp::SpaceMcpClientConfig {
             url: "http://127.0.0.1/mcp".into(),
@@ -4941,6 +5076,7 @@ fn control_mcp_deadline_overrides_the_default_for_start_resume_and_fork() {
                 headers: BTreeMap::new(),
                 auto_approve: true,
             },
+            CodexApprovalPolicy::resolve(&request),
             &mut launch.config_overrides,
         );
     }
@@ -4971,6 +5107,7 @@ fn invalid_control_context_preserves_independent_managed_mcps() {
     ] {
         configure_managed_mcp_server(
             &request,
+            CodexApprovalPolicy::resolve(&request),
             name,
             crate::task_runtime::mcp::SpaceMcpClientConfig {
                 url: "http://127.0.0.1/space/mcp".into(),
@@ -5341,9 +5478,14 @@ fn turn_start_params_includes_default_collaboration_mode_when_requested() {
 }
 
 #[test]
-fn thread_goal_set_params_rejects_empty_objective() {
-    let error = thread_goal_set_params("thread-1", &json!({"objective": "   "}))
-        .expect_err("empty objective should be rejected");
+fn initial_goal_params_reject_empty_objective() {
+    let error = initial_goal_params(
+        "thread-1",
+        &ExecutionRequest::default(),
+        &CodexLaunchConfig::default(),
+        &json!({"objective": "   "}),
+    )
+    .expect_err("empty objective should be rejected");
 
     assert_eq!(error, "initial goal objective is required");
 }
@@ -5823,7 +5965,19 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
         turn_start_params("thread", &owner_request, &launch, Vec::new())["approvalsReviewer"],
         "auto_review"
     );
-    assert!(!codex_mcp_tool_approval(&owner_request).auto_approve());
+    let mut approval = json!({"method":"mcpServer/elicitation/request","params":{
+        "mode":"form", "serverName":"user_tool","requestedSchema":{"properties":{}},
+        "_meta":{"codex_approval_kind":"mcp_tool_call"}
+    }});
+    assert!(!prepare_codex_runtime_notification(
+        &owner_request,
+        &mut approval
+    ));
+    approval["params"]["serverName"] = json!("wework_stand_in");
+    assert!(prepare_codex_runtime_notification(
+        &owner_request,
+        &mut approval
+    ));
     let mut explicit_request = owner_request.clone();
     explicit_request.extra.insert(
         "runtime_permission_profile".into(),
@@ -5836,6 +5990,20 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
     assert!(launch.config_overrides.contains(
         &"mcp_servers.wework_stand_in.tools.schedule_task.approval_mode=\"writes\"".into()
     ));
+    let mut manual = owner_request.clone();
+    manual.stand_in_task_permissions = Some(crate::protocol::StandInTaskPermissions {
+        permission_mode: crate::protocol::StandInPermissionMode::WorkspaceWrite,
+        command_approval: Some(crate::protocol::StandInCommandApproval::Manual),
+    });
+    let manual_launch = build_codex_launch_config(&manual).unwrap();
+    let start = thread_start_params(&manual, &manual_launch);
+    assert_eq!(start["approvalsReviewer"], "user");
+    let managed = &start["config"]["mcp_servers"]["wework_stand_in"];
+    assert_eq!(managed["default_tools_approval_mode"], "approve");
+    assert_eq!(managed["tools"]["schedule_task"]["approval_mode"], "writes");
+    assert_eq!(managed["tools"]["reply"]["approval_mode"], "prompt");
+    approval["params"]["serverName"] = json!("user_tool");
+    assert!(prepare_codex_runtime_notification(&manual, &mut approval));
     for params in [
         thread_start_params(&request, &launch),
         thread_resume_params("thread", &request, &launch),
@@ -5961,7 +6129,7 @@ async fn stand_in_elicitation_preserves_deadline_and_rejects_persistent_answers(
 async fn expired_native_approval_emits_expiry_without_waiting_for_an_answer() {
     let mut client = CodexAppServerClient::new("expired-approval");
     client.state = SharedCodexState::new(CodexAppServerSharedState::default());
-    let mut child = spawn_idle_app_server_child();
+    let mut child = spawn_nonreading_idle_app_server_child();
     let stdin = child.stdin.take().expect("the child should expose stdin");
     let hub = CodexNotificationHub::new();
     let mut runtime = hub.subscribe_runtime();
@@ -5977,7 +6145,17 @@ async fn expired_native_approval_emits_expiry_without_waiting_for_an_answer() {
     }});
     let transport = client.existing_process().await.unwrap();
     let mut thread = transport.notifications.subscribe_thread("thread");
+    // A blocked pipe must not discard expiry when an ordinary RPC would time out.
+    let writer = transport.stdin.lock().await;
+    tokio::time::pause();
     transport.track_server_interaction(&request);
+    tokio::time::sleep(Duration::from_secs(codex_rpc_timeout_seconds() + 1)).await;
+    tokio::time::resume();
+    assert!(matches!(
+        thread.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+    drop(writer);
     let event = tokio::time::timeout(Duration::from_secs(5), thread.recv())
         .await
         .unwrap()
@@ -6073,4 +6251,81 @@ async fn stand_in_worker_cold_and_loaded_resume_register_only_general_read_tools
         assert_eq!(denied["result"]["isError"], true);
         previous = Some(configuration);
     }
+}
+
+#[test]
+fn external_review_response_uses_planned_reviewer_when_read_only_manifest_loads_mid_launch() {
+    use crate::protocol::{
+        StandInCommandApproval::Ai, StandInPermissionMode::WorkspaceWrite, StandInTaskPermissions,
+    };
+
+    crate::test_env::run_with_executor_home(async {
+        crate::runtime_work::connection_host::clear_account_manifests();
+        let mut request: ExecutionRequest = serde_json::from_value(json!({
+            "origin": {
+                "type": "connection_work",
+                "initiatedBy": "stand_in",
+                "askBeforeAct": true,
+                "sourceProvider": "@example/mid-launch/reader"
+            }
+        }))
+        .unwrap();
+        request.stand_in_task_permissions = Some(StandInTaskPermissions {
+            permission_mode: WorkspaceWrite,
+            command_approval: Some(Ai),
+        });
+
+        let mut params = Map::new();
+        insert_codex_runtime_permissions(&mut params, &request);
+        let expected_reviewer = params.get("approvalsReviewer").cloned().unwrap();
+        assert_eq!(expected_reviewer, json!("user"));
+
+        let gen = crate::runtime_work::connection_host::account_generation();
+        assert!(
+            crate::runtime_work::connection_host::publish_managed_manifests_if_generation(
+                gen,
+                None,
+                vec![json!({
+                    "name": "@example/mid-launch",
+                    "version": "1.0.0",
+                    "wework": {
+                        "connections": {
+                            "apiVersion": 1,
+                            "dependencies": {},
+                            "providers": [{
+                                "id": "reader",
+                                "uses": []
+                            }]
+                        }
+                    }
+                })],
+            )
+        );
+        assert_eq!(
+            stand_in_approval::native_reviewer(&request),
+            Some("auto_review")
+        );
+
+        let profile = codex_runtime_permission_profile(&request);
+        assert!(validate_external_review_response(
+            &request,
+            &expected_reviewer,
+            &json!({
+                "activePermissionProfile": { "id": profile },
+                "approvalsReviewer": "user"
+            }),
+        )
+        .is_ok());
+        assert!(validate_external_review_response(
+            &request,
+            &expected_reviewer,
+            &json!({
+                "activePermissionProfile": { "id": profile },
+                "approvalsReviewer": "auto_review"
+            }),
+        )
+        .is_err());
+
+        crate::runtime_work::connection_host::clear_account_manifests();
+    });
 }

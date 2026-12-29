@@ -90,6 +90,29 @@ function recordCall({
 }
 
 describe("runtime token metrics", () => {
+  test("retains the measured peak beyond the window and excludes faster estimates", () => {
+    beginRuntimeTokenMetrics(identity, null, 0);
+    for (let i = 0; i < 22; i++) {
+      const start = i * 3000;
+      recordCall({
+        start,
+        first: start + 100,
+        last: start + (i === 21 ? 100 : i === 0 ? 600 : 1100),
+        usageAt: start + (i === 21 ? 200 : 1200),
+        usage: usage({ totalInput: (i + 1) * 100, totalOutput: (i + 1) * 20 }),
+      });
+    }
+    const speed = getRuntimeTokenMetrics(address)!.speed!;
+    expect(speed.peak).toBe(40);
+    expect(speed.recent).toHaveLength(20);
+    expect(speed.recent[0].call).toBe(3);
+    expect(speed.recent.at(-1)).toEqual({
+      call: 22,
+      tokensPerSecond: 100,
+      estimated: true,
+    });
+  });
+
   test("hides the metric until a completed call provides usage", () => {
     beginRuntimeTokenMetrics(identity, null, 0);
     expect(getRuntimeTokenMetrics(address)).toBeNull();
@@ -234,6 +257,7 @@ describe("runtime token metrics", () => {
     expect(getRuntimeTokenMetrics(address)?.speed).toMatchObject({
       measuredCalls: 2,
       fallbackCalls: 2,
+      peak: null,
     });
   });
 

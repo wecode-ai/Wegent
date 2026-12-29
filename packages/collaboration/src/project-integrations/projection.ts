@@ -1,5 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
+import { isTagNameTooLong, MAX_TAGS_PER_ITEM } from '../tagging'
 import {
   requireValue,
   type Action,
@@ -8,10 +9,14 @@ import {
   type Plan,
   type State,
 } from './contract'
+import { actionTargets, postBody, postSettings } from './browserPost'
 import { record, sourceGrant } from './definition'
 
 export function digest(value: unknown) {
-  return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(value))))
+  return digestBytes(new TextEncoder().encode(JSON.stringify(value)))
+}
+function digestBytes(bytes: Uint8Array) {
+  return bytesToHex(sha256(bytes))
 }
 
 export function keyText(value: unknown): asserts value is string {
@@ -32,7 +37,11 @@ export function permissions(binding: Binding) {
   const { definition: def } = binding
   const sources = new Map(def.sources?.map(item => [item.id, sourceGrant(item)]))
   const collections = new Set(def.collections)
-  const actions = new Map(def.actions?.map(item => [item.id, item.url]))
+  const actions = actionTargets(def, sources)
+  for (const key of postSettings(def)) {
+    const value = binding.postValues?.[key]
+    requireValue(typeof value === 'string' && value.trim() && value.length <= 256, 'permission')
+  }
   const automatic = new Set(binding.automatic)
   requireValue(!def.model || binding.model, 'model')
   requireValue(!collections.size || binding.installation, 'workbench')
@@ -62,7 +71,7 @@ export function validatePlan(
     requireValue(!seen.has(id), 'invalidOutput')
     seen.add(id)
   }
-  const issues = entries(raw.issues).map(({ key, title, description, status }) => {
+  const issues = entries(raw.issues).map(({ key, title, description, status, createTags }) => {
     requireValue(binding.definition.issues, 'permission')
     keyText(key)
     unique('issue', key)
@@ -74,9 +83,21 @@ export function validatePlan(
         statuses.has(status),
       'invalidOutput'
     )
-    return { key, title: title.trim(), description: description.trim(), status }
+    const change = { key, title: title.trim(), description: description.trim(), status }
+    if (createTags === undefined) return change
+    requireValue(
+      Array.isArray(createTags) && createTags.length <= MAX_TAGS_PER_ITEM,
+      'invalidOutput'
+    )
+    const tags = createTags.map(tag => {
+      keyText(tag)
+      requireValue(!isTagNameTooLong(tag), 'invalidOutput')
+      return tag.trim()
+    })
+    requireValue(new Set(tags).size === tags.length, 'invalidOutput')
+    return { ...change, createTags: tags }
   })
-  const data = entries(raw.data).map(({ collection, key, revision, value, newerBy }) => {
+  const data = entries(raw.data).map(({ collection, key, revision, value, newerBy, issueKey }) => {
     requireValue(typeof collection === 'string' && collections.has(collection), 'permission')
     keyText(key)
     unique('data', collection, key)
@@ -87,6 +108,17 @@ export function validatePlan(
         value !== undefined,
       'invalidOutput'
     )
+    if (issueKey !== undefined) {
+      keyText(issueKey)
+      requireValue(
+        newerBy === undefined &&
+          record(value) &&
+          !Object.hasOwn(value, 'issueId') &&
+          seen.has(JSON.stringify(['issue', issueKey])),
+        'invalidOutput'
+      )
+      return { collection, key, revision, value, issueKey }
+    }
     if (newerBy !== undefined) {
       keyText(newerBy)
       requireValue(record(value) && Object.hasOwn(value, newerBy), 'invalidOutput')
@@ -97,12 +129,19 @@ export function validatePlan(
     }
     return { collection, key, revision, value }
   })
+  let postBytes = 0
   const outbox = entries(raw.actions).map(({ id, key, body }) => {
     requireValue(typeof id === 'string' && actions.has(id), 'permission')
     keyText(key)
     unique('action', id, key)
     requireValue(body !== undefined, 'invalidOutput')
-    return { id, key, body }
+    const post = actions.get(id)?.post
+    if (!post) return { id, key, body }
+    const resolved = postBody(post, body, binding)
+    const bytes = new TextEncoder().encode(JSON.stringify(resolved))
+    postBytes += bytes.length
+    requireValue(bytes.length <= 65536 && postBytes <= 2 * 1024 * 1024, 'limit')
+    return { id, key, body: resolved, bodyDigest: digestBytes(bytes) }
   })
   if (raw.incomplete !== undefined) {
     // Only explicitly ordered snapshots may outlive an incomplete read. Never
@@ -136,7 +175,9 @@ export function eventId(scope: string, binding: Binding, url: string, id: string
 export function delivery(scope: string, binding: Binding, action: Action, url: string): Delivery {
   const integration = binding.definition.id
   return {
-    ...action,
+    id: action.id,
+    key: action.key,
+    body: action.body,
     integration,
     eventId: eventId(scope, binding, url, action.id, action.key),
   }

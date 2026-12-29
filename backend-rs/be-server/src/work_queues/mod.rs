@@ -18,7 +18,7 @@ mod messages;
 use std::collections::BTreeMap;
 
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
+use brz_mysql::MysqlService;
 use wegent_teams::{AuthError, TeamsUser};
 
 /// Grouped unread count row, in the source's SQLAlchemy label shape
@@ -40,19 +40,17 @@ struct UnreadCountResponse {
     by_queue: BTreeMap<i64, i64>,
 }
 
-/// GET /api/work-queues/messages/unread-count: the work-queues free function,
-/// injecting the process-lifetime application state.
 #[brz_http_server::get("/api/work-queues/messages/unread-count")]
 async fn get_unread_message_count(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] current_user: TeamsUser,
 ) -> Result<UnreadCountResponse, FastApiError> {
-    unread_count(state, current_user).await
+    unread_count(mysql, current_user).await
 }
 
 /// Handler body for `GET /api/work-queues/messages/unread-count`.
 async fn unread_count(
-    state: &AppState,
+    mysql: &MysqlService,
     current_user: TeamsUser,
 ) -> Result<UnreadCountResponse, FastApiError> {
     let user_id = current_user.0.users_id;
@@ -67,8 +65,7 @@ async fn unread_count(
     // aggregate/GROUP BY queries strict, so render the same text form
     // (like `get_document_counts`); the user id is an authenticated i32 and
     // the status is a constant enum value, so inlining is injection-safe.
-    let rows: Result<Vec<UnreadCountRow>, brz_mysql::MysqlError> = state
-        .mysql
+    let rows: Result<Vec<UnreadCountRow>, brz_mysql::MysqlError> = mysql
         .fetch_all(
             &format!(
                 "SELECT queue_messages.queue_id AS queue_messages_queue_id, \

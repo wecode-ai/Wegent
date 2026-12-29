@@ -1,6 +1,7 @@
 //! Source discovery and bounded reads never grant subscriptions or collect credentials.
 use super::*;
 use crate::runtime_work::connection_host::{assistant_scope, call_scoped};
+use crate::task_runtime::stand_in_projection::SOURCE_IDENTITY_FIELDS;
 
 fn scope(identity: &StandInMcpIdentity) -> String {
     assistant_scope(
@@ -10,12 +11,28 @@ fn scope(identity: &StandInMcpIdentity) -> String {
 }
 
 pub(super) fn read_tool(bound_work: bool) -> Value {
-    let mut tool = json!({"name":"read_source","description":"Read an exact source already connected to this identity. First inspect list_connection_providers for the selected provider's read.inputSchema, read.itemSchema and pagination. Supply only that provider's query fields; the plugin defines its query defaults and limits. Follow nextCursor on the same source until hasMore is false before deciding the outcome. Cursors are opaque; omit query on continuation unless preserving the original query exactly. Collection checkpoints and subscription boundaries are not read cursors. Read access does not grant actions or configuration changes. Never invent IDs or broaden scope.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"source":{"type":"object","properties":{"providerId":{"type":"string"},"profile":{"type":"string"},"kind":{"type":"string"},"id":{"type":"string"}},"required":["providerId","profile","kind","id"]},"query":{"type":"object","description":"Provider-defined query from read.inputSchema; no framework business defaults."},"cursor":{"type":"string","minLength":1,"maxLength":8192}},"required":["source"]}});
-    if bound_work {
-        tool["inputSchema"]["required"] = json!([]);
-        tool["description"] = json!(format!("{} In this source-bound work, omit source to read only the host-verified current work source; an explicit source must match that same resource. Use read_work for the original messages. This never grants access to the role's other connections.", tool["description"].as_str().unwrap_or_default()));
-    }
-    tool
+    let mut properties = json!({
+        "query":{"type":"object","description":"Provider-defined query from read.inputSchema; no framework business defaults."},
+        "cursor":{"type":"string","minLength":1,"maxLength":8192}
+    });
+    let (target, required) = if bound_work {
+        ("Read the current work's host-verified source. Supply only query or cursor. Use read_work for the original messages.", json!([]))
+    } else {
+        properties["source"] = json!({
+            "type":"object",
+            "properties":{"providerId":{"type":"string"},"profile":{"type":"string"},"kind":{"type":"string"},"id":{"type":"string"}},
+            "required":["providerId","profile","kind","id"]
+        });
+        (
+            "Read an exact source already connected to this identity.",
+            json!(["source"]),
+        )
+    };
+    json!({
+        "name":"read_source",
+        "description":format!("{target} First inspect list_connection_providers for the selected provider's read.inputSchema, read.itemSchema and pagination. Supply only that provider's query fields; the plugin defines its query defaults and limits. Follow nextCursor on the same source until hasMore is false before deciding the outcome. Cursors are opaque; omit query on continuation unless preserving the original query exactly. Collection checkpoints and subscription boundaries are not read cursors. Read access does not grant actions or configuration changes. Never invent IDs or broaden scope."),
+        "inputSchema":{"type":"object","additionalProperties":false,"properties":properties,"required":required}
+    })
 }
 
 fn provider_status(catalog: &Value, provider: &str, kind: &str) -> Result<Value, String> {
@@ -237,12 +254,14 @@ fn authorized_source(
 
 fn source_read_input(source: Value, arguments: &Value) -> Result<Value, String> {
     if !arguments.as_object().is_some_and(|fields| {
-        fields
-            .keys()
-            .all(|key| matches!(key.as_str(), "source" | "query" | "cursor"))
+        fields.iter().all(|(key, value)| {
+            matches!(key.as_str(), "source" | "query" | "cursor")
+                || (SOURCE_IDENTITY_FIELDS.contains(&key.as_str())
+                    && source.get(key) == Some(value))
+        })
     }) {
         return Err(
-            "source_read_input_invalid: Supply source, provider query and opaque cursor only"
+            "source_read_input_invalid: Use the authorized source and supply only its query or cursor"
                 .into(),
         );
     }
@@ -620,6 +639,22 @@ mod tests {
         let mut foreign = request;
         foreign["providerId"] = json!("@other/build-events/repositories");
         assert!(authorized_source(&settings, &identity(None), &foreign).is_err());
+    }
+
+    #[test]
+    fn read_identity_hints_cannot_change_the_authorized_source() {
+        let source = json!({"providerId":"builds","profile":"ci","kind":"repo","id":"one"});
+        let args =
+            json!({"providerId":"builds","source":{"kind":"repo","id":"one"},"query":{"limit":10}});
+        assert_eq!(
+            source_read_input(source.clone(), &args).unwrap(),
+            json!({"source":source,"query":{"limit":10}})
+        );
+        for field in ["providerId", "profile", "kind", "id", "transport", "scope"] {
+            let mut conflict = args.clone();
+            conflict[field] = json!("other");
+            assert!(source_read_input(source.clone(), &conflict).is_err());
+        }
     }
 
     #[test]

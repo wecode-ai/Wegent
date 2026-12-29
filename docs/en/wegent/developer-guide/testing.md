@@ -6,7 +6,7 @@ sidebar_position: 4
 
 This document describes the unit testing framework setup for the Wegent project.
 
-Pre-push checks run the complete frontend unit suite with two Jest workers by default to prevent concurrent JSDOM instances from causing resource-contention timeouts. Set `FRONTEND_PRE_PUSH_TEST_WORKERS` to adjust concurrency; this does not change test scope or timeout limits.
+Local pre-push checks retain frontend and Wework static checks and Executor cargo fmt. Unit tests are limited to changed Wework renderer tests and tests next to changed source files with the same base name. CI runs frontend, chat-core, Electron, DSH, Wework script and Executor tests and Executor Clippy according to the affected modules.
 
 ## Overview
 
@@ -319,13 +319,11 @@ and CLI suites, while a `packages/chat-core/` change runs both Frontend and
 Wework checks. Changes to the test workflows or the classifier itself select
 every module so CI orchestration changes receive full validation.
 
-Apply the `ci:all` label to a PR to bypass path classification and force every
-module test, the platform E2E suite, Wework browser and desktop E2E, and the
-Wework macOS memory gate. This is useful when changed paths might not capture
-the full blast radius of a change. All three test workflows respond to label
-events; without `ci:all`, test selection still follows the changed paths.
-The Wework macOS memory gate runs only for non-draft PRs carrying `ci:all`;
-Regular PRs, scheduled runs, and manual runs do not trigger memory E2E.
+For full regression coverage, add the `ci:all` label to a non-draft PR. Adding
+the label triggers checks without another commit. Keep it on the PR so subsequent
+pushes also bypass path filtering and run lint, Plugin Auth SDK checks, all module
+tests, platform E2E, Wework browser and desktop E2E, and the Wework macOS memory
+gate. Scheduled and manual runs omit the memory gate.
 
 Platform E2E selects tests by changed paths on PRs and merge queue commits.
 Platform E2E and Rust tests cover source-only changes in the task execution

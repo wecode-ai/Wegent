@@ -414,7 +414,7 @@ fn decode_content(content: &[u8], encoding: &str) -> Option<Vec<u8>> {
             Some(decoded)
         }
         "br" => {
-            let mut decoder = brotli::Decompressor::new(content, MAX_CONTENT_SIZE);
+            let mut decoder = brotli_decompressor::Decompressor::new(content, MAX_CONTENT_SIZE);
             let mut decoded = Vec::new();
             decoder.read_to_end(&mut decoded).ok()?;
             Some(decoded)

@@ -305,12 +305,7 @@ async fn registered_handler_authenticates_before_contacting_provider() {
         .configure(|b| b.resolve("catalog.test", addr))
         .build()
         .unwrap();
-    let router = brz_http_server::handlers!(
-        state = app.clone(),
-        attachment_http = app.attachment_http.clone(),
-        mysql = app.mysql.clone()
-    )
-    .unwrap();
+    let router = crate::app_test_support::server_routes(app.clone()).unwrap();
     let server = brz_http_server::Server::bind_with_authenticator(
         "127.0.0.1:0".parse().unwrap(),
         router,

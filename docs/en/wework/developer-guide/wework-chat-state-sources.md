@@ -584,6 +584,8 @@ does not lose nanosecond sequence precision. Viewers accept newer revisions only
 history reads, and previous RPC completions cannot overwrite a newer turn. Executor restart
 never reuses an in-memory running state. The revision covers the complete snapshot: interaction, Goal, and model-selection changes advance it without inventing native progress or changing native timing. Model selection is included directly, so live events and list responses require no different client enrichment.
 
+For persistent Codex conversations, the scheduler records recovery information when it reserves capacity, even if the caller supplied no `commandId`. After restart, the executor checks the original thread and latest turn. An unfinished turn can continue on that thread when no interaction or child task is pending. Recovery never resends user messages or attachments and never replays completed or cancelled turns.
+
 `running` denotes an executing native turn, `continuing` a completed turn awaiting Goal
 continuation, and `starting` an admitted request. Continuing executions remain busy without
 an active turn or a model-thinking indicator. Goal status and execution status are separate:

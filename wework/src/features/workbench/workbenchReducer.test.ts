@@ -1,4 +1,13 @@
-import { getRegisteredWorkbenchDevice, getWorkbenchDeviceAliasIndex } from '@/lib/workbench-device'
+import {
+  getLocalRuntimeSourceIdentity,
+  qualifyLocalRuntimeWork,
+} from '@/lib/local-runtime-sidebar-identity'
+import {
+  getRegisteredWorkbenchDevice,
+  getWorkbenchDeviceAliasIndex,
+  standaloneTaskTargets,
+  workbenchDeviceSummary,
+} from '@/lib/workbench-device'
 import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
 import { describe, expect, test } from 'vitest'
 import { initialWorkbenchState, workbenchReducer } from './workbenchReducer'
@@ -7,7 +16,22 @@ import { createRuntimeProjectRemoval } from './workbenchDataRefreshHelpers'
 describe('workbenchReducer', () => {
   test('reuses identical inventories and preserves unaffected task rows across refreshes', () => {
     const work: RuntimeWorkListResponse = {
-      projects: [],
+      projects: [
+        {
+          project: { key: 'project:1', id: 1, name: 'Project' },
+          deviceWorkspaces: [
+            {
+              deviceId: 'local',
+              available: true,
+              workspacePath: '/project',
+              tasks: [
+                { taskId: 'saved', workspacePath: '/project', runtime: 'codex', title: 'Saved' },
+              ],
+            },
+          ],
+          totalTasks: 1,
+        },
+      ],
       chats: [
         {
           deviceId: 'local',
@@ -33,7 +57,7 @@ describe('workbenchReducer', () => {
           ],
         },
       ],
-      totalTasks: 2,
+      totalTasks: 3,
     }
     const state = { ...initialWorkbenchState, runtimeWork: work }
     expect(
@@ -51,6 +75,33 @@ describe('workbenchReducer', () => {
     })
     expect(refreshed.runtimeWork?.chats[0].tasks[0]).toBe(work.chats[0].tasks[0])
     expect(refreshed.runtimeWork?.chats[0].tasks[1].pinned).toBe(true)
+    expect(refreshed.runtimeWork?.projects).toBe(work.projects)
+
+    const renamed = structuredClone(work)
+    renamed.projects[0].project.name = 'Renamed'
+    const updated = workbenchReducer(state, {
+      type: 'runtime_work_refreshed',
+      runtimeWork: renamed,
+    }).runtimeWork!
+    expect(updated.projects[0].project.name).toBe('Renamed')
+    expect(updated.projects[0].deviceWorkspaces).toBe(work.projects[0].deviceWorkspaces)
+    expect(updated.chats).toBe(work.chats)
+
+    const identity = {
+      deviceId: 'local',
+      runtimeInstanceId: 'before',
+      provenance: 'local-ipc',
+    } as const
+    const restarted = { ...identity, runtimeInstanceId: 'after' }
+    const replacement = workbenchReducer(
+      { ...state, runtimeWork: qualifyLocalRuntimeWork(work, identity) },
+      { type: 'runtime_work_refreshed', runtimeWork: qualifyLocalRuntimeWork(work, restarted) }
+    ).runtimeWork!
+    expect(getLocalRuntimeSourceIdentity(replacement.projects[0].project)).toEqual(restarted)
+    expect(getLocalRuntimeSourceIdentity(replacement.projects[0].deviceWorkspaces[0])).toEqual(
+      restarted
+    )
+    expect(getLocalRuntimeSourceIdentity(replacement.chats[0])).toEqual(restarted)
   })
 
   test('moves a fresh composer source selection to the new primary after refresh', () => {
@@ -440,6 +491,40 @@ describe('workbenchReducer', () => {
     expect(updated.runtimeWork?.projects[0].deviceWorkspaces[0].tasks[0].pinned).toBe(true)
   })
 
+  test('keeps an explicit draft target across device loss until that draft is sent', () => {
+    const draft = workbenchReducer(initialWorkbenchState, {
+      type: 'project_cleared',
+      standaloneDeviceId: 'cloud',
+      standaloneDevicePinned: true,
+      startFreshChat: true,
+    })
+    const refresh = { type: 'devices_refreshed' as const, devices: [], standaloneDeviceId: 'local' }
+    const offline = workbenchReducer(draft, refresh)
+    expect(offline.standaloneDeviceId).toBe('cloud')
+    const otherTask = { deviceId: 'local', taskId: 'other' }
+    const navigated = workbenchReducer(offline, {
+      type: 'runtime_task_opened',
+      project: null,
+      address: otherTask,
+    })
+    const sent = workbenchReducer(navigated, {
+      type: 'blank_chat_committed',
+      standaloneChatKey: draft.standaloneChatKey,
+      background: true,
+    })
+    expect(sent.standaloneChatKey).toBe(draft.standaloneChatKey)
+    expect(sent.currentRuntimeTask).toMatchObject(otherTask)
+    expect(sent.standaloneDevicePin).toBeUndefined()
+    expect(sent.standaloneDeviceId).toBe('local')
+    const foreground = workbenchReducer(offline, {
+      type: 'blank_chat_committed',
+      standaloneChatKey: draft.standaloneChatKey,
+    })
+    expect(foreground.standaloneDeviceId).toBe('local')
+    expect(foreground.standaloneChatKey).toBe(draft.standaloneChatKey + 1)
+    expect(workbenchReducer(sent, refresh).standaloneDeviceId).toBe('local')
+  })
+
   test('creates a fresh blank chat draft when requested explicitly', () => {
     const state = workbenchReducer(
       {
@@ -474,11 +559,14 @@ describe('workbenchReducer', () => {
       {
         ...initialWorkbenchState,
         standaloneChatKey: 5,
+        standaloneDevicePin: { restoreDeviceId: 'local' },
+        standaloneDeviceId: 'new-device',
       },
       { type: 'blank_chat_committed', standaloneChatKey: 4 }
     )
 
     expect(state.standaloneChatKey).toBe(5)
+    expect(state.standaloneDevicePin?.restoreDeviceId).toBe('local')
   })
 
   test('starts a fresh blank pane when creating a new project conversation', () => {
@@ -944,6 +1032,63 @@ describe('workbenchReducer', () => {
       deviceStatus: 'online',
       available: true,
     })
+  })
+
+  test('retains device actions across slot changes and reselects an eligible cloud host on status updates', () => {
+    const host: DeviceInfo = {
+      id: 1,
+      device_id: 'cloud',
+      name: 'Z',
+      status: 'online',
+      is_default: false,
+      device_type: 'cloud',
+      executor_version: '1.8.5',
+    }
+    const devices: DeviceInfo[] = [
+      host,
+      { ...host, id: 2, device_id: 'remote', name: 'A', device_type: 'remote', status: 'busy' },
+      { ...host, id: 3, device_id: 'local', device_type: 'local' },
+      { ...host, id: 4, device_id: 'legacy', name: 'B', executor_version: '1.0.0' },
+    ]
+    const targets = standaloneTaskTargets(devices)
+    const initial = workbenchDeviceSummary(devices)
+    expect(initial).toEqual({
+      onlineCount: 4,
+      onlineCloudDeviceCount: 2,
+      preferredCloudDeviceId: 'cloud',
+    })
+    const running = workbenchReducer(
+      { ...initialWorkbenchState, devices },
+      {
+        type: 'device_slot_updated',
+        payload: { device_id: 'cloud', slot_used: 1 },
+      }
+    )
+    expect(workbenchDeviceSummary(running.devices)).toBe(initial)
+    expect(standaloneTaskTargets(running.devices)).toBe(targets)
+    const busy = workbenchReducer(running, {
+      type: 'device_status_changed',
+      deviceId: 'cloud',
+      status: 'busy',
+    })
+    expect(workbenchDeviceSummary(busy.devices)).toEqual({
+      onlineCount: 4,
+      onlineCloudDeviceCount: 1,
+      preferredCloudDeviceId: 'remote',
+    })
+    expect(standaloneTaskTargets(busy.devices)).toBe(targets)
+    const offline = workbenchReducer(busy, {
+      type: 'device_status_changed',
+      deviceId: 'remote',
+      status: 'offline',
+    })
+    expect(workbenchDeviceSummary(offline.devices)).toEqual({
+      onlineCount: 3,
+      onlineCloudDeviceCount: 1,
+      preferredCloudDeviceId: 'cloud',
+    })
+    expect(standaloneTaskTargets(offline.devices).has('remote')).toBe(false)
+    expect(targets.has('remote')).toBe(true)
   })
 
   test('updates the logical device when a websocket event uses its socket id', () => {

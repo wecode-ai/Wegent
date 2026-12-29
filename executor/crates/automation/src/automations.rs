@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+mod dispatch;
 mod index;
 mod stand_in_memory;
 mod stand_in_review;
@@ -64,6 +65,8 @@ struct AutomationState {
     stand_in_memory_initialized: std::collections::HashSet<i64>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pending_memory_evaluations: BTreeMap<i64, BTreeSet<String>>,
+    #[serde(skip)]
+    evaluation_cursors: BTreeMap<i64, String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -561,30 +564,6 @@ impl AutomationStore {
         })
     }
 
-    pub fn allow_dispatch(
-        &self,
-        automation: &Automation,
-        run: &AutomationRun,
-        now: DateTime<Utc>,
-    ) -> Result<bool, String> {
-        if run.trigger == "manual" {
-            return Ok(true);
-        }
-        match scheduled_dispatch_allowed(&automation.schedule, now) {
-            Ok(true) => Ok(true),
-            result => {
-                let error = result
-                    .err()
-                    .unwrap_or_else(|| "scheduled execution skipped on a China non-workday".into());
-                self.update_run(&run.id, |run| {
-                    run.status = AutomationRunStatus::Skipped;
-                    run.error = Some(error);
-                })?;
-                Ok(false)
-            }
-        }
-    }
-
     pub fn mark_needs_attention(&self, run_id: &str, error: String) -> Result<(), String> {
         self.update_run(run_id, |run| {
             run.status = AutomationRunStatus::NeedsAttention;
@@ -603,7 +582,12 @@ impl AutomationStore {
         };
         let now = Utc::now();
         let mut automation_id = None;
-        for run in state.runs.iter_mut().map(|stored| &mut stored.run) {
+        let AutomationState {
+            runs,
+            calendar_index,
+            ..
+        } = &mut *state;
+        for run in runs.iter_mut().map(|stored| &mut stored.run) {
             if run.coordination.is_none()
                 && run.task_id.as_deref() == Some(task_id)
                 && matches!(
@@ -614,6 +598,7 @@ impl AutomationStore {
                 run.status = status;
                 run.error = error.clone();
                 run.updated_at = now;
+                calendar_index.update_active_run(run);
                 automation_id = Some(run.automation_id.clone());
             }
         }
@@ -673,6 +658,7 @@ impl AutomationStore {
                 run.error =
                     Some("Executor restarted before the automation run could finish".into());
                 run.updated_at = now;
+                next.calendar_index.update_active_run(run);
                 reconciled += 1;
             }
         }
@@ -766,6 +752,12 @@ impl AutomationStore {
             }
             return Err(error);
         }
+        let AutomationState {
+            calendar_index,
+            runs,
+            ..
+        } = &mut *state;
+        calendar_index.update_active_run(&runs[position].run);
         Ok(())
     }
 }

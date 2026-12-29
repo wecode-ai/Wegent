@@ -1,6 +1,12 @@
 import * as FileSystem from 'expo-file-system/legacy'
 
-import type { DeviceInfo, RuntimeWorkListResponse, UnifiedModel } from '@/types/runtime'
+import { revokeTranscriptPreviews, transcriptPreview } from './transcriptPreview'
+import type {
+  DeviceInfo,
+  RuntimeTaskAddress,
+  RuntimeWorkListResponse,
+  UnifiedModel,
+} from '@/types/runtime'
 import { beginMobileDiagnostic } from './mobileDiagnostics'
 
 const CACHE_VERSION = 2
@@ -42,6 +48,18 @@ export class MobileRuntimeCache {
 
   static local(scope: string): MobileRuntimeCache {
     return new MobileRuntimeCache(null, 0, scope)
+  }
+
+  private get previewScope() {
+    return JSON.stringify([this.apiBaseUrl, this.userId, this.localScope])
+  }
+
+  preview(address: RuntimeTaskAddress) {
+    return transcriptPreview(this.previewScope, address)
+  }
+
+  revokeDevice(deviceId: string) {
+    revokeTranscriptPreviews(this.previewScope, deviceId)
   }
 
   async read(): Promise<RuntimeCacheSnapshot> {

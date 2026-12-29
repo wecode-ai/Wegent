@@ -1,3 +1,4 @@
+import { ProjectWebActions } from './ProjectWebActions'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { Checkbox as ControlCheckbox } from '@wegent/collaboration/controls/Checkbox'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -34,8 +35,7 @@ import { GlobalTodoSearch } from './GlobalTodoSearch'
 import { CloudProjectCreateDialog } from '@/features/todo/CloudProjectCreateDialog'
 import { parseDingTalkAITableLink } from './projectProviderConfig'
 import { TaskSearchPanel } from './TaskSearchPanel'
-import { TodoEditor } from './TodoEditor'
-import { IssueComposer } from './IssueComposer'
+import { IssueComposer, TodoEditor } from './IssueEditorViews'
 import type { CloudTodoWorkspaceData } from './useCloudTodoWorkspaceData'
 import type { createCloudTodoProjectActions } from './cloudTodoProjectActions'
 import type { createCloudTodoBoardActions } from './cloudTodoBoardActions'
@@ -331,6 +331,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                 hasCreateAction={projectView === 'board' && canCreateBoardTask}
                 renderRightActions={({ actionRefs, level, showLabels }) => (
                   <>
+                    {!isMyTasksBoard && <ProjectWebActions project={selectedProject} />}
                     {projectView === 'board' && level < 2 ? (
                       <>
                         <Tooltip

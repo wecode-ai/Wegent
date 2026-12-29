@@ -7,7 +7,6 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
-from app.services.adapters.retriever_kinds import retriever_kinds_service
 from app.services.knowledge.index_runtime import (
     KnowledgeBaseIndexInfo,
     get_kb_index_info,
@@ -16,6 +15,7 @@ from app.services.knowledge.index_runtime import (
 from app.services.knowledge.retrieval_resource_resolver import (
     resolve_embedding_model_resource,
     resolve_retriever_resource,
+    retriever_kinds_service,
 )
 from app.services.rag.runtime_specs import (
     DeleteRuntimeSpec,

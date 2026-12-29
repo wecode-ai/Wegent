@@ -1,5 +1,6 @@
 import type { CollaborationExecutionEnvironment, SharedWorkspaceApi } from '@wegent/collaboration'
 import { isDefaultWorkItemProject, type CloudProject } from '@/api/deliveries'
+import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import { ApiError } from '@/api/http'
 import { getRuntimeProviderByShell, isKnownRuntimeProviderId } from '@/providers'
 import { LOCAL_WORKSPACE_ID } from './localWorkspaceApi'
@@ -114,7 +115,7 @@ export function createWeworkPlatformApi(
     } catch (error) {
       if (
         (error instanceof ApiError && error.status === 404) ||
-        (error instanceof Error && error.message === 'Local task not found')
+        (error instanceof DshExecutorTransportError && error.code === 'not_found')
       ) {
         return undefined
       }

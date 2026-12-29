@@ -1,3 +1,4 @@
+import type { WorkbenchState } from '@/types/workbench'
 import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
 import { hasSameTrayTaskEntry, reuseTrayTaskIndex } from '@/desktop/trayMenuState'
 import {
@@ -131,7 +132,7 @@ export function mergeRuntimeTaskAddresses(
   }
 }
 
-function workspaceTaskAddresses(workspaces: RuntimeDeviceWorkspace[]): RuntimeTaskAddress[] {
+export function workspaceTaskAddresses(workspaces: RuntimeDeviceWorkspace[]): RuntimeTaskAddress[] {
   return workspaces.flatMap(workspace =>
     workspace.tasks.map(task => runtimeTaskAddressFromWorkspace(workspace, task))
   )
@@ -464,6 +465,14 @@ export function hydrateRuntimeTaskAddress(
     ...(task.threadId ? { threadId: task.threadId } : {}),
     ...(task.runtimeHandle ? { runtimeHandle: task.runtimeHandle } : {}),
   }
+}
+
+export function ordinaryStandaloneDeviceId(
+  state: Pick<WorkbenchState, 'standaloneDeviceId' | 'standaloneDevicePin'>
+) {
+  return state.standaloneDevicePin
+    ? state.standaloneDevicePin.restoreDeviceId
+    : state.standaloneDeviceId
 }
 
 export function getRememberedStandaloneDeviceId(

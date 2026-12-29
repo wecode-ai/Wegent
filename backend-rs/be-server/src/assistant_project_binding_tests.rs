@@ -2,7 +2,7 @@
 use super::*;
 use crate::assistant_shares::mysql_tests::{team, user};
 
-pub(in crate::assistant_shares) async fn verify(state: &AppState) -> anyhow::Result<()> {
+pub(in crate::assistant_shares) async fn verify(state: &crate::AppState) -> anyhow::Result<()> {
     let mysql = &state.mysql;
     mysql.execute("INSERT INTO kinds(id,user_id,name,kind,namespace,json,is_active) VALUES (8101,7103,'adoption-space','CollaborationWorkspace','default',JSON_OBJECT(),true)",()).await?;
     mysql.execute("INSERT INTO loop_items(created_at,updated_at,id,resource_type,description,status,metadata,cloud_project_id,created_by_user_id,name) VALUES (NOW(),NOW(),'8201','project','','active',JSON_OBJECT('membership_mode','direct'),'8201',7101,'Project'),(NOW(),NOW(),'8202','chat_agent','','active',JSON_OBJECT(),'8201',7103,'Project reviewer'),(NOW(),NOW(),'8203','chat_agent','','active',JSON_OBJECT('visibility','private'),'8201',7103,'Private reviewer')",()).await?;
@@ -33,19 +33,35 @@ pub(in crate::assistant_shares) async fn verify(state: &AppState) -> anyhow::Res
         }
     };
     assert_eq!(
-        adopt(state, user(7102), 8201, "adopted", request("8202"))
-            .await
-            .err()
-            .unwrap()
-            .status(),
+        adopt(
+            &state.mysql,
+            &state.redis,
+            &state.entity_resolvers,
+            user(7102),
+            8201,
+            "adopted",
+            request("8202")
+        )
+        .await
+        .err()
+        .unwrap()
+        .status(),
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        adopt(state, user(7101), 8201, "adopted", request("8203"))
-            .await
-            .err()
-            .unwrap()
-            .status(),
+        adopt(
+            &state.mysql,
+            &state.redis,
+            &state.entity_resolvers,
+            user(7101),
+            8201,
+            "adopted",
+            request("8203")
+        )
+        .await
+        .err()
+        .unwrap()
+        .status(),
         StatusCode::FORBIDDEN
     );
     let mut unrelated_source = request("8202");
@@ -53,11 +69,19 @@ pub(in crate::assistant_shares) async fn verify(state: &AppState) -> anyhow::Res
         .member_source_team_ids
         .insert("data".into(), 8102);
     assert_eq!(
-        adopt(state, user(7101), 8201, "adopted", unrelated_source)
-            .await
-            .err()
-            .unwrap()
-            .status(),
+        adopt(
+            &state.mysql,
+            &state.redis,
+            &state.entity_resolvers,
+            user(7101),
+            8201,
+            "adopted",
+            unrelated_source
+        )
+        .await
+        .err()
+        .unwrap()
+        .status(),
         StatusCode::CONFLICT
     );
     mysql.execute("INSERT INTO kinds(id,user_id,kind,namespace,name,json,is_active) VALUES (8310,7101,'Team','personal-assistant','account-review',?,TRUE),(8311,7101,'PersonalAssistantSettings','personal-assistant','primary',?,TRUE)",(
@@ -71,19 +95,35 @@ pub(in crate::assistant_shares) async fn verify(state: &AppState) -> anyhow::Res
     account.member_team_definitions.clear();
     account.member_source_team_ids.insert("data".into(), 8310);
     assert!(
-        adopt(state, user(7101), 8201, "account-roster", account)
-            .await
-            .is_ok()
+        adopt(
+            &state.mysql,
+            &state.redis,
+            &state.entity_resolvers,
+            user(7101),
+            8201,
+            "account-roster",
+            account
+        )
+        .await
+        .is_ok()
     );
 
     let mut wrong = request("8202");
     wrong.member_team_definitions.insert("data".into(),serde_json::from_value(json!({"name":"Review","collaboration_model":"solo","bot":[{"id":"first","name":"First","shell_type":"Codex"}]})).unwrap());
     assert_eq!(
-        adopt(state, user(7101), 8201, "adopted", wrong)
-            .await
-            .err()
-            .unwrap()
-            .status(),
+        adopt(
+            &state.mysql,
+            &state.redis,
+            &state.entity_resolvers,
+            user(7101),
+            8201,
+            "adopted",
+            wrong
+        )
+        .await
+        .err()
+        .unwrap()
+        .status(),
         StatusCode::CONFLICT
     );
     let initial = || {
@@ -91,12 +131,28 @@ pub(in crate::assistant_shares) async fn verify(state: &AppState) -> anyhow::Res
         body.expected_revision = Some(0);
         body
     };
-    let bound = adopt(state, user(7101), 8201, "adopted", initial())
-        .await
-        .unwrap();
-    let again = adopt(state, user(7101), 8201, "adopted", initial())
-        .await
-        .unwrap();
+    let bound = adopt(
+        &state.mysql,
+        &state.redis,
+        &state.entity_resolvers,
+        user(7101),
+        8201,
+        "adopted",
+        initial(),
+    )
+    .await
+    .unwrap();
+    let again = adopt(
+        &state.mysql,
+        &state.redis,
+        &state.entity_resolvers,
+        user(7101),
+        8201,
+        "adopted",
+        initial(),
+    )
+    .await
+    .unwrap();
     assert_eq!(bound.group_id, again.group_id);
     assert_eq!(bound.publication_id, again.publication_id);
     let read_group = async || {
@@ -147,9 +203,17 @@ pub(in crate::assistant_shares) async fn verify(state: &AppState) -> anyhow::Res
             .remove("data")
             .unwrap(),
     );
-    let repaired = adopt(state, user(7101), 8201, "adopted", repaired)
-        .await
-        .unwrap();
+    let repaired = adopt(
+        &state.mysql,
+        &state.redis,
+        &state.entity_resolvers,
+        user(7101),
+        8201,
+        "adopted",
+        repaired,
+    )
+    .await
+    .unwrap();
     assert_eq!(repaired.group_id, bound.group_id);
     assert_eq!(authorize().await?["members"].as_array().unwrap().len(), 2);
     mysql.execute("INSERT INTO kinds(id,user_id,name,kind,namespace,json,is_active) VALUES (8300,7101,'occupied','CollaborationGroup','projects/8201',JSON_OBJECT(),TRUE)",()).await?;

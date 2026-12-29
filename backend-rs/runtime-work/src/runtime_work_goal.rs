@@ -66,6 +66,7 @@ async fn cancel_task(
         &address,
         "runtime.tasks.cancel",
         address.payload(),
+        None,
     )
     .await?;
     Ok(cancellation(address, &reply))
@@ -153,7 +154,7 @@ async fn call_goal(
     method: &str,
     payload: Map<String, Value>,
 ) -> Result<GoalResult, FastApiError> {
-    let result = call_task_control(state, user_id, address, method, payload).await?;
+    let result = call_task_control(state, user_id, address, method, payload, None).await?;
     serde_json::from_value(result).map_err(|_| gateway_error("Invalid Runtime goal response"))
 }
 
@@ -161,12 +162,21 @@ async fn call_goal(
 async fn control_message_sequence(
     #[inject(state)] state: &RuntimeWorkState,
     #[auth] user: SessionUser,
+    #[header("x-request-id")] request_id: Option<crate::http_compat::LogRequestId<'_>>,
     body: Value,
 ) -> Result<Value, FastApiError> {
     let request: SequenceRequest = decode_request(body)?;
     let address = request.address.normalize()?;
     let (method, payload) = request.operation.into_rpc(&address);
-    call_task_control(state, user.id, &address, method, payload).await
+    call_task_control(
+        state,
+        user.id,
+        &address,
+        method,
+        payload,
+        request_id.and_then(|id| id.0),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -215,6 +225,7 @@ async fn call_task_control(
     address: &NormalizedAddress,
     method: &str,
     payload: Map<String, Value>,
+    request_id: Option<&str>,
 ) -> Result<Value, FastApiError> {
     let owner = i64::from(user_id);
     ensure_owned_device(state, owner, &address.device_id).await?;
@@ -237,7 +248,18 @@ async fn call_task_control(
     )
     .await
     .map_err(|error| match error {
-        CallFailure::Rpc(error) => gateway_error(error.message),
+        CallFailure::Rpc(error) => {
+            if method.starts_with("runtime.tasks.sequence.") {
+                tracing::warn!(
+                    method,
+                    request_id,
+                    code = %error.code,
+                    retryable = error.retryable,
+                    "runtime message sequence RPC failed"
+                );
+            }
+            gateway_error(error.message)
+        }
         CallFailure::Internal => FastApiError::unhandled(),
     })?;
     Ok(result)
@@ -257,7 +279,7 @@ struct GoalSetRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct TaskControlAddress {
+pub(super) struct TaskControlAddress {
     #[serde(alias = "device_id")]
     device_id: String,
     #[serde(alias = "workspace_path")]
@@ -269,7 +291,7 @@ struct TaskControlAddress {
 }
 
 impl TaskControlAddress {
-    fn normalize(self) -> Result<NormalizedAddress, FastApiError> {
+    pub(super) fn normalize(self) -> Result<NormalizedAddress, FastApiError> {
         if self.device_id.trim().is_empty() {
             return Err(validation_error(
                 &["body", "address", "deviceId"],
@@ -345,7 +367,7 @@ fn present_field<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum GoalStatus {
+pub(super) enum GoalStatus {
     Active,
     Paused,
     Blocked,
@@ -453,7 +475,9 @@ struct GoalClearResponse {
     cleared: bool,
 }
 
-fn decode_request<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, FastApiError> {
+pub(super) fn decode_request<T: serde::de::DeserializeOwned>(
+    body: Value,
+) -> Result<T, FastApiError> {
     serde_json::from_value(body).map_err(|error| validation_error(&["body"], &error.to_string()))
 }
 
@@ -464,7 +488,7 @@ fn decode_goal(body: Value) -> Result<RuntimeGoal, FastApiError> {
         .ok_or_else(|| gateway_error("Runtime goal response did not match the Goal contract"))
 }
 
-fn validation_error(location: &[&str], message: &str) -> FastApiError {
+pub(super) fn validation_error(location: &[&str], message: &str) -> FastApiError {
     FastApiError::request_validation([
         json!({"type": "value_error", "loc": location, "msg": message}),
     ])

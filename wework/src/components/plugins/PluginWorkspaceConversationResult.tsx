@@ -1,5 +1,10 @@
 import { useCallback, useMemo, useState } from 'react'
-import { createDefaultPluginApi } from './workspace/marketplaceWorkspaceHelpers'
+import { ApiError } from '@/api/http'
+import { TransientNotice } from '@/components/common/TransientNotice'
+import {
+  createDefaultPluginApi,
+  readOwnedPersonalPluginAccess,
+} from './workspace/marketplaceWorkspaceHelpers'
 import { PluginCreatorResultCard } from './PluginCreatorResultCard'
 import { PluginPublishDialog, type PluginPublishRequest } from './PluginPublishDialog'
 import {
@@ -50,6 +55,7 @@ function ConversationResultActions({
 }) {
   const { t } = useTranslation('common')
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
   const [publishing, setPublishing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const cloudConnection = useOptionalCloudConnection()
@@ -67,7 +73,6 @@ function ConversationResultActions({
     [pluginApi]
   )
 
-  const published = result.status === 'published' || result.status === 'pending_review'
   const statusLabel =
     result.status === 'published'
       ? t('workbench.plugins_creator_published_status', '已发布')
@@ -79,6 +84,27 @@ function ConversationResultActions({
     if (publishing) return
     setPublishing(true)
     setError(null)
+    if (request.intent === 'restricted' && request.sourcePluginId) {
+      try {
+        await pluginApi.updateMarketplacePluginAccess(request.sourcePluginId, {
+          scope: request.targets.length ? 'restricted' : 'private',
+          targets: request.targets,
+          allowCopy: request.allowCopy,
+          expectedAccessRevision: request.expectedAccessRevision,
+        })
+        setNotice(t('workbench.plugins_share_saved_notice', '分享范围已更新。'))
+        setDialogOpen(false)
+      } catch (error) {
+        setError(
+          error instanceof ApiError && error.errorCode === 'PLUGIN_ACCESS_CHANGED'
+            ? t('workbench.plugins_share_changed', '分享范围已变更，请重新打开分享窗口确认。')
+            : t('workbench.save_failed', '保存失败')
+        )
+      } finally {
+        setPublishing(false)
+      }
+      return
+    }
     const encodedRequest = encodeBase64(request)
     const command = [
       '"$WEGENT_EXECUTOR_BINARY"',
@@ -137,12 +163,28 @@ function ConversationResultActions({
             }
           )
         }}
-        onPublish={!published && !waiting ? () => setDialogOpen(true) : undefined}
+        onPublish={
+          result.status !== 'pending_review' && !waiting
+            ? () => {
+                setError(null)
+                setDialogOpen(true)
+              }
+            : undefined
+        }
       />
+      <TransientNotice tone="success" message={notice} onClear={() => setNotice(null)} />
       {dialogOpen ? (
         <PluginPublishDialog
+          key={JSON.stringify([
+            cloudConnection.serviceKey,
+            cloudConnection.user?.id,
+            result.taskId,
+            result.relativePath,
+            result.version,
+          ])}
           pluginName={result.displayName || result.name}
           pluginVersion={result.version}
+          loadAccess={isCurrent => readOwnedPersonalPluginAccess(pluginApi, result.name, isCurrent)}
           publishing={publishing}
           error={error}
           onClose={() => {

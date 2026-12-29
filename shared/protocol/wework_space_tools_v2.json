@@ -1345,7 +1345,7 @@
     },
     {
       "name": "batch_create_board_items",
-      "description": "Create ordinary Issues with durable deduplication and existing domain automation. For backend projects, preview to resolve multiple matching automations with item.automation_rule_id. Resubmit only failed entries with a new operation_key. This does not replace submit_workflow_plan.",
+      "description": "Create ordinary Issues with durable deduplication and existing domain automation. Set item.assignee_type (user, agent or group) and item.assignee_id (string) together, or use one typed assignee field. Backend projects request notifications for explicit human assignments by default unless item.notify_assignee=false. Native backend Issues support self-assignment notifications. Projects backed by external repositories exclude self from assignment notices. Separate creation alerts depend on IM preferences. Local projects record the assignment without sending a notification. For backend projects, preview to resolve multiple matching automations with item.automation_rule_id. Resubmit only failed entries with a new operation_key. This does not replace submit_workflow_plan.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1429,6 +1429,14 @@
                         "type": "string",
                         "minLength": 1
                       }
+                    },
+                    "assignee_type": {
+                      "enum": ["user", "agent", "group"]
+                    },
+                    "assignee_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "assignee_user_id": {
                       "type": ["integer", "null"]

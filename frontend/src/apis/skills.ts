@@ -516,23 +516,6 @@ export async function addSkillToGroups(
   return response.json()
 }
 
-export async function removeSkillFromGroup(skillId: number, groupName: string): Promise<void> {
-  const token = getToken()
-  if (!token) throw new Error('No authentication token')
-
-  const params = new URLSearchParams({ group_name: groupName })
-  const url = `${getApiUrl()}/v1/kinds/skills/${skillId}/bindings/groups?${params}`
-  const response = await fetch(url, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` },
-  })
-
-  if (!response.ok) {
-    const error = await response.text()
-    throw new Error(error || 'Failed to remove Skill from group')
-  }
-}
-
 export async function updateMyDefaultSkillBindingExceptions(
   skillId: number,
   exceptions: SkillBindingException[],
@@ -576,36 +559,6 @@ export async function removeSkillFromMyDefault(skillId: number): Promise<void> {
     const error = await response.text()
     throw new Error(error || 'Failed to disable skill by default')
   }
-}
-
-/**
- * Invoke a skill to get its prompt content
- */
-export async function invokeSkill(skillName: string): Promise<{ prompt: string }> {
-  const token = getToken()
-  if (!token) throw new Error('No authentication token')
-
-  const url = `${getApiUrl()}/v1/kinds/skills/invoke`
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ skill_name: skillName }),
-  })
-
-  if (!response.ok) {
-    const error = await response.text()
-    try {
-      const json = JSON.parse(error)
-      throw new Error(json.detail || 'Failed to invoke skill')
-    } catch {
-      throw new Error(error || 'Failed to invoke skill')
-    }
-  }
-
-  return response.json()
 }
 
 // ============================================================================
@@ -1278,13 +1231,6 @@ export async function updatePublicSkillFromGit(skillId: number): Promise<UpdateF
 // ============================================================================
 // Git Skill Batch Update API
 // ============================================================================
-
-/**
- * Request to batch update skills from their Git repository sources
- */
-export interface GitBatchUpdateRequest {
-  skill_ids: number[]
-}
 
 /**
  * Successfully updated skill information

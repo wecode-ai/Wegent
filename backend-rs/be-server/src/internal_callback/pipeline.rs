@@ -3,15 +3,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Post-commit execution of an automatic pipeline's committed next turn.
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlRow, MysqlTransaction};
+use brz_redis::RedisService;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use crate::http_compat::FastApiError;
 use crate::responses::create::{
-    request,
+    marketplace, request,
     seam::{PipelineAcceptance, PreparedPipelineDispatch},
 };
-use crate::state::AppState;
+use crate::responses::dispatch::DispatchResources;
 use crate::task_store::PipelineStageAdvance;
 
 const PIPELINE_HANDOFF_PATH: &str = "/metadata/labels/pipelinePendingHandoff";
@@ -23,18 +27,17 @@ pub(crate) use wegent_execution_completion::pipeline_recovery::execution_lease_k
 /// Resources can change between the receipt and handoff transactions. Settle
 /// only an intent that still owns the most recent turn under the Task lock.
 pub(super) async fn settle_unavailable_advance(
-    state: &AppState,
+    pool: &MysqlService,
+    optional_redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     parent: i64,
 ) -> Result<Option<super::completion::CollaborationStatus>, FastApiError> {
-    let tables = state
-        .task_store
+    let tables = task_store
         .message_edit_tables(task_id)
         .await
         .map_err(dependency)?;
-    let mysql = state
-        .mysql
-        .route(crate::task_routing::ByTaskId(task_id as u64));
+    let mysql = pool.route(crate::task_routing::ByTaskId(task_id as u64));
     let document: Option<(Json<Value>,)> = mysql
         .with_transaction(async |tx| {
             tx.fetch_optional(
@@ -67,7 +70,7 @@ pub(super) async fn settle_unavailable_advance(
     };
     // A Chat Shell consumer can own the pair before its first accepted SSE
     // event. Fence settlement with the same lease as the streaming worker.
-    let redis = state.redis.as_ref().ok_or_else(FastApiError::internal)?;
+    let redis = optional_redis.ok_or_else(FastApiError::internal)?;
     super::completion::with_owned_lease(
         redis,
         &execution_lease_key(task_id, child),
@@ -87,10 +90,10 @@ pub(super) async fn settle_unavailable_advance(
 /// Source stage creation/notification failures still propagate, while the
 /// asynchronous next-stage request-preparation/dispatch failure is contained.
 pub(super) async fn dispatch_next(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     advance: PipelineStageAdvance,
 ) -> Result<(), FastApiError> {
-    if let Some(redis) = state.redis.as_ref() {
+    if let Some(redis) = state.requests.redis.as_ref() {
         let key = super::completion::notification_key(
             advance.task_id,
             advance.pair.assistant_subtask_id,
@@ -110,7 +113,17 @@ pub(super) async fn dispatch_next(
         })?;
     }
     match prepare_dispatch(state, &advance, None).await {
-        Ok(job) => claim_and_dispatch(state, &advance, job).await,
+        Ok(job) => {
+            claim_and_dispatch(
+                &state.requests.mysql,
+                state.requests.redis.as_ref(),
+                &state.requests.task_store,
+                &state.hooks.responses_dispatch,
+                &advance,
+                job,
+            )
+            .await
+        }
         Err(error) if error.status().is_server_error() => Err(error),
         Err(error) => {
             tracing::error!(
@@ -118,20 +131,30 @@ pub(super) async fn dispatch_next(
                 task_id = advance.task_id,
                 "pipeline next-stage dispatch failed"
             );
-            settle_unavailable_pair(state, &advance).await
+            settle_unavailable_pair(
+                &state.requests.mysql,
+                state.requests.redis.as_ref(),
+                &state.requests.task_store,
+                &advance,
+            )
+            .await
         }
     }
 }
 
 async fn settle_unavailable_pair(
-    state: &AppState,
+    mysql: &MysqlService,
+    optional_redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
     advance: &PipelineStageAdvance,
 ) -> Result<(), FastApiError> {
     // A previous attempt may already have admitted this child.
     if let Some(parent) = wegent_task_store::pending_pipeline_parent(&advance.task_json)
-        && let Some(status) = settle_unavailable_advance(state, advance.task_id, parent).await?
+        && let Some(status) =
+            settle_unavailable_advance(mysql, optional_redis, task_store, advance.task_id, parent)
+                .await?
         && status.status == "FAILED"
-        && let Some(redis) = state.redis.as_ref()
+        && let Some(redis) = optional_redis
     {
         super::socketio::publish_emit_in_room(
             redis,
@@ -146,7 +169,7 @@ async fn settle_unavailable_pair(
 }
 
 pub(super) async fn prepare_dispatch(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     advance: &PipelineStageAdvance,
     legacy_user_git_info: Option<&Value>,
 ) -> Result<PreparedPipelineDispatch, FastApiError> {
@@ -155,10 +178,25 @@ pub(super) async fn prepare_dispatch(
         "pipeline-{}-{}",
         advance.task_id, advance.pair.assistant_subtask_id
     );
+    let marketplace_execution = if marketplace::bound_team_id(&advance.task_json)
+        == Some(advance.team.id)
+        && advance.task_json["metadata"]["labels"]["is_api_call"] == "true"
+    {
+        wegent_resource_library::marketplace_execution::by_id(
+            &state.requests.mysql,
+            advance.team.id,
+        )
+        .await
+        .map_err(dependency)?
+        .is_some_and(|team| marketplace::matches_reference(&advance.task_json, &team))
+    } else {
+        false
+    };
     let mut execution = request::build_execution_request(
-        state,
+        &state.requests,
         &request::BuildExecutionRequestInput {
             user_id: advance.user_id,
+            task_owner_user_id: advance.user_id,
             user_name: &advance.user_name,
             // The pipeline callback carries no `users.git_info` row of its own;
             // a legacy recovery supplies the committed turn's identity.
@@ -208,6 +246,7 @@ pub(super) async fn prepare_dispatch(
         // The pipeline advance carries no request `{"type": "skill"}` settings.
         &[],
         None,
+        marketplace_execution,
     )
     .await?;
     // Each stage gets a fresh request. Only an active, authorized Issue execution
@@ -218,7 +257,8 @@ pub(super) async fn prepare_dispatch(
         .and_then(|id| id.parse().ok())
     {
         let allowed = crate::background_jobs::robot::managed::authorize_turn(
-            state,
+            state.requests.resource_lookup(),
+            &state.requests.auth,
             advance.task_id,
             advance.user_id,
             id,
@@ -265,11 +305,14 @@ pub(super) async fn prepare_dispatch(
 }
 
 async fn claim_and_dispatch(
-    state: &AppState,
+    pool: &MysqlService,
+    optional_redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
+    responses_dispatch: &Arc<crate::responses::dispatch::ResponsesDispatch>,
     advance: &PipelineStageAdvance,
     job: PreparedPipelineDispatch,
 ) -> Result<(), FastApiError> {
-    let permit = state.responses_dispatch.reserve().ok_or_else(|| {
+    let permit = responses_dispatch.reserve().ok_or_else(|| {
         tracing::warn!(
             task_id = advance.task_id,
             subtask_id = advance.pair.assistant_subtask_id,
@@ -277,14 +320,11 @@ async fn claim_and_dispatch(
         );
         FastApiError::internal()
     })?;
-    let tables = state
-        .task_store
+    let tables = task_store
         .message_edit_tables(advance.task_id)
         .await
         .map_err(dependency)?;
-    let mysql = state
-        .mysql
-        .route(crate::task_routing::ByTaskId(advance.task_id as u64));
+    let mysql = pool.route(crate::task_routing::ByTaskId(advance.task_id as u64));
     enum Claim {
         Stale,
         Revoked,
@@ -326,7 +366,9 @@ async fn claim_and_dispatch(
     }).await.map_err(dependency)?;
     match claim {
         Claim::Stale => return Ok(()),
-        Claim::Revoked => return settle_unavailable_pair(state, advance).await,
+        Claim::Revoked => {
+            return settle_unavailable_pair(pool, optional_redis, task_store, advance).await;
+        }
         Claim::Eligible => {}
     }
     let owner = job.submit(permit).await.map_err(|error| {
@@ -350,7 +392,7 @@ async fn claim_and_dispatch(
     if !running {
         return Ok(());
     }
-    if let Some(redis) = state.redis.as_ref() {
+    if let Some(redis) = optional_redis {
         let payload = json!({"task_id": advance.task_id,"status":"RUNNING","progress":0});
         for room in [
             format!("task:{}", advance.task_id),

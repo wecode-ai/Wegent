@@ -6,7 +6,7 @@ sidebar_position: 1
 
 The bundled `wework-web-search-builtin` plugin exposes the standard stdio MCP tools `web_search` and `get_search_configuration`. It supports SearXNG and configurable HTTP GET JSON search services. Requires Node.js 18 or newer, with no npm dependencies. Wework task environments provide `node`; other terminals and MCP clients must provide their own Node runtime.
 
-The agent prefers a native search tool actually available in the current task and uses this plugin when none is available. An explicit user choice of this plugin or a configured provider takes precedence. Installation, enablement or automatic Skill activation is not an explicit choice. Do not infer tool availability from the chat model's brand. This is a Skill routing rule, not host-enforced routing. Failures, timeouts, cancellation and unknown outcomes never trigger automatic resubmission or a provider switch.
+When native search is available in a Wework Codex task, the runtime hides the bundled search plugin and its configuration tool for that turn. Native search needs no plugin setup. To use a specific service, select **Web search** in the composer and name the service. An explicit plugin skill reference or a project binding also keeps the plugin available. Each turn uses the current model capabilities and selection. If native search is disabled or its availability is unknown, enabled plugins remain available. Failures, timeouts, cancellation and unknown outcomes never trigger automatic resubmission or a provider switch.
 
 ## Installation and configuration
 

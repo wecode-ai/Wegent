@@ -157,6 +157,12 @@ fn pop_watermarks(changes: &mut Value) -> MysqlResult<Vec<(String, i64)>> {
             format!("{path}.complete_generation"),
             &mut counters,
         )?;
+        take_counter(
+            device,
+            "latestIntentGeneration",
+            format!("{path}.latestIntentGeneration"),
+            &mut counters,
+        )?;
         let Some(plugins) = device.get_mut("plugins").and_then(Value::as_object_mut) else {
             continue;
         };

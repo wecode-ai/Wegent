@@ -1,11 +1,11 @@
-import { canUseForRemoteProjectCreation, filterClaudeCodeDevices } from '@/lib/device-capabilities'
+import { filterClaudeCodeDevices } from '@/lib/device-capabilities'
 import { raceWithTimeout } from '@/lib/promise-timeout'
 import { parseRuntimeRemoteProjectStateId } from '@/lib/runtime-project-identity'
 import {
   getWorkbenchDeviceIds,
   mergeDeviceLists,
   readDeletedDeviceIds,
-  readRegisteredDeviceIds,
+  readRegisteredDeviceNames,
 } from '@/lib/workbench-device'
 import { mergeRuntimeWorkLists } from './runtimeWorkMerge'
 import type {
@@ -288,17 +288,6 @@ export function getRetainedRemoteHostIds(devices: DeviceInfo[]): string[] {
   return [...getRemoteDeviceInventoryIndex(devices).sortedKnownDeviceIds]
 }
 
-export function diffRemovedRemoteHostIds(
-  previousIds: ReadonlySet<string>,
-  nextIds: ReadonlySet<string>
-): string[] {
-  const removed: string[] = []
-  for (const id of previousIds) {
-    if (!nextIds.has(id)) removed.push(id)
-  }
-  return removed
-}
-
 function sameRuntimeRoutes(
   left: DeviceInfo['runtime_routes'],
   right: DeviceInfo['runtime_routes']
@@ -405,13 +394,6 @@ export function getPrunableRemoteHostRetention(
       ? { removedHostIds: sortStringsAscii([...matchingRemovedHostIds]) }
       : {}),
   }
-}
-
-export function getPrunableRetainedRemoteHostIds(
-  runtimeWork: RuntimeWorkListResponse,
-  devices: DeviceInfo[]
-): string[] | undefined {
-  return getPrunableRemoteHostRetention(runtimeWork, devices)?.retainedHostIds
 }
 
 function sortStringsAscii(values: string[]): string[] {
@@ -545,13 +527,6 @@ export function selectVisibleDevices(
   return mergeDeviceLists(localDevices, snapshot?.devices ?? [])
 }
 
-export function selectProjectCreatableDevices(
-  localDevices: DeviceInfo[],
-  cloudState: CloudRuntimeState
-): DeviceInfo[] {
-  return selectVisibleDevices(localDevices, cloudState).filter(canUseForRemoteProjectCreation)
-}
-
 export function selectRuntimeWorkView(
   localRuntimeWork: RuntimeWorkListResponse,
   cloudState: CloudRuntimeState,
@@ -636,7 +611,7 @@ function buildKnownRemoteDeviceIds(devices: readonly DeviceInfo[]): Set<string> 
       addId(id)
     }
   }
-  for (const id of readRegisteredDeviceIds(devices)) {
+  for (const id of readRegisteredDeviceNames(devices).keys()) {
     addId(id)
   }
   return knownIds

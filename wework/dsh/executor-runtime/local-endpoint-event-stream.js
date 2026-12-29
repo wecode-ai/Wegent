@@ -1,8 +1,7 @@
 import { createConnection } from 'node:net'
-import { StringDecoder } from 'node:string_decoder'
+import { ExecutorFrames, readExecutorMessages } from './executor-frames.js'
 import { ExecutorRuntimeError } from './executor-runtime-client.js'
 
-const MAX_FRAME_BYTES = 16 * 1024 * 1024
 const MAX_AUTH_FRAME_BYTES = 64 * 1024
 const DEFAULT_AUTHENTICATION_TIMEOUT_MS = 10_000
 
@@ -36,7 +35,7 @@ export class LocalEndpointEventByteStream {
     return new Promise((resolve, reject) => {
       const socket = createConnection(this.endpoint)
       this.socket = socket
-      let buffer = Buffer.alloc(0)
+      const frames = new ExecutorFrames('Executor authentication response', MAX_AUTH_FRAME_BYTES)
       let settled = false
       const clearAuthenticationTimer = () => {
         if (this.authenticationTimer === null) return
@@ -58,23 +57,19 @@ export class LocalEndpointEventByteStream {
         rejectStart(new Error('Executor event stream closed before authentication'))
       }
       const authenticate = chunk => {
-        buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk])
-        const newline = buffer.indexOf(0x0a)
-        if (newline < 0) {
-          if (buffer.byteLength > MAX_AUTH_FRAME_BYTES) {
-            socket.destroy(new Error('Executor authentication response exceeds size limit'))
-          }
-          return
+        try {
+          frames.read(chunk, (frame, offset) => {
+            accept(frame, chunk.subarray(offset))
+            return false
+          })
+        } catch (error) {
+          socket.destroy(error)
         }
-        if (newline > MAX_AUTH_FRAME_BYTES) {
-          socket.destroy(new Error('Executor authentication response exceeds size limit'))
-          return
-        }
-        const line = buffer.subarray(0, newline).toString('utf8')
-        const remainder = buffer.subarray(newline + 1)
+      }
+      const accept = (frame, remainder) => {
         let message
         try {
-          message = JSON.parse(line)
+          message = JSON.parse(frame.toString('utf8'))
         } catch {
           socket.destroy(new Error('Executor returned an invalid authentication response'))
           return
@@ -153,8 +148,6 @@ export class LocalEndpointEventStream {
     this.onClose = options.onClose
     this.byteStream = new LocalEndpointEventByteStream(options)
     this.source = null
-    this.buffer = ''
-    this.decoder = new StringDecoder('utf8')
     this.stopped = false
   }
 
@@ -174,31 +167,17 @@ export class LocalEndpointEventStream {
       closed = true
       this.onClose(error)
     }
-    source.on('data', chunk => this.handleChunk(chunk))
+    readExecutorMessages(
+      source,
+      'Executor event frame',
+      'Executor returned an invalid event',
+      message => {
+        if (message.type === 'event') this.onEvent(message)
+      }
+    )
     source.once('error', close)
     source.once('close', () => close())
     source.resume()
-  }
-
-  handleChunk(chunk) {
-    this.buffer += this.decoder.write(chunk)
-    if (Buffer.byteLength(this.buffer) > MAX_FRAME_BYTES) {
-      this.source?.destroy(new Error('Executor event frame exceeds size limit'))
-      return
-    }
-    const lines = this.buffer.split('\n')
-    this.buffer = lines.pop() ?? ''
-    for (const line of lines) {
-      if (!line.trim()) continue
-      let message
-      try {
-        message = JSON.parse(line)
-      } catch {
-        this.source?.destroy(new Error('Executor returned an invalid event'))
-        return
-      }
-      if (message.type === 'event') this.onEvent(message)
-    }
   }
 
   stop() {

@@ -74,7 +74,7 @@ async fn update_bot(
     apply_update(state, &current_user, bot, update, &body).await
 }
 
-async fn editable_bot(
+pub(super) async fn editable_bot(
     state: &TeamsState,
     user: i64,
     bot_id: i64,

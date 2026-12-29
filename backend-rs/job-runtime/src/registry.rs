@@ -1,6 +1,12 @@
 //! Handler registration after application-specific dependencies are selected.
 
-use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Result, bail};
 use brz_schedule::{Completion, HandlerOptions, Job, JobContext, Schedule, Trigger};
@@ -58,20 +64,20 @@ impl BackgroundJobRegistry {
         F: Fn(JobContext, Value) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Completion>> + Send + 'static,
     {
+        self.register_with_options(name, Self::default_options()?, handler)
+    }
+
+    fn default_options() -> Result<HandlerOptions> {
         let seconds = wegent_backend_config::env_or_dotenv("FLOW_DEFAULT_TIMEOUT_SECONDS")
             .map(|value| value.parse::<u64>())
             .transpose()?
             .unwrap_or(600)
             .checked_add(60)
             .ok_or_else(|| anyhow::anyhow!("FLOW_DEFAULT_TIMEOUT_SECONDS overflow"))?;
-        self.register_with_options(
-            name,
-            HandlerOptions {
-                timeout: Some(Duration::from_secs(seconds)),
-                ..Default::default()
-            },
-            handler,
-        )
+        Ok(HandlerOptions {
+            timeout: Some(Duration::from_secs(seconds)),
+            ..Default::default()
+        })
     }
 
     pub fn register_with_options<F, Fut>(
@@ -84,18 +90,27 @@ impl BackgroundJobRegistry {
         F: Fn(JobContext, Value) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Completion>> + Send + 'static,
     {
-        if name.is_empty() || self.handlers.contains_key(name) {
-            bail!("background job name is empty or duplicated: {name}");
-        }
-        self.handlers.insert(
-            name.to_owned(),
-            RegisteredJob {
-                handler: Arc::new(move |context, payload| Box::pin(handler(context, payload))),
-                options,
-                max_failures: 3,
-                dedicated_concurrency: None,
-            },
-        );
+        let handler: Handler =
+            Arc::new(move |context, payload| Box::pin(handler(context, payload)));
+        self.insert_handler(name, options, handler)
+    }
+
+    fn insert_handler(
+        &mut self,
+        name: &str,
+        options: HandlerOptions,
+        handler: Handler,
+    ) -> Result<()> {
+        let slot = match self.handlers.entry(name.to_owned()) {
+            Entry::Vacant(slot) if !name.is_empty() => slot,
+            _ => bail!("background job name is empty or duplicated: {name}"),
+        };
+        slot.insert(RegisteredJob {
+            handler,
+            options,
+            max_failures: 3,
+            dedicated_concurrency: None,
+        });
         Ok(())
     }
 

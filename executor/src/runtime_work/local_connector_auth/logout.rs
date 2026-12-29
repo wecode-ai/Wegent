@@ -85,7 +85,7 @@ pub(super) async fn logout_local_with_scope(
         Some(&context),
     )
     .await?;
-    Ok(normalize_status_response(&result, spec, None))
+    Ok(normalize_status_response(&result, spec))
 }
 
 pub(super) async fn on_device(

@@ -26,6 +26,69 @@ mod task_continuation;
 
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL; uses an isolated schema"]
+async fn watchdog_distinguishes_private_work_from_empty_retries() -> Result<()> {
+    isolated(async |mysql| {
+        seed_collaboration(mysql).await?;
+        crate::background_jobs::robot::verify_stall_guard(mysql).await
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; uses an isolated schema"]
+async fn human_round_tracks_the_latest_delivery_across_active_bindings() -> Result<()> {
+    use serde_json::json;
+    use wegent_project_coordination::loop_item_executions::{
+        manager_round_finished, manager_round_outcomes,
+    };
+
+    isolated(async |mysql| {
+        seed_collaboration(mysql).await?;
+        mysql.execute(
+            "INSERT INTO project_chat_messages(message_id,project_id,task_id,content,metadata)
+             VALUES ('batch','1001','root','',JSON_OBJECT('dispatch_assignments',JSON_ARRAY(
+                JSON_OBJECT('human_assignment_id','human-A'),JSON_OBJECT('human_assignment_id','human-a'))))",
+            (),
+        ).await?;
+        mysql.execute(
+            "INSERT INTO loop_items(id,resource_type,cloud_project_id,loop_item_id,description,metadata,created_at,updated_at)
+             VALUES ('device1','execution','1001','root','',JSON_OBJECT('human_assignment_id','human-A'),NOW(),NOW()),
+                    ('device2','execution','1001','root','',JSON_OBJECT('human_assignment_id','human-A'),NOW(),NOW())",
+            (),
+        ).await?;
+        let (waiting, items) = manager_round_outcomes(mysql, "1001", "root", "batch").await?;
+        assert!(waiting);
+        assert_eq!(items[0]["status"], "running");
+        assert_eq!(items[1]["status"], "queued");
+        mysql.execute(
+            "INSERT INTO loop_items(id,resource_type,loop_item_id,source_task_binding_id,status,description,delivered_at,created_at,updated_at)
+             VALUES ('old','delivery','root','device1','delivered','',NOW() - INTERVAL 1 DAY,NOW(),NOW()),
+                    ('new','delivery','root','device2','delivered','',NOW(),NOW(),NOW())",
+            (),
+        ).await?;
+        let (waiting, items) = manager_round_outcomes(mysql, "1001", "root", "batch").await?;
+        assert!(waiting);
+        assert_eq!(items[0]["status"], "completed");
+        assert_eq!(items[0]["deliveryId"], "new");
+        assert_eq!(items[1]["status"], "queued");
+
+        let server = json!({"dispatch_protocol_version": 2});
+        let finished = async |entries| {
+            let batch = json!({"dispatch_assignments": entries});
+            manager_round_finished(mysql, "1001", "root", &batch, &server).await
+        };
+        let delivered = json!({"human_assignment_id": "human-A"});
+        let pending = json!({"human_assignment_id": "human-a", "status":"completed"});
+        assert!(!finished(json!([])).await?);
+        assert!(finished(json!([delivered])).await?);
+        assert!(!finished(json!([delivered, pending])).await?);
+        assert!(!finished(json!([{"assignee_type":"agent","status":"completed"}])).await?);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; uses an isolated schema"]
 async fn issue_reply_projection_reauthorizes_the_exact_late_completion() -> Result<()> {
     isolated(async |mysql| {
         seed_collaboration(mysql).await?;
@@ -713,3 +776,30 @@ pub(crate) async fn seed_collaboration(mysql: &MysqlService) -> Result<()> {
     mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,role,status,requested_at,created_at,updated_at) VALUES ('CloudProject',1001,'workspace','2001','Owner','approved',NOW(),NOW(),NOW()),('CloudProject',1001,'user','7','Maintainer','approved',NOW(),NOW(),NOW()),('CloudProject',1001,'user','8','Developer','approved',NOW(),NOW(),NOW())", ()).await?;
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
+async fn fresh_schema_can_roll_back_past_team_assignee_sentinels() -> Result<()> {
+    isolated(async |mysql| {
+        upgrade(mysql).await?;
+        // Fresh schemas already contain the named assignee FK restored by
+        // a3b4c5d6e7f8. The next downgrade needs to remove it exactly once.
+        downgrade(mysql, "c4d5e6f7a8b9").await?;
+        assert_eq!(
+            current(mysql).await?,
+            BTreeSet::from(["c4d5e6f7a8b9".into()])
+        );
+        upgrade(mysql).await?;
+        check(mysql).await
+    })
+    .await
+}
+
+#[path = "delegated_oauth.rs"]
+mod delegated_oauth;
+
+#[path = "external_oauth.rs"]
+mod external_oauth;
+
+#[path = "share_members.rs"]
+mod share_members;

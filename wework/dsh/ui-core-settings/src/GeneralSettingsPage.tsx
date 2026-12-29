@@ -1,4 +1,3 @@
-import { harnessAppsApi } from '@/api/local/harnessApps'
 import { getWegentUsageDisplay } from '@/api/wegentUsage'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { KeyboardShortcut } from '@/components/common/KeyboardShortcut'
@@ -33,13 +32,7 @@ import { TelemetryCollectionNotice } from '@/telemetry/TelemetryCollectionNotice
 import { saveTelemetryConsent, useSessionTelemetryConsent } from '@/telemetry/sessionConsent'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { DeleteIconButton } from '@wegent/collaboration/controls/DeleteIconButton'
-import {
-  SelectContent,
-  SelectItem,
-  SelectRoot,
-  SelectTrigger,
-} from '@wegent/collaboration/controls/SelectParts'
-import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
+import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
@@ -145,21 +138,6 @@ export function GeneralSettingsPage() {
     workbench?.state?.user?.preferences?.follow_up_behavior ?? 'queue'
   const followUpBehavior = pendingFollowUpBehavior ?? persistedFollowUpBehavior
 
-  const [smartAppsResource] = useState(() =>
-    createAsyncResource('settings/fixed-smart-apps', () => harnessAppsApi.list(), {
-      refreshOnSubscribe: true,
-      failure(error) {
-        console.warn('[Wework] Failed to load installed Smart apps for fixed tabs', error)
-      },
-    })
-  )
-  const smartAppsSnapshot = useSyncExternalStore(
-    preferences.experimentalFeaturesEnabled ? smartAppsResource.subscribe : subscribeIdleResource,
-    smartAppsResource.getSnapshot
-  )
-  const installedSmartApps = preferences.experimentalFeaturesEnabled
-    ? (smartAppsSnapshot.data ?? [])
-    : []
   const { isConnected, apiBaseUrl, token, serviceKey } = cloudConnection
   const userId = cloudConnection.user?.id
   const quotaConnection = useMemo(
@@ -442,28 +420,23 @@ export function GeneralSettingsPage() {
   )
   const saveFriendlyTaskTitles = async (
     enabled: boolean,
-    modelKey = FRIENDLY_TITLE_TASK_MODEL_VALUE
+    selectedModel?: (typeof friendlyTitleModels)[number] | null
   ) => {
-    const useTaskModel = modelKey === FRIENDLY_TITLE_TASK_MODEL_VALUE
-    const [modelType, ...nameParts] = modelKey.split(':')
-    const modelName = nameParts.join(':')
-    const selectedModel = friendlyTitleModels.find(
-      model => `${model.type}:${model.name}` === `${modelType ?? ''}:${modelName}`
-    )
     const execution = selectedModel ? selectedModelExecutionFields(selectedModel, {}) : null
     const patch: AppPreferencesPatch = {
       friendlyTaskTitlesEnabled: enabled,
-      friendlyTaskTitleModel: useTaskModel
-        ? null
-        : selectedModel
-          ? {
-              modelName: selectedModel.name,
-              modelType: selectedModel.type,
-              executionModelId: execution?.modelId ?? '',
-              executionModelType: execution?.modelType ?? null,
-              options: execution?.modelOptions,
-            }
-          : (preferences.friendlyTaskTitleModel ?? null),
+      friendlyTaskTitleModel:
+        selectedModel === null
+          ? null
+          : selectedModel
+            ? {
+                modelName: selectedModel.name,
+                modelType: selectedModel.type,
+                executionModelId: execution?.modelId ?? '',
+                executionModelType: execution?.modelType ?? null,
+                options: execution?.modelOptions,
+              }
+            : (preferences.friendlyTaskTitleModel ?? null),
     }
     const previousPreferences = preferences
     setSaving(true)
@@ -485,6 +458,15 @@ export function GeneralSettingsPage() {
     preferences.fixedWorkspaceTabs ?? defaultAppPreferences.fixedWorkspaceTabs
   const startupWorkspaceTabId =
     preferences.startupWorkspaceTabId ?? defaultAppPreferences.startupWorkspaceTabId
+  const selectedTitleModel = useMemo(
+    () =>
+      friendlyTitleModels.find(
+        model =>
+          model.name === friendlyTitleModel?.modelName &&
+          model.type === friendlyTitleModel.modelType
+      ) ?? null,
+    [friendlyTitleModels, friendlyTitleModel]
+  )
   const friendlyTitleModelKey = friendlyTitleModel
     ? `${friendlyTitleModel.modelType ?? ''}:${friendlyTitleModel.modelName}`
     : FRIENDLY_TITLE_TASK_MODEL_VALUE
@@ -591,29 +573,9 @@ export function GeneralSettingsPage() {
           <GeneralFixedWorkspaceTabs
             fixedWorkspaceTabs={fixedWorkspaceTabs}
             startupWorkspaceTabId={startupWorkspaceTabId}
-            collaborationExperienceEnabled={preferences.collaborationExperienceEnabled}
-            experimentalFeaturesEnabled={preferences.experimentalFeaturesEnabled}
-            installedSmartApps={installedSmartApps}
             disabled={loading || saving}
             onSave={saveFixedWorkspaceTabs}
           />
-          {preferences.experimentalFeaturesEnabled && smartAppsSnapshot.status === 'error' && (
-            <div
-              data-testid="general-smart-apps-error"
-              className="px-4 py-3 text-sm text-destructive"
-            >
-              <span>{t('workbench.smart_apps_load_failed')}</span>
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="general-smart-apps-retry"
-                onClick={() => void smartAppsResource.reload()}
-                className="ml-2 min-h-11 rounded-md border border-border px-3 text-sm md:min-h-8"
-              >
-                {t('common.retry')}
-              </ControlButton>
-            </div>
-          )}
           {renderSwitchRow({
             preferenceKey: 'showMainWindowOnLaunch',
             testId: 'general-show-main-window-on-launch-toggle',
@@ -632,14 +594,6 @@ export function GeneralSettingsPage() {
             label: t('workbench.general_settings_experimental_features'),
             description: t('workbench.general_settings_experimental_features_description'),
           })}
-          {preferences.experimentalFeaturesEnabled || preferences.collaborationExperienceEnabled
-            ? renderSwitchRow({
-                preferenceKey: 'collaborationExperienceEnabled',
-                testId: 'general-collaboration-experience-toggle',
-                label: t('workbench.general_settings_collaboration_experience'),
-                description: t('workbench.general_settings_collaboration_experience_description'),
-              })
-            : null}
           <SettingsRow
             label={t('workbench.external_import_row_title')}
             description={t('workbench.external_import_row_description')}
@@ -787,7 +741,7 @@ export function GeneralSettingsPage() {
                   (!preferences.friendlyTaskTitlesEnabled && friendlyTitleModels.length === 0)
                 }
                 onCheckedChange={checked => {
-                  void saveFriendlyTaskTitles(checked, friendlyTitleModelKey)
+                  void saveFriendlyTaskTitles(checked)
                 }}
                 aria-label={t('workbench.friendly_task_titles_title', '使用友好标题')}
               />
@@ -804,50 +758,35 @@ export function GeneralSettingsPage() {
                     {t('workbench.friendly_task_titles_model_desc', '选择支持独立文本生成的模型。')}
                   </p>
                 </div>
-                <SelectRoot
-                  value={normalizeSelectValue(friendlyTitleModelKey)}
+                <ModelSelector
+                  models={friendlyTitleModels}
+                  selectedModel={selectedTitleModel}
+                  selectedModelOptions={{}}
                   disabled={loading || saving}
-                  onValueChange={selectedValue => {
-                    if (selectedValue === null) return
-                    void saveFriendlyTaskTitles(
-                      preferences.friendlyTaskTitlesEnabled,
-                      selectedValue
-                    )
+                  buttonAriaLabel={t('workbench.friendly_task_titles_model')}
+                  buttonTestId="friendly-task-title-model-select"
+                  buttonClassName="w-full md:w-[220px]"
+                  menuPlacement="below"
+                  field={{
+                    value: friendlyTitleModelKey,
+                    getValue: model => model.type + ':' + model.name,
+                    defaultOption: {
+                      value: FRIENDLY_TITLE_TASK_MODEL_VALUE,
+                      label: t(
+                        'workbench.friendly_task_titles_model_task',
+                        '跟随任务模型（支持时）'
+                      ),
+                    },
+                    placeholder: friendlyTitleModel
+                      ? t('workbench.friendly_task_titles_model_unavailable', {
+                          modelName: friendlyTitleModel.modelName,
+                        })
+                      : undefined,
                   }}
-                >
-                  <SelectTrigger
-                    aria-label={t('workbench.friendly_task_titles_model')}
-                    data-testid="friendly-task-title-model-select"
-                    className="w-full md:w-[220px]"
-                  />
-                  <SelectContent>
-                    <SelectItem value={String(FRIENDLY_TITLE_TASK_MODEL_VALUE)}>
-                      {t('workbench.friendly_task_titles_model_task', '跟随任务模型（支持时）')}
-                    </SelectItem>
-                    {friendlyTitleModel &&
-                      !friendlyTitleModels.some(
-                        model =>
-                          model.name === friendlyTitleModel.modelName &&
-                          model.type === friendlyTitleModel.modelType
-                      ) && (
-                        <SelectItem value={String(friendlyTitleModelKey)}>
-                          {t(
-                            'workbench.friendly_task_titles_model_unavailable',
-                            `${friendlyTitleModel.modelName}（不可用）`,
-                            { modelName: friendlyTitleModel.modelName }
-                          )}
-                        </SelectItem>
-                      )}
-                    {friendlyTitleModels.map(model => (
-                      <SelectItem
-                        key={`${model.type}:${model.name}`}
-                        value={String(`${model.type}:${model.name}`)}
-                      >
-                        {model.displayName || model.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </SelectRoot>
+                  onSelectModel={model => {
+                    void saveFriendlyTaskTitles(true, model)
+                  }}
+                />
               </div>
             </div>
           )}

@@ -1,3 +1,4 @@
+import { openSidebarTools } from '../modules/sidebar-tools.mjs'
 import assert from 'node:assert/strict'
 
 import { startCloudLoginProxyFixture } from '../modules/cloud-login-proxy-fixtures.mjs'
@@ -40,6 +41,7 @@ export async function createDesktopScenario() {
     electronLaunchArguments: [`--proxy-server=${fixture.proxyUrl}`],
 
     async verify(control) {
+      await openSidebarTools(control)
       await control.command('waitFor', '[data-testid="sidebar-cloud-connection-button"]', {
         timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
       })

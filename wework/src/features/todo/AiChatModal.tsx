@@ -31,7 +31,6 @@ import {
   useProjectRuntimeTaskComposer,
   type UseProjectRuntimeTaskComposerOptions,
 } from './useProjectRuntimeTaskComposer'
-import { WorkItemComposerGuide } from './WorkItemComposerGuide'
 import { buildWorkItemRuntimeContext } from './workItemRuntimeContext'
 
 type AiChatModalProps = {
@@ -414,9 +413,6 @@ export function AiChatModal({
             expanded: options.expanded,
             wideComposer: options.expanded,
             showProjectWorkBar: Boolean(projectWork),
-            projectWorkBarMiddleContext: project ? (
-              <WorkItemComposerGuide integrated toolbar project={project} />
-            ) : undefined,
           }}
         />
       )

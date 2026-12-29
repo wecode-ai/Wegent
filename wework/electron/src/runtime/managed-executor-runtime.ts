@@ -6,7 +6,9 @@ import { createConnection } from 'node:net'
 import { isAbsolute, join, resolve } from 'node:path'
 import { RuntimeSupervisor } from './runtime-supervisor.js'
 import { HostCapabilityError } from '../host/capability-router.js'
+import { isTaskInputMethod } from '../host/model-interface-runtime.js'
 import { recordReleaseDiagnostic } from './release-diagnostics.js'
+import { InvalidSettings } from '../host/workbench-settings.js'
 import { AssistantScheduleApproval } from './assistant-schedule-approval.js'
 
 export interface ExecutorEndpointConfig {
@@ -31,6 +33,10 @@ export interface ManagedExecutorRuntimeOptions {
   deviceName: string
   endpoint?: string
   token?: string
+  workbenchSettings?: (
+    args: Record<string, unknown>,
+    verify: () => Promise<void>
+  ) => Promise<unknown>
   onEvent?: (event: string, payload: Record<string, unknown>) => void
   onRestarted?: () => void
 }
@@ -76,7 +82,8 @@ export class ManagedExecutorRuntime {
           this.ownerToken,
           this.options.onEvent ?? (() => undefined),
           signal,
-          true
+          true,
+          this.options.workbenchSettings
         )
         if (signal.aborted || this.process.current() !== child) {
           owner.close()
@@ -125,6 +132,17 @@ export class ManagedExecutorRuntime {
     params: Record<string, unknown> = {},
     signal = AbortSignal.timeout(executorRequestTimeoutMs(method))
   ): Promise<Result> {
+    // The same task input can arrive through DSH or local model materialization.
+    if (isTaskInputMethod(method)) {
+      return this.requestOwner<Result>(method, params, signal).catch(error => {
+        if (error instanceof HostCapabilityError) throw error
+        throw new HostCapabilityError(
+          signal.aborted ? 'request_timeout' : 'transport_disconnected',
+          error instanceof Error ? error.message : String(error),
+          { retryable: true }
+        )
+      })
+    }
     return requestExecutor<Result>(this.endpoint, this.token, method, params, signal)
   }
 
@@ -169,15 +187,23 @@ export class ManagedExecutorRuntime {
     return this.requestOwner('runtime.tasks.transcript.portable_feed', { ...params, accountScope })
   }
 
-  private requestOwner(method: string, params: Record<string, unknown>) {
+  private requestOwner<Result = unknown>(
+    method: string,
+    params: Record<string, unknown>,
+    signal = AbortSignal.timeout(executorRequestTimeoutMs(method))
+  ): Promise<Result> {
     if (!this.ownerConnection) {
-      return Promise.reject(new Error('Managed executor Owner connection is unavailable'))
+      return Promise.reject(
+        new HostCapabilityError(
+          'runtime_not_ready',
+          'Managed executor Owner connection is unavailable',
+          {
+            retryable: true,
+          }
+        )
+      )
     }
-    return this.ownerConnection.request(
-      method,
-      params,
-      AbortSignal.timeout(executorRequestTimeoutMs(method))
-    )
+    return this.ownerConnection.request(method, params, signal) as Promise<Result>
   }
 
   stop(): Promise<void> {
@@ -213,6 +239,7 @@ export class ManagedExecutorRuntime {
 }
 
 export function executorRequestTimeoutMs(method: string): number {
+  if (isTaskInputMethod(method)) return 120_000
   if (method === 'executor.plugins.configuration.open') return 27 * 60_000 + 5_000
   if (method === 'executor.plugins.local_sync') return 305_000
   const preparesPython =
@@ -370,12 +397,41 @@ interface ExecutorConnection {
   close(): void
 }
 
+const settingsMethod = 'runtime.workbench.settings'
+
+async function serveSettings(
+  connection: ExecutorConnection,
+  requestId: string,
+  settings: ManagedExecutorRuntimeOptions['workbenchSettings']
+) {
+  const request = (action: string, params = {}) =>
+    connection.request(settingsMethod, { requestId, action, ...params }, AbortSignal.timeout(3000))
+  try {
+    const args = await request('claim')
+    let reply
+    try {
+      const result = await settings?.(args as Record<string, unknown>, async () => {
+        await request('verify')
+      })
+      reply = { result }
+    } catch (error) {
+      reply = {
+        error: error instanceof InvalidSettings ? 'invalid_settings' : 'settings_unavailable',
+      }
+    }
+    await request('complete', reply)
+  } catch {
+    console.warn('[Wework] Desktop settings request expired or disconnected')
+  }
+}
+
 function connectExecutorSocket(
   endpoint: string,
   token: string,
   onEvent: (event: string, payload: Record<string, unknown>) => void,
   signal: AbortSignal,
-  owner = false
+  owner = false,
+  settings?: ManagedExecutorRuntimeOptions['workbenchSettings']
 ): Promise<ExecutorConnection> {
   return new Promise((resolve, reject) => {
     recordReleaseDiagnostic('executor-socket', { phase: 'create-start' }, true)
@@ -423,6 +479,7 @@ function connectExecutorSocket(
         socket.destroy()
       },
     }
+    let settingsInFlight = 0
     const calendar = owner ? new AssistantScheduleApproval(connection) : undefined
     const onAbort = () => {
       socket.destroy()
@@ -486,15 +543,16 @@ function connectExecutorSocket(
           if (message.type === 'response' && typeof message.id === 'string') {
             const finish = pending.get(message.id)
             if (message.ok === true) finish?.(undefined, message.result)
-            else
+            else {
+              const { code, message: detail, ...metadata } = message.error ?? {}
               finish?.(
                 new HostCapabilityError(
-                  typeof message.error?.code === 'string' ? message.error.code : 'runtime_failed',
-                  typeof message.error?.message === 'string'
-                    ? message.error.message
-                    : 'Executor Owner request failed'
+                  typeof code === 'string' ? code : 'runtime_failed',
+                  typeof detail === 'string' ? detail : 'Executor Owner request failed',
+                  metadata
                 )
               )
+            }
             continue
           }
           if (message.type !== 'event' || typeof message.event !== 'string') continue
@@ -504,6 +562,26 @@ function connectExecutorSocket(
             !Array.isArray(message.payload)
               ? (message.payload as Record<string, unknown>)
               : {}
+          if (message.event === settingsMethod) {
+            if (!owner || typeof payload.requestId !== 'string') continue
+            if (settingsInFlight >= 16) {
+              void connection
+                .request(
+                  settingsMethod,
+                  { requestId: payload.requestId, action: 'busy' },
+                  AbortSignal.timeout(3000)
+                )
+                .catch(() =>
+                  console.warn('[Wework] Desktop settings backpressure response expired')
+                )
+            } else {
+              settingsInFlight++
+              void serveSettings(connection, payload.requestId, settings).finally(() => {
+                settingsInFlight--
+              })
+            }
+            continue
+          }
           if (!calendar?.consume(message.event, payload)) onEvent(message.event, payload)
         } catch (error) {
           socket.destroy(error instanceof Error ? error : new Error(String(error)))

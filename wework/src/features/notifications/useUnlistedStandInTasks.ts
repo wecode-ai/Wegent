@@ -1,3 +1,4 @@
+import { isStandInIdentityTask } from '@/lib/runtime-task-visibility'
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import {
   createUnlistedStandInTasksSource,
@@ -99,6 +100,7 @@ function createStandInDiscovery(
         source.discover([
           {
             key: task.key,
+            directIdentity: !!task.task && isStandInIdentityTask(task.task),
             address: task.address,
             signature: JSON.stringify([
               task.execution.phase,
@@ -113,7 +115,11 @@ function createStandInDiscovery(
       }
       const stopChanges = store.subscribeTaskChanges((keys, _previous, tasks) => {
         previousTasks = store.getSnapshot().tasks
-        for (const key of keys) visit(tasks.get(key) ?? null)
+        for (const key of keys) {
+          const task = tasks.get(key)
+          if (task) visit(task)
+          else source.remove(key)
+        }
       })
       const tasks = store.getSnapshot().tasks
       if (tasks !== previousTasks) {
@@ -151,11 +157,15 @@ export function useUnlistedStandInTasks(
     (notify: () => void) => source.subscribe(notify, visible),
     [source, visible]
   )
-  const loaded = useSyncExternalStore(subscribe, source.getSnapshot, source.getSnapshot)
+  const { loaded, pendingIdentityKeys } = useSyncExternalStore(
+    subscribe,
+    source.getSnapshot,
+    source.getSnapshot
+  )
 
   const rows = useMemo(
     () => projection(items, loaded, snapshot.tasks, visible),
     [projection, items, loaded, snapshot.tasks, visible]
   )
-  return { rows, loaded }
+  return { rows, loaded, pendingIdentityKeys }
 }

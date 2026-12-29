@@ -1,5 +1,4 @@
 import '@testing-library/jest-dom'
-import { PlatformTaskConnection } from '@wegent/collaboration/platform-task-continuation'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { TaskDetail, Team } from '@/types/api'
 
@@ -80,7 +79,7 @@ jest.mock('@/features/inbox', () => ({
 }))
 
 jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string) => key, getCurrentLanguage: () => 'en' }),
 }))
 
 jest.mock('@/features/tasks/hooks/useChatStatusIndicator', () => ({
@@ -338,6 +337,9 @@ jest.mock('@/apis/attachments', () => ({
   isVideoExtension: (extension: string) => ['.mp4', '.mov'].includes(extension),
   formatsToAcceptString: jest.fn(() => 'image/*'),
 }))
+let mockCurrentUser: { id: number } | null = null
+jest.mock('@/features/common/UserContext', () => ({ useUser: () => ({ user: mockCurrentUser }) }))
+
 jest.mock('@/apis/user', () => ({
   userApis: {
     prepareQuickLaunchPreset: jest.fn(),
@@ -381,8 +383,24 @@ jest.mock('@/features/tasks/components/selector/ModelSelector', () => ({
   allBotsHavePredefinedModel: () => true,
 }))
 
+function renderChatArea(
+  props: Partial<React.ComponentProps<typeof ChatArea>> &
+    Pick<React.ComponentProps<typeof ChatArea>, 'externalDraftRequest'>
+) {
+  return render(
+    <ChatArea
+      teams={[]}
+      isTeamsLoading={false}
+      taskType="knowledge"
+      showRepositorySelector={false}
+      {...props}
+    />
+  )
+}
+
 describe('ChatArea queue message handler mounting', () => {
   beforeEach(() => {
+    mockCurrentUser = null
     window.history.replaceState({}, '', '/chat')
     streamHandlersMock = { ...defaultStreamHandlers }
     selectedTaskDetailMock = null
@@ -571,19 +589,13 @@ describe('ChatArea queue message handler mounting', () => {
     const onExternalDraftConsumed = jest.fn()
     const replaceStateSpy = jest.spyOn(window.history, 'replaceState')
 
-    render(
-      <ChatArea
-        teams={[]}
-        isTeamsLoading={false}
-        taskType="knowledge"
-        showRepositorySelector={false}
-        externalDraftRequest={{
-          requestId: 'presentation-1',
-          message: '请根据当前选中的知识库文档生成PPT',
-        }}
-        onExternalDraftConsumed={onExternalDraftConsumed}
-      />
-    )
+    renderChatArea({
+      externalDraftRequest: {
+        requestId: 'presentation-1',
+        message: '请根据当前选中的知识库文档生成PPT',
+      },
+      onExternalDraftConsumed,
+    })
 
     await waitFor(() => {
       expect(mockSelectTask).toHaveBeenCalledWith(null)
@@ -622,18 +634,12 @@ describe('ChatArea queue message handler mounting', () => {
       subtasks: [],
     } as unknown as TaskDetail
 
-    render(
-      <ChatArea
-        teams={[]}
-        isTeamsLoading={false}
-        taskType="knowledge"
-        showRepositorySelector={false}
-        externalDraftRequest={{
-          requestId: 'presentation-with-task',
-          message: '请根据当前选中的知识库文档生成PPT',
-        }}
-      />
-    )
+    renderChatArea({
+      externalDraftRequest: {
+        requestId: 'presentation-with-task',
+        message: '请根据当前选中的知识库文档生成PPT',
+      },
+    })
 
     await waitFor(() => {
       expect(mockSelectTask).toHaveBeenCalledWith(null)
@@ -655,18 +661,12 @@ describe('ChatArea queue message handler mounting', () => {
     mockTaskInputMessage = '尚未发送的内容'
     mockSearchParams = new URLSearchParams('taskId=42')
 
-    render(
-      <ChatArea
-        teams={[]}
-        isTeamsLoading={false}
-        taskType="knowledge"
-        showRepositorySelector={false}
-        externalDraftRequest={{
-          requestId: 'presentation-cancel',
-          message: '请根据当前选中的知识库文档生成PPT',
-        }}
-      />
-    )
+    renderChatArea({
+      externalDraftRequest: {
+        requestId: 'presentation-cancel',
+        message: '请根据当前选中的知识库文档生成PPT',
+      },
+    })
 
     expect(screen.getByText('knowledge_draft.confirm_title')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('knowledge-draft-cancel'))
@@ -686,18 +686,12 @@ describe('ChatArea queue message handler mounting', () => {
     mockSearchParams = new URLSearchParams('taskId=42')
     window.history.replaceState({}, '', '/chat?taskId=42')
 
-    render(
-      <ChatArea
-        teams={[]}
-        isTeamsLoading={false}
-        taskType="knowledge"
-        showRepositorySelector={false}
-        externalDraftRequest={{
-          requestId: 'presentation-confirm',
-          message: '请根据当前选中的知识库文档生成PPT',
-        }}
-      />
-    )
+    renderChatArea({
+      externalDraftRequest: {
+        requestId: 'presentation-confirm',
+        message: '请根据当前选中的知识库文档生成PPT',
+      },
+    })
 
     expect(screen.getByText('knowledge_draft.confirm_title')).toBeInTheDocument()
     expect(mockSelectTask).not.toHaveBeenCalled()
@@ -721,16 +715,7 @@ describe('ChatArea queue message handler mounting', () => {
       requestId: 'presentation-1',
       message: '请根据当前选中的知识库文档生成PPT',
     }
-    const { rerender } = render(
-      <ChatArea
-        teams={[]}
-        isTeamsLoading={false}
-        taskType="knowledge"
-        showRepositorySelector={false}
-        externalDraftRequest={request}
-        onExternalDraftConsumed={onExternalDraftConsumed}
-      />
-    )
+    const { rerender } = renderChatArea({ externalDraftRequest: request, onExternalDraftConsumed })
 
     rerender(
       <ChatArea
@@ -956,6 +941,7 @@ describe('ChatArea queue message handler mounting', () => {
   })
 
   it.each([true, false, undefined])('gates a device task link on server ownership %s', owner => {
+    mockCurrentUser = { id: 7 }
     selectedTaskDetailMock = {
       id: 42,
       team: readyTeam,
@@ -965,18 +951,10 @@ describe('ChatArea queue message handler mounting', () => {
       is_group_owner: owner,
     } as TaskDetail
     render(
-      <PlatformTaskConnection.Provider
-        value={{ apiBaseUrl: 'https://backend.example/api', userId: 7 }}
-      >
-        <ChatArea
-          teams={[readyTeam]}
-          isTeamsLoading={false}
-          taskType="chat"
-          showRepositorySelector
-        />
-      </PlatformTaskConnection.Provider>
+      <ChatArea teams={[readyTeam]} isTeamsLoading={false} taskType="chat" showRepositorySelector />
     )
-    expect(Boolean(screen.queryByTestId('continue-platform-task-in-wework'))).toBe(owner === true)
+    expect(screen.queryByTestId('continue-platform-task-in-wework')).not.toBeInTheDocument()
+    expect(Boolean(screen.queryByTestId('task-copy-web-link'))).toBe(owner === true)
   })
 
   it('keeps submit available for queueing while a pending user message is in state', () => {

@@ -57,6 +57,7 @@ mod tests {
     fn recovery_uses_the_partial_key_range_with_ten_thousand_unrelated_tasks() {
         let db = TaskDatabase {
             connection: Connection::open_in_memory().unwrap(),
+            checkpointing: false,
         };
         db.connection.execute_batch(SCHEMA).unwrap();
         ensure(&db.connection).unwrap();

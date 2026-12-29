@@ -241,6 +241,27 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
         'inline'
       )
       await textIs('[data-testid="generated-save"]', 'Create schedule')
+      const assertInteractionSpacing = async () => {
+        const metrics = selector =>
+          getSingleElementMetrics(control, selector, 'Interaction spacing')
+        const { rect } = await frameAction('metrics', '#generated-schedule')
+        await waitForValue(
+          () => metrics(frameSelector),
+          frame => Math.abs(frame.clientHeight - rect.bottom) < 1,
+          'Interaction frame should fit its content',
+          uiTimeoutMs
+        )
+        const [app, header, frame] = await Promise.all([
+          metrics(appSelector),
+          metrics(appSelector + ' [data-testid="mcp-app-header"]'),
+          metrics(frameSelector),
+        ])
+        const top = frame.top - header.bottom
+        assert.ok(top > 0, 'Interaction content must clear the header divider')
+        assert.ok(Math.abs(top - (app.bottom - frame.bottom)) <= 1, 'Unequal vertical insets')
+        assert.equal(frame.left - header.left, top, 'Interaction should have equal insets')
+      }
+      await assertInteractionSpacing()
       const initialHeight = Number.parseFloat(
         await control.command('getComputedStyleValue', frameSelector, { value: 'height' })
       )
@@ -310,6 +331,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
           'Generated content did not shrink its placeholder',
           uiTimeoutMs
         )
+        await assertInteractionSpacing()
         const restored = await rpc('runtime.mcp_apps.request', {
           address,
           callId,

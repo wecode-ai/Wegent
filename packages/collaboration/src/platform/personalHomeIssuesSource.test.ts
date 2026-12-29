@@ -16,7 +16,7 @@ import {
 import { createPersonalIssuesApi } from './personalIssuesApi'
 import { parseIssueDescriptionSummary } from './PersonalIssueList'
 import { parseChangeRequestUrl } from '../changeRequestUrl'
-import { PersonalHomeGroupStore } from './personalHomeGroups'
+import { PersonalHomeGroupStore, usePersonalHomeGroups } from './personalHomeGroups'
 import { PersonalHomeGroupOverrides } from './personalHomeGroupLayout'
 import { PersonalIssueGroupsViewport } from './PersonalIssueGroupsViewport'
 import { PersonalIssueGroupRows } from './PersonalIssueGroupRows'
@@ -47,6 +47,49 @@ function issue(id: string): WorkspaceMyWorkItem {
     has_active_task: false,
   }
 }
+
+it('indexes mobile headers and visible rows without changing assignment counts on collapse', () => {
+  const project = { id: 'p', current_user_id: 7, project_store: 'backend' } as CollaborationProject
+  const store = new PersonalHomeGroupStore(
+    {
+      projects: [project],
+      userId: 7,
+      status: 'open',
+      assignedOnly: true,
+      showCompleted: false,
+      order: 'attention',
+    },
+    'rows'
+  )
+  const row = { ...issue('a'), assignee_user_id: 7 }
+  const pages = [
+    [
+      row,
+      { ...row, id: 'b', cloud_project_id: 'p' },
+      { ...row, id: 'other', assignee_user_id: 8 },
+      { ...row, id: 'done', status: 'completed' },
+    ],
+  ]
+  const log = { kind: 'reset' } as PersonalHomeIssuesChangeNode
+  const { groups, visibleCount } = store.sync(pages, log)
+  expect(visibleCount).toBe(2)
+  const open = groups.layout.getSnapshot()
+  expect(open.totalHeight).toBe(4)
+  expect(open.indexAt(1)).toBe(0)
+  expect(open.indexAt(2)).toBe(1)
+  expect(open.offsetAt(1)).toBe(2)
+  const collapsed = store.sync(
+    pages,
+    log,
+    undefined,
+    false,
+    new PersonalHomeGroupOverrides().toggle('unassigned')
+  )
+  expect(collapsed.visibleCount).toBe(2)
+  expect(collapsed.groups.layout.getSnapshot().totalHeight).toBe(3)
+  expect(collapsed.groups.layout.getSnapshot().indexAt(1)).toBe(1)
+  expect(open.totalHeight).toBe(4)
+})
 
 it('loads unlinked Issues and task bindings from My Work', async () => {
   const get = vi.fn().mockResolvedValue({
@@ -353,7 +396,7 @@ it('shows only directly invited issues outside the project catalog and drops rev
     userId: 8,
     assignedOnly: false,
     showCompleted: false,
-    workbenchScope: 'participating',
+    status: 'open',
     order: 'attention',
   })
   const guest = {
@@ -400,7 +443,8 @@ it('partitions mixed pages and rechecks pinned items after a status change on My
       userId: 0,
       localUserIds: [0, '7'],
       unassignedUserId: 8,
-      workbenchScope,
+      status: workbenchScope === 'completed' ? 'completed' : 'open',
+      excludeAssigned: workbenchScope === 'participating',
       assignedOnly: workbenchScope === 'assigned',
       showCompleted: workbenchScope === 'completed',
       order: 'attention',
@@ -428,6 +472,53 @@ it('partitions mixed pages and rechecks pinned items after a status change on My
   const updated = completed.sync(pages, change, mine)
   expect(updated.visibleCount).toBe(1)
   expect(updated.groups.getAt(0)?.getAt(0)).toBe(change.items[0])
+})
+
+it('switches My work filters without rereading paged issues after incremental changes', async () => {
+  const mine = { ...issue('mine'), assignee_user_id: 1, status: 'completed' }
+  const other = issue('other')
+  const completed = { ...other, status: 'completed' }
+  const reset = { kind: 'reset' } as const
+  let changeLog: PersonalHomeIssuesChangeNode = reset
+  let pageReads = 0
+  const pages = {
+    *[Symbol.iterator]() {
+      pageReads++
+      yield [mine]
+      yield [changeLog === reset ? other : completed]
+    },
+  }
+  function Harness(props: { status: 'completed' | 'all'; excludeAssigned: boolean }) {
+    return usePersonalHomeGroups({
+      ...props,
+      projects: [],
+      userId: 1,
+      assignedOnly: false,
+      showCompleted: true,
+      order: 'attention',
+      pages,
+      changeLog,
+    }).visibleCount
+  }
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const show = async (status: 'completed' | 'all', excludeAssigned: boolean, count: number) => {
+    await act(async () => root.render(createElement(Harness, { status, excludeAssigned })))
+    expect(container.textContent).toBe(String(count))
+  }
+  try {
+    await show('completed', false, 1)
+    await show('all', false, 2)
+    await show('all', true, 1)
+    await show('completed', true, 0)
+    changeLog = { kind: 'upsert', prev: reset, items: [completed] }
+    await show('completed', true, 1)
+    await show('completed', false, 2)
+    expect(pageReads).toBe(1)
+  } finally {
+    await act(async () => root.unmount())
+  }
 })
 
 it('indexes changed project pages in source order without changing earlier snapshots', () => {

@@ -2,7 +2,8 @@ import type {
   LocalConnectorAuthResult,
   LocalConnectorAuthTransport,
 } from '@/api/local/localConnectorAuth'
-import type { StandInRole, StandInSourceConnection } from '@/api/personalStandIn'
+import type { ConnectionScopeBinding } from './standInConnectionSettingsModel'
+import type { StandInSourceConnection } from '@/api/personalStandIn'
 import type { ConnectionProviderDescriptor, StandInExecutorApi } from '@/api/standIn'
 import { GithubCliAuthDialog } from '@/components/plugins/GithubCliAuthDialog'
 import { Button } from '@/components/ui/button'
@@ -24,22 +25,21 @@ import { StandInProcessingSettings } from './StandInProcessingSettings'
 
 export { GIT_CONNECTION_PREFIX } from './standInGitConnectionsModel'
 
-interface StandInGitConnectionsProps {
-  role: StandInRole
+type StandInGitConnectionsProps = ConnectionScopeBinding & {
   savedConnections?: readonly StandInSourceConnection[]
   provider: ConnectionProviderDescriptor
   api: StandInExecutorApi
   deviceId: string
   disabled: boolean
-  onChange(role: StandInRole): void
+  deviceName?: string
 
   userId?: number
 }
 export function StandInGitConnections(props: StandInGitConnectionsProps) {
   const scope = JSON.stringify([
     props.userId,
-    props.role.id,
-    props.role.executionDeviceId,
+    props.role?.id,
+    props.role?.executionDeviceId,
     props.deviceId,
     props.provider.id,
   ])
@@ -54,13 +54,14 @@ function StandInGitConnectionsContent({
   provider,
   api,
   deviceId,
+  deviceName,
   disabled,
   onChange,
 }: StandInGitConnectionsProps) {
   const { t } = useTranslation('common')
   const platform = provider.id.slice(GIT_CONNECTION_PREFIX.length)
   const input = useMemo(
-    () => ({ role, savedConnections, onChange, disabled }),
+    () => (role ? { role, savedConnections, onChange, disabled } : { disabled }),
     [role, savedConnections, onChange, disabled]
   )
   const [model] = useState(() => createGitConnectionsModel(api, deviceId, provider.id, input))
@@ -110,7 +111,7 @@ function StandInGitConnectionsContent({
     }),
     [api, deviceId]
   )
-  const rows = (role.connections ?? []).filter(row => row.providerId === provider.id)
+  const rows = (role?.connections ?? []).filter(row => row.providerId === provider.id)
   const profiles = new Set(accounts.map(account => account.profile))
   const currentRows = rows.filter(row => profiles.has(row.profile))
   const savedKeys = new Set(
@@ -169,6 +170,7 @@ function StandInGitConnectionsContent({
   return (
     <section className="space-y-4" data-testid={`stand-in-git-${platform}`}>
       <StandInConnectionForm
+        accountOnly={!role}
         compact
         account={
           <div className="flex flex-wrap items-end gap-3">
@@ -212,17 +214,18 @@ function StandInGitConnectionsContent({
                 {t('standIn.git.loading_account')}
               </p>
             )}
-            {accountStatus === 'unavailable' && !invalidInstance && (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={disabled || busy || !instanceOrigin(instance)}
-                data-testid="stand-in-git-recheck-account"
-                onClick={() => void model.checkAccount()}
-              >
-                {t('standIn.reload')}
-              </Button>
-            )}
+            {(accountStatus === 'unavailable' || (!role && accountStatus !== 'checking')) &&
+              !invalidInstance && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={disabled || busy || !instanceOrigin(instance)}
+                  data-testid="stand-in-git-recheck-account"
+                  onClick={() => void model.checkAccount()}
+                >
+                  {role ? t('standIn.reload') : t('workbench.plugins_auth_check_again')}
+                </Button>
+              )}
             {invalidInstance && (
               <p
                 role="alert"
@@ -293,7 +296,7 @@ function StandInGitConnectionsContent({
                     testId={`stand-in-git-open-scope-${row.kind}-${row.id}`}
                     disabled={disabled || busy}
                     onRestore={() =>
-                      onChange({ ...role, connections: [...(role.connections ?? []), row] })
+                      role && onChange({ ...role, connections: [...(role.connections ?? []), row] })
                     }
                   />
                 ))}
@@ -481,6 +484,7 @@ function StandInGitConnectionsContent({
               testId: `stand-in-git-policy-${row.id}`,
               policy: row.policy,
               onChange: policy =>
+                role &&
                 onChange({
                   ...role,
                   connections: (role.connections ?? []).map(value =>
@@ -500,6 +504,9 @@ function StandInGitConnectionsContent({
         <GithubCliAuthDialog
           testId="stand-in-git-auth-dialog"
           title={t('standIn.workspace.connect_source', { name: provider.displayName })}
+          description={
+            deviceName ? t('workbench.device_auth_git_login', { device: deviceName }) : undefined
+          }
           target={auth}
           transport={authTransport}
           onCancel={() => model.set('auth', undefined)}

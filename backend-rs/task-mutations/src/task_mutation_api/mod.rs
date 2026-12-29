@@ -13,7 +13,7 @@ mod cancel_task;
 pub use cancel_task::cancel_task;
 pub(crate) mod delete_task;
 mod models;
-mod placeholder;
+pub(crate) mod placeholder;
 mod project_delete;
 pub use models::TaskUpdateBody;
 mod router;

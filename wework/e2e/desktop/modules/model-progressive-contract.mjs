@@ -73,6 +73,32 @@ export function matrixSkillNames(body) {
     .sort()
 }
 
+function isHostedSearch(tool, protocol) {
+  return (
+    protocol === 'responses' &&
+    tool.type === 'web_search' &&
+    !tool.namespace &&
+    !tool.name &&
+    !tool.parameters &&
+    !tool.input_schema
+  )
+}
+
+// An untagged turn uses native search in place of its bundled skill. Keep the
+// recorded skill list intact and compare the capabilities actually on the wire.
+export function assertMatrixSkillContinuity(baselines, model, skills, declarations) {
+  const available = new Set(skills)
+  for (const tool of declarations) {
+    if (!isHostedSearch(tool, model.protocol)) continue
+    const search = 'wework-web-search-builtin:web-search'
+    assert.ok(!available.has(search), 'The initial request advertised duplicate web search')
+    available.add(search)
+  }
+  const baseline = (baselines[model.execution] ??= [...available])
+  const missing = baseline.filter(name => !available.has(name))
+  assert.deepEqual(missing, [], 'Protocol switching lost enabled skill metadata')
+}
+
 export function assertProgressiveHi(body, model, budget = countModelRequest(body)) {
   const failures = []
   const lastUser = (body.input ?? body.messages ?? []).filter(item => item.role === 'user').at(-1)
@@ -145,7 +171,7 @@ export function assertProgressiveHi(body, model, budget = countModelRequest(body
   ])
   const questions = new Set()
   for (const tool of declarations) {
-    if (tool.type === 'web_search' && !tool.name && !tool.parameters && !tool.input_schema) continue
+    if (isHostedSearch(tool, model.protocol)) continue
     const question = nativeQuestionName(tool)
     if (question) {
       if (questions.has(question)) failures.push('duplicate native question: ' + question)

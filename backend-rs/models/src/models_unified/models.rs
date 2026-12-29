@@ -648,7 +648,7 @@ mod json_contract_tests {
                 }
             }
         }
-        crate::json_contract_tests::assert_fixture("unified_models", output);
+        crate::json_contract_tests::assert_fixture_variants("unified_models", output);
     }
 }
 

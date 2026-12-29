@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    AppState, ExecutionRequest, FastApiError, StatusCode, background, persist_build_failure,
+    DispatchResources, ExecutionRequest, FastApiError, StatusCode, background,
+    persist_build_failure,
 };
 use crate::responses::dispatch::DefaultDispatchJob;
+use std::sync::Arc;
 
 pub(super) async fn validate_response_mode(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     request: &ExecutionRequest,
     stream: bool,
     background: bool,
@@ -15,7 +17,7 @@ pub(super) async fn validate_response_mode(
     if stream && !background {
         let message = "Streaming is not supported for video generation. Use stream=false and poll GET /api/v1/responses/{id}.";
         persist_build_failure(
-            state,
+            &state.hooks,
             request.task_id,
             request.subtask_id,
             message,
@@ -28,12 +30,12 @@ pub(super) async fn validate_response_mode(
 }
 
 pub(super) async fn enqueue(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     request: ExecutionRequest,
 ) -> Result<(), FastApiError> {
     let (task_id, subtask_id) = (request.task_id, request.subtask_id);
     let job = DefaultDispatchJob::Video {
-        app: state.completion_app.get().cloned().unwrap_or_default(),
+        app: Arc::downgrade(state),
         request: Box::new(request),
     };
     background::enqueue(

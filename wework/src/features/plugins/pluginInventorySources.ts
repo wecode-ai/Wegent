@@ -1,6 +1,6 @@
 import {
   isCloudManagedInstalledPlugin,
-  localMatchesCloudPlugin,
+  indexPluginMatches,
   localPluginId,
   mergeLocalInstalledWithStorePackages,
   pluginIdentity,
@@ -88,16 +88,51 @@ function legacySourceItems(plugins: InstalledPlugin[], freshLocal = false): Loca
   return result
 }
 
-function matchesCanonical(raw: InstalledPlugin, canonical: InstalledPlugin): boolean {
-  if (isCloudManagedInstalledPlugin(raw) && isCloudManagedInstalledPlugin(canonical))
-    return raw.spec.pluginId === canonical.spec.pluginId
-  if (isCloudManagedInstalledPlugin(canonical)) return localMatchesCloudPlugin(raw, canonical)
-  if (isCloudManagedInstalledPlugin(raw)) return localMatchesCloudPlugin(canonical, raw)
-  return (
-    inventoryIdentity(raw) === inventoryIdentity(canonical) ||
-    Boolean(pluginIdentity(raw) && pluginIdentity(raw) === pluginIdentity(canonical)) ||
-    Boolean(localPluginId(raw) && localPluginId(raw) === localPluginId(canonical))
-  )
+function partitionInstallations(items: InstalledPlugin[]) {
+  const local: InstalledPlugin[] = []
+  const cloud: InstalledPlugin[] = []
+  for (const item of items) {
+    if (isCloudManagedInstalledPlugin(item)) cloud.push(item)
+    else local.push(item)
+  }
+  return { cloud, local }
+}
+
+// A source can own a canonical cloud row through a local materialization,
+// or a canonical local row through a previously merged cloud record.
+function sourceMembership(
+  canonical: ReturnType<typeof partitionInstallations>,
+  rows: InstalledPlugin[]
+) {
+  const found = new Set<InstalledPlugin>()
+  if (!rows.length) return found
+  const raw = partitionInstallations(rows)
+  const cloudIds = new Set(raw.cloud.map(item => item.spec.pluginId))
+  const fromLocal =
+    canonical.cloud.length && raw.local.length
+      ? indexPluginMatches(canonical.cloud, raw.local)
+      : undefined
+  canonical.cloud.forEach((item, i) => {
+    if (cloudIds.has(item.spec.pluginId) || fromLocal?.hasLocal(i)) found.add(item)
+  })
+
+  const fromCloud =
+    raw.cloud.length && canonical.local.length
+      ? indexPluginMatches(raw.cloud, canonical.local)
+      : undefined
+  const identities = new Set(raw.local.map(inventoryIdentity))
+  const plugins = new Set(raw.local.map(pluginIdentity).filter(Boolean))
+  const ids = new Set(raw.local.map(localPluginId).filter(Boolean))
+  canonical.local.forEach((item, i) => {
+    if (
+      identities.has(inventoryIdentity(item)) ||
+      plugins.has(pluginIdentity(item)) ||
+      ids.has(localPluginId(item)) ||
+      fromCloud?.hasCloud(i)
+    )
+      found.add(item)
+  })
+  return found
 }
 
 /** Resolve native/store ownership after a cloud merge changes the displayed record ID. */
@@ -107,13 +142,13 @@ export function indexLocalPluginSources(
   deviceId: string
 ): LocalInstalledSources {
   if (!deviceId) return {}
+  const canonical = partitionInstallations(finalCanonical)
   const result: LocalInstalledSources = {}
   for (const source of sources) {
     const rows = rawSources[source]
     if (!rows) continue
-    result[source] = finalCanonical
-      .filter(canonical => rows.some(raw => matchesCanonical(raw, canonical)))
-      .map(inventoryIdentity)
+    const members = sourceMembership(canonical, rows)
+    result[source] = finalCanonical.filter(item => members.has(item)).map(inventoryIdentity)
   }
   return result
 }

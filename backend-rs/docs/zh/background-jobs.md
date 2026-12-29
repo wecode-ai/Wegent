@@ -12,10 +12,12 @@ sidebar_position: 20
 | --- | --- | --- |
 | `SCHEDULED_TASKS_ENABLED` | `true` | 调度全部已注册的周期与启动任务 |
 | `EMBEDDED_CELERY_ENABLED` | `true` | 启动原生 worker，消费所有已注册类型 |
-| `WEGENT_RS_RUNTIME_OBSERVATIONS_ENABLED` | `false` | 在独立服务的调度和 worker 进程中同时注册连接事件采集与投递作业 |
+| `WEGENT_RS_RUNTIME_OBSERVATIONS_ENABLED` | `false` | 在选定的独立或嵌入式网关调度和 worker 进程中同时注册连接事件采集与投递作业 |
 | `WEGENT_RS_JOBS_SHUTDOWN_GRACE_SECONDS` | `30` | 停止取任务后允许协作退出的时间 |
 
 Rust 根据注册表启用任务，保留各业务自身的开关。两个开关均关闭时不启动任务运行时。Rust 不消费 Celery 队列。
+
+每个启用调度的进程只为注册了定时计划的共享队列或独立队列启动调度器。启动任务直接提交，延迟任务到期后由 worker 认领。核对副本数时，按队列和角色统计存活进程的启动日志。日志中的轮询间隔是配置值，实际频率需结合同时段的 Redis 指标核对。
 
 知识库任务继续由 Python 执行，包括 Code Wiki 定时更新和异常恢复。Rust 负责普通订阅和两个机器人任务。
 
@@ -31,7 +33,7 @@ Rust 根据注册表启用任务，保留各业务自身的开关。两个开关
 | --- | --- |
 | 订阅 | due 扫描、执行任务；检查 Task/Workspace 创建、历史复用、执行记录、收件箱和完成通知 |
 | 项目自动化 | due 扫描、incoming event、pending event、event subscription、managed execution；检查同一事件只产生一个 run、权限撤销、协作组和 runtime continuation |
-| Robot 队列 | 5 秒扫描和开始期限；检查队列占位、撤权取消、过期 claim、长时间无输出、终态与 revision 投影 |
+| Robot 队列 | 5 秒扫描和开始期限；检查队列占位、撤权取消、过期 claim、长时间无输出、终态与 revision 投影。扫描领取取消请求后按请求年龄退避，前 1 分钟每 15 秒重试，之后到第 5 分钟每分钟重试，到第 1 小时每 5 分钟重试，此后每小时重试。收到确认前保留取消意图，只有终态才能释放执行占位。 |
 | 视频/异步卡片 | provider job 创建、持久化轮询、取消、上传、Socket.IO、两阶段启动恢复；普通等待不消耗失败重试次数 |
 | 插件镜像 | 每 6 小时同步明确启用的 upstream；检查 HTTPS/ZIP 安全、不可变版本、审核、最新版本和管理员下架状态 |
 | 公共维护 | `repository_update`、`executor_cleanup`、`device_heartbeat_monitor`、`device_registration_retention`；检查缓存更新、归档先于删除、旧 Redis 游标和设备掉线处理 |

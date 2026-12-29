@@ -1350,6 +1350,7 @@ export function createDesktopScenario({
       try {
         const evidence = await withCloudRuntimeRequest({ backendUrl, authToken }, request =>
           queuedRevocation.verify({
+            control,
             local,
             peer: {
               deviceId: CLOUD_DEVICE_ID,

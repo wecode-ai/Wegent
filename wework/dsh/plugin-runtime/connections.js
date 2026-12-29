@@ -178,6 +178,20 @@ export function parseConnections(manifest) {
         ['durable', 'staged'].includes(provider.collectionPagination),
       'Invalid collection pagination contract'
     )
+    requireValue(
+      provider.channel === undefined || ['email', 'message', 'git'].includes(provider.channel),
+      'Invalid connection channel'
+    )
+    requireValue(
+      provider.activationMode === undefined ||
+        ['ordered', 'time'].includes(provider.activationMode),
+      'Invalid connection activation mode'
+    )
+    requireValue(
+      provider.resourceSelection === undefined ||
+        ['search', 'list'].includes(provider.resourceSelection),
+      'Invalid connection resource selection mode'
+    )
     requireValue(provider.readPagination === undefined, 'Use the read capability declaration')
     if (provider.read !== undefined) {
       requireValue(
@@ -320,6 +334,110 @@ export function parseConnections(manifest) {
         }
       }
     }
+    if (provider.cliActionTools !== undefined) {
+      const declaredActionIds = new Set((provider.actions ?? []).map(action => action.id))
+      requireValue(record(provider.cliActionTools), 'Invalid CLI action declarations')
+      for (const [alias, declaration] of Object.entries(provider.cliActionTools)) {
+        requireValue(
+          provider.uses.includes(alias),
+          'CLI action tools must use a declared dependency'
+        )
+        requireValue(
+          record(declaration) &&
+            ((typeof declaration.connectorSlug === 'string' &&
+              ID.test(declaration.connectorSlug) &&
+              declaration.toolId === undefined) ||
+              (typeof declaration.toolId === 'string' &&
+                ID.test(declaration.toolId) &&
+                declaration.connectorSlug === undefined)),
+          'Missing CLI connector'
+        )
+        requireValue(
+          Array.isArray(declaration.outputArgs) &&
+            declaration.outputArgs.length <= 16 &&
+            declaration.outputArgs.every(
+              arg =>
+                typeof arg === 'string' &&
+                arg.length > 0 &&
+                arg.length <= 256 &&
+                !arg.includes('\0')
+            ),
+          'Invalid CLI output arguments'
+        )
+        requireValue(
+          record(declaration.actions) && Object.keys(declaration.actions).length > 0,
+          'Missing CLI action operations'
+        )
+        for (const [actionId, operations] of Object.entries(declaration.actions)) {
+          requireValue(
+            ID.test(actionId) && declaredActionIds.has(actionId),
+            'CLI action tool must reference a declared action'
+          )
+          requireValue(
+            record(operations) && Object.keys(operations).length > 0,
+            'Missing CLI action operations'
+          )
+          for (const [operation, spec] of Object.entries(operations)) {
+            requireValue(
+              ID.test(operation) &&
+                record(spec) &&
+                Array.isArray(spec.command) &&
+                spec.command.length > 0 &&
+                spec.command.length <= 8 &&
+                spec.command.every(
+                  part =>
+                    typeof part === 'string' &&
+                    part.length > 0 &&
+                    part.length <= 4096 &&
+                    !part.includes('\0')
+                ),
+              'Invalid CLI action command'
+            )
+            requireValue(
+              record(spec.parameters) &&
+                Object.entries(spec.parameters).every(
+                  ([key, flag]) =>
+                    ID.test(key) && typeof flag === 'string' && /^--[a-z][a-z0-9-]*$/.test(flag)
+                ) &&
+                new Set(Object.values(spec.parameters)).size ===
+                  Object.keys(spec.parameters).length,
+              'Invalid CLI parameters'
+            )
+            if (spec.inputFiles !== undefined) {
+              const usedFlags = new Set(Object.values(spec.parameters))
+              requireValue(
+                record(spec.inputFiles) && Object.keys(spec.inputFiles).length <= 16,
+                'Invalid CLI input files'
+              )
+              for (const [fileKey, fileSpec] of Object.entries(spec.inputFiles)) {
+                requireValue(
+                  ID.test(fileKey) &&
+                    !Object.hasOwn(spec.parameters, fileKey) &&
+                    record(fileSpec) &&
+                    typeof fileSpec.flag === 'string' &&
+                    /^--[a-z][a-z0-9-]*$/.test(fileSpec.flag) &&
+                    !usedFlags.has(fileSpec.flag) &&
+                    !spec.command.some(part => part.split('=')[0] === fileSpec.flag) &&
+                    !declaration.outputArgs.some(part => part.split('=')[0] === fileSpec.flag),
+                  'Invalid host-owned CLI input file'
+                )
+                usedFlags.add(fileSpec.flag)
+              }
+            }
+            if (spec.allowDashValues !== undefined) {
+              requireValue(
+                Array.isArray(spec.allowDashValues) &&
+                  new Set(spec.allowDashValues).size === spec.allowDashValues.length &&
+                  spec.allowDashValues.every(
+                    key => typeof key === 'string' && Object.hasOwn(spec.parameters, key)
+                  ),
+                'Invalid CLI dash value parameters'
+              )
+            }
+          }
+        }
+      }
+    }
   }
   return structuredClone({
     apiVersion: 1,
@@ -347,7 +465,7 @@ export function resolveProviderDependencies(entry, inventory, satisfies) {
   return Promise.all(
     entry.provider.uses.map(async alias => {
       const declared = entry.definition.dependencies[alias]
-      const cli = !!entry.provider.cliReadTools?.[alias]
+      const cli = !!entry.provider.cliReadTools?.[alias] || !!entry.provider.cliActionTools?.[alias]
       const mcp = !!entry.provider.mcpReadTools?.[alias]
       const transports = cli && mcp ? ['cli', 'mcp'] : [cli ? 'cli' : 'mcp']
       const resolutions = await Promise.all(
@@ -629,7 +747,13 @@ export class ConnectionRegistry {
       }
       if (method === 'executeAction') {
         const declaration = entry.provider.actions.find(action => action.id === params.action)
-        const { source: _source, action: _action, ...values } = params
+        if (params.actionToken !== undefined) {
+          requireValue(
+            typeof params.actionToken === 'string' && params.actionToken.length > 0,
+            'Invalid connection action token'
+          )
+        }
+        const { source: _source, action: _action, actionToken: _actionToken, ...values } = params
         validateSchema(declaration.inputSchema, values, 'Invalid connection action input')
       }
       await entry.implementation.validate(context, params.source)
@@ -795,6 +919,8 @@ function validateProviderResult(provider, method, result, input) {
           ),
         'Invalid resource state projection'
       )
+    if (result?.coverageGap !== undefined)
+      requireValue(record(result.coverageGap), 'Invalid collection coverage gap')
     requireValue(
       record(result) &&
         record(result.nextCheckpoint) &&

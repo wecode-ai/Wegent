@@ -10,16 +10,19 @@
 //! the `resp_`/`conv_` identity handles, model selection over the Wework model
 //! catalog, and the new-conversation `runtime.tasks.create` dispatch with the
 //! `queued` snapshot. Existing-conversation send/live projection is stage 2.
+use crate::socketio_rpc::SocketIoRpc;
+use crate::user_reader::UserByIdReader;
 use brz_http_server::{Bytes, StatusCode};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
 
 use super::seam::{self, BodyStream};
 use crate::background_jobs::project::runtime_rpc;
 use crate::http_compat::FastApiError;
 use crate::responses::auth::DeferredResponsesUser;
-use crate::responses::rate_limit::{self, RateLimit};
-use crate::state::AppState;
+use crate::responses::rate_limit;
+use wegent_execution_request::RequestServices;
 
 use identity::{continuation_address, conversation_id, encode_identity};
 use models::{ModelSelection, model_selection};
@@ -924,7 +927,8 @@ fn recorded_selection_matches(previous: Option<&Value>, selection: &ModelSelecti
 
 /// The existing-conversation branch: get, checks, send, live wait.
 async fn existing_conversation_response(
-    state: &AppState,
+    state: &RequestServices,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
     user_id: i64,
     address: (String, String),
     body: &WeworkResponseCreate,
@@ -932,7 +936,15 @@ async fn existing_conversation_response(
     observation: &mut wegent_execution_completion::chat_metrics::RequestObservation,
 ) -> Result<brz_http_server::HttpResponse<BodyStream>, FastApiError> {
     let (device_id, task_id) = address;
-    let task = find_conversation(state, user_id, &device_id, &task_id).await?;
+    let task = find_conversation(
+        &state.mysql,
+        state.redis.as_ref(),
+        socketio_rpc,
+        user_id,
+        &device_id,
+        &task_id,
+    )
+    .await?;
     if task.running {
         return Err(FastApiError::detail(
             StatusCode::CONFLICT,
@@ -979,6 +991,7 @@ async fn existing_conversation_response(
     })?;
     send_message(
         state,
+        socketio_rpc,
         user_id,
         &device_id,
         &task_id,
@@ -1049,13 +1062,19 @@ async fn existing_conversation_response(
 
 /// The user row the model catalog and runtime tokens consume.
 pub(crate) async fn create_response(
-    state: &AppState,
-    principal: DeferredResponsesUser,
-    body: Value,
-    limit: RateLimit,
-    limit_key: &str,
-    request_id: Option<&str>,
+    state: &RequestServices,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    user_reader: &dyn UserByIdReader,
+    request: wegent_responses_api::CreateRequest<'_>,
 ) -> Result<brz_http_server::HttpResponse<BodyStream>, FastApiError> {
+    let wegent_responses_api::CreateRequest {
+        principal,
+        body,
+        limit,
+        limit_key,
+        request_id,
+        ..
+    } = request;
     let mut observation =
         wegent_execution_completion::chat_metrics::RequestObservation::new("wework");
     // The body is parsed only after the discriminator selected this branch.
@@ -1100,14 +1119,11 @@ pub(crate) async fn create_response(
         &state.mysql,
         async |transaction| {
             let mut sql: &mut brz_mysql::MysqlTransactionService = transaction;
-            let (_principal, _api_key_name) = super::handler::resolve_principal_on(
-                state.user_reader.as_ref(),
-                &mut sql,
-                principal,
-            )
-            .await?;
+            let (_principal, _api_key_name) =
+                super::handler::resolve_principal_on(user_reader, &mut sql, principal).await?;
             let rate_limited =
-                !rate_limit::hit(state.redis.as_ref(), limit, limit_key, "/api/v1/responses").await;
+                !rate_limit::hit(state.redis.as_ref(), limit, &limit_key, "/api/v1/responses")
+                    .await;
             if rate_limited {
                 return Err(FastApiError::json_body(
                     StatusCode::TOO_MANY_REQUESTS,
@@ -1157,7 +1173,8 @@ pub(crate) async fn create_response(
             // Continuing a conversation keeps its recorded model even after an
             // admin hides that model from new selections.
             let allow_hidden = body.conversation.is_some() || body.previous_response_id.is_some();
-            let selection = model_selection(state, &user, &body, allow_hidden).await?;
+            let selection =
+                model_selection(state.resource_lookup(), &user, &body, allow_hidden).await?;
             Ok(crate::transaction_outcome::Completion::Rollback(selection))
         },
         FastApiError::internal,
@@ -1168,6 +1185,7 @@ pub(crate) async fn create_response(
         let address = continuation_address(&body, request_id, &user.user_name)?;
         return existing_conversation_response(
             state,
+            socketio_rpc,
             user_id,
             address,
             &body,
@@ -1186,10 +1204,11 @@ pub(crate) async fn create_response(
                 "execution.device_id is required for a new conversation",
             )
         })?;
-    let runtime_device_id = ensure_device_online(state, user_id, &device_id).await?;
+    let runtime_device_id =
+        ensure_device_online(&state.mysql, state.redis.as_ref(), user_id, &device_id).await?;
     // `compile_runtime_task_create`'s `_ensure_owned_device`, before the
     // execution request is compiled (pure DB, no online-state read).
-    ensure_owned_device(state, user_id, &device_id).await?;
+    ensure_owned_device(&state.mysql, user_id, &device_id).await?;
     let task_id = uuid_v4();
     let message_id = uuid_v4();
     let response_id = encode_identity("resp_", &[&device_id, &task_id, &message_id]);
@@ -1227,7 +1246,9 @@ pub(crate) async fn create_response(
     )
     .await?;
     let result = runtime_rpc::call(
-        state,
+        &state.mysql,
+        state.redis.as_ref(),
+        socketio_rpc,
         user_id,
         &runtime_device_id,
         "runtime.tasks.create",

@@ -10,13 +10,15 @@ use wegent_video_jobs::{FinishExecution, VideoJobs};
 
 use crate::AppState;
 use crate::internal_callback::{self, completion};
+use crate::responses::dispatch::DispatchResources;
+use crate::task_view_state::CompletionHooks;
 
 pub use wegent_video_jobs::{
     DefaultVideoExtensions, POLL, Poll, RECOVERY, VideoArtifact, VideoExtensions, VideoResult,
     VideoStatus,
 };
 
-fn services(app: &AppState) -> VideoJobs {
+pub(crate) fn services(app: &AppState) -> VideoJobs {
     let recovery_mode = app.recovery_mode;
     VideoJobs {
         mysql: app.mysql.clone(),
@@ -38,24 +40,15 @@ fn services(app: &AppState) -> VideoJobs {
     }
 }
 
-pub(crate) fn register(
-    registry: &mut super::BackgroundJobRegistry,
-    app: Arc<AppState>,
-) -> Result<()> {
-    wegent_video_jobs::register(registry, Arc::new(services(&app)))
-}
-
-pub(crate) async fn dispatch(app: &AppState, request: &ExecutionRequest) -> Result<()> {
+pub(crate) async fn dispatch(app: &DispatchResources, request: &ExecutionRequest) -> Result<()> {
     // Research jobs share this entry point but never register a video stream.
     let _stream = (request.model_config["modelType"] == "video")
         .then(|| app.shutdown.register(request.subtask_id));
-    wegent_video_jobs::dispatch(&services(app), request, &Completion(app)).await
+    wegent_video_jobs::dispatch(&app.video, request, app.hooks.as_ref()).await
 }
 
-struct Completion<'a>(&'a AppState);
-
 #[async_trait::async_trait]
-impl FinishExecution for Completion<'_> {
+impl FinishExecution for CompletionHooks {
     async fn finish(
         &self,
         task_id: i64,
@@ -64,17 +57,13 @@ impl FinishExecution for Completion<'_> {
         result: Option<&Value>,
         error: Option<&str>,
     ) -> Result<bool> {
-        let app = self.0;
-        let context = completion::Completion {
-            app: Some(app),
-            mysql: &app.mysql,
-            redis: app
-                .redis
-                .as_ref()
-                .context("Polling execution requires Redis")?,
-            tables: internal_callback::tables(app),
-            executor_manager: &app.executor_manager,
-        };
+        let redis = self
+            .mutations
+            .views
+            .redis
+            .as_ref()
+            .context("Polling execution requires Redis")?;
+        let context = self.completion(redis);
         let committed = completion::complete_terminal(
             &context, task_id, subtask_id, status, result, error, None, None, None,
         )

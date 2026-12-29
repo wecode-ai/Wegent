@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { canRequestAgreement } from '../project-agent-config/agentInvitation'
+import { AgentInstancePanel } from './AgentInstancePanel'
 import { AgentAvatar } from '../agent-form/AgentAvatar'
 import { CollaborationSectionHeader } from './CollaborationSectionHeader'
 import section from './CollaborationSection.module.css'
 import { Bot, Layers, Monitor, Trash2 } from 'lucide-react'
-import { useRef, type ReactNode } from 'react'
+import { agentEditorMessages } from '../agent-form/agentEditorMessages'
+import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../controls/Collapsible'
+import { SharedMcpConnections, AgentMcpConnections } from '../agent-form/AgentMcpConnection'
+import { useContext, useRef, type ReactNode } from 'react'
 import { useFocusRequest } from '../dom-events'
 import { Button } from '../markdown/Button'
 import type { CollaborationOwnedAgent } from '../types'
@@ -17,7 +21,8 @@ import styles from './AgentMarket.module.css'
 import { Tooltip } from '../controls/Tooltip'
 
 export interface MarketActions {
-  onDelegateAgent?(agent: CollaborationOwnedAgent): void
+  agentInstances?: import('./agentInstance').AgentInstances
+  onDelegateAgent?(agent: CollaborationOwnedAgent, instanceId?: string): void
   onInviteAgent?(agent: CollaborationOwnedAgent): void
   onManage(agent: CollaborationOwnedAgent): void
   onDelete(id: string): void
@@ -274,7 +279,10 @@ export function AgentProfileLayout({
   )
 }
 
-export function AgentProfile(props: AgentProps & { onBack(): void }) {
+export function AgentProfile(
+  props: AgentProps & { locale: keyof typeof agentEditorMessages; onBack(): void }
+) {
+  const connections = useContext(AgentMcpConnections)
   const { item, copy, messages, onBack } = props
   const { agent, name, workspaces, permissions } = item
   const access =
@@ -303,7 +311,24 @@ export function AgentProfile(props: AgentProps & { onBack(): void }) {
       parentTitle={messages.agents}
       backLabel={copy.backToAgents}
       onBack={onBack}
-      footer={<ManagementActions {...props} />}
+      footer={
+        <>
+          {permissions.delegate && agent.team_id && props.actions.agentInstances && (
+            <AgentInstancePanel
+              key={agent.team_id}
+              team={agent.team_id}
+              api={props.actions.agentInstances}
+              copy={copy.instance}
+              onContact={
+                props.actions.onDelegateAgent
+                  ? id => props.actions.onDelegateAgent?.(agent, id)
+                  : undefined
+              }
+            />
+          )}
+          <ManagementActions {...props} />
+        </>
+      }
     >
       <div>
         <dt>{copy.category}</dt>
@@ -337,6 +362,38 @@ export function AgentProfile(props: AgentProps & { onBack(): void }) {
             ) : null}
             {permissions.shared && (agent.hasFixedDevice || agent.hasFixedModel) && (
               <p>{copy.personalOnly}</p>
+            )}
+          </dd>
+        </div>
+      )}
+      {permissions.shared && permissions.delegate && connections && (
+        <div>
+          <dt>{copy.personalApps}</dt>
+          <dd>
+            <p>{copy.personalAppsHint}</p>
+            {agent.connectorSlugs?.length ? (
+              <CollapsibleRoot key={agent.id}>
+                <CollapsibleTrigger data-testid="collaboration-agent-personal-apps">
+                  {copy.manageApps}
+                </CollapsibleTrigger>
+                <CollapsiblePanel keepMounted={false} className="space-y-3">
+                  <SharedMcpConnections
+                    adapter={connections}
+                    slugs={agent.connectorSlugs}
+                    labels={agentEditorMessages[props.locale].mcp}
+                  />
+                </CollapsiblePanel>
+              </CollapsibleRoot>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="collaboration-agent-personal-apps"
+                onClick={connections.manage}
+              >
+                {copy.manageApps}
+              </Button>
             )}
           </dd>
         </div>

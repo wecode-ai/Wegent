@@ -1,0 +1,68 @@
+[
+  {
+    "slug": "ap-math",
+    "name": "Math",
+    "description": "Calculate a sum, difference or product locally.",
+    "piece": "math-helper",
+    "tools": ["addition_math", "subtraction_math", "multiplication_math"],
+    "keywords": ["math", "arithmetic"]
+  },
+  {
+    "slug": "ap-github",
+    "name": "GitHub",
+    "description": "Read a repository, issue or pull request on GitHub.com.",
+    "piece": "github",
+    "tools": ["get_repository", "get_issue_ai", "get_pull_request"],
+    "keywords": ["github"],
+    "fields": [{ "key": "token", "label": "GitHub personal access token", "secret": true }]
+  },
+  {
+    "slug": "ap-gitlab",
+    "name": "GitLab",
+    "description": "Read a user profile, issue or merge request on GitLab.com.",
+    "piece": "gitlab",
+    "tools": ["get_current_user", "get_issue", "get_merge_request"],
+    "keywords": ["gitlab"],
+    "fields": [{ "key": "token", "label": "GitLab access token", "secret": true }]
+  },
+  {
+    "slug": "ap-slack",
+    "name": "Slack",
+    "description": "Read channel details in Slack.",
+    "piece": "slack",
+    "tools": ["slack_get_channel_info"],
+    "keywords": ["slack"],
+    "fields": [{ "key": "token", "label": "Slack bot token", "secret": true }]
+  },
+  {
+    "slug": "ap-notion",
+    "name": "Notion",
+    "description": "Read properties of a Notion page.",
+    "piece": "notion",
+    "tools": ["notion_get_page"],
+    "keywords": ["notion"],
+    "fields": [{ "key": "token", "label": "Notion integration token", "secret": true }]
+  },
+  {
+    "slug": "ap-jira",
+    "name": "Jira Cloud",
+    "description": "Read a Jira Cloud issue by ID or key.",
+    "piece": "jira-cloud",
+    "tools": ["fetch_issue"],
+    "keywords": ["jira"],
+    "fields": [
+      { "key": "instanceUrl", "label": "Site URL (https://example.atlassian.net)", "secret": false },
+      { "key": "email", "label": "Atlassian email", "secret": false },
+      { "key": "apiToken", "label": "Jira Cloud API token", "secret": true }
+    ]
+  },
+  {
+    "slug": "ap-sheets",
+    "name": "Google Sheets",
+    "description": "Read spreadsheet and worksheet metadata.",
+    "piece": "google-sheets",
+    "tools": ["sheets_get_spreadsheet"],
+    "keywords": ["google sheets"],
+    "fields": [{ "key": "token", "label": "Google OAuth access token", "secret": true }]
+  }
+]

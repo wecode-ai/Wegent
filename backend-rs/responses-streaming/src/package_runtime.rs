@@ -7,7 +7,10 @@ const RUNTIME_PATH: &str = "/_runtime/chat-shell";
 const IMAGE_PATH: &str = "/v1/image-execution";
 
 pub fn base_url() -> String {
-    let origin = wegent_backend_config::env_or_dotenv("WEGENT_PYTHON_UPSTREAM_URL")
+    // Only the frozen service mounts the private image and package runtimes
+    // when the knowledge backend is deployed separately.
+    let origin = wegent_backend_config::env_or_dotenv("LEGACY_BACKEND_URL")
+        .or_else(|| wegent_backend_config::env_or_dotenv("WEGENT_PYTHON_UPSTREAM_URL"))
         .unwrap_or_else(|| wegent_backend_config::DEFAULT_PYTHON_UPSTREAM.to_owned());
     format!("{}{RUNTIME_PATH}", origin.trim_end_matches('/'))
 }

@@ -11,6 +11,7 @@ import type {
   ChangeRequestState,
   EnvironmentInfo,
 } from '@/types/environment'
+import { environmentReadError } from '@/lib/environment-read-error'
 import type { WorkspaceTarget } from '@/types/workspace-files'
 import {
   configuredWorkspacePath,
@@ -36,8 +37,8 @@ interface GitRemoteParts {
 }
 
 const EMPTY_ENVIRONMENT_INFO: EnvironmentInfo = {
-  additions: '+0',
-  deletions: '-0',
+  additions: '',
+  deletions: '',
   executionTarget: 'local',
 }
 const INVALID_BRANCH_CHARACTERS = new Set([' ', '~', '^', ':', '?', '*', '[', '\\', ']'])
@@ -514,29 +515,6 @@ export function buildPullRequestUrl(remoteUrl: string, branchName: string): stri
   return undefined
 }
 
-export async function workspaceHasUncommittedChanges(
-  api: DeviceCommandApi,
-  deviceId: string,
-  path: string
-): Promise<boolean> {
-  const porcelain = await runGitCommand(api, deviceId, 'git_status_porcelain', path, {
-    maxOutputBytes: 64 * 1024,
-  })
-  return porcelain.length > 0
-}
-
-export async function removeGitWorktree(
-  api: DeviceCommandApi,
-  deviceId: string,
-  path: string
-): Promise<void> {
-  await runGitCommand(api, deviceId, 'git_worktree_remove', path, {
-    args: [path, path],
-    timeoutSeconds: 30,
-    maxOutputBytes: 8192,
-  })
-}
-
 export async function resolveGitPushRemoteUrl(
   api: DeviceCommandApi,
   deviceId: string,
@@ -557,6 +535,8 @@ export async function resolveGitPushRemoteUrl(
   if (!remote?.host || !remote.repoPath) throw new Error('git_push_remote_unavailable')
   return `https://${remote.host}/${remote.repoPath}`
 }
+
+class GitCommandError extends Error {}
 
 async function runGitCommand(
   api: DeviceCommandApi,
@@ -585,8 +565,9 @@ async function runGitCommand(
 
   const response = await api.executeCommand(deviceId, request)
 
+  if (response.timed_out) throw new DOMException(response.error || commandKey, 'TimeoutError')
   if (!response.success || (response.exit_code != null && response.exit_code !== 0)) {
-    throw new Error(
+    throw new GitCommandError(
       [response.error, response.stderr].filter(Boolean).join('\n') || `${commandKey} failed`
     )
   }
@@ -609,24 +590,20 @@ async function probeGitRepository(
     max_output_bytes: 4096,
   })
 
+  if (response.timed_out) throw new DOMException(response.error, 'TimeoutError')
   return response.success && outputAsString(response.stdout).trim() === 'true'
 }
 
-async function loadBranchDiffShortStat(
-  api: DeviceCommandApi,
-  deviceId: string,
-  path: string,
-  taskId?: string
-): Promise<string | null> {
-  // Compare the current branch with its merge base to the primary branch.
-  // This includes committed branch changes as well as tracked worktree changes.
+async function loadDiffStats(read: (command: string) => Promise<string>) {
   try {
-    return await runGitCommand(api, deviceId, 'git_branch_diff_shortstat', path, { taskId })
-  } catch {
-    // No diff base could be resolved, most commonly because HEAD does not
-    // exist yet (a repository without commits). Callers use this to decide
-    // whether the pending porcelain file count is a valid substitute.
-    return null
+    return parseGitShortStat(await read('git_branch_diff_shortstat'))
+  } catch (error) {
+    // Only a completed Git command can indicate a missing comparison base.
+    if (!(error instanceof GitCommandError)) throw error
+    const porcelain = await read('git_status_porcelain')
+    const lines = porcelain.split('\n').filter(line => line.trim().length > 0)
+    if (porcelainHasTrackedChanges(lines)) throw error
+    return { additions: '+' + lines.length, deletions: '-0' }
   }
 }
 
@@ -687,88 +664,70 @@ async function loadProjectEnvironmentUncached(
     return baseInfo
   }
 
-  let deviceId: string
-  let path: string
-  let taskId: string | undefined
+  let context: Awaited<ReturnType<typeof commandContext>>
   try {
-    const context = await traceEnvironmentOperation(diagnostics, 'workspace_context', () =>
+    context = await traceEnvironmentOperation(diagnostics, 'workspace_context', () =>
       commandContext(api, project, target)
     )
-    deviceId = context.deviceId
-    path = context.path
-    taskId = context.taskId
-    logEnvironmentLoad(diagnostics, 'workspace_ready', { deviceId, path })
   } catch (error) {
-    return {
-      ...baseInfo,
-      error: error instanceof Error ? error.message : 'Failed to load environment info',
-    }
+    return { ...baseInfo, error: environmentReadError('workspace', error) }
   }
 
-  const environmentWorkspaceInfo = {
-    ...baseInfo,
-    deviceId,
-    workspacePath: path,
-  }
+  const { deviceId, path, taskId } = context
+  logEnvironmentLoad(diagnostics, 'workspace_ready', { deviceId, path })
+  const workspace = { ...baseInfo, deviceId, workspacePath: path }
+  const read = (command: string) =>
+    traceEnvironmentOperation(diagnostics, command, () =>
+      runGitCommand(api, deviceId, command, path, { taskId })
+    )
 
   try {
-    const branchNamePromise = traceEnvironmentOperation(diagnostics, 'git_branch', () =>
-      runGitCommand(api, deviceId, 'git_branch', path, { taskId })
-    )
-    const diffPromise = traceEnvironmentOperation(diagnostics, 'git_diff', () =>
-      loadBranchDiffShortStat(api, deviceId, path, taskId)
-    ).then(async shortStat => {
-      // A successful shortstat includes only tracked changes. Inspect pending
-      // files only when shortstat is unavailable, such as before the first commit.
-      if (shortStat !== null) return parseGitShortStat(shortStat)
-
-      const porcelain = await traceEnvironmentOperation(diagnostics, 'git_status', () =>
-        runGitCommand(api, deviceId, 'git_status_porcelain', path, { taskId })
-      ).catch(() => '')
-      const lines = porcelain.split('\n').filter(line => line.trim().length > 0)
-      const additions = porcelainHasTrackedChanges(lines) ? 0 : lines.length
-      return { additions: `+${additions}`, deletions: '-0' }
-    })
-    const remoteUrlPromise = traceEnvironmentOperation(diagnostics, 'git_remote', () =>
-      runGitCommand(api, deviceId, 'git_remote_url', path, { taskId })
-    ).catch(() => '')
-    const branchInfoPromise = Promise.all([branchNamePromise, remoteUrlPromise]).then(
-      ([branchName, remoteUrl]) => {
-        const remote = parseGitRemote(remoteUrl)
-        const branchInfo: EnvironmentInfo = {
-          ...environmentWorkspaceInfo,
-          additions: '',
-          deletions: '',
-          isGitRepository: true,
-          branchName,
-          remoteUrl: remote ? `https://${remote.host}/${remote.repoPath}` : undefined,
-          createPullRequestUrl: buildPullRequestUrl(remoteUrl, branchName),
-        }
-        logEnvironmentLoad(diagnostics, 'branch_published', { branchName })
-        onPartialInfo?.(branchInfo)
-        return branchInfo
-      }
-    )
-    const [branchInfo, diff] = await Promise.all([branchInfoPromise, diffPromise])
-
-    logEnvironmentLoad(diagnostics, 'completed', { branchName: branchInfo.branchName })
-    return { ...branchInfo, ...diff }
+    const info = await readGitSummary(workspace, read, onPartialInfo)
+    logEnvironmentLoad(diagnostics, 'completed', { branchName: info.branchName })
+    return info
   } catch (error) {
-    const isGitRepository = await probeGitRepository(api, deviceId, path, taskId).catch(
-      () => undefined
-    )
-    if (isGitRepository === false) {
-      return {
-        ...environmentWorkspaceInfo,
-        isGitRepository: false,
-      }
+    if (error instanceof GitCommandError) {
+      const isRepository = await probeGitRepository(api, deviceId, path, taskId).catch(
+        () => undefined
+      )
+      if (isRepository === false) return { ...workspace, isGitRepository: false }
     }
-
-    return {
-      ...environmentWorkspaceInfo,
-      error: error instanceof Error ? error.message : 'Failed to load environment info',
-    }
+    return { ...workspace, error: environmentReadError('git', error) }
   }
+}
+
+async function readGitSummary(
+  workspace: EnvironmentInfo,
+  read: (command: string) => Promise<string>,
+  onPartialInfo?: (info: EnvironmentInfo) => void
+): Promise<EnvironmentInfo> {
+  let info = workspace
+  const reads = [
+    read('git_branch').then(branchName => ({ branchName, isGitRepository: true })),
+    loadDiffStats(read).catch(error => ({ error: environmentReadError('changes', error) })),
+    read('git_remote_url').then(
+      url => {
+        const parts = parseGitRemote(url)
+        return { remoteUrl: parts ? `https://${parts.host}/${parts.repoPath}` : undefined }
+      },
+      () => ({ remoteUrl: undefined })
+    ),
+  ]
+  // Publish each available result after Git confirms the branch. If that read fails,
+  // late optional reads can never publish over the error or a non-repository result.
+  let remaining = reads.length
+  await Promise.all(
+    reads.map(async pending => {
+      const fields = await pending
+      info = { ...info, ...fields }
+      if (info.remoteUrl && info.branchName && !info.createPullRequestUrl) {
+        info.createPullRequestUrl = buildPullRequestUrl(info.remoteUrl, info.branchName)
+      }
+      remaining -= 1
+      if (remaining && info.isGitRepository) onPartialInfo?.(info)
+    })
+  )
+  return info
 }
 
 export async function loadProjectEnvironment(

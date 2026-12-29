@@ -373,6 +373,7 @@ export interface TaskDetail {
   team: Team
   workbench?: WorkbenchData | null
   model_id?: string | null // Model name used for this task
+  force_override_bot_model_type?: string | null // Recorded model type when overridden
   is_group_chat?: boolean // Whether this task is a group chat
   is_group_owner?: boolean // Whether current user is the group owner
   member_count?: number // Number of active members in the group
@@ -529,11 +530,6 @@ export interface GitBranch {
 }
 
 // Common API Response Types
-export interface APIError {
-  message: string
-  detail?: string
-}
-
 export interface SuccessMessage {
   message: string
 }
@@ -614,44 +610,9 @@ export interface InteractiveFormAnswerPayload {
   message?: string
 }
 
-export interface AskUserAnswer {
-  tool_use_id: string
-  /** Single-question answer */
-  answer?: string | string[]
-  /** Multi-question answers: {question_id: value_or_list} */
-  answers?: Record<string, string | string[]>
-}
-
 export interface FinalPromptData {
   type: 'final_prompt'
   final_prompt: string
-}
-
-// Dify Types
-export interface DifyApp {
-  id: string
-  name: string
-  mode: 'chat' | 'workflow' | 'agent' | 'chatflow'
-  icon: string
-  icon_background: string
-}
-
-export interface DifyBotPrompt {
-  difyAppId?: string
-  params?: Record<string, unknown>
-}
-
-export interface DifyParameterField {
-  variable: string
-  label: string
-  type: 'text-input' | 'select' | 'paragraph'
-  required?: boolean
-  default?: string
-  options?: Array<{ label: string; value: string }>
-}
-
-export interface DifyParametersSchema {
-  user_input_form: DifyParameterField[]
 }
 
 // Attachment Types
@@ -679,14 +640,6 @@ export interface Attachment {
   truncation_info?: TruncationInfo | null
   cover_url?: string | null
   local_preview_url?: string
-}
-
-export interface AttachmentUploadState {
-  file: File | null
-  attachment: Attachment | null
-  isUploading: boolean
-  uploadProgress: number
-  error: string | null
 }
 
 export interface MultiAttachmentUploadState {
@@ -860,22 +813,7 @@ export interface DefaultTeamsResponse {
   task: DefaultTeamConfig | null
 }
 
-export interface SystemConfigResponse {
-  version: number
-  teams: number[]
-}
-
-export interface SystemConfigUpdate {
-  teams: number[]
-}
-
 // Knowledge Base / RAG Types
-export interface KnowledgeBaseRef {
-  knowledge_id: number // Knowledge base ID (database ID)
-  retriever_name: string
-  retriever_namespace: string
-}
-
 // Import KnowledgeBase types from knowledge.ts to avoid duplication
 export type {
   KnowledgeBase,

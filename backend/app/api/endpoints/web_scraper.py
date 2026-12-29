@@ -7,7 +7,7 @@
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -16,11 +16,8 @@ from app.core.security import get_current_user
 from app.models.user import User
 from app.schemas.knowledge import (
     KnowledgeDocumentResponse,
-    WebScrapeRequest,
-    WebScrapeResponse,
 )
 from app.services.knowledge.orchestrator import knowledge_orchestrator
-from app.services.web_scraper import get_web_scraper_service
 
 logger = logging.getLogger(__name__)
 

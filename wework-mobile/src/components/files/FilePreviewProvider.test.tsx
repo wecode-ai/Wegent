@@ -3,18 +3,32 @@ import React, { useEffect } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { Linking } from 'react-native'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resolveVisualizationPath } from '../../../../packages/chat-core/src/inline-visualization'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { LoadedMobileFile, MobileFileRequest } from '@/types/files'
+import { isPreviewLinkAllowed, previewFileLink } from '../../../preview/protocol'
 import { FilePreviewProvider } from './FilePreviewProvider'
 import { useMobileFilePreview, type MobileFilePreviewActions } from './FilePreviewContext'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-const store = vi.hoisted(() => ({ dispose: vi.fn(), invalidate: vi.fn(), retain: vi.fn() }))
+const store = vi.hoisted(() => ({
+  acquire: vi.fn(),
+  dispose: vi.fn(),
+  invalidate: vi.fn(),
+  retain: vi.fn(),
+  cachedUri: vi.fn(),
+  subscribeCached: vi.fn(() => () => {}),
+  acquireCached: vi.fn(),
+}))
 vi.mock('@/services/mobileFileStore', () => ({
   MobileFileStore: class {
+    acquire = store.acquire
     dispose = store.dispose
     invalidate = store.invalidate
     retain = store.retain
+    cachedUri = store.cachedUri
+    subscribeCached = store.subscribeCached
+    acquireCached = store.acquireCached
   },
 }))
 vi.mock('./FileBrowserModal', () => ({ FileBrowserModal: 'FileBrowserModal' }))
@@ -45,7 +59,10 @@ describe('FilePreviewProvider', () => {
   let actions: MobileFilePreviewActions
   const mounted = vi.fn()
   const unmounted = vi.fn()
-  let api: { listWorkspaceDirectory: ReturnType<typeof vi.fn> }
+  let api: {
+    listWorkspaceDirectory: ReturnType<typeof vi.fn>
+    resolveFileDeviceId: ReturnType<typeof vi.fn>
+  }
   function Chat() {
     actions = useMobileFilePreview()!
     useEffect(() => {
@@ -56,12 +73,18 @@ describe('FilePreviewProvider', () => {
     }, [])
     return <>{'Chat remains mounted'}</>
   }
+  let revoke: (ids: ReadonlySet<string>) => void
+  const subscribeRevocations = (listener: typeof revoke) => {
+    revoke = listener
+    return () => {}
+  }
   function tree(owner: typeof target | null = target, backendSession = 'account-a') {
     return (
       <FilePreviewProvider
         api={api as unknown as RuntimeApi}
         apiBaseUrl="https://api.example.com/api"
         target={owner}
+        subscribeRevocations={subscribeRevocations}
         backendSession={backendSession}
       >
         <Chat />
@@ -71,7 +94,10 @@ describe('FilePreviewProvider', () => {
   const modal = () => renderer.root.findByType('FileBrowserModal' as never)
   beforeEach(async () => {
     vi.clearAllMocks()
-    api = { listWorkspaceDirectory: vi.fn().mockResolvedValue({ path: '/repo', entries: [] }) }
+    api = {
+      listWorkspaceDirectory: vi.fn().mockResolvedValue({ path: '/repo', entries: [] }),
+      resolveFileDeviceId: vi.fn().mockImplementation((id: string) => id),
+    }
     await act(() => {
       renderer = create(tree())
     })
@@ -80,13 +106,114 @@ describe('FilePreviewProvider', () => {
     await act(() => renderer.unmount())
   })
 
-  it('keeps workspace actions stable across equivalent work-list snapshots', async () => {
+  it('keeps workspace actions stable across equivalent work-list snapshots and file loads', async () => {
     const initial = actions
+    const initialAcquireImage = actions.acquireImage
     await act(() => renderer.update(tree({ ...target })))
     expect(actions).toBe(initial)
+    await act(() => actions.openFile(request))
+    await act(() => modal().props.onLoaded(request, document))
+    expect(actions).toBe(initial)
+    expect(actions.acquireImage).toBe(initialAcquireImage)
     await act(() => renderer.update(tree({ ...target, taskId: 'another-task' })))
     expect(actions).not.toBe(initial)
     expect(actions.target?.taskId).toBe('another-task')
+  })
+
+  it('shares the scoped image request between the inline preview and full screen without listing files', async () => {
+    const attachment = {
+      id: 1,
+      filename: 'generated.png',
+      file_size: 3,
+      mime_type: 'image/png',
+      file_extension: '.png',
+      status: 'ready' as const,
+      created_at: '',
+      workspace_file: {
+        device_id: 'electron-a',
+        workspace_path: '/repo',
+        path: 'outputs/generated-images/icon.png',
+      },
+    }
+    api.resolveFileDeviceId.mockReturnValue(target.deviceId)
+    store.acquire.mockResolvedValueOnce({
+      document: { mimeType: 'image/png', size: 3 },
+      release: vi.fn(),
+    })
+    const [lease, timeline, markdown] = await Promise.all([
+      actions.acquireImage(attachment, new AbortController().signal),
+      actions.acquireAttachmentImage!(attachment, new AbortController().signal),
+      actions.acquireImage(attachment.workspace_file.path, new AbortController().signal),
+    ])
+    expect(api.resolveFileDeviceId).toHaveBeenCalledWith('electron-a', target.deviceId)
+    const scoped = { kind: 'workspace', target, path: '/repo/outputs/generated-images/icon.png' }
+    expect(store.acquire).toHaveBeenCalledExactlyOnceWith(
+      scoped,
+      expect.objectContaining({ complete: true })
+    )
+    await act(() => actions.openAttachment(attachment))
+    expect(modal().props.location.request).toEqual(scoped)
+    expect(api.listWorkspaceDirectory).not.toHaveBeenCalled()
+    lease.release()
+    timeline.release()
+    markdown.release()
+
+    const phoneFile = {
+      ...attachment,
+      workspace_file: { ...attachment.workspace_file, device_id: 'mobile-local:phone:stable' },
+    }
+    expect(actions.isAttachmentPreviewable?.(phoneFile)).toBe(false)
+    expect(actions.cachedAttachmentUri?.(phoneFile)).toBeNull()
+    expect(store.cachedUri).not.toHaveBeenCalled()
+    await expect(actions.acquireImage(phoneFile, new AbortController().signal)).rejects.toThrow(
+      '当前会话不能访问手机本地文件'
+    )
+    await act(() => actions.openAttachment(phoneFile))
+    expect(showErrorAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '当前会话不能访问手机本地文件' }),
+      { title: '无法打开文件' }
+    )
+    expect(modal().props.location.request).toEqual(scoped)
+    expect(store.acquire).toHaveBeenCalledOnce()
+  })
+
+  it('pins visualization reads to the selected task without listing directories or reopening across accounts', async () => {
+    const part = { kind: 'visualization' as const, file: 'chart.html', title: 'Chart' }
+    const change = {
+      path: 'outputs/chart.html',
+      change_type: 'created' as const,
+      additions: 1,
+      deletions: 0,
+      binary: false,
+    }
+    const source = {
+      version: 1 as const,
+      status: 'active' as const,
+      device_id: target.deviceId,
+      workspace_path: target.path,
+      artifact_id: 'turn-file-changes/turn-1',
+      file_count: 1,
+      additions: 1,
+      deletions: 0,
+      files: [change],
+    }
+    expect(
+      resolveVisualizationPath(part.file, {
+        ...source,
+        files: [change, { ...change, path: 'other/chart.html' }],
+      })
+    ).toBeNull()
+    const path = resolveVisualizationPath(part.file, source)!
+    expect(path).toBe('/repo/outputs/chart.html')
+    const pool = actions.visualizationResource
+    const resource = pool(path)
+    const location = { ...part, path, target, resource }
+    await act(() => actions.openVisualization(location))
+    expect(modal().props.location).toBe(location)
+    expect(api.listWorkspaceDirectory).not.toHaveBeenCalled()
+    await act(() => renderer.update(tree(target, 'account-b')))
+    expect(actions.visualizationResource).not.toBe(pool)
+    expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(0)
   })
 
   it('opens files over the mounted chat, supports stack back/close, and retains recent read position', async () => {
@@ -105,6 +232,27 @@ describe('FilePreviewProvider', () => {
     expect(store.dispose).not.toHaveBeenCalled()
     await act(() => actions.openFile(request))
     expect(modal().props.recent[0]).toMatchObject({ request, position: 124 })
+  })
+
+  it('closes revoked desktop files and drops late preview callbacks while keeping other devices', async () => {
+    const other = { ...request, target: { ...target, deviceId: 'other' } }
+    await act(() => actions.openFile(other))
+    await act(() => modal().props.onLoaded(other, document))
+    await act(() => actions.openFile(request))
+    await act(() => modal().props.onLoaded(request, document))
+    const late = modal().props.onLoaded
+    await act(() => revoke(new Set([target.deviceId])))
+    expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(0)
+    const retain = store.retain.mock.calls[0][0]
+    expect(retain({ kind: 'attachment', attachment: { id: -1 }, deviceId: target.deviceId })).toBe(
+      false
+    )
+    expect(retain(other)).toBe(true)
+    await act(() => late(request, document))
+    await act(() => actions.openFile(other))
+    expect(
+      modal().props.recent.map((item: { request: MobileFileRequest }) => item.request)
+    ).toEqual([other])
   })
 
   it('removes the old Backend preview and history on same-host account changes while preserving phone files', async () => {
@@ -199,6 +347,19 @@ describe('FilePreviewProvider', () => {
     expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(0)
   })
 
+  it('only cancels pending link resolution on the revoked device', async () => {
+    for (const id of [target.deviceId, 'other']) {
+      const listing = Promise.withResolvers<{ entries: [] }>()
+      api.listWorkspaceDirectory.mockReturnValueOnce(listing.promise)
+      await act(() => actions.openLink('readme.md'))
+      await act(() => revoke(new Set([id])))
+      await act(async () => listing.resolve({ entries: [] }))
+      expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(
+        id === target.deviceId ? 0 : 1
+      )
+    }
+  })
+
   it('does not open a pending file from a previous selected device', async () => {
     let resolve!: (value: { entries: [] }) => void
     api.listWorkspaceDirectory.mockReturnValueOnce(
@@ -214,7 +375,37 @@ describe('FilePreviewProvider', () => {
     expect(modal().props.location.target.deviceId).toBe('device-b')
   })
 
+  it('keeps literal hashes in file browser paths and decoded preview links', async () => {
+    await act(() => actions.openBrowser())
+    await act(() => modal().props.onLink('src/name#L5', target))
+    expect(modal().props.location.request).toMatchObject({ target, path: '/repo/src/name#L5' })
+    const rootLink = previewFileLink('README.md', { lineStart: 12 })
+    expect(isPreviewLinkAllowed(rootLink)).toBe(true)
+    await act(() => modal().props.onLink(rootLink, target))
+    expect(modal().props.location.request).toMatchObject({
+      target,
+      path: '/repo/README.md',
+      lineStart: 12,
+    })
+    const link = previewFileLink('src/name#L5', { lineStart: 2, lineEnd: 4 })
+    expect(isPreviewLinkAllowed(link)).toBe(true)
+    await act(() => modal().props.onLink(link, target))
+    expect(modal().props.location.request).toMatchObject({
+      target,
+      path: '/repo/src/name#L5',
+      lineStart: 2,
+      lineEnd: 4,
+    })
+  })
+
   it('preserves explicit line targets without directory probing and detects directory links from the owning device', async () => {
+    await act(() => actions.openLink('./src/b%20c.ts#L12-L14'))
+    expect(modal().props.location.request).toMatchObject({
+      target,
+      path: '/repo/src/b c.ts',
+      lineStart: 12,
+      lineEnd: 14,
+    })
     await act(() => actions.openWorkspaceFile('src/a.ts:7-9'))
     expect(modal().props.location.request).toMatchObject({
       target,
@@ -266,5 +457,184 @@ describe('FilePreviewProvider', () => {
     )
     await act(() => renderer.unmount())
     expect(store.dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('qualifies workspace-scoped local_path attachments across POSIX and Windows targets while rejecting outside or traversal paths', async () => {
+    const baseAttachment = {
+      id: -1,
+      filename: 'shot.png',
+      file_size: 40,
+      mime_type: 'image/png',
+      status: 'ready' as const,
+      file_extension: '.png',
+      created_at: '2026-12-23T00:00:00Z',
+    }
+
+    // POSIX inside workspace qualifies and forwards taskId.
+    const posixInside = { ...baseAttachment, local_path: '/repo/images/shot.png' }
+    expect(actions.isAttachmentPreviewable?.(posixInside)).toBe(true)
+    await act(() => actions.openAttachment(posixInside))
+    expect(modal().props.location.request).toEqual({
+      kind: 'attachment',
+      taskId: 'task-a',
+      attachment: {
+        ...posixInside,
+        workspace_file: {
+          device_id: 'device-a',
+          workspace_path: '/repo',
+          path: '/repo/images/shot.png',
+        },
+      },
+    })
+
+    // POSIX outside workspace or with traversal segments stays unpreviewable.
+    expect(
+      actions.isAttachmentPreviewable?.({
+        ...baseAttachment,
+        local_path: '/repo-other/shot.png',
+      })
+    ).toBe(false)
+    expect(
+      actions.isAttachmentPreviewable?.({
+        ...baseAttachment,
+        local_path: '/repo/../secret/shot.png',
+      })
+    ).toBe(false)
+
+    // Windows drive workspace handles backslash separators and case differences.
+    await act(() =>
+      renderer.update(
+        tree({ deviceId: 'win-pc', path: 'C:\\Users\\Alice\\Repo', taskId: 'task-w' })
+      )
+    )
+    const winInside = { ...baseAttachment, local_path: 'c:\\users\\alice\\repo\\sub\\shot.png' }
+    expect(actions.isAttachmentPreviewable?.(winInside)).toBe(true)
+    await act(() => actions.openAttachment(winInside))
+    expect(modal().props.location.request).toEqual({
+      kind: 'attachment',
+      taskId: 'task-w',
+      attachment: {
+        ...winInside,
+        workspace_file: {
+          device_id: 'win-pc',
+          workspace_path: 'C:/Users/Alice/Repo',
+          path: 'C:/users/alice/repo/sub/shot.png',
+        },
+      },
+    })
+
+    // Windows drive root workspace (C:\) qualifies direct child files.
+    await act(() =>
+      renderer.update(tree({ deviceId: 'win-pc', path: 'C:\\', taskId: 'task-root' }))
+    )
+    const winRootFile = { ...baseAttachment, local_path: 'c:\\shot.png' }
+    expect(actions.isAttachmentPreviewable?.(winRootFile)).toBe(true)
+    await act(() => actions.openAttachment(winRootFile))
+    expect(modal().props.location.request).toMatchObject({
+      kind: 'attachment',
+      taskId: 'task-root',
+      attachment: {
+        workspace_file: {
+          device_id: 'win-pc',
+          workspace_path: 'C:/',
+          path: 'C:/shot.png',
+        },
+      },
+    })
+  })
+
+  it('routes remote desktop local attachments through deviceId and taskId when supported while rejecting traversal paths', async () => {
+    const draftAttachment = {
+      id: -1001,
+      filename: 'image.png',
+      file_size: 40,
+      mime_type: 'image/png',
+      status: 'ready' as const,
+      file_extension: '.png',
+      created_at: '2026-12-23T00:00:00Z',
+      local_path: '/Users/example/.wegent-executor/workspace/attachments/draft/1/image.png',
+    }
+    const apiWithTaskAttachment = {
+      ...api,
+      readTaskAttachmentFileChunk: vi.fn(),
+    }
+    await act(() =>
+      renderer.update(
+        <FilePreviewProvider
+          api={apiWithTaskAttachment as unknown as RuntimeApi}
+          apiBaseUrl="https://wegent.example/api"
+          target={null}
+          taskAddress={{ deviceId: 'app-device-1', taskId: 'task-standalone' }}
+        >
+          <Chat />
+        </FilePreviewProvider>
+      )
+    )
+    expect(actions.isAttachmentPreviewable?.(draftAttachment)).toBe(true)
+    await act(() => actions.openAttachment(draftAttachment))
+    expect(modal().props.location.request).toEqual({
+      kind: 'attachment',
+      attachment: draftAttachment,
+      deviceId: 'app-device-1',
+      taskId: 'task-standalone',
+    })
+    expect(
+      actions.isAttachmentPreviewable?.({
+        ...draftAttachment,
+        local_path: '/Users/example/../secret.png',
+      })
+    ).toBe(false)
+    const taskAddress = { deviceId: 'task-device', taskId: target.taskId }
+    await act(() =>
+      renderer.update(
+        <FilePreviewProvider
+          api={apiWithTaskAttachment as unknown as RuntimeApi}
+          apiBaseUrl="https://example.test/api"
+          target={{ ...target, workspaceSource: 'remote' }}
+          taskAddress={taskAddress}
+        >
+          <Chat />
+        </FilePreviewProvider>
+      )
+    )
+    await act(() => actions.openAttachment(draftAttachment))
+    expect(modal().props.location.request).toEqual({
+      kind: 'attachment',
+      attachment: draftAttachment,
+      ...taskAddress,
+    })
+    const workspaceImage = {
+      ...draftAttachment,
+      workspace_file: {
+        device_id: target.deviceId,
+        workspace_path: target.path,
+        path: '/repo/image.png',
+      },
+    }
+    await act(() => actions.openAttachment(workspaceImage))
+    expect(modal().props.location.request).toEqual({
+      kind: 'workspace',
+      target: { ...target, workspaceSource: 'remote' },
+      path: '/repo/image.png',
+    })
+    const inside = { ...draftAttachment, local_path: '/repo/image.png' }
+    await act(() =>
+      renderer.update(
+        <FilePreviewProvider
+          api={apiWithTaskAttachment as unknown as RuntimeApi}
+          apiBaseUrl="https://example.test/api"
+          target={target}
+        >
+          <Chat />
+        </FilePreviewProvider>
+      )
+    )
+    await act(() => actions.openAttachment(inside))
+    expect(modal().props.location.request).toEqual({
+      kind: 'attachment',
+      attachment: inside,
+      deviceId: target.deviceId,
+      taskId: target.taskId,
+    })
   })
 })

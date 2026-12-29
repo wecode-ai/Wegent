@@ -170,6 +170,45 @@ test('reconnects and renegotiates after the local endpoint disconnects', async (
   }
 })
 
+test(
+  'only the Owner can settle its accepted input across a Client reconnect',
+  { timeout: 5_000 },
+  async () => {
+    const fixture = await executorFixture()
+    const transport = new LocalEndpointTransport({
+      endpoint: fixture.endpoint,
+      token: fixture.token,
+      reconnectDelayMs: 10,
+    })
+    const client = new ExecutorRuntimeClient({ transport })
+    try {
+      await client.start()
+      const receipt = Promise.withResolvers()
+      const id = 'owner-send'
+      const sent = client.request('runtime.tasks.send', {}, undefined, id, {
+        submitTaskInput: () => receipt.promise,
+      })
+      const outcome = Promise.allSettled([sent])
+      fixture.broadcast({ type: 'response', id, ok: true, result: { wrongConnection: true } })
+      await client.request('executor.health')
+      const reconnected = once(client, 'ready')
+      fixture.disconnect()
+      await reconnected
+      await assert.rejects(client.request('executor.health', {}, undefined, id), {
+        code: 'duplicate_request_id',
+      })
+      receipt.resolve({ accepted: true })
+      assert.deepEqual(await outcome, [{ status: 'fulfilled', value: { accepted: true } }])
+      assert.deepEqual(await client.request('executor.health', {}, undefined, id), {
+        healthy: true,
+      })
+    } finally {
+      await client.stop()
+      await fixture.stop()
+    }
+  }
+)
+
 test('reports disconnection before negotiation as retryable readiness instead of permission denial', async () => {
   const fixture = await executorFixture()
   const transport = new LocalEndpointTransport({
@@ -183,6 +222,8 @@ test('reports disconnection before negotiation as retryable readiness instead of
     const disconnected = once(transport, 'close')
     fixture.disconnect()
     await disconnected
+    assert.throws(() => client.describe(), { code: 'runtime_not_ready' })
+    const identity = client.describe({ waitForReconnect: true })
     await assert.rejects(
       async () => client.request('executor.health'),
       error =>
@@ -190,7 +231,8 @@ test('reports disconnection before negotiation as retryable readiness instead of
         error.code === 'runtime_not_ready' &&
         error.retryable
     )
-    await waitFor(() => fixture.connectionCount() >= 2 && transport.authenticated)
+    assert.equal((await identity).device_id, 'local-device')
+    assert.ok(fixture.connectionCount() >= 2 && transport.authenticated)
     assert.deepEqual(await client.request('executor.health'), { healthy: true })
     assert.throws(() => client.request('untrusted.execute'), { code: 'method_not_allowed' })
   } finally {

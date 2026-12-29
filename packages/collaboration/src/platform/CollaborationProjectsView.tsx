@@ -3,6 +3,7 @@
 
 import { useContext, useRef, useState } from 'react'
 import {
+  Workflow,
   ChevronLeft,
   ChevronRight,
   Folder,
@@ -16,7 +17,7 @@ import { AgentSearchField } from './AgentSearchField'
 import { useProjectDirectory } from './useProjectDirectory'
 import { SearchableSelect } from '../controls/SearchableSelect'
 import { Button } from '../markdown/Button'
-import { canAssignCollaborationIssue } from '../permissions'
+import { canAccessCollaborationProjectView, canAssignCollaborationIssue } from '../permissions'
 import { ProjectWorkbenchContext } from '../project-shell/ProjectShell'
 import type { CollaborationProject, CollaborationWorkspace } from '../types'
 import { rootLocation } from './CollaborationPrimaryNavigation'
@@ -39,6 +40,7 @@ interface ProjectsViewProps {
   navigationIncomplete?: boolean
   projectsLoading?: boolean
   onOpenProject(project: CollaborationProject): void
+  onOpenAutomation?(project: CollaborationProject): void
   onCreateProject(opener: HTMLButtonElement): void
 }
 
@@ -52,6 +54,7 @@ export function CollaborationProjectsView({
   navigationIncomplete,
   projectsLoading,
   onOpenProject,
+  onOpenAutomation,
   onCreateProject,
 }: ProjectsViewProps) {
   const workbench = useContext(ProjectWorkbenchContext)
@@ -99,7 +102,7 @@ export function CollaborationProjectsView({
                 onClick={() => host.navigate(rootLocation(domain, 'templates'))}
               >
                 <LayoutTemplate aria-hidden="true" />
-                {messages.templates}
+                {labels.browseTemplates}
               </Button>
             )}
             <ProjectCreationAction
@@ -176,7 +179,7 @@ export function CollaborationProjectsView({
           tabIndex={-1}
           aria-label={messages.allProjects}
           data-testid="collaboration-projects-list"
-          className="divide-y divide-border"
+          className="@container divide-y divide-border"
         >
           {results.slice(start, start + projectsPerPage).map(project => (
             <ProjectRow
@@ -187,6 +190,7 @@ export function CollaborationProjectsView({
               messages={messages}
               locale={locale}
               onOpenProject={onOpenProject}
+              onOpenAutomation={onOpenAutomation}
             />
           ))}
         </ul>
@@ -231,7 +235,11 @@ function ProjectRow({
   messages,
   locale,
   onOpenProject,
-}: Pick<ProjectsViewProps, 'host' | 'messages' | 'locale' | 'onOpenProject'> & {
+  onOpenAutomation,
+}: Pick<
+  ProjectsViewProps,
+  'host' | 'messages' | 'locale' | 'onOpenProject' | 'onOpenAutomation'
+> & {
   project: CollaborationProject
   groupName: string
 }) {
@@ -241,7 +249,7 @@ function ProjectRow({
     <li className="group relative flex min-w-0 items-center gap-2 py-3 hover:bg-muted/50 focus-within:bg-muted/50">
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <Folder aria-hidden="true" className="ml-2 size-4 shrink-0 text-text-secondary" />
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <Button
             variant="unstyled"
             type="button"
@@ -260,6 +268,26 @@ function ProjectRow({
             </span>
           </div>
         </div>
+        {onOpenAutomation &&
+          host.canOpenProject?.(project) !== false &&
+          canAccessCollaborationProjectView(project, 'manage') && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="relative shrink-0 px-2 text-text-secondary max-md:min-w-11"
+              aria-label={collaborationMessages[locale].automaticProcessing}
+              tooltip={collaborationMessages[locale].automaticProcessing}
+              aria-description={project.name}
+              data-testid={`collaboration-projects-automation-${project.id}`}
+              onClick={() => onOpenAutomation(project)}
+            >
+              <Workflow aria-hidden="true" />
+              <span className="hidden @[48rem]:inline">
+                {collaborationMessages[locale].automaticProcessing}
+              </span>
+            </Button>
+          )}
       </div>
       <span className="hidden w-1/4 truncate text-sm text-text-secondary sm:block">
         {groupName}

@@ -1,4 +1,5 @@
 import {
+  BackgroundQueueTimeoutError,
   scheduleDshRequest,
   executorRequestPriority,
   dshRpcTimeoutMs,
@@ -13,6 +14,7 @@ import { createRequestId } from '@/lib/request-id'
 import { logModelLoading } from '@/lib/model-loading-diagnostics'
 import { deliverRuntimeTransport } from '@/e2e/runtime-transport-gates'
 import {
+  deferRuntimeDiagnostic,
   logRuntimeTaskCreateStage,
   runtimeSubscriberSources,
 } from '@/lib/runtime-create-diagnostics'
@@ -80,6 +82,14 @@ interface DshExecutorErrorBody {
 export interface DshExecutorRequestOptions {
   signal?: AbortSignal
   priority?: DshRequestPriority
+}
+
+export function isExecutorTransportFailure(cause: unknown): boolean {
+  if (cause instanceof BackgroundQueueTimeoutError) return false
+  if (!(cause instanceof DshExecutorTransportError)) return true
+  if (['request_timeout', 'request_cancelled', 'runtime_read_busy'].includes(cause.code))
+    return false
+  return cause.retryable || cause.code === 'protocol_mismatch' || /^http_\d+$/.test(cause.code)
 }
 
 export class DshExecutorTransportError extends Error {
@@ -340,7 +350,7 @@ export function subscribeDshExecutorEvents(
         } finally {
           const durationMs = e2e ? performance.now() - startedAt : 0
           if (durationMs >= 50)
-            logRuntimeTaskCreateStage('executor-slow-event-subscriber', {
+            deferRuntimeDiagnostic('executor-slow-event-subscriber', {
               event: event.event,
               sequence: event.sequence,
               durationMs,
@@ -418,10 +428,11 @@ function connectDshExecutorEventStream(
       lastEvent = event
       if (performance.now() >= deadline) break
     }
+    const eventsEndedAt = turnUpdate ? performance.now() : undefined
     if (import.meta.env.VITE_WEWORK_E2E === 'true' && lastEvent) {
       const durationMs = performance.now() - startedAt
       if (durationMs >= 50) {
-        logRuntimeTaskCreateStage('executor-slow-delivery-slice', {
+        deferRuntimeDiagnostic('executor-slow-delivery-slice', {
           durationMs,
           delivered,
           event: lastEvent.event,
@@ -430,6 +441,7 @@ function connectDshExecutorEventStream(
         })
       }
     }
+    const diagnosticsEndedAt = turnUpdate ? performance.now() : undefined
     deliveryScheduled = false
     if (head) scheduleDelivery()
     if (turnUpdate) {
@@ -442,6 +454,8 @@ function connectDshExecutorEventStream(
           ...turn,
           delivered,
           sliceStartedAt: startedAt,
+          eventsEndedAt,
+          diagnosticsEndedAt,
           sliceEndedAt,
           microtaskAt: performance.now(),
         })
@@ -522,7 +536,7 @@ function connectDshExecutorEventStream(
         }
         if (event.sequence <= cursor) continue
         if (parseDurationMs >= 50) {
-          logRuntimeTaskCreateStage('executor-slow-event-parse', {
+          deferRuntimeDiagnostic('executor-slow-event-parse', {
             event: event.event,
             sequence: event.sequence,
             durationMs: parseDurationMs,

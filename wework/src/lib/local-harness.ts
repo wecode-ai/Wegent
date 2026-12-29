@@ -34,14 +34,6 @@ export function localHarnessLabel(id: LocalHarnessId): string {
   return id
 }
 
-export function isMeaningfulLocalHarnessTitle(id: LocalHarnessId, title: string): boolean {
-  const normalized = title.trim().replace(/\s+/g, ' ')
-  if (!normalized) return false
-
-  const genericTitles = findHarnessLaunchPolicy(id)?.genericTitles ?? ['Kimi', 'Kimi Code']
-  return !genericTitles.some(generic => normalized.toLowerCase() === generic.toLowerCase())
-}
-
 export function localHarnessPluginRootFromSkillPath(skillPath: string): string | null {
   const normalized = skillPath.trim().replaceAll('\\', '/')
   const markerIndex = normalized.lastIndexOf('/skills/')

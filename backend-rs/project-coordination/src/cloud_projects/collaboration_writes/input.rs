@@ -43,6 +43,31 @@ struct Requirements {
 }
 
 #[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct TemplateIdentity {
+    name: String,
+    version: String,
+}
+
+impl TemplateIdentity {
+    fn valid(&self) -> bool {
+        // Use the collaboration template displayName and version limits.
+        !self.name.trim().is_empty()
+            && self.name.chars().count() <= 200
+            && self.version.len() <= 100
+            && self
+                .version
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && self
+                .version
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    }
+}
+
+#[derive(Deserialize, Debug)]
 pub(super) struct Input {
     pub name: Option<String>,
     description: Option<String>,
@@ -52,6 +77,7 @@ pub(super) struct Input {
     coordination_mode: Option<String>,
     stages: Option<Vec<Stage>>,
     execution_requirements: Option<Requirements>,
+    template_source: Option<TemplateIdentity>,
 }
 
 pub(super) struct Document {
@@ -61,6 +87,27 @@ pub(super) struct Document {
     pub leader: Member,
     pub members: Vec<Member>,
     pub stages: Vec<Stage>,
+    template_source: Option<TemplateIdentity>,
+}
+
+impl Document {
+    /// Snapshot validated bindings only. The leader also appears in the member list.
+    pub(super) fn capture_template_source(&mut self) {
+        let Some(source) = self.template_source.take() else {
+            return;
+        };
+        let mut responsibilities = serde_json::Map::new();
+        for member in std::iter::once(&self.leader).chain(&self.members) {
+            if member.kind == "agent" {
+                responsibilities
+                    .entry(&member.id)
+                    .or_insert_with(|| json!(member.responsibility));
+            }
+        }
+        self.payload["metadata"]["templateSource"] = json!({
+            "name":source.name, "version":source.version, "responsibilities": responsibilities
+        });
+    }
 }
 
 fn invalid(body: &Value, field: Option<&str>, kind: &str, message: &str) -> FastApiError {
@@ -148,6 +195,21 @@ impl Input {
         }
         let mut input: Self = Self::deserialize(&body)
             .map_err(|e| invalid(&body, None, "value_error", &e.to_string()))?;
+        if let Some(source) = body.get("template_source")
+            && (update
+                || !source.is_object()
+                || !input
+                    .template_source
+                    .as_ref()
+                    .is_some_and(TemplateIdentity::valid))
+        {
+            return Err(invalid(
+                &body,
+                Some("template_source"),
+                "value_error",
+                "A valid template name and version can only be supplied on creation",
+            ));
+        }
         if update
             && input.name.is_none()
             && input.description.is_none()
@@ -305,6 +367,9 @@ impl Input {
             (None, None) => Requirements::default(),
         };
         let mut metadata = json!({"name":name});
+        if let Some(source) = previous["metadata"].get("templateSource") {
+            metadata["templateSource"] = source.clone();
+        }
         let next_version = version.checked_add(1).ok_or_else(FastApiError::internal)?;
         let mut status = json!({"state":"active","version":next_version});
         let mut validate_roster = true;
@@ -342,6 +407,7 @@ impl Input {
             leader,
             members,
             stages,
+            template_source: self.template_source,
         })
     }
 }

@@ -2,6 +2,11 @@
 
 import { describe, expect, test, vi } from 'vitest'
 import {
+  openWorkspacePage,
+  openPrimaryWorkspaceView,
+  workspaceDisplayTabs,
+} from './workspaceDisplayTabs'
+import {
   closeWorkspaceTab,
   createWorkspaceTab,
   moveWorkspaceTab,
@@ -24,7 +29,37 @@ const labels = {
 }
 
 describe('workspaceTabs', () => {
-  test('uses the Applications title for the Smart apps application type', () => {
+  test('keeps the main task and a separate page when returning from the assistant', () => {
+    const route = '/runtime-tasks?deviceId=laptop&taskId=42'
+    const task = createWorkspaceTab('task', labels, {
+      id: 'primary',
+      contentRoute: route,
+      fixed: true,
+      title: 'Review',
+    })
+    const assistant = { ...task, contentRoute: '/stand-in' }
+    const copy = { ...task, id: 'copy', fixed: false }
+    const workspace = {
+      tabs: [task],
+      activeTab: task,
+      activeTabId: task.id,
+      selectTab: vi.fn(),
+      openTab: vi.fn(),
+    }
+    openWorkspacePage(workspace, route, task.title)
+    expect(workspace.openTab).toHaveBeenCalledWith('task', { contentRoute: route, title: 'Review' })
+    const current = { ...workspace, tabs: [assistant, copy], previousTaskView: task }
+    openWorkspacePage(current, route + '&focusRequest=123', task.title)
+    expect(workspace.selectTab).toHaveBeenLastCalledWith('copy')
+    openPrimaryWorkspaceView(current, 'task')
+    expect(workspace.selectTab).toHaveBeenLastCalledWith('primary', {
+      contentRoute: route,
+      title: 'Review',
+    })
+    expect(workspaceDisplayTabs(current.tabs, copy.id).tabs).toEqual([assistant, copy])
+  })
+  test('uses the registered route title independently of its hosting tab kind', () => {
+    expect(workspaceTabTitle('task', '/plugins', labels)).toBe('插件')
     expect(workspaceTabTitle('auxiliary', '/sites?app_type=smart_app', labels)).toBe('站点')
   })
 
@@ -63,6 +98,22 @@ describe('workspaceTabs', () => {
       tabId: 'board-1',
       tabTitle: '产品规划',
     })
+  })
+
+  test('keeps a rail destination when another tab opens, and replaces it after detach', () => {
+    const task = createWorkspaceTab('task', labels, { id: 'task', fixed: true })
+    const board = createWorkspaceTab('board', labels, { id: 'board', fixed: true })
+    const agent = createWorkspaceTab('agent', labels, { id: 'fixed-agent', fixed: true })
+    const pinned = createWorkspaceTab('task', labels, { id: 'pinned', fixed: true })
+    const app = createWorkspaceTab('auxiliary', labels, { id: 'app', contentRoute: '/sites' })
+    const tabs = [task, board, agent, pinned, app]
+    expect(workspaceDisplayTabs(tabs, app.id, board.id).tabs).toEqual([board, pinned, app])
+    expect(workspaceDisplayTabs([task, agent, pinned, app], app.id, board.id).tabs).toEqual([
+      task,
+      pinned,
+      app,
+    ])
+    expect(workspaceDisplayTabs(tabs, agent.id, board.id).tabs).toContain(agent)
   })
 
   test('moves tabs and selects the nearest survivor when closing the active tab', () => {

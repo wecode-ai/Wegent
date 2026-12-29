@@ -74,6 +74,7 @@ const LEGACY_ERROR_CODES: Record<string, string> = {
   'Choose an available directory in the selected local project': 'workspace_unavailable',
   'Worktrees require a Git repository': 'workspace_not_git',
   'Invalid Stand-in execution mode': 'bad_request',
+  'The primary stand-in is paused': 'primary_stand_in_paused',
   'Current Executor identity is unavailable': 'stand_in_unavailable',
   'version conflict': 'version_conflict',
   'Device offline': 'device_offline',
@@ -97,9 +98,22 @@ const TRANSPORT_ERROR_CODES: Record<string, string> = {
   http_504: 'service_unavailable',
 }
 
+function standInErrorCode(error: unknown) {
+  return error && typeof error === 'object' && 'code' in error ? error.code : undefined
+}
+
+export function isStandInDeviceOffline(error: unknown): boolean {
+  const message = getErrorMessage(error, '').replace(/^Error: /, '')
+  return (
+    standInErrorCode(error) === 'device_offline' ||
+    LEGACY_ERROR_CODES[message] === 'device_offline' ||
+    DEVICE_ERROR_CODES[message.split(':')[0]] === 'device_offline'
+  )
+}
+
 /** Upgrade actions depend on structured error codes, never translated copy. */
 export function requiresStandInUpgrade(error: unknown): boolean {
-  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+  const code = standInErrorCode(error)
   return (
     code === 'executor_update_required' ||
     (typeof code === 'string' && TRANSPORT_ERROR_CODES[code] === 'executor_update_required')
@@ -114,7 +128,7 @@ const DEVICE_ERROR_CODES: Record<string, string> = {
 }
 
 export function isStandInDeviceUnreachable(error: unknown): boolean {
-  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+  const code = standInErrorCode(error)
   const message = getErrorMessage(error, '').replace(/^Error: /, '')
   const reason = DEVICE_ERROR_CODES[message.split(':')[0]]
   return (
@@ -162,6 +176,17 @@ export function reportStandInError(operation: string, error: unknown, deviceId?:
   })
 }
 
+function findLocalizedStandInErrorKey(message: string): string | undefined {
+  for (const language of ['en', 'zh-CN']) {
+    const localized = i18n.getResource(language, 'common', 'standIn.errors')
+    if (localized) {
+      const entry = Object.entries(localized).find(([, value]) => value === message)
+      if (entry) return entry[0]
+    }
+  }
+  return undefined
+}
+
 /** Keep protocol errors in diagnostics and present localized recovery guidance. */
 export function getStandInErrorMessage(
   error: unknown,
@@ -176,7 +201,7 @@ export function getStandInErrorMessage(
     | 'load_environment_failed'
     | 'load_projects_failed' = 'failed'
 ): string {
-  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+  const code = standInErrorCode(error)
   const message = getErrorMessage(error, '').replace(/^Error: /, '')
   if (
     typeof code === 'string' &&
@@ -203,12 +228,18 @@ export function getStandInErrorMessage(
     return i18n.t('common:standIn.errors.load_timeout')
   const statusCode =
     typeof status === 'number' ? TRANSPORT_ERROR_CODES[`http_${status}`] : undefined
-  const key = knownCode(code)
-    ? code
-    : (transportCode ??
-      statusCode ??
-      DEVICE_ERROR_CODES[message.split(':')[0]] ??
-      (knownCode(message) ? message : LEGACY_ERROR_CODES[message]))
+  const specificCode =
+    LEGACY_ERROR_CODES[message] ??
+    (code === 'bad_request' ? findLocalizedStandInErrorKey(message) : undefined)
+  const key =
+    code === 'bad_request' && specificCode && specificCode !== 'bad_request'
+      ? specificCode
+      : knownCode(code)
+        ? code
+        : (transportCode ??
+          statusCode ??
+          DEVICE_ERROR_CODES[message.split(':')[0]] ??
+          (knownCode(message) ? message : specificCode))
   if (key)
     return i18n.t(
       'common:standIn.errors.' +
@@ -219,14 +250,9 @@ export function getStandInErrorMessage(
             : key)
     )
   // Already localized validation messages must survive nested UI error boundaries.
-  for (const language of ['en', 'zh-CN']) {
-    const localized = i18n.getResource(language, 'common', 'standIn.errors')
-    if (localized) {
-      const entry = Object.entries(localized).find(([, value]) => value === message)
-      if (entry)
-        return i18n.t('common:standIn.errors.' + (entry[0] === 'failed' ? fallback : entry[0]))
-    }
-  }
+  const localizedKey = findLocalizedStandInErrorKey(message)
+  if (localizedKey)
+    return i18n.t('common:standIn.errors.' + (localizedKey === 'failed' ? fallback : localizedKey))
   if (/[\u4e00-\u9fff]/.test(message)) return message
   return i18n.t('common:standIn.errors.' + fallback)
 }

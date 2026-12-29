@@ -223,6 +223,7 @@ async fn group_member_role_reads_the_namespace_when_the_cache_misses() {
 #[derive(Default)]
 struct RecordingRequestSql {
     calls: std::sync::Mutex<Vec<(crate::request_sql::RouteKey, String, usize)>>,
+    optional_read_error: Option<brz_mysql::MysqlError>,
 }
 
 impl RecordingRequestSql {
@@ -259,7 +260,10 @@ impl crate::request_sql::RequestSql for RecordingRequestSql {
             .lock()
             .unwrap()
             .push((route, sql.to_string(), arguments.len()));
-        Ok(None)
+        match self.optional_read_error.take() {
+            Some(error) => Err(error),
+            None => Ok(None),
+        }
     }
 
     async fn fetch_all_rows(
@@ -504,6 +508,26 @@ async fn bot_cache_miss_reads_through_the_request_handle() {
 }
 
 #[tokio::test]
+async fn bot_lookup_preserves_the_mysql_failure() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let store: KindCacheStore<'_, _> = KindCacheStore::sql(&mysql);
+    let mut sql = RecordingRequestSql {
+        optional_read_error: Some(brz_mysql::MysqlError::Database {
+            code: Some(1205),
+            sql_state: None,
+            message: "test lock timeout".into(),
+        }),
+        ..Default::default()
+    };
+
+    let result = store
+        .get_by_name_and_namespace_row_on(&mut sql, 1, "Bot", "default", "stage")
+        .await;
+
+    assert_eq!(result.unwrap_err().database_code(), Some(1205));
+}
+
+#[tokio::test]
 async fn background_member_uses_cache_then_escaped_text_for_missing_rows() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
     let redis = HitRedis {
@@ -570,4 +594,113 @@ async fn background_member_uses_cache_then_escaped_text_for_missing_rows() {
     let team = queries.last().unwrap();
     assert_eq!(team.args, 0);
     assert!(team.sql.ends_with("kinds.user_id = 0 AND kinds.kind = 'Team' AND kinds.namespace = 'default' AND kinds.name = 'example' AND kinds.is_active = true LIMIT 1"));
+}
+
+#[tokio::test]
+async fn named_team_resolution_batches_namespace_grants_and_loads_only_the_newest_match() {
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value::*};
+    // The second case models Team 2 disappearing before the final read.
+    // The last cases inject a namespace resolver error alongside a direct
+    // grant. Only a winning direct grant can suppress the error.
+    for (candidates, newest_live, direct) in [
+        (2_i64, 2, None),
+        (2, 1, None),
+        (100, 2, None),
+        (2, 2, Some(2)),
+        (2, 0, Some(1)),
+        (2, -1, Some(1)), // All grants disappeared before the final recheck.
+    ] {
+        let fixture = MysqlRows::start_results(move |sql| {
+            if sql.contains("AS member_role") {
+                // The newest candidate's matched namespace has insufficient access.
+                // The next two matches must be ranked by Team order, not resolver order.
+                let grant = |id: i64, role: &str| {
+                    let (kind, entity) = if direct == Some(id) {
+                        ("user", "7".to_owned())
+                    } else {
+                        // An older binding uses another spelling of namespace 2.
+                        (
+                            "namespace",
+                            if id == 1 { "02".into() } else { id.to_string() },
+                        )
+                    };
+                    vec![
+                        ("team_id", I64(id)),
+                        ("owner_id", I64(id + 1000)),
+                        ("member_id", I64(id + 100)),
+                        ("entity_type", Text(kind.into())),
+                        ("entity_id", Text(entity)),
+                        ("member_role", Text(role.to_owned())),
+                    ]
+                };
+                let mut rows = vec![grant(candidates + 1, "Viewer")];
+                rows.extend((1..=candidates).rev().map(|id| grant(id, "Reporter")));
+                return (rows[0].clone(), rows);
+            }
+            if sql.contains("resource_type = 'Namespace'") {
+                if direct.is_some() {
+                    let malformed = vec![("unexpected_column", I64(1))];
+                    return (malformed.clone(), vec![malformed]);
+                }
+                let member = |id| {
+                    vec![
+                        ("resource_members_resource_id", I64(id)),
+                        ("resource_members_entity_type", Text("user".into())),
+                        ("resource_members_entity_id", Text("7".into())),
+                    ]
+                };
+                let rows = vec![member(1), member(2), member(candidates + 1)];
+                return (rows[0].clone(), rows);
+            }
+            if sql.contains("FROM JSON_TABLE(") {
+                let team = vec![
+                    ("kinds_id", I64(newest_live)),
+                    ("kinds_user_id", I64(newest_live + 1000)),
+                    ("kinds_kind", Text("Team".into())),
+                    ("kinds_name", Text("demo".into())),
+                    ("kinds_namespace", Text("default".into())),
+                    ("kinds_json", Text("{}".into())),
+                    ("kinds_is_active", I8(1)),
+                    ("kinds_created_at", DateTime),
+                    ("kinds_updated_at", DateTime),
+                ];
+                if newest_live == 0 {
+                    let unresolved = team.iter().map(|(field, _)| (*field, Null)).collect();
+                    return (team, vec![unresolved]);
+                }
+                if newest_live == -1 {
+                    return (team, vec![]);
+                }
+                return (team.clone(), vec![team]);
+            }
+            (vec![("id", I64(0))], vec![])
+        })
+        .await;
+        let resolvers = crate::permissions::EntityResolvers::<brz_redis::RedisService>::public(
+            fixture.mysql.clone(),
+        );
+        let store = KindCacheStore::new(&fixture.mysql, None, &NOOP_ERP, &resolvers);
+        let result = store.resolve_team(7, "default", "demo").await;
+        if newest_live == -1 {
+            assert!(result.unwrap().is_none());
+            continue;
+        }
+        if newest_live == 0 {
+            assert!(matches!(
+                result,
+                Err(brz_mysql::MysqlError::ColumnNotFound(_))
+            ));
+            continue;
+        }
+        let team = result.unwrap().unwrap();
+        assert_eq!(team.kinds_id, newest_live);
+        assert_eq!(team.kinds_user_id, newest_live + 1000);
+        let reads: Vec<_> = fixture
+            .requests()
+            .into_iter()
+            .filter(|query| query.sql.starts_with("SELECT "))
+            .collect();
+        assert_eq!(reads.len(), 5, "{reads:?}");
+        assert_eq!(reads.last().unwrap().args, 4);
+    }
 }

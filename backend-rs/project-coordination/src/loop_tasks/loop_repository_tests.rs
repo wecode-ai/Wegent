@@ -128,7 +128,7 @@ async fn detail_related_read_renders_the_source_statement() {
         metadata: None,
     };
     let rows = LoopItemRepository::new(&mysql)
-        .related_task_items(&item)
+        .related_task_items(&item, false)
         .await
         .expect("captured");
     assert!(rows.is_empty());
@@ -144,7 +144,7 @@ async fn detail_related_read_renders_the_source_statement() {
     // A root issue whose stored parent is NULL renders the `IS NULL` branch.
     item.parent_id = None;
     LoopItemRepository::new(&mysql)
-        .related_task_items(&item)
+        .related_task_items(&item, false)
         .await
         .expect("captured");
     let queries = mysql.queries();
@@ -208,7 +208,7 @@ fn cloud_context_projection_carries_start_at() {
 }
 
 #[tokio::test]
-async fn assignment_history_uses_the_recorded_projection_and_hints_only_batched_reads() {
+async fn assignment_history_uses_the_recorded_projection_for_single_and_batched_reads() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
     let repository = LoopItemRepository::new(&mysql);
     let ids = ["ISSUE-1".to_owned(), "ISSUE-2".to_owned()];
@@ -233,19 +233,15 @@ async fn assignment_history_uses_the_recorded_projection_and_hints_only_batched_
         AND CASE JSON_EXTRACT(loop_items.metadata, '$.\\\"event_type\\\"') WHEN 'null' THEN NULL \
         ELSE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, '$.\\\"event_type\\\"')) END = 'assignment' \
         AND loop_items.resource_type IN ('comment') ORDER BY loop_items.created_at, loop_items.id";
-    for (query, hint, items) in [
-        (&queries[0], "", "'ISSUE-1'"),
-        (
-            &queries[1],
-            "/*+ JOIN_INDEX(loop_items ix_loop_items_loop_item_id) */ ",
-            "'ISSUE-1', 'ISSUE-2'",
-        ),
+    for (query, items) in [
+        (&queries[0], "'ISSUE-1'"),
+        (&queries[1], "'ISSUE-1', 'ISSUE-2'"),
     ] {
         assert_eq!(query.args, 0);
         assert_eq!(
             normalize(&query.sql),
             format!(
-                "SELECT {hint}{projection} FROM loop_items WHERE loop_items.loop_item_id IN ({items}) {filter}"
+                "SELECT {projection} FROM loop_items WHERE loop_items.loop_item_id IN ({items}) {filter}"
             ),
         );
     }
@@ -283,7 +279,9 @@ fn cloud_context_binds_owner_aliases_and_task_without_interpolating_values() {
     assert!(sql.contains("loop_items.deleted_at IS NULL"));
     assert!(sql.contains("loop_items.unlinked_at IS NULL"));
     assert!(sql.contains("loop_items.resource_type IN ('execution')"));
-    assert!(sql.contains("ORDER BY loop_items.linked_at DESC, loop_items.id DESC"));
+    assert!(sql.contains(
+        "ORDER BY loop_items.sort_order DESC, loop_items.linked_at DESC, loop_items.id DESC"
+    ));
     assert!(!sql.contains("task-'quoted"));
     assert!(matches!(args.as_slice(), [
         StatementArg::Int(19), StatementArg::Str(first),

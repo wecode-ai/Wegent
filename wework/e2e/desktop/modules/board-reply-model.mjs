@@ -546,6 +546,14 @@ export function createBoardReplyModelRegression({
           [initialRun.messageId, replyRun.messageId]
         )
         const memberCloud = await verifyMemberReply(cloud, issue, rootId)
+        // The member's execute acknowledgment can precede dispatch to the owner's device
+        // and thread/resume. Keep the scenario model active through that handoff.
+        await waitForValue(
+          () => upstreamModels.has(MEMBER_REPLY),
+          Boolean,
+          'The member reply did not reach the configured model on the owner’s task',
+          20_000
+        )
         const [memberRun] = await readPersistedExecutions(
           memberCloud,
           issue.id,

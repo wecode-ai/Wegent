@@ -335,6 +335,7 @@ export function createDesktopScenario({
           createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
         )
       }
+      if (await remoteControlAuth.handleMobileModel(body, response, reply)) return true
       if (
         await reverseRecovery.handleModel(
           body,
@@ -962,7 +963,10 @@ export function createDesktopScenario({
                   attempt: branch.attempt,
                 }),
               async waitForOwnerReplies(replies) {
-                await until(
+                // Each result requires a separate remote turn. Read the Cloud transcript
+                // only after the owner has received both results.
+                await reverseRecovery.waitForOwnerResults(modelResponseTimeoutMs)
+                const history = await until(
                   () => cloudRpc('runtime.tasks.transcript', { taskId: parent, limit: 30 }),
                   ({ messages }) =>
                     replies.every(text =>
@@ -973,9 +977,10 @@ export function createDesktopScenario({
                           entry.content === text
                       )
                     ),
-                  modelResponseTimeoutMs,
+                  uiTimeoutMs,
                   'The original Cloud owner must persist the review and rework replies'
                 )
+                assert.equal(history.taskId, parent)
               },
             })
             await writeFile(

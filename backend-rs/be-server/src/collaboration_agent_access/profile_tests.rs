@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::AppState;
 use crate::collaboration_agent_access::tests::{patch, session};
 use serde_json::json;
 
@@ -27,13 +28,13 @@ fn profile_validates_character_limits_and_rejects_private_settings() {
 }
 
 async fn read(state: &AppState, actor: &str) -> Result<Profile, StatusCode> {
-    read_profile(state, session(state, actor).await, 3001)
+    read_profile(&state.mysql, session(state, actor).await, 3001)
         .await
         .map_err(|e| e.status())
 }
 
 async fn save(state: &AppState, actor: &str, profile: Profile) -> StatusCode {
-    match update_profile(state, session(state, actor).await, 3001, profile).await {
+    match update_profile(&state.mysql, session(state, actor).await, 3001, profile).await {
         Ok(response) => response.status(),
         Err(error) => error.status(),
     }

@@ -30,6 +30,7 @@ import { verifyProjectFieldFocus } from '../modules/project-create-focus-indicat
 import { waitForBoardValue } from '../modules/collaboration-board-flows.mjs'
 import { verifyIssueCreator } from '../modules/collaboration-issue-detail-ui.mjs'
 import {
+  selectHomeStatus,
   verifyPersonalHomeComposerToggle,
   verifyPersonalHomeStickyToolbar,
 } from '../modules/collaboration-personal-home.mjs'
@@ -47,6 +48,7 @@ export function createDesktopScenario({
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
   resultDir,
+  verifyPublishedAgent,
 }) {
   let deviceEnvironment
   let cloud,
@@ -59,6 +61,7 @@ export function createDesktopScenario({
     issue,
     sibling,
     homeIssue,
+    completedChild,
     homeProjectIssue,
     agent,
     group
@@ -158,6 +161,11 @@ export function createDesktopScenario({
         cloud.authToken,
         201
       )
+      completedChild = await request('/api/v1/personal-issues', 'POST', {
+        parent_id: homeIssue.id,
+        title: 'Completed sibling report',
+        status: 'completed',
+      })
       const homeDetail = await request(`/api/v1/loop-items/${homeIssue.id}`)
       assert.ok(
         Math.abs(Date.parse(homeDetail.created_at) - Date.parse(homeProjectIssue.created_at)) <
@@ -210,12 +218,31 @@ export function createDesktopScenario({
         wait,
         capture: steps.capture,
       })
+      await verifyPublishedAgent?.(control, deviceEnvironment, sharingDevice, {
+        group: actors.offers.group,
+        participant,
+      })
       await navigate(control, 'collaboration-primary-home')
-      await wait(control, `${sidebar('collaboration-primary-home')}[aria-expanded="true"]`)
-      for (const scope of ['assigned', 'created', 'participating']) {
-        await wait(control, sidebar(`collaboration-primary-issues-${scope}`), { visible: true })
-      }
+      await wait(
+        control,
+        `${sidebar('collaboration-primary-home')}[aria-current="page"]:not([aria-expanded])`
+      )
       const homeList = '[data-testid="personal-home-items-region"]'
+      for (const scope of ['assigned', 'participating', 'created']) {
+        await wait(
+          control,
+          `${homeList} [data-testid="personal-home-scope-${scope}"][aria-pressed="${scope === 'assigned'}"]`,
+          { visible: true }
+        )
+      }
+      const selectHomeScope = async scope => {
+        await click(control, `personal-home-scope-${scope}`)
+        await wait(
+          control,
+          `${homeList}[aria-busy="false"] [data-testid="personal-home-scope-${scope}"][aria-pressed="true"]`,
+          { visible: true }
+        )
+      }
       await verifyPersonalHomeComposerToggle(control, homeList)
       const activeHome = '[data-testid="personal-home-stand-in"] [role="tabpanel"]:not([inert])'
       for (const id of [
@@ -303,6 +330,21 @@ export function createDesktopScenario({
       })
       const childrenToggle = `${activeHome} [data-testid="cloud-todo-toggle-children"]`
       await openIssueSection(control, childrenToggle)
+      const progress = await request(`/api/v1/personal-issues/${homeIssue.id}/progress`, 'POST', {
+        issue_ids: [completedChild.id, child.id, child.id],
+      })
+      assert.equal(progress.requested, 2)
+      assert.equal(progress.completed, 1)
+      assert.equal(progress.unavailable, 0)
+      const doneRow = `${activeHome} [data-testid="cloud-todo-open-child-task-${completedChild.id}"]`
+      await wait(control, doneRow, { visible: true })
+      await click(control, 'issue-children-filter-incomplete')
+      await wait(control, doneRow, { visible: false })
+      await wait(control, `${activeHome} [data-testid="cloud-todo-open-child-task-${child.id}"]`, {
+        visible: true,
+      })
+      await click(control, 'issue-children-filter-incomplete')
+      await wait(control, doneRow, { visible: true })
       await click(control, `cloud-todo-open-child-task-${child.id}`)
       await wait(control, `${activeHome} [data-testid="cloud-todo-detail-content"]`, {
         text: child.title,
@@ -503,8 +545,7 @@ export function createDesktopScenario({
         participantToken
       )
       await click(control, 'independent-issue-close')
-      await navigate(control, 'collaboration-primary-issues-created')
-      await wait(control, '[data-testid="personal-issues-created"]')
+      await selectHomeScope('created')
       await wait(control, `[data-testid="independent-issue-${issue.id}"]`)
       await click(control, `independent-issue-${issue.id}`)
       await wait(control, '[data-testid="independent-issue-dialog"]', {
@@ -561,13 +602,19 @@ export function createDesktopScenario({
       await wait(control, '[data-testid="independent-issue-archive"]', { text: '恢复' })
       await click(control, 'independent-issue-actions')
       await click(control, 'independent-issue-close')
-      await click(control, 'personal-issues-archived')
+      await selectHomeStatus(control, homeList, 'archived')
       await wait(control, `[data-testid="independent-issue-${issue.id}"]`)
       await click(control, `independent-issue-${issue.id}`)
       await click(control, 'independent-issue-actions')
       await click(control, 'independent-issue-archive')
       await click(control, 'independent-issue-actions')
       await wait(control, '[data-testid="independent-issue-archive"]', { text: '归档' })
+      await click(control, 'independent-issue-actions')
+      await selectHomeStatus(control, homeList, 'open')
+      await wait(control, `${homeList} [data-testid="independent-issue-${issue.id}"]`, {
+        visible: true,
+      })
+      await click(control, 'independent-issue-actions')
       await click(control, 'independent-issue-associate')
       await chooseIssueProperty(
         control,
@@ -588,42 +635,54 @@ export function createDesktopScenario({
       await wait(control, '[data-testid="personal-home-create"][hidden]')
       await wait(control, '[data-testid="personal-home-stand-in"]')
       for (const scope of ['assigned', 'created', 'participating']) {
-        await navigate(control, `collaboration-primary-issues-${scope}`)
-        await wait(control, `[data-testid="personal-issues-${scope}"]`)
+        await selectHomeScope(scope)
+        await wait(control, `${sidebar('collaboration-primary-home')}[aria-current="page"]`)
         if (scope === 'created') {
           await wait(control, `[data-testid="personal-home-issue-${issue.id}"]`)
           await click(control, `personal-home-issue-${issue.id}`)
           await wait(
             control,
-            '[data-testid="personal-issues-detail"] [data-testid="collaboration-issue-detail"][role="region"]'
+            `${activeHome} [data-testid="collaboration-issue-detail"][role="region"]`,
+            { visible: true }
           )
-          await wait(control, '[data-testid="personal-issues-created"]', { visible: true })
+          await wait(control, homeList, { visible: true })
           await wait(control, `[data-testid="personal-home-issue-${sibling.id}"]`)
           await wait(control, `[data-testid="personal-home-issue-${issue.id}"] time[datetime]`)
           const metrics = async selector =>
             JSON.parse(await control.command('getElementMetrics', selector))[0]
-          const center = await metrics('[data-testid="personal-issues-created"]')
-          const detail = await metrics('[data-testid="personal-issues-detail"]')
+          const center = await metrics(homeList)
+          const detail = await metrics(activeHome)
           assert.ok(
             center.left + center.width <= detail.left + 1,
             'Drawer must push the list, not cover it'
           )
-          await wait(control, '[data-testid="personal-issue-detail-expand"]')
-          await click(control, 'personal-issue-detail-expand')
-          await wait(control, '[data-testid="personal-issue-detail-expand"][aria-pressed="true"]')
+          const expand = `${activeHome} [data-testid="personal-issue-detail-expand"]`
+          await control.command('clickWhenEnabled', expand, { visible: true })
+          await wait(control, expand + '[aria-pressed="true"]', { visible: true })
           await click(control, `personal-home-issue-${sibling.id}`)
-          await wait(control, '[data-testid="personal-issue-detail-expand"][aria-pressed="true"]')
+          await wait(
+            control,
+            `[data-testid="personal-home-tab-${sibling.id}"][aria-selected="true"]`
+          )
+          await wait(control, expand + '[aria-pressed="true"]', { visible: true })
           const titleBounds = await metrics(`[data-testid="cloud-todo-card-title-${sibling.id}"]`)
           assert.ok(titleBounds.width >= 90, 'Narrow card title must keep usable width')
-          const expandedDetail = await metrics('[data-testid="personal-issues-detail"]')
+          const expandedDetail = await metrics(activeHome)
           assert.ok(
             expandedDetail.width > detail.width,
             'Expanded preference must survive switching Issues'
           )
 
           await captureScreenshot(control, 'personal-issues-narrow-expanded.png')
-          await click(control, 'cloud-todo-detail-close')
-          await wait(control, '[data-testid="personal-issues-detail"]', { visible: false })
+          await control.command(
+            'clickWhenEnabled',
+            `${activeHome} [data-testid="cloud-todo-detail-close"]`,
+            { visible: true }
+          )
+          await wait(control, `[data-testid="personal-home-tab-${sibling.id}"]`, { visible: false })
+          await wait(control, `${activeHome} [data-testid="collaboration-issue-detail"]`, {
+            visible: false,
+          })
           await click(control, `personal-issues-project-${project.id}`)
           await wait(
             control,
@@ -685,11 +744,11 @@ export function createDesktopScenario({
           )
           await click(control, 'cloud-todo-detail-close')
           await wait(control, '[data-testid="collaboration-issue-detail"]', { visible: false })
-          // Opening the project leaves My work and collapses its issue links.
           const home = sidebar('collaboration-primary-home')
-          await wait(control, `${home}[aria-expanded="false"]`)
-          await navigate(control, 'collaboration-my-work-toggle')
-          await wait(control, `${home}[aria-expanded="true"]`)
+          await wait(control, `${home}:not([aria-current]):not([aria-expanded])`)
+          await wait(control, '[data-testid="personal-home-scope-assigned"]', { visible: false })
+          await navigate(control, 'collaboration-primary-home')
+          await wait(control, `${home}[aria-current="page"]`)
         }
       }
       await navigate(control, 'collaboration-primary-create-issue')

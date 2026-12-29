@@ -5,6 +5,7 @@
 use super::*;
 use crate::local::plugin_cache::{native_cache_segment, read_codex_plugin_cache};
 use crate::local::plugin_catalog::list_wegent_store_plugins;
+use crate::local::plugin_images::{read_plugin_image, ReadPluginImageRequest};
 use crate::local::plugin_import::personal_plugin_source_exists;
 
 const INSTALLED_CATALOG_TIMEOUT: Duration = Duration::from_secs(8);
@@ -62,6 +63,22 @@ impl RuntimeWorkRpcHandler {
         result
     }
 
+    pub(super) async fn read_composer_plugin_image(
+        &self,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        let request = serde_json::from_value::<ReadPluginImageRequest>(payload)
+            .map_err(|_| AppIpcError::new("bad_request", "Invalid plugin image request"))?;
+        tokio::task::spawn_blocking(move || read_plugin_image(request))
+            .await
+            .map_err(|_| {
+                AppIpcError::new("plugin_image_read_failed", "Plugin image is unavailable")
+            })?
+            .map_err(|_| {
+                AppIpcError::new("plugin_image_read_failed", "Plugin image is unavailable")
+            })
+    }
+
     fn composer_catalog_scope(&self, payload: &Value) -> Result<ComposerCatalogScope, AppIpcError> {
         if payload.get("scope").and_then(Value::as_str) == Some("workspace") {
             return workspace_catalog_scope(payload);
@@ -81,6 +98,7 @@ impl RuntimeWorkRpcHandler {
                     workspace_path: Some(task.workspace_path.clone()),
                     project_plugin_ids: task.project_plugin_ids.clone(),
                     runtime: Some(task.runtime.clone()),
+                    plugins_only: false,
                     native_commands: super::providers::native_commands_for_task(task),
                 })
             })
@@ -99,6 +117,7 @@ struct ComposerCatalogScope {
     project_plugin_ids: Vec<String>,
     runtime: Option<String>,
     native_commands: Vec<Value>,
+    plugins_only: bool,
 }
 
 fn workspace_catalog_scope(payload: &Value) -> Result<ComposerCatalogScope, AppIpcError> {
@@ -132,6 +151,7 @@ fn workspace_catalog_scope(payload: &Value) -> Result<ComposerCatalogScope, AppI
         project_plugin_ids: plugins,
         runtime,
         native_commands: Vec::new(),
+        plugins_only: bool_field(payload, "pluginsOnly").unwrap_or(false),
     })
 }
 
@@ -184,13 +204,17 @@ where
         return Ok(catalog_snapshot(scope, store, fields));
     }
 
-    let cwds: Vec<&str> = scope.workspace_path.as_deref().into_iter().collect();
-    let skills_request = request(
-        "skills/list",
-        json!({"cwds": cwds, "forceReload": force_refresh}),
-    );
-    let (skills, store) = tokio::join!(skills_request, store);
-    let skills = skills?;
+    let (skills, store) = if scope.plugins_only {
+        (json!({"data": []}), store.await)
+    } else {
+        let cwds: Vec<&str> = scope.workspace_path.as_deref().into_iter().collect();
+        let skills_request = request(
+            "skills/list",
+            json!({"cwds": cwds, "forceReload": force_refresh}),
+        );
+        let (skills, store) = tokio::join!(skills_request, store);
+        (skills?, store)
+    };
     let store = store?;
     let skill_entries = required_array(&skills, "data")?.clone();
     for entry in &skill_entries {

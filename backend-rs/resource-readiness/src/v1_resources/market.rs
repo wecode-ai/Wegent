@@ -31,6 +31,30 @@ fn leader(owner: i64, members: &Value) -> Option<Key> {
     Some((owner, ns.into(), bot["name"].as_str()?.into()))
 }
 
+// Only project connector identifiers, never the server definitions or credentials.
+fn connector_slugs(value: Option<Value>) -> Vec<String> {
+    let Some(Value::Array(entries)) = value else {
+        return Vec::new();
+    };
+    let mut slugs = entries
+        .into_iter()
+        .filter_map(|v| match v {
+            Value::String(s)
+                if !s.is_empty()
+                    && s.bytes().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-')
+                    }) =>
+            {
+                Some(s)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    slugs.sort_unstable();
+    slugs.dedup();
+    slugs
+}
+
 fn routing_sql(keys: Vec<Key>) -> String {
     let keys = tuple_set_order(keys, |(owner, ns, name)| {
         [
@@ -95,6 +119,18 @@ async fn read(state: &ResourceReadinessState, user: i64, activity: bool) -> Mysq
             a.model |= row.get_at::<Option<i64>>(4)?.unwrap_or_default() != 0;
         }
     }
+    // Only delegated recipients need the internal leader reference. Workspace
+    // visibility alone must not trigger a Bot or Ghost lookup.
+    let delegated_filter = if delegated.is_empty() {
+        String::new()
+    } else {
+        let ids = delegated
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(" OR kinds.id IN ({ids})")
+    };
     // Python: grants.keys() | roles.keys()
     let ids = bindings
         .into_iter()
@@ -113,6 +149,7 @@ async fn read(state: &ResourceReadinessState, user: i64, activity: bool) -> Mysq
     let sql = format!(
         include_str!("market/teams.sql"),
         user = user,
+        delegated = delegated_filter,
         shared = shared
     );
     let teams: Vec<MysqlRow> = db.fetch_all(sql.trim_end(), ()).await?;
@@ -122,7 +159,7 @@ async fn read(state: &ResourceReadinessState, user: i64, activity: bool) -> Mysq
         leaders.push(leader(row.get_at(1)?, &members));
     }
     let keys = leaders.iter().flatten().cloned().collect::<Vec<_>>();
-    let mut routing = HashMap::<Key, (bool, bool, String)>::new();
+    let mut routing = HashMap::<Key, (bool, bool, String, Vec<String>)>::new();
     if !keys.is_empty() {
         let rows: Vec<MysqlRow> = db.fetch_all(&routing_sql(keys), ()).await?;
         for row in rows {
@@ -132,6 +169,7 @@ async fn read(state: &ResourceReadinessState, user: i64, activity: bool) -> Mysq
                     text(&row, 3)?.as_deref() == Some("fixed"),
                     text(&row, 4)?.as_deref() == Some("fixed"),
                     text(&row, 5)?.unwrap_or_default(),
+                    connector_slugs(row.get_at(6)?),
                 ),
             );
         }
@@ -146,7 +184,7 @@ async fn read(state: &ResourceReadinessState, user: i64, activity: bool) -> Mysq
         let id = row.get_at::<i64>(0)?;
         let owner = row.get_at::<i64>(1)?;
         let own = user == owner;
-        let (device, model, shell) = key
+        let (device, model, shell, connectors) = key
             .and_then(|k| routing.get(&k))
             .cloned()
             .unwrap_or_default();
@@ -175,6 +213,9 @@ async fn read(state: &ResourceReadinessState, user: i64, activity: bool) -> Mysq
             "has_fixed_device": if own {device} else {a.device},
             "has_fixed_model": if own {model} else {a.model}
         });
+        if !own && a.delegated && !connectors.is_empty() {
+            agent["connector_slugs"] = json!(connectors);
+        }
         if let Some(counts) = &counts {
             agent["completed_tasks_30d"] = json!(counts.get(&id).copied().unwrap_or_default());
         }

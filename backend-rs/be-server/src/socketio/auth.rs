@@ -14,10 +14,12 @@
 //! `Invalid or expired API key`, `Invalid or expired token`, and
 //! `Authentication service unavailable` when the API-key read fails.
 
+use crate::config::AuthConfig;
+use brz_mysql::MysqlService;
 use sha2::{Digest, Sha256};
 
 use crate::auth::USER_BY_NAME_QUERY;
-use crate::state::AppState;
+
 use crate::user_reader::USER_BY_ID_QUERY;
 
 pub use wegent_device_lifecycle::session::Identity;
@@ -136,14 +138,18 @@ pub fn token_expiry(token: &str) -> Option<i64> {
 ///
 /// Returns the source's rejection category for invalid, expired, revoked or
 /// unverifiable credentials.
-pub async fn verify(state: &AppState, token: &str) -> Result<Identity, AuthError> {
+pub async fn verify(
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    token: &str,
+) -> Result<Identity, AuthError> {
     if token.starts_with(RUNNER_TOKEN_PREFIX) {
-        return verify_runner(state, token).await;
+        return verify_runner(mysql, token).await;
     }
     if token.starts_with(API_KEY_PREFIX) {
-        return verify_personal_api_key(&state.mysql, token).await;
+        return verify_personal_api_key(mysql, token).await;
     }
-    verify_jwt(state, token).await
+    verify_jwt(mysql, auth_config, token).await
 }
 
 /// Resolve the active owner of a valid personal API key.
@@ -173,20 +179,23 @@ pub(crate) async fn verify_personal_api_key(
     let Some(user) = user.filter(|user| user.is_active != 0) else {
         return Err(unknown);
     };
-    let _ = key.id;
     Ok(Identity {
         user_id: user.id,
         user_name: user.user_name,
         auth_type: "api_key",
+        personal_key_id: Some(key.id),
         email: user.email,
     })
 }
 
-pub(super) async fn verify_jwt(state: &AppState, token: &str) -> Result<Identity, AuthError> {
-    let user_name = crate::auth::verify_token(&state.auth, token)
+pub(super) async fn verify_jwt(
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    token: &str,
+) -> Result<Identity, AuthError> {
+    let user_name = crate::auth::verify_token(auth_config, token)
         .map_err(|_| AuthError::Refused("Invalid or expired token"))?;
-    let user: Option<SocketUser> = state
-        .mysql
+    let user: Option<SocketUser> = mysql
         .fetch_optional(USER_BY_NAME_QUERY, (user_name.as_str(),))
         .await
         .map_err(|error| {
@@ -200,11 +209,12 @@ pub(super) async fn verify_jwt(state: &AppState, token: &str) -> Result<Identity
         user_id: user.id,
         user_name: user.user_name,
         auth_type: "jwt",
+        personal_key_id: None,
         email: user.email,
     })
 }
 
-async fn verify_runner(state: &AppState, token: &str) -> Result<Identity, AuthError> {
+async fn verify_runner(mysql: &MysqlService, token: &str) -> Result<Identity, AuthError> {
     let refused = AuthError::Refused("Invalid or revoked runner credential");
     let Some((record_id, secret)) = token
         .strip_prefix(RUNNER_TOKEN_PREFIX)
@@ -218,8 +228,7 @@ async fn verify_runner(state: &AppState, token: &str) -> Result<Identity, AuthEr
     let Ok(record_id) = record_id.parse::<i64>() else {
         return Err(refused);
     };
-    let device: Option<RunnerDeviceRow> = state
-        .mysql
+    let device: Option<RunnerDeviceRow> = mysql
         .fetch_optional(RUNNER_DEVICE_QUERY, (record_id,))
         .await
         .map_err(|error| {
@@ -241,8 +250,7 @@ async fn verify_runner(state: &AppState, token: &str) -> Result<Identity, AuthEr
     else {
         return Err(refused);
     };
-    let workspace: Option<WorkspaceRow> = state
-        .mysql
+    let workspace: Option<WorkspaceRow> = mysql
         .fetch_optional(WORKSPACE_QUERY, (owner,))
         .await
         .map_err(|error| {
@@ -256,6 +264,7 @@ async fn verify_runner(state: &AppState, token: &str) -> Result<Identity, AuthEr
         user_id: device.user_id,
         user_name: device.name,
         auth_type: "workspace_runner",
+        personal_key_id: None,
         email: None,
     })
 }

@@ -22,7 +22,8 @@ use sha2::{Digest, Sha256};
 use crate::PluginState;
 use crate::http_compat::FastApiError;
 use crate::plugins_marketplace::db::{
-    InstalledKindRow, KIND_COLUMNS, PLUGIN_COLUMNS, PluginReleaseRow, PluginRow, RELEASE_COLUMNS,
+    INSTALLED_PLUGIN_ID, InstalledKindRow, KIND_COLUMNS, PLUGIN_COLUMNS, PluginReleaseRow,
+    PluginRow, RELEASE_COLUMNS,
 };
 use brz_mysql::MysqlExecutor;
 
@@ -46,16 +47,6 @@ const MARKETPLACE: &str = "marketplace";
 const OPERATION_REVISIONS_QUERY: &str = "SELECT kinds.id, kinds.json FROM kinds \
      WHERE kinds.user_id = ? AND kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default' \
      AND kinds.name = ?";
-
-/// `_load_installed_kinds_by_plugin_id`: every `InstalledPlugin` row, active or
-/// not, so a reinstall can reclaim an inactive canonical install.
-const INSTALLED_KINDS_QUERY: &str = "SELECT {cols} FROM kinds WHERE kinds.user_id = ? AND \
-     kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default'";
-
-/// `_find_installed_kind_by_name`'s ordered read.
-const INSTALLED_BY_NAME_QUERY: &str = "SELECT {cols} FROM kinds WHERE kinds.user_id = ? AND \
-     kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default' AND kinds.name = ? \
-     ORDER BY kinds.is_active DESC, kinds.id ASC LIMIT 1";
 
 /// `_current_result`'s kind-by-id read.
 const CURRENT_RESULT_QUERY: &str = "SELECT {cols} FROM kinds WHERE kinds.id = ? AND \
@@ -376,89 +367,40 @@ async fn local_install(
     );
     let op_name = format!("@operation:{instance}:{operation}");
 
-    // The operation lease serializes one device operation id across devices.
-    let lease =
-        PluginWriteLease::acquire_names(state.redis.as_ref(), user_id, vec![op_name.clone()])
-            .await
-            .map_err(http_error)?;
-
-    let mysql = state.mysql.clone();
-    let redis = state.redis.clone();
-    let resolvers = state.entity_resolvers.clone();
-    let mut abandoned = Vec::new();
-    let source_device_id = params.source_device_id.clone();
-    let op_name_for_tx = op_name.clone();
-    let instance = instance.to_string();
-    let operation = operation.to_string();
-    let request_hash_for_tx = request_hash.clone();
-
-    let outcome = mysql
-        .with_transaction_options(
-            MysqlTransactionOptions::default()
-                .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
-            async |tx| {
-                let mut query = &mut *tx;
-                match resolve_operation(
-                    &mut query,
-                    user_id,
-                    &op_name_for_tx,
-                    Some(&lease),
-                    &instance,
-                    &operation,
-                    &request_hash_for_tx,
-                )
-                .await?
-                {
-                    LocalResolution::Replayed(plugin) => Ok(plugin),
-                    LocalResolution::Fresh(state_doc) => {
-                        fresh_install(
-                            tx,
-                            redis.as_ref(),
-                            &resolvers,
-                            user_id,
-                            marketplace_id,
-                            params,
-                            &mut abandoned,
-                            &instance,
-                            &operation,
-                            intent_order,
-                            &request_hash_for_tx,
-                            &state_doc,
-                        )
-                        .await
-                    }
-                }
-            },
-        )
-        .await;
-    lease.release().await;
-
-    let plugin = match outcome {
-        Ok(Some(plugin)) => plugin,
-        Ok(None) => return Err(FastApiError::unhandled()),
-        Err(error) => {
-            // Only an unaccepted operation may be archived by the device.
-            let intent = local_mutation::LocalIntentRequest {
-                user: user_id,
-                name: &op_name,
-                instance: &instance,
-                operation: &operation,
-                hash: &request_hash,
-                target: marketplace_id,
-                order: intent_order,
-            };
-            return Err(intent.rejection(state, map_local_error(error)).await);
-        }
+    let intent = local_mutation::LocalIntentRequest {
+        user: user_id,
+        name: &op_name,
+        instance,
+        operation,
+        hash: &request_hash,
+        target: marketplace_id,
+        order: intent_order,
+    };
+    // Local receipts can advance the account revision during installation.
+    // Re-read the intent and catalog in a fresh transaction after rollback.
+    let (plugin, abandoned) = match super::plugin_sync_protocol::retry_account_write(|| {
+        local_install_attempt(state, params, &intent)
+    })
+    .await
+    {
+        Ok((Some(plugin), abandoned)) => (plugin, abandoned),
+        Ok((None, _)) => return Err(FastApiError::unhandled()),
+        Err(error) => return Err(intent.rejection(state, map_local_error(error)).await),
     };
 
     wegent_storage::plugin_package::Storage::discard_staging(abandoned);
-    super::marketplace_broadcast::schedule(state, user_id, &plugin, source_device_id)?;
+    super::marketplace_broadcast::schedule(
+        state,
+        user_id,
+        &plugin,
+        params.source_device_id.clone(),
+    )?;
     let mut response = HttpResponse::new(json!({"plugin": plugin, "sync": Value::Null}));
     response = response
         .header(HEADER_DELIVERY_MODE, LOCAL_DELIVERY_MODE)
         .expect("static header");
     response = response
-        .header(HEADER_OPERATION_ID, operation.as_str())
+        .header(HEADER_OPERATION_ID, operation)
         .expect("operation id is an ASCII identifier");
     response = response
         .header(HEADER_INTENT_ORDER, &intent_order.to_string())
@@ -466,32 +408,76 @@ async fn local_install(
     Ok(response)
 }
 
+async fn local_install_attempt(
+    state: &PluginState,
+    params: &InstallParams,
+    intent: &local_mutation::LocalIntentRequest<'_>,
+) -> MysqlResult<(Option<Value>, Vec<String>)> {
+    let lease = PluginWriteLease::acquire_names(
+        state.redis.as_ref(),
+        intent.user,
+        vec![intent.name.to_owned()],
+    )
+    .await?;
+    let mut abandoned = Vec::new();
+    let outcome = state
+        .mysql
+        .with_transaction_options(
+            MysqlTransactionOptions::default()
+                .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
+            async |tx| match resolve_operation(
+                &mut &mut *tx,
+                intent.user,
+                intent.name,
+                Some(&lease),
+                intent.instance,
+                intent.operation,
+                intent.hash,
+            )
+            .await?
+            {
+                LocalResolution::Replayed(plugin) => Ok(plugin),
+                LocalResolution::Fresh(state_doc) => {
+                    fresh_install(
+                        tx,
+                        state.redis.as_ref(),
+                        &state.entity_resolvers,
+                        params,
+                        &mut abandoned,
+                        intent,
+                        &state_doc,
+                    )
+                    .await
+                }
+            },
+        )
+        .await;
+    lease.release().await;
+    outcome.map(|plugin| (plugin, abandoned))
+}
+
 /// `mutate_local_plugin`'s new-operation path for `action="install"`.
 /// Fence stale intents before checking local sync or contacting the catalog.
-#[allow(clippy::too_many_arguments)]
 async fn fresh_install<R>(
     tx: &mut brz_mysql::MysqlTransactionService,
     redis: Option<&R>,
     resolvers: &crate::permissions::EntityResolvers<R>,
-    user_id: i64,
-    marketplace_id: i64,
     params: &InstallParams,
     abandoned: &mut Vec<String>,
-    instance: &str,
-    operation: &str,
-    intent_order: i64,
-    request_hash: &str,
+    intent: &local_mutation::LocalIntentRequest<'_>,
     state_doc: &PluginSyncState,
 ) -> MysqlResult<Option<Value>>
 where
     R: brz_redis::Redis,
 {
+    let user_id = intent.user;
+    let marketplace_id = intent.target;
     guard_existing_intent(
         &mut &mut *tx,
         user_id,
-        instance,
+        intent.instance,
         marketplace_id,
-        intent_order,
+        intent.order,
     )
     .await?;
     if !super::local_sync::enabled() {
@@ -515,11 +501,12 @@ where
     let item = remember_install(
         &mut document,
         &installed,
-        instance,
-        operation,
-        intent_order,
-        request_hash,
+        intent.instance,
+        intent.operation,
+        intent.order,
+        intent.hash,
     )?;
+    super::periodic_policy::advance(&mut document)?;
     super::plugin_sync_protocol::write_sync_state_document(
         query,
         state_doc.id,
@@ -582,7 +569,7 @@ async fn guard_existing_intent<Q: MysqlExecutor>(
     plugin_id: i64,
     order: i64,
 ) -> MysqlResult<()> {
-    let installed = find_installed(query, user_id, plugin_id).await?;
+    let installed = find_installed(query, user_id, plugin_id, None).await?;
     let Some(installed) = installed else {
         return Ok(());
     };
@@ -624,54 +611,31 @@ async fn guard_intent_order<Q: MysqlExecutor>(
     Ok(())
 }
 
-/// `plugin_marketplace_service._find_installed`: the owned installation for a
-/// catalog plugin id, preferring an active row.
+/// Use the same primary ID as revocation, including for inactive legacy aliases.
+/// Installation can also reclaim the canonical name. The intent guard only matches by ID.
 async fn find_installed<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     plugin_id: i64,
+    canonical: Option<&str>,
 ) -> MysqlResult<Option<InstalledKindRow>> {
-    let rows: Vec<InstalledKindRow> = query
-        .fetch_all(
-            INSTALLED_KINDS_QUERY
-                .replace("{cols}", KIND_COLUMNS)
-                .replacen('?', &user_id.to_string(), 1),
-            (),
+    // Prefer an active ID match, then an inactive one, before considering the name.
+    // Select just the winning key without sorting potentially large JSON documents.
+    query
+        .fetch_optional(
+            format!(
+                "SELECT {KIND_COLUMNS} FROM kinds WHERE id=(\
+                 SELECT COALESCE(MIN(IF(is_active AND by_id,id,NULL)), \
+                                 MIN(IF(NOT is_active AND by_id,id,NULL)), \
+                                 MIN(IF(is_active AND by_name,id,NULL)), \
+                                 MIN(IF(NOT is_active AND by_name,id,NULL))) \
+                 FROM (SELECT id,is_active,{INSTALLED_PLUGIN_ID}=? AS by_id,name=? AS by_name \
+                       FROM kinds WHERE user_id=? AND kind='InstalledPlugin' \
+                       AND namespace='default') candidates)"
+            ),
+            (plugin_id.to_string(), canonical, user_id),
         )
-        .await?;
-    let mut selected: Option<InstalledKindRow> = None;
-    for row in rows {
-        let json = row.json.0.to_value();
-        if plugin_id_of(&json) != Some(plugin_id) {
-            continue;
-        }
-        match &selected {
-            Some(current) if current.is_active => {}
-            Some(_) => {
-                if row.is_active {
-                    selected = Some(row);
-                }
-            }
-            None => selected = Some(row),
-        }
-    }
-    Ok(selected)
-}
-
-/// `spec.pluginId` when it is an integer, else a digit `source.catalogItemId`.
-fn plugin_id_of(json: &Value) -> Option<i64> {
-    let spec = json.get("spec")?;
-    if let Some(plugin_id) = spec.get("pluginId").and_then(Value::as_i64) {
-        return Some(plugin_id);
-    }
-    let catalog_item_id = spec
-        .get("source")
-        .and_then(|source| source.get("catalogItemId"))
-        .and_then(Value::as_str)?;
-    if catalog_item_id.is_empty() || !catalog_item_id.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    catalog_item_id.parse().ok()
+        .await
 }
 
 /// `plugin_marketplace_service.install(commit=...)` without the reconcile step
@@ -689,10 +653,7 @@ where
 {
     let plugin_id = plugin.id;
     let name = super::auto_update::kind_name(&plugin.catalog_namespace, &plugin.slug);
-    let existing = match find_installed(query, user_id, plugin_id).await? {
-        Some(existing) => Some(existing),
-        None => find_installed_by_name(query, user_id, &name).await?,
-    };
+    let existing = find_installed(query, user_id, plugin_id, Some(&name)).await?;
     plugin = published_plugin(query, resolvers, user_id, &plugin).await?;
     legacy::check_release(params, existing.as_ref(), &plugin, user_id)?;
     let release = installable_release(query, &plugin, params.release_id).await?;
@@ -745,23 +706,6 @@ async fn plugin_row<Q: MysqlExecutor>(
             format!("{PLUGIN_BY_ID_QUERY}{suffix}")
                 .replace("{cols}", PLUGIN_COLUMNS)
                 .replacen('?', &plugin_id.to_string(), 1),
-            (),
-        )
-        .await
-}
-
-/// `_find_installed_kind_by_name`.
-async fn find_installed_by_name<Q: MysqlExecutor>(
-    query: &mut Q,
-    user_id: i64,
-    name: &str,
-) -> MysqlResult<Option<InstalledKindRow>> {
-    query
-        .fetch_optional(
-            INSTALLED_BY_NAME_QUERY
-                .replace("{cols}", KIND_COLUMNS)
-                .replacen('?', &user_id.to_string(), 1)
-                .replacen('?', &super::sql_text::quote(name), 1),
             (),
         )
         .await

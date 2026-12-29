@@ -4,8 +4,49 @@
 
 use super::*;
 
+mod custom_mcp_projection;
+
 pub(super) const REMOTE_PERSONAL_RUNTIME_IDENTITY: &str = "remote_personal_runtime_identity";
 pub(super) const COMPILED_CONTINUATION_ACCOUNT: &str = "compiledContinuationAccount";
+
+// Only the desktop send route can turn a handoff address into an executable task.
+// Older executors cannot resolve this address as an ordinary continuation.
+pub(super) fn bind_handoff_task(
+    payload: &mut Value,
+    desktop_send: bool,
+) -> Result<(), AppIpcError> {
+    if payload.get("handoffTaskId").is_none()
+        && payload["handoffTarget"].is_null()
+        && payload["handoff_target"].is_null()
+    {
+        return Ok(());
+    }
+    if !desktop_send {
+        return Err(AppIpcError::new(
+            "handoff_not_allowed",
+            "Switching execution tools requires a local desktop send",
+        ));
+    }
+    let invalid = || AppIpcError::new("bad_request", "Invalid handoff address or target");
+    let task = id_field(payload, "handoffTaskId").ok_or_else(invalid)?;
+    if runtime_task_id(payload).is_some()
+        || !payload["address"].is_object()
+        || !payload["handoffTarget"].is_object()
+        || !payload["handoff_target"].is_null()
+        || !payload["action"].is_null()
+        || !payload["requestUserInputResponse"].is_null()
+        || !payload["request_user_input_response"].is_null()
+    {
+        return Err(invalid());
+    }
+    payload
+        .as_object_mut()
+        .ok_or_else(invalid)?
+        .remove("handoffTaskId");
+    payload["taskId"] = json!(task);
+    payload["address"]["taskId"] = Value::String(task);
+    Ok(())
+}
 
 pub(super) fn bind_compiled_continuation(
     payload: &mut Value,
@@ -33,7 +74,77 @@ pub(super) fn bind_compiled_continuation(
     Ok(())
 }
 
-pub(super) fn desktop_personal_create(
+// A workspace selects files. Only a direct owner input can establish a reader,
+// and only a standalone conversation can retain configuration authority.
+fn direct_owner_input(payload: &Value, request: &ExecutionRequest) -> bool {
+    turns::personal_runtime_scope(request, payload)
+        && !request.platform_device_execution
+        && !request.is_subscription()
+        && !super::automatic_turns::is_automatic_input(request)
+        && !request.extra.contains_key("source")
+        && payload["source"].is_null()
+        && payload["automaticStandIn"] != true
+        && payload["executionRequest"]["task_data"]["project_group_execution"] != true
+        && [
+            "wegentTeamId",
+            "wegent_team_id",
+            "wegentTeam",
+            "projectSpace",
+            "project_space",
+            "cloudProjectId",
+            "cloud_project_id",
+            "collaborationDispatch",
+            "collaborationDispatchTaskId",
+            "resourceEventKeys",
+        ]
+        .iter()
+        .all(|key| payload[*key].is_null() && request.extra.get(*key).is_none_or(Value::is_null))
+}
+
+/// Resolve the workspace and caller against the prior turn, before admission
+/// replaces the saved execution profile. An edit follows the same rules as a send.
+pub(super) fn bind_continuation(
+    request: &mut ExecutionRequest,
+    payload: &Value,
+    caller: &RuntimeTaskLink,
+    desktop_input: bool,
+) {
+    if request.runtime_project_key.is_none() {
+        request
+            .runtime_project_key
+            .clone_from(&caller.runtime_project_key);
+    }
+    request.direct_owner_id = if desktop_input && direct_owner_input(payload, request) {
+        continuing_owner(request, caller)
+    } else {
+        None
+    };
+}
+
+pub(super) fn continuing_owner(
+    request: &ExecutionRequest,
+    caller: &RuntimeTaskLink,
+) -> Option<i64> {
+    matching_task_owner(request, caller)
+        .filter(|_| crate::workbench_control::direct_configuration_request(request))
+}
+
+// Creation and control dispatch have already checked the direct request.
+// Matching a stored task must not reparse credentials under the store lock.
+pub(super) fn matching_task_owner(
+    request: &ExecutionRequest,
+    caller: &RuntimeTaskLink,
+) -> Option<i64> {
+    let user = request.extra.get("user_id")?.as_i64()?;
+    let handle = &caller.runtime_handle;
+    (user > 0
+        && handle["executionRequest"]["user_id"] == user
+        && caller.runtime_project_key == request.runtime_project_key
+        && direct_owner_input(handle, request))
+    .then_some(user)
+}
+
+pub(super) fn desktop_owner_create(
     payload: &Value,
     request: &ExecutionRequest,
     device_id: &str,
@@ -52,31 +163,24 @@ pub(super) fn desktop_personal_create(
     (origin.is_null() || origin.as_object().is_some_and(|value| value.is_empty()))
         && local_handle(&payload["runtimeHandle"])
         && local_handle(&payload["runtime_handle"])
-        && [
-            "wegentTeamId",
-            "wegent_team_id",
-            "wegentTeam",
-            "projectSpace",
-            "project_space",
+        && direct_owner_input(payload, request)
+        && crate::workbench_control::direct_configuration_request(request)
+}
+
+pub(super) fn has_code_workspace(payload: &Value, request: &ExecutionRequest) -> bool {
+    request.runtime_project_key.is_some()
+        || [
             "projectId",
             "project_id",
             "deviceWorkspaceId",
             "device_workspace_id",
-            "cloudProjectId",
-            "cloud_project_id",
             "runtimeProjectKey",
             "runtime_project_key",
-            "collaborationDispatch",
-            "collaborationDispatchTaskId",
-            "resourceEventKeys",
         ]
         .iter()
-        .all(|key| payload[*key].is_null() && request.extra.get(*key).is_none_or(Value::is_null))
-        && payload["automaticStandIn"] != true
-        && !super::automatic_turns::is_automatic_input(request)
-        && turns::personal_runtime_scope(request, payload)
-        && request.runtime_project_key.is_none()
-        && crate::workbench_control::direct_configuration_request(request)
+        .any(|key| {
+            !payload[*key].is_null() || request.extra.get(*key).is_some_and(|v| !v.is_null())
+        })
 }
 
 #[cfg(test)]
@@ -84,17 +188,15 @@ pub(super) fn desktop_personal_create(
 fn desktop_personal_create_requires_an_unbound_ordinary_request() {
     let ordinary = json!({"executionRequest":{"user_id":7}});
     let eligible = |payload: &Value| {
-        desktop_personal_create(
-            payload,
-            &execution_request(payload).unwrap(),
-            "local-device",
-        )
+        let request = execution_request(payload).unwrap();
+        desktop_owner_create(payload, &request, "local-device")
+            && !has_code_workspace(payload, &request)
     };
     assert!(eligible(&ordinary));
     let mut local = ordinary.clone();
     local["runtimeHandle"] = json!({"executionDeviceId":"local-device"});
     assert!(eligible(&local));
-    assert!(!desktop_personal_create(
+    assert!(!desktop_owner_create(
         &local,
         &execution_request(&local).unwrap(),
         "other-device"
@@ -118,7 +220,15 @@ fn desktop_personal_create_requires_an_unbound_ordinary_request() {
     let mut project_workspace = ordinary.clone();
     project_workspace["projectId"] = json!(42);
     project_workspace["deviceWorkspaceId"] = json!(17);
+    assert!(desktop_owner_create(
+        &project_workspace,
+        &execution_request(&project_workspace).unwrap(),
+        "local-device"
+    ));
     assert!(!eligible(&project_workspace));
+    assert!(!eligible(
+        &json!({"executionRequest":{"user_id":7,"runtime_project_key":"code"}})
+    ));
     for field in ["executionRequest", "execution_request"] {
         for binding in [
             json!({"wegentTeam":{"id":42}}),
@@ -244,7 +354,10 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
     }
 
     fn backend_connection_changed(&self) {
+        self.invalidate_stale_owner();
         self.quota_wake.notify_one();
+        super::super::connection_host::clear_account_manifests();
+        self.trigger_managed_connection_packages_sync(false);
     }
 
     fn backend_device_registered(&self) {
@@ -338,6 +451,7 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
             let initializing = self.connection_owner_initialization.lock().await;
             let owner = self.initialize_connection_service_owner().await?;
             drop(initializing);
+            self.trigger_managed_connection_packages_sync(false);
             self.restore_project_programs(owner);
             Ok(owner)
         })
@@ -349,6 +463,9 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         payload: Value,
         grant: Value,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
+        if method == "runtime.connections.managedPackages" {
+            return Box::pin(self.managed_connection_packages(payload));
+        }
         if method == "runtime.connections.packages" {
             return Box::pin(self.account_connection_packages(payload));
         }
@@ -388,14 +505,15 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         &'a self,
         data: Value,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
-        self.handle_runtime_rpc_from(data, None, false)
+        self.handle_runtime_rpc_from(data, None, None)
     }
 
     fn handle_app_runtime_rpc<'a>(
         &'a self,
         data: Value,
+        role: LocalEndpointRole,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
-        self.handle_runtime_rpc_from(data, None, true)
+        self.handle_runtime_rpc_from(data, None, Some(role))
     }
 
     fn handle_app_ipc_task_list(
@@ -435,7 +553,7 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         backend_url: String,
         binding: wegent_execution_contracts::ipc::SocketConnectionBinding,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
-        self.handle_runtime_rpc_from(data, Some((backend_url, binding)), false)
+        self.handle_runtime_rpc_from(data, Some((backend_url, binding)), None)
     }
 
     fn handle_codex_app_server_rpc<'a>(
@@ -486,7 +604,7 @@ impl RuntimeWorkRpcHandler {
             String,
             wegent_execution_contracts::ipc::SocketConnectionBinding,
         )>,
-        app_ipc: bool,
+        app_role: Option<LocalEndpointRole>,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
         Box::pin(async move {
             let method = string_field(&data, "method")
@@ -496,11 +614,39 @@ impl RuntimeWorkRpcHandler {
                 .map(Value::take)
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
+            if matches!(
+                method.as_str(),
+                "runtime.tasks.send"
+                    | "runtime.tasks.interrupt_and_send"
+                    | "runtime.tasks.rollback"
+            ) {
+                bind_handoff_task(
+                    &mut payload,
+                    method == "runtime.tasks.send" && app_role == Some(LocalEndpointRole::Owner),
+                )?;
+            }
+            if let Some(root) = payload.as_object_mut() {
+                crate::runtime_work::api_context::strip_untrusted_portable_handoff_context(root);
+            }
+            // Only a live Backend socket can supply the authorized recipient.
+            // General IPC dispatch and scoped task grants cannot initiate a turn.
+            if method == "runtime.a2a.turn" {
+                let (_, live) = socket
+                    .filter(|_| data.get("appTaskAccessScope").is_none())
+                    .ok_or_else(super::a2a::denied)?;
+                return self.a2a_turn(payload, live).await;
+            }
             for field in ["executionRequest", "execution_request"] {
                 if let Some(request) = payload.get_mut(field).and_then(Value::as_object_mut) {
                     request.remove(COMPILED_CONTINUATION_ACCOUNT);
                     request.remove(RESTORED_TURN_MARKER);
+                    crate::runtime_work::api_context::strip_untrusted_portable_handoff_context(
+                        request,
+                    );
                 }
+            }
+            if app_role.is_none() {
+                strip_untrusted_remote_attachment_paths(&mut payload);
             }
             if method == "runtime.tasks.project_snapshot" {
                 if data["appTaskAccessScope"] != "project-session" {
@@ -706,7 +852,7 @@ impl RuntimeWorkRpcHandler {
                         .ok_or_else(denied)?;
                     bind_compiled_continuation(&mut payload, &connection, &task)?;
                 }
-            } else if app_ipc
+            } else if app_role.is_some()
                 && matches!(
                     method.as_str(),
                     "runtime.tasks.send"
@@ -768,8 +914,8 @@ impl RuntimeWorkRpcHandler {
                 RpcControl::Personal(Some(scope))
             } else if personal_control {
                 RpcControl::Personal(None)
-            } else if app_ipc && method == "runtime.tasks.create" {
-                RpcControl::DesktopCreate
+            } else if app_role == Some(LocalEndpointRole::Owner) {
+                RpcControl::Desktop
             } else {
                 RpcControl::Unscoped
             };
@@ -876,13 +1022,17 @@ impl RuntimeWorkRpcHandler {
     async fn execute_codex_app_server_rpc(
         &self,
         method: String,
-        data: Value,
+        mut data: Value,
     ) -> Result<Value, AppIpcError> {
         let params = data
-            .get("params")
-            .cloned()
+            .get_mut("params")
+            .map(Value::take)
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
+        if let Some(target) = data.get("customMcp") {
+            return custom_mcp_projection::request(&self.codex_app_server, &method, target, params)
+                .await;
+        }
         let install_marketplace =
             super::plugin_marketplace::check_marketplace_write(&method, &params).await?;
         if method == "app/list" {
@@ -1080,7 +1230,10 @@ pub(super) fn log_slow_runtime_collect_thread(
             ("archived", archived.to_string()),
             ("elapsed_ms", elapsed.to_string()),
             ("thread_id", thread_id.to_owned()),
-            ("thread_json_bytes", debug_json_len(thread).to_string()),
+            (
+                "thread_json_bytes",
+                crate::json_size::encoded_len(thread).to_string(),
+            ),
             ("local_task_id", link.local_task_id.clone()),
             ("workspace_path", link.workspace_path.clone()),
             ("status", link.status.clone()),
@@ -1115,7 +1268,10 @@ pub(super) fn log_slow_runtime_collect_thread_missing(
             ("archived", archived.to_string()),
             ("elapsed_ms", elapsed.to_string()),
             ("thread_id", thread_id.to_owned()),
-            ("thread_json_bytes", debug_json_len(thread).to_string()),
+            (
+                "thread_json_bytes",
+                crate::json_size::encoded_len(thread).to_string(),
+            ),
         ],
     );
 }
@@ -1127,13 +1283,6 @@ pub(super) fn log_slow_runtime_collect_thread_missing(
     _started_at: Instant,
     _thread: &Value,
 ) {
-}
-
-#[cfg(debug_assertions)]
-fn debug_json_len(value: &Value) -> usize {
-    serde_json::to_vec(value)
-        .map(|bytes| bytes.len())
-        .unwrap_or_default()
 }
 
 #[cfg(debug_assertions)]
@@ -1201,6 +1350,50 @@ fn current_process_max_rss_kb() -> Option<u64> {
     }
     let counters = unsafe { counters.assume_init() };
     Some((counters.PeakWorkingSetSize as u64).saturating_div(1024))
+}
+
+fn strip_untrusted_remote_attachment_paths(payload: &mut Value) {
+    fn sanitize_attachment_list(value: &mut Value) {
+        let Some(items) = value.as_array_mut() else {
+            return;
+        };
+        for item in items {
+            let Some(object) = item.as_object_mut() else {
+                continue;
+            };
+            for key in [
+                "local_path",
+                "localPath",
+                "local_preview_url",
+                "localPreviewUrl",
+                "file_path",
+                "filePath",
+            ] {
+                object.remove(key);
+            }
+        }
+    }
+
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                if let Some(attachments) = map.get_mut("attachments") {
+                    sanitize_attachment_list(attachments);
+                }
+                for child in map.values_mut() {
+                    walk(child);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    walk(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    walk(payload);
 }
 
 #[cfg(test)]
@@ -1320,5 +1513,110 @@ mod outcome_tests {
         );
         drop(handler);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remote_rpc_strips_caller_supplied_local_attachment_paths() {
+        let mut payload = json!({
+            "attachments": [{
+                "id": -42,
+                "filename": "note.txt",
+                "mime_type": "text/plain",
+                "local_path": "/etc/passwd",
+                "localPath": "/etc/passwd",
+                "local_preview_url": "/etc/passwd",
+                "localPreviewUrl": "/etc/passwd",
+                "file_path": "/etc/passwd",
+                "filePath": "/etc/passwd",
+            }],
+            "userMessagePresentation": {
+                "attachments": [{
+                    "id": -43,
+                    "filename": "img.png",
+                    "local_path": "/Users/victim/.ssh/id_rsa",
+                }]
+            },
+            "executionRequest": {
+                "attachments": [{
+                    "id": -44,
+                    "filename": "doc.pdf",
+                    "localPreviewUrl": "/etc/hosts",
+                }]
+            },
+            "initialMessageSequence": {
+                "id": "batch-1",
+                "steps": [{
+                    "id": "step-1",
+                    "mode": "normal",
+                    "content": "hello",
+                    "attachments": [{
+                        "id": -45,
+                        "filename": "seq.png",
+                        "local_path": "/etc/shadow",
+                    }]
+                }]
+            },
+            "batch": {
+                "id": "batch-2",
+                "steps": [{
+                    "id": "step-2",
+                    "mode": "normal",
+                    "content": "append",
+                    "attachments": [{
+                        "id": -46,
+                        "filename": "append.png",
+                        "localPath": "/Users/example/.wegent-executor/workspace/attachments/draft/1/a.png",
+                    }]
+                }]
+            },
+            "change": {
+                "kind": "edit",
+                "step": {
+                    "id": "step-2",
+                    "mode": "normal",
+                    "content": "edited",
+                    "attachments": [{
+                        "id": -47,
+                        "filename": "edit.png",
+                        "local_preview_url": "/Users/example/.wegent-executor/workspace/attachments/draft/1/b.png",
+                    }]
+                }
+            }
+        });
+        strip_untrusted_remote_attachment_paths(&mut payload);
+
+        let top = payload["attachments"][0].as_object().unwrap();
+        assert_eq!(top.get("id").and_then(Value::as_i64), Some(-42));
+        assert_eq!(
+            top.get("filename").and_then(Value::as_str),
+            Some("note.txt")
+        );
+        for key in [
+            "local_path",
+            "localPath",
+            "local_preview_url",
+            "localPreviewUrl",
+            "file_path",
+            "filePath",
+        ] {
+            assert!(!top.contains_key(key), "key {key} must be stripped");
+        }
+        assert!(payload["userMessagePresentation"]["attachments"][0]
+            .get("local_path")
+            .is_none());
+        assert!(payload["executionRequest"]["attachments"][0]
+            .get("localPreviewUrl")
+            .is_none());
+        assert!(
+            payload["initialMessageSequence"]["steps"][0]["attachments"][0]
+                .get("local_path")
+                .is_none()
+        );
+        assert!(payload["batch"]["steps"][0]["attachments"][0]
+            .get("localPath")
+            .is_none());
+        assert!(payload["change"]["step"]["attachments"][0]
+            .get("local_preview_url")
+            .is_none());
     }
 }

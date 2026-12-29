@@ -15,7 +15,6 @@ wegent-identity = { workspace = true }
 wegent-http-compat = { workspace = true }
 wegent-python-compat = { workspace = true }
 wegent-crypto = { workspace = true }
-anyhow = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
 bcrypt = { workspace = true }

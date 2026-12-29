@@ -4,13 +4,16 @@
 
 use super::*;
 use crate::runtime_work::runtime_handle_messages::iter_user_message_presentations;
-use crate::runtime_work::transcript_search_projection::search_ranges;
 #[cfg(test)]
 use crate::runtime_work::transcript_search_text::canonical_turn_search_regions;
 use crate::runtime_work::transcript_search_text::{
-    canonical_turn_search_regions_with_mode, is_stand_in_activity, AsyncReplySearchProjection,
-    SearchUserPresentations,
+    is_host_activity_prompt, AsyncReplySearchProjection, SearchUserPresentations,
 };
+
+mod frozen;
+mod matches;
+pub(super) use frozen::handoff_match_link;
+use matches::{search_cached_transcript_with_mode, search_messages_with_cursor};
 
 const MAX_TRANSCRIPT_SEARCH_MATCHES: usize = 250;
 const CACHED_SEARCH_CURSOR_PREFIX: &str = "wework-cached-search:";
@@ -25,10 +28,12 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn search_transcript(&self, payload: Value) -> Result<Value, AppIpcError> {
         let task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
-        self.require_device_task_address(
-            &task_id,
-            runtime_session_id_from_payload(&payload).as_deref(),
-        )?;
+        let requested = runtime_session_id_from_payload(&payload);
+        self.require_device_task_address(&task_id, requested.as_deref())?;
+        if let Some(search) = frozen::Search::prepare(&self.store, &task_id, requested.as_deref())?
+        {
+            return search.run(self, &payload).await;
+        }
         let link = self.local_task_link(&task_id);
         if let Some(link) = link
             .as_ref()
@@ -46,15 +51,19 @@ impl RuntimeWorkRpcHandler {
         link: Option<&RuntimeTaskLink>,
         presentations: &OnceLock<Arc<SearchUserPresentations>>,
     ) -> Result<Value, AppIpcError> {
+        self.search_thread(payload, link, presentations, false)
+            .await
+    }
+
+    async fn search_thread(
+        &self,
+        payload: &Value,
+        link: Option<&RuntimeTaskLink>,
+        presentations: &OnceLock<Arc<SearchUserPresentations>>,
+        native_materialized: bool,
+    ) -> Result<Value, AppIpcError> {
         let query = string_field(payload, "query").unwrap_or_default();
-        let outcome_only = bool_field(payload, "outcomeOnly")
-            .or_else(|| bool_field(payload, "outcome_only"))
-            .unwrap_or(false);
-        let limit = integer_field(payload, "limit")
-            .and_then(|value| usize::try_from(value).ok())
-            .filter(|value| *value > 0)
-            .unwrap_or(MAX_TRANSCRIPT_SEARCH_MATCHES)
-            .min(MAX_TRANSCRIPT_SEARCH_MATCHES);
+        let (limit, outcome_only) = search_options(payload);
         if query.trim().is_empty() {
             return Ok(transcript_search_response(Vec::new(), 0, false));
         }
@@ -79,7 +88,9 @@ impl RuntimeWorkRpcHandler {
             link.ephemeral
                 || !runtime_has_provider_transcript_reader(&link.runtime)
                 || session_id.is_none()
-                || (!direct_thread_override && provider_transcript_is_unmaterialized(link))
+                || (!direct_thread_override
+                    && !native_materialized
+                    && provider_transcript_is_unmaterialized(link))
         });
         if cached_only {
             let link = link.expect("cached search requires a local task");
@@ -125,6 +136,18 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+fn search_options(payload: &Value) -> (usize, bool) {
+    let limit = integer_field(payload, "limit")
+        .and_then(|value| usize::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(MAX_TRANSCRIPT_SEARCH_MATCHES)
+        .min(MAX_TRANSCRIPT_SEARCH_MATCHES);
+    let outcome_only = bool_field(payload, "outcomeOnly")
+        .or_else(|| bool_field(payload, "outcome_only"))
+        .unwrap_or(false);
+    (limit, outcome_only)
+}
+
 fn search_user_presentations(link: &RuntimeTaskLink) -> SearchUserPresentations {
     let mut result = SearchUserPresentations::default();
     let mut activity_turns = HashMap::new();
@@ -143,10 +166,10 @@ fn search_user_presentations(link: &RuntimeTaskLink) -> SearchUserPresentations 
             }
             continue;
         }
-        if is_stand_in_activity(presentation) {
+        if is_host_activity_prompt(presentation) {
             result.activity_clients.insert(id.clone());
             if presentation["clientUserMessageId"].is_string() {
-                if let Some(turn) = presentation["turnId"].as_str().filter(|id| !id.is_empty()) {
+                if let Some(turn) = opening_prompt_turn_id(presentation) {
                     activity_turns.insert(turn, 0usize);
                 }
             }
@@ -163,9 +186,8 @@ fn search_user_presentations(link: &RuntimeTaskLink) -> SearchUserPresentations 
     // Match native binding without indexing unrelated turns or cloning the task history.
     if !activity_turns.is_empty() {
         for presentation in iter_user_message_presentations(link) {
-            if let Some(count) = presentation["turnId"]
-                .as_str()
-                .and_then(|id| activity_turns.get_mut(id))
+            if let Some(count) =
+                opening_prompt_turn_id(presentation).and_then(|id| activity_turns.get_mut(id))
             {
                 *count += 1;
             }
@@ -191,21 +213,18 @@ fn cached_search_messages(link: &RuntimeTaskLink, revision_sources: &[String]) -
     let mut superseded = superseded_transcript_turn_ids(&link.runtime_handle);
     superseded.extend(revision_sources.iter().cloned());
     retain_visible_transcript_turns(&mut messages, &superseded);
-    let mut presentations = user_message_presentations(link);
-    if !link.ephemeral {
-        for presentation in &mut presentations {
-            presentation["ensureVisible"] = json!(false);
-        }
+    let mut presentations = iter_user_message_presentations(link).peekable();
+    if presentations.peek().is_some() {
+        // Only temporary transcripts synthesize missing prompts. An empty page
+        // still allows restoration and suppression of existing user messages.
+        let page = PresentationPage::new(
+            if link.ephemeral { &messages } else { &[] },
+            &[],
+            true,
+            true,
+        );
+        apply_user_message_presentations(&mut messages, presentations, page);
     }
-    let page_messages = messages.clone();
-    attach_user_message_presentations_for_page(
-        &mut messages,
-        presentations,
-        &page_messages,
-        &[],
-        true,
-        true,
-    );
     messages.retain(|message| message["suppressedUserMessage"] != true);
     messages
 }
@@ -433,86 +452,6 @@ fn search_cached_transcript(messages: &[Value], query: &str, limit: usize) -> Va
     search_cached_transcript_with_mode(messages, query, limit, false)
 }
 
-fn search_cached_transcript_with_mode(
-    messages: &[Value],
-    query: &str,
-    limit: usize,
-    outcome_only: bool,
-) -> Value {
-    if query.trim().is_empty() {
-        return transcript_search_response(Vec::new(), 0, false);
-    }
-    let (projection, mut user_texts) = cached_async_reply_search_projection(messages);
-    let mut normalized = messages.to_vec();
-    let mut source_by_item = HashMap::new();
-    for (index, message) in normalized.iter_mut().enumerate() {
-        let Some(id) = string_field(message, "id") else {
-            continue;
-        };
-        if transcript_message_turn_id(message).is_none() {
-            message["turnId"] = json!(format!("cached-search-message-{index}"));
-            message.as_object_mut().unwrap().remove("runtimeStatus");
-        }
-        source_by_item.insert(id.clone(), index);
-        if let Some(alias) = string_field(message, "clientUserMessageId")
-            .or_else(|| string_field(message, "client_user_message_id"))
-        {
-            source_by_item.insert(alias.clone(), index);
-            if let Some(text) = user_texts.get(&id).cloned() {
-                user_texts.insert(alias, text);
-            }
-        }
-        for item in message["runtimeItems"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .chain(message["blocks"].as_array().into_iter().flatten())
-        {
-            if let Some(item_id) = string_field(item, "id") {
-                source_by_item.insert(item_id, index);
-            }
-        }
-    }
-    let mut matches = Vec::new();
-    let mut total = 0;
-    for turn in transcript_canonical_turns(&normalized, TranscriptTurnItemSource::CachedMessages) {
-        for region in canonical_turn_search_regions_with_mode(&turn, &user_texts, outcome_only) {
-            let Some(&source_index) = source_by_item.get(&region.id) else {
-                continue;
-            };
-            let message = &messages[source_index];
-            let Some(message_id) = string_field(message, "id") else {
-                continue;
-            };
-            let ranges = search_ranges(&region.text, query);
-            total += ranges.len();
-            for (occurrence, range) in ranges
-                .into_iter()
-                .take(limit.saturating_sub(matches.len()))
-                .enumerate()
-            {
-                let mut item = json!({
-                    "itemId": region.id, "regionId": region.id, "range":range,
-                    "occurrence": occurrence,
-                    "cursor": format!("{CACHED_SEARCH_CURSOR_PREFIX}{}", json!(message_id)),
-                });
-                if let Some(turn_id) = transcript_message_turn_id(message) {
-                    item["turnId"] = json!(turn_id);
-                }
-                if message["role"] == "user" {
-                    item["messageId"] = json!(region.id);
-                    if let Some(questions) = projection.reply_questions(&message_id) {
-                        item["replyQuestions"] = json!(questions);
-                    }
-                }
-                matches.push(item);
-            }
-        }
-    }
-    let capped = total > matches.len();
-    transcript_search_response(matches, total, capped)
-}
-
 #[cfg(test)]
 #[path = "transcript_search_hydration_tests.rs"]
 mod hydration_tests;
@@ -583,6 +522,20 @@ mod tests {
             attach_user_message_presentations(&mut messages, user_message_presentations(&link));
             assert_eq!(messages[0]["content"].as_str(), Some(expected.as_str()));
         }
+    }
+
+    #[test]
+    fn search_skips_only_host_authorization_prompts() {
+        let messages = [
+            json!({"id":"prompt","role":"user","turnId":"auth","content":"needle",
+                "clientUserMessageId":"runtime-retry-continuation-auth-sample"}),
+            json!({"id":"answer","role":"assistant","turnId":"auth","content":"needle"}),
+            json!({"id":"manual","role":"user","turnId":"next","content":"needle"}),
+        ];
+        let result = search_cached_transcript(&messages, "needle", 250);
+        assert_eq!(result["totalMatches"], 2, "{result}");
+        assert_eq!(result["matches"][0]["itemId"], "answer");
+        assert_eq!(result["matches"][1]["itemId"], "manual");
     }
 
     #[test]
@@ -900,7 +853,7 @@ mod tests {
     }
 
     #[test]
-    fn outcome_only_search_matches_assistant_outcome_bubbles_and_drops_later_commentary() {
+    fn outcome_only_search_keeps_each_root_reply_and_excludes_nested_output() {
         let messages = vec![json!({
             "id": "assistant-turn-1",
             "turnId": "turn-1",
@@ -910,14 +863,15 @@ mod tests {
             "runtimeItems": [
                 {"id": "ack", "type": "block", "block": {"id": "ack", "type": "text", "content": "Ack needle"}},
                 {"id": "tool-1", "type": "block", "block": {"id": "tool-1", "type": "tool", "toolName": "read", "status": "done", "content": "tool needle"}},
-                {"id": "hidden-commentary", "type": "block", "block": {"id": "hidden-commentary", "type": "text", "content": "Hidden commentary needle"}},
+                {"id": "child", "type": "block", "block": {"id": "child", "type": "text", "parent_tool_use_id": "tool-1", "content": "Nested needle"}},
+                {"id": "update", "type": "block", "block": {"id": "update", "type": "text", "content": "Update needle"}},
                 {"id": "reply-1", "type": "assistant_text", "content": "First needle"},
                 {"id": "reply-2", "type": "assistant_text", "content": "Second needle"}
             ]
         })];
 
         let outcome = search_cached_transcript_with_mode(&messages, "needle", 250, true);
-        assert_eq!(outcome["totalMatches"], 3, "{outcome}");
+        assert_eq!(outcome["totalMatches"], 4, "{outcome}");
         let items: Vec<_> = outcome["matches"]
             .as_array()
             .unwrap()
@@ -935,6 +889,7 @@ mod tests {
             items,
             vec![
                 ("ack".to_owned(), 0, 4, 10),
+                ("update".to_owned(), 0, 7, 13),
                 ("reply-1".to_owned(), 0, 6, 12),
                 ("reply-2".to_owned(), 0, 7, 13),
             ]

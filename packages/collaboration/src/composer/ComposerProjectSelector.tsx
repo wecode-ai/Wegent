@@ -1,7 +1,7 @@
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 import { SelectField, type SelectFieldOption } from '../controls/SelectField'
 
-export function ComposerProjectSelector({
+export const ComposerProjectSelector = memo(function ComposerProjectSelector({
   value,
   options,
   onChange,
@@ -43,4 +43,4 @@ export function ComposerProjectSelector({
       }
     />
   )
-}
+})

@@ -18,12 +18,12 @@
 //!    Socket.IO namespace and returns `{"item": {...}}`.
 use brz_http_server::Query;
 use brz_redis::Redis;
+use brz_redis::RedisService;
 use serde::{Deserialize, Serialize};
 
 use crate::chat_guidance::queue_key;
 use crate::internal_auth::http_error::HttpError;
 use crate::socketio_emit::{SOCKETIO_CHANNEL, emit_message};
-use crate::state::AppState;
 
 /// `GuidanceConsumeResponse`: the consumed item, or `null` when the queue is
 /// empty. Field order matches the source model.
@@ -62,13 +62,13 @@ struct GuidanceQueueItem {
 /// consume free function, injecting the process-lifetime application state.
 #[brz_http_server::post("/api/internal/chat/guidance/:task_id/:subtask_id/consume")]
 async fn consume_guidance(
-    #[inject(state)] state: &AppState,
+    #[inject(redis)] redis: &Option<RedisService>,
     task_id: i64,
     subtask_id: i64,
     query: Query<ConsumeQuery>,
     #[auth] _service: crate::internal_auth::InternalService,
 ) -> Result<GuidanceConsumeResponse, crate::http_compat::FastApiError> {
-    consume_guidance_value(state, task_id, subtask_id, query.0.defer_applied)
+    consume_guidance_value(redis.as_ref(), task_id, subtask_id, query.0.defer_applied)
         .await
         .map_err(crate::http_compat::FastApiError::from)
 }
@@ -76,13 +76,13 @@ async fn consume_guidance(
 /// Handler body exposed to tests; verifies the router-level internal-service
 /// token dependency first.
 pub async fn consume_guidance_value(
-    state: &AppState,
+    optional_redis: Option<&RedisService>,
     task_id: i64,
     subtask_id: i64,
     defer_applied: bool,
 ) -> Result<GuidanceConsumeResponse, HttpError> {
     let key = queue_key(task_id, subtask_id);
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = optional_redis else {
         // The source always has a `cache_manager` client; a missing client is
         // an unexpected failure, so it surfaces as the unhandled 500 body.
         tracing::error!(task_id, subtask_id, "guidance consume without Redis");
@@ -117,7 +117,7 @@ pub async fn consume_guidance_value(
 /// `WebPageSocketEmitter.emit_guidance_applied`: publish the `chat:guidance_applied`
 /// event to the `task:{task_id}` room of the `/chat` namespace.
 async fn emit_guidance_applied(
-    redis: &brz_redis::RedisService,
+    redis: &RedisService,
     task_id: i64,
     subtask_id: i64,
     guidance_id: &str,

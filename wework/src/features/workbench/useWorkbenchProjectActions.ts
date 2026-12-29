@@ -1,3 +1,4 @@
+import { findRuntimeWorkProject } from '@/lib/workspace-target'
 import { useTranslation } from '@/hooks/useTranslation'
 import { createCommitMessageGenerator } from '@/api/commitMessage'
 import { type RuntimeProjectUpdate } from '@/lib/runtime-project-update'
@@ -279,9 +280,7 @@ export function useWorkbenchProjectActions({
         null
       )
       if (runtimeWorkspace) {
-        const runtimeProject = state.runtimeWork?.projects.find(
-          item => runtimeProjectUiId(item.project) === projectId
-        )?.project
+        const runtimeProject = findRuntimeWorkProject(state.runtimeWork, projectId)?.project
         const renamePrimaryProject = () =>
           executorClient.runtime.renameRuntimeWorkspace({
             deviceId: runtimeWorkspace.deviceId,
@@ -332,7 +331,10 @@ export function useWorkbenchProjectActions({
   )
 
   const updateLocalRuntimeProject = useCallback(
-    async (data: ProjectEditingSave) => {
+    async (
+      data: ProjectEditingSave,
+      onConfirmed?: (project: Awaited<ReturnType<typeof saveProjectOnOwningRuntime>>) => void
+    ) => {
       const device = findWorkbenchDevice(state.devices, data.deviceId)
       if (!device || (device.status !== 'online' && device.status !== 'busy')) {
         throw new Error(t('workbench.project_device_offline_settings'))
@@ -405,6 +407,7 @@ export function useWorkbenchProjectActions({
       })
 
       await refreshWorkLists()
+      onConfirmed?.(update)
     },
     [
       clearRemoteProjectSyncRemoval,
@@ -431,9 +434,7 @@ export function useWorkbenchProjectActions({
       )
       if (!runtimeWorkspace) return false
 
-      const projectWork = state.runtimeWork?.projects.find(
-        item => runtimeProjectUiId(item.project) === projectId
-      )
+      const projectWork = findRuntimeWorkProject(state.runtimeWork, projectId)
       if (!projectWork) return false
       const runtimeProject = projectWork.project
       const syncTarget = getRuntimeProjectSyncTarget(projectWork)

@@ -156,7 +156,7 @@ impl Commands<'_> {
     }
 
     async fn all_devices(&self) -> Result<Vec<DeviceItem>> {
-        let mut state = self.state.devices_state();
+        let mut state = self.state.devices.as_ref().clone();
         state.mysql = self.mysql.clone();
         state.redis = Some(self.redis.clone());
         list_all_devices(&state, self.user.try_into()?, None)

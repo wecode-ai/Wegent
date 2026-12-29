@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 use super::{
-    AppState, FastApiError,
+    FastApiError,
     listing::{TOTAL, UNREAD, csv, db, timestamp},
 };
 use brz_http_server::{Query, StatusCode};
@@ -160,14 +160,13 @@ async fn count(mysql: &MysqlService, query: String) -> Result<i64, FastApiError>
 
 #[brz_http_server::get("/api/work-queues/:queue_id/messages")]
 async fn list_messages(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     queue_id: i64,
     query: Query<Filters>,
 ) -> Result<Value, FastApiError> {
     let uid = user.id;
     let [total_sql, unread_sql, page] = query.statements(queue_id, uid)?;
-    let mysql = &state.mysql;
     let owned:Option<brz_mysql::MysqlRow>=mysql.fetch_optional(format!(
  "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id = {queue_id} AND kinds.user_id = {uid} AND kinds.kind = 'WorkQueue' AND kinds.is_active = true LIMIT 1"),()).await.map_err(db)?;
     if owned.is_none() {

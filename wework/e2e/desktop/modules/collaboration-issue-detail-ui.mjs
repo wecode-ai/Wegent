@@ -103,6 +103,24 @@ export async function verifyNewDiscussionComposerUi(control, scope, timeoutMs) {
   })
 }
 
+function cssAlpha(value) {
+  const color = String(value).trim()
+  if (color === 'transparent' || color === '') return 0
+  const slashAlpha = color.match(/\/\s*([\d.]+)(%?)\s*\)/)
+  if (slashAlpha) {
+    return slashAlpha[2] === '%' ? Number(slashAlpha[1]) / 100 : Number(slashAlpha[1])
+  }
+  const channels = color
+    .match(/^rgba?\((.*)\)$/)?.[1]
+    .split(/[,\s]+/)
+    .filter(Boolean)
+  if (channels?.length === 4) {
+    const alpha = channels[3]
+    return Number(alpha.replace('%', '')) / (alpha.endsWith('%') ? 100 : 1)
+  }
+  return 1
+}
+
 export async function verifyReplyComposerUi(control, scope, timeoutMs) {
   const reply = scope('[data-testid="issue-reply-composer"]')
   await control.command('waitFor', reply, {
@@ -119,4 +137,35 @@ export async function verifyReplyComposerUi(control, scope, timeoutMs) {
     text: '回复此讨论…',
     timeoutMs,
   })
+  const replyContext = `${reply} .task-detail-comment-reply-context`
+  await control.command('waitFor', replyContext, { visible: true, timeoutMs })
+  const replyBackground = await control.command('getComputedStyleValue', replyContext, {
+    value: 'background-color',
+  })
+  assert.equal(
+    cssAlpha(replyBackground),
+    1,
+    `The reply context must paint an opaque surface over scrolled messages: ${replyBackground}`
+  )
+  const commentBar = scope('.task-detail-comment-bar')
+  const barBackground = await control.command('getComputedStyleValue', commentBar, {
+    value: 'background-color',
+  })
+  assert.equal(
+    cssAlpha(barBackground),
+    1,
+    `The sticky comment bar must paint an opaque surface over scrolled messages: ${barBackground}`
+  )
+  assert.equal(
+    (await control.command('getComputedStyleValue', commentBar, { value: 'position' })).trim(),
+    'sticky',
+    'The comment bar must remain sticky so the reply context overlays scrolled messages'
+  )
+  assert.ok(
+    Number.parseInt(
+      await control.command('getComputedStyleValue', commentBar, { value: 'z-index' }),
+      10
+    ) > 0,
+    'The sticky comment bar must stack above scrolled message content'
+  )
 }

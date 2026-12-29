@@ -66,12 +66,14 @@ jobs:
       wework_desktop_core_e2e: ${{ steps.classify.outputs.wework_desktop_core_e2e }}
       windows_desktop_core_e2e: ${{ !inputs.opencode_without_codex_only && steps.classify.outputs.wework_desktop_core_e2e == 'true' && steps.windows-matrix.outputs.matrix != '{"include":[]}' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci:all') && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
       wework_desktop_core_e2e_matrix: ${{ steps.linux-matrix.outputs.core }}
+      windows_cloud: ${{ steps.windows-matrix.outputs.cloud }}
       windows_desktop_core_e2e_matrix: ${{ steps.windows-matrix.outputs.matrix }}
       wework_desktop_cloud_e2e: ${{ steps.classify.outputs.wework_desktop_cloud_e2e }}
       wework_desktop_cloud_e2e_matrix: ${{ steps.linux-matrix.outputs.cloud }}
       wework_desktop_other_e2e: ${{ steps.classify.outputs.wework_desktop_other_e2e }}
       wework_desktop_other_e2e_matrix: ${{ steps.classify.outputs.wework_desktop_other_e2e_matrix }}
       wework_desktop_macos_inspector_e2e: ${{ steps.classify.outputs.wework_desktop_macos_inspector_e2e }}
+      wework_desktop_macos_segments: ${{ steps.classify.outputs.wework_desktop_macos_segments }}
       wework_desktop_renderer_profile: ${{ steps.classify.outputs.renderer_profile == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
 
     steps:
@@ -155,7 +157,7 @@ jobs:
         env:
           CORE_RUNNER_SCALE: "1.5"
           CORE_MATRIX: ${{ steps.classify.outputs.wework_desktop_core_e2e_matrix }}
-        run: node .github/scripts/balance-wework-windows-e2e.mjs >> "$GITHUB_OUTPUT"
+        run: node .github/scripts/balance-wework-windows-e2e.mjs --cloud-shards >> "$GITHUB_OUTPUT"
 
       - name: Balance Linux Core and Cloud checkpoints within the existing runner budget
         if: ${{ !inputs.macos_codex_native_catalog_only }}
@@ -527,7 +529,6 @@ jobs:
     timeout-minutes: 60
     env:
       HOME: /root
-      WEWORK_E2E_LEGACY: "1"
       WEWORK_E2E_MYSQLD_BIN: ${{ github.workspace }}/.github/scripts/run-ci-mysqld.sh
     container:
       # Codex creates its own user/mount namespaces inside this disposable runner.
@@ -573,7 +574,7 @@ jobs:
           test "$(uname -m)" = x86_64
 
       - name: Prepare local harness CLIs
-        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'collaboration-agent-automation-chain') || contains(matrix.segments, 'acp-conversation') || contains(matrix.segments, 'stand-in-acp-provider')
+        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'collaboration-agent-automation-chain') || contains(matrix.segments, 'acp-conversation') || contains(matrix.segments, 'transcript-sync') || contains(matrix.segments, 'stand-in-acp-provider')
         uses: ./.github/actions/setup-wework-linux-harness-clis
 
       - name: Restore Antigravity CLI
@@ -743,6 +744,43 @@ jobs:
           retention-days: 7
           compression-level: 6
 
+  stage-wework-native-legacy:
+    name: Stage native desktop Legacy runtime
+    needs: changes
+    if: needs.changes.outputs.windows_desktop_core_e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Keep the shared Windows job gate. Local-only matrices need no runtime artifact.
+    steps:
+      - uses: actions/checkout@v4
+        if: needs.changes.outputs.windows_cloud != '[]'
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            docker/backend-python-legacy
+
+      - name: Stage pinned Legacy service and publishers for native runners
+        if: needs.changes.outputs.windows_cloud != '[]'
+        run: |
+          container=$(docker create "$(cat .github/scripts/legacy-image.txt)")
+          trap 'docker rm -v "$container" >/dev/null' EXIT
+          root=$(mktemp -d)
+          docker cp "$container:/app/app" "$root/"
+          docker cp "$container:/app/scripts" "$root/"
+          cp docker/backend-python-legacy/serve.py "$root/"
+          tar --exclude=__pycache__ -czf legacy.tar.gz -C "$root" app scripts serve.py
+
+      - name: Upload native Legacy runtime
+        if: needs.changes.outputs.windows_cloud != '[]'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wework-legacy-runtime
+          path: legacy.tar.gz
+          compression-level: 0
+          retention-days: 1
+
   build-wework-desktop-windows-core-e2e:
     name: Build Windows Wework Desktop Core E2E Artifact
     needs:
@@ -834,6 +872,7 @@ jobs:
     needs:
       - changes
       - build-wework-desktop-windows-core-e2e
+      - stage-wework-native-legacy
     if: needs.changes.outputs.windows_desktop_core_e2e == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
@@ -863,8 +902,22 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Download native Legacy runtime
+        if: contains(fromJSON(needs.changes.outputs.windows_cloud), matrix.id)
+        uses: actions/download-artifact@v6
+        with:
+          name: wework-legacy-runtime
+          path: .ci-artifacts/legacy
+
+      - name: Extract native Legacy runtime
+        if: contains(fromJSON(needs.changes.outputs.windows_cloud), matrix.id)
+        working-directory: .ci-artifacts/legacy
+        run: |
+          tar -xzf legacy.tar.gz
+          echo "WEWORK_E2E_LEGACY_ROOT=$(cygpath -w "$PWD")" >> "$GITHUB_ENV"
+
       - name: Restore local harness CLIs
-        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation')
+        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation') || contains(matrix.segments, 'transcript-sync')
         id: windows-local-harness-clis-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
@@ -872,11 +925,11 @@ jobs:
           key: ${{ runner.os }}-node-24-local-harness-clis-v2-${{ hashFiles('.github/claude-code-cli/package.json', '.github/claude-code-cli/package-lock.json') }}
 
       - name: Install local harness CLIs
-        if: (contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation')) && steps.windows-local-harness-clis-cache.outputs.cache-hit != 'true'
+        if: (contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation') || contains(matrix.segments, 'transcript-sync')) && steps.windows-local-harness-clis-cache.outputs.cache-hit != 'true'
         run: npm ci --prefix .github/claude-code-cli --strict-allow-scripts
 
       - name: Verify local harness CLIs
-        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation')
+        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation') || contains(matrix.segments, 'transcript-sync')
         run: .github/scripts/verify-local-harness-clis.sh
 
       - name: Download Windows Wework desktop Core E2E build
@@ -1102,7 +1155,6 @@ jobs:
     timeout-minutes: 60
     env:
       HOME: /root
-      WEWORK_E2E_LEGACY: "1"
       WEWORK_E2E_MYSQLD_BIN: ${{ github.workspace }}/.github/scripts/run-ci-mysqld.sh
     container:
       # Codex creates its own user/mount namespaces inside this disposable runner.
@@ -1333,7 +1385,6 @@ jobs:
     timeout-minutes: 25
     env:
       HOME: /root
-      WEWORK_E2E_LEGACY: "1"
       WEWORK_E2E_MYSQLD_BIN: ${{ github.workspace }}/.github/scripts/run-ci-mysqld.sh
     container:
       # Codex creates its own user/mount namespaces inside this disposable runner.
@@ -1460,7 +1511,7 @@ jobs:
           RUN_WINDOWS_DESKTOP_CORE_E2E: ${{ needs.changes.outputs.windows_desktop_core_e2e == 'true' }}
           RUN_DESKTOP_CLOUD_E2E: ${{ needs.changes.outputs.wework_desktop_cloud_e2e == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
           RUN_DESKTOP_OTHER_E2E: ${{ needs.changes.outputs.wework_desktop_other_e2e == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
-          RUN_MACOS_E2E: ${{ !inputs.opencode_without_codex_only && (inputs.macos_codex_native_catalog_only || needs.changes.outputs.wework_desktop_renderer_profile == 'true' || (github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all') && (needs.changes.outputs.wework_desktop_macos_inspector_e2e == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:all')))))) }}
+          RUN_MACOS_E2E: ${{ !inputs.opencode_without_codex_only && (inputs.macos_codex_native_catalog_only || needs.changes.outputs.wework_desktop_renderer_profile == 'true' || (github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all') && (needs.changes.outputs.wework_desktop_macos_segments != '' || needs.changes.outputs.wework_desktop_macos_inspector_e2e == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:all')))))) }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           WEB_E2E_RESULT: ${{ needs.wework-e2e.result }}
           DESKTOP_CORE_BUILD_RESULT: ${{ needs.build-wework-desktop-core-e2e.result }}
@@ -1547,7 +1598,7 @@ jobs:
   wework-desktop-memory-e2e:
     name: Wework Desktop macOS E2E
     needs: changes
-    if: ${{ !inputs.opencode_without_codex_only && (inputs.macos_codex_native_catalog_only || needs.changes.outputs.wework_desktop_renderer_profile == 'true' || (github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all') && (needs.changes.outputs.wework_desktop_macos_inspector_e2e == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:all')))))) }}
+    if: ${{ !inputs.opencode_without_codex_only && (inputs.macos_codex_native_catalog_only || needs.changes.outputs.wework_desktop_renderer_profile == 'true' || (github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all') && (needs.changes.outputs.wework_desktop_macos_segments != '' || needs.changes.outputs.wework_desktop_macos_inspector_e2e == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:all')))))) }}
     runs-on: macos-15
     timeout-minutes: 45
     permissions:
@@ -1600,7 +1651,16 @@ jobs:
           test -x "$WEWORK_E2E_EXECUTOR_BIN"
           node wework/e2e/desktop/run-checkpoints.mjs --memory-only
 
+      - name: Prepare isolated Antigravity billing checkpoint
+        id: billing
+        if: >-
+          ${{ !cancelled() && steps.macos-build.outcome == 'success' && needs.changes.outputs.wework_desktop_macos_segments != '' && github.event_name != 'merge_group' }}
+        run: |
+          binary="$(bash .github/scripts/prepare-antigravity-macos.sh)"
+          echo "WEWORK_E2E_ANTIGRAVITY_BINARY=$binary" >> "$GITHUB_ENV"
+
       - name: Run Wework desktop macOS Inspector E2E
+        id: inspector
         if: >-
           ${{ !cancelled() && steps.macos-build.outcome == 'success' &&
           !inputs.macos_codex_native_catalog_only &&
@@ -1611,6 +1671,7 @@ jobs:
         env:
           CI: true
           WEWORK_E2E_PARALLEL_CHECKPOINTS: "3"
+          MACOS_SEGMENTS: ${{ steps.billing.outcome == 'success' && needs.changes.outputs.wework_desktop_macos_segments || '' }}
           COMPONENT_UPDATE_E2E: ${{ contains(needs.changes.outputs.wework_desktop_core_e2e_matrix, 'component-update') }}
         run: |
           test -x "$CODEX_BIN"
@@ -1620,8 +1681,18 @@ jobs:
           if [[ "$COMPONENT_UPDATE_E2E" == "true" ]]; then
             segments+=,component-update
           fi
+          if [[ -n "$MACOS_SEGMENTS" ]]; then
+            segments+=",$MACOS_SEGMENTS"
+          fi
           node wework/e2e/desktop/run-checkpoints.mjs \
             --parallel-segments "$segments"
+
+      - name: Run standalone macOS checkpoints
+        if: >-
+          ${{ !cancelled() && steps.inspector.outcome == 'skipped' && steps.billing.outcome == 'success' }}
+        env:
+          MACOS_SEGMENTS: ${{ needs.changes.outputs.wework_desktop_macos_segments }}
+        run: node wework/e2e/desktop/run-checkpoints.mjs --parallel-segments "$MACOS_SEGMENTS"
 
       - name: Run Wework desktop macOS Codex native catalog E2E
         if: inputs.macos_codex_native_catalog_only

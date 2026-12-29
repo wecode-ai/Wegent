@@ -2,6 +2,7 @@
 //! Model evaluation and submit_evaluation_result extraction.
 use super::*;
 use crate::llm_proxy::model_config::{ModelConfig, Protocol};
+use brz_redis::RedisService;
 
 fn audit(body: &CorrectionRequest, history: &[Value]) -> String {
     let mut text = String::new();
@@ -15,7 +16,7 @@ fn audit(body: &CorrectionRequest, history: &[Value]) -> String {
 }
 
 pub(super) async fn evaluate(
-    state: &AppState,
+    socketio_redis: Option<&RedisService>,
     http: brz_http::RequestHttp<'_>,
     body: &CorrectionRequest,
     config: &ModelConfig,
@@ -79,7 +80,7 @@ pub(super) async fn evaluate(
             let reply = if protocol == Protocol::AnthropicMessages {
                 let blocks = anthropic::content(text);
                 if let Some(tool) = anthropic::evaluation(&blocks) {
-                    notify_submission(body, state).await;
+                    notify_submission(body, socketio_redis).await;
                     last_evaluation = tool.get("input").filter(|v| v.is_object()).cloned();
                     if anthropic::acknowledge(&mut payload, blocks) {
                         continue;
@@ -92,7 +93,7 @@ pub(super) async fn evaluate(
                 json!({"content":blocks})
             } else {
                 if let Some((result, true)) = openai::submission(text) {
-                    notify_submission(body, state).await;
+                    notify_submission(body, socketio_redis).await;
                     return result;
                 }
                 if !body.enable_web_search {
@@ -100,7 +101,7 @@ pub(super) async fn evaluate(
                 }
                 serde_json::from_str(text).ok()?
             };
-            search::follow_up(state, &http, body, protocol, &mut payload, &reply).await?;
+            search::follow_up(socketio_redis, &http, body, protocol, &mut payload, &reply).await?;
         }
         None
     }
@@ -110,9 +111,9 @@ pub(super) async fn evaluate(
     ))
 }
 
-async fn notify_submission(body: &CorrectionRequest, state: &AppState) {
+async fn notify_submission(body: &CorrectionRequest, socketio_redis: Option<&RedisService>) {
     body.emit(
-        state,
+        socketio_redis,
         "correction:progress",
         json!({"stage":"generating_improvement","tool_name":"submit_evaluation_result"}),
     )

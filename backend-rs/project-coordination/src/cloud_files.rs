@@ -22,6 +22,7 @@
 //!
 //! The flexible JWT/API-key/task-token principal is the route's
 //! `get_current_user_jwt_apikey_tasktoken` dependency.
+mod operations;
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Mysql};
 use chrono::NaiveDateTime;
@@ -113,6 +114,15 @@ async fn access_cloud_file(
         current_user.id,
     )
     .await
+}
+
+#[brz_http_server::get("/api/v1/projects/files/:file_id/access", group = project_coordination)]
+async fn access_cloud_file_alias(
+    #[inject(state)] state: &ProjectState,
+    file_id: &str,
+    #[auth] current_user: FlexibleUser,
+) -> Result<CloudFileAccessResponse, FastApiError> {
+    access_cloud_file(state, file_id, current_user).await
 }
 
 /// Handler body for `GET /api/v1/cloud-projects/files/{file_id}/access`.
@@ -276,6 +286,16 @@ async fn list_cloud_files(
         query.prefix.as_deref(),
     )
     .await
+}
+
+#[brz_http_server::get("/api/v1/projects/:project_id/files", group = project_coordination)]
+async fn list_cloud_files_alias(
+    #[inject(state)] state: &ProjectState,
+    project_id: &str,
+    #[auth] current_user: FlexibleUser,
+    query: brz_http_server::Query<CloudFilesQuery>,
+) -> Result<CloudFileListResponse, FastApiError> {
+    list_cloud_files(state, project_id, current_user, query).await
 }
 
 /// Handler body for `GET /api/v1/cloud-projects/{project_id}/files`.

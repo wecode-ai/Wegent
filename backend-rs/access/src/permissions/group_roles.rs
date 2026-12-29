@@ -219,6 +219,29 @@ where
     M: Mysql,
     R: Redis,
 {
+    Ok(dedupe_group_roles(
+        raw_group_memberships(
+            mysql,
+            resolvers,
+            redis,
+            user_id,
+            ResolutionPurpose::ResourceAccess,
+        )
+        .await?,
+    ))
+}
+
+pub async fn raw_group_memberships<M, R>(
+    mysql: &M,
+    resolvers: &EntityResolvers<R>,
+    redis: Option<&R>,
+    user_id: i64,
+    purpose: ResolutionPurpose,
+) -> MysqlResult<Vec<GroupRoleEntry>>
+where
+    M: Mysql,
+    R: Redis,
+{
     let mut entries: Vec<GroupRoleEntry> = Vec::new();
 
     // 1) Direct user memberships of Namespace resources.
@@ -261,13 +284,7 @@ where
         }
         let entity_ids = distinct_entity_ids(&members);
         let matched: std::collections::HashSet<String> = resolvers
-            .match_bindings(
-                redis,
-                user_id,
-                entity_type,
-                &entity_ids,
-                ResolutionPurpose::ResourceAccess,
-            )
+            .match_bindings(redis, user_id, entity_type, &entity_ids, purpose)
             .await?
             .into_iter()
             .collect();
@@ -289,7 +306,7 @@ where
         }
     }
 
-    Ok(dedupe_group_roles(entries))
+    Ok(entries)
 }
 
 /// `Namespace.name` for the active namespaces among `ids`.
@@ -362,6 +379,18 @@ pub fn effective_roles_in_groups(
     result
 }
 
+/// Every requested namespace and its ancestors, in the source's sorted set order.
+fn group_chain(names: &[String]) -> std::collections::BTreeSet<&str> {
+    names
+        .iter()
+        .flat_map(|name| {
+            name.match_indices('/')
+                .map(|(end, _)| &name[..end])
+                .chain(std::iter::once(name.as_str()))
+        })
+        .collect()
+}
+
 /// `group_permission._resolve_group_roles`'s membership batch
 /// (`iter_user_groups_with_roles(..., group_names=chain_names)`): the direct
 /// and entity-derived memberships restricted to the requested names and their
@@ -384,18 +413,33 @@ where
     M: Mysql,
     R: Redis,
 {
-    // `chain_names`: every requested name plus its ancestors, sorted (the
-    // source builds a `sorted(set(...))`).
-    let mut chain_names: Vec<String> = Vec::new();
-    for name in group_names {
-        for depth in 1..=name.split('/').count() {
-            let ancestor = name.split('/').take(depth).collect::<Vec<_>>().join("/");
-            if !chain_names.contains(&ancestor) {
-                chain_names.push(ancestor);
-            }
-        }
-    }
-    chain_names.sort();
+    let chain_names: Vec<_> = group_chain(group_names)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    raw_group_memberships_for_names(
+        mysql,
+        resolvers,
+        redis,
+        user_id,
+        &chain_names,
+        ResolutionPurpose::ResourceAccess,
+    )
+    .await
+}
+
+pub async fn raw_group_memberships_for_names<M, R>(
+    mysql: &M,
+    resolvers: &EntityResolvers<R>,
+    redis: Option<&R>,
+    user_id: i64,
+    chain_names: &[String],
+    purpose: ResolutionPurpose,
+) -> MysqlResult<Vec<GroupRoleEntry>>
+where
+    M: Mysql,
+    R: Redis,
+{
     if chain_names.is_empty() {
         return Ok(Vec::new());
     }
@@ -410,45 +454,6 @@ where
          WHERE namespace.is_active IS true AND namespace.name IN ({quoted_names}))"
     );
 
-    #[derive(FromMysqlRow)]
-    struct ScopedMemberRow {
-        #[mysql(rename = "resource_members_resource_id")]
-        resource_id: i64,
-        #[mysql(rename = "resource_members_entity_id")]
-        entity_id: String,
-        #[mysql(rename = "resource_members_role")]
-        role: String,
-    }
-
-    #[derive(FromMysqlRow)]
-    struct ScopedNamespaceRow {
-        namespace_id: i64,
-        namespace_name: String,
-    }
-
-    async fn namespace_names<M: Mysql>(
-        mysql: &M,
-        ids: &[i64],
-    ) -> MysqlResult<std::collections::HashMap<i64, String>> {
-        if ids.is_empty() {
-            return Ok(std::collections::HashMap::new());
-        }
-        let id_list = ids
-            .iter()
-            .map(i64::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT {NAMESPACE_COLUMNS} \nFROM namespace \n\
-             WHERE namespace.id IN ({id_list}) AND namespace.is_active = 1"
-        );
-        let rows: Vec<ScopedNamespaceRow> = mysql.fetch_all(sql, ()).await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| (row.namespace_id, row.namespace_name))
-            .collect())
-    }
-
     let mut entries: Vec<GroupRoleEntry> = Vec::new();
 
     // 1) Direct user memberships (`entity_type = 'user'`, `entity_id = user`).
@@ -460,66 +465,89 @@ where
          AND resource_members.status = 'approved'{namespace_scope}",
         user_id
     );
-    let direct: Vec<ScopedMemberRow> = mysql.fetch_all(direct_sql, ()).await?;
-    let direct_ids: Vec<i64> = direct.iter().map(|row| row.resource_id).collect();
-    let names = namespace_names(mysql, &direct_ids).await?;
-    for row in &direct {
-        if let Some(name) = names.get(&row.resource_id) {
-            entries.push(GroupRoleEntry {
-                group_name: name.clone(),
-                role: row.role.clone(),
-                source_entity_type: Some("user".to_string()),
-                source_entity_id: Some(user_id.to_string()),
-            });
-        }
-    }
+    let direct: Vec<EntityMemberRow> = mysql.fetch_all(direct_sql, ()).await?;
+    append_scoped_roles(mysql, &mut entries, direct, "user", Some(user_id)).await?;
 
     // 2) Entity-derived memberships, per registered entity type.
     for entity_type in resolvers.types() {
         let sql = scoped_entity_members_statement(entity_type, &namespace_scope);
-        let members: Vec<ScopedMemberRow> = mysql.fetch_all(sql, ()).await?;
+        let members: Vec<EntityMemberRow> = mysql.fetch_all(sql, ()).await?;
         if members.is_empty() {
             continue;
         }
-        let mut entity_ids: Vec<String> = Vec::new();
-        for member in &members {
-            if !entity_ids.contains(&member.entity_id) {
-                entity_ids.push(member.entity_id.clone());
-            }
-        }
+        let entity_ids = distinct_entity_ids(&members);
         let matched: std::collections::HashSet<String> = resolvers
-            .match_bindings(
+            .match_bindings_on(
+                &mut &*mysql,
                 redis,
                 user_id,
                 entity_type,
                 &entity_ids,
-                ResolutionPurpose::ResourceAccess,
+                purpose,
             )
             .await?
             .into_iter()
             .collect();
-        let kept: Vec<&ScopedMemberRow> = members
-            .iter()
-            .filter(|member| matched.contains(&member.entity_id))
-            .collect();
-        if kept.is_empty() {
-            continue;
-        }
-        let kept_ids: Vec<i64> = kept.iter().map(|member| member.resource_id).collect();
-        let names = namespace_names(mysql, &kept_ids).await?;
-        for member in kept {
-            if let Some(name) = names.get(&member.resource_id) {
-                entries.push(GroupRoleEntry {
-                    group_name: name.clone(),
-                    role: member.role.clone(),
-                    source_entity_type: Some(entity_type.to_string()),
-                    source_entity_id: Some(member.entity_id.clone()),
-                });
-            }
-        }
+        let kept = keep_matched_entity_members(members, &matched);
+        append_scoped_roles(mysql, &mut entries, kept, entity_type, None).await?;
     }
 
     Ok(entries)
+}
+
+async fn append_scoped_roles(
+    mysql: &impl Mysql,
+    entries: &mut Vec<GroupRoleEntry>,
+    members: Vec<EntityMemberRow>,
+    entity_type: &str,
+    direct_user: Option<i64>,
+) -> MysqlResult<()> {
+    if members.is_empty() {
+        return Ok(());
+    }
+    let rows: Vec<NamespaceRow> = mysql
+        .fetch_all(scoped_namespace_statement(&members), ())
+        .await?;
+    append_member_roles(entries, members, rows, entity_type, direct_user);
+    Ok(())
+}
+
+fn scoped_namespace_statement(members: &[EntityMemberRow]) -> String {
+    let id_list = members
+        .iter()
+        .map(|row| row.resource_id.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "SELECT {NAMESPACE_COLUMNS} \nFROM namespace \n\
+         WHERE namespace.id IN ({id_list}) AND namespace.is_active = 1"
+    )
+}
+
+fn append_member_roles(
+    entries: &mut Vec<GroupRoleEntry>,
+    members: Vec<EntityMemberRow>,
+    rows: Vec<NamespaceRow>,
+    entity_type: &str,
+    direct_user: Option<i64>,
+) {
+    let names: std::collections::HashMap<_, _> = rows
+        .into_iter()
+        .map(|row| (row.namespace_id, row.namespace_name))
+        .collect();
+    for member in members {
+        if let Some(name) = names.get(&member.resource_id) {
+            entries.push(GroupRoleEntry {
+                group_name: name.clone(),
+                role: member.role,
+                source_entity_type: Some(entity_type.to_owned()),
+                source_entity_id: Some(match direct_user {
+                    Some(id) => id.to_string(),
+                    None => member.entity_id,
+                }),
+            });
+        }
+    }
 }
 
 /// `get_effective_role_in_group` over [`iter_user_groups_with_roles_for_names`]:
@@ -569,11 +597,19 @@ where
 {
     let roles =
         effective_roles_for_names(mysql, resolvers, redis, user_id, group_names, false).await?;
+    Ok(permission_decisions(&roles, group_names, required_role))
+}
+
+fn permission_decisions(
+    roles: &[(String, String)],
+    group_names: &[String],
+    required_role: &str,
+) -> std::collections::HashMap<String, bool> {
     let role_map: std::collections::HashMap<&str, &str> = roles
         .iter()
         .map(|(name, role)| (name.as_str(), role.as_str()))
         .collect();
-    Ok(group_names
+    group_names
         .iter()
         .map(|name| {
             let allowed = role_map
@@ -581,13 +617,13 @@ where
                 .is_some_and(|role| crate::group_membership::has_permission(role, required_role));
             (name.clone(), allowed)
         })
-        .collect())
+        .collect()
 }
 
 /// `get_user_groups`: the sorted names of every active group the user holds a
 /// role in.
 pub async fn user_groups<R: Redis>(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     user_id: i64,
@@ -598,7 +634,7 @@ pub async fn user_groups<R: Redis>(
 
 /// Apply one user's membership policy to a shared active-namespace snapshot.
 pub async fn user_groups_for_names<R: Redis>(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     user_id: i64,
@@ -666,7 +702,7 @@ struct NamespaceIdRow {
 }
 
 /// `get_user_group_roles`'s group-name list: every active namespace name.
-pub async fn active_namespace_names(mysql: &MysqlService) -> MysqlResult<Vec<String>> {
+pub async fn active_namespace_names(mysql: &impl Mysql) -> MysqlResult<Vec<String>> {
     let rows: Vec<NameRow> = mysql
         .fetch_all(
             "SELECT namespace.name AS namespace_name \nFROM namespace \n\
@@ -700,6 +736,15 @@ mod tests {
             entity_id: entity_id.to_string(),
             role: role.to_string(),
         }
+    }
+
+    #[test]
+    fn membership_scope_preserves_empty_components_and_shared_parents() {
+        let groups = names(&["团队/b", "团队//a/", "团队/b", "/x"]);
+        assert_eq!(
+            group_chain(&groups).into_iter().collect::<Vec<_>>(),
+            ["", "/x", "团队", "团队/", "团队//a", "团队//a/", "团队/b"]
+        );
     }
 
     #[test]

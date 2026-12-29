@@ -376,7 +376,19 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         timeoutMs: workbenchReadyTimeoutMs,
       })
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await control.command('openWeworkScheme', 'body', {
+        value: 'wework://boards/' + project.id,
+      })
+      await control.command('waitFor', scoped(`[data-testid="cloud-todo-card-${issue.id}"]`), {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', scoped('[data-testid="project-open-web-link"]'), {
+        timeoutMs: uiTimeoutMs,
+      })
       await openIssue(control)
+      await control.command('waitFor', scoped('[data-testid="issue-open-web-link"]'), {
+        timeoutMs: uiTimeoutMs,
+      })
       const expected = [{ name: owner.user_name, action: '指派' }]
       await verifyAssignments(control, expected)
       await verifyAssignmentActivityReceipts(control, '本人已读')

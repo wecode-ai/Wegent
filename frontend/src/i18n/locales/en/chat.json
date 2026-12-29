@@ -1,5 +1,4 @@
 {
-  "continue_in_wework": "Continue in Wework",
   "title": "Chat",
   "scroll_to_bottom": "Scroll to bottom",
   "history_load_older": "Load older messages",
@@ -180,7 +179,6 @@
     "searching": "Searching",
     "searched_for": "Searched for",
     "results": "results",
-    "using_tool": "Using tool",
     "used_tool": "Used tool",
     "times": "times",
     "used_tools": "Used tools",
@@ -321,13 +319,7 @@
     }
   },
   "send_button": {
-    "shortcut_title": "Send Shortcut",
-    "option_enter": "Send with Enter",
-    "option_cmd_enter_mac": "Send with ⌘+Enter",
-    "option_cmd_enter_win": "Send with Ctrl+Enter",
-    "change_shortcut": "Change send shortcut",
-    "preference_saved": "Send shortcut preference saved",
-    "preference_save_failed": "Failed to save send shortcut preference"
+    "option_enter": "Send with Enter"
   },
   "send_shortcut": "Enter to send, Shift+Enter for new line",
   "send_shortcut_cmd_enter_mac": "⌘+Enter to send, Enter for new line",
@@ -350,7 +342,6 @@
   "errors": {
     "request_failed": "LLM API request failed",
     "request_failed_retry": "LLM API request failed, please click retry",
-    "model_unsupported": "Current model is not supported, please switch to a different model",
     "payload_too_large": "Content too large: conversation history or attachment exceeds limit, please start a new conversation or reduce attachment size",
     "llm_unsupported": "Current model does not support this request (e.g., multi-modal messages). Please switch to a different model",
     "llm_error": "Model error: The model is temporarily unavailable. Please try again later",
@@ -396,6 +387,9 @@
     "skill_deploy_failed": "Skill preparation failed. Check the skill configuration and execution environment before retrying",
     "executor_start_failed": "The executor could not start. Check its environment and configuration before retrying",
     "workspace_unavailable": "The workspace is unavailable. Check its state and access permissions before retrying",
+    "team_tool_permissions_conflict": "This runtime cannot apply separate tool permissions for each bot",
+    "team_tool_permissions_conflict_hint": "Check MCP, skill and plugin grants for each bot in the agent. For a linked device, verify that its executor supports per-bot grants.",
+    "team_claude_version_hint": "Upgrade Claude Code on the execution device to 2.1.310 or later to enforce per-bot MCP restrictions.",
     "agent_home_busy": "This agent is already running a task on this device",
     "tool_execution_failed": "Tool execution failed. Check the error details and the tool input or configuration",
     "connector_unavailable": "The connector is temporarily unavailable. Check its connection and retry",
@@ -416,13 +410,9 @@
     "recommended": "Recommended",
     "custom_input": "Custom Input",
     "back_to_choices": "Back to Choices",
-    "custom_input_placeholder": "Enter your custom input...",
     "custom_answer": "Custom",
     "selected": "Selected",
-    "please_answer_all": "Please answer all questions before submitting",
     "submitted": "Answers submitted successfully",
-    "submit_failed": "Failed to submit answers",
-    "submit_answers": "Submit Answers",
     "form_submitted": "Form submitted. Waiting for response...",
     "final_prompt_title": "Final Requirement Prompt",
     "prompt_copied": "Prompt copied to clipboard",
@@ -438,9 +428,7 @@
     "waiting_response": "Waiting for response...",
     "my_answers": "My Answers",
     "question": "Q",
-    "required_field": "This question is required",
-    "additional_thoughts": "Additional Thoughts or Remarks",
-    "additional_placeholder": "Enter additional thoughts, requirements, or special notes here..."
+    "required_field": "This question is required"
   },
   "export": {
     "partial_history": "This export only includes loaded messages. Load earlier messages in the conversation to include them.",
@@ -469,8 +457,7 @@
   },
   "web_search": {
     "enable": "Enable web search",
-    "disable": "Disable web search",
-    "select_engine": "Select search engine"
+    "disable": "Disable web search"
   },
   "deep_thinking": {
     "enable": "Enable deep thinking",
@@ -523,7 +510,6 @@
     "knowledge": {
       "title": "Group Knowledge Bases",
       "groupKnowledgeBases": "Group Knowledge",
-      "otherKnowledgeBases": "Other Knowledge Bases",
       "add": "Add",
       "addTitle": "Add Knowledge Base",
       "addDescription": "Select knowledge bases to bind to this group chat. All members can access bound knowledge bases.",
@@ -704,8 +690,6 @@
     "stage_retry": "Returning to clarification",
     "confirm_failed": "Failed to confirm stage",
     "retry_failed": "Failed to retry stage",
-    "proceeding_to_stage": "Proceeding to stage: {{stage}}",
-    "pipeline_completed": "Pipeline completed",
     "no_task_id": "No task ID available",
     "next_step": "Next step",
     "next_step_dialog": {
@@ -771,7 +755,6 @@
     "upload_frame": "Upload {{frame}}",
     "model_selector": "Select Video Model",
     "search_model": "Search video models...",
-    "resolution_selector": "Select Resolution",
     "resolution": {
       "480p": "480p (SD)",
       "720p": "720p (HD)",
@@ -816,7 +799,6 @@
     "settings_title": "Image settings",
     "model_selector": "Select Image Model",
     "search_model": "Search image models...",
-    "size_selector": "Select Size",
     "ratio_section": "Aspect ratio",
     "resolution_section": "Resolution",
     "size_section": "Size",
@@ -848,7 +830,6 @@
     "submit": "Submit Answer",
     "expired": "This question has expired. Send a new message to continue.",
     "submitting": "Submitting...",
-    "submit_failed": "Failed to submit",
     "required_field": "This field is required",
     "text_placeholder": "Enter your answer...",
     "answered": "Answered",
@@ -910,14 +891,12 @@
     "goToConfigure": "Go to configure",
     "docBadgeHint": "DingTalk Doc",
     "searchPlaceholder": "Search documents...",
-    "referencedDocsLabel": "Referenced DingTalk Documents:",
     "myDocsTab": "My Documents",
     "wikispaceTab": "Knowledge Base",
     "allDocs": "All Documents",
     "selectAll": "Select All",
     "deselectAll": "Deselect All",
     "wikispaceSync": "Sync",
-    "wikispaceSyncing": "Syncing...",
     "wikispaceEmpty": "No knowledge base content",
     "wikispaceNotConfigured": "Sync requires both DingTalk Knowledge Base MCP and DingTalk Docs MCP",
     "wikispaceLastSynced": "Last synced: {{time}}",

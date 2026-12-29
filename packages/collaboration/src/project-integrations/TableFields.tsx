@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Sparkles } from 'lucide-react'
 import { Button } from '../markdown/Button'
 import { Checkbox } from '../controls/Checkbox'
+import { ModelReferenceField } from '../controls/ModelReferenceField'
 import { SelectField } from '../controls/SelectField'
 import type { IntegrationDevice, Definition, Model } from './contract'
 import { suggestFields, tableProgram, type Fields } from './tableProgram'
@@ -72,11 +73,12 @@ export function TableFields({ device, zh, columns, url, table, review }: Props) 
     <div className="space-y-3 text-sm" data-testid="integration-columns">
       <div className="flex flex-wrap items-center gap-2">
         {!!models?.length && (
-          <SelectField
+          <ModelReferenceField
+            locale={zh ? 'zh-CN' : 'en'}
             testId="integration-column-model"
             accessibleLabel={zh ? '识别列名的模型' : 'Column mapping model'}
             value={selection}
-            options={models.map(item => ({ label: item.label, value: item.id }))}
+            options={models}
             disabled={busy}
             placeholder={zh ? '选择模型' : 'Select a model'}
             onChange={setSelection}

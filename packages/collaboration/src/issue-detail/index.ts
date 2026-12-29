@@ -67,3 +67,5 @@ export type { CommentChildInput, CommentSubmissionOptions } from './useCommentAs
 export { createTagDraft, type TagDraftStore } from './tagDraft'
 
 export { AvatarMark } from './IssueEditorControls'
+
+export { issueDiscussionCards, isIssueExecutionRecord } from './issueDiscussionCards'

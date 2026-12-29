@@ -77,12 +77,18 @@ const search = page(
 )
 
 export async function startBrowserDemo(port = 47640, file) {
+  const labels = []
   const marker = 'wework_demo_table=' + randomUUID()
   const server = createServer(async (req, res) => {
     const authority = host + ':' + server.address().port
     if (
       req.headers.host !== authority ||
-      req.method !== 'GET' ||
+      (req.method !== 'GET' &&
+        !(
+          req.method === 'POST' &&
+          req.url === '/sample/labels' &&
+          req.headers.origin === 'http://' + authority
+        )) ||
       (req.headers.origin && req.headers.origin !== 'http://' + authority)
     ) {
       res.writeHead(403).end()
@@ -120,7 +126,22 @@ export async function startBrowserDemo(port = 47640, file) {
     const allowed = (req.headers.cookie ?? '').split('; ').includes(marker)
     console.log('Demo', pathname, allowed ? 'granted' : 'sign-in required')
     if (!allowed) return res.writeHead(302, { Location: '/sign-in' }).end()
-    if (pathname === '/sample/desk') return res.end(page('设备台账', table))
+    if (pathname === '/sample/desk')
+      return res.end(page('设备台账', '<span id="operator">demo</span>' + table))
+    if (pathname === '/sample/labels' && req.method === 'POST') {
+      let body = ''
+      for await (const chunk of req) {
+        body += chunk
+        if (body.length > 1024) return res.writeHead(413).end()
+      }
+      if (labels.length >= 32) return res.writeHead(429).end()
+      labels.push(body)
+      return json({
+        receipt: 'label-' + labels.length,
+        tags: new URLSearchParams(body).getAll('tags[]'),
+        internal: 'not requested',
+      })
+    }
     if (pathname === '/sample/cards') return res.end(cards)
     if (pathname === '/sample/editor') return res.end(editor)
     if (pathname === '/sample/search') return res.end(search)
@@ -179,6 +200,7 @@ export async function startBrowserDemo(port = 47640, file) {
   await once(server, 'listening')
   return {
     url: 'http://' + host + ':' + server.address().port,
+    labels,
     close: () =>
       new Promise(resolve => {
         server.close(resolve)

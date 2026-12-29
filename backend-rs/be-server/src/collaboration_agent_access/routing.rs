@@ -12,9 +12,8 @@ use super::{
 use crate::loop_item_executions::agent_offer::{
     AgentOffer, DeviceOffer, ModelOffer, resource_scope_sql,
 };
-use crate::{
-    auth::SessionUser, cloud_projects::internal_error, http_compat::FastApiError, state::AppState,
-};
+use crate::{auth::SessionUser, cloud_projects::internal_error, http_compat::FastApiError};
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -151,9 +150,21 @@ pub(crate) async fn personal_offer(
     tx: &mut impl MysqlTransaction,
     team_id: i64,
     actor: i32,
+    address: Option<&str>,
 ) -> MysqlResult<Option<AgentOffer>> {
-    let Some((owner, _)) = authorized_team(tx, team_id, actor).await? else {
-        return Ok(None);
+    let owner = if let Some(address) = address {
+        let Some(slot) = super::instance::lookup(tx, team_id, actor, false).await? else {
+            return Ok(None);
+        };
+        if slot.instance_id.as_deref() != Some(address) {
+            return Ok(None);
+        }
+        slot.owner_id
+    } else {
+        let Some((owner, _)) = authorized_team(tx, team_id, actor).await? else {
+            return Ok(None);
+        };
+        owner
     };
     if actor == owner {
         return Ok(Some(AgentOffer::default()));
@@ -189,16 +200,16 @@ pub(crate) async fn issue_offers(
     team_id: i64,
     actor: i32,
 ) -> MysqlResult<Option<Value>> {
-    let Some((owner, _)) = authorized_team(tx, team_id, actor).await? else {
+    let Some(slot) = super::instance::lookup(tx, team_id, actor, false).await? else {
         return Ok(None);
     };
-    if owner == actor {
-        return Ok(Some(serde_json::json!({})));
+    let mut data = serde_json::json!({"instance":slot});
+    if slot.owner_id != actor {
+        let resources = recipient_resources(tx, team_id, actor, slot.owner_id).await?;
+        data["offered_device"] = serde_json::json!(resources.device);
+        data["offered_model"] = serde_json::json!(resources.model);
     }
-    let resources = recipient_resources(tx, team_id, actor, owner).await?;
-    Ok(Some(
-        serde_json::json!({"offered_device":resources.device,"offered_model":resources.model}),
-    ))
+    Ok(Some(data))
 }
 
 async fn routing(
@@ -244,12 +255,11 @@ async fn routing(
 
 #[brz_http_server::get("/api/v1/collaboration-agents/:team_id/routing", api_log = false)]
 async fn read_routing(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     team_id: i64,
 ) -> Result<Routing, FastApiError> {
-    state
-        .mysql
+    mysql
         .with_transaction(async |tx| routing(tx, team_id, user.id).await)
         .await
         .map_err(internal_error)?

@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `/local-executor` `runtime:event`: project the durable half and relay the
-//! envelope to Wework Runtime subscribers.
+//! `/local-executor` `runtime:event`: relay live events and project durable activity
+//! in independent receive order on each device connection.
 //!
 //! Source: `app/api/ws/device_namespace.py::on_runtime_event` ->
 //! `_forward_runtime_event`, plus `_project_chat_runtime_event_sync` and the
@@ -15,16 +15,21 @@
 //! the relay answers nothing. Everything observable happens through the
 //! database writes and the Redis publishes.
 
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
+use std::sync::Arc;
+use wegent_project_notifications::IssueImRecipientResolver;
 
 use crate::json_compat::{
     python_json_compact, python_json_value, python_str, python_strip, python_truthy,
 };
 use crate::socketio::device_lifecycle::publish_room_event;
 use crate::socketio::runtime::SocketRuntime;
+use crate::socketio::runtime_event_order::{RuntimeEventOrder, Turn};
 use crate::socketio::runtime_projection::{self, Projected, RuntimeIdentity};
-use crate::state::AppState;
 
 pub use wegent_socket_adapter::{
     PROJECT_CHAT_AGENT_CHUNK_EVENT, PROJECT_CHAT_CREATED_EVENT, RUNTIME_EVENT, RUNTIME_NAMESPACE,
@@ -82,37 +87,53 @@ pub fn live_channel(user_id: i64, device_id: &str, task_id: &str) -> String {
 /// `_forward_runtime_event`'s envelope: the client mapping with `payload`
 /// replaced by its nested mapping plus the logical device identity.
 #[must_use]
-pub fn working_envelope(data: &Map<String, Value>, logical_device_id: &str) -> Value {
-    let mut envelope = data.clone();
+fn working_envelope(mut envelope: Map<String, Value>, logical_device_id: &str) -> Value {
     envelope.remove("appRemoteTaskAccessEnabled");
-    match envelope.get("payload") {
-        Some(Value::Object(nested)) => {
-            let mut nested = nested.clone();
-            nested.insert("deviceId".into(), Value::String(logical_device_id.into()));
-            nested.insert("device_id".into(), Value::String(logical_device_id.into()));
-            envelope.insert("payload".into(), Value::Object(nested));
-        }
-        _ => {
-            envelope.insert(
-                "payload".into(),
-                json!({
-                    "deviceId": logical_device_id,
-                    "device_id": logical_device_id,
-                }),
-            );
-        }
+    let mut event = Value::Object(envelope);
+    if !event["payload"].is_object() {
+        event["payload"] = json!({});
     }
-    Value::Object(envelope)
+    set_device(&mut event, logical_device_id);
+    event
+}
+
+fn set_device(event: &mut Value, device_id: &str) {
+    event["payload"]["deviceId"] = Value::String(device_id.into());
+    event["payload"]["device_id"] = Value::String(device_id.into());
 }
 
 #[path = "device_platform_mirror.rs"]
 mod platform_projection;
-pub(super) use platform_projection::{MirrorCache, platform_mirror};
+use platform_projection::MirrorCache;
+pub(super) use platform_projection::platform_mirror;
+
+/// One stream per socket. The same handler carries its frame through both
+/// stages, so slow projections need neither detached work nor a payload copy.
+#[derive(Default)]
+pub(super) struct EventStream {
+    delivery: RuntimeEventOrder<()>,
+    effects: RuntimeEventOrder<()>,
+    mirrors: MirrorCache,
+}
+
+pub(super) struct EventTurn {
+    delivery: Turn<()>,
+    stream: Arc<EventStream>,
+}
+
+impl EventStream {
+    pub(super) fn enter(self: &Arc<Self>) -> EventTurn {
+        EventTurn {
+            delivery: self.delivery.enter(&()),
+            stream: Arc::clone(self),
+        }
+    }
+}
 
 pub(super) const ROLE_RESULT_READY_EVENT: &str = "runtime.stand_in.role_task.result_ready";
 
 pub(super) async fn forward_role_result_ready(
-    state: &AppState,
+    services: wegent_runtime_work::RuntimeRequestServices<'_>,
     session: &super::session::SessionSnapshot,
     data: &Map<String, Value>,
 ) {
@@ -134,7 +155,6 @@ pub(super) async fn forward_role_result_ready(
         && session.user_id > 0
         && payload["userId"].as_i64() == Some(session.user_id)
     {
-        let services = crate::runtime_work::request_services(state);
         // A missing hint does not affect the persisted result or its polling recovery.
         wegent_runtime_work::relay_role_result_ready(
             &services,
@@ -148,15 +168,25 @@ pub(super) async fn forward_role_result_ready(
     }
 }
 
-/// `_forward_runtime_event`: project, relay to the Runtime namespace room,
-/// publish on the Task live channel, then run the IM-only side effects.
+/// Storage and notification dependencies for runtime events and task snapshots.
+#[derive(Clone, Copy)]
+pub(crate) struct Projection<'a> {
+    pub mysql: &'a MysqlService,
+    pub redis: Option<&'a RedisService>,
+    pub task_store: &'a std::sync::Arc<dyn TaskStore>,
+    pub recipient: Option<&'a dyn IssueImRecipientResolver>,
+}
+
+/// Personal delivery is authorized independently of project activity. Restricted
+/// devices still need a project message before they can relay anything.
 pub(super) async fn forward(
-    state: &std::sync::Arc<AppState>,
-    runtime: &std::sync::Arc<SocketRuntime>,
+    projection: Projection<'_>,
+    runtime: &Arc<SocketRuntime>,
     session: &super::session::SessionSnapshot,
-    data: &Map<String, Value>,
-    cache: &MirrorCache,
+    data: Map<String, Value>,
+    EventTurn { delivery, stream }: EventTurn,
 ) -> Result<Value, crate::BoxError> {
+    delivery.wait().await;
     let user_id = session.user_id;
     let device_id = session
         .device
@@ -168,8 +198,9 @@ pub(super) async fn forward(
         .logical_device_id
         .as_deref()
         .unwrap_or(device_id);
+    let is_app = session.device.device_type == Some(super::device::DeviceType::App);
     let personal_allowed = wegent_runtime_work::personal_events_allowed(
-        session.device.device_type == Some(super::device::DeviceType::App),
+        is_app,
         data.get("appRemoteTaskAccessEnabled"),
     );
     let envelope = working_envelope(data, logical_device_id);
@@ -177,48 +208,98 @@ pub(super) async fn forward(
     let cache = envelope["event"]
         .as_str()
         .filter(|event| event.ends_with(".delta"))
-        .map(|_| cache);
-    let mirror = platform_mirror(state, session, &envelope["payload"], cache).await?;
-    let project_message =
-        !mirror && project_event(state, runtime, user_id, device_id, &envelope).await?;
-    let relay_envelope = if session.device.device_type == Some(super::device::DeviceType::App) {
-        working_envelope(envelope.as_object().expect("event object"), device_id)
-    } else {
-        envelope.clone()
+        .map(|_| &stream.mirrors);
+    let mirror =
+        platform_mirror(projection.task_store, session, &envelope["payload"], cache).await?;
+
+    // Reserve the projection position before handing live delivery to the
+    // next frame. Both stages keep socket order even if a database read stalls.
+    let effects = stream.effects.enter(&());
+    let identity = RuntimeIdentity::parse(&envelope);
+    let project = async {
+        effects.wait().await;
+        let Some(identity) = identity.as_ref().filter(|_| !mirror) else {
+            return Ok(false);
+        };
+        project_event(projection, runtime, user_id, device_id, identity).await
     };
-    if personal_allowed || project_message {
-        relay_runtime_event(state, runtime, user_id, &relay_envelope).await;
+    let relay = async {
+        let app_route = (is_app && device_id != logical_device_id).then(|| {
+            let mut event = envelope.clone();
+            set_device(&mut event, device_id);
+            event
+        });
+        let event = app_route.as_ref().unwrap_or(&envelope);
+        relay_runtime_event(projection.redis, runtime, user_id, event).await;
+        if personal_allowed {
+            publish_live(projection.redis, user_id, device_id, event).await;
+        }
+    };
+    // A terminal notification can cause a client to start the next activity.
+    // Commit the preceding activity before making that transition visible.
+    let terminal = identity
+        .as_ref()
+        .is_some_and(RuntimeIdentity::settles_execution);
+    if personal_allowed && !terminal {
+        relay.await;
+        drop(delivery);
+        project.await?;
+    } else {
+        let project_message = project.await?;
+        if personal_allowed || project_message {
+            relay.await;
+        }
+        drop(delivery);
     }
-    if personal_allowed {
-        publish_live(state, user_id, device_id, &relay_envelope).await;
-    }
+    // Keep the effects turn through IM delivery, without delaying live progress.
     let mut reply = accepted();
     if !mirror {
-        if let Some(receipt) = forward_channel_event(state, logical_device_id, &envelope).await {
+        if let Some(receipt) = forward_channel_event(
+            projection.mysql,
+            projection.redis,
+            logical_device_id,
+            &envelope,
+        )
+        .await
+        {
             reply["standInMessagesSent"] = json!([receipt]);
             reply["userId"] = json!(user_id);
         }
-        notify_runtime_event(state, user_id, logical_device_id, &envelope).await;
+        notify_runtime_event(
+            projection.mysql,
+            projection.redis,
+            user_id,
+            logical_device_id,
+            &envelope,
+        )
+        .await;
     }
     log_terminal_relay(&envelope, user_id, device_id, "forwarded");
     Ok(reply)
 }
 
 async fn project_event(
-    state: &AppState,
-    runtime: &std::sync::Arc<SocketRuntime>,
+    projection: Projection<'_>,
+    runtime: &Arc<SocketRuntime>,
     user_id: i64,
     device_id: &str,
-    envelope: &Value,
+    identity: &RuntimeIdentity<'_>,
 ) -> Result<bool, crate::BoxError> {
-    if let Some(identity) = RuntimeIdentity::parse(envelope)
-        && let Some(projected) =
-            runtime_projection::project(state, runtime, user_id, device_id, &identity).await?
+    let Projection {
+        mysql,
+        redis,
+        recipient,
+        ..
+    } = projection;
+    if let Some(projected) = runtime_projection::project(
+        mysql, redis, recipient, runtime, user_id, device_id, identity,
+    )
+    .await?
     {
         let project_message = python_truthy(&projected.message);
         if let Some((activity, allow_review)) = &projected.terminal_activity {
             match crate::background_jobs::robot::project_runtime_completion(
-                &state.mysql,
+                mysql,
                 activity,
                 *allow_review,
             )
@@ -226,7 +307,8 @@ async fn project_event(
             {
                 Ok(true) => {
                     super::project_chat_snapshot::publish_item_change(
-                        state,
+                        mysql,
+                        redis,
                         runtime,
                         &activity.task_id,
                         0,
@@ -241,14 +323,14 @@ async fn project_event(
                 ),
             }
         }
-        emit_project_chat(state, runtime, &projected).await;
+        emit_project_chat(redis, runtime, &projected).await;
         return Ok(project_message);
     }
     Ok(false)
 }
 
 async fn relay_runtime_event(
-    state: &AppState,
+    redis: Option<&RedisService>,
     runtime: &std::sync::Arc<SocketRuntime>,
     user_id: i64,
     envelope: &Value,
@@ -259,7 +341,7 @@ async fn relay_runtime_event(
         tracing::warn!(%error, user_id, "runtime:event local delivery failed");
     }
     publish_room_event(
-        state,
+        redis,
         RUNTIME_EVENT,
         envelope,
         RUNTIME_NAMESPACE,
@@ -288,7 +370,7 @@ fn log_terminal_relay(envelope: &Value, user_id: i64, device_id: &str, phase: &s
 
 /// `sio.emit(PROJECT_CHAT_* , message, room=project_chat_room(...))`.
 pub(super) async fn emit_project_chat(
-    state: &AppState,
+    redis: Option<&RedisService>,
     runtime: &SocketRuntime,
     projected: &Projected,
 ) {
@@ -312,11 +394,16 @@ pub(super) async fn emit_project_chat(
     {
         tracing::warn!(%error, room, "project chat local delivery failed");
     }
-    publish_room_event(state, event, message, RUNTIME_NAMESPACE, &room).await;
+    publish_room_event(redis, event, message, RUNTIME_NAMESPACE, &room).await;
 }
 
 /// `publish_runtime_event`: the Task-addressed live channel publish.
-async fn publish_live(state: &AppState, user_id: i64, device_id: &str, envelope: &Value) {
+async fn publish_live(
+    optional_redis: Option<&RedisService>,
+    user_id: i64,
+    device_id: &str,
+    envelope: &Value,
+) {
     let payload = envelope.get("payload").unwrap_or(&Value::Null);
     let task_id = truthy_task_id(payload.get("taskId")).or_else(|| {
         payload
@@ -327,7 +414,7 @@ async fn publish_live(state: &AppState, user_id: i64, device_id: &str, envelope:
     let Some(task_id) = task_id else {
         return;
     };
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = optional_redis else {
         return;
     };
     use brz_redis::Redis as _;
@@ -349,7 +436,8 @@ fn truthy_task_id(value: Option<&Value>) -> Option<String> {
 /// `LocalTaskResponsesHandler.forward_runtime_event_to_channels`: IM channel
 /// callbacks only, and only for an `im` source envelope.
 async fn forward_channel_event(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
     device_id: &str,
     envelope: &Value,
 ) -> Option<Value> {
@@ -397,7 +485,8 @@ async fn forward_channel_event(
             }
         }
     };
-    let sent = forward_local_task_callbacks(state, device_id, &task_id, source, &event).await;
+    let sent =
+        forward_local_task_callbacks(mysql, redis, device_id, &task_id, source, &event).await;
     let source = source?;
     if !sent || source["stand_in"] != true {
         return None;
@@ -407,7 +496,8 @@ async fn forward_channel_event(
 
 /// Notify task updates and schedule business questions outside the ordered event turn.
 async fn notify_runtime_event(
-    state: &std::sync::Arc<AppState>,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
     user_id: i64,
     device_id: &str,
     envelope: &Value,
@@ -419,13 +509,15 @@ async fn notify_runtime_event(
         return;
     }
     if runtime_questions::question(payload).is_some() {
-        let state = state.clone();
+        let mysql = mysql.clone();
+        let redis = redis.cloned();
         let device_id = device_id.to_owned();
         let payload = payload.clone();
         // Provider retries must not hold the connection's ordered event turn.
         tokio::spawn(async move {
             if let Err(error) =
-                runtime_questions::deliver(&state, user_id, &device_id, &payload).await
+                runtime_questions::deliver(&mysql, redis.as_ref(), user_id, &device_id, &payload)
+                    .await
             {
                 tracing::warn!(%error, user_id, device_id, "Runtime question IM delivery failed");
             }
@@ -436,7 +528,7 @@ async fn notify_runtime_event(
         return;
     };
     if let Err(error) =
-        runtime_im_notification::deliver(state, user_id, device_id, payload, &plan).await
+        runtime_im_notification::deliver(mysql, redis, user_id, device_id, payload, &plan).await
     {
         tracing::warn!(%error, user_id, device_id, local_task_id = plan.local_task_id,
             event_type = plan.event_type, "Runtime event IM delivery failed");
@@ -718,311 +810,4 @@ fn waits_for_user_input(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_live_channel_hashes_the_python_identity() {
-        assert_eq!(
-            live_channel(
-                3246,
-                "d30dc060-a1e9-40d6-bbfe-9cecf790f04d",
-                "runtime-958444342"
-            ),
-            "wework-api:live:316423e8c73ddf248bbecdc44406d17004a081eb8a299c299a5453636fb9a656"
-        );
-    }
-
-    #[test]
-    fn the_relay_room_is_user_addressed() {
-        assert_eq!(runtime_user_room(3246), "wework-runtime:user:3246");
-        assert_eq!(
-            project_chat_room("project-1", Some("issue-1")),
-            "wework-project-chat:task:project-1:issue-1"
-        );
-        assert_eq!(
-            project_chat_room("project-1", None),
-            "wework-project-chat:project:project-1"
-        );
-    }
-
-    #[test]
-    fn the_envelope_injects_the_logical_device_identity() {
-        let data = json!({
-            "event": "response.block.created",
-            "payload": {"taskId": "runtime-1", "data": {"kind": "text"}},
-            "type": "event"
-        });
-        let envelope = working_envelope(data.as_object().unwrap(), "logical-7");
-        let nested = envelope.get("payload").unwrap().as_object().unwrap();
-        assert_eq!(nested.get("deviceId").unwrap(), "logical-7");
-        assert_eq!(nested.get("device_id").unwrap(), "logical-7");
-        assert_eq!(nested.get("taskId").unwrap(), "runtime-1");
-        assert_eq!(envelope.get("type").unwrap(), "event");
-    }
-
-    #[test]
-    fn a_missing_nested_payload_becomes_the_device_identity() {
-        let data = json!({"event": "x"});
-        let envelope = working_envelope(data.as_object().unwrap(), "logical-7");
-        assert_eq!(
-            envelope.get("payload").unwrap(),
-            &json!({"deviceId": "logical-7", "device_id": "logical-7"})
-        );
-    }
-
-    #[test]
-    fn consent_markers_stay_private_and_app_readers_get_the_record_route() {
-        let data = json!({
-            "event": "response.output_text.delta",
-            "appRemoteTaskAccessEnabled": true,
-            "payload": {"taskId": "task-1", "deviceId": "reported-id"}
-        });
-        let persisted = working_envelope(data.as_object().unwrap(), "logical-id");
-        let relayed = working_envelope(persisted.as_object().unwrap(), "app-record-72");
-        assert!(relayed.get("appRemoteTaskAccessEnabled").is_none());
-        assert_eq!(persisted["payload"]["deviceId"], "logical-id");
-        assert_eq!(relayed["payload"]["deviceId"], "app-record-72");
-        assert_eq!(relayed["payload"]["device_id"], "app-record-72");
-        assert_eq!(relayed["payload"]["taskId"], "task-1");
-    }
-
-    #[test]
-    fn the_identity_prefers_the_camel_case_task_id() {
-        let envelope = json!({
-            "event": "response.block.created",
-            "payload": {"taskId": "runtime-1", "localTaskId": "runtime-2"}
-        });
-        let identity = RuntimeIdentity::parse(&envelope).expect("identity");
-        assert_eq!(identity.runtime_task_id, "runtime-1");
-        assert_eq!(identity.event_name, "response.block.created");
-    }
-
-    #[test]
-    fn a_zero_task_id_falls_back_to_the_nested_value() {
-        let payload = json!({"taskId": 0, "data": {"taskId": "fallback"}});
-        let selected = truthy_task_id(payload.get("taskId")).or_else(|| {
-            payload
-                .get("data")
-                .and_then(|data| data.get("taskId"))
-                .and_then(|value| truthy_task_id(Some(value)))
-        });
-        assert_eq!(selected.as_deref(), Some("fallback"));
-    }
-
-    #[test]
-    fn a_falsy_task_id_without_fallback_publishes_nothing() {
-        assert_eq!(truthy_task_id(Some(&json!(0))), None);
-        assert_eq!(truthy_task_id(Some(&json!(0.0))), None);
-        assert_eq!(truthy_task_id(Some(&json!(false))), None);
-        assert_eq!(truthy_task_id(Some(&json!(""))), None);
-        assert_eq!(truthy_task_id(Some(&Value::Null)), None);
-        assert_eq!(truthy_task_id(None), None);
-    }
-
-    #[test]
-    fn a_string_task_id_is_published_unchanged() {
-        assert_eq!(
-            truthy_task_id(Some(&json!("runtime-1"))),
-            Some("runtime-1".into())
-        );
-        assert_eq!(truthy_task_id(Some(&json!(7))), Some("7".into()));
-    }
-
-    #[test]
-    fn terminal_event_names_match_the_source_set() {
-        assert!(TERMINAL_EVENT_TYPES.contains(&"response.completed"));
-        assert!(!TERMINAL_EVENT_TYPES.contains(&"response.block.created"));
-        assert!(!TERMINAL_EVENT_TYPES.contains(&"thread/tokenUsage/updated"));
-    }
-
-    fn plan(value: Value) -> Option<NotificationPlan> {
-        notification_plan(273, "device-a", value.as_object().expect("payload object"))
-    }
-
-    #[test]
-    fn memory_review_is_silent_with_event_context_or_an_existing_task_snapshot() {
-        for (value, silent) in [
-            (
-                json!({"conversationContext": "stand_in_memory_review"}),
-                true,
-            ),
-            (
-                json!({"data": {"task": {"runtimeHandle": {"origin": {
-                    "type": "stand_in_schedule", "memoryReview": true
-                }}}}}),
-                true,
-            ),
-            (
-                json!({"data": {"task": {"runtimeHandle": {"origin": {"type": "stand_in_schedule"}}}}}),
-                false,
-            ),
-        ] {
-            assert_eq!(
-                is_stand_in_memory_review(value.as_object().unwrap()),
-                silent
-            );
-        }
-    }
-
-    #[test]
-    fn an_im_sourced_event_is_never_notified() {
-        let outcome = plan(json!({
-            "taskId": "runtime-1",
-            "event_type": "response.completed",
-            "source": {"source": "im"},
-            "data": {"value": "done"},
-        }));
-        assert!(outcome.is_none());
-    }
-
-    #[test]
-    fn a_notification_requires_a_task_and_a_terminal_type() {
-        assert!(
-            plan(json!({
-                "event_type": "response.completed",
-                "data": {"value": "done"},
-            }))
-            .is_none()
-        );
-        assert!(
-            plan(json!({
-                "taskId": "   ",
-                "event_type": "response.completed",
-                "data": {"value": "done"},
-            }))
-            .is_none()
-        );
-        assert!(
-            plan(json!({
-                "taskId": "runtime-1",
-                "event_type": "response.block.created",
-                "data": {"value": "done"},
-            }))
-            .is_none()
-        );
-        assert!(
-            plan(json!({
-                "taskId": "runtime-1",
-                "event_type": "",
-                "data": {"value": "done"},
-            }))
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn a_completed_reply_becomes_a_notification_plan() {
-        let outcome = plan(json!({
-            "taskId": "  runtime-1  ",
-            "event_type": "response.completed",
-            "data": {"value": "done", "valueOrigin": "final"},
-        }))
-        .expect("plan");
-        assert_eq!(outcome.local_task_id, "runtime-1");
-        assert_eq!(outcome.event_type, "response.completed");
-        assert_eq!(outcome.status, "COMPLETED");
-        assert_eq!(outcome.content, "done");
-    }
-
-    #[test]
-    fn an_empty_completed_reply_is_skipped() {
-        // `data.value` present but empty: the source's `COMPLETED` reply with
-        // no content and no waiting marker returns before any IM settings read.
-        assert!(
-            plan(json!({
-                "taskId": "runtime-1",
-                "event_type": "response.completed",
-                "data": {"value": ""},
-            }))
-            .is_none()
-        );
-        // No `data.value` and no parsable response object.
-        assert!(
-            plan(json!({
-                "taskId": "runtime-1",
-                "event_type": "response.completed",
-                "data": {},
-            }))
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn a_completed_reply_without_value_reads_the_response_output() {
-        let outcome = plan(json!({
-            "taskId": "runtime-1",
-            "event_type": "response.completed",
-            "data": {"response": {"output": [{"content": [
-                {"type": "output_text", "text": "hel"},
-                {"type": "reasoning", "text": "ignored"},
-                {"text": "lo"},
-            ]}]}},
-        }))
-        .expect("plan");
-        assert_eq!(outcome.status, "COMPLETED");
-        assert_eq!(outcome.content, "hello");
-    }
-
-    #[test]
-    fn an_empty_reply_waiting_for_user_input_is_notified() {
-        let direct = plan(json!({
-            "taskId": "runtime-1",
-            "event_type": "response.completed",
-            "data": {"value": "", "silent_exit_reason": "waiting_for_user_input"},
-        }))
-        .expect("plan");
-        assert_eq!(direct.status, "COMPLETED");
-        assert_eq!(direct.content, "");
-
-        let nested = plan(json!({
-            "taskId": "runtime-1",
-            "event_type": "response.completed",
-            "data": {"response": {"silent_exit_reason": "waiting_for_user_input"}},
-        }))
-        .expect("plan");
-        assert_eq!(nested.status, "COMPLETED");
-        assert_eq!(nested.content, "");
-    }
-
-    #[test]
-    fn an_error_event_uses_the_message_as_content() {
-        let outcome = plan(json!({
-            "taskId": "runtime-1",
-            "event_type": "error",
-            "data": {"message": "boom"},
-        }))
-        .expect("plan");
-        assert_eq!(outcome.status, "FAILED");
-        assert_eq!(outcome.content, "boom");
-
-        let defaulted = plan(json!({
-            "taskId": "runtime-1",
-            "event_type": "error",
-            "data": {},
-        }))
-        .expect("plan");
-        assert_eq!(defaulted.content, "Unknown error");
-    }
-
-    #[test]
-    fn failed_and_incomplete_events_use_the_error_message() {
-        let failed = plan(json!({
-            "taskId": "runtime-1",
-            "event_type": "response.failed",
-            "data": {"error": {"message": "bad"}},
-        }))
-        .expect("plan");
-        assert_eq!(failed.status, "FAILED");
-        assert_eq!(failed.content, "bad");
-
-        let incomplete = plan(json!({
-            "taskId": "runtime-1",
-            "event_type": "response.incomplete",
-            "data": {"response": {"error": {"message": "cut"}}},
-        }))
-        .expect("plan");
-        assert_eq!(incomplete.status, "CANCELLED");
-        assert_eq!(incomplete.content, "cut");
-    }
-}
+mod tests;

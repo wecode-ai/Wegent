@@ -21,6 +21,7 @@ import { suppressesRuntimeTaskCompletionReminder } from '@/lib/runtime-task-visi
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import {
   emptyRuntimeTaskSummary,
+  isStartupFailureFor,
   isRuntimeGoalExecutionActive,
   isRuntimeTaskAuthoritativeCompletion,
   isRuntimeTaskConfirmedActive,
@@ -437,22 +438,17 @@ export class RuntimeTaskLifecycleStore {
 
   sendRequested(
     address: RuntimeTaskAddress,
-    options: { workspaceCreationKind?: string } = {}
+    options: { workspaceCreationKind?: string; clientUserMessageId?: string } = {}
   ): void {
-    this.dispatch(address, {
-      type: 'send_requested',
-      ...(options.workspaceCreationKind
-        ? { workspaceCreationKind: options.workspaceCreationKind }
-        : {}),
-    })
+    this.dispatch(address, { type: 'send_requested', ...options })
   }
 
-  sendAccepted(address: RuntimeTaskAddress): void {
-    this.dispatch(address, { type: 'send_accepted' })
+  sendAccepted(address: RuntimeTaskAddress, clientUserMessageId?: string): void {
+    this.dispatch(address, { type: 'send_accepted', clientUserMessageId })
   }
 
-  sendQueued(address: RuntimeTaskAddress, queuePosition?: number | null): void {
-    this.dispatch(address, { type: 'send_queued', queuePosition })
+  sendQueued(address: RuntimeTaskAddress, queuePosition?: number | null, messageId?: string): void {
+    this.dispatch(address, { type: 'send_queued', queuePosition, clientUserMessageId: messageId })
   }
 
   sendRejected(address: RuntimeTaskAddress): void {
@@ -706,6 +702,10 @@ export class RuntimeTaskLifecycleStore {
       canonicalEvent.type === 'executor_snapshot_received' &&
       !canonicalEvent.task.executionState &&
       !confirmsAcceptedSend &&
+      !(
+        hasPendingSend &&
+        isStartupFailureFor(canonicalEvent.task, machine.getState().requestedMessageId)
+      ) &&
       (previous.turn.active
         ? previous.task !== null
         : previous.turn.outcome !== null && !isRuntimeTaskConfirmedActive(canonicalEvent.task)) &&
@@ -1030,6 +1030,7 @@ export class RuntimeTaskLifecycleStore {
     }
     const sendRequestedEvent: RuntimeTaskLifecycleEvent = {
       type: 'send_requested',
+      clientUserMessageId: previousState.requestedMessageId,
       ...(previousState.workspaceCreationKind
         ? { workspaceCreationKind: previousState.workspaceCreationKind }
         : {}),

@@ -9,6 +9,7 @@ use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use crate::{
     responses::create::{
@@ -18,7 +19,7 @@ use crate::{
         resolution,
         routing::{self, CommunicationMode, RouteInputs},
     },
-    state::AppState,
+    responses::dispatch::DispatchResources,
 };
 
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
@@ -88,8 +89,9 @@ fn claim_allowed(task: &Task, assistant: &Assistant, input: &Execute) -> bool {
         && matches!(assistant.status.as_str(), "PENDING" | "RUNNING")
 }
 
-pub(crate) async fn execute(state: &AppState, input: Execute) -> Result<Value> {
+pub(crate) async fn execute(state: &Arc<DispatchResources>, input: Execute) -> Result<Value> {
     let redis = state
+        .requests
         .redis
         .as_ref()
         .context("Managed execution requires Redis")?;
@@ -109,20 +111,14 @@ pub(crate) async fn execute(state: &AppState, input: Execute) -> Result<Value> {
     .await
 }
 
-async fn execute_owned(state: &AppState, input: Execute) -> Result<Value> {
+async fn execute_owned(state: &Arc<DispatchResources>, input: Execute) -> Result<Value> {
     match execute_inner(state, &input).await {
         Ok(dispatched) => {
             Ok(json!({"status":if dispatched{"dispatched"}else{"skipped"},"task_id":input.task_id}))
         }
         Err(error) => {
-            if let Some(redis) = state.redis.as_ref() {
-                let ctx = crate::internal_callback::completion::Completion {
-                    app: Some(state),
-                    mysql: &state.mysql,
-                    redis,
-                    tables: crate::internal_callback::tables(state),
-                    executor_manager: &state.executor_manager,
-                };
+            if let Some(redis) = state.requests.redis.as_ref() {
+                let ctx = state.hooks.completion(redis);
                 let committed = crate::internal_callback::completion::complete_terminal(
                     &ctx,
                     input.task_id,
@@ -139,9 +135,9 @@ async fn execute_owned(state: &AppState, input: Execute) -> Result<Value> {
                     return Err(error);
                 }
                 if let Err(project_error) = super::completion::complete(
-                    &state.mysql,
+                    &state.requests.mysql,
                     redis,
-                    state.task_store.table_templates(),
+                    state.requests.task_store.table_templates(),
                     input.task_id,
                     input.user_id,
                     "FAILED",
@@ -157,24 +153,47 @@ async fn execute_owned(state: &AppState, input: Execute) -> Result<Value> {
     }
 }
 
-async fn execute_inner(state: &AppState, input: &Execute) -> Result<bool> {
-    if !super::super::robot::managed::authorize_task(state, input.task_id, input.user_id).await? {
+async fn execute_inner(state: &Arc<DispatchResources>, input: &Execute) -> Result<bool> {
+    if !super::super::robot::managed::authorize_task(
+        state.requests.resource_lookup(),
+        &state.requests.auth,
+        &state.requests.task_store,
+        input.task_id,
+        input.user_id,
+    )
+    .await?
+    {
         return Ok(false);
     }
-    let tables = state.task_store.table_templates();
+    let tables = state.requests.task_store.table_templates();
     let mysql = state
+        .requests
         .mysql
         .route(crate::task_routing::ByTaskId(input.task_id as u64));
     let claimed = claim(&mysql, tables, input).await?;
     if !claimed {
         return Ok(false);
     }
-    if let Some(redis) = state.redis.as_ref() {
-        super::completion::started(&state.mysql, redis, tables, input.task_id, input.user_id)
-            .await?;
+    if let Some(redis) = state.requests.redis.as_ref() {
+        super::completion::started(
+            &state.requests.mysql,
+            redis,
+            tables,
+            input.task_id,
+            input.user_id,
+        )
+        .await?;
     }
-    let request = request_for_task(state, input).await?;
-    if !super::super::robot::managed::authorize_task(state, input.task_id, input.user_id).await? {
+    let request = request_for_task(&state.requests, input).await?;
+    if !super::super::robot::managed::authorize_task(
+        state.requests.resource_lookup(),
+        &state.requests.auth,
+        &state.requests.task_store,
+        input.task_id,
+        input.user_id,
+    )
+    .await?
+    {
         return Ok(false);
     }
     // Cancellation can race expensive credential/skills/request preparation.
@@ -196,7 +215,8 @@ async fn execute_inner(state: &AppState, input: &Execute) -> Result<bool> {
         return Ok(false);
     }
     if !super::super::robot::managed::mark_started(
-        state,
+        state.requests.resource_lookup(),
+        &state.requests.task_store,
         input.task_id,
         input.user_id,
         routing::shell_type(&request) == "Chat",
@@ -228,7 +248,7 @@ pub(super) async fn claim<M: Mysql>(
 }
 
 pub(crate) async fn request_for_task(
-    state: &AppState,
+    state: &wegent_execution_request::RequestServices,
     input: &Execute,
 ) -> Result<ExecutionRequest> {
     let tables = state.task_store.table_templates();
@@ -281,6 +301,7 @@ pub(crate) async fn request_for_task(
         state,
         &BuildExecutionRequestInput {
             user_id: input.user_id,
+            task_owner_user_id: input.user_id,
             user_name: &user.user_name,
             // This native job path enriches the Git identity from
             // `users.git_info` after the build (`git_credentials::enrich`).
@@ -333,7 +354,8 @@ pub(crate) async fn request_for_task(
         .collect::<Vec<_>>()
         .join("\n\n");
     }
-    super::super::git_credentials::enrich(state, &mut request).await?;
+    super::super::git_credentials::enrich(&state.mysql, &state.repository_tokens, &mut request)
+        .await?;
     Ok(request)
 }
 
@@ -391,12 +413,15 @@ pub(crate) fn add_board_capabilities(request: &mut ExecutionRequest, labels: &Va
     Ok(())
 }
 
-pub(crate) async fn dispatch(state: &AppState, request: &ExecutionRequest) -> Result<()> {
+pub(crate) async fn dispatch(
+    state: &Arc<DispatchResources>,
+    request: &ExecutionRequest,
+) -> Result<()> {
     dispatch_inner(state, request, false).await
 }
 
 async fn dispatch_inner(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     request: &ExecutionRequest,
     recovering: bool,
 ) -> Result<()> {
@@ -416,12 +441,13 @@ async fn dispatch_inner(
     });
     match target.mode {
         CommunicationMode::Sse | CommunicationMode::Inprocess => {
-            let mut consumer = create::sse_sync::ConsumerContext::from_app(state);
+            let mut consumer = create::sse_sync::ConsumerContext::from_dispatch(state);
             consumer.package_mode = target.mode == CommunicationMode::Inprocess;
             if recovering {
                 consumer.recover_terminal = true;
                 crate::internal_callback::session::cleanup_streaming_state(
                     state
+                        .requests
                         .redis
                         .as_ref()
                         .context("Managed execution requires Redis")?,
@@ -453,8 +479,12 @@ async fn dispatch_inner(
                 .context("Executor target is unavailable")?;
             if request.is_subscription {
                 let issued = chrono::Utc::now().timestamp();
-                let dispatch = crate::executor_binding::dispatch_request_at(state, request, issued)
-                    .map_err(anyhow::Error::msg)?;
+                let dispatch = crate::executor_binding::dispatch_request_at(
+                    &state.requests.auth,
+                    request,
+                    issued,
+                )
+                .map_err(anyhow::Error::msg)?;
                 let url = create::executor_client::executor_responses_url(target_url);
                 return crate::responses::dispatch::send_executor(&http, &url, &dispatch)
                     .await
@@ -469,9 +499,10 @@ async fn dispatch_inner(
             if recovering
                 && !claim_polling_handoff(
                     &state
+                        .requests
                         .mysql
                         .route(crate::task_routing::ByTaskId(request.task_id as u64)),
-                    state.task_store.table_templates(),
+                    state.requests.task_store.table_templates(),
                     request.task_id,
                     request.subtask_id,
                     request.user_id,

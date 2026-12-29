@@ -60,7 +60,7 @@ export function createTemplateCatalogResource(
         snapshot = read()
       }
     },
-    async refresh() {
+    async refresh(scope: 'all' | 'discovery' = 'all') {
       if (!remote || !listeners.size) return
       clearTimeout(timer)
       pageRevision++
@@ -70,7 +70,8 @@ export function createTemplateCatalogResource(
         start()
         return
       }
-      await Promise.all([discovery.reload(), account.reload()])
+      if (scope === 'discovery') await discovery.reload()
+      else await Promise.all([discovery.reload(), account.reload()])
     },
     async loadMore() {
       const cursor = snapshot.nextCursor

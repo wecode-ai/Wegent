@@ -33,6 +33,8 @@ pub struct TaskRow {
     pub json: Json<OpaqueJson>,
     /// Row `created_at` (naive local `DATETIME`), fallback for `created_at`.
     pub created_at: Option<NaiveDateTime>,
+    /// Row `project_id` (the task's project group), `None` when NULL.
+    pub project_id: Option<i64>,
 }
 
 impl TaskRow {
@@ -43,6 +45,7 @@ impl TaskRow {
             user_id: row.get_required("user_id")?,
             json: row.get_required("json")?,
             created_at: row.get("created_at")?,
+            project_id: row.get("project_id")?,
         })
     }
 
@@ -56,6 +59,7 @@ impl TaskRow {
             user_id: row.get_at(position("user_id"))?,
             json: row.get_at(position("json"))?,
             created_at: row.get_at(position("created_at"))?,
+            project_id: row.get_at(position("project_id"))?,
         })
     }
 }
@@ -386,6 +390,7 @@ mod tests {
             user_id: 89,
             json: Json(OpaqueJson::from(json)),
             created_at: None,
+            project_id: None,
         }
     }
 

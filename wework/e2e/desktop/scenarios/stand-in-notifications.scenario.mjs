@@ -13,6 +13,7 @@ import { createSubscriptionConfigRegression } from '../modules/stand-in-subscrip
 import { verifyStandInArchiveRecovery } from '../modules/stand-in-archive-recovery.mjs'
 import assert from 'node:assert/strict'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { ACTIVE_WORKSPACE as CONTENT, selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   createLocalCollaborationProject,
@@ -31,7 +32,6 @@ import {
 } from '../modules/response-protocol.mjs'
 import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
 
-const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const PROJECT = `助理通知-${process.pid}`
 const ISSUE_TITLE = '在通知内继续处理助理任务'
 const MARKER = `STAND_IN_NOTIFICATION_${process.pid}`
@@ -144,7 +144,7 @@ export function createDesktopScenario({
         (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
         userId
       )
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await selectDesktopView(control, 'board', uiTimeoutMs)
       await createLocalCollaborationProject(control, CONTENT, PROJECT)
       await configureFirstProjectExecutionEnvironment(control, CONTENT, uiTimeoutMs)
       await selectCollaborationProjectView(control, CONTENT, 'board')
@@ -200,6 +200,11 @@ export function createDesktopScenario({
         text: '处理完毕',
       })
       await assertInboxReady(control)
+      const completionAlerts = async () => {
+        const alerts = JSON.parse(await control.command('getSystemNotifications', 'body'))
+        return alerts.filter(alert => alert.address?.taskId === binding.task_id)
+      }
+      assert.equal((await completionAlerts()).length, 1, 'The first completion must alert once')
       const notificationRow = selector(`wework-notification-${id}`)
       await control.command('waitFor', notificationRow, { text: '助理处理' })
       const titleText = await control.command(
@@ -237,7 +242,9 @@ export function createDesktopScenario({
       while (!followUpResponse && Date.now() < followUpDeadline)
         await new Promise(resolve => setTimeout(resolve, 100))
       assert.ok(followUpResponse, 'The original session must receive the follow-up')
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      // A click starts the transition. The foreground chat still suppresses alerts
+      // until the board takes ownership of the active workspace.
+      await selectDesktopView(control, 'board', uiTimeoutMs)
       followUpReleased = true
       followUpResponse.response.end(followUpResponse.output)
       await openCollaborationNotifications(control)
@@ -246,17 +253,14 @@ export function createDesktopScenario({
         timeoutMs: modelResponseTimeoutMs,
       })
       await control.command('waitFor', `${notificationRow}[data-unread="true"]`)
-      const alerts = JSON.parse(await control.command('getSystemNotifications', 'body'))
-      const completionAlert = alerts
-        .filter(alert => alert.address?.taskId === binding.task_id)
-        .at(-1)
+      await assertInboxReady(control)
+      const completionAlert = (await completionAlerts()).at(-1)
       assert.ok(completionAlert, 'Completion must deliver its system notification')
       assert.equal(
         completionAlert.url,
         `wework://boards/local/${project.id}/issues/${issue.id}`,
         'Completion alerts must have the same Issue destination as the inbox entry'
       )
-      await assertInboxReady(control)
       await captureScreenshot(
         control,
         'stand-in-completed-notification.png',
@@ -268,7 +272,7 @@ export function createDesktopScenario({
         'Completion remains available in the shared notification inbox'
       )
       assert.equal(
-        alerts.filter(alert => alert.address?.taskId === binding.task_id).length,
+        (await completionAlerts()).length,
         2,
         'Each completed turn must deliver exactly one alert, including after summary refresh'
       )
@@ -294,9 +298,8 @@ export function createDesktopScenario({
         text: '处理完毕',
       })
       await control.command('waitFor', `${notificationRow}[data-unread="true"]`)
-      const restoredAlerts = JSON.parse(await control.command('getSystemNotifications', 'body'))
       assert.equal(
-        restoredAlerts.filter(alert => alert.address?.taskId === binding.task_id).length,
+        (await completionAlerts()).length,
         0,
         'Restoring an unread completion must preserve the inbox entry without replaying its alert'
       )
@@ -338,7 +341,7 @@ export function createDesktopScenario({
       await openCollaborationNotifications(control)
       await prepareNotificationHitTesting(control, CONTENT, issue.id, notificationRow)
       for (const target of ['icon', 'edge', 'bottom', 'processing-space']) {
-        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        await selectDesktopView(control, 'board', uiTimeoutMs)
         await openCollaborationNotifications(control)
         await control.command('waitFor', row)
         await control.command('waitFor', selector(`notification-stand-in-status-${id}`))

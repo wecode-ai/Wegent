@@ -276,7 +276,8 @@ impl<E: AgentEngine, S: EventSink> LocalTaskController for PlatformTaskAdapter<E
 
 impl<E: AgentEngine, S: EventSink> TaskRunner for PlatformTaskAdapter<E, S> {
     type SubmitFuture = Pin<Box<dyn Future<Output = RunnerResult> + Send>>;
-    fn submit(&self, request: ExecutionRequest) -> Self::SubmitFuture {
+    fn submit(&self, mut request: ExecutionRequest) -> Self::SubmitFuture {
+        request.platform_device_execution = true;
         let scheduler = self.scheduler.clone();
         let session = self.session(&request.task_id);
         let subtask = crate::runner::execution_command_id(&request);

@@ -9,9 +9,9 @@ async fn resumed_tasks_preserve_sidebar_moves_and_explicit_removal() {
     let _lock = env_lock().await;
     for (projectless, assigned) in [(false, true), (true, true), (true, false)] {
         let executor_home = temp_path("runtime-move-resume-home", "dir");
-        let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+        let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
         let codex_home = temp_path("runtime-move-resume-codex", "dir");
-        let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home.display().to_string());
+        let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
         fs::create_dir_all(&codex_home).unwrap();
         let legacy_path = codex_home.join(".codex-global-state.json");
         let state_path = executor_home.join("runtime-work/project-state.json");

@@ -15,8 +15,8 @@ use wegent_resource_store::kind_rows::{KIND_COLUMNS, KindRow};
 
 use super::executions::QueueExecution;
 use super::runner_annotation::{
-    ACTIVE_AGENT_STATUS, CandidateError, IssueMeta, RunnerContext, candidates,
-    execution_environment_ids, integer, invalid_query, truthy,
+    ACTIVE_AGENT_STATUS, CandidateError, IssueMeta, RunnerContext, candidates, integer,
+    invalid_query, truthy,
 };
 use crate::board_snapshot::permissions::project_agent_grant;
 use crate::board_snapshot::repository::{
@@ -178,6 +178,7 @@ pub(super) struct ExecutionGrant {
     default_issue_security: &'static str,
     pub(super) workspace_id: Option<i64>,
     pub(super) membership_mode: String,
+    revoked_devices: BTreeSet<i64>,
 }
 
 impl From<ProjectAccess> for ExecutionGrant {
@@ -187,20 +188,28 @@ impl From<ProjectAccess> for ExecutionGrant {
             default_issue_security: access.project.default_issue_security(),
             workspace_id: access.workspace_id,
             membership_mode: access.project.membership_mode().to_owned(),
+            revoked_devices: access
+                .project
+                .metadata
+                .and_then(|m| m.0.legacy_device_revocations)
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
         }
     }
 }
 
-/// Created for one permission write. Issue, agent and device checks stay per execution.
+/// Roles are stable for the permission write. Other reads use a bounded batch.
 #[derive(Default)]
 pub(super) struct RevocationChecks<'a> {
     pub(super) agent: Option<&'a ChatAgentRow>,
     pub(super) roles: HashMap<(i64, i32), Option<ExecutionGrant>>,
+    pub(super) devices: super::revocation::DeviceChecks,
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum IssueSource<'a> {
-    UpdatedProject,
+    Revocation(&'a super::revocation::AuthorityBatch),
     Queue(Option<&'a HashMap<String, IssueMeta>>),
     Sweep(&'a dyn super::SweepAuthority),
 }
@@ -243,15 +252,16 @@ pub(super) async fn check_execution<M: Mysql>(
     };
     let retained_agent = batch.as_ref().and_then(|checks| checks.agent);
     let current;
-    let access = if let Some(checks) = batch {
+    let (access, devices) = if let Some(checks) = batch {
         use std::collections::hash_map::Entry;
-        match checks.roles.entry((project_id, execution.assigner_user_id)) {
+        let role = match checks.roles.entry((project_id, execution.assigner_user_id)) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(check_role().await?),
-        }
+        };
+        (&*role, Some(&mut checks.devices))
     } else {
         current = check_role().await?;
-        &current
+        (&current, None)
     };
     let Some(read_access) = access.as_ref() else {
         return Ok(Some("not_accessible"));
@@ -263,7 +273,9 @@ pub(super) async fn check_execution<M: Mysql>(
     // The queue consumer owns a fresh session. Permission and issue scope
     // each load their own entity when there is no retained queue view.
     let fresh;
-    let issue = if let IssueSource::Queue(Some(issues)) = issues {
+    let issue = if let IssueSource::Revocation(batch) = issues {
+        batch.issues.get(&execution.loop_item_id)
+    } else if let IssueSource::Queue(Some(issues)) = issues {
         issues.get(&execution.loop_item_id)
     } else {
         use super::queue_targets::load_issue;
@@ -288,12 +300,17 @@ pub(super) async fn check_execution<M: Mysql>(
         .unwrap_or(read_access.default_issue_security);
     if !has_permission(&read_access.role, "Maintainer")
         && security == "related"
-        && !crate::loop_tasks::loop_repository::is_related_item_on(
-            &mut &*mysql,
-            &execution.loop_item_id,
-            execution.assigner_user_id,
-        )
-        .await?
+        && !match issues {
+            IssueSource::Revocation(batch) => batch.related(mysql, execution).await?,
+            _ => {
+                crate::loop_tasks::loop_repository::is_related_item_on(
+                    &mut &*mysql,
+                    &execution.loop_item_id,
+                    execution.assigner_user_id,
+                )
+                .await?
+            }
+        }
     {
         return Ok(Some("issue_or_resource_unavailable"));
     }
@@ -301,7 +318,7 @@ pub(super) async fn check_execution<M: Mysql>(
         retained: retained_agent,
         sweep: match issues {
             IssueSource::Sweep(authority) => Some(authority),
-            IssueSource::Queue(_) | IssueSource::UpdatedProject => None,
+            IssueSource::Queue(_) | IssueSource::Revocation(_) => None,
         },
     };
     if !super::runner_group_authority::require_current_group(
@@ -319,12 +336,16 @@ pub(super) async fn check_execution<M: Mysql>(
         return Ok(Some("issue_or_resource_unavailable"));
     }
     let id = execution.agent_id.as_deref().unwrap_or("");
+    let fresh_agent;
     let agent = if id.is_empty() {
         None
     } else if let Some(agent) = retained_agent.filter(|a| a.id == id) {
-        Some(agent.clone())
+        Some(agent)
+    } else if let IssueSource::Revocation(batch) = issues {
+        batch.agents.get(id)
     } else {
-        chat_agent_by_id(mysql, id).await?
+        fresh_agent = chat_agent_by_id(mysql, id).await?;
+        fresh_agent.as_ref()
     };
     if !require_agent_use(
         mysql,
@@ -334,7 +355,7 @@ pub(super) async fn check_execution<M: Mysql>(
         id,
         execution.team_id,
         AgentReads {
-            retained: agent.as_ref(),
+            retained: agent,
             ..agents
         },
     )
@@ -357,7 +378,7 @@ pub(super) async fn check_execution<M: Mysql>(
         return Ok(None);
     }
     Ok(
-        (!execution_device_authorized(mysql, execution, device_id, read_access.workspace_id)
+        (!execution_device_authorized(mysql, execution, device_id, read_access, agent, devices)
             .await?)
             .then_some("device_authorization_revoked"),
     )
@@ -723,8 +744,7 @@ fn original_session(execution: &QueueExecution) -> bool {
         && execution.runtime_request["newSession"] == Value::Bool(false)
 }
 
-/// An unavailable historical device requires explicit repair. Treating it
-/// as an unbound issue would allow a different device to claim the work.
+/// Malformed explicit bindings must never make an Issue claimable elsewhere.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum IssueBinding {
     Unbound,
@@ -732,102 +752,29 @@ pub(super) enum IssueBinding {
     Unavailable,
 }
 
-/// `issue_binding`: the issue's explicit runner binding, else the unambiguous
-/// historical device.
 pub(super) async fn issue_binding(
     mysql: &impl Mysql,
     loop_item_id: &str,
     issues: Option<&HashMap<String, IssueMeta>>,
 ) -> MysqlResult<IssueBinding> {
-    let metadata = match issues {
-        Some(items) => items.get(loop_item_id).map(|i| i.metadata.clone()),
-        None => super::queue_targets::load_issue(mysql, loop_item_id)
-            .await?
-            .map(|i| i.metadata),
-    }
-    .unwrap_or_default();
-    if truthy(&metadata["runner_binding_conflict"]) {
-        return Ok(IssueBinding::Unavailable);
-    }
-    if !metadata["runner_binding"].is_null() {
-        return Ok(integer(&metadata["runner_binding"]["environment_id"])
-            .filter(|value| *value > 0)
-            .map(|id| IssueBinding::Device(id.to_string()))
-            .unwrap_or(IssueBinding::Unavailable));
-    }
-    historical_issue_binding(mysql, loop_item_id).await
-}
-
-/// `historical_issue_binding`: the distinct prior runner identities, resolved
-/// to one device id.
-async fn historical_issue_binding(
-    mysql: &impl Mysql,
-    loop_item_id: &str,
-) -> MysqlResult<IssueBinding> {
-    #[derive(FromMysqlRow)]
-    struct ExecutionHistory {
-        #[mysql(rename = "loop_item_executions_executor_owner_user_id")]
-        owner_id: Option<i64>,
-        #[mysql(rename = "loop_item_executions_runtime_device_id")]
-        alias: String,
-    }
-    #[derive(FromMysqlRow)]
-    struct ItemHistory {
-        #[mysql(rename = "loop_items_task_user_id")]
-        owner_id: Option<i64>,
-        #[mysql(rename = "loop_items_device_id")]
-        alias: String,
-    }
-    let issue = wegent_backend_persistence::sql_support::quote_sql_literal(loop_item_id);
-    let executions: Vec<ExecutionHistory> = mysql
-        .fetch_all(
-            format!(
-                "SELECT DISTINCT loop_item_executions.executor_owner_user_id AS \
-                 loop_item_executions_executor_owner_user_id, \
-                 loop_item_executions.runtime_device_id AS \
-                 loop_item_executions_runtime_device_id \nFROM loop_item_executions \n\
-                 WHERE loop_item_executions.loop_item_id = {issue} \
-                 AND loop_item_executions.runtime_device_id != ''"
-            ),
-            (),
-        )
-        .await?;
-    let items: Vec<ItemHistory> = mysql
-        .fetch_all(
-            format!(
-                "SELECT DISTINCT loop_items.task_user_id AS loop_items_task_user_id, \
-                 loop_items.device_id AS loop_items_device_id \nFROM loop_items \n\
-                 WHERE loop_items.loop_item_id = {issue} \
-                 AND loop_items.device_id IS NOT NULL AND loop_items.device_id != '' \
-                 AND loop_items.resource_type IN ('execution')"
-            ),
-            (),
-        )
-        .await?;
-    let mut resolved = None;
-    let mut conflict = false;
-    for (owner_id, alias) in executions
-        .into_iter()
-        .map(|row| (row.owner_id, row.alias))
-        .chain(items.into_iter().map(|row| (row.owner_id, row.alias)))
-    {
-        let device =
-            resolve_owned_device_alias(mysql, owner_id.unwrap_or_default(), &alias).await?;
-        if let Some(device) = device {
-            conflict |= resolved
-                .replace(device.id)
-                .is_some_and(|prior| prior != device.id);
-        } else {
-            conflict = true;
+    let loaded;
+    let issue = match issues {
+        Some(items) => items.get(loop_item_id),
+        None => {
+            loaded = super::queue_targets::load_issue(mysql, loop_item_id).await?;
+            loaded.as_ref()
         }
-    }
-    Ok(if conflict {
-        IssueBinding::Unavailable
-    } else if let Some(id) = resolved {
-        IssueBinding::Device(id.to_string())
-    } else {
-        IssueBinding::Unbound
-    })
+    };
+    let Some(issue) = issue else {
+        return Ok(IssueBinding::Unavailable);
+    };
+    Ok(
+        match crate::project_runner_recovery::issue_binding(&issue.metadata) {
+            Ok(Some(id)) => IssueBinding::Device(id),
+            Ok(None) => IssueBinding::Unbound,
+            Err(_) => IssueBinding::Unavailable,
+        },
+    )
 }
 
 /// `permits_runner_recovery`: a persisted recovery source may claim when no
@@ -880,7 +827,9 @@ async fn execution_device_authorized(
     mysql: &impl Mysql,
     execution: &QueueExecution,
     device_id: &str,
-    workspace_id: Option<i64>,
+    access: &ExecutionGrant,
+    agent: Option<&ChatAgentRow>,
+    devices: Option<&mut super::revocation::DeviceChecks>,
 ) -> MysqlResult<bool> {
     let route = &execution.selection["runner_routing"];
     let Some(offers) = super::agent_offer::checked_on(
@@ -898,8 +847,11 @@ async fn execution_device_authorized(
             .bound_on(&mut &*mysql, execution.executor_owner_user_id, device_id)
             .await;
     }
-    let Some(device) =
-        resolve_owned_device_alias(mysql, execution.executor_owner_user_id, device_id).await?
+    let mut local = super::revocation::DeviceChecks::default();
+    let cache = devices.unwrap_or(&mut local);
+    let Some((id, owner)) = cache
+        .resolve(mysql, execution.executor_owner_user_id, device_id)
+        .await?
     else {
         return Ok(false);
     };
@@ -908,23 +860,22 @@ async fn execution_device_authorized(
         automatic: execution.automatic(),
         selection: &execution.selection,
     };
-    let owner = crate::project_device_access::personal_owner(
-        execution.executor_owner_user_id,
-        &device.json,
-    );
-    if personal.permits_owner(owner, device.id) {
+    if personal.permits_owner(owner, id) {
         return Ok(true);
     }
-    let authorized = execution_environment_ids(
-        mysql,
-        execution.cloud_project_id.parse().unwrap_or_default(),
-        workspace_id,
-        ACTIVE_AGENT_STATUS,
-        None,
-        execution.agent_id.as_deref().unwrap_or(""),
-    )
-    .await?;
-    Ok(authorized.contains(&device.id))
+    let Ok(project) = execution.cloud_project_id.parse() else {
+        return Ok(false);
+    };
+    cache
+        .permits(
+            mysql,
+            project,
+            access.workspace_id,
+            &access.revoked_devices,
+            agent,
+            id,
+        )
+        .await
 }
 
 /// `supports_model`: a native model must match the device catalog; a cloud

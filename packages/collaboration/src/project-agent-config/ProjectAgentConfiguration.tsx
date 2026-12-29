@@ -1,3 +1,4 @@
+import { ExternalProjectAgentForm } from './ExternalProjectAgentForm'
 import { canRequestAgreement } from './agentInvitation'
 import { AgreementListView } from '../platform/AgreementCenter'
 import { AgreementReview } from '../platform/AgreementTerms'
@@ -248,7 +249,7 @@ export function ProjectAgentConfiguration({
   const [externalComposerVersion, setExternalComposerVersion] = useState<number>()
   const externalCreator =
     projectStore === 'backend' && scope === 'project' && canManage
-      ? host?.renderExternalAgentCreator
+      ? host?.externalAgentApi
       : undefined
   const configuringExternal = Boolean(
     externalCreator && externalComposerVersion === composerVersion
@@ -440,6 +441,7 @@ export function ProjectAgentConfiguration({
 
   function renderComposer() {
     if (configuringExternal && externalCreator) {
+      const connection = externalCreator()
       return subpage(
         <AgentInvitationPage
           external
@@ -448,11 +450,13 @@ export function ProjectAgentConfiguration({
           onClose={() => resource.closeComposer(composerVersion)}
           translate={translate}
         >
-          {externalCreator({
-            projectId: project.id,
-            onBack: () => setExternalComposerVersion(undefined),
-            onCreated: keepOpen => resource.finishProjectAgentCreation(composerVersion, !keepOpen),
-          })}
+          <ExternalProjectAgentForm
+            translate={translate}
+            create={input => connection.createExternalAgent(project.id, input)}
+            checkConnection={agentId => connection.checkExternalAgentConnection(project.id, agentId)}
+            onBack={() => setExternalComposerVersion(undefined)}
+            onCreated={keepOpen => resource.finishProjectAgentCreation(composerVersion, !keepOpen)}
+          />
         </AgentInvitationPage>
       )
     }

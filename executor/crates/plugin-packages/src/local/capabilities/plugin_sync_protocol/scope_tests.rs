@@ -261,3 +261,49 @@ async fn full_scope_fence_survives_restart_and_resets_on_account_switch() {
         assert!(manifest["plugin_sync"].get("removals").is_none());
     }
 }
+
+#[tokio::test]
+async fn failed_legacy_merge_cannot_leave_a_healthy_receipt_after_publication() {
+    let (root, mut handler) = scope_fixture(false);
+    handler.store.codex_only_plugins = false;
+    handler
+        .bind_account_scope("https://example.org", 7)
+        .unwrap();
+    let mut alpha = plugin("alpha", 1);
+    let mut snapshot = complete(11, vec![alpha.clone()]);
+    snapshot["device_id"] = json!("route");
+    snapshot["desired_revision"] = json!(4);
+    assert_eq!(handler.apply_sync(snapshot).await.unwrap()["success"], true);
+    assert_eq!(handler.healthy_plugin_revision("route"), Some(4));
+
+    alpha["enabled"] = json!(false);
+    let merge = json!({"mode":"merge","plugins":[alpha],"mcps":[{}]});
+    let error = handler.apply_sync(merge).await.unwrap_err();
+    assert!(error.to_string().contains("MCP name is required"));
+    let settings =
+        read_json_or_default(&root.path().join(".claude/settings.json"), || json!({})).unwrap();
+    assert_eq!(settings["enabledPlugins"]["alpha@wework"], false);
+    assert_eq!(handler.healthy_plugin_revision("route"), None);
+}
+
+#[tokio::test]
+async fn standalone_skill_and_mcp_writes_preserve_the_plugin_receipt() {
+    let (_root, handler) = scope_fixture(true);
+    handler
+        .bind_account_scope("https://example.org", 7)
+        .unwrap();
+    let mut snapshot = complete(11, vec![]);
+    snapshot["device_id"] = json!("route");
+    snapshot["desired_revision"] = json!(4);
+    assert_eq!(handler.apply_sync(snapshot).await.unwrap()["success"], true);
+    let other = full_all(12, vec![], 12);
+    for field in ["skills", "mcps"] {
+        let merge = json!({"mode":"merge", (field):other[field]});
+        assert_eq!(handler.apply_sync(merge).await.unwrap()["success"], true);
+        assert_eq!(handler.healthy_plugin_revision("route"), Some(4));
+    }
+    assert_non_plugin_state(&handler, 12);
+    let legacy = json!({"scope":"plugins","mode":"merge","plugins":[]});
+    assert_eq!(handler.apply_sync(legacy).await.unwrap()["success"], true);
+    assert_eq!(handler.healthy_plugin_revision("route"), None);
+}

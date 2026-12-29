@@ -59,6 +59,7 @@ export interface AgentStudio {
   team?(name: string, save?: () => void): ReactNode
   access?(busy: boolean, namespace?: string): ReactNode
   onNamespaceChange?(): void
+  instance?: ReactNode
   projects?: ReactNode
   delegate?(): void
   savingAccess: boolean
@@ -340,6 +341,7 @@ export function AgentManagementPage({
                   )}
                 </div>
                 {about && <div className={styles.about}>{about}</div>}
+                {studio.instance}
                 <div className={styles.instructions}>{instructions}</div>
               </section>
               {controls && (

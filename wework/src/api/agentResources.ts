@@ -1,6 +1,7 @@
 import { getRuntimeProviderByShell, listRuntimeProviders } from '@/providers'
 import type { HttpClient } from './http'
 import { createModelApi } from '@wegent/chat-core/model-api'
+import { createExternalAgentApi } from '@wegent/collaboration'
 import { getClientRequestCache } from '@wegent/chat-core/request-cache'
 import { createAgentRoutingCatalog } from './agentRoutingCatalog'
 import type { ModelType, UnifiedModel, UnifiedSkill } from '@/types/api'
@@ -14,6 +15,7 @@ import type {
 import {
   botCapabilityPayload,
   createAgentResourceWriter,
+  createIssueAgentRuns,
   type CreatedAgentResource,
   parseAgentCapabilityMode,
   type AgentExecutionPolicy,
@@ -156,46 +158,10 @@ function detailCapabilityMode(bot: TeamDetailBot): UnifiedAgentCapabilityMode {
   return hasManualCapabilities ? 'manual' : 'follow_device'
 }
 
-export type ExternalAgentRegistration = { name: string } & (
-  | { type: 'worker' }
-  | {
-      type: 'hook'
-      hook: {
-        url: string
-        method: string
-        contentType: string
-        headers: Record<string, string>
-        template: string
-      }
-    }
-)
-
-export interface ExternalAgentRegistrationResult {
-  id: string
-  workerToken?: string | null
-  workerEndpoint?: string
-}
-
 export type { IssueAgentOffer, IssueAgentOffers } from '@wegent/collaboration/platform'
 import type { IssueAgentOffers } from '@wegent/collaboration/platform'
 
-export interface AgentRun {
-  run_id: string
-  status: 'running' | 'completed' | 'failed' | 'cancelled'
-  output?: string
-}
-
-export interface AgentRunInput {
-  message: string
-  device_grant_id?: string
-  model_grant_id?: string
-  device_id?: string
-  model?: NonNullable<RunnerModelIdentity['cloud_model']>
-}
-
-function agentRunsPath(issue: string, team: number) {
-  return `/v1/personal-issues/${encodeURIComponent(issue)}/agents/${team}/runs`
-}
+export type { AgentRun, AgentRunInput } from '@wegent/collaboration/platform'
 
 export function createAgentResourceApi(
   client: HttpClient,
@@ -206,22 +172,7 @@ export function createAgentResourceApi(
   const cache = getClientRequestCache(client)
   return {
     ...createAgentRoutingCatalog(client, readCatalog),
-    async createExternalAgent(projectId: string, input: ExternalAgentRegistration) {
-      const projectPath = `/v1/cloud-projects/${encodeURIComponent(projectId)}`
-      const result = await client.post<ExternalAgentRegistrationResult>(
-        `${projectPath}/external-agents`,
-        input
-      )
-      cache.invalidate(`${projectPath}/chat-agents`)
-      cache.invalidate(`${projectPath}/board-snapshot`)
-      return { ...result, workerEndpoint }
-    },
-    checkExternalAgentConnection(projectId: string, agentId: string) {
-      return client.get<{ connected: boolean }>(
-        `/v1/cloud-projects/${encodeURIComponent(projectId)}/external-agents/${encodeURIComponent(agentId)}/connection`,
-        { cache: 'no-store' }
-      )
-    },
+    ...createExternalAgentApi(client, workerEndpoint),
     listModels(): Promise<UnifiedModel[]> {
       return models.listModels().then(response => response.data)
     },
@@ -266,18 +217,7 @@ export function createAgentResourceApi(
         offers: offered_device || offered_model ? { offered_device, offered_model } : undefined,
       }
     },
-    startIssueAgentRun(issue: string, team: number, input: AgentRunInput) {
-      return client.post<AgentRun>(agentRunsPath(issue, team), input)
-    },
-    latestIssueAgentRun(issue: string, team: number, signal: AbortSignal) {
-      return client.get<AgentRun | null>(agentRunsPath(issue, team), { cache: 'no-store', signal })
-    },
-    getIssueAgentRun(issue: string, team: number, run: string, signal: AbortSignal) {
-      return client.get<AgentRun>(agentRunsPath(issue, team) + '/' + encodeURIComponent(run), {
-        cache: 'no-store',
-        signal,
-      })
-    },
+    ...createIssueAgentRuns(client),
     async getAgent(teamId: number): Promise<AgentResourceDetail> {
       const team = await client.get<TeamDetailResponse>(`/teams/${teamId}`)
       const { bot, bot_prompt } = leaderMember(team)

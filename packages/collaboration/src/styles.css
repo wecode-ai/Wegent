@@ -8,6 +8,7 @@
 @import './composer/styles.css';
 @import './conversation/file-change-motion.css';
 @import './conversation/history-progress.css';
+@import './conversation/subagent-activity.css';
 @import './issue-card/activity-shimmer.css';
 @import './markdown/styles.css';
 /*
@@ -34,6 +35,70 @@
 
 .collaboration-project-location input {
   width: auto;
+}
+
+.project-work-bar {
+  container-type: inline-size;
+  container-name: project-work-bar;
+}
+
+.project-work-bar-track {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.25rem;
+  margin: -2px;
+  padding: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+:is(.project-work-bar-track, .horizontal-scroll-fade)[data-horizontal-scroll-overflow] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    black var(--horizontal-scroll-fade-start, 0px)
+      calc(100% - var(--horizontal-scroll-fade-end, 0px)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black var(--horizontal-scroll-fade-start, 0px)
+      calc(100% - var(--horizontal-scroll-fade-end, 0px)),
+    transparent
+  );
+}
+
+:is(.project-work-bar-track, .horizontal-scroll-fade)[data-horizontal-scroll-overflow]:where(:dir(rtl)) {
+  -webkit-mask-image: linear-gradient(
+    to left,
+    transparent,
+    black var(--horizontal-scroll-fade-start, 0px)
+      calc(100% - var(--horizontal-scroll-fade-end, 0px)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to left,
+    transparent,
+    black var(--horizontal-scroll-fade-start, 0px)
+      calc(100% - var(--horizontal-scroll-fade-end, 0px)),
+    transparent
+  );
+}
+
+@container project-work-bar (max-width: 32.5rem) {
+  .project-work-bar-track {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+
+  .project-work-bar-track[data-horizontal-scroll-overflow] {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
 }
 
 .collaboration-issue-detail {

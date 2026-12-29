@@ -4,6 +4,7 @@
 
 //! Native delivery for explicitly configured ordinary DingTalk executor chats.
 
+use crate::responses::dispatch::DispatchResources;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,9 +14,9 @@ use brz_redis::RedisService;
 use wegent_channel_streaming::dingtalk_card::{
     CardCredentials, TemplateCardConfig, accept_card_follow_up,
 };
-use wegent_channel_streaming::dingtalk_card_identity::{MappedStaff, VerifiedCardActor};
+use wegent_channel_streaming::dingtalk_card_identity::MappedStaff;
 use wegent_channel_streaming::dingtalk_card_inbox::{CardActionInbox, native_delivery_id};
-use wegent_channel_streaming::dingtalk_chatbot::ChatbotUserMapper;
+use wegent_channel_streaming::dingtalk_chatbot::{ChatbotMessage, ChatbotUserMapper};
 use wegent_channel_streaming::dingtalk_gateway::{CallbackTopic, StreamGateway};
 use wegent_channel_streaming::dingtalk_provider::{
     CallbackOutcome, DingTalkProviders, ProviderOwner,
@@ -26,7 +27,6 @@ use wegent_channel_streaming::messager_config::{
     dingtalk_credentials,
 };
 
-use crate::AppState;
 use crate::config::RedisConfig;
 use crate::dingtalk_chatbot_owner::{
     ChatbotOutcome, DingTalkChatbotOwner, DingTalkDispatch, LegacyDingTalkDelivery,
@@ -40,37 +40,69 @@ mod restart;
 pub(crate) use lifecycle::ChannelStatus;
 pub use lifecycle::RunningNativeDingTalkChat;
 mod startup;
-pub use startup::{DefaultStaffMapper, serve_with_dingtalk};
+pub use startup::serve_with_dingtalk;
 mod store;
 #[cfg(test)]
 mod tests;
 
-/// The trusted directory lookup for authenticated card actors.
-pub trait CardStaffMapper: Sync {
-    fn map_card_staff(
-        &self,
-        actor: &VerifiedCardActor<'_>,
-    ) -> impl Future<Output = Result<Option<MappedStaff>>> + Send;
+/// Deployment-specific lookup for a staff ID from an authenticated provider event.
+#[async_trait::async_trait]
+pub trait StaffDirectory: Send + Sync {
+    async fn lookup_staff(&self, staff_id: &str) -> Result<Option<MappedStaff>>;
+}
+
+/// The gateway without a corporate directory uses the channel's own identity rules.
+#[derive(Clone, Default)]
+pub struct StaffMapper(Option<Arc<dyn StaffDirectory>>);
+
+impl StaffMapper {
+    pub fn new(directory: impl StaffDirectory + 'static) -> Self {
+        Self(Some(Arc::new(directory)))
+    }
+
+    async fn lookup(&self, staff_id: &str) -> Result<Option<MappedStaff>> {
+        match &self.0 {
+            Some(directory) => directory.lookup_staff(staff_id).await,
+            None => Ok(None),
+        }
+    }
+}
+
+impl ChatbotUserMapper for StaffMapper {
+    async fn map_staff(&self, message: &ChatbotMessage) -> Result<Option<MappedStaff>> {
+        match message.sender_staff_id() {
+            Some(id) => self.lookup(id).await,
+            None => Ok(None),
+        }
+    }
+}
+
+/// Runtime dependencies for native delivery, shared by all enabled channels.
+pub struct ChannelResources {
+    runtime: Arc<crate::RuntimeResources>,
+    dispatch: Arc<DispatchResources>,
+    decision_http: brz_http::Client,
+    onboarding: Arc<wegent_onboarding::OnboardingResources>,
 }
 
 /// Application-owned DingTalk handler and its committed delivery worker.
-pub struct NativeDingTalkChat<M> {
+pub struct NativeDingTalkChat {
     channel_id: i64,
-    state: Arc<AppState>,
+    state: Arc<ChannelResources>,
     primary_mysql: MysqlService,
     redis: RedisService,
-    mapper: Arc<M>,
+    mapper: StaffMapper,
     executor_http: brz_http::Client,
     executor_url: String,
 }
 
-impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> NativeDingTalkChat<M> {
+impl NativeDingTalkChat {
     pub fn new(
         channel_id: i64,
-        state: Arc<AppState>,
+        state: Arc<ChannelResources>,
         primary_mysql: MysqlService,
         redis: RedisService,
-        mapper: M,
+        mapper: StaffMapper,
         executor_http: brz_http::Client,
         executor_url: String,
     ) -> Self {
@@ -79,39 +111,10 @@ impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> NativeDingTalkChat
             state,
             primary_mysql,
             redis,
-            mapper: Arc::new(mapper),
+            mapper,
             executor_http,
             executor_url,
         }
-    }
-
-    /// Start the current system-owned DingTalk channels assigned to this
-    /// application, using the active Messager settings for each.
-    pub async fn start_enabled(
-        state: Arc<AppState>,
-        primary_mysql: MysqlService,
-        redis_config: &RedisConfig,
-        mapper: M,
-        stream_http: brz_http::ClientBuilder,
-        executor_http: brz_http::Client,
-        executor_url: String,
-    ) -> Result<RunningNativeDingTalkChat> {
-        let redis = state
-            .redis
-            .clone()
-            .context("DingTalk Stream requires Redis")?;
-        lifecycle::Inventory {
-            state,
-            primary_mysql,
-            redis_config: redis_config.clone(),
-            redis,
-            gateway: Arc::new(StreamGateway::new(stream_http)?),
-            mapper: Arc::new(mapper),
-            executor_http,
-            executor_url,
-        }
-        .start()
-        .await
     }
 
     /// Start the opted-in channel after assigning its Stream credentials
@@ -168,7 +171,9 @@ impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> NativeDingTalkChat
         let remove = match store::indexed(&self.primary_mysql, inbox.channel_id(), id).await? {
             store::IndexedDelivery::Absent => true,
             store::IndexedDelivery::Uncertain => false,
-            store::IndexedDelivery::Ready(mut delivery) => self.advance(&mut delivery).await?,
+            store::IndexedDelivery::Ready(mut delivery) => {
+                self.advance(inbox, &mut delivery).await?
+            }
         };
         if remove {
             inbox.remove_native_delivery(id).await?;
@@ -176,13 +181,144 @@ impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> NativeDingTalkChat
         Ok(())
     }
 
-    async fn advance(&self, intent: &mut store::Delivery) -> Result<bool> {
+    // Claim the failure before writing task state. If interrupted, recovery only
+    // finishes settlement and cannot rebuild or dispatch this turn again.
+    async fn finish_model_failure(
+        &self,
+        inbox: &CardActionInbox,
+        intent: &mut store::Delivery,
+    ) -> Result<bool> {
+        use crate::internal_callback::{completion, tables};
+        use wegent_execution_completion::collect::failure_details;
+        use wegent_execution_preparation::resolution::MODEL_NOT_FOUND;
+
+        // Keep the receipt until Redis owns the callback. Registration is
+        // idempotent if interrupted before the phase CAS.
+        if let Some(delivered) = intent.delivered() {
+            delivered
+                .register(&self.redis, intent.plan.task_id, intent.plan.assistant_id)
+                .await?;
+            if !intent
+                .advance(&self.primary_mysql, store::Progress::ModelNotFound)
+                .await?
+            {
+                return Ok(false);
+            }
+        }
+        let plan = &intent.plan;
+        let ctx = completion::Completion {
+            hooks: Some(&self.state.dispatch.hooks),
+            mysql: &self.primary_mysql,
+            redis: &self.redis,
+            tables: tables(&self.state.runtime.requests.task_store),
+            executor_manager: &self.state.dispatch.hooks.mutations.executor_manager,
+        };
+        let message = "Configured model is unavailable";
+        let result = serde_json::Value::Object(failure_details(message, MODEL_NOT_FOUND));
+        let committed = Box::pin(completion::settle_executor_failure(
+            ctx.mysql,
+            ctx.tables,
+            Some(&ctx),
+            plan.task_id,
+            plan.assistant_id,
+            (message, MODEL_NOT_FOUND),
+            Some(result),
+        ))
+        .await?;
+        if committed.is_none() {
+            self.recover_model_failure_card(plan, message, MODEL_NOT_FOUND)
+                .await?;
+        }
+        if let Some(event_id) = &plan.card_event_id
+            && inbox
+                .with_claim(event_id, async || {
+                    if let Some(mut record) = inbox.load(event_id).await? {
+                        record.state =
+                            wegent_channel_streaming::dingtalk_card_inbox::CardActionState::Failed;
+                        inbox.save(&record).await?;
+                    }
+                    Ok(())
+                })
+                .await?
+                .is_none()
+        {
+            return Ok(false);
+        }
+        intent
+            .advance(&self.primary_mysql, store::Progress::Failed)
+            .await
+    }
+
+    // An earlier worker can commit FAILED and exit before event publication.
+    // Never repeat the whole completion fan-out or publish for a cancelled turn.
+    async fn recover_model_failure_card(
+        &self,
+        plan: &store::Plan,
+        message: &str,
+        code: &str,
+    ) -> Result<()> {
+        use crate::internal_callback::{completion, tables};
+
+        let (_, subtasks) = completion::resolve_tables(
+            Some(self.state.runtime.requests.task_store.as_ref()),
+            tables(&self.state.runtime.requests.task_store),
+            plan.task_id,
+        )
+        .await?;
+        let saved: Option<(i64,)> = self.primary_mysql
+            .route(crate::task_routing::ByTaskId(plan.task_id as u64))
+            .fetch_optional(
+                format!("SELECT id FROM {subtasks} WHERE id=? AND task_id=? AND status='FAILED' AND error_message=? AND result->>'$.error_type'=?"),
+                (plan.assistant_id, plan.task_id, message, code),
+            ).await?;
+        if saved.is_some() {
+            let transport =
+                crate::internal_callback::dingtalk_card::from_process(&self.primary_mysql);
+            plan.card
+                .recover_failed_card(
+                    &self.redis,
+                    &transport,
+                    plan.task_id,
+                    plan.assistant_id,
+                    message,
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn advance(&self, inbox: &CardActionInbox, intent: &mut store::Delivery) -> Result<bool> {
+        if matches!(
+            intent.phase(),
+            store::Phase::RegisterRejectedCard | store::Phase::ModelNotFound
+        ) {
+            return self.finish_model_failure(inbox, intent).await;
+        }
         let (client_id, _, text_only) = self.active_policy(intent.plan.channel_id).await?;
         anyhow::ensure!(
             client_id == intent.plan.client_id,
             "DingTalk app changed since acceptance"
         );
-        let request = execution::build(&self.state, &self.primary_mysql, &intent.plan).await?;
+        let Some(request) =
+            execution::build(&self.state.runtime, &self.primary_mysql, &intent.plan).await?
+        else {
+            let rejection = if intent.delivered().is_some() {
+                store::Progress::RegisterRejectedCard
+            } else {
+                store::Progress::ModelNotFound
+            };
+            if !intent.advance(&self.primary_mysql, rejection).await? {
+                return Ok(false);
+            }
+            tracing::warn!(
+                channel_id = intent.plan.channel_id,
+                task_id = intent.plan.task_id,
+                subtask_id = intent.plan.assistant_id,
+                reason = "model_not_found",
+                "DingTalk delivery rejected before dispatch"
+            );
+            return self.finish_model_failure(inbox, intent).await;
+        };
         if intent.phase() == store::Phase::Pending && text_only {
             intent
                 .plan
@@ -238,7 +374,7 @@ impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> NativeDingTalkChat
                 .await?
         {
             execution::submit(
-                &self.state,
+                &self.state.dispatch,
                 &self.executor_http,
                 &self.executor_url,
                 request,
@@ -252,9 +388,7 @@ impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> NativeDingTalkChat
     }
 }
 
-impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> ProviderOwner
-    for NativeDingTalkChat<M>
-{
+impl ProviderOwner for NativeDingTalkChat {
     async fn handle_callback(
         &self,
         channel_id: i64,
@@ -300,10 +434,12 @@ impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> ProviderOwner
                     template,
                 };
                 let owner = DingTalkChatbotOwner {
-                    state: &self.state,
+                    state: &self.state.runtime,
+                    decision_http: &self.state.decision_http,
+                    onboarding: &self.state.onboarding,
                     primary_mysql: &self.primary_mysql,
                     redis: &self.redis,
-                    mapper: self.mapper.as_ref(),
+                    mapper: &self.mapper,
                     delivery: &delivery,
                     conversation_timeout: Duration::from_secs(
                         crate::config::optional_env_or_dotenv(
@@ -327,6 +463,11 @@ impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> ProviderOwner
                     Ok(ChatbotOutcome::Handled) => CallbackResponse {
                         code: 200,
                         response: "OK".into(),
+                    },
+                    Ok(ChatbotOutcome::RetryBinding) => CallbackResponse {
+                        code: 503,
+                        response: "DingTalk subscription confirmation temporarily unavailable"
+                            .into(),
                     },
                     Err(error) => {
                         tracing::error!(channel_id, %error, "DingTalk chat could not be accepted");
@@ -366,19 +507,18 @@ impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> ProviderOwner
     }
 }
 
-struct NativeDelivery<'a, M> {
-    runtime: &'a NativeDingTalkChat<M>,
+struct NativeDelivery<'a> {
+    runtime: &'a NativeDingTalkChat,
     inbox: &'a CardActionInbox,
     client_id: String,
     template: Option<TemplateCardConfig>,
 }
 
-impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> LegacyDingTalkDelivery
-    for NativeDelivery<'_, M>
-{
+impl LegacyDingTalkDelivery for NativeDelivery<'_> {
     async fn validate_selection(&self, user_id: i64, bot_ids: &[i64]) -> Result<()> {
         execution::require_executor_shell(
-            &self.runtime.state,
+            self.runtime.state.runtime.requests.redis.as_ref(),
+            &self.runtime.state.runtime.requests.entity_resolvers,
             &self.runtime.primary_mysql,
             user_id,
             bot_ids.first().copied(),

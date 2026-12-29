@@ -73,14 +73,23 @@ export function parsePluginWorkspaceResults(
   return results;
 }
 
-export function stripPluginWorkspaceResultMarkers(content: string): string {
-  if (!content.includes(PLUGIN_WORKSPACE_RESULT_MARKER))
-    return content.replace(/\r\n/g, "\n").trimEnd();
-  return projectPluginWorkspaceResultText(content).content;
+interface TextProjectionOptions {
+  preserveTrailingWhitespace?: boolean
+}
+
+export function stripPluginWorkspaceResultMarkers(
+  content: string,
+  options?: TextProjectionOptions
+): string {
+  if (!content.includes(PLUGIN_WORKSPACE_RESULT_MARKER)) {
+    const text = content.replace(/\r\n/g, '\n')
+    return options?.preserveTrailingWhitespace ? text : text.trimEnd()
+  }
+  return projectPluginWorkspaceResultText(content, options).content
 }
 
 /** Marker removal and newline normalization retain exact original line spans. */
-export function projectPluginWorkspaceResultText(content: string) {
+export function projectPluginWorkspaceResultText(content: string, options?: TextProjectionOptions) {
   const sources: Array<{
     start: number;
     end: number;
@@ -106,7 +115,7 @@ export function projectPluginWorkspaceResultText(content: string) {
     sourceOffset +=
       line.length + (content[sourceOffset + line.length] === "\r" ? 2 : 1);
   }
-  text = text.trimEnd();
+  if (!options?.preserveTrailingWhitespace) text = text.trimEnd()
   return {
     content: text,
     sources: sources

@@ -1,5 +1,9 @@
 //! Account-owned assistant definitions and recipient-specific use grants.
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use wegent_project_notifications::IssueImRecipientResolver;
 
 #[path = "assistant_project_binding.rs"]
 mod project_binding;
@@ -17,7 +21,6 @@ use wegent_protocol::assistant_share::{
 use crate::{
     auth::{RuntimeAccount, SessionUser},
     http_compat::FastApiError,
-    state::AppState,
 };
 
 #[derive(Deserialize)]
@@ -149,13 +152,13 @@ fn authorized_share() -> String {
 
 #[brz_http_server::get("/api/v1/assistant-shares")]
 async fn list_shares(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: RuntimeAccount,
 ) -> Result<ShareList, FastApiError> {
     let id = user.id;
     let select = share_list_select();
     let team_copy_access = storage::team_copy_access("c.entity_id", true);
-    state.mysql.with_transaction(async |tx| {
+    mysql.with_transaction(async |tx| {
         let mut received: Vec<ShareListEntry> = tx
             .fetch_all(
                 format!("{select} WHERE g.entity_id=? ORDER BY g.updated_at DESC"),
@@ -224,7 +227,9 @@ async fn list_shares(
 
 #[brz_http_server::post("/api/v1/assistant-shares")]
 async fn publish_share(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(issue_im_recipient)] issue_im_recipient: &Option<Arc<dyn IssueImRecipientResolver>>,
     #[auth] user: RuntimeAccount,
     body: PublishShare,
 ) -> Result<SharePreview, FastApiError> {
@@ -239,8 +244,7 @@ async fn publish_share(
     let recipient = body.recipient_user_id;
     use crate::background_jobs::project::notifications;
     let result =
-        state
-            .mysql
+        mysql
             .with_transaction(async |tx| {
                 if !storage::lock_publisher(tx, owner).await? {
                     return Ok(PublishOutcome::Missing);
@@ -309,7 +313,13 @@ async fn publish_share(
         PublishOutcome::Published(preview, notices) => (preview, notices),
     };
     for notification in notices {
-        notifications::deliver(state, notification).await;
+        notifications::deliver(
+            mysql,
+            redis.as_ref(),
+            issue_im_recipient.as_deref(),
+            notification,
+        )
+        .await;
     }
     Ok(preview)
 }
@@ -342,13 +352,13 @@ async fn publish_definition(
 
 #[brz_http_server::get("/api/v1/assistant-shares/:owner/:kind/:source")]
 async fn get_share(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     owner: i32,
     kind: &str,
     source: &str,
 ) -> Result<SharePreview, FastApiError> {
-    preview(&state.mysql, owner, kind, source, user.0.id).await
+    preview(mysql, owner, kind, source, user.0.id).await
 }
 
 #[derive(Deserialize)]
@@ -359,7 +369,7 @@ struct DirectUse {
 
 #[brz_http_server::patch("/api/v1/assistant-shares/:owner/:kind/:source")]
 async fn set_direct_use(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: RuntimeAccount,
     owner: i32,
     kind: &str,
@@ -367,8 +377,7 @@ async fn set_direct_use(
     body: DirectUse,
 ) -> Result<SharePreview, FastApiError> {
     let recipient = user.id;
-    let row: Option<DefinitionRow> = state
-        .mysql
+    let row: Option<DefinitionRow> = mysql
         .with_transaction(async |tx| {
             if !storage::lock_publisher(tx, owner).await? {
                 return Ok(None);
@@ -397,14 +406,14 @@ async fn set_direct_use(
 
 #[brz_http_server::delete("/api/v1/assistant-shares/:kind/:source/recipients/:recipient")]
 async fn revoke_share(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: RuntimeAccount,
     kind: &str,
     source: &str,
     recipient: i32,
 ) -> Result<serde_json::Value, FastApiError> {
     let owner = user.id;
-    state.mysql.with_transaction(async |tx| {
+    mysql.with_transaction(async |tx| {
         if !storage::lock_publisher(tx, owner).await? { return Ok(()); }
         if let Some(root) = storage::publication(tx, owner, kind, source).await? {
             tx.execute(
@@ -461,7 +470,7 @@ impl DefinitionRow {
 
 #[brz_http_server::get("/api/v1/assistant-shares/:owner/:kind/:source/snapshot/:mode")]
 async fn get_snapshot(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: RuntimeAccount,
     owner: i32,
     kind: &str,
@@ -470,7 +479,7 @@ async fn get_snapshot(
 ) -> Result<AssistantShareSnapshot, FastApiError> {
     let recipient = user.id;
     let team_copy_access = storage::team_copy_access("c.entity_id", true);
-    let snapshot = state.mysql.with_transaction(async |tx| {
+    let snapshot = mysql.with_transaction(async |tx| {
         let root: Option<DefinitionRow> = tx.fetch_optional(
             authorized_share(),
             (owner,kind,source,source,recipient.to_string()),
@@ -521,11 +530,11 @@ struct ShareSource {
 
 #[brz_http_server::get("/api/v1/assistant-shares/owner-sync")]
 async fn owned_share_sources(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: RuntimeAccount,
 ) -> Result<Vec<ShareSource>, FastApiError> {
     let active_definition = storage::active_definition();
-    state.mysql.fetch_all(
+    mysql.fetch_all(
         format!("SELECT d.resource_kind AS kind,d.source_id AS source,d.revision,(d.resource_kind='team' AND NOT EXISTS(SELECT 1 FROM resource_members g WHERE g.resource_type='{SHARE}' AND g.resource_id=d.id AND g.entity_type='user' AND g.status='approved')) AS roster_only FROM {PUBLICATIONS} d WHERE d.owner_user_id=? AND {active_definition}"),
         (user.id,),
     ).await.map_err(internal)
@@ -542,7 +551,9 @@ struct SyncDefinition {
 
 #[brz_http_server::put("/api/v1/assistant-shares/owner-sync")]
 async fn sync_definition(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(issue_im_recipient)] issue_im_recipient: &Option<Arc<dyn IssueImRecipientResolver>>,
     #[auth] user: RuntimeAccount,
     body: SyncDefinition,
 ) -> Result<serde_json::Value, FastApiError> {
@@ -558,7 +569,7 @@ async fn sync_definition(
             "Invalid assistant definition",
         ));
     }
-    let result = state.mysql.with_transaction(async |tx| {
+    let result = mysql.with_transaction(async |tx| {
         if !storage::lock_publisher(tx, owner).await? { return Ok(SyncOutcome::Inactive); }
         let old: Option<storage::Publication> = tx.fetch_optional(
             format!("SELECT d.id,d.definition,d.revision FROM {PUBLICATIONS} d WHERE d.owner_user_id=? AND d.resource_kind=? AND d.source_id=? AND BINARY d.source_id=BINARY ? AND {}", storage::active_definition()),
@@ -617,7 +628,13 @@ async fn sync_definition(
         )),
         SyncOutcome::Committed(notices) => {
             for notice in notices {
-                notifications::deliver(state, notice).await;
+                notifications::deliver(
+                    mysql,
+                    redis.as_ref(),
+                    issue_im_recipient.as_deref(),
+                    notice,
+                )
+                .await;
             }
             Ok(serde_json::json!({"synced":true}))
         }
@@ -683,7 +700,7 @@ struct CopyReceipt {
 
 #[brz_http_server::post("/api/v1/assistant-shares/:owner/:kind/:source/copied")]
 async fn record_copy(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: RuntimeAccount,
     owner: i32,
     kind: &str,
@@ -695,7 +712,7 @@ async fn record_copy(
     }
     let recipient = user.id;
     let team_copy_access = storage::team_copy_access("?", false);
-    let accepted = state.mysql.with_transaction(async |tx| {
+    let accepted = mysql.with_transaction(async |tx| {
         if !storage::lock_publisher(tx, owner).await? { return Ok(false); }
         let allowed: Option<(i32,)> = tx.fetch_optional(
             format!("SELECT d.id FROM {PUBLICATIONS} d

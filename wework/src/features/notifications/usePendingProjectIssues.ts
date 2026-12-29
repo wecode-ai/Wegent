@@ -3,6 +3,7 @@ import { EmptyBTree } from 'sorted-btree'
 import type BTree from 'sorted-btree'
 import { EMPTY_ISSUE_KEYS, issueKey, type ProjectIssueKeys } from './projectIssueMembership'
 import {
+  hasPendingIssueInput,
   issueAwaitsUser,
   issueWaitingSince,
   pendingIssueHumanRequests,
@@ -10,7 +11,7 @@ import {
 import { useDOMEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { ISSUE_ASSIGNMENTS_CHANGED } from '@/features/todo/issueAssignmentEvents'
 import type { RuntimeInteractionsValue } from './RuntimeInteractionsContext'
-import { useNotificationTaskSource } from './NotificationTaskSourceContext'
+import type { TaskSource } from './NotificationTaskSourceContext'
 import {
   createPendingProjectIssuesStore,
   type PendingProjectIssue,
@@ -18,6 +19,7 @@ import {
 
 export type PendingProjectIssueWithAge = PendingProjectIssue & {
   waitingSince: string | null
+  timestamp: number
 }
 
 export const projectItemId = ({ item, store }: PendingProjectIssue) =>
@@ -35,17 +37,20 @@ function createIssueFilter(candidates: PendingProjectIssueWithAge[]) {
     positions.set(issueKey(row.store, row.item.cloud_project_id, row.item.id), index)
   })
   return (questions: ProjectIssueKeys, running: ProjectIssueKeys) => {
+    // A sibling can still be running while a member waits for this viewer.
+    const isHidden = (key: string, index: number) =>
+      questions.has(key) || (running.has(key) && !hasPendingIssueInput(candidates[index].item))
     const update = (key: string) => {
       const index = positions.get(key)
       if (index === undefined) return
-      const hidden = questions.has(key) || running.has(key)
+      const hidden = isHidden(key, index)
       if (hidden === visible.has(index))
         visible = hidden ? visible.without(index) : visible.with(index, candidates[index])
     }
     if (!previousQuestions || !previousRunning) {
       // A new work page supplies whole rows. Seed from those rows only.
       for (const [key, index] of positions) {
-        if (!questions.has(key) && !running.has(key)) visible.set(index, candidates[index])
+        if (!isHidden(key, index)) visible.set(index, candidates[index])
       }
     } else if (positions.size) {
       if (questions !== previousQuestions) previousQuestions.diffAgainst(questions, update, update)
@@ -60,9 +65,9 @@ function createIssueFilter(candidates: PendingProjectIssueWithAge[]) {
 /** The page and tab share this projection of current Issues and conversation requests. */
 export function usePendingProjectIssues(
   interactions: Pick<RuntimeInteractionsValue, 'isDismissed' | 'history'>,
-  questionIssues: ProjectIssueKeys
+  questionIssues: ProjectIssueKeys,
+  source: TaskSource | null
 ) {
-  const source = useNotificationTaskSource()
   const local = source?.services?.projectSpaceApis?.local
   const cloud = source?.services?.projectSpaceApis?.cloud
   const userId = source?.userId
@@ -89,18 +94,33 @@ export function usePendingProjectIssues(
   })
   const runningIssues = source?.runningProjectIssues ?? EMPTY_ISSUE_KEYS
   const { isDismissed, history } = interactions
-  const candidates = useMemo(() => {
-    const dismissed = new Set(history.filter(entry => entry.dismissed).map(entry => entry.id))
+  const rankedIssues = useMemo(() => {
     const rows: PendingProjectIssueWithAge[] = []
+    if (!snapshot.items.length) return rows
     for (const row of snapshot.items) {
-      if (pendingIssueHumanRequests(row.item).length || !issueAwaitsUser(row.item, row.userId))
+      if (
+        !issueAwaitsUser(row.item, row.userId) ||
+        pendingIssueHumanRequests(row.item, row.userId).length
+      )
         continue
-      const candidate = { ...row, waitingSince: issueWaitingSince(row.item, row.userId) }
-      const id = projectDismissalId(candidate)
-      if (!dismissed.has(id) && !isDismissed?.(id)) rows.push(candidate)
+      const waitingSince = issueWaitingSince(row.item, row.userId)
+      rows.push({
+        ...row,
+        waitingSince,
+        timestamp: Date.parse(waitingSince ?? row.item.updated_at) || 0,
+      })
     }
-    return rows
-  }, [snapshot.items, isDismissed, history])
+    // BTree positions follow this snapshot's stable time order across visibility updates.
+    return rows.sort((a, b) => b.timestamp - a.timestamp)
+  }, [snapshot.items])
+  const candidates = useMemo(() => {
+    if (!rankedIssues.length) return rankedIssues
+    const dismissed = new Set(history.filter(entry => entry.dismissed).map(entry => entry.id))
+    return rankedIssues.filter(row => {
+      const id = projectDismissalId(row)
+      return !dismissed.has(id) && !isDismissed?.(id)
+    })
+  }, [rankedIssues, isDismissed, history])
   const filterIssues = useMemo(() => createIssueFilter(candidates), [candidates])
   const visible = useMemo(
     () => filterIssues(questionIssues, runningIssues),
@@ -126,6 +146,7 @@ export function usePendingProjectIssues(
   return useMemo(
     () => ({
       count: visible.size,
+      first: visible.getPairOrNextHigher(0)?.[1],
       assignmentCount,
       get items() {
         return items()

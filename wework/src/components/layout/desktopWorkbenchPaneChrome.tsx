@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react'
+import type { CSSProperties, RefCallback } from 'react'
 import { findHarnessLaunchPolicy } from '@/providers'
 import { SubagentEnvironmentSummary } from '@/components/chat/SubagentConversationPanel'
 import {
@@ -6,6 +6,7 @@ import {
   TITLEBAR_RIGHT_PANEL_PORTAL_ID,
   WORKBENCH_SPLIT_ACTIONS_PORTAL_ID,
 } from '@/components/topnav/TitlebarActionsPortal'
+import { rightPanelTitlebarWidth } from '@/components/topnav/useRightPanelTitlebarRef'
 import { Tooltip } from '@/components/ui/tooltip'
 import { DshMenuActions } from '@/features/dsh-runtime/DshMenuActions'
 import { cn } from '@/lib/utils'
@@ -15,10 +16,7 @@ import { BackgroundTerminalsSummary } from './BackgroundTerminalsSummary'
 import { ConversationHeaderTitle } from './ConversationHeaderTitle'
 import { PANE_HEADER_BUTTON_CLASS } from './paneHeaderStyles'
 import { DesktopWindowControls } from './DesktopWindowControls'
-import {
-  MACOS_COLLAPSED_SIDEBAR_CONTROL_ALIGNMENT_CLASS,
-  RIGHT_PANEL_VAR_TRANSITION_CLASS,
-} from './desktopWorkbenchMainHelpers'
+import { RIGHT_PANEL_VAR_TRANSITION_CLASS } from './desktopWorkbenchMainHelpers'
 import { MacOSTitleBarDragRegion } from './MacOSTitleBarDragRegion'
 import type { useDesktopWorkbenchPaneModel } from './useDesktopWorkbenchPaneModel'
 import { EnvironmentInfoPopover } from './EnvironmentInfoPopover'
@@ -27,8 +25,22 @@ import {
   WorkspaceTargetActions,
 } from './workspace-panels/WorkspacePanelActions'
 import { WorkspaceToolbarExtensions } from './workspace-panels/WorkspaceToolbarExtensions'
+export interface DesktopWorkbenchPaneChromePortalTargets {
+  splitActionsPortalId: string
+  splitActionsPortalRef?: RefCallback<HTMLDivElement>
+  rightPanelPortalId: string
+  rightPanelPortalRef?: RefCallback<HTMLDivElement>
+  titlebarActionsPortalId: string
+  titlebarActionsPortalRef?: RefCallback<HTMLDivElement>
+}
+
 export function createDesktopWorkbenchPaneChrome(
-  model: ReturnType<typeof useDesktopWorkbenchPaneModel>
+  model: ReturnType<typeof useDesktopWorkbenchPaneModel>,
+  portalTargets: DesktopWorkbenchPaneChromePortalTargets = {
+    splitActionsPortalId: WORKBENCH_SPLIT_ACTIONS_PORTAL_ID,
+    rightPanelPortalId: TITLEBAR_RIGHT_PANEL_PORTAL_ID,
+    titlebarActionsPortalId: TITLEBAR_ACTIONS_PORTAL_ID,
+  }
 ) {
   const {
     presentation,
@@ -73,7 +85,7 @@ export function createDesktopWorkbenchPaneChrome(
     devices,
     rightPanelOpen,
     rightPanelExpanded,
-    subagentConversations,
+    subagentOverview,
     setForkDialogOpen,
     isDesktop,
     environmentInfoPanelElement,
@@ -106,6 +118,43 @@ export function createDesktopWorkbenchPaneChrome(
     toggleRightPanelExpanded,
     toggleBottomPanel,
   } = model
+  const panelChromeActions = (
+    <WorkspacePanelToggles
+      rightPanelOpen={rightPanelOpen}
+      showRightPanelExpand={rightPanelOpen && rightPanelSlideOpen}
+      rightPanelExpanded={rightPanelExpanded}
+      bottomPanelOpen={bottomPanelOpen}
+      onToggleRightPanel={toggleRightPanel}
+      onToggleRightPanelExpanded={toggleRightPanelExpanded}
+      onToggleBottomPanel={toggleBottomPanel}
+    />
+  )
+  if (presentation === 'focused' && !model.splitMode) {
+    const title = runtimeTaskSummary?.title || workbenchTitle || t('workbench.workspace_tab_task')
+    const showPanelControls = rightPanelOpen || bottomPanelOpen
+    return {
+      desktopMainHeaderContent:
+        workbenchTitle || showPanelControls ? (
+          <>
+            <div className="electron-titlebar-drag-region flex h-full min-w-0 flex-1 items-center">
+              <span className="truncate" title={title}>
+                {title}
+              </span>
+            </div>
+            {showPanelControls && (
+              <div className="electron-titlebar-interactive-region flex shrink-0 items-center gap-1">
+                {panelChromeActions}
+              </div>
+            )}
+          </>
+        ) : undefined,
+      showPageTopBar: false,
+      topBarLeftContent: undefined,
+      paneTaskTitle: undefined,
+      topRightActions: undefined,
+      paneHeaderActions: undefined,
+    }
+  }
   const mainHeaderEnvironmentAction = currentRuntimeTask ? (
     <EnvironmentInfoPopover
       key={environmentInfoDocked || environmentInfoPanelVisible ? 'docked' : 'floating'}
@@ -116,11 +165,15 @@ export function createDesktopWorkbenchPaneChrome(
       docked={environmentInfoDocked || environmentInfoPanelVisible}
       open={environmentInfoOpen || environmentInfoPanelVisible}
       onOpenChange={setEnvironmentInfoOpen}
+      handoffSegments={model.handoffSegments}
+      loadHandoffSegments={model.refreshHandoffSegments}
+      handoffTaskKey={JSON.stringify([currentRuntimeTask.deviceId, currentRuntimeTask.taskId])}
       footer={
-        subagentConversations.length > 0 || runningBackgroundTerminals.length > 0 ? (
+        subagentOverview.total > 0 || runningBackgroundTerminals.length > 0 ? (
           <div className="flex flex-col gap-3">
             <SubagentEnvironmentSummary
-              blocks={subagentConversations}
+              counts={subagentOverview.counts}
+              total={subagentOverview.total}
               onOpen={openSubagentOverview}
             />
             <BackgroundTerminalsSummary
@@ -132,7 +185,14 @@ export function createDesktopWorkbenchPaneChrome(
         ) : undefined
       }
       devices={devices}
-      onRefresh={refreshEnvironmentInfo}
+      onRetry={workspaceTarget ? model.retryEnvironmentInfo : undefined}
+      onRefresh={
+        (model.runtimeTaskSummary?.handoffCount ?? 0) > 0 || model.handoffSegments.length > 0
+          ? async () => {
+              await Promise.all([refreshEnvironmentInfo?.(), model.refreshHandoffSegments()])
+            }
+          : refreshEnvironmentInfo
+      }
       onCommitChanges={commitEnvironmentChanges}
       onCommitAndPushChanges={commitAndPushEnvironmentChanges}
       onPushChanges={pushEnvironmentChanges}
@@ -167,17 +227,6 @@ export function createDesktopWorkbenchPaneChrome(
       workspaceTarget={workspaceTarget}
       workspaceSessionApi={workspaceSessionApi}
       onBrowseFiles={canBrowseFiles ? selectFilesView : undefined}
-    />
-  )
-  const panelChromeActions = (
-    <WorkspacePanelToggles
-      rightPanelOpen={rightPanelOpen}
-      showRightPanelExpand={rightPanelOpen && rightPanelSlideOpen}
-      rightPanelExpanded={rightPanelExpanded}
-      bottomPanelOpen={bottomPanelOpen}
-      onToggleRightPanel={toggleRightPanel}
-      onToggleRightPanelExpanded={toggleRightPanelExpanded}
-      onToggleBottomPanel={toggleBottomPanel}
     />
   )
   const workspacePanelActions = !isDesktop ? (
@@ -231,7 +280,7 @@ export function createDesktopWorkbenchPaneChrome(
         data-testid="workbench-pane-task-title"
         className={cn(
           'pointer-events-none absolute left-0 top-0 z-chrome flex h-11 min-w-0 truncate items-center pr-7 text-sm font-medium leading-none text-text-primary',
-          sidebarCollapsed ? 'pl-[14rem]' : 'pl-4',
+          sidebarCollapsed ? 'pl-[14rem]' : 'pl-3',
           'transition-none'
         )}
         style={{ width: paneTitleWidth }}
@@ -340,21 +389,22 @@ export function createDesktopWorkbenchPaneChrome(
       {workspacePanelActions}
     </>
   )
+  const panelHeaderWidth = rightPanelTargetPx
+    ? rightPanelTitlebarWidth('var(--right-panel-w)')
+    : rightPanelShellWidth
   const desktopMainHeaderContent = isDesktop ? (
     <div className="relative flex h-full min-w-0 flex-1 items-center overflow-hidden">
       <MacOSTitleBarDragRegion className="absolute inset-0 z-0 h-full w-full" />
       {sidebarCollapsed && (
+        // The 36px control strip and 8px title inset place the first two icons on a 32px pitch.
         <div
           data-testid="workbench-main-header-left-controls"
-          className={cn(
-            'electron-titlebar-interactive-region relative z-0 flex h-full shrink-0 items-center gap-1 pr-1',
-            MACOS_COLLAPSED_SIDEBAR_CONTROL_ALIGNMENT_CLASS
-          )}
+          className="electron-titlebar-interactive-region relative z-0 flex h-full shrink-0 items-center pl-1.5 pr-0.5"
         >
           <DesktopWindowControls
             sidebarCollapsed={sidebarCollapsed}
             onToggleSidebar={() => onSidebarCollapsedChange(!sidebarCollapsed)}
-            className="gap-1"
+            buttonClassName={PANE_HEADER_BUTTON_CLASS}
           />
         </div>
       )}
@@ -362,8 +412,8 @@ export function createDesktopWorkbenchPaneChrome(
         <div
           data-testid="workbench-pane-task-title"
           className={cn(
-            'pointer-events-none relative z-0 flex h-full min-w-0 flex-1 items-center truncate pl-4 text-sm font-medium leading-none text-text-primary',
-            'transition-none'
+            'pointer-events-none relative z-0 flex h-full min-w-0 flex-1 items-center truncate text-base font-medium leading-none text-text-primary transition-none',
+            sidebarCollapsed ? 'pl-2' : 'pl-3'
           )}
         >
           {conversationHeaderTitle}
@@ -374,12 +424,13 @@ export function createDesktopWorkbenchPaneChrome(
       <div
         data-testid="titlebar-main-actions"
         className={cn(
-          'electron-titlebar-interactive-region relative z-0 flex h-full shrink-0 items-center justify-end gap-1 pr-1',
+          'electron-titlebar-interactive-region relative z-0 flex h-full min-w-0 items-center gap-1 overflow-x-auto scrollbar-none pr-1.5',
           rightPanelExpanded && 'invisible'
         )}
       >
         <div
-          id={WORKBENCH_SPLIT_ACTIONS_PORTAL_ID}
+          ref={portalTargets.splitActionsPortalRef}
+          id={portalTargets.splitActionsPortalId}
           data-testid="workbench-split-actions"
           className="flex h-full shrink-0 items-center"
         />
@@ -405,11 +456,9 @@ export function createDesktopWorkbenchPaneChrome(
           aria-hidden="true"
           className="shrink-0"
           style={{
-            width: rightPanelTargetPx
-              ? `max(${rightTitlebarActionsWidth}, var(--right-panel-w))`
-              : rightPanelPresent
-                ? rightPanelShellWidth
-                : rightTitlebarActionsWidth,
+            width: rightPanelPresent
+              ? `max(${rightTitlebarActionsWidth}, ${panelHeaderWidth})`
+              : rightTitlebarActionsWidth,
           }}
         />
         <div
@@ -419,33 +468,35 @@ export function createDesktopWorkbenchPaneChrome(
             !rightPanelPresent && 'invisible'
           )}
           style={{
-            width:
-              rightPanelTargetPx && rightPanelPresent
-                ? 'var(--right-panel-w)'
-                : rightPanelPresent
-                  ? rightPanelShellWidth
-                  : '0px',
+            width: rightPanelPresent ? panelHeaderWidth : '0px',
           }}
           aria-hidden={!(rightPanelOpen && rightPanelSlideOpen)}
           inert={!(rightPanelOpen && rightPanelSlideOpen)}
         >
           <div
-            id={TITLEBAR_RIGHT_PANEL_PORTAL_ID}
+            ref={portalTargets.rightPanelPortalRef}
+            id={portalTargets.rightPanelPortalId}
             data-testid="titlebar-right-panel"
             className={cn(
               'pointer-events-none flex h-full shrink-0 items-center [contain:style]',
               background.imagePath && background.inTopBar ? 'bg-transparent' : 'bg-background/95',
               !rightPanelLayoutExpanded && 'border-l border-border/60'
             )}
-            style={{ width: rightPanelInnerWidth, paddingRight: rightTitlebarActionsWidth }}
+            style={{
+              width: rightPanelTargetPx
+                ? rightPanelTitlebarWidth(rightPanelInnerWidth)
+                : rightPanelInnerWidth,
+              paddingRight: rightTitlebarActionsWidth,
+            }}
           />
         </div>
       </div>
       <div
-        id={TITLEBAR_ACTIONS_PORTAL_ID}
+        ref={portalTargets.titlebarActionsPortalRef}
+        id={portalTargets.titlebarActionsPortalId}
         data-testid="titlebar-actions"
         className={cn(
-          'electron-titlebar-interactive-region pointer-events-auto absolute top-0 z-chrome flex h-full items-center justify-end gap-1 pr-2',
+          'electron-titlebar-interactive-region pointer-events-auto absolute top-0 z-chrome flex h-full items-center justify-end gap-1 pr-1.5',
           !(background.imagePath && background.inTopBar) && 'bg-background',
           'transition-none'
         )}

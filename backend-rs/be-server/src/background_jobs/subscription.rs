@@ -29,6 +29,9 @@ pub(crate) mod model;
 mod mysql_tests;
 #[path = "subscription_schedule.rs"]
 mod schedule;
+#[path = "subscription_stop.rs"]
+pub(crate) mod stop;
+pub(crate) use schedule::claim_wiki_slot;
 #[path = "subscription_state.rs"]
 pub(crate) mod state;
 
@@ -39,7 +42,7 @@ mod webhook;
 mod workday;
 
 use super::BackgroundJobRegistry;
-use crate::AppState;
+use crate::responses::dispatch::DispatchResources;
 use std::{sync::Arc, time::Duration};
 
 pub(crate) const SCAN: &str = "app.tasks.subscription_tasks.check_due_subscriptions";
@@ -47,12 +50,15 @@ pub(crate) const EXECUTE: &str = "app.tasks.subscription_tasks.execute_subscript
 
 pub(super) fn register(
     registry: &mut BackgroundJobRegistry,
-    state: Arc<AppState>,
+    state: Arc<DispatchResources>,
 ) -> anyhow::Result<()> {
-    let scan_state = state.clone();
+    stop::register(registry, state.clone())?;
+    let requests = state.requests.clone();
+    let jobs = state.hooks.background_jobs.clone();
     registry.register(SCAN, move |ctx, _| {
-        let state = scan_state.clone();
-        async move { schedule::scan(state, ctx).await }
+        let requests = requests.clone();
+        let jobs = jobs.clone();
+        async move { schedule::scan(&requests, &jobs, ctx).await }
     })?;
     registry.max_failures(SCAN, 1)?;
     registry.fixed_rate(
@@ -72,11 +78,7 @@ pub(super) fn register(
         },
         move |ctx, payload| {
             let state = execute_state.clone();
-            async move {
-                execution::execute(state, ctx, serde_json::from_value(payload)?)
-                    .await
-                    .map(super::Completion::Success)
-            }
+            async move { execution::execute(state, ctx, serde_json::from_value(payload)?).await }
         },
     )?;
     registry.max_failures(

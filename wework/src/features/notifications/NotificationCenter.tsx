@@ -41,7 +41,6 @@ import {
 import type { NotificationFeedRowProps } from './NotificationFeedRow'
 import { NotificationFeedRow } from './NotificationFeedRow'
 import {
-  mergeNotificationPreferences,
   notificationPreferenceAccountKey,
   OPEN_NOTIFICATION_SETTINGS_EVENT,
 } from './notificationPreferences'
@@ -301,12 +300,11 @@ function ConnectedNotificationCenter({
       feed.subscribe(listener, { api, runtimeApi, paused: Boolean(anchor) }),
     [feed, api, runtimeApi, anchor]
   )
-  const { preferences, inboxes, error, busy } = useSyncExternalStore(
+  const { preferences, inboxes, error, busy, savingPreference } = useSyncExternalStore(
     subscribeFeed,
     feed.getSnapshot
   )
-  const { setPreferences, setInboxes, setError, setBusy, refresh, reload, refreshPreferences } =
-    feed
+  const { setInboxes, setError, setBusy, refresh, reload, refreshPreferences } = feed
   const openSettings = useCallback(() => {
     if (!buttonRef.current) return
     setAnchor(buttonRef.current)
@@ -507,45 +505,9 @@ function ConnectedNotificationCenter({
     enabled: boolean
   ) =>
     void mutate(async () => {
-      feed.invalidatePreferences()
-      if (preferenceCategory === 'tasks' && channel === 'im') {
-        if (!runtimeApi) throw new Error(t('notifications.im_requires_cloud'))
-        const settings = await runtimeApi.updateGlobalImNotification({
-          enabled,
-        })
-        const next = {
-          ...preferences,
-          tasks: { ...preferences.tasks, im: settings.global.enabled },
-        }
-        setPreferences(next)
-        feed.cachePreferences(next)
-        return
-      }
-      if ((preferenceCategory === 'tasks' || preferenceCategory === 'stand_in') && !api) {
-        const next = {
-          ...preferences,
-          [preferenceCategory]: { ...preferences[preferenceCategory], [channel]: enabled },
-        }
-        setPreferences(next)
-        feed.cachePreferences(next)
-        return
-      }
-      if (!api) return
-      const updated = await api.updatePreferences({
-        category: preferenceCategory,
-        channel,
-        enabled,
-      })
-      const next = {
-        ...mergeNotificationPreferences({
-          ...updated,
-          stand_in: updated.stand_in ?? preferences.stand_in,
-        }),
-        tasks: { ...updated.tasks, im: preferences.tasks.im },
-      }
-      setPreferences(next)
-      feed.cachePreferences(next)
-      await reload()
+      if (preferenceCategory === 'tasks' && channel === 'im' && !runtimeApi)
+        throw new Error(t('notifications.im_requires_cloud'))
+      await feed.updatePreference(preferenceCategory, channel, enabled)
     })
 
   const selectedCloudCategory =
@@ -607,7 +569,11 @@ function ConnectedNotificationCenter({
           ref={buttonRef}
           type="button"
           data-testid="wework-notifications-button"
-          className={cn(PANE_HEADER_BUTTON_CLASS, 'relative')}
+          className={cn(
+            PANE_HEADER_BUTTON_CLASS,
+            'relative',
+            unreadCount > 0 && 'w-auto min-w-11 gap-1 px-1 md:w-auto'
+          )}
           aria-label={
             unreadCount > 0
               ? t('notifications.title_with_count', { count: unreadCount })
@@ -626,7 +592,7 @@ function ConnectedNotificationCenter({
           {unreadCount > 0 && (
             <span
               data-testid="wework-notifications-unread"
-              className="absolute right-0 top-0 min-w-4 rounded-full bg-text-primary px-1 text-xs text-background"
+              className="min-w-4 rounded-full bg-text-primary px-1 text-center text-xs tabular-nums text-background"
             >
               {unreadCount > 99 ? '99+' : unreadCount}
             </span>
@@ -733,6 +699,7 @@ function ConnectedNotificationCenter({
                 preferences={preferences}
                 isDisabled={(preferenceCategory, channel) =>
                   busy ||
+                  savingPreference ||
                   (preferenceCategory === 'tasks' || preferenceCategory === 'stand_in'
                     ? channel === 'im' && !runtimeApi
                     : !api)

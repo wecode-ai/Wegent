@@ -1,0 +1,37 @@
+{
+  "revision": "b591ac08e2d4",
+  "parents": [
+    "a48dce2fe173"
+  ],
+  "source": "20261225_b591ac08e2d4_oauth_model_grants",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE TABLE oauth_reviews (\n  id BIGINT NOT NULL AUTO_INCREMENT COMMENT 'Review sequence',\n  owner_id INT NOT NULL DEFAULT 0 COMMENT 'Applicant user ID',\n  client_kind_id INT NOT NULL DEFAULT 0 COMMENT 'OAuthClient resource ID, 0 for developer qualification',\n  client_id VARBINARY(100) NOT NULL DEFAULT '' COMMENT 'OAuth client ID or dev: followed by the applicant ID',\n  fingerprint VARBINARY(64) NOT NULL DEFAULT '' COMMENT 'Reviewed configuration digest, empty for developers',\n  developer_version VARBINARY(43) NOT NULL DEFAULT '' COMMENT 'Parent approval version, empty for developers',\n  version VARBINARY(43) NOT NULL DEFAULT '' COMMENT 'Case-sensitive review version',\n  status VARCHAR(12) NOT NULL DEFAULT 'pending' COMMENT 'Review decision',\n  purpose VARCHAR(500) NOT NULL DEFAULT '' COMMENT 'Declared usage',\n  reviewer_id INT NOT NULL DEFAULT 0 COMMENT 'Reviewer user ID, 0 while pending',\n  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Last review change',\n  PRIMARY KEY (owner_id, client_kind_id),\n  UNIQUE KEY uniq_id (id),\n  UNIQUE KEY uniq_version (version),\n  UNIQUE KEY uniq_client_id (client_id),\n  KEY idx_owner_page (owner_id, id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='OAuth developer and application reviews'"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='oauth_reviews' AND (NON_UNIQUE=0 OR INDEX_NAME IN ('idx_owner_page')) HAVING n=0 OR (n=7 AND SUM(IS_VISIBLE='YES' AND SUB_PART IS NULL AND COLLATION='A' AND INDEX_TYPE='BTREE' AND ((INDEX_NAME='PRIMARY' AND NON_UNIQUE=0 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'owner_id','client_kind_id')) OR (INDEX_NAME='uniq_id' AND NON_UNIQUE=0 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'id')) OR (INDEX_NAME='uniq_version' AND NON_UNIQUE=0 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'version')) OR (INDEX_NAME='uniq_client_id' AND NON_UNIQUE=0 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'client_id')) OR (INDEX_NAME='idx_owner_page' AND NON_UNIQUE=1 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'owner_id','id'))))=7 AND (SELECT COUNT(*)=11 AND SUM(IS_NULLABLE='NO' AND (COLUMN_NAME<>'purpose' OR CHARACTER_SET_NAME='utf8mb4') AND (COLUMN_NAME<>'updated_at' OR EXTRA LIKE '%on update CURRENT_TIMESTAMP%') AND ((COLUMN_NAME='id' AND COLUMN_TYPE='bigint' AND EXTRA='auto_increment') OR (COLUMN_NAME,COLUMN_TYPE,COLUMN_DEFAULT) IN (('owner_id','int','0'),('client_kind_id','int','0'),('client_id','varbinary(100)',''),('fingerprint','varbinary(64)',''),('developer_version','varbinary(43)',''),('version','varbinary(43)',''),('status','varchar(12)','pending'),('purpose','varchar(500)',''),('reviewer_id','int','0'),('updated_at','datetime','CURRENT_TIMESTAMP'))))=11 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='oauth_reviews'))",
+        "nonzero": false,
+        "precreated_table": "oauth_reviews"
+      }
+    },
+    {
+      "sql": [
+        "CREATE TABLE oauth_model_grants (\n  id BIGINT NOT NULL AUTO_INCREMENT COMMENT 'Grant ID',\n  user_id INT NOT NULL DEFAULT 0 COMMENT 'Authorizing user ID',\n  review_version VARBINARY(43) NOT NULL DEFAULT '' COMMENT 'Approved application version',\n  cleanup_after DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00' COMMENT 'Earliest cleanup time in UTC',\n  PRIMARY KEY (id),\n  UNIQUE KEY uniq_user_review (user_id, review_version),\n  KEY idx_user_page (user_id, id),\n  KEY idx_cleanup_after (cleanup_after)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='OAuth model access grants'"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='oauth_model_grants' AND (NON_UNIQUE=0 OR INDEX_NAME IN ('idx_user_page','idx_cleanup_after')) HAVING n=0 OR (n=6 AND SUM(IS_VISIBLE='YES' AND SUB_PART IS NULL AND COLLATION='A' AND INDEX_TYPE='BTREE' AND ((INDEX_NAME='PRIMARY' AND NON_UNIQUE=0 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'id')) OR (INDEX_NAME='uniq_user_review' AND NON_UNIQUE=0 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'user_id','review_version')) OR (INDEX_NAME='idx_user_page' AND NON_UNIQUE=1 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'user_id','id')) OR (INDEX_NAME='idx_cleanup_after' AND NON_UNIQUE=1 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'cleanup_after'))))=6 AND (SELECT COUNT(*)=4 AND SUM(IS_NULLABLE='NO' AND ((COLUMN_NAME='id' AND COLUMN_TYPE='bigint' AND EXTRA='auto_increment') OR (COLUMN_NAME,COLUMN_TYPE,COLUMN_DEFAULT) IN (('user_id','int','0'),('review_version','varbinary(43)',''),('cleanup_after','datetime','1970-01-01 00:00:00'))))=4 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='oauth_model_grants'))",
+        "nonzero": false,
+        "precreated_table": "oauth_model_grants"
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "DROP TABLE IF EXISTS oauth_model_grants",
+        "DROP TABLE IF EXISTS oauth_reviews"
+      ]
+    }
+  ]
+}

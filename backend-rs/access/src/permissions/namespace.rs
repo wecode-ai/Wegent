@@ -5,7 +5,7 @@
 //! Public namespace entity resolver backed by the shared resource-members table.
 use super::*;
 use brz_collections::BrzHashSet;
-use brz_mysql::{FromMysqlRow, Mysql};
+use brz_mysql::FromMysqlRow;
 use std::collections::{HashMap, HashSet};
 pub(super) struct NamespaceResolver(pub brz_mysql::MysqlService);
 #[derive(FromMysqlRow)]
@@ -35,6 +35,19 @@ impl<R: Redis> EntityResolver<R> for NamespaceResolver {
         entity_ids: &[String],
         purpose: ResolutionPurpose,
     ) -> MysqlResult<Vec<String>> {
+        self.match_bindings_on(registry, &mut &self.0, redis, user_id, entity_ids, purpose)
+            .await
+    }
+
+    async fn match_bindings_on(
+        &self,
+        registry: &EntityResolvers<R>,
+        query: &mut dyn EntityQuery,
+        redis: Option<&R>,
+        user_id: i64,
+        entity_ids: &[String],
+        purpose: ResolutionPurpose,
+    ) -> MysqlResult<Vec<String>> {
         let mut ids = Vec::new();
         let mut originals = HashMap::new();
         for text in entity_ids {
@@ -44,8 +57,7 @@ impl<R: Redis> EntityResolver<R> for NamespaceResolver {
                 ids.push(id);
             }
         }
-        let hits =
-            namespace_entity_matches(&self.0, redis, registry, user_id, &ids, purpose).await?;
+        let hits = namespace_entity_matches(query, redis, registry, user_id, &ids, purpose).await?;
         let hits: HashSet<_> = hits.into_iter().collect();
         Ok(ids
             .into_iter()
@@ -169,8 +181,8 @@ impl<R: Redis> EntityResolver<R> for NamespaceResolver {
 /// `NamespaceEntityResolver.match_entity_bindings` for `namespace` ids:
 /// direct user memberships plus entity-derived matches through the other
 /// resolvers; returns the matched namespace id strings.
-async fn namespace_entity_matches<M, R>(
-    mysql: &M,
+async fn namespace_entity_matches<R>(
+    query: &mut dyn EntityQuery,
     redis: Option<&R>,
     resolvers: &crate::permissions::EntityResolvers<R>,
     user_id: i64,
@@ -178,7 +190,6 @@ async fn namespace_entity_matches<M, R>(
     purpose: ResolutionPurpose,
 ) -> MysqlResult<Vec<i64>>
 where
-    M: Mysql,
     R: brz_redis::Redis,
 {
     // Load a frontier once, including any nested namespaces. Cycles alone
@@ -193,17 +204,33 @@ where
             .map(i64::to_string)
             .collect::<Vec<_>>()
             .join(", ");
-        let rows: Vec<BindingRow> = mysql.fetch_all(format!(
-            "SELECT {} \nFROM resource_members \nWHERE resource_members.resource_type = 'Namespace' AND resource_members.resource_id IN ({ids}) AND resource_members.status = 'approved' AND (resource_members.entity_type != 'user' OR resource_members.entity_id = '{user_id}')",
-            crate::group_queries::MEMBER_COLUMNS), ()).await?;
-        pending = rows
-            .iter()
-            .filter_map(BindingRow::child_namespace)
-            .filter(|id| !visited.contains(id))
-            .collect();
-        members.extend(rows);
+        let rows = query.fetch_rows(&format!(
+            "SELECT resource_id AS resource_members_resource_id, entity_type AS resource_members_entity_type, \
+             entity_id AS resource_members_entity_id FROM resource_members \
+             WHERE resource_type = 'Namespace' AND resource_id IN ({ids}) AND status = 'approved' \
+             AND (entity_type != 'user' OR entity_id = '{user_id}')"
+        )).await?;
+        pending.clear();
+        for row in rows {
+            let binding = BindingRow::from_mysql_row(row)?;
+            if let Some(id) = binding.child_namespace()
+                && !visited.contains(&id)
+            {
+                pending.insert(id);
+            }
+            members.push(binding);
+        }
     }
-    resolve_memberships(resolvers, redis, user_id, purpose, Vec::new(), members).await
+    resolve_memberships(
+        resolvers,
+        query,
+        redis,
+        user_id,
+        purpose,
+        Vec::new(),
+        members,
+    )
+    .await
 }
 
 impl BindingRow {
@@ -224,6 +251,7 @@ struct EntityBindings<'a> {
 
 async fn resolve_memberships<R: Redis>(
     resolvers: &EntityResolvers<R>,
+    query: &mut dyn EntityQuery,
     redis: Option<&R>,
     user_id: i64,
     purpose: ResolutionPurpose,
@@ -262,7 +290,7 @@ async fn resolve_memberships<R: Redis>(
     for kind in kinds {
         let group = &groups[kind];
         let hits = resolvers
-            .match_bindings(redis, user_id, kind, &group.ids, purpose)
+            .match_bindings_on(query, redis, user_id, kind, &group.ids, purpose)
             .await?;
         for id in hits {
             if let Some(resources) = group.parents.get(id.as_str()) {
@@ -287,10 +315,11 @@ mod tests {
     use super::*;
     use brz_redis::RedisService;
 
+    fn unavailable_mysql() -> brz_mysql::MysqlService {
+        brz_mysql::MysqlService::connect_lazy("mysql://test:test@127.0.0.1:1/test").unwrap()
+    }
     fn registry() -> EntityResolvers {
-        EntityResolvers::public(
-            brz_mysql::MysqlService::connect_lazy("mysql://test:test@127.0.0.1:1/test").unwrap(),
-        )
+        EntityResolvers::public(unavailable_mysql())
     }
     struct MatchesOne;
     #[async_trait]
@@ -336,6 +365,7 @@ mod tests {
         assert_eq!(registry.external_types().count(), 0);
         let matched = resolve_memberships(
             &registry,
+            &mut &unavailable_mysql(),
             None,
             7,
             ResolutionPurpose::ResourceAccess,
@@ -365,6 +395,7 @@ mod tests {
         registry.register("external_team", MatchesOne);
         let matched = resolve_memberships(
             &registry,
+            &mut &unavailable_mysql(),
             None,
             7,
             ResolutionPurpose::ResourceAccess,
@@ -456,6 +487,7 @@ mod tests {
         ];
         let hits = resolve_memberships(
             &registry,
+            &mut &unavailable_mysql(),
             None,
             7,
             ResolutionPurpose::ResourceAccess,

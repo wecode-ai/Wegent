@@ -4,13 +4,19 @@
 
 //! Scan one bounded page of silent assistant attempts across all task shards.
 
-use crate::{AppState, config::env_or_dotenv};
+use crate::config::env_or_dotenv;
+use crate::executor_manager::ExecutorManager;
+use crate::task_store::TaskStore;
+use crate::task_view_state::CompletionHooks;
 use anyhow::{Context, Result};
 use brz_mysql::MysqlRow;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use brz_redis::{ErrorKind, Redis, SetExpiration, SetOptions};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, Timelike, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::{collections::BinaryHeap, time::Duration};
 use tokio::time::timeout;
 use wegent_backend_persistence::redis_lock::{RELEASE_SCRIPT, RELEASE_SHA, lock_token};
@@ -54,21 +60,23 @@ async fn lease(redis: &impl Redis, sha: &str, script: &str, args: &[&str]) -> Re
 }
 
 // The watchdog uses the broker endpoint even when the cursor lives in a separate cache.
-async fn watchdog(app: &AppState) -> Result<Option<brz_redis::RedisService>> {
+async fn watchdog(redis: Option<&RedisService>) -> Result<Option<RedisService>> {
     let Some(url) = crate::config::optional_env_or_dotenv("CELERY_BROKER_URL") else {
-        return Ok(app.redis.clone());
+        return Ok(redis.cloned());
     };
     let config = crate::config::RedisConfig::from_urls(&url, None)?;
     Ok(Some(crate::startup::redis::shared(&config).await?))
 }
 
-pub(crate) async fn sweep(app: &AppState) -> Result<()> {
-    let client = watchdog(app).await.unwrap_or_else(|error| {
-        tracing::warn!(%error,"stalled sweep watchdog unavailable");
-        None
-    });
+pub(crate) async fn sweep(hooks: &CompletionHooks) -> Result<()> {
+    let client = watchdog(hooks.mutations.views.redis.as_ref())
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error,"stalled sweep watchdog unavailable");
+            None
+        });
     let Some(redis) = client.as_ref() else {
-        return scan(app).await;
+        return scan(hooks).await;
     };
     let token = lock_token();
     let options = SetOptions::default()
@@ -78,11 +86,11 @@ pub(crate) async fn sweep(app: &AppState) -> Result<()> {
         Ok(false) => return Ok(()),
         Err(error) => {
             tracing::warn!(%error,"stalled sweep lock unavailable");
-            return scan(app).await;
+            return scan(hooks).await;
         }
         Ok(true) => {}
     }
-    let work = scan(app);
+    let work = scan(hooks);
     tokio::pin!(work);
     let result = loop {
         tokio::select! {
@@ -138,8 +146,8 @@ struct Cursor {
     subtask_id: i64,
 }
 
-async fn load(app: &AppState) -> Result<Option<Cursor>> {
-    let Some(redis) = app.redis.as_ref() else {
+async fn load(optional_redis: Option<&RedisService>) -> Result<Option<Cursor>> {
+    let Some(redis) = optional_redis else {
         return Ok(None);
     };
     let outcome = timeout(PROBE_TIMEOUT, redis.get::<_, String>(CURSOR)).await;
@@ -167,8 +175,8 @@ fn stamp(value: NaiveDateTime) -> String {
         .to_string()
 }
 
-async fn save(app: &AppState, cursor: Cursor) {
-    let Some(redis) = app.redis.as_ref() else {
+async fn save(optional_redis: Option<&RedisService>, cursor: Cursor) {
+    let Some(redis) = optional_redis else {
         return;
     };
     let payload = json!({
@@ -223,12 +231,17 @@ fn statement(s: &str, w: &Window, cursor: Option<Cursor>) -> Result<String> {
     ))
 }
 
-async fn page(app: &AppState, w: &Window, cursor: Option<Cursor>) -> Result<Vec<Candidate>> {
+async fn page(
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
+    w: &Window,
+    cursor: Option<Cursor>,
+) -> Result<Vec<Candidate>> {
     // Keep one global page, independent of the number of physical shards.
     let mut earliest = BinaryHeap::new();
-    for table in app.task_store.subtask_tables() {
+    for table in task_store.subtask_tables() {
         let sql = statement(&table, w, cursor)?;
-        let rows = app.mysql.fetch_all::<_, _, MysqlRow>(sql, ()).await?;
+        let rows = mysql.fetch_all::<_, _, MysqlRow>(sql, ()).await?;
         for row in rows {
             let candidate = Candidate {
                 task_id: row.get_at(0)?,
@@ -247,27 +260,45 @@ async fn page(app: &AppState, w: &Window, cursor: Option<Cursor>) -> Result<Vec<
     Ok(earliest.into_sorted_vec())
 }
 
-async fn scan(app: &AppState) -> Result<()> {
+async fn scan(hooks: &CompletionHooks) -> Result<()> {
     let w = Window::at(Local::now().naive_local());
     if w.limit == 0 {
         return Ok(());
     }
-    let mut cursor = load(app).await?;
-    let mut candidates = page(app, &w, cursor).await?;
+    let mut cursor = load(hooks.mutations.views.redis.as_ref()).await?;
+    let mut candidates = page(
+        &hooks.mutations.views.mysql,
+        &hooks.mutations.views.task_store,
+        &w,
+        cursor,
+    )
+    .await?;
     if candidates.is_empty() && cursor.is_some() {
         cursor = None;
-        candidates = page(app, &w, None).await?;
+        candidates = page(
+            &hooks.mutations.views.mysql,
+            &hooks.mutations.views.task_store,
+            &w,
+            None,
+        )
+        .await?;
     }
     for c in &candidates {
-        if let Some(reason) = classify(app, &w, c).await
-            && let Err(error) = fail(app, c, reason).await
+        if let Some(reason) = classify(
+            hooks.mutations.views.redis.as_ref(),
+            &hooks.mutations.executor_manager,
+            &w,
+            c,
+        )
+        .await
+            && let Err(error) = fail(hooks, c, reason).await
         {
             tracing::warn!(%error,subtask_id=c.id,"stalled task transition failed");
         }
     }
     if let Some(last) = candidates.last() {
         save(
-            app,
+            hooks.mutations.views.redis.as_ref(),
             Cursor {
                 scan_cutoff: cursor.map_or(w.cutoff, |c| c.scan_cutoff),
                 updated_at: last.updated_at,
@@ -303,8 +334,8 @@ fn stream_active(raw: Option<&[u8]>, id: i64, since: DateTime<Utc>) -> Option<bo
     Some(state.last_activity_at >= since - tolerance)
 }
 
-async fn inactive(app: &AppState, c: &Candidate) -> Option<bool> {
-    let redis = app.redis.as_ref()?;
+async fn inactive(optional_redis: Option<&RedisService>, c: &Candidate) -> Option<bool> {
+    let redis = optional_redis?;
     let since = c.updated_at.and_local_timezone(Local).single()?.to_utc();
     let key = format!("chat:task_streaming:{}", c.task_id);
     let snapshot = redis.get::<_, brz_redis::RedisBytes>(&key).await.ok()?;
@@ -326,15 +357,14 @@ struct Health {
     alive: Option<bool>,
 }
 
-async fn health(app: &AppState, id: i64, endpoint: &str) -> Option<Health> {
+async fn health(executor_manager: &ExecutorManager, id: i64, endpoint: &str) -> Option<Health> {
     let base = env_or_dotenv("EXECUTOR_MANAGER_URL")
         .unwrap_or_else(|| crate::executor_manager::DEFAULT_EXECUTOR_MANAGER_URL.to_owned());
     let url = format!(
         "{}/executor-manager/tasks/{id}/{endpoint}",
         base.trim_end_matches('/')
     );
-    let response = app
-        .executor_manager
+    let response = executor_manager
         .archive_http_client()
         .get(url)
         .ok()?
@@ -385,13 +415,22 @@ impl Failure {
     }
 }
 
-async fn classify(app: &AppState, w: &Window, c: &Candidate) -> Option<Failure> {
+async fn classify(
+    redis: Option<&RedisService>,
+    executor_manager: &ExecutorManager,
+    w: &Window,
+    c: &Candidate,
+) -> Option<Failure> {
     let stale = w.now - c.updated_at >= w.heartbeat;
     if c.name.is_empty() {
-        if !stale || health(app, c.task_id, "dispatch-state").await?.pending? {
+        if !stale
+            || health(executor_manager, c.task_id, "dispatch-state")
+                .await?
+                .pending?
+        {
             return None;
         }
-        return timeout(PROBE_TIMEOUT, inactive(app, c))
+        return timeout(PROBE_TIMEOUT, inactive(redis, c))
             .await
             .ok()??
             .then_some(Failure::NotStarted);
@@ -402,8 +441,7 @@ async fn classify(app: &AppState, w: &Window, c: &Candidate) -> Option<Failure> 
     {
         return None;
     }
-    if app
-        .executor_manager
+    if executor_manager
         .executor_address(&c.name, &c.namespace)
         .await
         .as_ref()
@@ -411,32 +449,29 @@ async fn classify(app: &AppState, w: &Window, c: &Candidate) -> Option<Failure> 
     {
         return Some(Failure::Missing);
     }
-    if w.check_heartbeat && stale && !health(app, c.task_id, "heartbeat").await?.alive? {
+    if w.check_heartbeat
+        && stale
+        && !health(executor_manager, c.task_id, "heartbeat")
+            .await?
+            .alive?
+    {
         return Some(Failure::Silent);
     }
     None
 }
 
-async fn fail(app: &AppState, c: &Candidate, reason: Failure) -> Result<()> {
+async fn fail(hooks: &CompletionHooks, c: &Candidate, reason: Failure) -> Result<()> {
     use crate::internal_callback::{
         completion, emitter,
         event::{EventType, ExecutionEvent},
     };
-    let redis = app
+    let redis = hooks
+        .mutations
+        .views
         .redis
         .as_ref()
         .context("stalled task event delivery requires Redis")?;
-    let tables = app.task_store.table_templates();
-    let ctx = completion::Completion {
-        app: Some(app),
-        mysql: &app.mysql,
-        redis,
-        tables: completion::Tables {
-            tasks: tables.tasks,
-            subtasks: tables.subtasks,
-        },
-        executor_manager: &app.executor_manager,
-    };
+    let ctx = hooks.completion(redis);
     // Recheck the owner, RUNNING status and executor under the terminal writer lock.
     let attempt = completion::DeviceAttempt {
         owner_id: c.user_id,

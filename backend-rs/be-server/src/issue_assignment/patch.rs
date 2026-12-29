@@ -5,49 +5,72 @@ pub(super) mod assignment;
 pub(super) mod fields;
 mod personal;
 use super::*;
+use crate::background_jobs::robot::QueueContext;
+use crate::user_reader::UserByIdReader;
 use brz_mysql::MysqlTransaction;
 use chrono::NaiveDateTime;
 use serde_json::json;
+use std::sync::Arc;
 use wegent_backend_persistence::{
     sql_support::quote_sql_literal,
     transaction_outcome::{Completion, run},
 };
 use wegent_identity::flexible_auth::{FlexibleUser, TransactionFlexibleUser};
-use wegent_project_coordination::{
-    cloud_projects::{LOOP_ITEMS_COLUMNS, WORKSPACE_ID_COLUMN},
-    loop_node_storage::{LoopNodeSchema, MYSQL_UNSET_DATETIME_SQL, json_literal},
+use wegent_project_coordination::loop_node_storage::{
+    LoopNodeSchema, MYSQL_UNSET_DATETIME_SQL, json_literal,
 };
+
+pub(super) enum Caller {
+    Session,
+    Board,
+    Project,
+}
 
 #[brz_http_server::patch("/api/v1/loop-items/:item_id")]
 async fn patch_item(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(queue_scan)] scan: &Arc<QueueScan>,
+    #[inject(automation)] automation: &AutomationGateway,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
     #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     item_id: &str,
     #[auth] principal: TransactionFlexibleUser,
     body: Value,
 ) -> Result<Value, FastApiError> {
-    let (user, session) = match principal {
+    let (user, caller) = match principal {
         TransactionFlexibleUser::Session(name) => (
             FlexibleUser(
-                wegent_identity::auth::active_user_by_name(&state.mysql, &name)
+                wegent_identity::auth::active_user_by_name(&scan.queue.mysql, &name)
                     .await
                     .map_err(session_auth_error)?,
             ),
-            true,
+            Caller::Session,
         ),
-        TransactionFlexibleUser::Resolved(row) => (FlexibleUser(row), false),
+        TransactionFlexibleUser::Resolved(row) => (FlexibleUser(row), Caller::Project),
     };
-    patch_body(state, http, item_id, user, session, body).await
+    patch_body(
+        scan,
+        automation,
+        user_reader,
+        http,
+        item_id,
+        user,
+        caller,
+        body,
+    )
+    .await
 }
 fn serialize(value: impl serde::Serialize) -> Result<Value, FastApiError> {
     serde_json::to_value(value).map_err(|_| FastApiError::internal())
 }
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn patch_body(
-    state: &Arc<AppState>,
+    scan: &Arc<QueueScan>,
+    automation: &AutomationGateway,
+    user_reader: &Arc<dyn UserByIdReader>,
     http: brz_http::RequestHttp<'_>,
     item_id: &str,
     user: FlexibleUser,
-    session: bool,
+    caller: Caller,
     body: Value,
 ) -> Result<Value, FastApiError> {
     // `LoopItemUpdate` (`Field(ge=1)`) is validated before the handler runs,
@@ -69,7 +92,7 @@ pub(super) async fn patch_body(
         return Err(fields::reject("Only one assignee may be selected"));
     }
 
-    let external_project = find_external_project_on(&mut &state.mysql, item_id)
+    let external_project = find_external_project_on(&mut &scan.queue.mysql, item_id)
         .await
         .map_err(assignment_write_error)?
         .is_some();
@@ -83,43 +106,95 @@ pub(super) async fn patch_body(
     .iter()
     .all(|key| body[*key].is_null() || body[*key] == "");
     if external_project && no_target {
-        return external::labels::update(state, &http, item_id, &user.0, &body)
-            .await
-            .and_then(serialize);
+        return external::labels::update(
+            scan,
+            &automation.issue_page_cache,
+            &http,
+            item_id,
+            &user.0,
+            &body,
+        )
+        .await
+        .and_then(serialize);
     }
     if !external_project {
-        let initial = repository::item_on(&mut &state.mysql, item_id, false)
+        let initial = repository::item_on(&mut &scan.queue.mysql, item_id, false)
             .await
             .map_err(assignment_write_error)?
             .ok_or_else(HttpError::todo_not_found)?;
         if initial.entity.cloud_project_id.is_empty() {
-            if !session {
+            if !matches!(caller, Caller::Session) {
                 return Err(HttpError::todo_not_found().into_fastapi());
             }
-            return Box::pin(personal::edit(state, item_id, &user.0, version, &body)).await;
+            return Box::pin(personal::edit(
+                &scan.queue.mysql,
+                scan.queue.redis.as_ref(),
+                user_reader,
+                scan.queue.socketio_redis.as_ref(),
+                item_id,
+                &user.0,
+                version,
+                &body,
+            ))
+            .await;
+        }
+        if matches!(caller, Caller::Project) {
+            hierarchy::require_scope(
+                &mut &scan.queue.mysql,
+                &initial.entity.cloud_project_id,
+                body["parent_id"].as_str(),
+            )
+            .await?;
         }
         if !external::labels::matches(&body) && direct_assignment(body.clone()).is_err() {
             return Box::pin(assignment::combined(
-                state, item_id, user.0, version, &body, initial,
+                scan,
+                automation,
+                user_reader,
+                item_id,
+                user.0,
+                version,
+                &body,
+                initial,
             ))
             .await
             .and_then(serialize);
         }
         if let Some(completion) = completion::Request::parse_patch(&body)? {
             return Box::pin(completion::complete(
-                state, item_id, &user.0, completion, initial,
+                scan,
+                automation,
+                user_reader,
+                item_id,
+                &user.0,
+                completion,
+                initial,
             ))
             .await
             .and_then(serialize);
         }
         if content::matches(&body) {
-            return Box::pin(content::edit(state, item_id, &user.0, body, initial))
-                .await
-                .and_then(serialize);
+            return Box::pin(content::edit(
+                &scan.queue.mysql,
+                scan.queue.redis.as_ref(),
+                user_reader,
+                item_id,
+                &user.0,
+                body,
+                initial,
+            ))
+            .await
+            .and_then(serialize);
         }
         if let Some(edit) = schedule_edit(&body)? {
             return Box::pin(general_edit(
-                state, item_id, &user.0, version, edit, initial,
+                automation,
+                user_reader,
+                item_id,
+                &user.0,
+                version,
+                edit,
+                initial,
             ))
             .await
             .and_then(serialize);
@@ -150,7 +225,9 @@ pub(super) async fn patch_body(
     // Keep the assignment transaction off the stack when the request
     // context wraps and polls this multi-branch handler.
     let write = Box::pin(assign(
-        state,
+        scan,
+        &automation.issue_page_cache,
+        user_reader,
         http,
         None,
         item_id,
@@ -303,56 +380,51 @@ fn invalid_schedule_edit() -> FastApiError {
 /// `content::edit`'s transaction plus the `start_at` column and the source's
 /// no-op version bump.
 async fn general_edit(
-    state: &Arc<AppState>,
+    automation: &AutomationGateway,
+    user_reader: &Arc<dyn UserByIdReader>,
     id: &str,
     actor: &UserRow,
     version: i64,
     edit: ScheduleEdit,
     initial: Item,
 ) -> Result<LoopItemResponse, FastApiError> {
-    let (mut access, _, event) = run(
-        &state.mysql,
-        async |tx| general_edit_on(tx, state, actor, version, &edit, initial, None).await,
+    let (access, _, event) = run(
+        &automation.queue.mysql,
+        async |tx| {
+            general_edit_on(
+                tx,
+                &automation.queue,
+                user_reader,
+                actor,
+                version,
+                &edit,
+                initial,
+                None,
+            )
+            .await
+        },
         FastApiError::internal,
     )
     .await?;
     if let Some(id) = event {
-        completion::tags::dispatch(state, &id).await;
+        completion::tags::dispatch(automation, &id).await;
     }
-    let item = repository::refresh_on(&mut &state.mysql, id)
-        .await
-        .map_err(assignment_write_error)?;
-    let user: UserRow = state
-        .mysql
-        .fetch_one(
-            format!(
-                "SELECT {} \nFROM users \nWHERE users.id = {}",
-                wegent_identity::user_reader::users_projection(),
-                actor.id
-            ),
-            (),
-        )
-        .await
-        .map_err(assignment_write_error)?;
-    let recipients = change_recipients_for_item_on(
-        &mut &state.mysql,
+    content::finish_edit(
+        &automation.queue.mysql,
+        automation.queue.redis.as_ref(),
+        user_reader,
         id,
-        item.cloud_project_id.clone(),
-        item.version,
-        i64::from(item.created_by_user_id.unwrap_or_default()),
-        i64::from(user.id),
+        actor,
+        access,
     )
     .await
-    .map_err(assignment_write_error)?;
-    queue_item_changes(state.redis.clone(), id, recipients, "user_update");
-    let project_id = parse_project_id(&item.cloud_project_id)?;
-    access.project = state.mysql.fetch_optional(format!("SELECT {WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_COLUMNS} \nFROM loop_items \nWHERE loop_items.id = '{project_id}' AND loop_items.resource_type IN ('project')"),()).await.map_err(assignment_write_error)?.ok_or_else(HttpError::cloud_project_not_found)?;
-    project_response(state, &item, &user, &access).await
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 async fn general_edit_on(
     tx: &mut brz_mysql::MysqlTransactionService,
-    state: &AppState,
+    queue: &QueueContext,
+    user_reader: &Arc<dyn UserByIdReader>,
     actor: &UserRow,
     version: i64,
     edit: &ScheduleEdit,
@@ -388,7 +460,7 @@ async fn general_edit_on(
         item,
         access,
         None,
-        assignment.map(|input| (state, input)),
+        assignment.map(|input| (queue, input)),
     )
     .await?
     {
@@ -398,7 +470,8 @@ async fn general_edit_on(
         Completion::Commit((access, effects)) => {
             let event = Box::pin(completion::tags::stage(
                 tx,
-                state,
+                &queue.mysql,
+                user_reader,
                 id,
                 actor,
                 &access,
@@ -419,7 +492,7 @@ pub(super) async fn write_locked(
     mut item: Item,
     access: ItemReadAccess,
     schema: Option<&LoopNodeSchema>,
-    assignment: Option<(&AppState, &AssignmentInput)>,
+    assignment: Option<(&QueueContext, &AssignmentInput)>,
 ) -> Result<Completion<(ItemReadAccess, Option<Effects>)>, FastApiError> {
     let id = item.entity.id.clone();
     let version = item.entity.version;
@@ -449,7 +522,16 @@ pub(super) async fn write_locked(
             .unwrap_or_else(|| schema.unset(name, MYSQL_UNSET_DATETIME_SQL).to_string())
     };
     let mut updates = Vec::new();
-    let extra = fields::apply(tx, &mut item, actor.id, &access, &edit.fields, &mut updates).await?;
+    let extra = fields::apply(
+        tx,
+        &mut item,
+        actor.id,
+        &access,
+        &edit.fields,
+        Some(schema),
+        &mut updates,
+    )
+    .await?;
     if let Some(text) = &edit.description {
         updates.push(format!("description={}", quote_sql_literal(text)));
     }
@@ -495,9 +577,16 @@ pub(super) async fn write_locked(
     {
         updates.push(format!("metadata={}", json_literal(&item.metadata)));
     }
-    if let Some((state, input)) = assignment {
+    if let Some((queue, input)) = assignment {
         let effects = Box::pin(assignment::apply(
-            tx, state, actor, &item, &access, input, updates,
+            tx,
+            queue.resource_lookup(),
+            &queue.erp,
+            actor,
+            &item,
+            &access,
+            input,
+            updates,
         ))
         .await?;
         return Ok(Completion::Commit((access, Some(effects))));
@@ -680,4 +769,25 @@ fn group_and_metadata_edits_use_their_respective_writers() {
         .unwrap()
         .is_some()
     );
+}
+
+#[test]
+fn edit_futures_fit_worker_stack_budget() {
+    fn bytes7<A, B, C, D, E, F, G, Fut: Future>(
+        _: impl FnOnce(A, B, C, D, E, F, G) -> Fut,
+    ) -> usize {
+        size_of::<Fut>()
+    }
+    fn bytes8<A, B, C, D, E, F, G, H, Fut: Future>(
+        _: impl FnOnce(A, B, C, D, E, F, G, H) -> Fut,
+    ) -> usize {
+        size_of::<Fut>()
+    }
+
+    for (name, size) in [
+        ("general_edit", bytes7(general_edit)),
+        ("combined", bytes8(assignment::combined)),
+    ] {
+        assert!(size <= 32 * 1024, "{name} retains {size} bytes");
+    }
 }

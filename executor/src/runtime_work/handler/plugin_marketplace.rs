@@ -478,7 +478,7 @@ fn marketplace_management_error(error: impl std::fmt::Display) -> AppIpcError {
     AppIpcError::new("marketplace_management_failed", error.to_string())
 }
 
-fn is_user_layer(layer: &Value) -> bool {
+pub(super) fn is_user_layer(layer: &Value) -> bool {
     layer["name"]["type"] == "user" && layer["name"]["profile"].is_null()
 }
 
@@ -1183,45 +1183,40 @@ done
         )
         .unwrap();
         fs::set_permissions(&native, fs::Permissions::from_mode(0o755)).unwrap();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let handler = RuntimeWorkRpcHandler::new("device-1", native.to_str().unwrap());
-                let review = handler.list_configured_marketplaces().await.unwrap();
-                let mut confirmation = json!({
-                    "marketplaceName": "custom",
-                    "sourceRevision": review[0]["sourceRevision"],
-                    "installationsRevision": review[0]["installationsRevision"],
-                    "confirmedPluginIds": ["first@custom", "second@custom"],
-                });
-                let replacement = write_package("first", "2.0.0");
-                let stale = handler
-                    .remove_marketplace_with_plugins(confirmation.clone())
-                    .await
-                    .unwrap_err();
-                assert_eq!(stale.code, "marketplace_installations_changed");
-                assert!(!first.join("logged-out").exists());
-                assert!(!replacement.join("logged-out").exists());
-                let requests = home.path().join("uninstall-requests");
-                assert!(!requests.exists());
-
-                let refreshed = handler.list_configured_marketplaces().await.unwrap();
-                confirmation["installationsRevision"] =
-                    refreshed[0]["installationsRevision"].clone();
-                let failure = handler
-                    .remove_marketplace_with_plugins(confirmation)
-                    .await
-                    .unwrap_err();
-                assert!(failure.message.contains("uninstall failed"));
-                assert!(replacement.join("logged-out").exists());
-                assert!(second.is_dir());
-                assert!(!second.join("logged-out").exists());
-                let requests = fs::read_to_string(requests).unwrap();
-                assert_eq!(requests.lines().count(), 1);
-                assert!(requests.contains("first@custom"));
+        crate::test_env::runtime().block_on(async {
+            let handler = RuntimeWorkRpcHandler::new("device-1", native.to_str().unwrap());
+            let review = handler.list_configured_marketplaces().await.unwrap();
+            let mut confirmation = json!({
+                "marketplaceName": "custom",
+                "sourceRevision": review[0]["sourceRevision"],
+                "installationsRevision": review[0]["installationsRevision"],
+                "confirmedPluginIds": ["first@custom", "second@custom"],
             });
+            let replacement = write_package("first", "2.0.0");
+            let stale = handler
+                .remove_marketplace_with_plugins(confirmation.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(stale.code, "marketplace_installations_changed");
+            assert!(!first.join("logged-out").exists());
+            assert!(!replacement.join("logged-out").exists());
+            let requests = home.path().join("uninstall-requests");
+            assert!(!requests.exists());
+
+            let refreshed = handler.list_configured_marketplaces().await.unwrap();
+            confirmation["installationsRevision"] = refreshed[0]["installationsRevision"].clone();
+            let failure = handler
+                .remove_marketplace_with_plugins(confirmation)
+                .await
+                .unwrap_err();
+            assert!(failure.message.contains("uninstall failed"));
+            assert!(replacement.join("logged-out").exists());
+            assert!(second.is_dir());
+            assert!(!second.join("logged-out").exists());
+            let requests = fs::read_to_string(requests).unwrap();
+            assert_eq!(requests.lines().count(), 1);
+            assert!(requests.contains("first@custom"));
+        });
     }
 
     #[test]
@@ -1298,10 +1293,7 @@ done
         )
         .unwrap();
         fs::set_permissions(&native, fs::Permissions::from_mode(0o755)).unwrap();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
+        crate::test_env::runtime()
             .block_on(async {
                 let handler = RuntimeWorkRpcHandler::new("device-1", native.to_str().unwrap());
                 let gate = codex_app_server_restart_gate();

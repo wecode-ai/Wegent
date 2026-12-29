@@ -9,7 +9,8 @@ use brz_http_server::Router;
 use std::sync::Arc;
 
 pub struct Application {
-    pub state: Arc<AppState>,
+    /// Only listener assembly needs the deployment's complete configuration.
+    pub(crate) state: Arc<AppState>,
     pub routes: Router<AppAuthenticator>,
     pub background_jobs: crate::background_jobs::BackgroundJobRegistry,
 }
@@ -17,8 +18,7 @@ pub struct Application {
 impl Application {
     /// Assemble public routes from a state already created by either entrypoint.
     pub async fn build(state: Arc<AppState>) -> Result<Self> {
-        let _ = state.completion_app.set(Arc::downgrade(&state));
-        let routes = match startup::routes::build(state.clone()).await {
+        let routes = match startup::routes::build(&state).await {
             Ok(routes) => routes,
             Err(error) => {
                 state.mysql.close().await;
@@ -26,10 +26,20 @@ impl Application {
             }
         };
         let mut background_jobs = crate::background_jobs::BackgroundJobRegistry::default();
-        crate::background_jobs::register_public_jobs(&mut background_jobs, state.clone())?;
-        crate::internal_callback::recovery::start(&state);
-        crate::cloud_projects::issue_creation::delivery::start(&state);
-        crate::background_jobs::project::incoming::start(&state);
+        let observations = crate::config::env_or_dotenv("WEGENT_RS_RUNTIME_OBSERVATIONS_ENABLED")
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+        crate::background_jobs::register_public_jobs(&mut background_jobs, &state, observations)?;
+        crate::internal_callback::recovery::start(state.dispatch_resources());
+        crate::cloud_projects::issue_creation::delivery::start(
+            &state.issue_creation_notices,
+            state.automation(),
+        );
+        crate::background_jobs::project::incoming::start(
+            &state.background_jobs,
+            state.redis.as_ref(),
+            &state.shutdown,
+            &state.issue_automation_events,
+        );
         Ok(Self {
             state,
             routes,
@@ -40,9 +50,8 @@ impl Application {
     /// Extend public routes without introducing a dependency on private state.
     pub fn with_routes(self, routes: Router<AppAuthenticator>) -> Self {
         Self {
-            state: self.state,
             routes: self.routes.merge(routes),
-            background_jobs: self.background_jobs,
+            ..self
         }
     }
 

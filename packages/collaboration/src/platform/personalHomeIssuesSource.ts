@@ -30,6 +30,7 @@ interface Row<Source> {
   loading: boolean
   loadingMore: boolean
   error: boolean
+  cause?: unknown
 }
 interface Snapshot<Source> {
   rows: Row<Source>[]
@@ -457,9 +458,9 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
               { items: page.items, reset: true }
             )
           }
-        } catch {
+        } catch (cause) {
           if (current(epoch))
-            update(api, row => ({ ...row, nextCursor: null, loading: false, error: true }))
+            update(api, row => ({ ...row, nextCursor: null, loading: false, error: true, cause }))
         }
       })
     )
@@ -517,13 +518,14 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
                 { items: page.items }
               )
             }
-          } catch {
+          } catch (cause) {
             if (current(epoch))
               update(api, currentRow => ({
                 ...currentRow,
                 loading: false,
                 loadingMore: false,
                 error: true,
+                cause,
               }))
           } finally {
             if (current(epoch)) pendingPages.delete(api)
@@ -567,13 +569,14 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
               { items: page.items, reset: true }
             )
           }
-        } catch {
+        } catch (cause) {
           if (current(epoch))
             update(api, currentRow => ({
               ...currentRow,
               nextCursor: null,
               loading: false,
               error: true,
+              cause,
             }))
         } finally {
           if (current(epoch)) pendingPages.delete(api)
@@ -604,14 +607,17 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
     },
     getItem(api: Source, item: Pick<WorkspaceMyWorkItem, 'id' | 'cloud_project_id'>) {
       const row = snapshot.rows.find(candidate => candidate.api === api)
-      if (!row || (row.loading && !row.loadingMore) || (row.error && !row.nextCursor)) return undefined
+      if (!row || (row.loading && !row.loadingMore) || (row.error && !row.nextCursor))
+        return undefined
       const location = ensureRowIndex(api, row.pages).get(issueKey(item))
       return location && row.pages.getAt(location.pageIndex)?.[location.itemIndex]
     },
     reload,
     retry,
     loadMore,
-    replaceIssue(updated: WorkspaceMyWorkItem) {
+    replaceIssue(
+      updated: Pick<WorkspaceMyWorkItem, 'id' | 'cloud_project_id'> & Partial<WorkspaceMyWorkItem>
+    ) {
       const changedItems: WorkspaceMyWorkItem[] = []
       let pendingChanged = false
       const nextRows = snapshot.rows.map(row => {
@@ -654,10 +660,11 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
       }
       if (active && !wasActive) {
         const stopChanges = subscribeChanges?.(reload)
-        window.addEventListener('focus', reload)
+        const focusTarget = typeof document !== 'undefined' ? document.defaultView : undefined
+        focusTarget?.addEventListener('focus', reload)
         detach = () => {
           stopChanges?.()
-          window.removeEventListener('focus', reload)
+          focusTarget?.removeEventListener('focus', reload)
         }
         void readFirstPages()
       } else if (created && hasActiveReaders()) {

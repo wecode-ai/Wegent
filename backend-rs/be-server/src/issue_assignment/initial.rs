@@ -6,10 +6,11 @@ use super::{
     request::{AssigneeType, AssignmentInput, Trigger},
     runner,
 };
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
 use crate::{
     background_jobs::{project::notifications, robot},
     http_compat::FastApiError,
-    state::AppState,
 };
 use brz_mysql::{MysqlError, MysqlResult, MysqlTransactionService};
 use std::sync::Arc;
@@ -26,25 +27,30 @@ pub(crate) struct InitialAssignment {
 pub(crate) struct InitialEffects(Effects);
 
 impl InitialEffects {
-    pub(crate) async fn deliver(self, state: &Arc<AppState>, project: &str) {
+    pub(crate) async fn deliver(self, queue: &Arc<robot::QueueContext>, project: &str) {
         if let Some(notification) = self.0.notification {
-            let app = Arc::clone(state);
-            tokio::spawn(async move {
-                notifications::deliver(&app, notification).await;
-            });
+            notifications::spawn_delivery(queue, notification);
         }
         if let Some(execution) = self.0.queued {
-            robot::wake_after_enqueue(state, execution).await;
+            robot::wake_after_enqueue(queue, execution).await;
         }
         if let Some((user, agent)) = self.0.robot_creator {
-            super::push::robot_creator(state, project, user, &agent).await;
+            super::push::robot_creator(
+                queue.redis.as_ref(),
+                queue.socketio_redis.as_ref(),
+                project,
+                user,
+                &agent,
+            )
+            .await;
         }
     }
 }
 
 pub(crate) async fn initial_assignment(
     tx: &mut MysqlTransactionService,
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     project: &str,
     issue: &str,
     actor: i32,
@@ -85,7 +91,8 @@ pub(crate) async fn initial_assignment(
     };
     Ok(runner::assign(
         tx,
-        state,
+        lookup,
+        erp,
         &scope,
         &item,
         &assignment,

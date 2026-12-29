@@ -1,10 +1,11 @@
+import { CardContext } from '@/features/device-management/usePluginDeviceView'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { useOptionalAppearance } from '@/features/appearance/index'
 import { marketplaceItemOffersDeviceSyncRetry } from '@/features/plugins/pluginDeviceAutoSync'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { RefreshCw, UserRoundX } from 'lucide-react'
-import { memo, useMemo } from 'react'
+import { memo, useMemo, useContext } from 'react'
 import { shouldShowInstalledMarketplaceActions } from '@/components/plugins/marketplaceCatalogMerge'
 import {
   marketplacePluginLockLabel,
@@ -39,6 +40,8 @@ export const PluginMarketplaceRow = memo(function PluginMarketplaceRow({
   onAction,
 }: PluginMarketplaceRowProps) {
   const { t } = useTranslation('common')
+  const view = useContext(CardContext)
+  const target = view?.status(item)
   const appearanceMode = useOptionalAppearance()?.resolvedMode ?? 'light'
   const logo = useMemo(
     () =>
@@ -140,6 +143,22 @@ export const PluginMarketplaceRow = memo(function PluginMarketplaceRow({
               <UserRoundX className="plugin-market-card-locked-icon" aria-hidden="true" />
             </div>
           </Tooltip>
+        ) : target ? (
+          <ControlButton
+            type="button"
+            variant="unstyled"
+            className="plugin-market-card-install"
+            data-testid={testIdPrefix + 'plugin-device-status-' + item.id}
+            data-state={target.state}
+            onClick={event => {
+              event.stopPropagation()
+              if (target.needsSync && target.state !== 'unknown' && !testIdPrefix)
+                view?.open('sync')
+              else onAction('open', item)
+            }}
+          >
+            {isInstalling ? labels.installing : target.label}
+          </ControlButton>
         ) : actionPending ? (
           <span
             className="plugin-market-card-install-status"

@@ -699,6 +699,13 @@ async fn subscribe(stream: &mut TcpStream, endpoint: &Endpoint) -> anyhow::Resul
         write_command(stream, &[b"SELECT", database.as_bytes()]).await?;
         expect_ok(stream).await?;
     }
+    if let Some(name) = std::env::var("SOCKETIO_REDIS_CLIENT_NAME")
+        .ok()
+        .filter(|value| !value.is_empty())
+    {
+        write_command(stream, &[b"CLIENT", b"SETNAME", name.as_bytes()]).await?;
+        expect_ok(stream).await?;
+    }
     write_command(stream, &[b"SUBSCRIBE", CHANNEL]).await
 }
 
@@ -786,7 +793,7 @@ fn dispatch(
             return;
         }
         Some("callback") => {}
-        Some("emit") => {
+        Some("emit" | "disconnect") => {
             if let Ok(sink) = emit_sink.lock()
                 && let Some(sink) = sink.as_ref()
             {

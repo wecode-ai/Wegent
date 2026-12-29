@@ -12,12 +12,18 @@ In the desktop sidebar, the plugin entry is fixed as the third primary action: N
 
 - The header shows marketplaces, installed plugins, and search.
 - The top-right refresh button reloads the current marketplace.
-- The create entry opens a Codex plugin creator-style page.
-- The management entry opens the installed plugin, skill, and app enablement and uninstall view.
+- The Create menu includes options to create a plugin and add an MCP server.
+- The management view covers installed plugins, skills, apps, and custom MCP servers on this device.
 
 Plugin marketplaces are not split into local and cloud modes. Wework shows the OpenAI official marketplace returned by Codex app-server by default and lets users add multiple named marketplaces. Custom marketplaces can come from GitHub repositories, remote addresses, or local `marketplace.json` files/directories. When no marketplace is available, Wework shows a welcome page that guides the user to add a custom marketplace or open management.
 
 Codex plugin runtime configuration is available under Settings → Integrations → Plugins and currently exposes the remote Apps / Connectors switch. Settings no longer includes a standalone worktree management page or an action panel that migrates Claude and Codex skill directories into shared symlinks. Worktree lifecycle is managed by conversation flows, while skill and plugin content is managed through the plugin pages and Codex app-server.
+
+### Custom MCP servers
+
+The Create menu and the MCP tab in plugin management share the [custom MCP editor](../plugins-and-skills.md#custom-mcp). Servers live in the local Codex user configuration, independently of plugin installation and cloud sync. The executor extracts list summaries or a single server's details from the user layer of `config/read`, excluding host-managed servers. It checks whether a name is taken before creation.
+
+For writes, the executor builds one TOML key path from the server name and submits the change through `config/batchWrite` with `expectedVersion` and `reloadUserConfig: true`. A version conflict requires reloading the configuration to avoid overwriting concurrent edits.
 
 ### Boundary between Codex plugins and Wework plugins
 
@@ -65,7 +71,16 @@ When Codex accepts installation before `plugin/installed` confirms membership, t
 
 Plugins can declare device-side authorization under `connectors[].localAuth`. `local_qr` is used for QR login, while `browser_oauth` is used when a local CLI opens an OAuth flow in the browser. Both modes must provide `health` and `start` commands relative to the plugin root; QR mode must also provide a non-blocking `poll` command. With `authPolicy: on_install`, Wework checks the login after the plugin package is synchronized to the device and opens the authorization UI when needed. Cancellation or failure aborts that installation. First-use and mid-run checks remain recovery paths for expired credentials.
 
-Selecting a plugin and sending a message do not preflight authorization or read the full `plugin/installed` inventory, `plugin/list`, or plugin details. The model uses plugins as needed. If an actual invocation reports missing or expired authentication, it preserves `connector_auth_required`, the exact `pluginKey`, and `connectorSlug`, stops that plugin's operations, and ends the turn so Wework can show the login card. Network failures, missing business permissions, and native remote MCP authorization requests must not become local login cards.
+Selecting a plugin and sending a message do not preflight authorization or read the full `plugin/installed` inventory, `plugin/list`, or plugin details. Managed commands can request authorization in two ways.
+
+- During command execution or either phase of OAuth refresh, the server can request a login check with `code: "connector_auth_required"`. Existing HTTP `detail`, socket `error`, and refresh transaction results remain unchanged. Existing plugins need no update.
+- If the server admitted the command and the provider confirms that the credential requires interactive login, call `require_login()` in Python's `execute` or return `ErrLoginRequired` from Go's `Provider.Run`. The SDK ends the command with the same fixed marker. Provider error codes stay in the plugin. New provider reasons require no server or client changes.
+
+The Executor identifies the conversation by its broker credential and resolves the target from the installation and command. It includes `code`, `marketplaceId`, `pluginKey`, and `connectorSlug` in `data.connectorAuth` on `response.completed` or `response.failed`. When a command selects an account or the SDK rejects a credential, the Executor issues an opaque `sdkRejection` reference. It resolves only on that device, for the current user, installation, and connector. A command that names an account checks that account without changing the default binding. SDK rejections also require a matching connection and credential generation. Plugins cannot redirect login to another target.
+
+A turn retains up to eight recent unresolved commands. A successful retry removes only that command. Duplicate targets are combined and additional targets appear in the optional `alternatives` list. The client checks each target in turn, skips disconnected or recovered accounts, and shows one card for the first account eligible for login. Background calls and cancelled turns do not produce this notification.
+
+If a local login is syncing, the client checks other targets first. If none can prompt immediately, the Executor waits for sync and checks again. The targets share a 45-second sync wait budget. A timeout does not trigger another login. Login eligibility uses `need_login`, `managedState: "needs_auth"`, `probeOutcome: "reauth_required"`, and `actionScope: "managed"`. For a ready connection, the Executor can request login for this chat only if the current credential still matches the SDK rejection. Switching accounts or rotating credentials invalidates old reports. The client does not match `reasonCode`. Explicit logout, disabled sync, pending recovery, ambiguous accounts, network errors, missing business permissions and native remote MCP authorization do not prompt for local login. Scripts that bypass the broker must preserve `connector_auth_required`, the exact `pluginKey`, and `connectorSlug`.
 
 Runtime recovery sends the plugin and connector identity directly to the Executor, which resolves the local manifest and bypasses cached healthy results. Missing identities must not be guessed or resolved by enumerating all installations. Each local health command retains its 45-second timeout, while interactive login has its separate timeout; health checks no longer block message submission. Successful authorization sends a continuation instruction for the blocked step instead of resubmitting the original user request or retrying the entire failed turn.
 
@@ -198,6 +213,16 @@ Plugins that the user has not selected are not injected into ordinary conversati
 
 When the user clicks "Try in chat" from plugin detail or marketplace rows, Wework writes one plugin mention according to the Codex protocol instead of writing both plugin and skill mentions. The trial content is placed into a new chat draft, and related templates are shown above the composer. After the user sends the message, the message bubble still renders `plugin://` mentions as badges so protocol strings are not shown as plain text.
 
+### Native tools and plugin selection
+
+Messages and new goals share the same turn settings. `PluginSelection` computes `disabledPluginIds` from the route and model capabilities, project bindings, and structured plugin or skill references in the message or goal objective. Each alternative registers its full plugin ID and native availability through `prefer_native`. The runtime preserves unrelated exclusions and global settings.
+
+Messages carry these settings in `turn/start`. Since `thread/goal/set` can start inference immediately, the executor first sends the plugin selection and collaboration mode together in `thread/settings/update`. It can omit that request when neither setting needs an update. Automatic goal continuation, steering an active turn, and resuming interrupted work with empty input keep the original selection.
+
+The task's `web_search` setting takes precedence. Otherwise the executor reuses the active Codex Home configuration. When project settings may apply, Codex resolves them through `config/read` using the working directory and project trust settings. Thread reloads and plugin selection use the same search mode. The plugin stays available when native search is disabled or support is unknown.
+
+Routes with standalone search prefer it by default. Hosted search requires an explicit search setting and support from the provider, transport and active process's model profile. Direct custom providers can declare hosted web access with `capabilities.external_web_access = true`. Responses Lite supports only client tools, so it keeps the plugin available when there is no standalone search endpoint.
+
 ### Bundled Web Search Success Regression
 
 Bundled Web search **protocol integration E2E** reuses the existing `builtin-web-search` desktop checkpoint. After preparing the existing desktop E2E dependencies and application build, run from the repository root:
@@ -206,7 +231,9 @@ Bundled Web search **protocol integration E2E** reuses the existing `builtin-web
 pnpm --filter wework e2e:desktop --segment builtin-web-search
 ```
 
-The [scenario](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs) covers configuration inspection, unconfigured-service failure, successful search, and conversation continuation. The [search API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs) reuses a loopback HTTP route on the existing `DesktopE2EServer` and returns a test response following the SearXNG JSON protocol. This case simulates the search API and model service. Electron, Codex, the production MCP tool, HTTP transport, search-result normalization, model-context delivery, and the desktop UI execute their real flows.
+The [scenario](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs) first verifies that an untagged turn exposes native search and omits the bundled search skill and tools, without sending a search request. It then selects the plugin explicitly in the same thread for configuration inspection, unconfigured-service failure, successful search, and conversation continuation. The [search API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs) reuses a loopback HTTP route on the existing `DesktopE2EServer` and returns a test response following the SearXNG JSON protocol. This case simulates the search API and model service. Electron, Codex, the production MCP tool, HTTP transport, search-result normalization, model-context delivery, and the desktop UI execute their real flows.
+
+The scenario then removes the isolated search configuration and starts a new conversation with a goal. The first turn must expose native search and omit the bundled search skill and tools. The search API must still have received exactly one request when the goal finishes.
 
 Before the MCP call, the model fixture verifies that the context does not contain the test response's unique snippet or source URL. On the subsequent model request, it reads the actual MCP output, validates the query, provider, retrieval time, and expected result, then generates the assistant response from the returned title, snippet, and URL. The scenario waits for those values and the source link to appear in the assistant's prose and verifies that successful search and the follow-up message retain the original task and Codex thread.
 

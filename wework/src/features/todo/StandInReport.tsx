@@ -34,6 +34,8 @@ import type { RuntimeTaskAddress } from '@/types/api'
 import {
   buildReport,
   reportWindow,
+  reportGroup,
+  runLabel,
   reportFilters,
   reportSources,
   type SourceFilter,
@@ -249,6 +251,18 @@ function ReportBrief({
   )
 }
 
+// Status and actions come from the run record. Only remove duplicated display tags.
+function progressPreview(content: string) {
+  return content
+    .trim()
+    .slice(0, 480)
+    .replace(
+      /^【(?:AI处理中|等待对方|等待结果|等待(?:回复|事件)：[^】\r\n]{1,64})】|^\[(?:AI in progress|Waiting for reply|Awaiting result|Awaiting (?:reply|event): [^\]\r\n]{1,64})\]/u,
+      ''
+    )
+    .trimStart()
+}
+
 function ResultPreview({
   row,
   api,
@@ -311,7 +325,7 @@ function ResultPreview({
             ? t('standIn.loading')
             : (handoff
                 ? handoffPreview(snapshot.data.text)
-                : snapshot.data.text.trim().slice(0, 480)) || t('standIn.report.notReady')}
+                : progressPreview(snapshot.data.text)) || t('standIn.report.notReady')}
         </p>
       )}
       {handoff && (
@@ -345,6 +359,15 @@ function RunDetails({ row, actions }: { row: ReportRow; actions: Actions }) {
   const pending = (item.task.runtimeHandle?.origin as Record<string, unknown> | undefined)
     ?.inboxStatus
   const [error, setError] = useState(false)
+  const openTask = async (address: RuntimeTaskAddress) => {
+    try {
+      setError(false)
+      await actions.onOpenTask?.(address)
+    } catch {
+      setError(true)
+    }
+  }
+  const delegation = latest.delegation
   const handoff = !offline && !pending && handoffState(item, latest.end).pending
   const preview =
     actions.api && !offline && !latest.current && latest.start != null && !pending && !row.error
@@ -374,15 +397,17 @@ function RunDetails({ row, actions }: { row: ReportRow; actions: Actions }) {
               {run.start != null ? time.format(run.start) + ' – ' : ''}
               {run.current && !offline ? t('standIn.report.live') : time.format(run.end)}
             </span>
-            <span>{t(`standIn.report.${run.status}`)}</span>
+            <span className="break-all">{runLabel(t, run.status, run.target)}</span>
             {run.start != null && run.wait != null ? (
               <>
                 <span>
                   {t('standIn.report.active')} {duration(run.end - run.start - run.wait)}
                 </span>
-                <span>
-                  {t('standIn.report.wait')} {duration(run.wait)}
-                </span>
+                {run.wait > 0 && (
+                  <span>
+                    {t('standIn.report.wait')} {duration(run.wait)}
+                  </span>
+                )}
               </>
             ) : (
               <span>
@@ -405,19 +430,23 @@ function RunDetails({ row, actions }: { row: ReportRow; actions: Actions }) {
               <ArrowUpRight />
             </Button>
           )}
+          {delegation && actions.onOpenTask && !pending && (
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="stand-in-report-delegation"
+              onClick={() => openTask(delegation)}
+            >
+              {t('standIn.report.openDelegation')}
+              <ArrowUpRight />
+            </Button>
+          )}
           {actions.onOpenTask && !pending ? (
             <Button
               variant={latest.status === 'waiting' ? 'primary' : 'outline'}
               size="sm"
               data-testid="stand-in-report-open"
-              onClick={async () => {
-                try {
-                  setError(false)
-                  await actions.onOpenTask?.(item.address)
-                } catch {
-                  setError(true)
-                }
-              }}
+              onClick={() => openTask(item.address)}
             >
               {t(latest.status === 'waiting' ? 'standIn.handoff.pending' : 'standIn.report.open')}
               <ArrowUpRight />
@@ -460,12 +489,9 @@ function WorkRow({
   const StatusIcon =
     status === 'completed'
       ? CircleCheck
-      : status === 'running'
+      : status === 'running' || status === 'delegated'
         ? LoaderCircle
-        : status === 'queued' ||
-            status === 'sent' ||
-            status === 'tracking' ||
-            status === 'waiting_reply'
+        : reportGroup(status) === 'running'
           ? Clock3
           : CircleAlert
   return (
@@ -489,9 +515,11 @@ function WorkRow({
             {row.runs.length > 1 && ' · ' + t('standIn.report.runs', { count: row.runs.length })}
           </span>
         </span>
-        <span className="flex items-center gap-1.5 text-sm">
-          <StatusIcon className={status === 'completed' ? 'size-4 text-success' : 'size-4'} />
-          {t(`standIn.report.${status}`)}
+        <span className="flex min-w-0 items-center gap-1.5 text-sm max-md:max-w-40">
+          <StatusIcon
+            className={status === 'completed' ? 'size-4 shrink-0 text-success' : 'size-4 shrink-0'}
+          />
+          <span className="[overflow-wrap:anywhere]">{runLabel(t, status, latest.target)}</span>
         </span>
         <span className="flex min-w-0 items-center gap-2 text-xs tabular-nums">
           {total != null && max > 0 && (

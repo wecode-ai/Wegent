@@ -10,28 +10,15 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_db
 from app.core.security import get_admin_user
 from app.core.wiki_config import CodeWikiStrategyBinding, CodeWikiTeamRef
-from app.models.system_config import SystemConfig
 from app.models.user import User
 from app.schemas.admin import (
-    AdminSetupCompleteResponse,
-    ChatSloganItem,
-    ChatSloganTipsResponse,
-    ChatSloganTipsUpdate,
-    ChatTipItem,
     CodeWikiGenerationPolicyConfigResponse,
     CodeWikiGenerationPolicyConfigUpdate,
     CodeWikiGenerationStrategyPolicyItem,
-    SystemConfigResponse,
-    SystemConfigUpdate,
 )
 from app.schemas.knowledge import (
     KnowledgeBaseRetrievalProfileResponse,
     KnowledgeBaseRetrievalProfileUpdate,
-)
-from app.schemas.marketplace_tags import MarketplaceTagsResponse, MarketplaceTagsUpdate
-from app.schemas.quick_launch import (
-    QuickLaunchFunctionsResponse,
-    QuickLaunchFunctionsUpdate,
 )
 from app.services.knowledge.code_wiki.generation_policy import (
     StoredGenerationPolicy,
@@ -43,60 +30,8 @@ from app.services.knowledge.code_wiki.generation_strategy import (
     selectable_definitions,
 )
 from app.services.knowledge.retrieval_profile import get_profile, save_profile
-from app.services.marketplace_tag_service import marketplace_tag_service
 
 router = APIRouter()
-
-# Config keys
-QUICK_ACCESS_CONFIG_KEY = "quick_access_recommended"
-QUICK_LAUNCH_FUNCTIONS_CONFIG_KEY = "quick_launch_functions"
-CHAT_SLOGAN_TIPS_CONFIG_KEY = "chat_slogan_tips"
-ADMIN_SETUP_CONFIG_KEY = "admin_setup_completed"
-
-# Default slogan and tips configuration
-DEFAULT_SLOGAN_TIPS_CONFIG = {
-    "slogans": [
-        {
-            "id": 1,
-            "zh": "今天有什么可以帮到你？",
-            "en": "What can I help you with today?",
-            "mode": "chat",
-        },
-        {
-            "id": 2,
-            "zh": "让我们一起写代码吧",
-            "en": "Let's code together",
-            "mode": "code",
-        },
-    ],
-    "tips": [
-        {
-            "id": 1,
-            "zh": "试试问我：帮我分析这段代码的性能问题",
-            "en": "Try asking: Help me analyze the performance issues in this code",
-        },
-        {
-            "id": 2,
-            "zh": "你可以上传文件让我帮你处理",
-            "en": "You can upload files for me to help you process",
-        },
-        {
-            "id": 3,
-            "zh": "我可以帮你生成代码、修复 Bug 或重构现有代码",
-            "en": "I can help you generate code, fix bugs, or refactor existing code",
-        },
-        {
-            "id": 4,
-            "zh": "试试让我帮你编写单元测试或文档",
-            "en": "Try asking me to write unit tests or documentation",
-        },
-        {
-            "id": 5,
-            "zh": "我可以解释复杂的代码逻辑，帮助你理解代码库",
-            "en": "I can explain complex code logic and help you understand the codebase",
-        },
-    ],
-}
 
 
 @router.get(
@@ -228,67 +163,3 @@ def update_code_wiki_generation_policy(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error)
         ) from error
     return _code_wiki_generation_policy_response(stored)
-
-
-async def get_quick_launch_functions_config(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_admin_user),
-):
-    """
-    Get system function launchers shown in the homepage QuickCard.
-    """
-    config = (
-        db.query(SystemConfig)
-        .filter(SystemConfig.config_key == QUICK_LAUNCH_FUNCTIONS_CONFIG_KEY)
-        .first()
-    )
-    if not config:
-        return QuickLaunchFunctionsResponse(version=0, functions=[])
-
-    config_value = config.config_value or {}
-    return QuickLaunchFunctionsResponse(
-        version=config.version,
-        functions=config_value.get("functions", []),
-    )
-
-
-async def update_quick_launch_functions_config(
-    config_data: QuickLaunchFunctionsUpdate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_admin_user),
-):
-    """
-    Update system function launchers shown in the homepage QuickCard.
-    """
-    config_value = {
-        "functions": [function.model_dump() for function in config_data.functions]
-    }
-    config = (
-        db.query(SystemConfig)
-        .filter(SystemConfig.config_key == QUICK_LAUNCH_FUNCTIONS_CONFIG_KEY)
-        .first()
-    )
-
-    if not config:
-        config = SystemConfig(
-            config_key=QUICK_LAUNCH_FUNCTIONS_CONFIG_KEY,
-            config_value=config_value,
-            version=1,
-            updated_by=current_user.id,
-        )
-        db.add(config)
-    else:
-        config.config_value = config_value
-        config.version = config.version + 1
-        config.updated_by = current_user.id
-
-    db.commit()
-    db.refresh(config)
-
-    return QuickLaunchFunctionsResponse(
-        version=config.version,
-        functions=config_value["functions"],
-    )
-
-
-# ==================== Admin Setup Wizard Endpoints ====================

@@ -476,6 +476,39 @@ pub enum DeferredUserError {
     Mysql(brz_mysql::MysqlError),
 }
 
+impl DeferredFlexibleUser {
+    /// Keep the credential kind available to both project Issue creation routes.
+    pub async fn from_headers(
+        auth: &AuthConfig,
+        mysql: &impl brz_mysql::Mysql,
+        authorization: Option<&str>,
+        x_api_key: Option<&str>,
+    ) -> Result<Self, AuthError> {
+        let header_api_key = x_api_key
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .filter(|value| is_api_key(value));
+        if let Some(api_key) = header_api_key {
+            return deferred_api_key(mysql, api_key).await;
+        }
+        let token = extract_authorization_token(authorization);
+        if is_api_key(&token) {
+            return deferred_api_key(mysql, &token).await;
+        }
+        if !token.is_empty()
+            && let Ok(user_name) = crate::auth::verify_token(auth, &token)
+        {
+            return Ok(DeferredFlexibleUser::Session(user_name));
+        }
+        if token.is_empty() {
+            return Err(AuthError::missing_credentials());
+        }
+        task_principal(auth, &token)
+            .map(DeferredFlexibleUser::Task)
+            .ok_or_else(AuthError::invalid_credentials)
+    }
+}
+
 impl brz_http_server::Authenticator<DeferredFlexibleUser> for crate::auth::AppAuthenticator {
     async fn authenticate<'a>(
         &'a self,
@@ -487,28 +520,14 @@ impl brz_http_server::Authenticator<DeferredFlexibleUser> for crate::auth::AppAu
         let x_api_key = request
             .header("x-api-key")
             .and_then(|value| std::str::from_utf8(value).ok());
-        let header_api_key = x_api_key
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .filter(|value| is_api_key(value));
-        if let Some(api_key) = header_api_key {
-            return deferred_api_key(&self.state().mysql, api_key).await;
-        }
-        let token = extract_authorization_token(authorization);
-        if is_api_key(&token) {
-            return deferred_api_key(&self.state().mysql, &token).await;
-        }
-        if !token.is_empty()
-            && let Ok(user_name) = crate::auth::verify_token(&self.state().auth, &token)
-        {
-            return Ok(DeferredFlexibleUser::Session(user_name));
-        }
-        if token.is_empty() {
-            return Err(flexible_failure(AuthError::missing_credentials()));
-        }
-        task_principal(&self.state().auth, &token)
-            .map(DeferredFlexibleUser::Task)
-            .ok_or_else(|| flexible_failure(AuthError::invalid_credentials()))
+        DeferredFlexibleUser::from_headers(
+            &self.state().auth,
+            &self.state().mysql,
+            authorization,
+            x_api_key,
+        )
+        .await
+        .map_err(flexible_failure)
     }
 
     fn api_log_id<'a>(
@@ -532,17 +551,14 @@ impl brz_http_server::Authenticator<DeferredFlexibleUser> for crate::auth::AppAu
     }
 }
 
-async fn deferred_api_key<M>(
-    mysql: &M,
-    api_key: &str,
-) -> Result<DeferredFlexibleUser, brz_http_server::AuthFailure>
+async fn deferred_api_key<M>(mysql: &M, api_key: &str) -> Result<DeferredFlexibleUser, AuthError>
 where
     M: brz_mysql::Mysql,
 {
     match verify_api_key_deferred(mysql, api_key).await {
         Ok(Some(user_id)) => Ok(DeferredFlexibleUser::ApiKey { user_id }),
-        Ok(None) => Err(flexible_failure(AuthError::invalid_api_key())),
-        Err(error) => Err(flexible_failure(AuthError::dependency(error))),
+        Ok(None) => Err(AuthError::invalid_api_key()),
+        Err(error) => Err(AuthError::dependency(error)),
     }
 }
 
@@ -556,29 +572,16 @@ pub async fn deferred_user_in_transaction<T>(
 where
     T: brz_mysql::MysqlTransaction,
 {
-    match principal {
-        DeferredFlexibleUser::Task(id) => {
-            let user: Option<UserRow> = transaction
-                .fetch_optional(user_by_id_text_query(id), ())
-                .await
-                .map_err(DeferredUserError::Mysql)?;
-            user.filter(|v| v.is_active != 0)
-                .ok_or(DeferredUserError::Unauthorized)
-        }
-        DeferredFlexibleUser::Session(user_name) => {
-            crate::auth::session_user_in_transaction(transaction, &user_name)
-                .await
-                .map_err(|_| DeferredUserError::Unauthorized)
-        }
-        DeferredFlexibleUser::ApiKey { user_id } => {
-            let user: Option<UserRow> = transaction
-                .fetch_optional(reload_user_text_query(user_id), ())
-                .await
-                .map_err(DeferredUserError::Mysql)?;
-            user.filter(|user| user.is_active != 0)
-                .ok_or(DeferredUserError::Unauthorized)
-        }
-    }
+    let query = match principal {
+        DeferredFlexibleUser::Task(id) => user_by_id_text_query(id),
+        DeferredFlexibleUser::Session(name) => crate::auth::user_by_name_text_query(&name),
+        DeferredFlexibleUser::ApiKey { user_id } => reload_user_text_query(user_id),
+    };
+    let user = transaction
+        .fetch_optional(query, ())
+        .await
+        .map_err(DeferredUserError::Mysql)?;
+    crate::auth::select_active_user(user).map_err(|_| DeferredUserError::Unauthorized)
 }
 
 /// API key shape (`is_api_key`): non-empty and `wg-` prefixed.

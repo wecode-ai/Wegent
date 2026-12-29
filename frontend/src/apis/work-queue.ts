@@ -340,24 +340,6 @@ export async function getRecentContacts(limit?: number): Promise<RecentContactsL
 }
 
 // Ingest Message Types
-export interface IngestMessageRequest {
-  content: string
-  title?: string
-  note?: string
-  sender?: { externalId?: string; displayName?: string }
-  attachments?: unknown[]
-  source?: { type: string; name?: string }
-  priority?: QueueMessagePriority
-}
-
-// Ingest & Retry
-export async function ingestMessage(
-  queueId: number,
-  data: IngestMessageRequest
-): Promise<QueueMessage> {
-  return apiClient.post<QueueMessage>(`/work-queues/${queueId}/messages/ingest`, data)
-}
-
 export async function retryMessage(messageId: number): Promise<QueueMessage> {
   return apiClient.post<QueueMessage>(`/queue-messages/${messageId}/retry`)
 }

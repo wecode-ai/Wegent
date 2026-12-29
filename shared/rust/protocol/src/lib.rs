@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod a2a;
 pub mod assistant_share;
 pub mod chat_errors;
 pub mod collaboration;
@@ -20,6 +21,8 @@ pub mod connector;
 pub mod dispatch;
 mod execution;
 pub mod feedback;
+pub mod initiative;
+pub mod issue_creation;
 pub use execution::is_runtime_read_method;
 mod openai;
 pub mod pipeline;

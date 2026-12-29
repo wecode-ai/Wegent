@@ -1,5 +1,7 @@
+import { InlineBack } from './InlineBack'
+import { confirmNativeAction } from '@/services/errorAlerts'
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import {
   BackHandler,
   Image,
@@ -13,6 +15,7 @@ import {
   View,
 } from 'react-native'
 import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
+import { mobileTokens } from '@/mobileTokens'
 import type { MobileAssistant } from '@/domain/mobileAssistant'
 import { assistantDeviceWritable, findAssistantDevice } from '@/domain/mobileAssistant'
 import type { RuntimePermissionMode } from '@/services/runtimePermissionPreference'
@@ -64,7 +67,8 @@ interface Props {
 
 export function AssistantProfileForm(props: Props) {
   const { assistant, devices, api } = props
-  const { colors } = useTheme()
+  const { colors, dark } = useTheme()
+  const tokens = mobileTokens(dark)
   const [name, setName] = useState(assistant?.name ?? '')
   const [prompt, setPrompt] = useState(
     assistant?.definitionPrompt ?? assistant?.settings?.prompt ?? ''
@@ -182,271 +186,292 @@ export function AssistantProfileForm(props: Props) {
       setSaving(false)
     }
   }
-  const back = () => (assistant ? void submit(props.onBack) : props.onBack())
+  const back = () => {
+    if (pending.current) return
+    if (assistant) return void submit(props.onBack)
+    if (name || prompt || avatar !== props.avatar || deviceId !== props.defaultDeviceId) {
+      confirmNativeAction('放弃创建助理？', '已填写的内容将丢失。', {
+        confirmLabel: '放弃',
+        destructive: true,
+        onConfirm: () => props.onBack(),
+      })
+    } else props.onBack()
+  }
+  const hardwareBack = useEffectEvent(back)
   useEffect(() => {
-    if (!assistant || !props.active || Platform.OS !== 'android') return
+    if (!props.active || Platform.OS !== 'android') return
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      back()
+      hardwareBack()
       return true
     })
     return () => subscription.remove()
-  }, [assistant, props.active, back])
+  }, [props.active])
 
   return (
-    <View
-      style={[styles.page, { backgroundColor: colors.background, paddingTop: props.topInset }]}
-      testID="assistant-profile"
-    >
-      <View style={styles.header}>
-        <WorkbenchGlassButton
-          label="返回"
-          onPress={back}
-          disabled={saving}
-          testID="assistant-profile-back"
-        >
-          <Ionicons name="chevron-back" size={25} color={colors.onBackground} />
-        </WorkbenchGlassButton>
-        <Text variant="titleLarge">{assistant ? '管理助理' : '创建助理'}</Text>
-        <View style={styles.headerSpacer}>{saving && <ActivityIndicator />}</View>
-      </View>
-      {error != null && <ErrorNotice error={error} title="无法完成助理操作" />}
-      <ScrollView
-        pointerEvents={saving ? 'none' : 'auto'}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[styles.form, { paddingBottom: props.bottomInset }]}
+    <InlineBack onBack={props.active && !saving ? back : undefined}>
+      <View
+        style={[styles.page, { backgroundColor: tokens.canvasMist, paddingTop: props.topInset }]}
+        testID="assistant-profile"
       >
-        <View style={styles.preview}>
-          <AssistantAvatar index={avatar} size={104} />
-        </View>
-        <View style={styles.grid}>
-          {assistantAvatarImages.map((_, position) => (
-            <Pressable
-              key={position}
-              accessibilityRole="button"
-              accessibilityLabel={`头像 ${position + 1}`}
-              accessibilityState={{ selected: avatar === position + 1 }}
-              testID={`assistant-avatar-${position + 1}`}
-              onPress={() => setAvatar(position + 1)}
-              style={[
-                styles.avatarChoice,
-                { borderColor: avatar === position + 1 ? colors.primary : 'transparent' },
-              ]}
-            >
-              <AssistantAvatar index={position + 1} size={53} />
-            </Pressable>
-          ))}
-        </View>
-        <SettingsInput
-          label="助理名称"
-          value={name}
-          onChangeText={setName}
-          testID="assistant-profile-name"
-        />
-        <SettingsInput
-          label="助理职责"
-          value={prompt}
-          onChangeText={setPrompt}
-          multiline
-          testID="assistant-profile-prompt"
-        />
-        {assistant?.id === '@primary' && (
-          <SettingsInput
-            label="私人偏好"
-            value={preferences}
-            onChangeText={setPreferences}
-            multiline
-            editable={canEditBehavior}
-            placeholder="例如，用中文回复，先给结论，再列待办。"
-            testID="assistant-profile-preferences"
-          />
-        )}
-        <Text variant="titleMedium">执行设备</Text>
-        {assistant && <Text>{device?.name ?? (deviceId || '尚未绑定')}</Text>}
-        {props.allowDeviceRecovery && (
-          <Text style={{ color: colors.onSurfaceVariant }}>
-            {devices.length ? '请选择新的执行设备' : '暂无可用的账号执行设备'}
-          </Text>
-        )}
-        {(!assistant || props.allowDeviceRecovery) && (
-          <View style={styles.devices}>
-            {devices.map(target => {
-              const id = target.execution_target_id ?? target.device_id
-              return (
-                <GlassAction
-                  key={id}
-                  testID={`assistant-profile-device-${id}`}
-                  selected={deviceId === id}
-                  onPress={() => setDeviceId(id)}
-                >
-                  {target.name}
-                </GlassAction>
-              )
-            })}
-          </View>
-        )}
-        {assistant && (
-          <>
-            <View style={styles.fieldRow}>
-              <Text>启用助理</Text>
-              <Switch
-                value={enabled}
-                onValueChange={setEnabled}
-                disabled={!canEditBehavior}
-                testID="assistant-profile-enabled"
-              />
-            </View>
-            <GlassAction
-              onPress={() => void openDetail('connections')}
-              testID="assistant-profile-connections"
-            >
-              连接
-            </GlassAction>
-            {detail === 'connections' && (
-              <View style={[styles.group, { backgroundColor: colors.surfaceVariant }]}>
-                {assistant.settings?.connections?.length ? (
-                  assistant.settings.connections.map(connection => (
-                    <Text key={String(connection.id ?? connection.providerId)}>
-                      {typeof connection.name === 'string'
-                        ? connection.name
-                        : connection.providerId}
-                      {connection.paused === true ? ' · 已暂停' : ''}
-                    </Text>
-                  ))
-                ) : (
-                  <Text>暂无已配置的连接</Text>
-                )}
-              </View>
-            )}
-            <Text variant="titleMedium">运行环境</Text>
-            <Text>工作区 · {assistant.settings?.workspace?.projectKey ?? '执行器默认'}</Text>
-            <AssistantModelField
-              key={`runtime-${deviceId}`}
-              api={api}
-              deviceId={deviceId}
-              editable={canEditBehavior}
-              value={model}
-              onChange={setModel}
-              onError={setError}
-            />
-            <View style={styles.fieldRow}>
-              <Text>接收项目事项</Text>
-              <Switch
-                value={collaboration?.enabled ?? false}
-                disabled={!canEditBehavior || !collaboration}
-                onValueChange={value =>
-                  setCollaboration(current => (current ? { ...current, enabled: value } : current))
-                }
-                testID="assistant-profile-projects"
-              />
-            </View>
-            {collaboration?.enabled && (
-              <Text>
-                项目范围 ·{' '}
-                {collaboration.allProjects ? '全部项目' : `${collaboration.projects.length} 个项目`}
-              </Text>
-            )}
-            <Text>处理权限 · {taskPermissions?.permissionMode ?? '执行器默认'}</Text>
-            {canEditBehavior && (
-              <View style={styles.devices}>
-                {permissionChoices.map(choice => (
-                  <GlassAction
-                    key={choice.mode}
-                    selected={taskPermissions?.permissionMode === choice.mode}
-                    onPress={() =>
-                      setTaskPermissions(current => ({ ...current, permissionMode: choice.mode }))
-                    }
-                    testID={`assistant-profile-permission-${choice.mode}`}
-                  >
-                    {choice.label}
-                  </GlassAction>
-                ))}
-              </View>
-            )}
-            <GlassAction
-              onPress={() => void openDetail('memory')}
-              testID="assistant-profile-memory"
-            >
-              记忆
-            </GlassAction>
-            {detail === 'memory' &&
-              (reading ? (
-                <ActivityIndicator />
-              ) : (
-                memories && (
-                  <View style={[styles.group, { backgroundColor: colors.surfaceVariant }]}>
-                    {memories.length ? (
-                      memories.map(memory => <Text key={memory.id}>{memory.content}</Text>)
-                    ) : (
-                      <Text>暂无记忆</Text>
-                    )}
-                  </View>
-                )
-              ))}
-            <View style={styles.fieldRow}>
-              <Text>助理自主学习</Text>
-              <Switch
-                accessibilityLabel="助理自主学习"
-                value={learning}
-                onValueChange={setLearning}
-                disabled={!canEditBehavior}
-                testID="assistant-profile-learning"
-              />
-            </View>
-            <AssistantModelField
-              learning
-              key={deviceId}
-              api={api}
-              deviceId={deviceId}
-              editable={canEditBehavior}
-              value={learningModel?.model}
-              onChange={next => setLearningModel(next ? { model: next } : undefined)}
-              onError={setError}
-            />
-            <GlassAction
-              onPress={() => void openDetail('report')}
-              testID="assistant-profile-learning-report"
-            >
-              自主学习报告
-            </GlassAction>
-            {detail === 'report' &&
-              (reading ? (
-                <ActivityIndicator />
-              ) : (
-                report && (
-                  <View style={[styles.group, { backgroundColor: colors.surfaceVariant }]}>
-                    <Text>学习次数 · {report.iterations}</Text>
-                    {report.latest && (
-                      <Text>最近评估 · {new Date(report.latest.evaluatedAt).toLocaleString()}</Text>
-                    )}
-                  </View>
-                )
-              ))}
-            {!writable && (
-              <Text style={{ color: colors.onSurfaceVariant }}>运行设置在助理所属设备上管理。</Text>
-            )}
-          </>
-        )}
-        {!assistant && (
-          <GlassAction
-            loading={saving}
-            disabled={saving || !name.trim() || !deviceId}
-            onPress={() => void submit()}
-            testID="assistant-profile-save"
-          >
-            创建
-          </GlassAction>
-        )}
-        {props.onChat && (
-          <GlassAction
+        <View style={styles.header}>
+          <WorkbenchGlassButton
+            label="返回"
+            onPress={back}
             disabled={saving}
-            onPress={() => void submit(props.onChat)}
-            testID="assistant-profile-chat"
+            testID="assistant-profile-back"
           >
-            打开会话
-          </GlassAction>
-        )}
-      </ScrollView>
-    </View>
+            <Ionicons name="chevron-back" size={25} color={colors.onBackground} />
+          </WorkbenchGlassButton>
+          <Text variant="titleLarge">{assistant ? '管理助理' : '创建助理'}</Text>
+          <View style={styles.headerSpacer}>{saving && <ActivityIndicator />}</View>
+        </View>
+        {error != null && <ErrorNotice error={error} title="无法完成助理操作" />}
+        <ScrollView
+          pointerEvents={saving ? 'none' : 'auto'}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={[styles.form, { paddingBottom: props.bottomInset }]}
+        >
+          <View style={styles.preview}>
+            <AssistantAvatar index={avatar} size={104} />
+          </View>
+          <View style={styles.grid}>
+            {assistantAvatarImages.map((_, position) => (
+              <Pressable
+                key={position}
+                accessibilityRole="button"
+                accessibilityLabel={`头像 ${position + 1}`}
+                accessibilityState={{ selected: avatar === position + 1 }}
+                testID={`assistant-avatar-${position + 1}`}
+                onPress={() => setAvatar(position + 1)}
+                style={[
+                  styles.avatarChoice,
+                  { borderColor: avatar === position + 1 ? colors.primary : 'transparent' },
+                ]}
+              >
+                <AssistantAvatar index={position + 1} size={53} />
+              </Pressable>
+            ))}
+          </View>
+          <SettingsInput
+            label="助理名称"
+            value={name}
+            onChangeText={setName}
+            testID="assistant-profile-name"
+          />
+          <SettingsInput
+            label="助理职责"
+            value={prompt}
+            onChangeText={setPrompt}
+            multiline
+            testID="assistant-profile-prompt"
+          />
+          {assistant?.id === '@primary' && (
+            <SettingsInput
+              label="私人偏好"
+              value={preferences}
+              onChangeText={setPreferences}
+              multiline
+              editable={canEditBehavior}
+              placeholder="例如，用中文回复，先给结论，再列待办。"
+              testID="assistant-profile-preferences"
+            />
+          )}
+          <Text variant="titleMedium">执行设备</Text>
+          {assistant && <Text>{device?.name ?? (deviceId || '尚未绑定')}</Text>}
+          {props.allowDeviceRecovery && (
+            <Text style={{ color: colors.onSurfaceVariant }}>
+              {devices.length ? '请选择新的执行设备' : '暂无可用的账号执行设备'}
+            </Text>
+          )}
+          {(!assistant || props.allowDeviceRecovery) && (
+            <View style={styles.devices}>
+              {devices.map(target => {
+                const id = target.execution_target_id ?? target.device_id
+                return (
+                  <GlassAction
+                    key={id}
+                    testID={`assistant-profile-device-${id}`}
+                    selected={deviceId === id}
+                    onPress={() => setDeviceId(id)}
+                  >
+                    {target.name}
+                  </GlassAction>
+                )
+              })}
+            </View>
+          )}
+          {assistant && (
+            <>
+              <View style={styles.fieldRow}>
+                <Text>启用助理</Text>
+                <Switch
+                  value={enabled}
+                  onValueChange={setEnabled}
+                  disabled={!canEditBehavior}
+                  testID="assistant-profile-enabled"
+                />
+              </View>
+              <GlassAction
+                onPress={() => void openDetail('connections')}
+                testID="assistant-profile-connections"
+              >
+                连接
+              </GlassAction>
+              {detail === 'connections' && (
+                <View style={[styles.group, { backgroundColor: colors.surfaceVariant }]}>
+                  {assistant.settings?.connections?.length ? (
+                    assistant.settings.connections.map(connection => (
+                      <Text key={String(connection.id ?? connection.providerId)}>
+                        {typeof connection.name === 'string'
+                          ? connection.name
+                          : connection.providerId}
+                        {connection.paused === true ? ' · 已暂停' : ''}
+                      </Text>
+                    ))
+                  ) : (
+                    <Text>暂无已配置的连接</Text>
+                  )}
+                </View>
+              )}
+              <Text variant="titleMedium">运行环境</Text>
+              <Text>工作区 · {assistant.settings?.workspace?.projectKey ?? '执行器默认'}</Text>
+              <AssistantModelField
+                key={`runtime-${deviceId}`}
+                api={api}
+                deviceId={deviceId}
+                editable={canEditBehavior}
+                value={model}
+                onChange={setModel}
+                onError={setError}
+              />
+              <View style={styles.fieldRow}>
+                <Text>接收项目事项</Text>
+                <Switch
+                  value={collaboration?.enabled ?? false}
+                  disabled={!canEditBehavior || !collaboration}
+                  onValueChange={value =>
+                    setCollaboration(current =>
+                      current ? { ...current, enabled: value } : current
+                    )
+                  }
+                  testID="assistant-profile-projects"
+                />
+              </View>
+              {collaboration?.enabled && (
+                <Text>
+                  项目范围 ·{' '}
+                  {collaboration.allProjects
+                    ? '全部项目'
+                    : `${collaboration.projects.length} 个项目`}
+                </Text>
+              )}
+              <Text>处理权限 · {taskPermissions?.permissionMode ?? '执行器默认'}</Text>
+              {canEditBehavior && (
+                <View style={styles.devices}>
+                  {permissionChoices.map(choice => (
+                    <GlassAction
+                      key={choice.mode}
+                      selected={taskPermissions?.permissionMode === choice.mode}
+                      onPress={() =>
+                        setTaskPermissions(current => ({ ...current, permissionMode: choice.mode }))
+                      }
+                      testID={`assistant-profile-permission-${choice.mode}`}
+                    >
+                      {choice.label}
+                    </GlassAction>
+                  ))}
+                </View>
+              )}
+              <GlassAction
+                onPress={() => void openDetail('memory')}
+                testID="assistant-profile-memory"
+              >
+                记忆
+              </GlassAction>
+              {detail === 'memory' &&
+                (reading ? (
+                  <ActivityIndicator />
+                ) : (
+                  memories && (
+                    <View style={[styles.group, { backgroundColor: colors.surfaceVariant }]}>
+                      {memories.length ? (
+                        memories.map(memory => <Text key={memory.id}>{memory.content}</Text>)
+                      ) : (
+                        <Text>暂无记忆</Text>
+                      )}
+                    </View>
+                  )
+                ))}
+              <View style={styles.fieldRow}>
+                <Text>助理自主学习</Text>
+                <Switch
+                  accessibilityLabel="助理自主学习"
+                  value={learning}
+                  onValueChange={setLearning}
+                  disabled={!canEditBehavior}
+                  testID="assistant-profile-learning"
+                />
+              </View>
+              <AssistantModelField
+                learning
+                key={deviceId}
+                api={api}
+                deviceId={deviceId}
+                editable={canEditBehavior}
+                value={learningModel?.model}
+                onChange={next => setLearningModel(next ? { model: next } : undefined)}
+                onError={setError}
+              />
+              <GlassAction
+                onPress={() => void openDetail('report')}
+                testID="assistant-profile-learning-report"
+              >
+                自主学习报告
+              </GlassAction>
+              {detail === 'report' &&
+                (reading ? (
+                  <ActivityIndicator />
+                ) : (
+                  report && (
+                    <View style={[styles.group, { backgroundColor: colors.surfaceVariant }]}>
+                      <Text>学习次数 · {report.iterations}</Text>
+                      {report.latest && (
+                        <Text>
+                          最近评估 · {new Date(report.latest.evaluatedAt).toLocaleString()}
+                        </Text>
+                      )}
+                    </View>
+                  )
+                ))}
+              {!writable && (
+                <Text style={{ color: colors.onSurfaceVariant }}>
+                  运行设置在助理所属设备上管理。
+                </Text>
+              )}
+            </>
+          )}
+          {!assistant && (
+            <GlassAction
+              loading={saving}
+              disabled={saving || !name.trim() || !deviceId}
+              onPress={() => void submit()}
+              testID="assistant-profile-save"
+            >
+              创建
+            </GlassAction>
+          )}
+          {props.onChat && (
+            <GlassAction
+              disabled={saving}
+              onPress={() => void submit(props.onChat)}
+              testID="assistant-profile-chat"
+            >
+              打开会话
+            </GlassAction>
+          )}
+        </ScrollView>
+      </View>
+    </InlineBack>
   )
 }
 
@@ -600,10 +625,11 @@ export function GlassAction({
   testID?: string
 }) {
   const { colors, dark } = useTheme()
+  const tokens = mobileTokens(dark)
   return (
     <LiquidGlassSurface
       colorScheme={dark ? 'dark' : 'light'}
-      fallbackStyle={{ backgroundColor: colors.surface, borderColor: colors.outlineVariant }}
+      fallbackStyle={{ backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder }}
       style={styles.actionGlass}
     >
       <Pressable
@@ -615,16 +641,16 @@ export function GlassAction({
         style={[
           styles.action,
           selected && {
-            backgroundColor: colors.primaryContainer,
-            borderColor: colors.primary,
+            backgroundColor: tokens.primaryFill,
+            borderColor: tokens.primaryFill,
           },
         ]}
       >
         {loading ? (
-          <ActivityIndicator />
+          <ActivityIndicator color={selected ? tokens.primaryInk : colors.onSurface} />
         ) : (
           <>
-            {selected && <Ionicons name="checkmark" size={18} color={colors.onPrimaryContainer} />}
+            {selected && <Ionicons name="checkmark" size={18} color={tokens.primaryInk} />}
             <Text
               style={[
                 styles.actionLabel,
@@ -632,7 +658,7 @@ export function GlassAction({
                   color: disabled
                     ? colors.onSurfaceVariant
                     : selected
-                      ? colors.onPrimaryContainer
+                      ? tokens.primaryInk
                       : colors.onSurface,
                 },
               ]}

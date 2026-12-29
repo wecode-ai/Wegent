@@ -1,3 +1,9 @@
+import {
+  localCollaborationProject,
+  localCollaborationIssue,
+  stringList,
+  type LocalLoopItemRecord,
+} from '@wegent/collaboration/localCollaborationRecords'
 import { normalizeRuntimeProviderId } from '@/providers'
 import type { Milestone, MilestoneInput } from '@wegent/collaboration'
 import type { IssueAttachmentContext } from '@wegent/collaboration'
@@ -76,34 +82,6 @@ interface LocalDeliveryApiOptions {
   prepareAssignmentExecutionPayload?(
     input: LocalAssignmentExecutionPayloadInput
   ): Promise<Record<string, unknown>>
-}
-
-interface LocalLoopItemRecord {
-  id: string
-  resource_type: 'project' | 'task' | string
-  cloud_project_id: string | null
-  parent_id: string | null
-  public_id: string | null
-  project_key: string | null
-  name: string | null
-  title: string | null
-  description: string
-  created_by_user_id: number
-  sequence_number: number | null
-  status: string | null
-  priority: string | null
-  sort_order: number
-  current_delivery_id: string | null
-  metadata: Record<string, unknown>
-  version: number
-  created_at: string
-  updated_at: string
-  completed_at: string | null
-  archived_at?: string | null
-  assignee_user_id?: number | null
-  assignee_agent_id?: string | null
-  execution_id?: number | null
-  execution_state?: string | null
 }
 
 interface LocalTaskBindingRecord {
@@ -268,44 +246,9 @@ export interface LocalLoopItemExecution {
   runtime_payload?: Record<string, unknown> | null
 }
 
-function stringList(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter(item => typeof item === 'string') : []
-}
-
 function localProject(record: LocalLoopItemRecord): CloudProject {
-  const taskProvider =
-    record.metadata.task_provider === 'github' ||
-    record.metadata.task_provider === 'gitlab' ||
-    record.metadata.task_provider === 'dingtalk_aitable'
-      ? record.metadata.task_provider
-      : 'local'
   return {
-    id: record.id,
-    public_id: record.public_id ?? record.id,
-    project_key: record.project_key ?? 'LOCAL',
-    name: record.name ?? '',
-    description: record.description,
-    project_store: 'local',
-    task_provider: taskProvider,
-    provider_config:
-      record.metadata.provider_config &&
-      typeof record.metadata.provider_config === 'object' &&
-      !Array.isArray(record.metadata.provider_config)
-        ? (record.metadata.provider_config as CloudProject['provider_config'])
-        : {},
-    board_views: record.metadata.board_views as CloudProject['board_views'],
-    board_config:
-      record.metadata.board_config &&
-      typeof record.metadata.board_config === 'object' &&
-      !Array.isArray(record.metadata.board_config)
-        ? (record.metadata.board_config as CloudProject['board_config'])
-        : undefined,
-    card_display:
-      record.metadata.card_display &&
-      typeof record.metadata.card_display === 'object' &&
-      !Array.isArray(record.metadata.card_display)
-        ? (record.metadata.card_display as CloudProject['card_display'])
-        : undefined,
+    ...localCollaborationProject(record),
     pull_request_automation:
       record.metadata.pull_request_automation &&
       typeof record.metadata.pull_request_automation === 'object' &&
@@ -318,33 +261,6 @@ function localProject(record: LocalLoopItemRecord): CloudProject {
       !Array.isArray(record.metadata.workflow_definition)
         ? (record.metadata.workflow_definition as CloudProject['workflow_definition'])
         : undefined,
-    leader_agent_id:
-      typeof record.metadata.leader_agent_id === 'string' ? record.metadata.leader_agent_id : null,
-    collaboration_groups: Array.isArray(record.metadata.collaboration_groups)
-      ? (record.metadata.collaboration_groups as NonNullable<CloudProject['collaboration_groups']>)
-      : [],
-    automatic_processing_rules: Array.isArray(record.metadata.automatic_processing_rules)
-      ? (record.metadata.automatic_processing_rules as NonNullable<
-          CloudProject['automatic_processing_rules']
-        >)
-      : [],
-    execution_environment:
-      record.metadata.execution_environment &&
-      typeof record.metadata.execution_environment === 'object' &&
-      !Array.isArray(record.metadata.execution_environment)
-        ? (record.metadata.execution_environment as CloudProject['execution_environment'])
-        : undefined,
-    created_by_user_id: 0,
-    current_user_id: 0,
-    current_user_name: '',
-    access_role: 'Owner',
-    visibility: 'private',
-    status: record.status ?? 'active',
-    tags: stringList(record.metadata.tags),
-    metadata: record.metadata,
-    version: record.version,
-    created_at: record.created_at,
-    updated_at: record.updated_at,
   }
 }
 
@@ -874,98 +790,12 @@ export async function localCommentContext(
 }
 
 function localTask(record: LocalLoopItemRecord, project?: CloudProject): CloudLoopItem {
-  const role = project?.access_role ?? 'Owner'
-  const storedTags = stringList(record.metadata.tags)
-  const localProjectAssociation = localProjectAssociationFromTags(storedTags)
-  const creatorLabelName =
-    typeof record.metadata.creator_label === 'string'
-      ? record.metadata.creator_label.split(':').slice(3).join(':').trim()
-      : ''
-  const localCreatorName =
-    record.created_by_user_id === LOCAL_USER.id &&
-    (!record.metadata.task_provider || record.metadata.task_provider === 'local')
-      ? LOCAL_USER.user_name
-      : null
+  const issue = localCollaborationIssue(record, project)
   return {
-    runner_binding: record.metadata.runner_binding as CloudLoopItem['runner_binding'],
-    id: record.id,
-    cloud_project_id: record.cloud_project_id ?? '',
-    sequence_number: record.sequence_number ?? 0,
-    parent_id: record.parent_id,
-    created_by_user_id: record.created_by_user_id,
-    created_by_user_name: creatorLabelName || localCreatorName,
-    can_view_detail: true,
-    can_edit: ['Owner', 'Maintainer', 'Developer'].includes(role),
-    security_level: record.metadata.security_level === 'related' ? 'related' : 'open',
-    content_revision: record.version,
-    badges: Array.isArray(record.metadata.badges)
-      ? (record.metadata.badges as NonNullable<CloudLoopItem['badges']>)
-      : [],
-    activity_read_sequence:
-      typeof record.metadata.activity_read_sequence === 'number'
-        ? record.metadata.activity_read_sequence
-        : 0,
-    has_additional_context:
-      typeof record.metadata.has_additional_context === 'boolean'
-        ? record.metadata.has_additional_context
-        : true,
-    is_unread: record.metadata.is_unread === true,
-    assignment_history: Array.isArray(record.metadata.assignment_history)
-      ? (record.metadata.assignment_history as CloudLoopItem['assignment_history'])
-      : [],
-    status_history: Array.isArray(record.metadata.status_history)
-      ? (record.metadata.status_history as CloudLoopItem['status_history'])
-      : [],
-    assignee_user_id: record.assignee_user_id ?? null,
-    human_requests: Array.isArray(record.metadata.human_requests)
-      ? (record.metadata.human_requests as CloudLoopItem['human_requests'])
-      : [],
-    assignee_group_id:
-      typeof (record.metadata.collaboration_group as { id?: unknown } | null)?.id === 'string'
-        ? (record.metadata.collaboration_group as { id: string }).id
-        : null,
-    assignee_group_name:
-      typeof (record.metadata.collaboration_group as { name?: unknown } | null)?.name === 'string'
-        ? (record.metadata.collaboration_group as { name: string }).name
-        : null,
-    assignee_agent_id: record.assignee_agent_id ?? null,
-    execution_id: record.execution_id ?? null,
-    execution_state: record.execution_state ?? null,
-    processing_actor: record.metadata.processing_actor as CloudLoopItem['processing_actor'],
-    human_waiting_since: record.metadata
-      .human_waiting_since as CloudLoopItem['human_waiting_since'],
-    ai_state: record.metadata.ai_state as CloudLoopItem['ai_state'],
-    local_project_id: localProjectAssociation?.id ?? null,
-    local_project_name: localProjectAssociation?.name || null,
-    assignee_name:
-      typeof record.metadata.assignee_label === 'string'
-        ? record.metadata.assignee_label || null
-        : null,
-    title: record.title ?? '',
-    description: record.description,
-    status: (record.status ?? 'inbox') as CloudLoopItem['status'],
-    priority: (record.priority ?? 'none') as CloudLoopItem['priority'],
-    start_at:
-      typeof record.metadata.start_at === 'string' ? record.metadata.start_at || null : null,
-    due_at: typeof record.metadata.due_at === 'string' ? record.metadata.due_at || null : null,
-    milestone_id:
-      typeof record.metadata.milestone_id === 'string' ? record.metadata.milestone_id : null,
-    tags: visibleLoopItemTags(storedTags),
-    sort_order: record.sort_order,
-    current_delivery_id: record.current_delivery_id,
-    version: record.version,
-    created_at: record.created_at,
-    updated_at: record.updated_at,
-    completed_at: record.completed_at,
-    archived_at: record.archived_at ?? null,
-    source_status:
-      typeof record.metadata.source_status === 'string' ? record.metadata.source_status : null,
-    source_record_id:
-      typeof record.metadata.record_id === 'string' ? record.metadata.record_id : null,
-    source_cells:
-      typeof record.metadata.source_cells === 'object' && record.metadata.source_cells !== null
-        ? (record.metadata.source_cells as Record<string, unknown>)
-        : {},
+    ...issue,
+    status_history: issue.status_history as CloudLoopItem['status_history'],
+    ai_state: issue.ai_state as CloudLoopItem['ai_state'],
+    related_issues: issue.related_issues as CloudLoopItem['related_issues'],
   }
 }
 
@@ -1015,6 +845,12 @@ export function createLocalDeliveryApi(
   request: LocalRequest,
   options: LocalDeliveryApiOptions = {}
 ): LocalProjectSpaceApi {
+  const unbind = (task: RuntimeTaskAddress, itemId?: string) =>
+    request<{ projectId: string | null }>('runtime_tasks.unbind', {
+      device_id: task.deviceId,
+      task_id: task.taskId,
+      ...(itemId !== undefined && { item_id: itemId }),
+    })
   const executions = createLocalLoopItemExecutionApi(request)
   const taskProjects = new Map<string, CloudProjectId>()
   const trackProjectTaskOnce = createProjectTaskTrackingSingleFlight()
@@ -1061,30 +897,14 @@ export function createLocalDeliveryApi(
     signal?.throwIfAborted()
     const known = taskProjects.get(itemId)
     if (known) return known
-    const projectRecords = await loadProjectRecords()
+    const { cloud_project_id } = await request<{ cloud_project_id: CloudProjectId }>(
+      'todos.get',
+      { task_id: itemId, project_only: true },
+      undefined,
+      { signal }
+    )
     signal?.throwIfAborted()
-    const projects = projectRecords.map(localProject)
-    const prefixMatches = projects.filter(project => itemId.startsWith(`${project.project_key}-`))
-    if (prefixMatches.length === 1) return prefixMatches[0].id
-    for (const project of projects) {
-      try {
-        const record = await request<LocalLoopItemRecord>(
-          'todos.get',
-          {
-            project_id: project.id,
-            task_id: itemId,
-          },
-          undefined,
-          { signal }
-        )
-        taskProjects.set(record.id, project.id)
-        return project.id
-      } catch {
-        signal?.throwIfAborted()
-        // Read-only probing is safe when legacy projects reuse a project key.
-      }
-    }
-    throw new Error('Local task not found')
+    return cloud_project_id
   }
 
   async function updateTask(
@@ -1341,8 +1161,19 @@ export function createLocalDeliveryApi(
       options: {
         assigneeType?: 'user' | 'agent'
         assigneeId?: string | number
+        hierarchy?: boolean
+        signal?: AbortSignal
       } = {}
     ) {
+      if (options.hierarchy) {
+        const items = await request<CloudLoopItem[]>(
+          'todos.list',
+          { project_id: projectId, hierarchy: true },
+          undefined,
+          { signal: options.signal }
+        )
+        return { items }
+      }
       const records = await request<LocalLoopItemRecord[]>('todos.list', {
         project_id: projectId,
       })
@@ -1421,6 +1252,7 @@ export function createLocalDeliveryApi(
         {
           project_id: projectId,
           task_id: itemId,
+          include_related_issues: true,
         },
         undefined,
         { signal }
@@ -1821,18 +1653,25 @@ export function createLocalDeliveryApi(
         return { item }
       })
     },
-    async unbindCloudContext(task: RuntimeTaskAddress) {
-      await request('runtime_tasks.unbind', {
-        device_id: task.deviceId,
-        task_id: task.taskId,
-      })
+    async resumeLocalIssue(task: RuntimeTaskAddress) {
+      const result = await request<{ projectId: string | null }>(
+        'runtime_tasks.resume_local_issue',
+        {
+          device_id: task.deviceId,
+          task_id: task.taskId,
+        }
+      )
+      return result.projectId
     },
-    async unbindTask(_itemId: string, task: RuntimeTaskAddress) {
-      await request('runtime_tasks.unbind', {
-        device_id: task.deviceId,
-        task_id: task.taskId,
-        item_id: _itemId,
-      })
+    async unbindCloudContext(
+      task: RuntimeTaskAddress,
+      issue?: { projectId: string; itemId: string }
+    ) {
+      const receipt = await unbind(task, issue?.itemId)
+      return receipt.projectId ?? undefined
+    },
+    async unbindTask(itemId: string, task: RuntimeTaskAddress) {
+      await unbind(task, itemId)
     },
     async findLoopItemForTask(task: RuntimeTaskAddress) {
       const binding = await request<LocalTaskBindingRecord>('runtime_tasks.context', {

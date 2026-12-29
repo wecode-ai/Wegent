@@ -1,3 +1,5 @@
+import { waitForPersistedComposerInput, waitForWorkbenchTask } from '../modules/workspace-flows.mjs'
+import { ensureProjectExpandedInActiveSidebar } from '../modules/project-sidebar.mjs'
 import { assertMovedProject, moveTaskToProject } from '../modules/task-project-move.mjs'
 import {
   LONG_HISTORY_ITEM_COUNT,
@@ -34,6 +36,7 @@ import {
   verifyReleasedHistoryPosition,
 } from '../modules/history-read-cancellation.mjs'
 import { verifyRuntimeReceiptRecovery } from '../modules/runtime-receipt-recovery.mjs'
+import { verifyBrowserWindowOwnership } from '../modules/browser-window-ownership.mjs'
 import {
   LEGACY_PROMPT,
   LEGACY_ATTACHMENT_PREVIEW,
@@ -51,11 +54,8 @@ import {
   WORKBENCH_READY_TIMEOUT_MS,
 } from '../modules/shared.mjs'
 import {
-  TERMINAL_HISTORY_TURN_COUNT as LEGACY_TURN_COUNT,
+  appendLegacyHistory,
   seedNativeTerminalHistory,
-  terminalHistoryAssistantEvents,
-  terminalHistoryCompletion,
-  terminalHistoryTurn,
   terminalHistoryUserText,
   verifyNativeTerminalHistorySearch,
   waitForHighlightedHistoryMatch as waitForHighlightedSearchTarget,
@@ -65,6 +65,7 @@ import {
 const ACTIVE_WORKBENCH_SELECTOR =
   '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const COMPOSER_SELECTOR = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"][contenteditable="true"]`
+const EXPAND_WINDOW = '[data-testid="workspace-window-expand"]'
 const FIRST_PROMPT = 'WEWORK_DESKTOP_E2E_RUNNING_HISTORY_FIRST'
 const FIRST_COMPLETION = 'WEWORK_DESKTOP_E2E_RUNNING_HISTORY_FIRST_COMPLETE'
 const SWITCH_PROMPT = 'WEWORK_DESKTOP_E2E_RUNNING_HISTORY_SWITCH'
@@ -138,54 +139,7 @@ async function seedLegacySearchHistory(executorHome, sqliteHome, task) {
   const metadata = rollout.find(record => record.type === 'session_meta')
   assert.ok(metadata?.payload, 'The legacy fixture rollout has no session metadata')
   metadata.payload.history_mode = 'legacy'
-  const records = []
-  for (let index = 0; index < LEGACY_TURN_COUNT; index += 1) {
-    const turnId = `legacy-search-turn-${index}`
-    const terminal = terminalHistoryTurn(index)
-    const answer = terminal?.text ?? `Legacy search answer ${index}`
-    const assistantEvents = terminalHistoryAssistantEvents(index, answer, turnId)
-    const prompt = terminalHistoryUserText(
-      index,
-      LEGACY_MATCH_TURNS.includes(index)
-        ? `${LEGACY_PROMPT} ${index}`
-        : `Legacy search prompt ${index}`
-    )
-    const attachmentTurn = index === LEGACY_MATCH_TURNS[0]
-    const events = [
-      { type: 'task_started', turn_id: turnId, model_context_window: null },
-      {
-        type: 'user_message',
-        message: attachmentTurn
-          ? `${prompt}\n\n# User-provided text attachments\nMIME Type: text/markdown\nContent: ${LEGACY_ATTACHMENT_PREVIEW}`
-          : prompt,
-        client_id: attachmentTurn ? 'legacy-attachment-user' : undefined,
-        text_elements: [],
-        local_images: [],
-      },
-      ...assistantEvents,
-      terminalHistoryCompletion(turnId, assistantEvents.at(-1).message, terminal),
-    ]
-    records.push(
-      ...events.map(payload =>
-        JSON.stringify({ timestamp: '2026-10-20T00:00:00Z', type: 'event_msg', payload })
-      )
-    )
-  }
-  await writeFile(
-    path,
-    `${[...rollout.map(record => JSON.stringify(record)), ...records].join('\n')}\n`
-  )
-  const database = new DatabaseSync(join(sqliteHome, 'state_5.sqlite'))
-  try {
-    database.exec('PRAGMA busy_timeout = 10000')
-    const result = database
-      .prepare("UPDATE threads SET history_mode = 'legacy' WHERE id = ?")
-      .run(threadId)
-    assert.equal(Number(result.changes), 1, 'The legacy fixture thread metadata was not updated')
-  } finally {
-    database.close()
-  }
-  return {
+  const attachment = {
     clientUserMessageId: 'legacy-attachment-user',
     turnId: `legacy-search-turn-${LEGACY_MATCH_TURNS[0]}`,
     content: `${LEGACY_PROMPT} ${LEGACY_MATCH_TURNS[0]}`,
@@ -201,6 +155,34 @@ async function seedLegacySearchHistory(executorHome, sqliteHome, task) {
       },
     ],
   }
+  const replies = appendLegacyHistory(
+    rollout,
+    'legacy-search-turn',
+    index =>
+      terminalHistoryUserText(
+        index,
+        LEGACY_MATCH_TURNS.includes(index)
+          ? `${LEGACY_PROMPT} ${index}`
+          : `Legacy search prompt ${index}`
+      ),
+    index => `Legacy search answer ${index}`,
+    {
+      ...attachment,
+      message: `${attachment.content}\n\n# User-provided text attachments\nMIME Type: text/markdown\nContent: ${LEGACY_ATTACHMENT_PREVIEW}`,
+    }
+  )
+  await writeFile(path, `${rollout.map(record => JSON.stringify(record)).join('\n')}\n`)
+  const database = new DatabaseSync(join(sqliteHome, 'state_5.sqlite'))
+  try {
+    database.exec('PRAGMA busy_timeout = 10000')
+    const result = database
+      .prepare("UPDATE threads SET history_mode = 'legacy' WHERE id = ?")
+      .run(threadId)
+    assert.equal(Number(result.changes), 1, 'The legacy fixture thread metadata was not updated')
+  } finally {
+    database.close()
+  }
+  return [attachment, ...replies]
 }
 
 function transcriptRaceRecorder(resultDir) {
@@ -252,10 +234,94 @@ async function verifyMoveToProject(control, { taskId, executorHome, timeoutMs })
   const targetPath = join(executorHome, 'task-move-target')
   await mkdir(targetPath, { recursive: true })
   await createSingleRootLocalProject(control, targetPath, 'Task move target')
+  const { workbench } = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
   const row = '[data-testid="runtime-local-task-row-' + taskId + '"]'
   await control.command('click', row)
   const address = await waitForTaskAddress(control, taskId, timeoutMs)
-  return moveTaskToProject(control, 'Task move target', address, timeoutMs)
+  const moved = await moveTaskToProject(control, 'Task move target', address, timeoutMs)
+  return { ...moved, projectId: workbench.currentProject.id }
+}
+
+async function openConversationWindow(control, trigger) {
+  const [ready] = await Promise.all([
+    control.awaitReadyAfter(control.readyCount, WORKBENCH_READY_TIMEOUT_MS),
+    trigger(),
+  ])
+  assert.ok(ready.windowLabel.startsWith('workspace-'), 'Expected a separate workspace window')
+  const detached = {
+    command: (...args) => control.commandForWindow(ready.windowLabel, ...args),
+  }
+  control.activateWindow('main')
+  await detached.command('waitFor', EXPAND_WINDOW, { visible: true, enabled: true })
+  return detached
+}
+
+async function verifyCompactConversationWindow(control, taskId, startedAt, record) {
+  const titlebarVisibleMs = performance.now() - startedAt
+  await waitForWorkbenchTask(control, taskId, 'New window opened the wrong conversation')
+  await control.command('waitFor', COMPOSER_SELECTOR, { visible: true, enabled: true })
+  const composerReadyMs = performance.now() - startedAt
+  // This scenario deliberately delays transcript reads. Keep them separate from shell readiness.
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+    {
+      visible: true,
+      text: FIRST_COMPLETION,
+    }
+  )
+  await record('conversation-window-opened', {
+    titlebarVisibleMs,
+    composerReadyMs,
+    transcriptVisibleMs: performance.now() - startedAt,
+  })
+  await control.command('waitFor', '[data-testid="chrome-titlebar"]', {
+    text: FIRST_PROMPT,
+    visible: true,
+  })
+
+  const fullControls = [
+    'workspace-tab-strip',
+    'titlebar-notifications',
+    'desktop-sidebar',
+    'desktop-sidebar-hover-edge',
+    'desktop-sidebar-preview',
+    'workbench-main-header',
+  ]
+    .map(id => `[data-testid="${id}"]`)
+    .join(', ')
+  assert.equal(
+    Number(await control.command('getElementCount', fullControls)),
+    0,
+    'The conversation window mounted workbench controls before expansion'
+  )
+  const spacer = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="environment-info-panel-spacer"]`
+  assert.equal(await control.command('getStyle', spacer, { value: 'width' }), '0px')
+}
+
+async function verifyConversationWindowExpansion(control, taskId, captureScreenshot) {
+  const draft = 'Continue in this window'
+  await control.command('fill', COMPOSER_SELECTOR, { value: draft })
+  await waitForPersistedComposerInput(control, draft, 'The compact window did not accept input')
+  await control.command('clickWhenEnabled', EXPAND_WINDOW)
+  await control.command('waitFor', '[data-tab-kind="task"][aria-selected="true"]', {
+    visible: true,
+  })
+  await control.command('waitFor', '[data-testid="desktop-sidebar"]')
+  await control.command(
+    'waitFor',
+    '[data-testid="workbench-main-header"] [data-testid="toggle-right-workspace-panel-button"]',
+    { visible: true }
+  )
+  await control.command('waitFor', EXPAND_WINDOW, { visible: false })
+  await waitForWorkbenchTask(control, taskId, 'Expansion changed the selected conversation')
+  assert.equal(
+    await control.command('getValueWhenReady', COMPOSER_SELECTOR, { visible: true }),
+    draft
+  )
+  await captureScreenshot(control, 'running-conversation-history-00-expanded.png')
+  await control.command('fill', COMPOSER_SELECTOR, { value: '' })
+  await waitForPersistedComposerInput(control, '', 'The expanded window did not clear its draft')
 }
 
 async function waitForTaskAddress(control, taskId, timeoutMs) {
@@ -546,31 +612,30 @@ export function createDesktopScenario({
       })
 
       const renameInput = `[data-testid="rename-runtime-local-task-input-${taskId}"]`
-      const renameCloseButton = `[data-testid="rename-runtime-local-task-input-${taskId}-close-button"]`
-
-      await control.command('doubleClick', taskRow)
-      await control.command('waitFor', renameInput, {
-        visible: true,
-        timeoutMs: uiTimeoutMs,
-      })
-      const doubleClickSnapshot = JSON.parse(
-        await control.command('getWorkbenchDebugSnapshot', 'body')
+      let doubleClickStartedAt
+      const conversationWindow = await openConversationWindow(control, () =>
+        control.command('doubleClick', taskRow, {
+          onStarted: () => {
+            doubleClickStartedAt = performance.now()
+          },
+        })
       )
-      assert.equal(
-        doubleClickSnapshot.workbench?.currentRuntimeTask?.taskId,
+      await verifyCompactConversationWindow(
+        conversationWindow,
         taskId,
-        'Double-clicking a sidebar conversation did not open it before rename'
+        doubleClickStartedAt,
+        recordTranscriptRace
       )
-      await captureScreenshot(
-        control,
-        'running-conversation-history-00-double-click-rename.png',
-        'body'
-      )
-      await control.command('click', renameCloseButton)
-      await control.command('waitFor', renameInput, {
-        visible: false,
-        timeoutMs: uiTimeoutMs,
-      })
+      await waitForWorkbenchTask(control, taskId, 'Original window lost the selected conversation')
+      for (const target of [control, conversationWindow]) {
+        await target.command('waitFor', renameInput, { visible: false, timeoutMs: uiTimeoutMs })
+      }
+      await captureScreenshot(control, 'running-conversation-history-00-double-click.png', 'body')
+      await captureScreenshot(conversationWindow, 'running-conversation-history-00-compact.png')
+      await verifyConversationWindowExpansion(conversationWindow, taskId, captureScreenshot)
+      await verifyBrowserWindowOwnership(control, conversationWindow, executorHome, taskId)
+      await control.command('waitFor', '[data-testid="desktop-views"]', { visible: true })
+      await control.command('waitFor', taskRow, { visible: true })
 
       const moved = await verifyMoveToProject(control, {
         taskId,
@@ -583,10 +648,20 @@ export function createDesktopScenario({
         const task = readPersistedRuntimeWorkTask(executorHome, switchTaskId)
         assert.ok(task?.thread_id, 'The completed native search task was missing')
         const cachedTask = createCachedHistoryTask(task)
-        seedNativeTerminalHistory(codexSqliteHome, task.thread_id)
-        writeStoppedRunningHistoryFixtures(executorHome, [task], { cachedTask })
+        const replies = seedNativeTerminalHistory(codexSqliteHome, task.thread_id)
+        writeStoppedRunningHistoryFixtures(executorHome, [task], {
+          cachedTask,
+          presentations: replies.map(presentation => ({ taskId: switchTaskId, presentation })),
+        })
       })
       await control.command('waitFor', switchTaskRow, { timeoutMs: uiTimeoutMs })
+      // A restored sidebar can have the destination collapsed. Prepare the switch
+      // before starting the timed cancellation so the read is still in flight.
+      await ensureProjectExpandedInActiveSidebar(control, {
+        projectId: moved.projectId,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', taskRow, { visible: true, timeoutMs: uiTimeoutMs })
       await gates.arm({
         id: 'cancellation-initial-history',
         kind: 'response',
@@ -608,6 +683,22 @@ export function createDesktopScenario({
         resultDir,
         timeoutMs: uiTimeoutMs,
       })
+
+      // Open a different task without leaving the history being read in the main window.
+      await control.command('contextMenu', taskRow)
+      const menuWindow = await openConversationWindow(control, () =>
+        control.command(
+          'clickWhenEnabled',
+          `[data-testid="runtime-local-task-menu-open-new-window-${taskId}"]`
+        )
+      )
+      await waitForWorkbenchTask(menuWindow, taskId, 'The menu opened the wrong conversation')
+      await waitForWorkbenchTask(
+        control,
+        switchTaskId,
+        'The menu switched the original conversation'
+      )
+
       await restartDesktopApp({
         // The physical in-flight cancellation has been verified. All remaining
         // races use transport gates, so paging need not repeat the artificial delay.
@@ -681,13 +772,16 @@ export function createDesktopScenario({
           ]
           const legacyTask = readPersistedRuntimeWorkTask(executorHome, switchTaskId)
           assert.ok(legacyTask, 'The legacy search task was missing from persisted runtime storage')
-          const presentation = await seedLegacySearchHistory(
+          const legacyReplies = await seedLegacySearchHistory(
             executorHome,
             codexSqliteHome,
             legacyTask
           )
           writeStoppedRunningHistoryFixtures(executorHome, [task, legacyTask], {
-            legacyPresentation: { taskId: switchTaskId, presentation },
+            presentations: legacyReplies.map(presentation => ({
+              taskId: switchTaskId,
+              presentation,
+            })),
           })
         },
       })

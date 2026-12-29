@@ -107,8 +107,9 @@ fn history_sql(id: i64, user: i64, name: &str) -> String {
 }
 
 fn merge_sql(id: i64, user: i64) -> String {
+    let advance = crate::plugins_installed::periodic_policy::ADVANCE_DESIRED;
     format!(
-        "UPDATE kinds SET json=json_set(json_merge_patch(kinds.json, '{{}}'), '$.spec.revision', {} + 1), updated_at=now() WHERE {}",
+        "UPDATE kinds SET json=json_set(json_merge_patch(kinds.json, '{{}}'), '$.spec.revision', {} + 1, {advance}), updated_at=now() WHERE {}",
         integer(&["spec", "revision"]),
         identity(id, user)
     )

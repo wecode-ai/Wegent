@@ -15,7 +15,9 @@ use super::{
     local_datetime, local_isoformat, render_task_crd, subtask_column, task_column,
 };
 use wegent_python_compat::py_json::python_dumps;
-use wegent_task_store::task_store_statements::assistant_subtasks_by_task_statement;
+use wegent_task_store::task_store_statements::{
+    assistant_subtasks_by_task_statement, subtask_by_id_statement,
+};
 use wegent_task_store::task_store_subscription_reads::{
     assistant_membership_statement, latest_assistant_statement,
 };
@@ -146,7 +148,18 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
                     (task_id, owner_user_id),
                 )
                 .await?;
-            read_assistants(mysql, subtask_table, task_id, is_subscription).await?
+            if !is_subscription && required_status.is_some() {
+                // can_fail_dispatch already verified the latest assistant under
+                // the task lock. Refresh only its newly written status and result.
+                mysql
+                    .fetch_all(
+                        subtask_by_id_statement(subtask_table),
+                        (changed_subtask_id,),
+                    )
+                    .await?
+            } else {
+                read_assistants(mysql, subtask_table, task_id, is_subscription).await?
+            }
         };
     let Some(last) = subtasks.last() else {
         return Ok(None);
@@ -196,7 +209,15 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
         });
     };
     let previous_status = status_object.get("status").and_then(Value::as_str);
-    let preserve_parent = !recalculate || matches!(previous_status, Some("CANCELLED" | "DELETE"));
+    // An older assistant can settle while the latest one is still running or
+    // pending. Commit its terminal state without undoing the parent's
+    // cancellation.
+    let preserve_parent = !recalculate
+        || matches!(previous_status, Some("CANCELLED" | "DELETE"))
+        || (terminal
+            && !is_latest
+            && previous_status == Some("CANCELLING")
+            && matches!(last_status.as_str(), "RUNNING" | "PENDING"));
     let mut decision = if preserve_parent {
         CollaborationStatus {
             status: previous_status.unwrap_or(&last_status).to_owned(),

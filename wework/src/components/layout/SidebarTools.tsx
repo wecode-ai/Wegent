@@ -1,0 +1,212 @@
+import { openWorkspaceTool } from '@/features/workspace-tabs/workspaceTools'
+import { type ReactNode, useCallback, useContext, useState } from 'react'
+import { Ellipsis } from 'lucide-react'
+import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
+import { controlPopup } from '@wegent/collaboration/controls/recipes'
+import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
+import { Button } from '@wegent/collaboration/markdown/Button'
+import { useWorkspaceTabsReader } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import { useTranslation } from '@/hooks/useTranslation'
+import { navigateTo } from '@/lib/navigation'
+import { cn } from '@/lib/utils'
+import { DesktopSidebarAccount } from './DesktopSidebarAccount'
+import { DesktopSidebarNavItem } from './DesktopSidebarPrimitives'
+import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from './paneHeaderStyles'
+import { DshIcon } from '@/features/dsh-runtime/DshIcon'
+import {
+  prefetchDshSidebarNavigation,
+  type SidebarView,
+  type WeworkDshSidebarNavigationItem,
+} from '@/features/dsh-runtime/dshSidebarNavigation'
+import { DshSidebarNavigationSurface } from '@/features/dsh-runtime/DshSidebarNavigationSurface'
+import { rightWorkspaceDshSidebar } from './workspace-panels/rightWorkspaceDshSidebar'
+import { SidebarToolActionsContext, useSidebarServices } from './sidebarToolContext'
+import type { OpenSettingsOptions } from './desktopSidebarTypes'
+
+type Placement = 'list' | 'menu' | 'account' | 'shortcut'
+
+function SidebarTool({
+  item,
+  placement,
+  close,
+  showLabel,
+}: {
+  item: WeworkDshSidebarNavigationItem
+  placement: Placement
+  close?: () => void
+  showLabel?: boolean
+}) {
+  const { t } = useTranslation('common')
+  const readTabs = useWorkspaceTabsReader()
+  const actions = useContext(SidebarToolActionsContext)
+  const {
+    devices,
+    cloudWorkStatus,
+    onOpenSettings,
+    onSelectStandaloneDevice,
+    onAddRemoteDevice,
+    activeItem,
+    setToolDialog,
+  } = useSidebarServices()
+  const title = t(item.labelKey ?? item.id, item.label)
+  const selected = activeItem === (item.activeItem ?? item.id)
+  const go = (path: string) => {
+    close?.()
+    const tabs = readTabs?.()
+    if (placement === 'list' || !tabs) navigateTo(path)
+    else openWorkspaceTool(tabs, path, title)
+  }
+
+  if (item.surface === 'module') {
+    return (
+      <DshSidebarNavigationSurface
+        item={item}
+        presentation={placement === 'account' ? 'account' : 'menu'}
+        devices={devices}
+        cloudWorkStatus={cloudWorkStatus}
+        selected={selected}
+        onOpenDialog={render => {
+          close?.()
+          setToolDialog(render(() => setToolDialog(null)))
+        }}
+        onNavigate={go}
+        onOpenSettings={settingsPage => {
+          close?.()
+          onOpenSettings({ settingsPage: settingsPage as OpenSettingsOptions['settingsPage'] })
+        }}
+        onSelectStandaloneDevice={onSelectStandaloneDevice}
+        onAddRemoteDevice={() => {
+          close?.()
+          onAddRemoteDevice()
+        }}
+      />
+    )
+  }
+
+  const activate = () => {
+    const localAction = actions?.get(item.id)
+    if (localAction) {
+      close?.()
+      localAction()
+    } else if (item.workspaceSidebarTab) {
+      close?.()
+      rightWorkspaceDshSidebar.openTab({ type: item.workspaceSidebarTab })
+    } else if (item.path) go(item.path)
+  }
+  const prefetch = item.prefetch ? () => prefetchDshSidebarNavigation(item) : undefined
+  const icon = (
+    <DshIcon name={item.icon} aria-hidden="true" className="size-4 shrink-0 text-current" />
+  )
+  if (placement === 'shortcut' || placement === 'account') {
+    return (
+      <Button
+        type="button"
+        variant="unstyled"
+        className={cn(
+          showLabel
+            ? 'inline-flex h-7 w-max shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 text-sm font-medium text-sidebar-text-secondary hover:bg-sidebar-hover hover:text-sidebar-text-primary focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus max-md:h-11'
+            : SIDEBAR_HEADER_ICON_BUTTON_CLASS,
+          placement === 'shortcut' && !showLabel && 'max-md:hidden'
+        )}
+        data-testid={item.testId ?? item.id}
+        aria-label={title}
+        tooltip={showLabel ? undefined : title}
+        onClick={activate}
+        onPointerEnter={prefetch}
+      >
+        {icon}
+        {showLabel && <span>{title}</span>}
+      </Button>
+    )
+  }
+  const testId = item.testId ?? `dsh-sidebar-navigation-${item.id}`
+  const hasShortcut = item.placement === 'account' || item.placement === 'shortcut'
+  return (
+    <DesktopSidebarNavItem
+      iconElement={icon}
+      label={title}
+      testId={placement === 'menu' && hasShortcut ? `sidebar-more-${testId}` : testId}
+      selected={selected}
+      onClick={activate}
+      onPointerEnter={prefetch}
+    />
+  )
+}
+
+export function SidebarTools({
+  placement,
+  view,
+  menuActions,
+  showLabel,
+}: {
+  placement: Placement
+  view?: SidebarView
+  showLabel?: boolean
+  menuActions?: (close: () => void) => ReactNode
+}) {
+  const { sidebarNavigation } = useSidebarServices()
+  const { t } = useTranslation('common')
+  const [open, setOpen] = useState(false)
+  const theme = useCollaborationPortalTheme()
+  const entries = sidebarNavigation.entries(placement, view)
+  const menu = placement === 'menu'
+  const close = useCallback(() => setOpen(false), [])
+  const actions =
+    (!menu || open) &&
+    entries.map(item => (
+      <SidebarTool
+        showLabel={showLabel}
+        key={item.id}
+        item={item}
+        placement={placement}
+        close={menu ? close : undefined}
+      />
+    ))
+  if (!menu) return placement === 'list' ? <nav>{actions}</nav> : actions
+  if (!entries.length && !menuActions) return null
+  const label = t('workbench.more_tools')
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <Button
+            variant="unstyled"
+            type="button"
+            className={SIDEBAR_HEADER_ICON_BUTTON_CLASS}
+            data-testid="sidebar-more-tools"
+            aria-label={label}
+            tooltip={label}
+          >
+            <Ellipsis aria-hidden="true" />
+          </Button>
+        }
+      />
+      <PopoverContent
+        {...theme}
+        aria-label={label}
+        side="bottom"
+        align="end"
+        sideOffset={4}
+        collisionPadding={8}
+        className={cn(theme.className, controlPopup, 'w-56 p-1')}
+      >
+        <nav>
+          {open && menuActions?.(close)}
+          {actions}
+        </nav>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+export function WorkspaceSidebarAccount() {
+  const { user, onOpenSettings, onLogout } = useSidebarServices()
+  return (
+    <DesktopSidebarAccount
+      user={user}
+      onOpenSettings={onOpenSettings}
+      onLogout={onLogout}
+      trailingActions={<SidebarTools placement="account" />}
+    />
+  )
+}

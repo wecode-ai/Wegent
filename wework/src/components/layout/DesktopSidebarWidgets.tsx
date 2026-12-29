@@ -1,7 +1,7 @@
 import { findHarnessLaunchPolicy } from '@/providers'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Archive, Loader2, Sparkles, SquareTerminal, X } from 'lucide-react'
+import { Archive, List, Loader2, Sparkles, SquareTerminal, X } from 'lucide-react'
 
 import { createPortal } from 'react-dom'
 
@@ -164,11 +164,13 @@ export function SidebarReleaseNotesCard({
 export function ProjectDeviceInlineStatus({
   deviceState,
   workspaceDeviceName,
+  compact,
   testId,
   className,
 }: {
   deviceState: SidebarDeviceState
   workspaceDeviceName?: string | null
+  compact?: boolean
   testId: string
   className?: string
 }) {
@@ -184,7 +186,9 @@ export function ProjectDeviceInlineStatus({
 
   return (
     <Tooltip
-      label={[title, updateNotice ?? status].filter(Boolean).join(' · ') ?? ''}
+      label={[compact && label !== title && label, title, updateNotice ?? status]
+        .filter(Boolean)
+        .join(' · ')}
       onlyWhenTruncated="not-full"
     >
       <span
@@ -194,8 +198,12 @@ export function ProjectDeviceInlineStatus({
           className
         )}
       >
-        {label && <span className="min-w-0 max-w-24 truncate">{label}</span>}
-        <span className={online && label ? 'sr-only' : 'shrink-0'}>{updateNotice ?? status}</span>
+        {label && (
+          <span className={compact ? 'sr-only' : 'min-w-0 max-w-24 truncate'}>{label}</span>
+        )}
+        <span className={online && (compact || label) ? 'sr-only' : 'shrink-0'}>
+          {updateNotice ?? status}
+        </span>
         <span
           data-testid={`${testId}-dot`}
           aria-hidden="true"
@@ -210,6 +218,37 @@ export function ProjectDeviceInlineStatus({
               : undefined
           }
         />
+      </span>
+    </Tooltip>
+  )
+}
+
+export function SidebarQueuedTaskStatus({
+  taskId,
+  position,
+  label,
+}: {
+  taskId: string
+  position: number | null
+  label: string
+}) {
+  return (
+    <Tooltip label={label}>
+      <span
+        data-testid={`runtime-local-task-queued-${taskId}`}
+        role="status"
+        aria-label={label}
+        className="flex h-8 min-w-8 items-center justify-center gap-1"
+      >
+        <List className="size-4" aria-hidden="true" />
+        {position && (
+          <span
+            data-testid={`runtime-local-task-queue-position-${taskId}`}
+            className="tabular-nums"
+          >
+            {position}
+          </span>
+        )}
       </span>
     </Tooltip>
   )
@@ -245,7 +284,7 @@ export function LocalHarnessSessionRow({
         onClick={() => onOpen?.(session.sessionId)}
         aria-current={selected ? 'page' : undefined}
         className={cn(
-          'flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-[10px] px-2.5 text-left text-sm',
+          'sidebar-row workbench-icon-label flex-1 rounded-[10px] px-2 text-left text-sm',
           indentClassName,
           selected
             ? 'bg-[rgb(var(--color-sidebar-active))] text-text-primary'

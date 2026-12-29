@@ -63,6 +63,7 @@ let desktopHostEventAfter = loadDesktopHostEventCursor()
 let disconnectDesktopHostEvents: (() => void) | null = null
 
 const SHORT_BACKGROUND_HOST_CAPABILITIES = new Set([
+  'discovery.updateHistory',
   'tray.setState',
   'computerUse.status',
   'diagnostics.modelLoading',

@@ -4,60 +4,50 @@
 
 //! Wire task projections to the deployment's store and extensions.
 
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use crate::background_jobs::BackgroundJobsClient;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
+use std::{future::Future, pin::Pin, sync::Arc};
+use wegent_project_notifications::IssueImRecipientResolver;
 
 use wegent_task_views::TaskViewsState;
 
 use crate::AppState;
-use wegent_backend_config::{DEFAULT_PYTHON_UPSTREAM, env_or_dotenv};
+use wegent_backend_config::env_or_dotenv;
 use wegent_task_mutations::ProjectDeletionEffects;
 
-impl ProjectDeletionEffects for AppState {
+/// The cancellation publisher and completion subscribers share a single task store.
+/// Mutation callbacks hold weak references so queued work cannot retain the publisher.
+pub(crate) struct CompletionHooks {
+    pub mutations: Arc<wegent_task_mutations::TaskMutationsState>,
+    pub background_jobs: BackgroundJobsClient,
+    pub responses_dispatch: Arc<crate::responses::dispatch::ResponsesDispatch>,
+    pub socketio_redis: Option<RedisService>,
+    pub issue_im_recipient: Option<Arc<dyn IssueImRecipientResolver>>,
+}
+
+impl CompletionHooks {
+    pub(crate) fn completion<'a>(
+        &'a self,
+        redis: &'a RedisService,
+    ) -> crate::internal_callback::completion::Completion<'a, MysqlService, RedisService> {
+        let views = &self.mutations.views;
+        crate::internal_callback::completion::Completion {
+            hooks: Some(self),
+            mysql: &views.mysql,
+            redis,
+            tables: crate::internal_callback::tables(&views.task_store),
+            executor_manager: &self.mutations.executor_manager,
+        }
+    }
+}
+
+impl ProjectDeletionEffects for CompletionHooks {
     fn standalone(&self) -> bool {
         can_stop_embedded_chat(
             env_or_dotenv("STANDALONE_MODE").as_deref(),
             &wegent_responses_streaming::routing::chat_shell_mode(),
         )
-    }
-
-    fn stop_local_chat(
-        &self,
-        task_id: i64,
-        timeout: Duration,
-    ) -> Pin<Box<dyn Future<Output = Result<bool, ()>> + Send + '_>> {
-        Box::pin(async move {
-            if timeout.is_zero() {
-                return Err(());
-            }
-            let token = self
-                .internal_chat
-                .internal_service_token
-                .as_deref()
-                .ok_or(())?;
-            let upstream = env_or_dotenv("WEGENT_PYTHON_UPSTREAM_URL")
-                .unwrap_or_else(|| DEFAULT_PYTHON_UPSTREAM.into());
-            let api = env_or_dotenv("API_PREFIX").unwrap_or_else(|| "/api".into());
-            let endpoint = format!(
-                "{}{}/internal/services/tasks/{task_id}/stop-local-chat",
-                upstream.trim_end_matches('/'),
-                api.trim_end_matches('/')
-            );
-            let response = self
-                .attachment_http
-                .post(endpoint.as_str())
-                .map_err(|_| ())?
-                .bearer_auth(token.trim())
-                .timeout(timeout + Duration::from_millis(250))
-                .json(&serde_json::json!({"timeout": timeout.as_secs_f64()}))
-                .send()
-                .await
-                .map_err(|_| ())?;
-            match response.status().as_u16() {
-                204 => Ok(true),
-                409 => Ok(false),
-                _ => Err(()),
-            }
-        })
     }
 
     fn enqueue_memory_cleanup(
@@ -66,7 +56,10 @@ impl ProjectDeletionEffects for AppState {
         task_id: i64,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(crate::background_jobs::memory_cleanup::enqueue(
-            self, owner, task_id,
+            &self.background_jobs,
+            &self.responses_dispatch,
+            owner,
+            task_id,
         ))
     }
 }
@@ -84,6 +77,7 @@ fn can_stop_embedded_chat(standalone: Option<&str>, chat_shell_mode: &str) -> bo
 
 pub(crate) fn build(app: &AppState) -> TaskViewsState {
     TaskViewsState {
+        publish_invitation: invitation_publisher(app.redis.as_ref(), app.socketio_redis.as_ref()),
         mysql: app.mysql.clone(),
         redis: app.redis.clone(),
         entity_resolvers: app.entity_resolvers.clone(),
@@ -96,16 +90,47 @@ pub(crate) fn build(app: &AppState) -> TaskViewsState {
     }
 }
 
-/// Bind mutating task routes to the retained store and executor client.
-pub(crate) fn mutations(app: &AppState) -> wegent_task_mutations::TaskMutationsState {
-    wegent_task_mutations::TaskMutationsState {
-        project_deletion_effects: app.completion_app.get().cloned().unwrap_or_default(),
-        socketio_rpc: app.socketio_rpc.clone(),
-        cancelled_tasks: app.completion_app.get().cloned().unwrap_or_default(),
-        views: Arc::new(build(app)),
-        executor_manager: app.executor_manager.clone(),
-        user_reader: Arc::clone(&app.user_reader),
+impl AppState {
+    pub(crate) fn completion_hooks(&self) -> &Arc<CompletionHooks> {
+        self.completion_hooks.get_or_init(|| {
+            Arc::new_cyclic(|hooks: &std::sync::Weak<CompletionHooks>| CompletionHooks {
+                mutations: Arc::new(wegent_task_mutations::TaskMutationsState {
+                    project_deletion_effects: hooks.clone(),
+                    cancelled_tasks: hooks.clone(),
+                    socketio_rpc: self.socketio_rpc.clone(),
+                    views: Arc::new(build(self)),
+                    executor_manager: self.executor_manager.clone(),
+                    user_reader: self.user_reader.clone(),
+                }),
+                background_jobs: self.background_jobs.clone(),
+                responses_dispatch: self.responses_dispatch.clone(),
+                socketio_redis: self.socketio_redis.clone(),
+                issue_im_recipient: self.issue_im_recipient.clone(),
+            })
+        })
     }
+}
+
+fn invitation_publisher(
+    optional_redis: Option<&RedisService>,
+    socketio_redis: Option<&RedisService>,
+) -> wegent_task_views::InvitePublisher {
+    use crate::socketio::runtime::{CHAT_NAMESPACE, deliver_local_emit};
+    use wegent_device_lifecycle::device_lifecycle::publish_room_event;
+    let redis = socketio_redis.cloned().or_else(|| optional_redis.cloned());
+    Arc::new(move |recipient, payload| {
+        let redis = redis.clone();
+        Box::pin(async move {
+            const EVENT: &str = "task:invited";
+            for room in [
+                format!("user:{recipient}"),
+                format!("wework:user:{recipient}"),
+            ] {
+                deliver_local_emit(CHAT_NAMESPACE, EVENT, &room, None, &payload).await;
+                publish_room_event(redis.as_ref(), EVENT, &payload, CHAT_NAMESPACE, &room).await;
+            }
+        })
+    })
 }
 
 #[cfg(test)]

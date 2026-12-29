@@ -5,9 +5,19 @@
 //! Public application defaults with explicit, isolated test dependencies.
 use crate::{config, state::AppState};
 use std::sync::Arc;
+use std::time::Duration;
 
 #[path = "../tests/support/engineio_poll_client.rs"]
 pub(crate) mod engineio_poll_client;
+
+/// Real authentication requests can include cold signing-key setup or Redis
+/// lease work before the server sends the first response byte.
+pub(crate) fn auth_http_client_builder() -> brz_http::ClientBuilder {
+    brz_http::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .read_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+}
 
 /// Exercise a prospective route cutover without changing the shipped table.
 pub(crate) fn cutover_route_table(rules: &[(&str, &[&str])]) -> crate::RouteTable {
@@ -34,14 +44,21 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
     };
     let oidc_config = config::OidcConfig::default();
     Arc::new(AppState {
+        plugins: Default::default(),
+        devices: Default::default(),
         builtin_history: Default::default(),
         plugin_write_tracker: Arc::default(),
         recovery_mode: Default::default(),
         user_info_extension: Arc::new(crate::user_profile::NoUserInfoExtension),
-        project_service: std::sync::OnceLock::new(),
-        completion_app: std::sync::OnceLock::new(),
+        completion_hooks: Default::default(),
+        queue_scan: Default::default(),
+        execution_queue: Default::default(),
+        execution_requests: Default::default(),
+        dispatch_resources: Default::default(),
         issue_page_cache: Default::default(),
+        public_feedback_channel: false,
         issue_creation_notices: Default::default(),
+        automation: Default::default(),
         issue_automation_events: Default::default(),
         callback_subscriptions: None,
         background_jobs: crate::background_jobs::BackgroundJobsClient::new(
@@ -87,7 +104,7 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
         attachment_http: wegent_storage::minio_client::build_client().unwrap(),
         decision_http: wegent_model_decisions::build_client().unwrap(),
         model_discovery_http: crate::models_available::client().unwrap(),
-        image_http: crate::mcp::image::client().unwrap(),
+        image_http: wegent_mcp_apis::image_client().unwrap(),
         url_metadata_http: wegent_web_content::build_client().unwrap(),
         erp: Arc::new(crate::erp_provider::NoopErpProvider),
         issue_im_recipient: None,
@@ -117,3 +134,26 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
 }
 
 pub(crate) use wegent_backend_test_support::PROJECT_CHAT_MESSAGES_DDL;
+
+pub(crate) const WEWORK_NOTIFICATIONS_DDL: &str = "CREATE TABLE wework_notifications (
+    id VARCHAR(36) PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    actor_user_id BIGINT NOT NULL,
+    kind VARCHAR(64) NOT NULL,
+    title VARCHAR(256) NOT NULL,
+    body TEXT NOT NULL,
+    url VARCHAR(2048) NOT NULL,
+    payload JSON NOT NULL,
+    created_at DATETIME(6) NOT NULL,
+    is_read BOOLEAN NOT NULL,
+    read_status_changed_at DATETIME(6) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
+
+pub(crate) fn server_routes(
+    state: Arc<AppState>,
+) -> Result<brz_http_server::Router<crate::auth::AppAuthenticator>, brz_http_server::RegistryError>
+{
+    let mutations = state.completion_hooks().mutations.clone();
+    let project = crate::startup::routes::project_state(&state);
+    crate::startup::routes::server_routes(&state, project, mutations, state.onboarding_resources())
+}

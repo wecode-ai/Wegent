@@ -13,6 +13,7 @@
   },
   "devDependencies": {
     "@noble/hashes": "2.0.1",
+    "@scure/base": "2.4.0",
     "esbuild": "0.28.1",
     "prettier": "^3.8.4",
     "typescript": "^5.7.3",

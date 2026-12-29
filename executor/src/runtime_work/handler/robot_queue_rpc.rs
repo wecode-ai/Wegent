@@ -635,7 +635,10 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    fn runtime_link_issue_execution_status(&self, link: &RuntimeTaskLink) -> Option<&'static str> {
+    pub(super) fn runtime_link_issue_execution_status(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Option<&'static str> {
         self.visible_issue_execution_status(
             &link.local_task_id,
             Self::runtime_link_status(link),

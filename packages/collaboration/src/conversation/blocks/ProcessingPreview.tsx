@@ -1,3 +1,4 @@
+import type { OpenSubagent } from './subagentPresentation'
 import { ChevronDown, FileText, Pencil, Search, SquareTerminal, Wrench } from 'lucide-react'
 import type { ReactElement, ReactNode, TransitionEvent } from 'react'
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -12,7 +13,7 @@ import type { FileEditDurationsByBlock } from './ToolFileChanges'
 import { type ToolActivityLabels } from './processingDisplayTypes'
 import { getProcessingDetailStateKey } from './processingExpansionState'
 import { isContextCompactionToolBlock, type ProcessingDisplayRow } from './toolBlockActivity'
-import type { ProcessingBlock, SubagentBlock } from './types'
+import type { ProcessingBlock } from './types'
 import {
   useProcessingSummaryDuration,
   type ProcessingSummaryTiming,
@@ -161,7 +162,7 @@ export function LiveProcessingPreview({
   fileEditDurations: FileEditDurationsByBlock
   detailStateScopeKey?: string
   onExpandedDetailChange?: (expanded: boolean) => void
-  onOpenSubagent?: (block: SubagentBlock) => void
+  onOpenSubagent?: OpenSubagent
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [expandedRowIds, setExpandedRowIds] = useState<Set<string>>(() => new Set())
@@ -288,7 +289,7 @@ const LiveProcessingPreviewRow = memo(function LiveProcessingPreviewRow({
   onOpenWorkspaceFile?: (path: string) => void
   onExpandedChange: (rowId: string, expanded: boolean) => void
   stateKey?: string
-  onOpenSubagent?: (block: SubagentBlock) => void
+  onOpenSubagent?: OpenSubagent
 }) {
   const handleExpandedChange = useCallback(
     (expanded: boolean) => onExpandedChange(block.id, expanded),

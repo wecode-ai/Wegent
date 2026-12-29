@@ -76,7 +76,7 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 
 ### macOS Renderer 和 Executor CPU 门禁
 
-`node wework/scripts/profile-renderer.mjs --check` 记录空闲、单任务和十任务并发场景的进程 CPU。Renderer 上限分别为 3%、15%、20%，同场景 Executor 上限分别为 1.5%、5%、10%。
+`node wework/scripts/profile-renderer.mjs --check` 记录空闲、单任务和十任务并发场景的进程 CPU。Renderer CPU 占用率分别须低于 3%、10%、20%，同场景 Executor 上限分别为 1.5%、5%、10%。
 
 若空闲采样已完成、后续阶段失败，`renderer-threshold-measurements.json` 会用 `idleCpuWindow` 保留采样起止时的进程 CPU 计数和时间戳。`incomplete: true` 表示这次运行仅供诊断，不能作为门禁通过的依据。
 
@@ -267,6 +267,10 @@ WEGENT_CODEX_STREAM_MAPPING_DEBUG=1  # 开启 runtime work cache/emit mapping �
 记录字段固定：`event`、`requestId`、`source`、`windowLabel`、`appActive`、`dockVisible`，以及 `present-request` 上的 `pending` 和 `app-did-become-active` 上的 `correlated`。`appActive` 和 `dockVisible` 在写入每条记录时采样。应用已处于活动状态时记录的 `present-request` 会标记 `pending=false` 并**不进入**关联队列——后续的激活切换无法解释它；超过 10 秒的待处理请求会过期（`expired=true`），不会关联到很久之后的激活。一次激活最多关联一个请求；激活到达时仍在队列中的其余请求会被取代（`superseded=true`），后续激活不能把它们错误归因到自己。`window-focus` 是呈现路径在聚焦窗口后立即写入的标记，**不是**对原生窗口聚焦事件的订阅。`app-did-become-active` 上的 `correlated=false` 表示该激活没有匹配的已归因请求。设施不会记录 URL、scheme 参数、命令行参数、路径、凭据或用户内容，且日志失败绝不会阻塞被描述的呈现操作。
 
 ## 流式消息渲染
+
+排查长对话时，固定每次增量的字节数和更新次数，分别增加历史行数、订阅者数量和单帧分片数。记录首次打开、切回对话、连续追加和终态更新各自的 CPU 时间。首次打开需要读取历史，后续仅正文变化时，可以复用已确认的可见行、布局签名和行高。用等长文本替换、跨轮次回复和宽度变化检查缓存是否正确失效。
+
+执行器按任务顺序发布待合并事件，广播和回放共享不可变事件。测量重连开销时，分别记录保留的事件总数和游标后实际返回的条数。排查本地传输时，把相同的 NDJSON 数据分成不同大小的块，检查跨块的 UTF-8 字符、首条事件到达时间和完整消息数。单帧上限按字节计算，同一次读取中的完整事件可以立即交付。
 
 桌面会话缓存实时接收并保留 executor 的正文，集中合并高频增量通知。共享 Markdown 将追加的正文合并为一批再交给 Streamdown，终态和交互操作即时发布。内联可视化回调仅在渲染函数或文件变更摘要更新时重建，避免正文增量触发额外的 Markdown 渲染。
 

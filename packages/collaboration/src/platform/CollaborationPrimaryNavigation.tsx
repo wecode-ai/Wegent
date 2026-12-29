@@ -5,24 +5,19 @@ import { AgreementBadge } from './AgreementCenter'
 import {
   Bot,
   ChevronRight,
-  CircleUserRound,
   FilePlus2,
   Folder,
   Inbox,
   LayoutTemplate,
-  MessageSquare,
   Monitor,
   Plus,
   Settings,
-  SquarePen,
   UsersRound,
 } from 'lucide-react'
 import { useId, useMemo, useState } from 'react'
-import { CollapsiblePanel, CollapsibleRoot, CollapsibleTrigger } from '../controls/Collapsible'
 import { ProjectWorkbenchContext } from '../project-shell/ProjectShell'
 import { Button } from '../markdown/Button'
-import type { CollaborationLocale } from '../i18n'
-import { navigationMessages } from './navigationMessages'
+import { isMyWorkView } from './MyWorkControls'
 import type { PlatformMessages } from './platformMessages'
 import type {
   CollaborationDomain,
@@ -30,7 +25,6 @@ import type {
   CollaborationPlatformLocation,
   CollaborationPlatformRootView,
 } from './types'
-import { Tooltip } from '../controls/Tooltip'
 
 type NavigationProps = {
   domain: CollaborationDomain
@@ -87,7 +81,11 @@ export function ProjectWorkbench({
   )
 }
 
-function currentRootView({ workspaceId, projectId, rootView }: CollaborationPlatformLocation) {
+export function currentRootView({
+  workspaceId,
+  projectId,
+  rootView,
+}: CollaborationPlatformLocation) {
   return workspaceId || projectId ? null : (rootView ?? 'home')
 }
 
@@ -97,23 +95,19 @@ function NavigationLink({
   view,
   label,
   icon: Icon,
-  disclosure,
 }: Pick<NavigationProps, 'domain' | 'host'> & {
   view: CollaborationPlatformRootView
   label: string
   icon: typeof Bot
-  disclosure?: { id: string; expanded: boolean }
 }) {
-  const selected = currentRootView(host.location) === view
-  const current = selected ? 'page' : undefined
+  const active = currentRootView(host.location)
+  const selected = view === 'home' ? isMyWorkView(active) : active === view
   return (
     <Button
       variant="unstyled"
       type="button"
-      className={current ? 'active' : undefined}
-      aria-current={current}
-      aria-expanded={disclosure?.expanded}
-      aria-controls={disclosure?.id}
+      className={selected ? 'active' : undefined}
+      aria-current={selected ? 'page' : undefined}
       data-testid={`collaboration-primary-${view}`}
       onClick={() => host.navigate(rootLocation(domain, view))}
     >
@@ -124,72 +118,18 @@ function NavigationLink({
   )
 }
 
-function PersonalIssueLinks({ host, domain, messages }: NavigationProps) {
-  const entries = [
-    ['issues-assigned', messages.assignedIssues, CircleUserRound],
-    ['issues-created', messages.createdIssues, SquarePen],
-    ['issues-participating', messages.participatingIssues, MessageSquare],
-  ] as const
-  return entries.map(([view, label, icon]) => (
-    <NavigationLink key={view} domain={domain} host={host} view={view} label={label} icon={icon} />
-  ))
-}
-
-function MyWorkNavigation({ host, domain, messages, locale, homeLabel }: PrimaryNavigationProps) {
-  const labels = navigationMessages[locale]
-  const menuId = useId()
-  const view = currentRootView(host.location)
-  const active = view === 'home' || Boolean(view?.startsWith('issues-'))
-  const [expandedElsewhere, setExpandedElsewhere] = useState(false)
-  if (active && expandedElsewhere) setExpandedElsewhere(false)
-  const home = { domain, host, view: 'home', label: homeLabel, icon: Inbox } as const
-  if (!host.renderIssueList) return <NavigationLink {...home} />
-
-  const expanded = active || expandedElsewhere
-  const toggleLabel = expanded ? labels.collapseMyWork : labels.expandMyWork
-  return (
-    <CollapsibleRoot open={expanded} onOpenChange={setExpandedElsewhere}>
-      <div className="collaboration-my-work-row">
-        <NavigationLink {...home} disclosure={{ id: menuId, expanded }} />
-        {active ? (
-          <ChevronRight aria-hidden="true" className="size-4 rotate-90 place-self-center" />
-        ) : (
-          <Tooltip label={toggleLabel ?? ''} onlyWhenTruncated="not-full">
-            <CollapsibleTrigger
-              className="collaboration-my-work-toggle"
-              data-testid="collaboration-my-work-toggle"
-              aria-label={toggleLabel}
-            />
-          </Tooltip>
-        )}
-      </div>
-      <CollapsiblePanel className="collaboration-my-work-panel">
-        <div
-          id={menuId}
-          role="group"
-          aria-label={messages.myIssues}
-          className="collaboration-my-work-links"
-        >
-          <PersonalIssueLinks domain={domain} host={host} messages={messages} />
-        </div>
-      </CollapsiblePanel>
-    </CollapsibleRoot>
-  )
-}
-
-type PrimaryNavigationProps = NavigationProps & {
-  locale: CollaborationLocale
-  homeLabel: string
-}
-
-export function CollaborationPrimaryNavigation(props: PrimaryNavigationProps) {
-  const { domain, host, messages } = props
+export function CollaborationPrimaryNavigation({
+  domain,
+  host,
+  messages,
+  homeLabel,
+}: NavigationProps & { homeLabel: string }) {
   const personal = Boolean(
     host.renderPersonalHome || host.createIndependentIssue || host.renderIssueList
   )
   return (
     <nav className="collaboration-primary-navigation" aria-label={messages.collaborationHome}>
-      {host.createIndependentIssue && (
+      {host.createIndependentIssue && !host.SidebarHeader && (
         <Button
           variant="primary"
           size="sm"
@@ -202,17 +142,13 @@ export function CollaborationPrimaryNavigation(props: PrimaryNavigationProps) {
           <span className="truncate">{messages.createIndependentIssue}</span>
         </Button>
       )}
-      {personal ? (
-        <MyWorkNavigation {...props} />
-      ) : (
-        <NavigationLink
-          domain={domain}
-          host={host}
-          view="home"
-          label={messages.home}
-          icon={FilePlus2}
-        />
-      )}
+      <NavigationLink
+        domain={domain}
+        host={host}
+        view="home"
+        label={personal ? homeLabel : messages.home}
+        icon={personal ? Inbox : FilePlus2}
+      />
       {host.capabilities.projectNavigation === 'projects' && (
         <>
           <NavigationLink

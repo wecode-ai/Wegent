@@ -1,3 +1,4 @@
+import { openComposerPluginPicker, closeComposerPluginPicker } from './plugin-regression-fixture.mjs'
 import { readNativeToolCallId } from './native-tool-call-id.mjs'
 import { waitForClosedStartupSplash } from './native-window-state.mjs'
 import { readFile, readdir } from 'node:fs/promises'
@@ -452,7 +453,8 @@ async function verifyConversationRenameSpaceDoesNotDrag(control, taskRowTestId) 
   )
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    await control.command('doubleClick', taskRow)
+    await control.command('hover', taskRow)
+    await control.command('click', `[data-testid="runtime-local-task-rename-${taskId}"]`)
     await control.command('waitFor', renameInput, { visible: true })
     assert.equal(
       await control.command('getActiveElementTestId', 'body'),
@@ -576,34 +578,6 @@ async function waitForSnapshot(
       ].includes(testId)
   )
   throw new Error(`${message}; relevant test IDs: ${JSON.stringify(relevantTestIds)}`)
-}
-
-async function openComposerPluginPicker(control) {
-  const before = JSON.parse(await control.command('snapshot', 'body'))
-  if (before.testIds.includes('composer-plugin-picker')) return
-  await control.command('click', '[data-testid="composer-plugin-picker-button"]')
-  await control.command('waitFor', '[data-testid="composer-plugin-picker"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-}
-
-async function closeComposerPluginPicker(control) {
-  const open = JSON.parse(await control.command('snapshot', 'body'))
-  if (!open.testIds.includes('composer-plugin-picker')) return
-  await control.command('press', 'body', { key: 'Escape' })
-  const stillOpen = await waitForSnapshot(
-    control,
-    snapshot => !snapshot.testIds.includes('composer-plugin-picker'),
-    'Closing the composer plugin picker did not dismiss the menu',
-    DEFAULT_STEP_TIMEOUT_MS
-  ).catch(() => null)
-  if (stillOpen) return
-  await control.command('click', '[data-testid="composer-plugin-picker-button"]')
-  await waitForSnapshot(
-    control,
-    snapshot => !snapshot.testIds.includes('composer-plugin-picker'),
-    'Closing the composer plugin picker did not dismiss the menu'
-  )
 }
 
 /**

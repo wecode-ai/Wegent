@@ -242,13 +242,22 @@ export async function verifyIssueTranscriptTransfer({
     .digest('hex')
   // Bounded native pages can place the final assistant ahead of the large tool.
   // Follow its actual cursor instead of assuming that the tool is on the tail.
+  let pendingChunks = 0
+  let peakChunks = 0
   const {
     query: pageQuery,
     item,
     totalBytes: deviceBytes,
   } = await findTranscriptItemPage(
     { ...address, limit: 5 },
-    params => requestExecutor(control, 'runtime.tasks.transcript', params, timeoutMs),
+    async params => {
+      peakChunks = Math.max(peakChunks, ++pendingChunks)
+      try {
+        return await requestExecutor(control, 'runtime.tasks.transcript', params, timeoutMs)
+      } finally {
+        pendingChunks--
+      }
+    },
     'issue-large-history-tool',
     async transcript => {
       const prefix = 'wework-codex-timeline:'
@@ -277,6 +286,8 @@ export async function verifyIssueTranscriptTransfer({
   )
   assert.ok(snapshots.size > 0, 'Large history must exercise native continuation storage')
   assert.ok(deviceBytes > 980_000, 'History must exceed the legacy relay limit')
+  assert.equal(peakChunks, 2, 'Large device history must overlap exactly two chunk reads at peak')
+  assert.equal(pendingChunks, 0, 'A restored history page must not leave device reads in flight')
   assert.equal(item.block?.tool_output, OUTPUT, 'Device history must preserve the full tool output')
 
   const query = {

@@ -216,6 +216,7 @@ classify_path() {
   case "$path" in
     backend/app/services/runtime_continuation.py | \
       wework/e2e/desktop/modules/workbench-control-collaboration.mjs | \
+      wework/e2e/desktop/modules/workbench-control-settings.mjs | \
       executor/src/runtime_work/reader* | \
       executor/src/workbench_control/* | \
       executor/src/runtime_work/handler/control.rs | \
@@ -288,7 +289,7 @@ classify_path() {
       backend/tests/services/test_cloud_project* | \
       backend/tests/services/test_loop_item_assignment.py | \
       backend/tests/test_collaboration_permission_guard.py | \
-      backend/integration_checks/test_rust_collaboration_permissions_mysql.py | \
+      backend-rs/tests/integration/test_rust_collaboration_permissions_mysql.py | \
       packages/collaboration/src/project-manage/* | \
       packages/collaboration/src/CollaborationApp* | \
       packages/collaboration/src/http-api/createSharedWorkspaceHttpApi* | \

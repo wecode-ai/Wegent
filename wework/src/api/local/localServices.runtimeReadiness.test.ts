@@ -10,7 +10,11 @@ import {
   saveLocalModelConfig,
 } from '@/features/model-settings/localModelSettings'
 import { getLocalRuntimeSourceIdentity } from '@/lib/local-runtime-sidebar-identity'
+import { modelSelectionKey } from '@/lib/model-ui'
+import { controlSupervisor } from '@/features/workbench/controlSupervisor'
+import type { ProjectControlInput } from '@/features/workbench/projectSource'
 import { selectedModelExecutionFields } from '@/features/workbench/runtimeModelSelection'
+import type { UnifiedModel } from '@/types/api'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   createLocalAppServices,
@@ -52,6 +56,67 @@ describe('local transcript startup ordering', () => {
     expect(request).not.toHaveBeenCalled()
   })
 
+  test('direct supervisor control distinguishes same-name models on the same provider by runtime', async () => {
+    const request = vi.fn().mockResolvedValue({ accepted: true })
+    const claude: UnifiedModel = {
+      name: 'review',
+      type: 'runtime',
+      runtime: { family: 'claude_code', provider: 'shared' },
+    }
+    const codex: UnifiedModel = {
+      ...claude,
+      runtime: { family: 'codex', provider: 'shared' },
+      config: { weworkModelKind: 'codex-provider' },
+    }
+    const input = {
+      state: { devices: [{ device_id: status.deviceId, device_type: 'local', status: 'online' }] },
+      services: {
+        runtimeWorkApi: createRuntimeWorkApiFromIpc(request, async () => status.deviceId),
+        modelApi: { listModels: async () => ({ data: [codex, claude] }) },
+      },
+    } as unknown as ProjectControlInput
+    const binding = {
+      taskId: 'task',
+      runtime: 'codex',
+      threadId: 'thread',
+      sessionId: 'thread',
+      workspacePath: 'workspace',
+    }
+    const expiresAt = Date.now() + 60_000
+    const configure = (model: string) =>
+      controlSupervisor(
+        {
+          target: binding.taskId,
+          patch: {
+            binding,
+            runNow: false,
+            mode: 'suggest',
+            model,
+            instructions: null,
+            intervalSeconds: 60,
+          },
+        },
+        () => input,
+        async () => {},
+        expiresAt
+      )
+    await expect(configure(claude.name)).rejects.toThrow('Select one available supervisor model')
+    await expect(configure('["runtime","review","shared"]')).rejects.toThrow(
+      'Select one available supervisor model'
+    )
+    expect(request).not.toHaveBeenCalled()
+    await configure(modelSelectionKey(claude))
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      'runtime.tasks.supervisor.set',
+      expect.objectContaining({
+        mode: 'suggest',
+        expectedSupervisorTarget: { ...binding, expiresAt },
+        modelConfig: expect.objectContaining({ runtime: 'claude_code', model_id: claude.name }),
+      }),
+      status.deviceId
+    )
+  })
+
   test('configures a supervisor with a local API model without preparing Codex', async () => {
     const config = saveLocalModelConfig({
       id: 'supervisor-api',
@@ -73,6 +138,7 @@ describe('local transcript startup ordering', () => {
     const input = {
       address: { deviceId: status.deviceId, taskId: 'native-task', runtime: 'acp' },
       mode: 'suggest' as const,
+      triggerMode: 'manual' as const,
       modelSelection: { modelName: 'local-model:supervisor-api', modelType: 'runtime' as const },
       intervalSeconds: 30,
     }
@@ -81,6 +147,8 @@ describe('local transcript startup ordering', () => {
     expect(request).toHaveBeenCalledExactlyOnceWith(
       'runtime.tasks.supervisor.set',
       expect.objectContaining({
+        mode: 'v2_suggest',
+        triggerMode: 'manual',
         modelConfig: expect.objectContaining({
           model_id: 'review',
           wework_model_kind: 'model-interface',
@@ -113,7 +181,8 @@ describe('local transcript startup ordering', () => {
       providerInstanceId: 'agent',
       modelOptions: { providerInstanceId: 'agent', nativeModelId: 'review' },
       initialSupervisor: {
-        mode: input.mode,
+        mode: 'auto',
+        triggerMode: input.triggerMode,
         modelSelection: input.modelSelection,
         intervalSeconds: input.intervalSeconds,
       },
@@ -124,6 +193,8 @@ describe('local transcript startup ordering', () => {
         runtime: 'acp',
         providerInstanceId: 'agent',
         initialSupervisor: expect.objectContaining({
+          mode: 'v2_auto',
+          triggerMode: 'manual',
           modelSelection: input.modelSelection,
           modelConfig: expect.objectContaining({
             model_id: 'review',
@@ -587,6 +658,89 @@ describe('local transcript startup ordering', () => {
       expect.objectContaining({
         executionRequest: expect.objectContaining({
           model_config: expect.objectContaining({ model_id: row.nativeModelId }),
+        }),
+      })
+    )
+    expect(ensure).not.toHaveBeenCalled()
+  })
+
+  test('ACP continuation infers ACP runtime when an issue task address omits runtime', async () => {
+    const ensure = vi.fn().mockRejectedValue(new Error('Codex executable is unavailable'))
+    const request = vi.fn().mockResolvedValue({ accepted: true, taskId: 'issue-acp-task' })
+    const services = createLocalAppServices({
+      subscribe: vi.fn().mockResolvedValue(vi.fn()),
+      available: async () => status,
+      ensure,
+      request,
+    })
+    const modelSelection = {
+      modelName: 'acp:["antigravity","gemini-4-hydrogen"]',
+      modelType: 'runtime' as const,
+      options: {
+        providerInstanceId: 'antigravity',
+        nativeModelId: 'gemini-4-hydrogen',
+        reasoning: 'high',
+      },
+    }
+
+    await expect(
+      services.runtimeWorkApi!.sendRuntimeMessage({
+        address: {
+          deviceId: status.deviceId,
+          taskId: 'issue-acp-task',
+          workspacePath: '/test/workspace',
+          runtimeHandle: { modelSelection },
+        },
+        message: 'Continue the issue task',
+        modelId: modelSelection.modelName,
+        modelType: modelSelection.modelType,
+        modelOptions: modelSelection.options,
+      })
+    ).resolves.toMatchObject({ accepted: true })
+    expect(request).toHaveBeenCalledWith(
+      'runtime.tasks.send',
+      expect.objectContaining({
+        executionRequest: expect.objectContaining({
+          bot: [expect.objectContaining({ shell_type: 'Acp' })],
+          model_config: expect.objectContaining({ model_id: 'gemini-4-hydrogen' }),
+        }),
+      })
+    )
+    expect(ensure).not.toHaveBeenCalled()
+  })
+
+  test('ACP continuation infers ACP runtime solely from runtimeHandle.modelSelection when request model fields are omitted', async () => {
+    const ensure = vi.fn().mockRejectedValue(new Error('Codex executable is unavailable'))
+    const request = vi.fn().mockResolvedValue({ accepted: true, taskId: 'issue-acp-handle-only' })
+    const services = createLocalAppServices({
+      subscribe: vi.fn().mockResolvedValue(vi.fn()),
+      available: async () => status,
+      ensure,
+      request,
+    })
+
+    await expect(
+      services.runtimeWorkApi!.sendRuntimeMessage({
+        address: {
+          deviceId: status.deviceId,
+          taskId: 'issue-acp-handle-only',
+          workspacePath: '/test/workspace',
+          runtimeHandle: {
+            modelSelection: {
+              modelName: 'gemini-4-hydrogen',
+              modelType: 'runtime',
+              options: { providerInstanceId: 'antigravity' },
+            },
+          },
+        },
+        message: 'Continue using saved runtimeHandle modelSelection only',
+      })
+    ).resolves.toMatchObject({ accepted: true })
+    expect(request).toHaveBeenCalledWith(
+      'runtime.tasks.send',
+      expect.objectContaining({
+        executionRequest: expect.objectContaining({
+          bot: [expect.objectContaining({ shell_type: 'Acp' })],
         }),
       })
     )

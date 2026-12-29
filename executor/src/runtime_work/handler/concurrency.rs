@@ -484,7 +484,7 @@ impl QueuedTurns {
         }
     }
 
-    fn remove_by_seq(&mut self, seq: i64) -> Option<SpawnTurnRequest> {
+    pub(super) fn remove_by_seq(&mut self, seq: i64) -> Option<SpawnTurnRequest> {
         self.order.remove_by_seq(seq)?;
         let turn = self.turns.remove(&seq)?;
         self.unindex_turn(seq, &turn);
@@ -939,6 +939,7 @@ impl RuntimeTurnScheduler {
         let restored_remote_delegation = self.is_restored_remote_delegation(turn);
         if !restored_remote_delegation
             && !super::turns::StandInPermissionSource::has_account_scope(&turn.request)
+            && !super::turns::ci_requires_control_account(&turn.request)
         {
             return false;
         }
@@ -1200,6 +1201,13 @@ impl RuntimeTurnScheduler {
     }
 
     pub(super) fn peek_available_seqs(&self) -> Vec<i64> {
+        self.peek_available_seqs_where(|_, _| true)
+    }
+
+    pub(super) fn peek_available_seqs_where(
+        &self,
+        mut eligible: impl FnMut(i64, &SpawnTurnRequest) -> bool,
+    ) -> Vec<i64> {
         use std::cmp::Reverse;
         use std::collections::BinaryHeap;
         use std::ops::Bound::{Excluded, Unbounded};
@@ -1275,6 +1283,11 @@ impl RuntimeTurnScheduler {
                 }
                 continue;
             }
+            // A quarantined command keeps its place at the head of this task.
+            // Other tasks may use the slot, even with a concurrency limit of one.
+            if !eligible(seq, turn) {
+                continue;
+            }
             active_by_kind[kind] += 1;
             pending_tasks.insert(turn.local_task_id.clone());
             if let Some(bound) = bound_session {
@@ -1298,6 +1311,7 @@ impl RuntimeTurnScheduler {
         turns
     }
 
+    #[cfg(test)]
     pub(super) fn admit_seqs(&mut self, seqs: Vec<i64>) -> Vec<SpawnTurnRequest> {
         self.admit_seqs_with_seq(seqs)
             .into_iter()
@@ -1305,6 +1319,7 @@ impl RuntimeTurnScheduler {
             .collect()
     }
 
+    #[cfg(test)]
     pub(super) fn take_available(&mut self) -> Vec<SpawnTurnRequest> {
         let seqs = self.peek_available_seqs();
         if seqs.is_empty() {

@@ -1,5 +1,8 @@
 use super::*;
 
+// Workbench rows omit cloud_project_id. Match the column default with <=> to
+// seek the same index prefix on both nullable and empty-string schemas.
+
 // All entry points (including locked writes) use the same active binding.
 // Keep these as direct joins so FOR UPDATE/SHARE locks the underlying rows.
 pub(super) const ACTIVE: &str = include_str!("active.sql");

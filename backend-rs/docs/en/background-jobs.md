@@ -12,10 +12,12 @@ sidebar_position: 20
 | --- | --- | --- |
 | `SCHEDULED_TASKS_ENABLED` | `true` | Schedule all registered periodic and startup jobs |
 | `EMBEDDED_CELERY_ENABLED` | `true` | Run the native worker for all registered kinds |
-| `WEGENT_RS_RUNTIME_OBSERVATIONS_ENABLED` | `false` | Register both connection event collection and delivery jobs on standalone schedulers and workers |
+| `WEGENT_RS_RUNTIME_OBSERVATIONS_ENABLED` | `false` | Register both connection event collection and delivery jobs on selected schedulers and workers in standalone or embedded gateways |
 | `WEGENT_RS_JOBS_SHUTDOWN_GRACE_SECONDS` | `30` | Cooperative drain period after claims stop |
 
 Rust enables every registered kind subject to business settings. Disable both switches to stop the runtime. Rust does not consume Celery queues.
+
+Each process with scheduling enabled starts a scheduler only for shared or dedicated queues with registered schedules. Startup jobs are submitted directly. Workers claim delayed jobs when due. To count replicas, group startup logs from live processes by queue and role. The logged poll interval is a configured value. Check Redis metrics for the same period to measure actual rates.
 
 Python keeps knowledge jobs, including scheduled Code Wiki updates and recovery. Rust handles ordinary subscriptions and both robot jobs.
 
@@ -31,7 +33,7 @@ This table groups execution families. Exact kinds are defined by the public and 
 | --- | --- |
 | Subscriptions | Due scan, execution; verify Task/Workspace creation, history reuse, execution records, inbox and completion notifications |
 | Project automation | Due scan, incoming event, pending event, event subscription and managed execution; verify event/run deduplication, revoked permissions, collaboration groups and runtime continuation |
-| Robot queue | Five-second scans and start deadlines; verify reservations, revoked access cancellation, abandoned claims, stalled output, terminal and revision projections |
+| Robot queue | Five-second scans and start deadlines; verify reservations, revoked access cancellation, abandoned claims, stalled output, terminal and revision projections. After a sweep claims a cancellation, schedule retries by request age every 15 seconds for the first minute, every minute until five minutes, every five minutes until one hour, then hourly. Keep cancellation intent and capacity reserved until terminal confirmation. |
 | Video and async cards | Provider creation, durable polling, cancellation, upload, Socket.IO and two startup recovery passes; waiting does not consume the failure budget |
 | Plugin mirrors | Six-hour sync of explicitly enabled upstreams; verify HTTPS/ZIP safety, immutable versions, review, latest version and administrator delisting |
 | Public maintenance | `repository_update`, `executor_cleanup`, `device_heartbeat_monitor`, `device_registration_retention`; verify cache refresh, archive before deletion, existing Redis cursors and disconnected devices |

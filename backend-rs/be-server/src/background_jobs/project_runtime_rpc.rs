@@ -5,14 +5,20 @@
 //! for acknowledgement through the process-owned Socket.IO subscriber.
 
 use super::store::Node;
+use crate::config::AuthConfig;
+use crate::permissions::ResourceLookup;
+use crate::socketio_rpc::SocketIoRpc;
 use crate::{
     auth::UserRow,
     responses::create::{model_config, resolution, tokens},
-    state::AppState,
 };
 use anyhow::{Context, Result, bail};
+use brz_mysql::MysqlService;
 use brz_redis::Redis;
+use brz_redis::RedisService;
 use serde_json::{Value, json};
+use std::sync::Arc;
+use wegent_identity::runtime_model_auth::{DeviceExecution, DeviceModelBinding};
 
 /// Claim-time signing and later command verification must agree on whose
 /// identity the device is acting under, including a shared project runner.
@@ -31,14 +37,15 @@ pub(crate) fn dispatch_actor(
 const CONTINUATION_METHOD: &str = "runtime.tasks.send";
 
 pub(super) async fn prepare_continuation(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
     binding: &Node,
     device: &wegent_project_scheduler::ContinuationDevice,
     message: &str,
     selection: Option<&Value>,
 ) -> Result<Value> {
     let identity = &device.route;
-    let user: UserRow = state
+    let user: UserRow = lookup
         .mysql
         .fetch_one(
             crate::user_reader::USER_BY_ID_QUERY,
@@ -46,14 +53,20 @@ pub(super) async fn prepare_continuation(
         )
         .await?;
     let execution = direct_execution(
-        state,
-        &user,
-        &binding.task_id,
-        &identity.runtime_device_id,
-        message,
-        selection,
-        None,
-        false,
+        lookup,
+        auth_config,
+        DirectExecution {
+            user: &user,
+            task_id: &binding.task_id,
+            device_id: &identity.runtime_device_id,
+            message,
+            selection,
+            device_manager_execution_id: None,
+            project_group_execution: false,
+            offer: &Default::default(),
+            issue_run: None,
+            feedback_execution_id: None,
+        },
     )
     .await?;
     let mut payload = json!({"deviceId":binding.device_id,"localTaskId":binding.task_id,"message":message,"executionRequest":execution});
@@ -61,25 +74,27 @@ pub(super) async fn prepare_continuation(
         payload["modelSelection"] = selection.clone();
     }
     let payload = enforce_remote_runtime_proxy(
-        state,
+        lookup.mysql,
         binding.task_user_id,
         identity.device_type,
         CONTINUATION_METHOD,
         payload,
     )
     .await?;
-    confirm_destination(state, binding, device).await?;
+    confirm_destination(lookup.mysql, binding, device).await?;
     Ok(payload)
 }
 
 pub(super) async fn send_continuation(
-    state: &AppState,
+    redis: Option<&RedisService>,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
     binding: &Node,
     device: &wegent_project_scheduler::ContinuationDevice,
     payload: Value,
 ) -> Result<()> {
     let result = publish_on_route(
-        state,
+        redis,
+        socketio_rpc,
         binding.task_user_id,
         &device.route,
         CONTINUATION_METHOD,
@@ -101,7 +116,7 @@ pub(super) async fn send_continuation(
 // The binding and the transport must still identify the same installation
 // used for model selection, including when an App has taken a local alias.
 async fn confirm_destination(
-    state: &AppState,
+    mysql: &MysqlService,
     binding: &Node,
     expected: &wegent_project_scheduler::ContinuationDevice,
 ) -> Result<()> {
@@ -112,10 +127,9 @@ async fn confirm_destination(
     let current = if let Some(id) = devices::record_id_from_route(address)
         && devices::record_id_from_route(route) == Some(id)
     {
-        devices::resolve_owned_device_alias(&state.mysql, owner, address).await?
+        devices::resolve_owned_device_alias(mysql, owner, address).await?
     } else {
-        let rows: Vec<devices::DeviceKindRow> = state
-            .mysql
+        let rows: Vec<devices::DeviceKindRow> = mysql
             .fetch_all(devices::KINDS_DEVICE_QUERY, (owner,))
             .await?;
         let Some(bound) = devices::resolve_device_alias(&rows, address) else {
@@ -134,8 +148,11 @@ async fn confirm_destination(
     Ok(())
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(crate) async fn call(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
     user_id: i64,
     device_id: &str,
     method: &str,
@@ -145,20 +162,32 @@ pub(crate) async fn call(
     // `runtime_rpc_service.call` resolves the owned route (a MySQL Device
     // read) before consulting the online entry, and uses the resolved runtime
     // device id for the RPC address.
-    let route =
-        crate::device_identity::resolve_runtime_route_identity(&state.mysql, user_id, device_id)
-            .await
-            .map_err(|error| anyhow::anyhow!("Runtime route lookup failed: {error:?}"))?
-            .context(
-                "Device not found, access denied, or ambiguous historical identity; \
+    let route = crate::device_identity::resolve_runtime_route_identity(mysql, user_id, device_id)
+        .await
+        .map_err(|error| anyhow::anyhow!("Runtime route lookup failed: {error:?}"))?
+        .context(
+            "Device not found, access denied, or ambiguous historical identity; \
          select a specific device",
-            )?;
-    call_on_route(state, user_id, &route, method, payload, timeout).await
+        )?;
+    call_on_route(
+        mysql,
+        redis,
+        socketio_rpc,
+        user_id,
+        &route,
+        method,
+        payload,
+        timeout,
+    )
+    .await
 }
 
 /// The caller must resolve the exact device and its current authority before dispatch.
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(crate) async fn call_on_route(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
     user_id: i64,
     route: &crate::device_identity::RuntimeRouteIdentity,
     method: &str,
@@ -166,27 +195,36 @@ pub(crate) async fn call_on_route(
     timeout: std::time::Duration,
 ) -> Result<Value> {
     let payload =
-        enforce_remote_runtime_proxy(state, user_id, route.device_type, method, payload).await?;
-    publish_on_route(state, user_id, route, method, payload, timeout).await
+        enforce_remote_runtime_proxy(mysql, user_id, route.device_type, method, payload).await?;
+    publish_on_route(
+        redis,
+        socketio_rpc,
+        user_id,
+        route,
+        method,
+        payload,
+        timeout,
+    )
+    .await
 }
 
 // Both entry points already applied the proxy policy for this route. Do not
 // perform any further configuration lookups after the final authority check.
 async fn publish_on_route(
-    state: &AppState,
+    redis: Option<&RedisService>,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
     user_id: i64,
     route: &crate::device_identity::RuntimeRouteIdentity,
     method: &str,
     payload: Value,
     timeout: std::time::Duration,
 ) -> Result<Value> {
-    let rpc = state
-        .socketio_rpc
+    let rpc = socketio_rpc
         .as_ref()
         .context("Socket.IO RPC subscriber is unavailable")?;
     let mut guard = rpc.route_guard();
     let online = crate::device_online_state::read_online_state::<Value>(
-        state.redis.as_ref(),
+        redis,
         user_id,
         &route.runtime_device_id,
     )
@@ -206,9 +244,7 @@ async fn publish_on_route(
         socket,
         Some((socket, pending.id())),
     );
-    state
-        .redis
-        .as_ref()
+    redis
         .context("Redis is unavailable")?
         .publish(crate::socketio_emit::SOCKETIO_CHANNEL, message)
         .await?;
@@ -219,19 +255,34 @@ async fn publish_on_route(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct DirectExecution<'a> {
+    pub user: &'a UserRow,
+    pub task_id: &'a str,
+    pub device_id: &'a str,
+    pub message: &'a str,
+    pub selection: Option<&'a Value>,
+    pub device_manager_execution_id: Option<i64>,
+    pub project_group_execution: bool,
+    pub offer: &'a crate::loop_item_executions::agent_offer::AgentOffer,
+    pub issue_run: Option<wegent_identity::runtime_model_auth::IssueModelRun>,
+    pub feedback_execution_id: Option<i64>,
+}
+
 pub(crate) async fn direct_execution(
-    state: &AppState,
-    user: &UserRow,
-    task_id: &str,
-    device_id: &str,
-    message: &str,
-    selection: Option<&Value>,
-    device_manager_execution_id: Option<i64>,
-    project_group_execution: bool,
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    input: DirectExecution<'_>,
 ) -> Result<Value> {
-    direct_execution_with_offer(
-        state,
+    device_execution(lookup, auth_config, input, None).await
+}
+
+pub(crate) async fn device_execution(
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    input: DirectExecution<'_>,
+    device: Option<DeviceExecution>,
+) -> Result<Value> {
+    let DirectExecution {
         user,
         task_id,
         device_id,
@@ -239,27 +290,10 @@ pub(crate) async fn direct_execution(
         selection,
         device_manager_execution_id,
         project_group_execution,
-        &Default::default(),
-        None,
-        None,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn direct_execution_with_offer(
-    state: &AppState,
-    user: &UserRow,
-    task_id: &str,
-    device_id: &str,
-    message: &str,
-    selection: Option<&Value>,
-    device_manager_execution_id: Option<i64>,
-    project_group_execution: bool,
-    offer: &crate::loop_item_executions::agent_offer::AgentOffer,
-    issue_run: Option<wegent_identity::runtime_model_auth::IssueModelRun>,
-    feedback_execution_id: Option<i64>,
-) -> Result<Value> {
+        offer,
+        issue_run,
+        feedback_execution_id,
+    } = input;
     // A project device offer does not authorize sharing the assigner's
     // personal session, skill identity or unrestricted model token.
     let scoped_credentials = issue_run.is_some()
@@ -278,7 +312,7 @@ pub(crate) async fn direct_execution_with_offer(
         claims["feedback_execution"] =
             json!({"execution_id":id,"device_id":device_id,"task_id":task_id});
     }
-    let auth = tokens::sign(&state.auth, &claims, "the task token")
+    let auth = tokens::sign(auth_config, &claims, "the task token")
         .map_err(|error| anyhow::anyhow!("Task identity creation failed: {error:?}"))?;
     let skill = if scoped_credentials {
         String::new()
@@ -288,17 +322,19 @@ pub(crate) async fn direct_execution_with_offer(
             .and_then(|value| value.parse::<i64>().ok())
             .unwrap_or(14_400);
         sign(
-            state,
+            auth_config,
             &json!({"type":"skill_identity","user_id":user.id,"user_name":user.user_name,"runtime_type":"executor","runtime_name":format!("wework-runtime-{task_id}"),"iat":now,"exp":now+ttl*60}),
         )?
     };
     let config = runtime_model_config(
-        state,
+        lookup,
+        auth_config,
         user,
         selection.unwrap_or(&Value::Null),
         scoped_credentials,
         offer.model.as_ref(),
         issue_run,
+        device,
     )
     .await?;
     let generated =
@@ -321,8 +357,8 @@ pub(crate) async fn direct_execution_with_offer(
     )
 }
 
-pub(crate) fn sign(state: &AppState, claims: &Value) -> Result<String> {
-    let algorithm = match state.auth.algorithm.as_str() {
+pub(crate) fn sign(auth_config: &AuthConfig, claims: &Value) -> Result<String> {
+    let algorithm = match auth_config.algorithm.as_str() {
         "HS384" => jsonwebtoken::Algorithm::HS384,
         "HS512" => jsonwebtoken::Algorithm::HS512,
         _ => jsonwebtoken::Algorithm::HS256,
@@ -330,7 +366,7 @@ pub(crate) fn sign(state: &AppState, claims: &Value) -> Result<String> {
     Ok(jsonwebtoken::encode(
         &jsonwebtoken::Header::new(algorithm),
         claims,
-        &jsonwebtoken::EncodingKey::from_secret(state.auth.jwt_key.as_bytes()),
+        &jsonwebtoken::EncodingKey::from_secret(auth_config.jwt_key.as_bytes()),
     )?)
 }
 
@@ -345,13 +381,16 @@ impl std::fmt::Display for IncompleteCloudModelIdentity {
 
 impl std::error::Error for IncompleteCloudModelIdentity {}
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn runtime_model_config(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
     user: &UserRow,
     selection: &Value,
     scoped_credentials: bool,
     offer: Option<&crate::loop_item_executions::agent_offer::ModelOffer>,
     issue_run: Option<wegent_identity::runtime_model_auth::IssueModelRun>,
+    device: Option<DeviceExecution>,
 ) -> Result<Value> {
     let model = selection["modelName"].as_str().unwrap_or("");
     let kind = selection["modelType"].as_str();
@@ -368,7 +407,7 @@ pub(crate) async fn runtime_model_config(
         {
             bail!("Agent model identity mismatch")
         }
-        model_owner = state
+        model_owner = lookup
             .mysql
             .fetch_one(crate::user_reader::USER_BY_ID_QUERY, (grant.grantor,))
             .await?;
@@ -395,7 +434,7 @@ pub(crate) async fn runtime_model_config(
             .ok_or(IncompleteCloudModelIdentity)?;
         let preferred = "openai-responses";
         let (config, spec, model_kind_id) = crate::llm_proxy::resolve_model_config_with_spec(
-            &state.llm_model_lookup(),
+            &lookup,
             user,
             model,
             kind.unwrap(),
@@ -422,21 +461,36 @@ pub(crate) async fn runtime_model_config(
             }
             crate::llm_proxy::model_config::Protocol::AnthropicMessages => "anthropic-messages",
         };
-        let base = wegent_attachment_links::public_base_url();
+        let base = wegent_backend_config::public_base_url();
         if base.trim().is_empty() {
             bail!("Cloud model gateway is not configured");
         }
-        let mut claims = json!({"sub":user.user_name,"user_id":user.id,"exp":chrono::Utc::now().timestamp()+30*60});
-        if scoped_credentials {
-            claims["model_kind_id"] = json!(model_kind_id);
-            if let Some(run) = issue_run {
-                claims["issue_model_run"] = json!(run);
-            } else if let Some(grant) = offer {
-                claims["project_model_grant"] = json!(grant.grant);
+        let access = if let Some(execution) = device {
+            let binding = DeviceModelBinding {
+                execution,
+                model_kind_id,
+                model_user_id: user.id,
+                model_user_name: user.user_name.clone(),
+                project_model_grant: offer.map(|grant| grant.grant),
+            };
+            let proof = sign(auth_config, &serde_json::to_value(binding)?)?;
+            format!(
+                "{}{proof}",
+                wegent_protocol::collaboration::DEVICE_MODEL_BINDING_PREFIX
+            )
+        } else {
+            let mut claims = json!({"sub":user.user_name,"user_id":user.id,"exp":chrono::Utc::now().timestamp()+30*60});
+            if scoped_credentials {
+                claims["model_kind_id"] = json!(model_kind_id);
+                if let Some(run) = issue_run {
+                    claims["issue_model_run"] = json!(run);
+                } else if let Some(grant) = offer {
+                    claims["project_model_grant"] = json!(grant.grant);
+                }
+                claims["scope"] = json!(wegent_identity::runtime_model_auth::MODEL_INFERENCE_SCOPE);
             }
-            claims["scope"] = json!(wegent_identity::runtime_model_auth::MODEL_INFERENCE_SCOPE);
-        }
-        let access = sign(state, &claims)?;
+            sign(auth_config, &claims)?
+        };
         let mut result = json!({"model":"openai","model_id":model,"api_format":"responses","protocol":"openai-responses","upstream_api_format":format,"codex_catalog_model_id":"wework-gpt-5.6-sol","base_url":format!("{}/api/runtime-work/llm-responses-proxy",base.trim_end_matches('/')),"api_key":access,"default_headers":{"X-Wegent-Model-Type":kind,"X-Wegent-Model-Namespace":namespace,"X-Wegent-Model-User-Id":owner.to_string(),"X-Wegent-Upstream-Header-wecode-executor":"codex","X-Wegent-Upstream-Header-wecode-source":"wegent-agent"},"runtime_config":{"codex":{"use_user_config":false,"configured":true}},"wework_model_kind":"cloud","tool_profile":"function","codex_responses_compat_proxy":true,"native_tool_search":false,"native_namespace_tools":false});
         if selected_interface {
             result["wework_model_interface"] = json!(preferred);
@@ -447,9 +501,9 @@ pub(crate) async fn runtime_model_config(
     }
     let mut result = json!({"model":"openai","model_id":if model=="codex-gpt-5.5"{"gpt-5.5"}else{model},"api_format":"responses","protocol":"openai-responses"});
     if let Some(resolved) = resolution::resolve_model_for_bot(
-        &state.mysql,
-        &state.entity_resolvers,
-        state.redis.as_ref(),
+        lookup.mysql,
+        lookup.entity_resolvers,
+        lookup.redis,
         i64::from(user.id),
         model,
     )
@@ -527,7 +581,7 @@ const RUNTIME_MODEL_CONFIG_METHODS: [&str; 8] = [
 /// `model_config` in the payload with the resulting proxy policy. Methods
 /// without a model config (for example `runtime.tasks.get`) are untouched.
 async fn enforce_remote_runtime_proxy(
-    state: &AppState,
+    mysql: &MysqlService,
     user_id: i64,
     device_type: crate::device_identity::DeviceType,
     method: &str,
@@ -541,7 +595,7 @@ async fn enforce_remote_runtime_proxy(
     {
         return Ok(payload);
     }
-    let proxy_url = crate::users_runtime_configs::proxy_url_for_execution(&state.mysql, user_id)
+    let proxy_url = crate::users_runtime_configs::proxy_url_for_execution(mysql, user_id)
         .await
         .map_err(|error| {
             anyhow::anyhow!("Failed to resolve cloud device proxy configuration: {error:?}")

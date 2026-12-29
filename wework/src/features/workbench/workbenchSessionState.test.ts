@@ -1,3 +1,4 @@
+import { createProjectSource, type ProjectControlInput } from './projectSource'
 import { expect, test, vi } from 'vitest'
 import { performance as diagnosticsPerformance } from 'node:perf_hooks'
 import { LOCAL_USER } from '@/api/local/localSession'
@@ -97,6 +98,34 @@ test('isolates point snapshot and supervisor updates from unrelated task lifecyc
 
   expect(session.getSnapshot().state.runtimeWork?.chats[0].tasks[0].supervisor).toBeNull()
   expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+  session.setLifecycleEnabled(false)
+  session.setLifecycleEnabled(true)
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+
+  session.setLifecycleEnabled(false)
+  session.dispatch({ type: 'runtime_work_refreshed', runtimeWork: inventory! })
+  store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'Updated elsewhere' })
+  session.dispatch({ type: 'runtime_work_refreshed', runtimeWork: inventory! })
+  session.setLifecycleEnabled(true)
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Updated elsewhere')
+
+  session.dispatch({ type: 'runtime_work_load_started' })
+  session.setLifecycleEnabled(false)
+  store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'During read' })
+  session.dispatch({ type: 'runtime_work_refreshed', runtimeWork: inventory! })
+  expect(session.setLifecycleEnabled(true)).toBe(true)
+  expect(store.getTask(otherAddress)?.task?.title).toBe('During read')
+  session.dispatch({
+    type: 'runtime_work_refreshed',
+    runtimeWork: inventory!,
+    projectionOnly: true,
+  })
+  expect(store.getTask(otherAddress)?.task?.title).toBe('During read')
+
+  session.dispatch({ type: 'runtime_work_load_started' })
+  session.setLifecycleEnabled(false)
+  store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'Before return' })
+  expect(session.setLifecycleEnabled(true)).toBe(true)
   session.dispose()
 })
 
@@ -401,4 +430,38 @@ test('inactive or unhydrated workbench tabs preserve shared change-request obser
     primaryObservations.suspend()
     secondaryObservations.suspend()
   }
+})
+
+test('creation discovery can use the local device while project inventory is unavailable', async () => {
+  const source = createProjectSource('local')
+  const expiresAt = Date.now() + 59000
+  const state = {
+    devices: [{ device_id: 'local', device_type: 'local', status: 'online' }],
+    runtimeWork: null,
+  }
+  const input = { state } as unknown as ProjectControlInput
+  source.attach(input)
+  await source.prepare(expiresAt, false)
+  let ready = false
+  const edit = source.prepare(expiresAt, true).then(() => {
+    ready = true
+  })
+  await Promise.resolve()
+  expect(ready).toBe(false)
+  source.attach({
+    ...input,
+    state: { ...input.state, runtimeWork: { projects: [] } as RuntimeWorkListResponse },
+  })
+  await edit
+  expect(ready).toBe(true)
+})
+
+test('project archive approval belongs to one owner session and expires with the original request', () => {
+  const source = createProjectSource('owner')
+  const ticket = source.approveArchive(Date.now() + 59000)
+  expect(() => createProjectSource('owner').consumeArchive(ticket)).toThrow()
+  source.consumeArchive(ticket)
+  expect(() => source.consumeArchive(ticket)).toThrow()
+  const expired = source.approveArchive(Date.now() - 1)
+  expect(() => source.consumeArchive(expired)).toThrow()
 })

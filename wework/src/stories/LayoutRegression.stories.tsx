@@ -74,10 +74,7 @@ export const NavigationAndLongNotice: Story = {
           className="flex min-h-screen bg-background text-text-primary"
           data-testid="catalog-content-layout"
         >
-          <aside
-            className="w-60 shrink-0 space-y-1 bg-muted p-3"
-            data-testid="catalog-layout-sidebar"
-          >
+          <aside className="w-60 shrink-0 bg-muted px-1 py-3" data-testid="catalog-layout-sidebar">
             <DesktopSidebarNavItem
               icon={Plus}
               label="新建任务"
@@ -96,16 +93,18 @@ export const NavigationAndLongNotice: Story = {
               testId="catalog-layout-scheduled"
               onClick={() => setOpened('scheduled')}
             />
-            <DesktopSidebarSectionHeader
-              title="项目空间"
-              expanded={expanded}
-              hasContent
-              onToggle={() => setExpanded(previous => !previous)}
-              toggleTestId="catalog-layout-section"
-              iconTestId="catalog-layout-section-icon"
-            >
-              {null}
-            </DesktopSidebarSectionHeader>
+            <section className="mt-6">
+              <DesktopSidebarSectionHeader
+                title="项目空间"
+                expanded={expanded}
+                hasContent
+                onToggle={() => setExpanded(previous => !previous)}
+                toggleTestId="catalog-layout-section"
+                iconTestId="catalog-layout-section-icon"
+              >
+                {null}
+              </DesktopSidebarSectionHeader>
+            </section>
           </aside>
           <main className="min-w-0 flex-1 p-6">
             <p>导航保留左对齐与紧凑行高；通知的标题、时间和问题保持各自的内容布局。</p>

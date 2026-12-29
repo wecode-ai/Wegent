@@ -1,5 +1,6 @@
 //! The Issue parent retains the authority established by a verified dispatch.
 //! An individual direct assignment carries its own immutable membership.
+use super::super::stand_in_execution::{assignment_wake_command, latest_issue_assignment};
 use super::super::stand_in_proposal_continuations::ISSUE_COORDINATION_COMMAND;
 use super::*;
 
@@ -54,6 +55,29 @@ pub(super) fn trusted_issue_dispatch(actor: &RuntimeTaskLink, caller: Option<&st
     })
 }
 
+// An assignment may authorize coordination without authorizing a new repository.
+// A direct owner message has its own stamped command, even on an older Issue.
+pub(super) fn trusted_ci_dispatch(
+    actor: &RuntimeTaskLink,
+    caller: Option<&str>,
+    issue: &Value,
+) -> bool {
+    if !trusted_issue_dispatch(actor, caller) {
+        return false;
+    }
+    let origin = &actor.runtime_handle["origin"];
+    let request = &actor.runtime_handle["executionRequest"];
+    let wake = assignment_wake_command(&actor.local_task_id, &origin["humanAssignmentId"]);
+    if caller != Some(&wake) || origin["trigger"] == "manual" {
+        return request.get("standInAutomatic").is_none() && request["source"]["source"] != "im";
+    }
+    origin["trigger"] == "assignment"
+        && origin["assignedByOwner"] == true
+        && latest_issue_assignment(issue).is_some_and(|last| {
+            last["by_user_id"].is_i64() && last["by_user_id"] == origin["userId"]
+        })
+}
+
 pub(super) fn trusted_task_grant(
     actor: &RuntimeTaskLink,
     caller: Option<&str>,
@@ -68,10 +92,7 @@ pub(super) fn trusted_task_grant(
 }
 
 pub(super) fn latest_assignment_start(issue: &Value) -> Option<&str> {
-    issue["assignment_history"]
-        .as_array()
-        .or_else(|| issue["metadata"]["assignment_history"].as_array())
-        .and_then(|history| history.last())
+    latest_issue_assignment(issue)
         .and_then(|last| last["at"].as_str())
         .or_else(|| issue["metadata"]["assigned_at"].as_str())
 }

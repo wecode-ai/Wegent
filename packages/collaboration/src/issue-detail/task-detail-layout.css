@@ -3027,6 +3027,10 @@
   position: static;
 }
 
+.task-detail-comment-reply-context {
+  background: rgb(var(--color-bg-base));
+}
+
 @media (max-height: 600px) and (pointer: fine) {
   .task-detail-workspace-panel .task-detail-new-comment[data-workflow='true'] {
     padding: 6px 10px;

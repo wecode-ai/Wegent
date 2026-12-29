@@ -3,9 +3,10 @@ import { Button as ControlButton } from '../markdown/Button'
 // SPDX-License-Identifier: Apache-2.0
 
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { SquarePen, AlertTriangle, CircleCheck, Search, ChevronRight } from 'lucide-react'
 import { createCollaborationTranslator, type CollaborationLocale } from '../i18n'
+import { projectDirectory } from '../projectDirectory'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationProject, CollaborationWorkspace } from '../types'
 import type { ComposerInputHandle } from '../composer'
@@ -17,10 +18,9 @@ import type { CollaborationPlatformHostAdapter } from './types'
 import { createPersonalIssueTranslator } from './personalIssueMessages'
 import type { PlatformMessages } from './platformMessages'
 
-const subscribeLocalDraft = () => () => {}
-
 export function IssueHomeLauncher({
   draft,
+  onDraftProjectChange,
   messages,
   projects,
   workspaces,
@@ -37,6 +37,7 @@ export function IssueHomeLauncher({
   onTaskCreated,
 }: {
   draft?: CollaborationPlatformHostAdapter['issueHomeDraft']
+  onDraftProjectChange?(id: string | null): void
   currentUserId?: number
   embedded?: boolean
   onTaskCreated?: NonNullable<
@@ -63,14 +64,14 @@ export function IssueHomeLauncher({
   const [localContent, setLocalContent] = useState('')
   const readContent = () => draft?.value ?? localContent
   const content = useSyncExternalStore(
-    draft?.subscribe ?? subscribeLocalDraft,
+    draft?.subscribe ?? subscribeIdleResource,
     readContent,
     readContent
   )
   const contentRevision = draft?.getRevision()
   const setContent = draft?.onChange ?? setLocalContent
   const composerRef = useRef<ComposerInputHandle>(null)
-  const selectedProject = projects.find(project => project.id === selectedProjectId)
+  const selectedProject = projectDirectory.byId(projects).get(selectedProjectId)
   const translate = useMemo(() => createCollaborationTranslator(locale), [locale])
   const personalTranslate = useMemo(() => createPersonalIssueTranslator(locale), [locale])
   const environmentReadiness = useProjectExecutionEnvironmentReadiness({
@@ -94,7 +95,7 @@ export function IssueHomeLauncher({
     [api, selectedProjectId]
   )
   const participantSnapshot = useSyncExternalStore(
-    participants.subscribe,
+    selectedProject ? participants.subscribe : subscribeIdleResource,
     participants.getSnapshot,
     participants.getSnapshot
   )
@@ -105,7 +106,7 @@ export function IssueHomeLauncher({
       }),
     [api, selectedProjectId]
   )
-  const needsIssueReferences = content.includes('#')
+  const needsIssueReferences = Boolean(selectedProject) && content.includes('#')
   const subscribeReferences = useCallback(
     (listener: () => void) => (needsIssueReferences ? references.subscribe(listener) : () => {}),
     [needsIssueReferences, references]
@@ -150,7 +151,9 @@ export function IssueHomeLauncher({
 
   const composer = (
     <IssueHomeComposer
-      renderTaskComposer={renderTaskComposer}
+      renderTaskComposer={
+        renderTaskComposer && (props => renderTaskComposer({ ...props, onTaskCreated }))
+      }
       browserHome={
         embedded && !renderTaskComposer && onTaskCreated
           ? { api, onTaskCreated, translate: personalTranslate }
@@ -159,6 +162,7 @@ export function IssueHomeLauncher({
       currentUserId={currentUserId}
       ref={composerRef}
       value={content}
+      onDraftProjectChange={onDraftProjectChange}
       onChange={value => {
         if (!value && draft && draft.getRevision() !== contentRevision) return
         setContent(value)
@@ -177,7 +181,11 @@ export function IssueHomeLauncher({
       placeholder={messages.issueHomePlaceholder}
       projectLabel={messages.issueHomeProject}
       memberLabel={messages.members}
-      error={memberError ?? issueReferenceError}
+      error={
+        selectedProject
+          ? (memberError ?? issueReferenceError)
+          : messages.issueHomeProjectUnavailable
+      }
       environmentNotice={
         selectedProject ? (
           <IssueExecutionEnvironmentNotice

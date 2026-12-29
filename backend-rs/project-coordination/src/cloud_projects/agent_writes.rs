@@ -60,6 +60,17 @@ async fn create_project_chat_agent(
     write(state, &mysql, project_id, None, principal, body).await
 }
 
+#[brz_http_server::post("/api/v1/projects/:project_id/chat-agents",group=project_coordination)]
+async fn create_project_chat_agent_alias(
+    #[inject(state)] state: &Arc<ProjectState>,
+    #[inject(mysql)] mysql: RequestMysql<'_>,
+    project_id: &str,
+    #[auth] principal: TransactionSessionUser,
+    body: Value,
+) -> Result<Response, FastApiError> {
+    create_project_chat_agent(state, mysql, project_id, principal, body).await
+}
+
 #[brz_http_server::patch("/api/v1/cloud-projects/:project_id/chat-agents/:agent_id",group=project_coordination)]
 async fn update_project_chat_agent(
     #[inject(state)] state: &Arc<ProjectState>,
@@ -70,6 +81,18 @@ async fn update_project_chat_agent(
     body: Value,
 ) -> Result<Response, FastApiError> {
     write(state, &mysql, project_id, Some(agent_id), principal, body).await
+}
+
+#[brz_http_server::patch("/api/v1/projects/:project_id/chat-agents/:agent_id",group=project_coordination)]
+async fn update_project_chat_agent_alias(
+    #[inject(state)] state: &Arc<ProjectState>,
+    #[inject(mysql)] mysql: RequestMysql<'_>,
+    project_id: &str,
+    agent_id: &str,
+    #[auth] principal: TransactionSessionUser,
+    body: Value,
+) -> Result<Response, FastApiError> {
+    update_project_chat_agent(state, mysql, project_id, agent_id, principal, body).await
 }
 
 struct Scope<'a> {

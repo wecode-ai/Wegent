@@ -103,18 +103,82 @@ struct CodexNavigationCursor {
     descending_offset: usize,
 }
 
+pub(crate) fn codex_error_is_archived_thread(error: &str, thread_id: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    let thread = thread_id.to_ascii_lowercase();
+    error.contains("is archived") && (thread.is_empty() || error.contains(&thread))
+}
+
+fn is_rollout_cursor(cursor: &str) -> bool {
+    super::codex_rollout_page::is_cursor(cursor) || cursor.starts_with(ROLLOUT_CURSOR_PREFIX)
+}
+
+async fn try_load_rollout_transcript(
+    thread: &Value,
+    request: &CodexTranscriptRequest<'_>,
+    require_complete: bool,
+) -> Result<Option<CodexTranscriptPage>, CodexTranscriptError> {
+    let has_item_cursor = request
+        .cursor
+        .is_some_and(super::codex_rollout_page::is_cursor);
+    if has_item_cursor
+        || (request.bounded_items && !request.full_content && request.cursor.is_none())
+    {
+        if let Some(page) = super::codex_rollout_page::load(
+            thread.clone(),
+            request.cursor.map(ToOwned::to_owned),
+            request.direction,
+            require_complete,
+        )
+        .await?
+        {
+            return Ok(Some(page));
+        }
+        if has_item_cursor {
+            return Ok(None);
+        }
+    }
+    load_rollout_transcript_page(thread, request).await
+}
+
 pub(crate) async fn load_codex_transcript(
     client: &CodexAppServerClient,
     request: CodexTranscriptRequest<'_>,
 ) -> Result<CodexTranscriptPage, CodexTranscriptError> {
-    let metadata_response = read_codex_thread_metadata(client, request.thread_id).await?;
-    let mut thread = metadata_response
-        .get("thread")
-        .cloned()
-        .ok_or_else(|| "thread/read returned a response without thread".to_owned())?;
-    if !thread.is_object() {
-        return Err("thread/read returned a non-object thread".into());
+    let thread = transcript_metadata(client, request.thread_id).await?;
+    load_from_metadata(client, request, thread, None).await
+}
+
+pub(super) async fn transcript_metadata(
+    client: &CodexAppServerClient,
+    thread_id: &str,
+) -> Result<Value, CodexTranscriptError> {
+    let mut response = read_codex_thread_metadata(client, thread_id).await?;
+    let mut thread = response["thread"].take();
+    let object = thread
+        .as_object_mut()
+        .ok_or("thread/read returned a non-object thread")?;
+    object.remove("turns");
+    Ok(thread)
+}
+
+pub(super) fn history_next_cursor(page: &Value, exporting: bool) -> Result<Option<String>, String> {
+    if !exporting {
+        return Ok(string_field(page, "nextCursor"));
     }
+    match page.get("nextCursor") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(cursor)) if !cursor.trim().is_empty() => Ok(Some(cursor.clone())),
+        _ => Err("Invalid Codex history cursor".into()),
+    }
+}
+
+pub(super) async fn load_from_metadata(
+    client: &CodexAppServerClient,
+    request: CodexTranscriptRequest<'_>,
+    mut thread: Value,
+    timeline_metadata: Option<&mut Option<super::codex_timeline::ExportMetadata>>,
+) -> Result<CodexTranscriptPage, CodexTranscriptError> {
     if let Some(cursor) = request
         .cursor
         .map(super::codex_legacy_search::parse_legacy_context_cursor)
@@ -192,41 +256,42 @@ pub(crate) async fn load_codex_transcript(
         .await
         .map_err(Into::into);
     }
-    if request.prefer_rollout_history {
-        if request.bounded_items
-            && !request.full_content
-            && request
-                .cursor
-                .is_none_or(super::codex_rollout_page::is_cursor)
+    let require_complete = timeline_metadata.is_some();
+    let has_rollout_cursor = request.cursor.is_some_and(is_rollout_cursor);
+    if request.prefer_rollout_history || has_rollout_cursor {
+        if let Some(page) = try_load_rollout_transcript(&thread, &request, require_complete).await?
         {
-            if let Some(page) = super::codex_rollout_page::load(
-                thread.clone(),
-                request.cursor.map(ToOwned::to_owned),
-                request.direction,
-            )
-            .await?
-            {
-                return Ok(page);
-            }
-        }
-        if let Some(page) = load_rollout_transcript_page(&thread, &request).await? {
             return Ok(page);
         }
-    }
-    if thread_uses_paginated_history(&thread) {
+        if has_rollout_cursor {
+            return Err("Invalid or unavailable canonical rollout history for cursor".into());
+        }
+    } else if thread_uses_paginated_history(&thread) {
         if request.direction != CodexTranscriptDirection::Descending {
             return Err("Native timeline history only supports backwards pagination".into());
         }
-        return super::codex_timeline::load_timeline_page(
+        match super::codex_timeline::load_timeline_snapshot(
             client,
-            thread,
+            thread.clone(),
             request.thread_id,
             request.cursor,
             request.limit,
             request.full_content,
             request.bounded_items,
+            timeline_metadata,
         )
-        .await;
+        .await
+        {
+            Ok(page) => return Ok(page),
+            Err(error) if codex_error_is_archived_thread(&error.0.message, request.thread_id) => {
+                if let Some(page) =
+                    try_load_rollout_transcript(&thread, &request, require_complete).await?
+                {
+                    return Ok(page);
+                }
+            }
+            Err(error) => return Err(error),
+        }
     }
     let navigation_cursor = request
         .cursor
@@ -251,7 +316,7 @@ pub(crate) async fn load_codex_transcript(
     }
 
     loop {
-        let page = load_turn_page(
+        let mut page = load_turn_page(
             client,
             request.thread_id,
             cursor.as_deref(),
@@ -264,13 +329,12 @@ pub(crate) async fn load_codex_transcript(
             backwards_cursor = string_field(&page, "backwardsCursor");
         }
         let page_turns = page
-            .get("data")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        turns.extend(page_turns);
+            .get_mut("data")
+            .and_then(Value::as_array_mut)
+            .ok_or("thread/turns/list returned no data")?;
+        turns.append(page_turns);
 
-        let next_cursor = string_field(&page, "nextCursor");
+        let next_cursor = history_next_cursor(&page, require_complete)?;
         if !request.full_content || next_cursor.is_none() {
             if request.direction == CodexTranscriptDirection::Descending {
                 turns.reverse();
@@ -341,6 +405,35 @@ fn codex_thread_metadata_is_pending(error: &str) -> bool {
         && normalized.contains("is empty")
 }
 
+async fn try_load_rollout_navigation(
+    thread: &Value,
+) -> Result<Option<CodexTranscriptNavigation>, String> {
+    let Some(path) = string_field(thread, "path") else {
+        return Ok(None);
+    };
+    let Some(rollout) = read_rollout_transcript(path, false)
+        .await
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(None);
+    };
+    let turns = rollout.turns;
+    let mut navigation_turns = Vec::with_capacity(turns.len());
+    for (index, turn) in turns.into_iter().enumerate() {
+        let turn_id = string_field(&turn, "id")
+            .ok_or_else(|| "canonical Codex rollout returned a turn without id".to_owned())?;
+        navigation_turns.push(navigation_turn(
+            &turn,
+            turn_id,
+            Some(rollout_cursor(index + 1)),
+        ));
+    }
+    Ok(Some(CodexTranscriptNavigation {
+        turns: navigation_turns,
+        complete: true,
+    }))
+}
+
 pub(crate) async fn load_codex_transcript_navigation(
     client: &CodexAppServerClient,
     thread: &Value,
@@ -348,28 +441,8 @@ pub(crate) async fn load_codex_transcript_navigation(
     prefer_rollout_history: bool,
 ) -> Result<CodexTranscriptNavigation, String> {
     if prefer_rollout_history {
-        if let Some(path) = string_field(thread, "path") {
-            if let Some(rollout) = read_rollout_transcript(path, false)
-                .await
-                .map_err(|error| error.to_string())?
-            {
-                let turns = rollout.turns;
-                let mut navigation_turns = Vec::with_capacity(turns.len());
-                for (index, turn) in turns.into_iter().enumerate() {
-                    let turn_id = string_field(&turn, "id").ok_or_else(|| {
-                        "canonical Codex rollout returned a turn without id".to_owned()
-                    })?;
-                    navigation_turns.push(navigation_turn(
-                        &turn,
-                        turn_id,
-                        Some(rollout_cursor(index + 1)),
-                    ));
-                }
-                return Ok(CodexTranscriptNavigation {
-                    turns: navigation_turns,
-                    complete: true,
-                });
-            }
+        if let Some(navigation) = try_load_rollout_navigation(thread).await? {
+            return Ok(navigation);
         }
     }
 
@@ -377,7 +450,7 @@ pub(crate) async fn load_codex_transcript_navigation(
     let mut turns = Vec::new();
     let mut seen_cursors = HashSet::new();
     for _ in 0..CODEX_NAVIGATION_MAX_PAGES {
-        let page = request_codex_turn_page(
+        let page = match request_codex_turn_page(
             client,
             json!({
                 "threadId": thread_id,
@@ -387,7 +460,17 @@ pub(crate) async fn load_codex_transcript_navigation(
                 "itemsView": "summary",
             }),
         )
-        .await?;
+        .await
+        {
+            Ok(page) => page,
+            Err(error) if cursor.is_none() && codex_error_is_archived_thread(&error, thread_id) => {
+                if let Some(navigation) = try_load_rollout_navigation(thread).await? {
+                    return Ok(navigation);
+                }
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
         let page_backwards_cursor = string_field(&page, "backwardsCursor");
         let page_turns = page
             .get("data")
@@ -806,7 +889,7 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        codex_thread_metadata_is_pending, codex_turn_history_is_pending,
+        codex_thread_metadata_is_pending, codex_turn_history_is_pending, history_next_cursor,
         load_rollout_transcript_page, rollout_turns, CodexTranscriptDirection,
         CodexTranscriptRequest,
     };
@@ -832,6 +915,23 @@ mod tests {
         let error = super::CodexTranscriptError::from(error);
         assert_eq!(error.0.code, "request_cancelled");
         assert_eq!(checkpoints.get(), 2);
+    }
+
+    #[test]
+    fn export_distinguishes_invalid_cursor_from_the_last_page() {
+        for value in [json!(42), json!(" "), json!([])] {
+            assert!(history_next_cursor(&json!({"nextCursor":value}), true).is_err());
+        }
+        assert_eq!(
+            history_next_cursor(&json!({"nextCursor":null}), true).unwrap(),
+            None
+        );
+        assert_eq!(
+            history_next_cursor(&json!({"nextCursor":"opaque"}), true)
+                .unwrap()
+                .as_deref(),
+            Some("opaque")
+        );
     }
 
     #[test]

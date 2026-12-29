@@ -1,10 +1,13 @@
 //! Every connected identity receives source messages under its saved session policy.
+mod connector_watch;
+
 use super::stand_in::settings_error;
 use super::*;
 use crate::runtime_work::connection_host::{assistant_scope, call_scoped, is_temporary_provider};
 use crate::task_runtime::personal_stand_in::{
     requires_dingtalk_delegation, source_collection_namespace, source_provider,
     stand_in_collection_connection, stand_in_connection, stand_in_identities,
+    CONNECTOR_MARKET_PROVIDER,
 };
 use crate::task_runtime::stand_in_projection::project_visible_work;
 
@@ -19,6 +22,7 @@ enum ConnectionSubscriber {
 
 #[derive(Default)]
 pub(super) struct ConnectionSubscribers {
+    watches: connector_watch::Schedule,
     maintenance_at: i64,
     jobs: [Option<tokio::task::JoinHandle<()>>; 5],
 }
@@ -35,13 +39,28 @@ impl RuntimeWorkRpcHandler {
             return;
         }
         let handler = self.clone();
+        runtime.spawn(self.clone().run_timer_schedule());
+        let mut released = self.ci_turn_released.subscribe();
         runtime.spawn(async move {
             loop {
-                handler.connection_observation_wakeup.notified().await;
-                if let Err(error) = handler
-                    .dispatch_conversation_connection_events(false, false)
-                    .await
-                {
+                let task = tokio::select! {
+                    _ = handler.connection_observation_wakeup.notified() => None,
+                    next = released.recv() => match next {
+                        Ok(task) => Some(task),
+                        // Notifications are hints. Replay durable wakeups on overflow.
+                        Err(broadcast::error::RecvError::Lagged(_)) => None,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                };
+                let result = match task {
+                    Some(task) => handler.dispatch_released_ci_waits(&task).await,
+                    None => {
+                        handler
+                            .dispatch_conversation_connection_events(false, false)
+                            .await
+                    }
+                };
+                if let Err(error) = result {
                     log_executor_event("Connection event delivery failed", &[("code", error.code)]);
                 }
             }
@@ -135,6 +154,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     async fn poll_connection_stand_ins(&self) -> Result<(), AppIpcError> {
+        self.reconcile_watch_account();
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         for settings in store
             .all_personal_stand_ins(&self.device_id)
@@ -149,7 +169,7 @@ impl RuntimeWorkRpcHandler {
                 .filter(|role| self.stand_in_role_runs_here(role))
                 .cloned()
                 .collect();
-            let sources = collection_sources(&receiving);
+            let mut sources = collection_sources(&receiving);
             if !sources.is_empty() {
                 if let Err(error) = self.verify_local_stand_in_owner(user) {
                     log_executor_event(
@@ -161,6 +181,7 @@ impl RuntimeWorkRpcHandler {
             }
             let store_ref = &store;
             let version = &settings["version"];
+            self.schedule_watches(&store, user, version, &mut sources)?;
             let mut collection = stream::iter(sources.into_values())
                 .map(|(source, roles)| async move {
                     self.poll_stand_in_connection_source(store_ref, user, &source, &roles, version)
@@ -239,25 +260,30 @@ impl RuntimeWorkRpcHandler {
         source: &Value,
         roles: &[Value],
         version: &Value,
-    ) -> Result<(), AppIpcError> {
+    ) -> Result<Option<i64>, AppIpcError> {
         let mut state = store
             .stand_in_source(user, source)
             .map_err(settings_error)?;
-        if ["enabledAfter", "generation", "subscriptionId"]
-            .into_iter()
-            .any(|key| state["source"][key] != source[key])
-        {
+        if !connector_watch::same_checkpoint_source(&state["source"], source) {
             state = Value::Null;
+        }
+        if connector_watch::pending(source, &state) {
+            return Ok(state["checkpoint"]["nextDueMs"].as_i64());
         }
         // Older versions could leave this source waiting an hour on the same timed-out query.
         let legacy_timeout = is_dingtalk_group_timeout(source, &state["error"]["code"])
             && state["checkpoint"]["windowMinutes"].is_null();
         if !legacy_timeout && collection_retry_pending(&state, version) {
-            return Ok(());
+            return Ok(state["retryAt"].as_i64());
         }
         let outcome = self
             .collect_connection_source(store, user, source, roles, &state, version)
             .await;
+        if source_provider(source) == CONNECTOR_MARKET_PROVIDER
+            && self.watch_account() != Some(user)
+        {
+            return Ok(None);
+        }
         save_collection_result(store, user, source, version, &state, outcome)
     }
 
@@ -309,13 +335,20 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        let page = call_scoped(
-            "collectObservation",
-            Some(provider),
-            json!({"source":source,"checkpoint":checkpoint}),
-            scope.as_deref(),
-        )
-        .await?;
+        let page = if provider == CONNECTOR_MARKET_PROVIDER {
+            connector_watch::validate_version(store, user, settings_version)?;
+            self.observe_connector(store, user, source, roles, &checkpoint)
+                .await
+                .map_err(|error| error.with_retry_after_ms(connector_watch::INTERVAL_MS))?
+        } else {
+            call_scoped(
+                "collectObservation",
+                Some(provider),
+                json!({"source":source,"checkpoint":checkpoint}),
+                scope.as_deref(),
+            )
+            .await?
+        };
         let messages = page["events"]
             .as_array()
             .ok_or_else(|| {
@@ -328,7 +361,20 @@ impl RuntimeWorkRpcHandler {
                 "Missing connection checkpoint",
             )
         })?;
-        validate_collection_version(store, user, &self.device_id, settings_version)?;
+        if let Some(gap) = page.get("coverageGap").filter(|gap| gap.is_object()) {
+            if gaps.last() != Some(gap) {
+                gaps.push(gap.clone());
+                if gaps.len() > 20 {
+                    let excess = gaps.len() - 20;
+                    gaps.drain(0..excess);
+                }
+            }
+        }
+        if provider == CONNECTOR_MARKET_PROVIDER {
+            connector_watch::validate_version(store, user, settings_version)?;
+        } else {
+            validate_collection_version(store, user, &self.device_id, settings_version)?;
+        }
         let mut next = json!({"checkpoint":checkpoint});
         if !gaps.is_empty() {
             next["collectionGaps"] = Value::Array(gaps);
@@ -539,6 +585,15 @@ fn concrete_role_grant(grant: &Value, source: &Value) -> Value {
     scoped
 }
 
+fn collection_source_key(source: &Value) -> String {
+    json!([
+        source_collection_namespace(source),
+        source["kind"],
+        source["id"]
+    ])
+    .to_string()
+}
+
 fn collection_sources(
     identities: &[Value],
 ) -> std::collections::BTreeMap<String, (Value, Vec<Value>)> {
@@ -548,22 +603,19 @@ fn collection_sources(
         .filter(|identity| identity["enabled"] == true)
     {
         for source in identity["connections"].as_array().into_iter().flatten() {
-            if requires_dingtalk_delegation(identity, source) {
+            let watch = source_provider(source) == CONNECTOR_MARKET_PROVIDER;
+            if requires_dingtalk_delegation(identity, source)
+                || (watch && source["policy"]["automatic"] != true)
+            {
                 continue;
             }
-            let key = json!([
-                source_collection_namespace(source),
-                source["kind"],
-                source["id"]
-            ])
-            .to_string();
             let entry = sources
-                .entry(key)
+                .entry(collection_source_key(source))
                 .or_insert_with(|| (source.clone(), Vec::new()));
             if source["enabledAfter"].as_str() < entry.0["enabledAfter"].as_str() {
                 entry.0 = source.clone();
             }
-            entry.1.push(identity.clone());
+            entry.1.push(connector_watch::recipient(identity, source));
         }
     }
     sources
@@ -701,11 +753,12 @@ fn save_collection_result(
     version: &Value,
     state: &Value,
     outcome: Result<Value, AppIpcError>,
-) -> Result<(), AppIpcError> {
+) -> Result<Option<i64>, AppIpcError> {
     let mut next = match outcome {
         Ok(next) => next,
         // Startup and host restarts must not latch a source error until settings change.
-        Err(error) if error.code == "connection_host_unavailable" => return Ok(()),
+        Err(error) if error.code == "connection_host_unavailable" => return Ok(None),
+        Err(error) if connector_watch::defer_to_next_cycle(source, &error.code) => return Ok(None),
         Err(error) => {
             let mut next = if state.is_object() {
                 state.clone()
@@ -775,7 +828,9 @@ fn save_collection_result(
     store
         .save_stand_in_source(user, source, &next)
         .map_err(settings_error)?;
-    Ok(())
+    Ok(next["retryAt"]
+        .as_i64()
+        .or_else(|| next["checkpoint"]["nextDueMs"].as_i64()))
 }
 
 fn validate_collection_version(
@@ -819,8 +874,11 @@ pub(super) fn git_message_is_echo(
 
 // Keep existing intake policy separate from generic subscription initialization receipts.
 pub(super) fn source_accepts_message(source: &Value, message: &Value) -> bool {
-    if source_provider(source) == crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
-        || (source_provider(source).starts_with(super::super::git_connections::PACKAGE)
+    let provider = source_provider(source);
+    if provider == crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
+        || (provider != CONNECTOR_MARKET_PROVIDER
+            && crate::runtime_work::connection_host::uses_ordered_activation(provider))
+        || (provider.starts_with(super::super::git_connections::PACKAGE)
             && super::super::git_connections::uses_webhook(source))
     {
         let boundary = &source["boundary"];
@@ -898,6 +956,41 @@ mod ordered_email_tests {
         assert!(!source_accepts_message(&source, &message));
         source.as_object_mut().unwrap().remove("boundary");
         assert!(!source_accepts_message(&source, &message));
+    }
+
+    #[test]
+    fn dynamic_ordered_activation_provider_uses_boundary_gate() {
+        let _lock = crate::test_env::lock();
+        let manifest = json!({
+            "name": "@example/ordered-mail",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{
+                        "id": "inbox",
+                        "uses": [],
+                        "channel": "email",
+                        "activationMode": "ordered"
+                    }]
+                }
+            }
+        });
+        crate::runtime_work::connection_host::set_managed_manifests(vec![manifest]);
+        let source = json!({
+            "providerId": "@example/ordered-mail/inbox",
+            "boundary": {"partition": "p1", "sequence": 10},
+            "enabledAfter": "2026-11-04T00:00:00.500Z"
+        });
+        assert!(source_accepts_message(
+            &source,
+            &json!({"at": "2026-11-04T00:00:00Z", "position": {"partition": "p1", "sequence": 11}})
+        ));
+        assert!(!source_accepts_message(
+            &source,
+            &json!({"at": "2026-11-04T00:00:01Z", "position": {"partition": "p1", "sequence": 10}})
+        ));
+        crate::runtime_work::connection_host::clear_account_manifests();
     }
 }
 

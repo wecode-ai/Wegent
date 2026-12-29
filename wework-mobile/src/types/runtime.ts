@@ -54,6 +54,11 @@ export interface DeviceListResponse {
 export type RuntimeTaskAddress =
   import('../../../packages/chat-core/src/runtime').RuntimeTaskAddress
 
+export type TranscriptPageOptions = Pick<
+  import('../../../packages/chat-core/src/runtime').RuntimeTranscriptRequest,
+  'beforeCursor' | 'refresh'
+>
+
 export interface RuntimeTaskPinRequest {
   deviceId: string
   threadId: string
@@ -82,7 +87,7 @@ export interface RuntimeTaskArchiveResponse {
 
 export interface RuntimeTaskSummary extends Pick<
   import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeTaskSummary,
-  'executionState' | 'interactionStatus'
+  'executionState' | 'interactionStatus' | 'goalStatus'
 > {
   taskId: string
   runtimeHandle?: Record<string, unknown> | null
@@ -139,12 +144,21 @@ export interface RuntimeWorkListResponse {
 
 type RuntimeAssistantMetadata = Pick<
   WorkbenchMessage,
-  'runtimeStatus' | 'stoppedNotice' | 'runtimeGuidanceSplitBefore' | 'runtimeGuidanceContinuation'
+  | 'questionReplies'
+  | 'runtimeClientUserMessageId'
+  | 'runtimeStatus'
+  | 'stoppedNotice'
+  | 'runtimeGuidanceSplitBefore'
+  | 'runtimeGuidanceContinuation'
 >
 
 export interface RuntimeTranscriptMessage extends RuntimeAssistantMetadata {
+  runtimeGuidance?: boolean | null
   id: string
   runtimeItemId?: string
+  taskId?: string
+  threadId?: string
+  sessionOffset?: number
   role: 'user' | 'assistant' | 'system' | 'tool' | string
   content: string
   attachments?: Attachment[]
@@ -177,11 +191,17 @@ export interface RuntimeTranscriptResponse {
   running?: boolean
   messages: RuntimeTranscriptMessage[]
   supersededTurnIds?: string[]
+  historyPrunedThrough?: number | null
   hasMoreBefore?: boolean
   beforeCursor?: string | null
 }
 
-export interface RuntimeCreateRequest {
+export interface RuntimeAttachmentInput {
+  attachmentIds?: number[]
+  localAttachments?: Attachment[]
+}
+
+export interface RuntimeCreateRequest extends RuntimeAttachmentInput {
   schemaVersion: 2
   deviceId: string
   workspacePath?: string
@@ -194,11 +214,17 @@ export interface RuntimeCreateRequest {
   modelId: string
   modelType: ModelType
   modelOptions: ModelOptions
-  attachmentIds?: number[]
   initialGoal?: RuntimeGoalCreateInput
   execution?: {
     workspace: { source: 'git_worktree'; branch?: string }
   }
+}
+
+export interface RuntimeSendOptions extends RuntimeAttachmentInput {
+  interrupt?: boolean
+  guidanceCorrection?: import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeGuidanceCorrection
+  queueIfBusy?: boolean
+  initialGoal?: RuntimeGoalCreateInput
 }
 
 export interface RuntimeGoalCreateInput {
@@ -217,6 +243,13 @@ export interface RuntimeAttachment {
 }
 
 export interface RuntimeUploadAsset {
+  stageLocalImport?: (
+    runtime: import('@/services/localRuntime').LocalRuntime,
+    generation: number,
+    importId: string,
+    register: () => void
+  ) => void
+  signal?: AbortSignal
   uri: string
   name: string
   mimeType: string
@@ -277,11 +310,8 @@ export interface RuntimeCreateResponse {
   error?: string | null
 }
 
-export interface RuntimeSendResponse {
-  accepted: boolean
-  taskId: string
-  error?: string | null
-}
+export type RuntimeSendResponse =
+  import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeSendResponse
 
 export interface RuntimeTaskCancelResponse {
   accepted: boolean
@@ -311,15 +341,19 @@ export interface ConversationItem {
   projectStateDeviceId?: string
   updatedAt: number
   running: boolean
+  queued?: boolean
   pinned?: boolean
   pinnedOrder?: number | null
 }
 
 export interface ChatMessage extends RuntimeAssistantMetadata {
+  runtimeGuidance?: boolean | null
   pendingDelivery?: boolean
   id: string
   runtimeItemId?: string
   taskId?: string
+  threadId?: string
+  sessionOffset?: number
   subtaskId?: string
   turnId?: string
   role: 'user' | 'assistant' | 'system'
@@ -360,6 +394,7 @@ export interface ChatToolBlock extends ChatProcessingBlockBase {
 export interface ChatNarrativeBlock extends ChatProcessingBlockBase {
   type: 'thinking' | 'text' | 'plan' | 'error' | 'guidance'
   content: string
+  contentOriginalChars?: number
 }
 
 export interface ChatFileChangesBlock extends ChatProcessingBlockBase {

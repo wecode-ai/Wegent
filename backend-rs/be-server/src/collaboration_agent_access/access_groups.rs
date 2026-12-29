@@ -6,9 +6,9 @@
 //! and identifiers, never the group roster or per-group member counts.
 use super::authorization::{ACTIVE_GROUP, GROUP_MEMBER, GROUP_WRITER};
 use super::{
-    AppState, FastApiError, FromMysqlRow, Query, SCAN_LIMIT, SessionUser, internal_error,
-    invalid_query,
+    FastApiError, FromMysqlRow, Query, SCAN_LIMIT, SessionUser, internal_error, invalid_query,
 };
+use brz_mysql::MysqlService;
 use serde::{Deserialize, Serialize};
 
 const PAGE_SIZE: usize = 5;
@@ -90,7 +90,7 @@ fn page(rows: Vec<Candidate>) -> GroupPage {
 
 #[brz_http_server::get("/api/v1/collaboration-agents/access-groups")]
 async fn access_groups(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     query: Query<GroupQuery>,
 ) -> Result<GroupPage, FastApiError> {
@@ -100,7 +100,7 @@ async fn access_groups(
     // Start each seek at the caller's owner or membership index. Apply the
     // name filter inside this bounded window, never across all namespaces.
     let limit = SCAN_LIMIT + 1;
-    let rows: Vec<Candidate> = state.mysql.fetch_all(
+    let rows: Vec<Candidate> = mysql.fetch_all(
         format!(
             "SELECT CONCAT(IF(c.source_id=0,'owner:','member:'),c.pos) AS cursor_key,
                     CAST(c.group_id AS CHAR) AS entity_id,
@@ -124,7 +124,7 @@ async fn access_groups(
 }
 
 #[cfg(test)]
-pub(super) async fn verify(state: &AppState) -> anyhow::Result<()> {
+pub(super) async fn verify(state: &crate::AppState) -> anyhow::Result<()> {
     use super::tests::session;
     state.mysql.execute(
         "INSERT INTO namespace(id,name,display_name,owner_user_id,visibility,description,level,is_active) VALUES
@@ -146,7 +146,7 @@ pub(super) async fn verify(state: &AppState) -> anyhow::Result<()> {
     ).await?;
     let search = async |q: &str, cursor| {
         access_groups(
-            state,
+            &state.mysql,
             session(state, "qa-owner").await,
             Query(GroupQuery {
                 q: Some(q.to_string()),

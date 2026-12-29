@@ -15,7 +15,13 @@ expect() {
 expect '"method":"initialize"'
 [ -z "${WEGENT_ACP_TEST_PARENT_ONLY+x}" ] || exit 12
 [ "$WEGENT_ACP_TEST_EXPLICIT" = "enabled" ] || exit 13
-if [ "$1" = "resume" ]; then
+if [ "$1" = "fork" ]; then
+    echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"fork":{}}}}}'
+    expect '"method":"session/fork"'
+    case "$line" in *'"sessionId":"saved"'*) ;; *) exit 15 ;; esac
+    printf '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"%s"}}\n' "$FORK_SESSION"
+    exit 0
+elif [ "$1" = "resume" ]; then
     echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}},"mcpCapabilities":{"http":true}}}}'
     expect '"method":"session/resume"'
 elif [ "$1" = "live" ]; then
@@ -258,7 +264,12 @@ async fn antigravity_reports_prompt_stages_once_in_order() {
 #[test]
 fn antigravity_sign_in_error_applies_to_opening_and_restoring_a_session() {
     let failure = |code, message| json!({"error":{"code":code,"message":message}});
-    for method in ["session/new", "session/resume", "session/load"] {
+    for method in [
+        "session/new",
+        "session/resume",
+        "session/load",
+        "session/fork",
+    ] {
         assert!(matches!(
             response(method, failure(-32000, "Authentication required")),
             Err(AcpError::AuthenticationRequired)
@@ -276,6 +287,37 @@ fn antigravity_sign_in_error_applies_to_opening_and_restoring_a_session() {
         response("initialize", failure(-32000, "Authentication required")),
         Err(AcpError::Rpc { code: -32000, .. })
     ));
+}
+
+#[tokio::test]
+async fn fork_requires_explicit_support_and_a_distinct_session() {
+    let fork = SessionStart::Fork {
+        parent: "saved",
+        is_current: &|_| true,
+    };
+    assert!(matches!(
+        AcpSession::open(&launch("resume"), fork).await,
+        Err(AcpError::ForkUnavailable)
+    ));
+    assert!(matches!(
+        AcpSession::open(
+            &launch("fork"),
+            SessionStart::Fork {
+                parent: "saved",
+                is_current: &|_| false,
+            }
+        )
+        .await,
+        Err(AcpError::ForkSourceChanged)
+    ));
+    for invalid in ["saved", " saved ", " child ", ""] {
+        let mut agent = launch("fork");
+        agent.env.insert("FORK_SESSION".into(), invalid.into());
+        assert!(matches!(
+            AcpSession::open(&agent, fork).await,
+            Err(AcpError::InvalidResponse("invalid fork session ID"))
+        ));
+    }
 }
 
 #[tokio::test]

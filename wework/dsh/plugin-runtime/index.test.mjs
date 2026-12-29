@@ -217,6 +217,18 @@ test('managed plugins follow local choices per server and account across upgrade
   assert.equal(ctx.get('sampleModule').userId, 2)
   plugins = null
   assert.equal(await sync(), null)
+  const remaining = { ...bundle, id: 'remaining' }
+  plugins = [remaining]
+  const revoked = await sync({ id: 'sample', enabled: false })
+  assert.deepEqual(revoked.items, [{ id: 'remaining', version: '2.0.0', enabled: true }])
+  assert.equal(await sync({ id: 'sample', enabled: false }), null)
+  assert.equal(ctx.get('sampleModule').userId, 2)
+  await methods.release({ owner: session.owner })
+  assert.equal(ctx.get('sampleModule'), undefined)
+  await sync({ id: 'sample', enabled: false })
+  assert.equal(ctx.get('sampleModule').userId, 2)
+  plugins = [bundle]
+  assert.equal((await sync()).items[0].enabled, true)
   plugins = []
   await sync()
   assert.equal(ctx.get('sampleModule'), undefined)

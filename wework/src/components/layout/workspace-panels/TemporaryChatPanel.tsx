@@ -2,15 +2,21 @@ import { findRuntimeProvider, getRuntimeProvider } from '@/providers'
 import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { WorkbenchHarnessSelector } from '@/components/layout/WorkbenchHarnessSelector'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
+import {
+  antigravitySideDraft,
+  followsAntigravityBilling,
+  useAntigravityBillingPicker,
+} from '@/features/workbench/antigravityBillingPicker'
 import { useConversationToolSelection } from '@/features/workbench/useConversationToolSelection'
 import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
 import { track } from '@/telemetry/client'
 import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
+import { useStandInExternalDelivery } from '@/features/todo/useStandInExternalDelivery'
+import { approvalQueueView, readApprovalAttachment } from '@/features/todo/standInExternalApproval'
 import { sendTemporaryConversationMessage } from './temporaryChatConversationSend'
-import { sendTemporaryChatMessage } from './temporaryChatSend'
+import { sendTemporaryChatMessage, temporaryChatRequiresText } from './temporaryChatSend'
 import { ImageEditProvider } from '@/components/chat/image-preview/ImageEditContext'
-import { hasImageMarkupComments } from '@/components/chat/image-preview/imageEdit'
 import { useImageEditSubmission } from '../useImageEditSubmission'
 import type { RuntimePaneSendOptions } from '../workbenchPaneSessionTypes'
 import type { TemporaryChatPanelProps } from './temporaryChatPanelTypes'
@@ -32,6 +38,7 @@ import { conversationOutcomePresentation } from './conversationOutcomePresentati
 import { selectPrivateHistory } from '@/lib/privateConversationHistory'
 import { useRuntimeInteractionInputHost } from '@/features/notifications/useRuntimeInteractionInputHost'
 
+import { RUNTIME_COMMAND_APPROVAL_OPTION } from '@wegent/chat-core/runtime-permission'
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
 import { resolveConversationActiveModelState } from './conversationModelControls'
 import { useStandInActiveModelProvider } from './useStandInActiveModelProvider'
@@ -98,6 +105,7 @@ import {
 import { usePersistentModeEnabled } from '@/features/app-preferences/useAppPreferencesState'
 import {
   inferRuntimeName,
+  type ConversationToolInstance,
   requiresNewConversationForModelSwitch,
   selectedModelExecutionFields,
 } from '@/features/workbench/runtimeModelSelection'
@@ -123,6 +131,7 @@ import {
 import {
   useRuntimeTaskLifecycle,
   useRuntimeTaskLifecycleStore,
+  useRuntimeTaskSummaryResolver,
 } from '@/features/workbench/runtimeTaskLifecycle'
 import { createRuntimeContextUsageStore } from '@wegent/chat-core/runtime-context-usage'
 
@@ -139,17 +148,29 @@ import type {
   RuntimeTaskAddress,
   UnifiedModel,
 } from '@/types/api'
-import type { RuntimePaneQueuedMessage, WorkbenchMessage } from '@/types/workbench'
+import type { RuntimePaneQueuedMessage, WorkbenchMessage, WorkbenchState } from '@/types/workbench'
 
 interface ConversationSessionConfirmation {
   sessionKey: string | null
   modelKey: string
 }
 
+function useSideDraft(
+  source: RuntimeTaskAddress | null,
+  work: WorkbenchState['runtimeWork'],
+  resolve: Parameters<typeof antigravitySideDraft>[2]
+) {
+  const summary = useRuntimeTaskSummaryResolver(work)
+  return source ? antigravitySideDraft(source, summary(source), resolve) : null
+}
+
+const emptyProviderInstances: ConversationToolInstance[] = []
+
 export function TemporaryChatPanel({
   currentProject,
   source,
   catalogWorkspace = source,
+  projectChatOverride,
   instanceId,
   testId = 'right-workspace-chat-panel',
   initialInput = '',
@@ -171,6 +192,7 @@ export function TemporaryChatPanel({
   hideProcessing: hideProcessingRequested = false,
   isAssistantView = false,
   isDefaultAssistant = false,
+  externalProjects,
   initialAssistantMessageMotion,
   markReadWhenActive = false,
   nativeConversation = false,
@@ -190,6 +212,7 @@ export function TemporaryChatPanel({
   projectWorkBarMiddleContext,
   projectWorkBarTrailingContext,
   composerHeader,
+  assistantEditorRef,
   renderComposerToolbarLeading,
   renderStarter,
   starterOpen,
@@ -221,7 +244,7 @@ export function TemporaryChatPanel({
   const {
     services,
     state,
-    projectChat,
+    projectChat: workbenchProjectChat,
     createTemporaryRuntimeTask,
     sendRuntimePaneMessage,
     interruptAndSendRuntimePaneMessage,
@@ -234,15 +257,17 @@ export function TemporaryChatPanel({
     revertTurnFileChanges,
     refreshWorkLists,
   } = useWorkbenchPaneContext()
+  const projectChat = projectChatOverride ?? workbenchProjectChat
   const remindOnUse = useCloudDeviceUpgradeReminder()
   const attachmentSelection = useWorkbenchAttachments({
     uploadAttachment: services.attachmentApi?.uploadAttachment,
     deleteAttachment: services.attachmentApi?.deleteAttachment,
     scopeKey: instanceId,
   })
-  const [localAddress, setAddress] = useState<RuntimeTaskAddress | null>(initialAddress)
+  const [localTask, setLocalTask] = useState({ address: initialAddress, opening: false })
   const [starterTarget, setStarterTarget] = useState<HTMLDivElement | null>(null)
-  const address = controlledAddress === undefined ? localAddress : controlledAddress
+  const address = controlledAddress === undefined ? localTask.address : controlledAddress
+  const opening = controlledAddress === undefined && localTask.opening
   const requestUserInputHost = useRuntimeInteractionInputHost(address, coordinateUserInput)
   const [inputSubmissions, setInputSubmissions] = useState<
     Record<string, { pending: boolean; error?: string }>
@@ -253,7 +278,24 @@ export function TemporaryChatPanel({
     model: UnifiedModel | null
     options: ModelOptions
   } | null>(null)
-  const draftSelectedModel = draftModel ? draftModel.model : projectChat.selectedModel
+  const sideDraft = useSideDraft(
+    !address &&
+      !createTask &&
+      !nativeConversation &&
+      !modelControls &&
+      showModelSelector &&
+      active &&
+      searchActive
+      ? source
+      : null,
+    state.runtimeWork,
+    projectChat.resolveRuntimeTaskModelSelection
+  )
+  const draftSelectedModel = draftModel
+    ? draftModel.model
+    : sideDraft
+      ? sideDraft.selection.selectedModel
+      : projectChat.selectedModel
   const catalogTranslate = useCallback((key: string) => String(t(key)), [t])
   const requestedCatalogDeviceId = address?.deviceId ?? catalogWorkspace?.deviceId
   const catalogDeviceId = useMemo(
@@ -395,21 +437,30 @@ export function TemporaryChatPanel({
     setConfirmedSession(null)
   }
   const persistentModeEnabled = usePersistentModeEnabled()
-  const draftOptions = draftModel?.options ?? projectChat.selectedModelOptions
+  const draftOptions =
+    draftModel?.options ??
+    sideDraft?.selection.selectedModelOptions ??
+    projectChat.selectedModelOptions
   const draftSelectedOptions = persistentModeEnabled
     ? draftOptions
     : withoutPersistentMode(draftOptions)
   const selectDraftModel = useCallback(
-    (model: UnifiedModel | null) =>
+    (model: UnifiedModel | null) => {
+      const nextOptions =
+        model &&
+        draftSelectedModel &&
+        inferModelFamily(model) === inferModelFamily(draftSelectedModel)
+          ? normalizeModelOptions(model, draftSelectedOptions)
+          : getDefaultModelOptions(model)
+      const commandApproval = draftSelectedOptions[RUNTIME_COMMAND_APPROVAL_OPTION]
+      if (model && commandApproval !== undefined) {
+        nextOptions[RUNTIME_COMMAND_APPROVAL_OPTION] ??= commandApproval
+      }
       setDraftModel({
         model,
-        options:
-          model &&
-          draftSelectedModel &&
-          inferModelFamily(model) === inferModelFamily(draftSelectedModel)
-            ? normalizeModelOptions(model, draftSelectedOptions)
-            : getDefaultModelOptions(model),
-      }),
+        options: nextOptions,
+      })
+    },
     [draftSelectedModel, draftSelectedOptions, setDraftModel]
   )
   const cloudConnection = useOptionalCloudConnection()
@@ -417,20 +468,37 @@ export function TemporaryChatPanel({
   const boundProvider = findRuntimeProvider(boundRuntime)
   const boundToolId = address
     ? boundProvider?.modelPolicy.resolveToolIdForTask(address, taskLifecycle?.task)
-    : undefined
+    : sideDraft?.tool
   const toolSelectionSurfaceEnabled = Boolean(
     allowConversationToolSelection && !modelControls && showModelSelector
   )
-  const canSwitchConversationTools = Boolean(toolSelectionSurfaceEnabled && !address)
-  const filterByConversationTool = toolSelectionSurfaceEnabled
+  const canSwitchConversationTools = Boolean(toolSelectionSurfaceEnabled && !address && !sideDraft)
+  const filterByConversationTool =
+    toolSelectionSurfaceEnabled ||
+    Boolean(sideDraft) ||
+    Boolean(
+      !modelControls &&
+      showModelSelector &&
+      followsAntigravityBilling(
+        boundToolId,
+        address,
+        activeRuntimeHandle,
+        taskModelSelection?.selectedModel,
+        taskModelSelection?.selectedModelOptions
+      )
+    )
   const toolSelection = useConversationToolSelection({
     enabled: filterByConversationTool,
-    catalogEnabled: active,
+    catalogEnabled: active && (toolSelectionSurfaceEnabled || searchActive),
     canSwitchTools: canSwitchConversationTools,
     scopeKey: `${instanceId}:${catalogDeviceId ?? ''}:${catalogWorkspace?.workspacePath ?? ''}`,
     ownershipKey,
     deviceId: catalogDeviceId,
     readCatalog: services.standInApi?.catalog,
+    providerInstances:
+      projectChat.activeModelDeviceId && projectChat.activeModelDeviceId === catalogDeviceId
+        ? (projectChat.modelProviderInstances ?? emptyProviderInstances)
+        : undefined,
     models: projectChat.models,
     selectedModel:
       address && taskModelSelection ? taskModelSelection.selectedModel : draftSelectedModel,
@@ -509,7 +577,7 @@ export function TemporaryChatPanel({
           ? t('standIn.errors.conversation_profile_provider_changed')
           : null))
   const [trialGuide, setTrialGuide] = useState<PluginTrialGuide | null>(null)
-  const sideChatProjectChat = useMemo(
+  const sideChatControls = useMemo(
     () => ({
       ...projectChat,
       ...taskPermissions,
@@ -535,11 +603,23 @@ export function TemporaryChatPanel({
           }
         : {
             activeModel: null,
+            ...(sideDraft && {
+              activeModelSelection: sideDraft.selection.taskSelection,
+              isModelSelectionReady: draftModel
+                ? Boolean(draftModel.model)
+                : sideDraft.selection.selectionReady,
+            }),
             selectedModel: draftSelectedModel,
             selectedModelOptions: draftSelectedOptions,
             setSelectedModel: selectDraftModel,
-            setSelectedModelAndOptions: (model: UnifiedModel, options: ModelOptions) =>
-              setDraftModel({ model, options }),
+            setSelectedModelAndOptions: (model: UnifiedModel, options: ModelOptions) => {
+              const nextOptions = normalizeModelOptions(model, options)
+              const commandApproval = draftSelectedOptions[RUNTIME_COMMAND_APPROVAL_OPTION]
+              if (commandApproval !== undefined) {
+                nextOptions[RUNTIME_COMMAND_APPROVAL_OPTION] ??= commandApproval
+              }
+              setDraftModel({ model, options: nextOptions })
+            },
             setSelectedModelOption: (optionId: string, value: string) =>
               setDraftModel(current => ({
                 model: current ? current.model : draftSelectedModel,
@@ -613,6 +693,8 @@ export function TemporaryChatPanel({
       attachmentSelection,
       contextUsage,
       projectChat,
+      sideDraft,
+      draftModel,
       draftSelectedModel,
       draftSelectedOptions,
       setDraftModel,
@@ -644,7 +726,7 @@ export function TemporaryChatPanel({
   )
 
   const lifecycleStore = useRuntimeTaskLifecycleStore()
-  const conversationQueue = runtimePaneQueue(lifecycleStore, address, instanceId)
+  const conversationQueue = runtimePaneQueue(lifecycleStore, opening ? null : address, instanceId)
   const messageViewId = useId()
   const [chatSession] = useState(createTemporaryChatSession)
   const storedDraft = useScopedDraft(projectChat.draftStore, `pane:${instanceId}`)
@@ -664,6 +746,7 @@ export function TemporaryChatPanel({
   const observation = chatSession.observe({
     instanceId,
     address,
+    opening,
     initialAddress,
     initialInput,
     draft,
@@ -774,6 +857,13 @@ export function TemporaryChatPanel({
     [acceptedSourceMessageIds, historySource, queuedMessages]
   )
 
+  const approvalQueue = useMemo(
+    () =>
+      isDefaultAssistant && visibleQueuedMessages.length
+        ? approvalQueueView(visibleQueuedMessages)
+        : null,
+    [isDefaultAssistant, visibleQueuedMessages]
+  )
   const [goalDraftActive, setGoalDraftActive] = useState(false)
 
   const paneStatus = useMemo(
@@ -796,15 +886,31 @@ export function TemporaryChatPanel({
 
   const updateAddress = (nextAddress: RuntimeTaskAddress | null) => {
     if (!sessionCommands.isCurrent()) return
-    setAddress(nextAddress)
+    setLocalTask({ address: nextAddress, opening: false })
     onAddressChange?.(nextAddress)
   }
 
+  const sideChatProjectChat = useAntigravityBillingPicker(
+    sideChatControls,
+    toolSelection.toolIndex,
+    filterByConversationTool ? boundToolId : undefined,
+    address ?? sideDraft?.source,
+    activeRuntimeHandle ?? sideDraft?.handle,
+    projectChat.models,
+    toolSelection.useAppKey,
+    toolSelection.billingReady
+  )
   const selectedModelFields = useMemo(() => {
     if (modelControls) {
       return selectedModelExecutionFields(
         modelControls.selectedModel,
         modelControls.selectedModelOptions
+      )
+    }
+    if (sideChatProjectChat !== sideChatControls) {
+      return selectedModelExecutionFields(
+        sideChatProjectChat.selectedModel,
+        sideChatProjectChat.selectedModelOptions
       )
     }
     if (address && taskModelSelection) {
@@ -831,6 +937,8 @@ export function TemporaryChatPanel({
     address,
     effectiveDraftSelectedModel,
     draftSelectedOptions,
+    sideChatControls,
+    sideChatProjectChat,
     taskModelSelection,
     modelControls,
   ])
@@ -865,7 +973,24 @@ export function TemporaryChatPanel({
   const showComposerWhilePending =
     allowMessagesDuringApproval &&
     (pendingRequest?.interactionKind ?? pendingRequest?.interaction_kind) === 'approval'
+  const externalDelivery = useStandInExternalDelivery(
+    services.projectSpaceDetailServices?.cloud,
+    externalProjects,
+    isDefaultAssistant && active && !readOnly && !pendingRequest
+      ? JSON.stringify([
+          instanceId,
+          state.user?.id,
+          address?.taskId,
+          activeThreadId,
+          explicitNewSession,
+        ])
+      : null
+  )
   const canSendWithCurrentModel = () => {
+    if (sideDraft && !sideChatProjectChat.isModelSelectionReady) {
+      setError(t('workbench.harness_model_required'))
+      return false
+    }
     if (nativeConversation && taskLifecycle?.interactionStatus && !showComposerWhilePending) {
       setError(t('standIn.native_input_pending'))
       return false
@@ -942,7 +1067,7 @@ export function TemporaryChatPanel({
     message: RuntimePaneQueuedMessage,
     forceActiveTurn = false
   ) => {
-    if (!active || readOnly || !sessionCommands.isCurrent()) return false
+    if (opening || !active || readOnly || !sessionCommands.isCurrent()) return false
     return conversationQueue.guide(
       message.id,
       queuePort,
@@ -950,7 +1075,8 @@ export function TemporaryChatPanel({
     )
   }
 
-  const assistantEditor = useRef<ChatInputHandle>(null)
+  const localEditor = useRef<ChatInputHandle>(null)
+  const assistantEditor = assistantEditorRef ?? localEditor
   const [admittedMotion, setAdmittedMotion] = useState<AssistantMessageMotion>()
   const assistantMotion = admittedMotion ?? initialAssistantMessageMotion
   const animatedUserMessage = useMemo(() => {
@@ -974,6 +1100,7 @@ export function TemporaryChatPanel({
     sendTemporaryChatMessage(
       {
         address,
+        opening,
         active,
         readOnly,
         nativeConversation,
@@ -999,7 +1126,8 @@ export function TemporaryChatPanel({
         captureAttachmentsForScope: attachmentSelection.captureAttachmentsForScope,
         instanceId,
         selectedModelFields,
-        temporaryExecutionModel: draftModel || modelControls ? selectedModelFields : undefined,
+        temporaryExecutionModel:
+          sideDraft || draftModel || modelControls ? selectedModelFields : undefined,
         runtimeContext,
         sendQueuedMessageAsGuidance,
         sendRuntimePaneMessage,
@@ -1015,9 +1143,11 @@ export function TemporaryChatPanel({
         setTrialGuide,
         setSending,
         setMessages,
-        setAddress,
+        setAddress: next =>
+          setLocalTask({ address: next, opening: !address && !replaceConversation }),
         setGoalDraftActive,
         setAcceptedSourceMessageIds,
+        takeExternalApproval: externalDelivery.take,
         onValidatedSubmit:
           isAssistantView && address ? () => remindOnUse?.(address.deviceId) : undefined,
         onValidSubmit,
@@ -1037,14 +1167,20 @@ export function TemporaryChatPanel({
     const message = conversationQueue.take(id)
     if (!message) return
     sessionCommands.noteDraftEdit()
-    setInput(message.imageMarkupDraftText ?? message.content)
+    setInput(
+      message.imageMarkupDraftText ??
+        readApprovalAttachment(message.content)?.draft ??
+        message.content
+    )
     setReplaceDraftKey(current => current + 1)
     sideChatProjectChat.resetAttachments()
     message.attachments?.forEach(sideChatProjectChat.addExistingAttachment)
   }
 
   const guideQueuedMessage = (id: string) => {
-    const queuedMessage = queuedMessages.find(message => message.id === id)
+    const queuedMessage = approvalQueue
+      ? approvalQueue.guidance(id)
+      : queuedMessages.find(message => message.id === id)
     if (!queuedMessage) return
     void sendQueuedMessageAsGuidance(queuedMessage)
   }
@@ -1100,7 +1236,16 @@ export function TemporaryChatPanel({
       await retryRuntimeConversation({
         messageId: message.id,
         messages: presentation.messages,
-        request: { address, ...selectedModelFields, ...runtimeContext, ...sessionStartFields },
+        request: {
+          address,
+          ...selectedModelFields,
+          ...runtimeContext,
+          ...sessionStartFields,
+          ...(sendEphemeral ? { ephemeral: true } : {}),
+          ...(sendEphemeral && boundRuntime === 'acp' && !sessionStartFields.startNewSession
+            ? { retrySourceTurnId: message.turnId ?? message.subtaskId }
+            : {}),
+        },
         labels: {
           continue: t('workbench.retry_continue_message'),
           missing: t('workbench.retry_message_missing'),
@@ -1312,6 +1457,9 @@ export function TemporaryChatPanel({
   const messageListWidthClass = isAssistantView
     ? DESKTOP_ASSISTANT_CONTENT_WIDTH_CLASS
     : DESKTOP_MESSAGE_LIST_CLASS
+  const toolbarLeading =
+    renderComposerToolbarLeading?.(showStarter) ??
+    (!showProjectWorkBar || !projectWork ? conversationToolSelector : undefined)
   const layout = (
     <TemporaryConversationLayout
       messageCount={hasVisibleContent ? Math.max(messageCount, 1) : 0}
@@ -1341,6 +1489,7 @@ export function TemporaryChatPanel({
               <StandInNotificationPrompt scopeKey={lifecycleStore.notificationScope} />
             )}
             {!readOnly && !pendingRequest && composerHeader}
+            {externalDelivery.summary}
             {!readOnly &&
               !pendingRequest &&
               filterByConversationTool &&
@@ -1473,12 +1622,18 @@ export function TemporaryChatPanel({
                       setError(null)
                     }}
                     onSubmit={send}
-                    clearOnSubmit={!(nativeConversation && address && draft?.beginSubmission)}
+                    clearOnSubmit={
+                      opening || !(nativeConversation && address && draft?.beginSubmission)
+                    }
                     disabled={
                       (!modelControls && taskModelIdentityPending) ||
                       (nativeConversation && sending)
                     }
-                    submitDisabled={taskModelIdentityPending || requiresConversationToolSelection}
+                    submitDisabled={
+                      taskModelIdentityPending ||
+                      requiresConversationToolSelection ||
+                      taskModelSelection?.billingModelUnavailable === true
+                    }
                     showExecutionTools={showExecutionTools}
                     contextHeader={
                       renderStarter && (
@@ -1502,8 +1657,14 @@ export function TemporaryChatPanel({
                       )
                     }
                     toolbarLeadingContext={
-                      renderComposerToolbarLeading?.(showStarter) ??
-                      (!showProjectWorkBar || !projectWork ? conversationToolSelector : undefined)
+                      externalDelivery.trigger ? (
+                        <>
+                          {toolbarLeading}
+                          {externalDelivery.trigger}
+                        </>
+                      ) : (
+                        toolbarLeading
+                      )
                     }
                     showModelSelector={showModelSelector}
                     modelSelectorOverride={
@@ -1520,9 +1681,10 @@ export function TemporaryChatPanel({
                       ) : undefined
                     }
                     pluginPickerIconOnly
-                    requireText={
-                      goalDraftActive || !hasImageMarkupComments(sideChatProjectChat.attachments)
-                    }
+                    requireText={temporaryChatRequiresText(
+                      goalDraftActive,
+                      sideChatProjectChat.attachments
+                    )}
                     error={modelError ?? error}
                     placeholder={placeholder}
                     variant="desktop"
@@ -1540,9 +1702,10 @@ export function TemporaryChatPanel({
                       projectWorkBarTrailingContext ??
                       (showProjectWorkBar && projectWork ? conversationToolSelector : undefined)
                     }
-                    queuedMessages={visibleQueuedMessages}
+                    queuedMessages={approvalQueue?.messages ?? visibleQueuedMessages}
+                    canExpediteQueuedMessage={approvalQueue?.canExpedite}
                     onCancelQueuedMessage={cancelQueuedMessage}
-                    onSendQueuedAsGuidance={guideQueuedMessage}
+                    onSendQueuedAsGuidance={opening ? undefined : guideQueuedMessage}
                     onEditQueuedMessage={editQueuedMessage}
                     isStreaming={busy}
                     isPersistentTurnActive={paneStatus.isPersistentTurnActive}
@@ -1615,6 +1778,8 @@ export function TemporaryChatPanel({
             <TemporaryConnectionApprovals
               api={services.temporaryConnectionApprovalApi}
               address={active && !readOnly ? address : null}
+              creating={opening || paneStatus.isCreatingTask}
+              task={taskLifecycle?.task}
               waiting={isWaitingForAssistant}
               latestMessage={presentation.messages.at(-1)}
             />
@@ -1673,9 +1838,7 @@ export function TemporaryChatPanel({
         }
         onOpenAssistantPlan={onOpenRuntimeTask ? openRuntimeTask : undefined}
         hiddenRequestUserInputIds={hiddenRequestUserInputIds}
-        hideRequestUserInputBlocks={
-          (focusedRequest !== undefined || Boolean(pendingRequest)) && canRespondToRequestUserInput
-        }
+        hideRequestUserInputBlocks={canRespondToRequestUserInput}
         initialScrollPosition={initialScrollPosition}
       />
     </TemporaryConversationLayout>

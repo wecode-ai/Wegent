@@ -159,7 +159,27 @@
 .status[data-state='ready']::before {
   background: rgb(var(--color-success));
 }
+.methods {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  color: rgb(var(--color-text-primary));
+}
+@container roster (width > 43rem) {
+  .list[data-methods] .columns,
+  .list[data-methods] .agent {
+    grid-template-columns: minmax(0, 1.55fr) minmax(0, 2.6fr) minmax(0, 1fr) minmax(0, 1fr) minmax(4rem, 0.6fr) 2.5rem;
+    column-gap: 12px;
+  }
+}
 @container roster (max-width: 43rem) {
+  .methods {
+    grid-column: 1/-1;
+    grid-row: 4;
+    padding-top: 6px;
+  }
   .columns {
     display: none;
   }

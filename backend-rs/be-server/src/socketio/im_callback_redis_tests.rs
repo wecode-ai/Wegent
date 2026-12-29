@@ -41,7 +41,7 @@ impl CardStream for Cards {
 }
 
 struct Fixture {
-    state: std::sync::Arc<AppState>,
+    state: std::sync::Arc<crate::AppState>,
     redis: RedisService,
     device: String,
     cards: Cards,
@@ -83,7 +83,8 @@ impl Fixture {
             .unwrap()
             .unwrap();
         forward_local_task_callbacks_with_transport(
-            &self.state,
+            &self.state.mysql,
+            self.state.redis.as_ref(),
             &self.device,
             "stand-in-chat-7-primary",
             Some(source),

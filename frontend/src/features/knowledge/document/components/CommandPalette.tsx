@@ -18,15 +18,7 @@ import { Input } from '@/components/ui/input'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import type { KnowledgeBase } from '@/types/knowledge'
-
-// Re-export KnowledgeGroup type for use in this file
-export interface KnowledgeGroup {
-  id: string
-  type: 'personal' | 'group' | 'organization'
-  name: string
-  displayName: string
-  kbCount: number
-}
+import type { KnowledgeGroup } from '../hooks/useKnowledgeSidebar'
 
 export interface SearchResult {
   type: 'kb' | 'group'

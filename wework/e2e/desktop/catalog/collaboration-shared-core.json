@@ -26,6 +26,7 @@
     }
   },
   "paths": [
+    "wework/scripts/lib/project-workbench-fixtures.mjs",
     "wework/e2e/desktop/modules/project-workbench.mjs",
     "wework/src/features/todo/DesktopProjectWorkbench.tsx",
     "packages/collaboration/src/project-workbench/*",

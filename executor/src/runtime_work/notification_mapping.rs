@@ -50,6 +50,13 @@ pub(crate) struct ToolOutputDeltaMapping {
     pub(crate) delta: String,
 }
 
+pub(super) fn agent_process_kind(phase: Option<&str>) -> (&'static str, &'static str) {
+    match phase {
+        Some("analysis") => ("reasoning", "thinking"),
+        _ => ("assistant_message", "text"),
+    }
+}
+
 pub(crate) fn map_text_chunk(
     method: &str,
     params: &Value,
@@ -84,9 +91,10 @@ pub(crate) fn map_text_chunk(
                     return Ok(Some(TextChunkMapping::OutputDelta { item_id, delta }));
                 }
             }
+            let (process_kind, block_type) = agent_process_kind(resolved_phase);
             Ok(Some(TextChunkMapping::ProcessDelta {
-                process_kind: "assistant_message",
-                block_type: "text",
+                process_kind,
+                block_type,
                 item_id: notification_item_id(params),
                 delta,
             }))
@@ -107,17 +115,18 @@ pub(crate) fn map_text_chunk(
             let Some(text) = completed_assistant_text(params) else {
                 return Ok(None);
             };
+            let item_id =
+                notification_item_id(params).or_else(|| output_item_id_fallback.map(str::to_owned));
             if codex_phase_is_final(resolved_phase) {
-                if let Some(item_id) = notification_item_id(params)
-                    .or_else(|| output_item_id_fallback.map(str::to_owned))
-                {
+                if let Some(item_id) = item_id {
                     return Ok(Some(TextChunkMapping::OutputCompleted { item_id, text }));
                 }
             }
+            let (process_kind, block_type) = agent_process_kind(resolved_phase);
             Ok(Some(TextChunkMapping::ProcessCompleted {
-                process_kind: "assistant_message",
-                block_type: "text",
-                item_id: notification_item_id(params),
+                process_kind,
+                block_type,
+                item_id,
                 text,
             }))
         }
@@ -312,6 +321,26 @@ mod tests {
     use serde_json::json;
 
     use super::{map_text_chunk, TextChunkMapping};
+
+    #[test]
+    fn analysis_completion_reuses_active_output_identity() {
+        let mapping = map_text_chunk(
+            "item/completed",
+            &json!({"item": {"type": "agentMessage", "text": "Internal"}}),
+            Some("analysis"),
+            Some("active"),
+        )
+        .unwrap();
+        assert_eq!(
+            mapping,
+            Some(TextChunkMapping::ProcessCompleted {
+                process_kind: "reasoning",
+                block_type: "thinking",
+                item_id: Some("active".to_owned()),
+                text: "Internal".to_owned(),
+            })
+        );
+    }
 
     #[test]
     fn maps_completed_reasoning_summary_to_thinking_block() {

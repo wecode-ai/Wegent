@@ -115,6 +115,7 @@ let messageObjectLayoutHeightCache = new WeakMap<WorkbenchMessage, Map<string, n
 let messagePreparedTextCache = new WeakMap<WorkbenchMessage, Map<string, PreparedText>>()
 const messageSignatureCache = new WeakMap<WorkbenchMessage, string>()
 const blockSignatureCache = new WeakMap<object, string>()
+let nextBlockVersion = 0
 const typographyKeyCache = new WeakMap<MessageLayoutTypography, string>()
 let fontMetricsRevision = 0
 let observedFonts: FontFaceSet | undefined
@@ -395,12 +396,36 @@ function getBlockSignature(message: WorkbenchMessage): string {
     .map(block => {
       const cached = blockSignatureCache.get(block)
       if (cached) return cached
-      // Equal lengths do not imply equal wrapping, cards or rendered controls.
-      const signature = stableTextHash(JSON.stringify(block))
+      // Preserve measurements across fresh copies of ordinary blocks. For large or
+      // structured results, invalidate on immutable replacement without walking the payload.
+      const signature = compactBlockSignature(block) ?? `v${++nextBlockVersion}`
       blockSignatureCache.set(block, signature)
       return signature
     })
     .join(',')
+}
+
+// Bound the work per block, including the common flat command arguments.
+function compactBlockSignature(block: object): string | undefined {
+  let key = ''
+  function append(record: Record<string, unknown>, allowToolInput: boolean): boolean {
+    for (const name in record) {
+      if (!Object.hasOwn(record, name)) continue
+      const value = record[name]
+      if (value !== null && typeof value === 'object') {
+        if (!allowToolInput || name !== 'toolInput' || Array.isArray(value)) return false
+        key += 'toolInput{'
+        if (!append(value as Record<string, unknown>, false)) return false
+        key += '}'
+        continue
+      }
+      const text = String(value)
+      if (key.length + name.length + text.length > 1024) return false
+      key += `${name.length}:${name}${typeof value}:${text.length}:${text}`
+    }
+    return true
+  }
+  return append(block as Record<string, unknown>, true) ? stableTextHash(key) : undefined
 }
 
 function getAttachmentSignature(attachments: Attachment[] | undefined): string {

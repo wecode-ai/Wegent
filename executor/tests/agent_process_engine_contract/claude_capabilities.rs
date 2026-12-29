@@ -24,8 +24,8 @@ if [ -f "$SKILLS_DIR/task-skill/SKILL.md" ]; then task_skill=true; fi
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"global=%s skill=%s"}]}}\n' "$global_config" "$task_skill"
 "#,
     );
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _backend = EnvGuard::set("WEGENT_BACKEND_URL", &backend_url);
     let _task_api = EnvGuard::set("TASK_API_DOMAIN", &backend_url);
     let planner = AgentCommandPlanner::new(fake_claude.display().to_string(), "codex");
@@ -102,8 +102,8 @@ if [ -f "$SKILLS_DIR/agent-skill/SKILL.md" ]; then agent_skill=true; fi
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"isolated=%s skill=%s"}]}}\n' "$isolated_config" "$agent_skill"
 "#,
     );
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _backend = EnvGuard::set("WEGENT_BACKEND_URL", &backend_url);
     let _task_api = EnvGuard::set("TASK_API_DOMAIN", &backend_url);
     let planner = AgentCommandPlanner::new(fake_claude.display().to_string(), "codex");
@@ -167,8 +167,8 @@ cat >/dev/null
 printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}'
 "#,
     );
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _mode = EnvGuard::set("EXECUTOR_MODE", "local");
     let _backend = EnvGuard::set("WEGENT_BACKEND_URL", &backend_url);
     let _task_api = EnvGuard::set("TASK_API_DOMAIN", &backend_url);
@@ -232,8 +232,8 @@ cat >/dev/null
 printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}'
 "#,
     );
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _mode = EnvGuard::set("EXECUTOR_MODE", "local");
     let _backend = EnvGuard::set("WEGENT_BACKEND_URL", &backend_url);
     let _task_api = EnvGuard::set("TASK_API_DOMAIN", &backend_url);
@@ -315,8 +315,8 @@ if [ -f "$HOME/.claude/plugins/cache/wegent/superpowers/5.0.7/skills/systematic-
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"plugin=%s"}]}}\n' "$plugin_skill"
 "#,
     );
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let planner = AgentCommandPlanner::new(fake_claude.display().to_string(), "codex");
     let engine = AgentProcessEngine::new(planner);
     let mut request = ExecutionRequest {
@@ -371,11 +371,8 @@ printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"text","text
             marker.display()
         ),
     );
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
-    let _hook = EnvGuard::set(
-        "WEGENT_HOOK_PRE_EXECUTE",
-        &hook_script.display().to_string(),
-    );
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
+    let _hook = EnvGuard::set("WEGENT_HOOK_PRE_EXECUTE", &hook_script);
     let planner = AgentCommandPlanner::new(fake_claude.display().to_string(), "codex");
     let engine = AgentProcessEngine::new(planner);
     let request = ExecutionRequest {
@@ -444,8 +441,8 @@ print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", 
 PY
 "#,
     );
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _file_edit_hook = EnvGuard::set("WEGENT_FILE_EDIT_HOOK_COMMAND", hook_command);
     let planner = AgentCommandPlanner::new(fake_claude.display().to_string(), "codex");
     let engine = AgentProcessEngine::new(planner);
@@ -508,8 +505,8 @@ print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", 
 PY
 "#,
     );
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let planner = AgentCommandPlanner::new(fake_claude.display().to_string(), "codex");
     let engine = AgentProcessEngine::new(planner);
     let request = ExecutionRequest {
@@ -570,8 +567,8 @@ print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", 
 PY
 "#,
     );
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _disable_traffic = EnvGuard::set("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
     let _disable_survey = EnvGuard::set("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", "1");
     let _disable_fallback = EnvGuard::set("CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK", "1");
@@ -674,7 +671,7 @@ print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", 
 PY
 "#,
     );
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _file_edit_hook = EnvGuard::set("WEGENT_FILE_EDIT_HOOK_COMMAND", hook_command);
     let planner = AgentCommandPlanner::new(fake_claude.display().to_string(), "codex");
     let engine = AgentProcessEngine::new(planner);

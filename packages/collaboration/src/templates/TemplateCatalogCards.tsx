@@ -9,7 +9,7 @@ import {
   type ComponentProps,
   type ReactElement,
 } from 'react'
-import { Layers3 } from 'lucide-react'
+import { Trash2 } from 'lucide-react'
 import type { CollaborationLocale } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 import { useTemplateRecord } from './context'
@@ -24,6 +24,7 @@ export function cloudConflict(card: TemplatePageCard) {
 type PublishedVersions = ReadonlyMap<number, string | undefined>
 
 const CatalogBusy = createContext(false)
+const CatalogError = createContext<string | null>(null)
 const DeleteDisabled = createContext(false)
 
 function CardButton({
@@ -66,6 +67,7 @@ const TemplateCatalogCard = memo(function TemplateCatalogCard({
   pendingVersions,
 }: CardProps) {
   const m = templateMessages[locale]
+  const catalogError = useContext(CatalogError)
   const pending = entry.record?.pendingSync
   const progress = useTemplateRecord(store, pending ? entry.key : undefined)
   if (pending && !progress) return null
@@ -77,15 +79,19 @@ const TemplateCatalogCard = memo(function TemplateCatalogCard({
   const version =
     pendingVersions && card.id !== null ? pendingVersions.get(card.id) : publishedVersion
   const conflict = card.record && hasTemplateConflict(card.record)
+  const syncError = conflict
+    ? m.syncConflict
+    : card.record?.syncError === 'HTTP 401'
+      ? m.syncUnauthorized
+      : m.syncFailed
   const testId = card.record?.document.metadata.name ?? card.id
   return (
     <article className="collaboration-template-card" data-testid={`template-card-${testId}`}>
       <div className="collaboration-template-card-header">
-        <Layers3 aria-hidden="true" />
+        <h3>{card.name}</h3>
         <span>{cardStatus(card, locale, owned && card.version === version)}</span>
       </div>
-      <h3>{card.name}</h3>
-      <p>{card.description}</p>
+      {card.description && <p className="collaboration-template-summary">{card.description}</p>}
       <footer>
         <span>
           {m.version} {card.version}
@@ -94,12 +100,14 @@ const TemplateCatalogCard = memo(function TemplateCatalogCard({
           card.namespace === 'default' &&
           (!card.record || card.record.source === 'personal') && (
             <CardButton
-              className="collaboration-danger-button"
+              className="collaboration-template-delete"
+              aria-label={m.delete}
+              title={m.delete}
               data-testid={`template-delete-${testId}`}
               forDeletion
               onClick={event => onOpen(event.currentTarget, card, 'delete')}
             >
-              {m.delete}
+              <Trash2 aria-hidden="true" />
             </CardButton>
           )}
         <CardButton
@@ -109,9 +117,9 @@ const TemplateCatalogCard = memo(function TemplateCatalogCard({
           {card.record && store.needsRepair(card.record) ? m.repairTitle : m.details}
         </CardButton>
       </footer>
-      {card.record?.syncError && (
+      {card.record?.syncError && syncError !== catalogError && (
         <p role="alert" className="collaboration-template-error">
-          {conflict ? m.syncConflict : m.syncFailed}{' '}
+          {syncError}{' '}
           {conflict && (
             <CardButton
               data-testid={`template-save-copy-${testId}`}
@@ -177,13 +185,16 @@ const TemplateCatalogCards = memo(function TemplateCatalogCards({
 export function TemplateCatalogGrid({
   busy,
   syncing,
+  catalogError,
   ...props
-}: CatalogProps & { busy: boolean; syncing: boolean }) {
+}: CatalogProps & { busy: boolean; syncing: boolean; catalogError: string | null }) {
   return (
     <div className="collaboration-template-grid">
       <CatalogBusy value={busy}>
         <DeleteDisabled value={busy || syncing}>
-          <TemplateCatalogCards {...props} />
+          <CatalogError value={catalogError}>
+            <TemplateCatalogCards {...props} />
+          </CatalogError>
         </DeleteDisabled>
       </CatalogBusy>
     </div>

@@ -109,7 +109,7 @@ impl<'a> Operation<'a> {
 
     pub(super) async fn claim(&self, raw: &Value) -> ToolResult<Claim> {
         let cutoff = Utc::now() - Duration::days(30);
-        let mysql = &self.caller.state.mysql;
+        let mysql = &self.caller.scan.queue.mysql;
         let actor = self.caller.actor.id;
         let sweep = format!(
             "SELECT {CLOUD_CONTEXT_COLUMNS} \nFROM loop_items \nWHERE loop_items.kind = 'board_operation' AND loop_items.created_by_user_id = {actor} AND loop_items.status != 'expired' AND loop_items.created_at < '{}'",
@@ -206,7 +206,7 @@ impl<'a> Operation<'a> {
     }
 
     pub(super) async fn finish(&self) -> ToolResult<()> {
-        run(&self.caller.state.mysql,async |tx|{
+        run(&self.caller.scan.queue.mysql,async |tx|{
             if self.load(tx,false).await?.status!="running"{return Err(FastApiError::internal());}
             // Source reflects LoopNode on the first write of this separate transaction.
 
@@ -221,7 +221,7 @@ impl<'a> Operation<'a> {
 
     pub(super) async fn view(&self, existing: Option<Receipt>) -> ToolResult<Value> {
         run(
-            &self.caller.state.mysql,
+            &self.caller.scan.queue.mysql,
             async |tx| self.view_on(tx, existing).await,
             || "Board data unavailable",
         )
@@ -275,7 +275,10 @@ impl<'a> Operation<'a> {
                     "Target is unavailable",
                 )));
             }
-            if let Err(error) = board.read(tx, &target.item_id).await {
+            if let Err(error) = board
+                .read(tx, self.caller.user_reader, &target.item_id)
+                .await
+            {
                 if !matches!(
                     error.status(),
                     StatusCode::NOT_FOUND | StatusCode::FORBIDDEN
@@ -322,7 +325,7 @@ pub(super) async fn read(caller: &Caller<'_>, raw: &Value) -> ToolResult<Value> 
         _ => return Ok(invalid()),
     };
     run(
-        &caller.state.mysql,
+        &caller.scan.queue.mysql,
         async |tx| {
             let query = format!(
                 "{} AND loop_items.kind = 'board_operation'",

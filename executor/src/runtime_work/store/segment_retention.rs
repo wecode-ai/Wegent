@@ -359,7 +359,9 @@ impl RuntimeWorkStore {
         self.try_update_task_segments(
             &measurement.task_id,
             ClosedHistoryChange::Measure(measurement),
-            |link| measurement.position(link).is_some(),
+            |link| {
+                link.pending_archive_deletion_at.is_none() && measurement.position(link).is_some()
+            },
             |link| {
                 if let Some(position) = measurement.position(link) {
                     let session = &mut link.runtime_handle[SESSIONS_KEY][position];
@@ -587,7 +589,7 @@ mod tests {
         assert_eq!(candidates[1].thread_id, "b-1");
 
         store
-            .try_update_task("second", |task| {
+            .try_update_task_with_transcript("second", |task| {
                 assert!(retire_closed_session(task, "b-1", 3, 4));
             })
             .unwrap();
@@ -597,7 +599,7 @@ mod tests {
         assert_eq!(retry[1].thread_id, "a-1");
 
         store
-            .try_update_task("first", |task| {
+            .try_update_task_with_transcript("first", |task| {
                 assert!(retire_closed_session(task, "a-1", 1, 4));
             })
             .unwrap();

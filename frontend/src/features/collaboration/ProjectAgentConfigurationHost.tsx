@@ -4,7 +4,12 @@
 
 import { createModelApi } from '@wegent/chat-core/model-api'
 import { apiClient } from '@/apis/client'
-import { cloudRunnerModels, type ProjectAgentConfigurationHost } from '@wegent/collaboration'
+import { getSocketUrl } from '@/lib/runtime-config'
+import {
+  createExternalAgentApi,
+  cloudRunnerModels,
+  type ProjectAgentConfigurationHost,
+} from '@wegent/collaboration'
 import {
   Dialog,
   DialogContent,
@@ -33,6 +38,8 @@ export const webProjectAgentConfigurationHost: ProjectAgentConfigurationHost = {
       issueId: null,
     }),
   supportsExistingAgentSelection: true,
+  externalAgentApi: () =>
+    createExternalAgentApi(apiClient, getSocketUrl() || window.location.origin),
   renderAgentCreator(props) {
     return <WebAgentResourceForm {...props} />
   },

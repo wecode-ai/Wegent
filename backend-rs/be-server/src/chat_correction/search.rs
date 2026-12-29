@@ -4,6 +4,7 @@
 //! Correction web search is restricted to the deployment's configured engines.
 use super::*;
 use crate::llm_proxy::model_config::Protocol;
+use brz_redis::RedisService;
 use wegent_python_compat::json_compat::{python_json_value_no_ascii, python_str};
 
 fn engine(config: &Value, selected: Option<&str>) -> Option<Value> {
@@ -113,7 +114,7 @@ pub(super) fn enable(payload: &mut Value, protocol: Protocol) {
 }
 
 pub(super) async fn follow_up(
-    state: &AppState,
+    socketio_redis: Option<&RedisService>,
     http: &brz_http::RequestHttp<'_>,
     body: &CorrectionRequest,
     protocol: Protocol,
@@ -148,7 +149,7 @@ pub(super) async fn follow_up(
             serde_json::from_str(function["arguments"].as_str()?).ok()?
         };
         body.emit(
-            state,
+            socketio_redis,
             "correction:progress",
             json!({"stage":"verifying_facts","tool_name":"web_search"}),
         )

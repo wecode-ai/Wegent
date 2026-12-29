@@ -32,16 +32,37 @@ pub(super) struct Metadata {
     pub scope: String,
 }
 
+/// The encrypted, non-secret client binding shared by both registration modes.
 #[derive(Deserialize, Serialize)]
-pub(super) struct DynamicClient {
+pub(super) struct RegisteredClient {
     pub issuer: String,
     pub resource: String,
     pub authorization_endpoint: String,
     pub token_endpoint: String,
-    pub registration_endpoint: String,
+    pub registration_endpoint: Option<String>,
     pub redirect_uri: String,
     pub client_id: String,
     pub oauth_scope: Option<String>,
+}
+
+impl Metadata {
+    pub(super) fn registration(
+        &self,
+        client_id: &str,
+        redirect_uri: &str,
+        scope: Option<&str>,
+    ) -> RegisteredClient {
+        RegisteredClient {
+            issuer: self.issuer.clone(),
+            resource: self.resource.clone(),
+            authorization_endpoint: self.authorization_endpoint.clone(),
+            token_endpoint: self.token_endpoint.clone(),
+            registration_endpoint: self.registration_endpoint.clone(),
+            redirect_uri: redirect_uri.to_owned(),
+            client_id: client_id.to_owned(),
+            oauth_scope: scope.map(str::to_owned),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -80,15 +101,18 @@ fn secure(url: &Url) -> bool {
             || url.scheme() == "http" && matches!(host, Some("localhost" | "127.0.0.1" | "[::1]")))
 }
 
-fn secure_url(raw: &str, field: &str) -> Result<String, FastApiError> {
-    let raw = raw.trim();
-    if Url::parse(raw).is_ok_and(|url| secure(&url)) {
-        return Ok(raw.to_owned());
-    }
-    Err(detail(
-        StatusCode::BAD_REQUEST,
-        format!("Connector OAuth {field} must use https"),
-    ))
+fn parse_secure_url(raw: &str, field: &str) -> Result<Url, FastApiError> {
+    Url::parse(raw.trim()).ok().filter(secure).ok_or_else(|| {
+        detail(
+            StatusCode::BAD_REQUEST,
+            format!("Connector OAuth {field} must use https"),
+        )
+    })
+}
+
+pub(super) fn secure_url(raw: &str, field: &str) -> Result<String, FastApiError> {
+    parse_secure_url(raw, field)?;
+    Ok(raw.trim().to_owned())
 }
 
 fn client(follow: bool) -> Result<Client, FastApiError> {
@@ -138,10 +162,23 @@ async fn bounded_json(mut response: Response) -> Result<Value, ()> {
     serde_json::from_slice(&bytes).map_err(|_| ())
 }
 
-async fn metadata_at(client: &Client, urls: Vec<String>) -> Result<Value, FastApiError> {
+async fn metadata_at(
+    client: &Client,
+    custom: bool,
+    urls: Vec<String>,
+) -> Result<Value, FastApiError> {
     let mut error = discovery_failure();
     for url in urls {
-        if let Ok(request) = client.get(url)
+        let pinned = if custom {
+            Some(
+                super::personal::client(&url)
+                    .await
+                    .map_err(|_| discovery_failure())?,
+            )
+        } else {
+            None
+        };
+        if let Ok(request) = pinned.as_ref().unwrap_or(client).get(url)
             && let Ok(response) = send(request.header("accept", "*/*")).await
             && let Ok(payload) = bounded_json(response).await
         {
@@ -201,9 +238,37 @@ fn issuer_metadata_urls(issuer: &str) -> Result<Vec<String>, FastApiError> {
     Ok(urls)
 }
 
-pub(super) async fn discover(resource: &str) -> Result<Metadata, FastApiError> {
-    let resource = secure_url(resource, "resource URL")?;
-    let client = client(true)?;
+/// Registration and session creation share the same personal discovery budget.
+pub(super) async fn discover(
+    resource: &str,
+    personal: Option<(&crate::ConnectorState, i64)>,
+) -> Result<Metadata, FastApiError> {
+    let url = parse_secure_url(resource, "resource URL")?;
+    let fetch = fetch_metadata(resource.trim().to_owned(), personal.is_some());
+    let Some((state, user)) = personal else {
+        return fetch.await;
+    };
+    let origin = url.origin().ascii_serialization();
+    crate::apps_installed::coordination::scope(
+        state,
+        crate::apps_installed::admission::with_capacity(&origin, user, true, async {
+            tokio::time::timeout(Duration::from_secs(30), fetch)
+                .await
+                .map_err(|_| detail(StatusCode::GATEWAY_TIMEOUT, "MCP discovery timed out"))?
+        }),
+    )
+    .await
+    .map_err(|_| detail(StatusCode::SERVICE_UNAVAILABLE, "MCP discovery busy"))?
+}
+
+async fn fetch_metadata(resource: String, custom: bool) -> Result<Metadata, FastApiError> {
+    let client = if custom {
+        super::personal::client(&resource)
+            .await
+            .map_err(|_| discovery_failure())?
+    } else {
+        client(true)?
+    };
     let response = send(
         client
             .get(&resource)
@@ -218,7 +283,7 @@ pub(super) async fn discover(resource: &str) -> Result<Metadata, FastApiError> {
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
     let resource_metadata =
-        metadata_at(&client, resource_metadata_urls(&resource, header)?).await?;
+        metadata_at(&client, custom, resource_metadata_urls(&resource, header)?).await?;
     if resource_metadata["resource"].as_str() != Some(&resource) {
         return Err(detail(
             StatusCode::BAD_GATEWAY,
@@ -235,7 +300,7 @@ pub(super) async fn discover(resource: &str) -> Result<Metadata, FastApiError> {
             )
         })?;
     let issuer = secure_url(issuer.as_str().unwrap_or_default(), "authorization server")?;
-    let metadata = metadata_at(&client, issuer_metadata_urls(&issuer)?).await?;
+    let metadata = metadata_at(&client, custom, issuer_metadata_urls(&issuer)?).await?;
     if metadata["issuer"].as_str() != Some(&issuer) {
         return Err(detail(
             StatusCode::BAD_GATEWAY,
@@ -244,6 +309,22 @@ pub(super) async fn discover(resource: &str) -> Result<Metadata, FastApiError> {
     }
     let endpoint =
         |key: &str, label: &str| secure_url(metadata[key].as_str().unwrap_or_default(), label);
+    if custom {
+        for field in [
+            "authorization_endpoint",
+            "token_endpoint",
+            "registration_endpoint",
+        ] {
+            if field == "registration_endpoint"
+                && metadata[field].as_str().is_none_or(str::is_empty)
+            {
+                continue;
+            }
+            super::personal::client(&endpoint(field, field)?)
+                .await
+                .map_err(|_| discovery_failure())?;
+        }
+    }
     Ok(Metadata {
         resource,
         issuer,
@@ -275,7 +356,8 @@ pub(super) async fn register(
     metadata: &Metadata,
     scope: Option<&str>,
     redirect_uri: &str,
-) -> Result<DynamicClient, FastApiError> {
+    custom: bool,
+) -> Result<RegisteredClient, FastApiError> {
     let endpoint = metadata.registration_endpoint.as_deref().ok_or_else(|| {
         detail(
             StatusCode::BAD_GATEWAY,
@@ -299,11 +381,17 @@ pub(super) async fn register(
         )
     };
     let response = send(
-        client(false)?
-            .post(endpoint)
-            .map_err(|_| registration_failure())?
-            .header("accept", "*/*")
-            .json(&body),
+        (if custom {
+            super::personal::client(endpoint)
+                .await
+                .map_err(|_| registration_failure())?
+        } else {
+            client(false)?
+        })
+        .post(endpoint)
+        .map_err(|_| registration_failure())?
+        .header("accept", "*/*")
+        .json(&body),
     )
     .await
     .map_err(|_| registration_failure())?;
@@ -314,16 +402,7 @@ pub(super) async fn register(
         .as_str()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(registration_failure)?;
-    Ok(DynamicClient {
-        issuer: metadata.issuer.clone(),
-        resource: metadata.resource.clone(),
-        authorization_endpoint: metadata.authorization_endpoint.clone(),
-        token_endpoint: metadata.token_endpoint.clone(),
-        registration_endpoint: endpoint.to_owned(),
-        redirect_uri: redirect_uri.to_owned(),
-        client_id: client_id.to_owned(),
-        oauth_scope: scope.map(str::to_owned),
-    })
+    Ok(metadata.registration(client_id, redirect_uri, scope))
 }
 
 pub(super) fn github_config() -> Result<(String, String), FastApiError> {
@@ -362,10 +441,17 @@ pub(super) async fn revoke_github_token(token: &str) {
 pub(super) async fn exchange(
     session: &Session,
     code: &str,
+    configured: Option<&super::OAuthClient>,
 ) -> Result<(TokenGrant, Option<String>), ()> {
-    let http = client(false).map_err(|_| ())?;
-    let verifier = session.code_verifier.as_deref().ok_or(())?;
-    let request = if session.is_dynamic() {
+    let http = if super::personal::custom(&session.slug) {
+        super::personal::client(session.token_endpoint.as_deref().ok_or(())?).await?
+    } else {
+        client(false).map_err(|_| ())?
+    };
+    let verifier = || session.code_verifier.as_deref().ok_or(());
+    let request = if let Some(config) = configured {
+        config.authorization_code(&http, session, code)?
+    } else if session.is_dynamic() {
         let endpoint = session.token_endpoint.as_deref().ok_or(())?;
         secure_url(endpoint, "token endpoint").map_err(|_| ())?;
         http.post(endpoint)
@@ -376,7 +462,7 @@ pub(super) async fn exchange(
                 ("client_id", session.client_id.as_deref().ok_or(())?),
                 ("code", code),
                 ("redirect_uri", session.redirect_uri.as_deref().ok_or(())?),
-                ("code_verifier", verifier),
+                ("code_verifier", verifier()?),
                 ("resource", session.resource.as_deref().ok_or(())?),
             ])
     } else {
@@ -391,7 +477,7 @@ pub(super) async fn exchange(
                 ("client_secret", secret.as_str()),
                 ("code", code),
                 ("redirect_uri", redirect.as_str()),
-                ("code_verifier", verifier),
+                ("code_verifier", verifier()?),
             ])
     };
     let payload = bounded_json(send(request).await?).await?;

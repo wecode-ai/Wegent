@@ -1,28 +1,5 @@
+import { isGitlabCliTarget } from '@wegent/chat-core/git-access'
 import type { LocalConnectorAuthTarget } from './localConnectorAuth'
-
-export function isGitlabCliTarget(target: LocalConnectorAuthTarget): boolean {
-  if (
-    !(
-      target.pluginKey === 'gitlab' &&
-      /^wework-gitlab-cli-[a-f0-9]{64}$/.test(target.connectorSlug) &&
-      Boolean(target.instance)
-    )
-  )
-    return false
-  try {
-    const url = new URL(target.instance!)
-    return (
-      url.protocol === 'https:' &&
-      !url.username &&
-      !url.password &&
-      url.pathname === '/' &&
-      !url.search &&
-      !url.hash
-    )
-  } catch {
-    return false
-  }
-}
 
 export function gitlabVerificationUrl(
   target: LocalConnectorAuthTarget,

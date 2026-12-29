@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock},
     time::Duration,
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use axum::{
     extract::ws::{Message as AxumMessage, WebSocketUpgrade},
@@ -34,29 +35,6 @@ const TERMINAL_CONSUMER_ID: &str = "consumer-1";
 fn env_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
 }
 
 #[test]
@@ -1496,9 +1474,9 @@ fn start_session_allows_saved_codex_project_roots() {
         .to_string(),
     )
     .unwrap();
-    let _codex_home = EnvGuard::set("CODEX_HOME", codex_home.to_str().unwrap());
+    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
     // Publish the fresh executor home only after concurrent readers can import the fixture.
-    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let pty_manager = Arc::new(RecordingPtyManager::new(Arc::new(Mutex::new(
         RecordingTerminal::default(),
     ))));

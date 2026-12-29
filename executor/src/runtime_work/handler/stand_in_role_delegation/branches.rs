@@ -106,7 +106,7 @@ impl RuntimeWorkRpcHandler {
                     }
                     row["retryAllowed"] = json!(
                         status == "failed"
-                            && link.status == "failed"
+                            && role_assignment_status(&link) == "failed"
                             && metadata["cancelRequested"] != true
                             && metadata["cancelGroup"] != true
                     );

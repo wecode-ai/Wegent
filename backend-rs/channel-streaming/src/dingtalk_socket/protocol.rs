@@ -24,6 +24,14 @@ impl StreamEvent {
         self.channel_id
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn from_test_frame(channel_id: i64, raw: &[u8]) -> Result<Self> {
+        match parse_frame(channel_id, raw)? {
+            Frame::Callback(event) => Ok(event),
+            _ => bail!("Expected a DingTalk callback frame"),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn for_test(channel_id: i64, topic: CallbackTopic, data: Value) -> Self {
         Self {

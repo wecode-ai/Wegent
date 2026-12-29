@@ -1,5 +1,9 @@
 //! Cursor-based executor maintenance with archive-before-delete safeguards.
 
+use crate::executor_manager::ExecutorManager;
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -9,15 +13,15 @@ use std::{
 use crate::sql_support::{StatementArg, render_source_text};
 use anyhow::{Context, Result};
 use brz_collections::BrzHashSet;
-use brz_mysql::{FromMysqlCol, Json, MysqlRow};
+use brz_mysql::{Json, MysqlRow};
 use brz_redis::{Redis, RedisBytes};
 use chrono::{Local, NaiveDateTime};
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
-use wegent_task_store::task_store_statements::{subtask_column_index, subtask_projection};
+use wegent_task_store::task_store_maintenance::EXECUTOR_COLUMNS;
 
 use super::{BackgroundJobRegistry, JobContext, with_lock_watchdog};
-use crate::{AppState, task_store_maintenance::MaintenanceScan};
+use crate::{task_store_maintenance::MaintenanceScan, task_view_state::CompletionHooks};
 
 const JOB: &str = "executor_cleanup";
 const CURSOR: &str = "executor_cleanup_cursor";
@@ -26,18 +30,17 @@ pub(crate) const COMPLETION_CLEANUP: &str = "completion_executor_cleanup";
 // Keep completion retries separate from the migrated executor cleanup scan.
 pub(super) fn register_native(
     registry: &mut BackgroundJobRegistry,
-    state: Arc<AppState>,
+    state: Arc<CompletionHooks>,
 ) -> Result<()> {
-    let completion_state = state;
     registry.register(COMPLETION_CLEANUP, move |context, _| {
-        let state = completion_state.clone();
+        let state = state.clone();
         async move {
             Ok(with_lock_watchdog(
                 &state.background_jobs,
                 &context,
                 "wegent:lock:completion_cleanup_cursor",
                 Duration::from_secs(30),
-                async {
+                || async {
                     crate::internal_callback::completion::SubscriptionCleanupJob::retry_pending(
                         &state,
                     )
@@ -53,11 +56,15 @@ pub(super) fn register_native(
     Ok(())
 }
 
-pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState>) -> Result<()> {
+pub(super) fn register(
+    registry: &mut BackgroundJobRegistry,
+    state: Arc<CompletionHooks>,
+) -> Result<()> {
     registry.register(JOB, move |context, _| {
         let state = state.clone();
         async move {
-            if let Ok(Some(saved)) = read_cursor(&state).await {
+            let views = &state.mutations.views;
+            if let Ok(Some(saved)) = read_cursor(views.redis.as_ref()).await {
                 let interval =
                     i64::try_from(number("TASK_EXECUTOR_CLEANUP_INTERVAL_SECONDS", 600)?)?;
                 let now = Local::now().naive_local();
@@ -70,7 +77,16 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState
                 &context,
                 "wegent:lock:executor_cleanup_lock",
                 Duration::from_secs(300),
-                cleanup(&state, &context),
+                || {
+                    cleanup(
+                        &views.mysql,
+                        views.redis.as_ref(),
+                        &views.task_store,
+                        &views.attachment_http,
+                        &state.mutations.executor_manager,
+                        &context,
+                    )
+                },
             )
             .await?
             .unwrap_or_else(|| json!({"skipped":"lock_busy"})))
@@ -142,13 +158,13 @@ struct Subtask {
 impl Subtask {
     fn read(row: MysqlRow) -> Result<Self> {
         Ok(Self {
-            id: row.get_at(subtask_column_index("id").unwrap())?,
-            task_id: row.get_at(subtask_column_index("task_id").unwrap())?,
-            status: row.get_at(subtask_column_index("status").unwrap())?,
-            namespace: column(&row, "executor_namespace")?.unwrap_or_default(),
-            executor: column(&row, "executor_name")?.unwrap_or_default(),
-            deleted: column::<bool>(&row, "executor_deleted_at")?.unwrap_or(false),
-            updated: row.get_at(subtask_column_index("updated_at").unwrap())?,
+            id: row.get_required("id")?,
+            task_id: row.get_required("task_id")?,
+            status: row.get_required("status")?,
+            namespace: row.get::<String>("executor_namespace")?.unwrap_or_default(),
+            executor: row.get::<String>("executor_name")?.unwrap_or_default(),
+            deleted: row.get::<bool>("executor_deleted_at")?.unwrap_or(false),
+            updated: row.get_required("updated_at")?,
         })
     }
 
@@ -161,10 +177,6 @@ impl Subtask {
             && !self.executor.starts_with("device-")
             && !self.deleted
     }
-}
-
-fn column<T: FromMysqlCol>(row: &MysqlRow, name: &str) -> Result<Option<T>> {
-    Ok(row.get_at::<Option<T>>(subtask_column_index(name).expect("mapped subtask field"))?)
 }
 
 struct Task {
@@ -260,11 +272,8 @@ impl CleanupTimes {
     }
 }
 
-async fn read_cursor(state: &AppState) -> Result<Option<Value>> {
-    let redis = state
-        .redis
-        .as_ref()
-        .context("executor cleanup requires persisted Redis cursor")?;
+async fn read_cursor(optional_redis: Option<&RedisService>) -> Result<Option<Value>> {
+    let redis = optional_redis.context("executor cleanup requires persisted Redis cursor")?;
     let saved = redis
         .get::<_, RedisBytes>(CURSOR)
         .await?
@@ -279,15 +288,22 @@ fn recently_executed(saved: &Value, now: NaiveDateTime, interval: i64) -> bool {
         .is_some_and(|at| now - at < chrono::Duration::seconds(interval))
 }
 
-async fn cleanup(state: &AppState, context: &JobContext) -> Result<Value> {
+async fn cleanup(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
+    attachment_http: &brz_http::Client,
+    executor_manager: &ExecutorManager,
+    context: &JobContext,
+) -> Result<Value> {
     let settings = Settings::load()?;
     let times = CleanupTimes::sample().await?;
     let now = times.records;
     // Re-read under the lease. A competing worker may have advanced the cursor.
-    let saved = read_cursor(state).await?;
+    let saved = read_cursor(redis).await?;
     let mut last_id = match saved.and_then(|value| value["last_scanned_subtask_id"].as_i64()) {
         Some(id) => id.max(0),
-        None => initial_cursor(state, times.database).await?,
+        None => initial_cursor(task_store, times.database).await?,
     };
     let cutoff = times.cutoff(&settings);
     let mut scanned = 0;
@@ -297,8 +313,7 @@ async fn cleanup(state: &AppState, context: &JobContext) -> Result<Value> {
         if deleted >= 2000 {
             break;
         }
-        let rows = state
-            .task_store
+        let rows = task_store
             .scan_maintenance_subtasks(&MaintenanceScan::CleanupPrimary {
                 last_id,
                 cutoff,
@@ -314,17 +329,29 @@ async fn cleanup(state: &AppState, context: &JobContext) -> Result<Value> {
             .collect::<Result<Vec<_>>>()?;
         scanned += rows.len();
         last_id = rows.last().context("nonempty cleanup batch")?.id;
-        write_cursor(state, last_id, now).await?;
-        deleted += cleanup_batch(state, context, rows, &settings, now).await?;
+        write_cursor(redis, last_id, now).await?;
+        deleted += cleanup_batch(
+            mysql,
+            task_store,
+            attachment_http,
+            executor_manager,
+            context,
+            rows,
+            &settings,
+            now,
+        )
+        .await?;
     }
     if deleted < 2000 {
-        let rows = state
-            .task_store
+        let rows = task_store
             .scan_maintenance_subtasks(&times.lookback(&settings))
             .await?;
         scanned += rows.len();
         deleted += cleanup_batch(
-            state,
+            mysql,
+            task_store,
+            attachment_http,
+            executor_manager,
             context,
             rows.into_iter().map(Subtask::read).collect::<Result<_>>()?,
             &settings,
@@ -335,9 +362,8 @@ async fn cleanup(state: &AppState, context: &JobContext) -> Result<Value> {
     Ok(json!({"scanned":scanned,"deleted":deleted,"last_scanned_subtask_id":last_id}))
 }
 
-async fn initial_cursor(state: &AppState, now: NaiveDateTime) -> Result<i64> {
-    let recent = state
-        .task_store
+async fn initial_cursor(task_store: &Arc<dyn TaskStore>, now: NaiveDateTime) -> Result<i64> {
+    let recent = task_store
         .scan_maintenance_subtasks(&MaintenanceScan::CursorRecent {
             created_after: now - chrono::Duration::days(7),
         })
@@ -345,8 +371,7 @@ async fn initial_cursor(state: &AppState, now: NaiveDateTime) -> Result<i64> {
     if let Some(row) = recent.first() {
         return Ok(row.get_required::<i64>("id")?.saturating_sub(1).max(0));
     }
-    let latest = state
-        .task_store
+    let latest = task_store
         .scan_maintenance_subtasks(&MaintenanceScan::CursorLatest)
         .await?;
     Ok(latest
@@ -357,8 +382,12 @@ async fn initial_cursor(state: &AppState, now: NaiveDateTime) -> Result<i64> {
         .max(0))
 }
 
-async fn write_cursor(state: &AppState, last_id: i64, now: NaiveDateTime) -> Result<()> {
-    state.redis.as_ref().context("executor cleanup Redis cursor unavailable")?.set(CURSOR, json!({
+async fn write_cursor(
+    redis: Option<&RedisService>,
+    last_id: i64,
+    now: NaiveDateTime,
+) -> Result<()> {
+    redis.context("executor cleanup Redis cursor unavailable")?.set(CURSOR, json!({
         "last_scanned_subtask_id":last_id, "updated_at":now.format("%Y-%m-%dT%H:%M:%S%.6f").to_string(),
     }).to_string()).await?;
     Ok(())
@@ -387,10 +416,9 @@ impl Group {
 
 fn task_bindings(table: &str, task_id: i64) -> String {
     format!(
-        "SELECT {} \nFROM {table} \nWHERE {table}.task_id = {task_id} \
+        "SELECT {EXECUTOR_COLUMNS} \nFROM {table} \nWHERE {table}.task_id = {task_id} \
          AND {table}.executor_name IS NOT NULL AND {table}.executor_name != '' \
          AND {table}.executor_deleted_at = false",
-        subtask_projection(table),
     )
 }
 
@@ -413,9 +441,8 @@ fn shared_bindings(keys: &[(String, String)]) -> Result<String> {
         condition = format!("({condition})");
     }
     Ok(format!(
-        "SELECT {} \nFROM subtasks \nWHERE subtasks.executor_name IS NOT NULL \
+        "SELECT {EXECUTOR_COLUMNS} \nFROM subtasks \nWHERE subtasks.executor_name IS NOT NULL \
          AND subtasks.executor_name != '' AND subtasks.executor_deleted_at = false AND {condition}",
-        subtask_projection("subtasks"),
     ))
 }
 
@@ -428,8 +455,8 @@ struct Bindings {
 }
 
 impl Bindings {
-    async fn load_task(&mut self, state: &AppState, table: &str, id: i64) -> Result<()> {
-        let mut rows = std::pin::pin!(state.mysql.fetch(task_bindings(table, id), ()));
+    async fn load_task(&mut self, mysql: &MysqlService, table: &str, id: i64) -> Result<()> {
+        let mut rows = std::pin::pin!(mysql.fetch(task_bindings(table, id), ()));
         while let Some(row) = rows.try_next().await? {
             let subtask = Subtask::read(row)?;
             if subtask.executor.is_empty() || subtask.deleted {
@@ -471,25 +498,26 @@ impl Bindings {
     /// archive or deletion. Every read failure aborts the entire batch.
     async fn verify_shards(
         &mut self,
-        state: &AppState,
+        mysql: &MysqlService,
+        task_store: &Arc<dyn TaskStore>,
         context: &JobContext,
         indirect: Vec<i64>,
     ) -> Result<()> {
-        let tables = state.task_store.subtask_tables();
+        let tables = task_store.subtask_tables();
         if tables.len() == 1 {
             return Ok(());
         }
         let mut resolved = BTreeMap::new();
         for id in indirect {
-            let pair = state.task_store.message_edit_tables(id).await?;
-            if pair.subtasks != state.task_store.cleanup_subtask_table(id) {
+            let pair = task_store.message_edit_tables(id).await?;
+            if pair.subtasks != task_store.cleanup_subtask_table(id) {
                 resolved.insert(id, pair.subtasks);
             }
         }
         if !resolved.is_empty() {
             self.remove_index_rows(&resolved);
             for (&id, table) in &resolved {
-                self.load_task(state, table, id).await?;
+                self.load_task(mysql, table, id).await?;
             }
         }
         if self.keys.is_empty() {
@@ -513,7 +541,7 @@ impl Bindings {
                  WHERE executor_deleted_at = false AND executor_name IN ({names})"
             );
             type Binding = (i64, i64, Option<String>, String, NaiveDateTime);
-            let mut rows = std::pin::pin!(state.mysql.fetch::<_, _, Binding>(statement, ()));
+            let mut rows = std::pin::pin!(mysql.fetch::<_, _, Binding>(statement, ()));
             while let Some((id, task_id, ns, executor, updated)) = rows.try_next().await? {
                 let key = (ns.unwrap_or_default(), executor);
                 if resolved.get(&task_id).is_some_and(|live| live != &table) {
@@ -535,8 +563,12 @@ impl Bindings {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 async fn cleanup_batch(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
+    attachment_http: &brz_http::Client,
+    executor_manager: &ExecutorManager,
     context: &JobContext,
     rows: Vec<Subtask>,
     settings: &Settings,
@@ -556,8 +588,7 @@ async fn cleanup_batch(
         .collect::<BrzHashSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let tasks = state
-        .task_store
+    let tasks = task_store
         .list_cleanup_tasks(&ids)
         .await?
         .into_iter()
@@ -580,15 +611,15 @@ async fn cleanup_batch(
     let mut indirect = Vec::new();
     for id in valid {
         check_cancel(context)?;
-        if state.task_store.task_lookup(id).is_some() {
+        if task_store.task_lookup(id).is_some() {
             indirect.push(id);
         }
-        let table = state.task_store.cleanup_subtask_table(id);
-        bindings.load_task(state, &table, id).await?;
+        let table = task_store.cleanup_subtask_table(id);
+        bindings.load_task(mysql, &table, id).await?;
     }
     // Release the read before resolving additional tables or doing archive I/O.
     if !bindings.keys.is_empty() {
-        let mut shared = std::pin::pin!(state.mysql.fetch(shared_bindings(&bindings.keys)?, ()));
+        let mut shared = std::pin::pin!(mysql.fetch(shared_bindings(&bindings.keys)?, ()));
         while let Some(row) = shared.try_next().await? {
             let subtask = Subtask::read(row)?;
             bindings.check_shared(
@@ -599,7 +630,9 @@ async fn cleanup_batch(
             );
         }
     }
-    bindings.verify_shards(state, context, indirect).await?;
+    bindings
+        .verify_shards(mysql, task_store, context, indirect)
+        .await?;
     let mut deleted = 0;
     let Bindings { keys, mut groups } = bindings;
     for key in keys {
@@ -611,7 +644,19 @@ async fn cleanup_batch(
         if group.tasks.is_empty() || group.blocked || executor.starts_with("device-") {
             continue;
         }
-        match delete_group(state, context, &tasks, &group, &namespace, &executor, now).await {
+        match delete_group(
+            task_store,
+            attachment_http,
+            executor_manager,
+            context,
+            &tasks,
+            &group,
+            &namespace,
+            &executor,
+            now,
+        )
+        .await
+        {
             Ok(true) => deleted += 1,
             Ok(false) => {}
             Err(error) => {
@@ -622,8 +667,11 @@ async fn cleanup_batch(
     Ok(deleted)
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 async fn delete_group(
-    state: &AppState,
+    task_store: &Arc<dyn TaskStore>,
+    attachment_http: &brz_http::Client,
+    executor_manager: &ExecutorManager,
     context: &JobContext,
     tasks: &BTreeMap<i64, Task>,
     group: &Group,
@@ -639,8 +687,16 @@ async fn delete_group(
             .context("cleanup task disappeared from snapshot")?;
         latest = Some(latest.map_or(task.updated, |value| value.max(task.updated)));
         check_cancel(context)?;
-        if let Err(error) =
-            crate::archive_task_workspace(state, *id, task.owner, executor, namespace).await
+        if let Err(error) = crate::archive_task_workspace(
+            task_store,
+            attachment_http,
+            executor_manager,
+            *id,
+            task.owner,
+            executor,
+            namespace,
+        )
+        .await
         {
             tracing::warn!(%error, task_id=*id, "workspace archive failed before executor cleanup");
             archive_failed = true;
@@ -657,8 +713,7 @@ async fn delete_group(
         return Ok(false);
     }
     check_cancel(context)?;
-    if let Err(error) = state
-        .executor_manager
+    if let Err(error) = executor_manager
         .delete_executor_task(executor, namespace)
         .await
     {
@@ -672,8 +727,7 @@ async fn delete_group(
             .get(task_id)
             .context("executor group contains an unapproved task")?
             .owner;
-        state
-            .task_store
+        task_store
             .mark_maintenance_executor_deleted(
                 *task_id,
                 owner,
@@ -732,9 +786,10 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_queries_select_mapped_bindings_in_first_seen_order() {
+    fn cleanup_queries_select_executor_bindings_in_first_seen_order() {
         let sql = task_bindings("subtasks_0004", 12);
-        assert!(sql.contains("subtasks_0004.id AS subtasks_0004_id"));
+        assert!(sql.contains("FROM subtasks_0004"));
+        assert!(!sql.contains("result"));
         assert!(sql.contains("WHERE subtasks_0004.task_id = 12"));
         assert!(!sql.contains("LIMIT"));
         let keys = vec![("second".into(), "a'b".into()), ("".into(), "x".into())];

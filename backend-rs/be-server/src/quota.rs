@@ -15,7 +15,6 @@ use serde_json::Value;
 use crate::auth::{RuntimeAccount, USER_BY_NAME_QUERY, UserRow};
 use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
 struct EmptyQuota {}
@@ -154,20 +153,13 @@ impl<M: Mysql> QuotaUsers for M {
 }
 
 #[brz_http_server::get("/api/quota/*path")]
-async fn quota(
-    #[inject(state)] _state: &AppState,
-    path: &str,
-    #[auth] user: QuotaPrincipal,
-) -> EmptyQuota {
+async fn quota(path: &str, #[auth] user: QuotaPrincipal) -> EmptyQuota {
     tracing::info!(email = ?user.0.email, path, "get quota for user");
     EmptyQuota {}
 }
 
 #[brz_http_server::get("/api/quota")]
-async fn quota_root(
-    #[inject(state)] _state: &AppState,
-    #[auth] user: QuotaPrincipal,
-) -> EmptyQuota {
+async fn quota_root(#[auth] user: QuotaPrincipal) -> EmptyQuota {
     tracing::info!(email = ?user.0.email, path = "", "get quota for user");
     EmptyQuota {}
 }

@@ -87,8 +87,11 @@ export function handleRiskyCommandApproval(server, body, response, id, modelRequ
   return true
 }
 
-export async function selectRiskyCommandApproval(control, mode) {
-  const trigger = '[data-testid="permission-mode-menu-button"]'
+export async function selectRiskyCommandApproval(
+  control,
+  mode,
+  trigger = '[data-testid="permission-mode-menu-button"]'
+) {
   const labels =
     mode === 'manual'
       ? ['Confirm risky commands manually', '人工确认高危命令']

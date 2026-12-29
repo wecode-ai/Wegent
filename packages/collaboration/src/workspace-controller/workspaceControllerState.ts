@@ -2,13 +2,14 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { collectIssueSubtreeIds, removeIssueSubtree } from '../board'
+import { collectIssueSubtreeIds } from '../issue-archive/prepareIssueArchive'
 
 import { traceIssueStateChange } from './issueStateDiagnostics'
 import {
   indexedIssue,
   mergeIssueBatch,
   mergeIssueReadState,
+  mergeIssueRelations,
   newestIssue,
   projectIssueSnapshot,
 } from './issueReadState'
@@ -99,7 +100,7 @@ function selectIssueFromSnapshot(
   ) {
     return current
   }
-  return listed ?? null
+  return listed ? mergeIssueRelations(current, listed) : null
 }
 
 function reduceWorkspaceState(
@@ -426,7 +427,7 @@ function reduceWorkspaceState(
         ...state,
         selectedIssue:
           state.selectedIssue?.id === action.issue.id
-            ? newestIssue(state.selectedIssue, action.issue)
+            ? mergeIssueRelations(state.selectedIssue, newestIssue(state.selectedIssue, action.issue))
             : state.selectedIssue,
         issues: replace(state.issues),
         projectItems: {
@@ -438,22 +439,23 @@ function reduceWorkspaceState(
       }
     }
     case 'remove-issue': {
-      // The server soft deletes the whole subtree, so drop descendants too.
-      const removedIds = collectIssueSubtreeIds(state.issues, action.issueId)
+      // Archive cascades only within the project that owns the root.
+      const { projectId, issueId } = action
+      const current = projectId === state.project?.id
+      const items = current ? state.issues : projectId ? (state.projectItems[projectId] ?? []) : []
+      const removedIds = collectIssueSubtreeIds(items, issueId)
+      const remaining = items.filter(issue => !removedIds.has(issue.id))
       return {
         ...state,
         selectedIssue:
           state.selectedIssue && removedIds.has(state.selectedIssue.id)
             ? null
             : state.selectedIssue,
-        issues: removeIssueSubtree(state.issues, action.issueId),
+        issues: current ? remaining : state.issues,
         myWork: state.myWork.filter(item => !removedIds.has(item.id)),
-        projectItems: Object.fromEntries(
-          Object.entries(state.projectItems).map(([projectId, items]) => [
-            projectId,
-            removeIssueSubtree(items, action.issueId),
-          ])
-        ),
+        projectItems: projectId
+          ? { ...state.projectItems, [projectId]: remaining }
+          : state.projectItems,
       }
     }
     case 'replace-comments':

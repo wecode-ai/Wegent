@@ -98,6 +98,47 @@ fn identity_tail_rank<'a>(index: &RuntimeWorkIndex, tail: &'a str) -> (bool, i64
 }
 
 impl RuntimeWorkIndex {
+    fn rotate_identity_conversation(&mut self, identity: &str, previous: &str, target: &str) {
+        self.tasks.update(previous, |task| {
+            let before = MetadataSnapshot::capture(task);
+            task.runtime_handle["standInIdentityHistorical"] = json!(true);
+            before.advance(task);
+        });
+        self.identity_conversations
+            .insert(identity.into(), target.into());
+        self.identity_conversation_instances
+            .insert(target.into(), identity.into());
+    }
+
+    pub(super) fn rotate_archived_identity(&mut self, id: &str) -> io::Result<()> {
+        let Some(task) = self.tasks.get(id).filter(|task| task.status == "archived") else {
+            return Ok(());
+        };
+        let origin = &task.runtime_handle["origin"];
+        if origin["type"] != "stand_in_identity" {
+            return Ok(());
+        }
+        let user = origin["userId"]
+            .as_i64()
+            .ok_or_else(|| io::Error::other("Missing Stand-in conversation owner"))?;
+        let identity =
+            crate::runtime_work::handler::stand_in_conversations::scoped_conversation_task_id(
+                user,
+                origin["standInId"].as_str(),
+                &origin["conversationScope"],
+            )
+            .map_err(|error| io::Error::other(error.message))?;
+        // Deleting an older instance must not rotate its successor.
+        if current(self, &identity) != id {
+            return Ok(());
+        }
+        if id != identity && self.identity_conversation_instances.get(id) != Some(&identity) {
+            return Err(io::Error::other("Stand-in conversation identity changed"));
+        }
+        self.rotate_identity_conversation(&identity, id, &next(&identity, id));
+        Ok(())
+    }
+
     /// Recover rotated identity mappings and historical markers if an older runtime rewrote `index.json`.
     pub(super) fn reconstruct_missing_identity_conversations(&mut self) {
         let mut rotated_by_identity = BTreeMap::<String, BTreeSet<String>>::new();
@@ -242,6 +283,7 @@ impl RuntimeWorkStore {
     }
 
     /// Reserve a distinct task before its first turn, preserving the previous task and its bindings.
+    #[cfg(test)]
     pub(in crate::runtime_work) fn reserve_identity_conversation(
         &self,
         identity: &str,
@@ -330,17 +372,7 @@ impl RuntimeWorkStore {
                 if target == previous {
                     return Ok(false);
                 }
-                index.tasks.update(&previous, |task| {
-                    let before = MetadataSnapshot::capture(task);
-                    task.runtime_handle["standInIdentityHistorical"] = json!(true);
-                    before.advance(task);
-                });
-                index
-                    .identity_conversations
-                    .insert(identity.into(), target.clone());
-                index
-                    .identity_conversation_instances
-                    .insert(target.clone(), identity.into());
+                index.rotate_identity_conversation(identity, &previous, &target);
                 Ok(true)
             },
         )?;
@@ -359,7 +391,13 @@ impl RuntimeWorkStore {
         self.change_index(
             |_| vec![previous.to_owned(), target.to_owned()],
             |index| {
-                if current(index, identity) != target || index.tasks.contains_key(target) {
+                // A failed first turn can arrive after deletion has committed
+                // the very same reservation. Never revive the deleted owner.
+                if current(index, identity) != target
+                    || index.tasks.contains_key(target)
+                    || !index.tasks.contains_key(previous)
+                    || index.has_current_tombstone(previous, current_time_ms())
+                {
                     return Ok(false);
                 }
                 if previous == identity {

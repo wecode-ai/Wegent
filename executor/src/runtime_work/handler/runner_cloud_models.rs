@@ -169,6 +169,55 @@ pub(super) fn restore_stand_in_gateway_credential(
     request.model_config["api_key"] = json!(connection.auth_token);
 }
 
+/// Build only a model profile. The transport authenticates the account,
+/// and the gateway resolves the selected resource under that account.
+pub(super) fn personal_codex_profile(
+    binding: &crate::agents::model_gateway::GatewayBinding,
+    selection: &Value,
+) -> Option<Value> {
+    let options = &selection["options"];
+    let kind @ ("public" | "user" | "group") = selection["modelType"].as_str()? else {
+        return None;
+    };
+    let name = selection["modelName"].as_str()?.trim();
+    if name.is_empty() || !options["runnerModelProvider"].is_null() {
+        return None;
+    }
+    let namespace = options["weworkCloudModelNamespace"].as_str()?.trim();
+    if namespace.is_empty() {
+        return None;
+    }
+    let owner = &options["weworkCloudModelResourceUserId"];
+    let owner = owner.as_u64().or_else(|| owner.as_str()?.parse().ok())?;
+    let interface = options["weworkCloudModelInterfaces"]
+        .as_str()
+        .is_some_and(|values| {
+            values
+                .split(',')
+                .any(|value| value.trim() == "openai-responses")
+        })
+        .then_some("openai-responses");
+    let protocol = interface
+        .or_else(|| options["weworkCloudModelUpstreamApiFormat"].as_str())
+        .or_else(|| binding.assigned_protocol(name))?;
+    let base =
+        crate::agents::runtime_capabilities::api_url(binding.backend(), GATEWAY_PATH).ok()?;
+    let mut config = json!({
+        "model":"openai", "model_id":name, "wework_model_kind":"cloud",
+        "api_format":"responses","protocol":"openai-responses","upstream_api_format":protocol,
+        "base_url":base, "default_headers":cloud_gateway_headers(kind,namespace,owner.to_string(),false),
+        "codex_catalog_model_id":"wework-gpt-5.6-sol",
+        "codex_responses_compat_proxy":true, "tool_profile":"function",
+        "runtime_config":{"codex":{"use_user_config":false,"configured":true}}
+    });
+    if let Some(interface) = interface {
+        config["wework_model_interface"] = json!(interface);
+        config["default_headers"]["X-Wegent-Model-Interface"] = json!(interface);
+    }
+    super::creation::cloud_options::apply(&mut config, options, "codex").ok()?;
+    Some(config)
+}
+
 fn cloud_gateway_headers(
     model_type: &str,
     namespace: &str,

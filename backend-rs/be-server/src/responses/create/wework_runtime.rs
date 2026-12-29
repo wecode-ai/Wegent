@@ -6,9 +6,13 @@
 //! execution config, `runtime.tasks.get`/`send`, and device readiness
 //! (`app/services/wework_api/service.py`, `native.py`,
 //! `runtime_work_service.py:1441+`).
+use crate::socketio_rpc::SocketIoRpc;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
 
 use super::models::ModelSelection;
 use super::models::{base_cloud_model_config, cloud_model_config};
@@ -17,7 +21,6 @@ use crate::auth::UserRow;
 use crate::background_jobs::project::runtime_rpc;
 use crate::device_identity::resolve_runtime_route_identity;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 
 fn runtime_execution_ids() -> (i64, i64) {
     let mut bytes = [0u8; 8];
@@ -58,7 +61,7 @@ mod materialize;
 /// Build the direct executor request shared by local and cloud-backed turns.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn execution_request(
-    state: &AppState,
+    state: &wegent_execution_request::RequestServices,
     user_id: i64,
     task_id: &str,
     device_id: &str,
@@ -70,7 +73,7 @@ pub(super) async fn execution_request(
 ) -> Result<Value, FastApiError> {
     compile_execution(
         state,
-        user_row(state, user_id).await?,
+        user_row(&state.mysql, user_id).await?,
         task_id,
         device_id,
         message,
@@ -85,7 +88,7 @@ pub(super) async fn execution_request(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn compile_execution(
-    state: &AppState,
+    state: &wegent_execution_request::RequestServices,
     user: UserRow,
     task_id: &str,
     device_id: &str,
@@ -97,17 +100,8 @@ pub(super) async fn compile_execution(
     personal_control: bool,
 ) -> Result<Value, FastApiError> {
     let user_id = i64::from(user.id);
-    let attachments =
-        wegent_runtime_work::ContinuationCompiler::attachments(state, user_id, attachment_ids)
-            .await?;
-    let (generated_task_id, subtask_id) = {
-        let base = runtime_execution_ids().0.to_string();
-        let base = base.parse::<i64>().map_err(|_| FastApiError::internal())?;
-        (
-            base,
-            base.checked_add(1).ok_or_else(FastApiError::internal)?,
-        )
-    };
+    let attachments = runtime_attachments(&state.mysql, user_id, attachment_ids).await?;
+    let (generated_task_id, subtask_id) = runtime_execution_ids();
     let task_id_value = if task_id.is_empty() {
         generated_task_id.to_string()
     } else {
@@ -146,7 +140,9 @@ pub(super) async fn compile_execution(
     });
     let skill_identity_token = sign_runtime(skill_claims)?;
     let model_config = match selection {
-        Some(selection) => cloud_model_config(state, user_id, selection).await?,
+        Some(selection) => {
+            cloud_model_config(state.resource_lookup(), &state.auth, user_id, selection).await?
+        }
         None => json!({}),
     };
     let reasoning_config = model_config
@@ -273,7 +269,7 @@ pub(super) async fn compile_execution(
 
 /// `_runtime_task_create_payload` for the direct Wework path.
 pub(super) async fn create_payload(
-    state: &AppState,
+    state: &wegent_execution_request::RequestServices,
     user_id: i64,
     body: &WeworkResponseCreate,
     device_id: &str,
@@ -375,13 +371,17 @@ pub(super) struct RuntimeTaskSummary {
 
 /// `native.find_conversation`: one owned task read on the device runtime.
 pub(super) async fn find_conversation(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
     user_id: i64,
     device_id: &str,
     task_id: &str,
 ) -> Result<RuntimeTaskSummary, FastApiError> {
     let result = runtime_rpc::call(
-        state,
+        mysql,
+        redis,
+        socketio_rpc,
         user_id,
         device_id,
         "runtime.tasks.get",
@@ -454,7 +454,8 @@ pub(super) fn merged_selection(
 /// `service._dispatch` for an existing conversation: `runtime.tasks.send`.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn send_message(
-    state: &AppState,
+    state: &wegent_execution_request::RequestServices,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
     user_id: i64,
     device_id: &str,
     task_id: &str,
@@ -466,8 +467,8 @@ pub(super) async fn send_message(
 ) -> Result<(), FastApiError> {
     // `send_runtime_message` checks the owned device and refreshes the
     // DeviceWorkspace mapping before compiling the execution request.
-    ensure_owned_device(state, user_id, device_id).await?;
-    touch_workspace_mapping(state, user_id, device_id, workspace_path).await?;
+    ensure_owned_device(&state.mysql, user_id, device_id).await?;
+    touch_workspace_mapping(&state.mysql, user_id, device_id, workspace_path).await?;
     let mut execution = execution_request(
         state,
         user_id,
@@ -492,7 +493,9 @@ pub(super) async fn send_message(
         "modelSelection": selection.to_value(),
     });
     let result = runtime_rpc::call(
-        state,
+        &state.mysql,
+        state.redis.as_ref(),
+        socketio_rpc,
         user_id,
         device_id,
         "runtime.tasks.send",
@@ -520,9 +523,8 @@ pub(super) async fn send_message(
 }
 
 /// Read the response owner for the runtime execution request.
-pub(super) async fn user_row(state: &AppState, user_id: i64) -> Result<UserRow, FastApiError> {
-    state
-        .mysql
+pub(super) async fn user_row(mysql: &MysqlService, user_id: i64) -> Result<UserRow, FastApiError> {
+    mysql
         .fetch_one(
             &crate::user_reader::USER_BY_ID_QUERY.replacen('?', &user_id.to_string(), 1),
             (),
@@ -539,7 +541,7 @@ pub(super) async fn user_row(state: &AppState, user_id: i64) -> Result<UserRow, 
 /// `DeviceWorkspace` Kind's `status.lastSeenAt`. A missing mapping is a plain
 /// SELECT with no write.
 pub(crate) async fn touch_workspace_mapping(
-    state: &AppState,
+    mysql: &MysqlService,
     user_id: i64,
     device_id: &str,
     workspace_path: &str,
@@ -559,8 +561,7 @@ pub(crate) async fn touch_workspace_mapping(
         "device-workspace-{}",
         &hex_sha256(format!("{}:{}", device_id.trim(), path_hash).as_bytes())[..32]
     );
-    let row: Option<brz_mysql::MysqlRow> = state
-        .mysql
+    let row: Option<brz_mysql::MysqlRow> = mysql
         .fetch_optional(
             "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
              kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
@@ -610,8 +611,7 @@ pub(crate) async fn touch_workspace_mapping(
         .naive_utc()
         .format("%Y-%m-%d %H:%M:%S%.6f")
         .to_string();
-    state
-        .mysql
+    mysql
         .execute(
             "UPDATE kinds SET json=?, updated_at=? WHERE kinds.id = ?",
             (
@@ -646,21 +646,20 @@ fn hex_sha256(value: &[u8]) -> String {
 /// then the runtime route identity as the source's fallback). It deliberately
 /// does not consult the online state, unlike `ensure_device_online`.
 pub(super) async fn ensure_owned_device(
-    state: &AppState,
+    mysql: &MysqlService,
     user_id: i64,
     device_id: &str,
 ) -> Result<(), FastApiError> {
-    let owned =
-        crate::device_identity::resolve_owned_device_alias(&state.mysql, user_id, device_id)
-            .await
-            .map_err(|error| {
-                tracing::error!(?error, "wework owned device read failed");
-                FastApiError::internal()
-            })?;
+    let owned = crate::device_identity::resolve_owned_device_alias(mysql, user_id, device_id)
+        .await
+        .map_err(|error| {
+            tracing::error!(?error, "wework owned device read failed");
+            FastApiError::internal()
+        })?;
     if owned.is_some() {
         return Ok(());
     }
-    let routed = resolve_runtime_route_identity(&state.mysql, user_id, device_id)
+    let routed = resolve_runtime_route_identity(mysql, user_id, device_id)
         .await
         .map_err(|error| {
             tracing::error!(?error, "wework device route read failed");
@@ -677,11 +676,12 @@ pub(super) async fn ensure_owned_device(
 
 /// `native.ensure_device_online`: the owned device route plus its online entry.
 pub(super) async fn ensure_device_online(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
     user_id: i64,
     device_id: &str,
 ) -> Result<String, FastApiError> {
-    let identity = resolve_runtime_route_identity(&state.mysql, user_id, device_id)
+    let identity = resolve_runtime_route_identity(mysql, user_id, device_id)
         .await
         .map_err(|error| {
             tracing::error!(?error, "wework device route read failed");
@@ -694,7 +694,7 @@ pub(super) async fn ensure_device_online(
             )
         })?;
     if crate::device_online_state::read_online_state::<Value>(
-        state.redis.as_ref(),
+        redis,
         user_id,
         &identity.runtime_device_id,
     )
@@ -742,39 +742,60 @@ struct RuntimeAttachment {
     type_data: Value,
 }
 
-#[async_trait::async_trait]
-impl wegent_runtime_work::ContinuationCompiler for AppState {
-    async fn interpreted_answer(&self, owner: i64, body: &Value) -> Result<Value, FastApiError> {
-        crate::dingtalk_chatbot_owner::runtime::interpreted(self, owner, body).await
-    }
+// Keep the caller's order and the query's one-row-per-authorized-ID semantics.
+fn ordered_attachments<'a>(
+    ids: &'a [i64],
+    rows: Vec<RuntimeAttachment>,
+) -> impl Iterator<Item = RuntimeAttachment> + 'a {
+    let mut ready: std::collections::HashMap<_, _> =
+        rows.into_iter().map(|row| (row.id, row)).collect();
+    ids.iter().filter_map(move |id| ready.remove(id))
+}
 
-    async fn attachments(&self, owner: i64, ids: &[i64]) -> Result<Vec<Value>, FastApiError> {
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let ids = ids
-            .iter()
-            .map(i64::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
-        let selected = {
-            ["id", "subtask_id", "name", "type_data"]
-                .map(|column| format!("subtask_contexts.{column} AS subtask_contexts_{column}"))
-                .join(", ")
-        };
-        let rows: Vec<RuntimeAttachment> = self.mysql.fetch_all(
+#[test]
+fn requested_order_only_includes_available_attachments_once() {
+    let rows = [21, 22].map(|id| RuntimeAttachment {
+        id,
+        subtask_id: 1,
+        name: "image.png".into(),
+        type_data: json!({}),
+    });
+    let ordered: Vec<_> = ordered_attachments(&[22, 23, 21, 22], rows.into())
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(ordered, [22, 21]);
+}
+
+pub(super) async fn runtime_attachments(
+    mysql: &MysqlService,
+    owner: i64,
+    ids: &[i64],
+) -> Result<Vec<Value>, FastApiError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let query_ids = ids
+        .iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let selected = {
+        ["id", "subtask_id", "name", "type_data"]
+            .map(|column| format!("subtask_contexts.{column} AS subtask_contexts_{column}"))
+            .join(", ")
+    };
+    let rows: Vec<RuntimeAttachment> = mysql.fetch_all(
             format!(
-                "SELECT {selected} \nFROM subtask_contexts \nWHERE subtask_contexts.id IN ({ids}) \
+                "SELECT {selected} \nFROM subtask_contexts \nWHERE subtask_contexts.id IN ({query_ids}) \
                  AND subtask_contexts.user_id = {owner} AND subtask_contexts.context_type = 'attachment' \
-                 AND subtask_contexts.status = 'ready' ORDER BY subtask_contexts.id ASC"
+                 AND subtask_contexts.status = 'ready'"
             ),
             (),
         ).await.map_err(|error| {
             tracing::error!(%error, "runtime attachment lookup failed");
             FastApiError::internal()
         })?;
-        Ok(rows
-            .into_iter()
+    Ok(ordered_attachments(ids, rows)
             .map(|row| {
                 json!({
                     "id": row.id,
@@ -786,282 +807,7 @@ impl wegent_runtime_work::ContinuationCompiler for AppState {
                 })
             })
             .collect())
-    }
-
-    async fn compile(
-        &self,
-        owner: i64,
-        task: &str,
-        device: &str,
-        message: &str,
-        context: wegent_runtime_work::ContinuationContext<'_>,
-        binding: Option<&Value>,
-        selection: &Value,
-        attachment_ids: &[i64],
-    ) -> Result<Value, FastApiError> {
-        let history = context.history();
-        let path = &history.workspace_path;
-        let team_id = binding.and_then(|h| h["wegentTeam"]["id"].as_i64());
-        let selection = continuation_model(selection)?;
-        if let Some(team_id) = team_id {
-            let mut intent = json!({"schemaVersion":3,"wegentTeamId":team_id,"taskId":task,"deviceId":device,"workspacePath":path,"runtime":history.runtime,"newSession":false,"message":message,"attachmentIds":attachment_ids,"origin":history.origin});
-            if let Some(provider) = binding
-                .and_then(|h| h["providerInstanceId"].as_str())
-                .filter(|s| !s.trim().is_empty())
-            {
-                intent["providerInstanceId"] = json!(provider);
-            }
-            if let Some(model) = selection {
-                intent["modelId"] = json!(model.model_name);
-                intent["modelType"] = json!(model.model_type);
-                intent["modelOptions"] = json!(model.options);
-            }
-            return Box::pin(materialize::continue_team(self, owner, intent)).await;
-        }
-        if !context.authorized_board_task()
-            && history
-                .origin
-                .as_ref()
-                .and_then(Value::as_object)
-                .is_some_and(materialize::delegated_origin)
-        {
-            return Err(FastApiError::forbidden(
-                "Insufficient permission to execute in this project",
-            ));
-        }
-        let title: String = message
-            .trim()
-            .lines()
-            .next()
-            .unwrap_or("Untitled runtime task")
-            .chars()
-            .take(80)
-            .collect();
-        let (acp_native, delegated_acp_cloud) = if history.runtime == "acp" {
-            resolve_acp_continuation_model(binding, selection.as_ref())?
-        } else {
-            (None, None)
-        };
-        let native = selection
-            .as_ref()
-            .filter(|s| history.runtime == "codex" && s.model_type == "runtime");
-        let account = user_row(self, owner).await?;
-        let principal = native.map(|model| {
-            (
-                model,
-                account.user_name.clone(),
-                account.role.clone(),
-                account.preferences.clone(),
-            )
-        });
-        let cloud_selection = if acp_native.is_some() || native.is_some() {
-            None
-        } else {
-            delegated_acp_cloud.as_ref().or(selection.as_ref())
-        };
-        let mut request = compile_execution(
-            self,
-            account,
-            task,
-            device,
-            message,
-            &title,
-            "",
-            cloud_selection,
-            attachment_ids,
-            history.personal_runtime_control && !context.authorized_board_task(),
-        )
-        .await?;
-        if let Some((model_id, provider, options)) = acp_native {
-            request["model_config"] = json!({"model_id": model_id, "model_provider": provider});
-            materialize::apply_runtime_options(&mut request, &options)?;
-        } else if let Some((model, name, role, preferences)) = principal {
-            request["model_config"] = if let Some(provider) = model
-                .options
-                .get("runnerModelProvider")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                json!({"model_id":model.model_name,"model_provider":provider})
-            } else {
-                Value::Object(
-                    wegent_execution_preparation::subscription::generation_scope(
-                        self.mysql.clone(),
-                        owner,
-                        name,
-                        role,
-                        crate::responses::create::socket_runtime_model::runtime_config(
-                            self,
-                            Some(owner),
-                            &model.model_name,
-                            Some(&Value::Object(model.options.clone())),
-                        ),
-                    )
-                    .await?,
-                )
-            };
-            materialize::apply_runtime_options(&mut request, &model.options)?;
-            crate::responses::create::runtime_config::apply_user_runtime_config(
-                &self.mysql,
-                &mut request["model_config"],
-                owner,
-                Some(&preferences),
-            )
-            .await?;
-        }
-        bind_workspace(&mut request, path, device);
-        request["origin"] = json!(history.origin);
-        if context.authorized_board_task() {
-            let origin = &request["origin"];
-            request["cloud_project_id"] = origin
-                .get("cloudProjectId")
-                .unwrap_or(&origin["cloud_project_id"])
-                .clone();
-        }
-        if selection.is_some() && history.runtime == "claude_code" {
-            request["model_config"]["default_headers"]["X-Wegent-Upstream-Header-wecode-executor"] =
-                json!("claude");
-        }
-        request["backend_url"] =
-            json!(crate::config::env_or_dotenv("BACKEND_INTERNAL_URL").unwrap_or_default());
-        request["additional_context"] = json!({});
-        request["connector_authorization"] = json!([]);
-        request["legacy_session_fallback"] = json!(false);
-        Ok(request)
-    }
 }
 
-type AcpContinuationResolution = (
-    Option<(String, String, Map<String, Value>)>,
-    Option<ModelSelection>,
-);
-
-fn resolve_acp_continuation_model(
-    binding: Option<&Value>,
-    selection: Option<&ModelSelection>,
-) -> Result<AcpContinuationResolution, FastApiError> {
-    let Some(model) = selection else {
-        return Ok((None, None));
-    };
-    let provider = materialize::resolve_acp_provider(
-        binding.and_then(|h| h["providerInstanceId"].as_str()),
-        &model.options,
-    )?;
-    match materialize::resolve_acp_model(
-        provider,
-        Some(&model.model_name),
-        Some(&model.model_type),
-        &model.options,
-    )? {
-        materialize::AcpModelResolution::Native { model_id, provider } => Ok((
-            Some((
-                model_id.to_owned(),
-                provider.to_owned(),
-                model.options.clone(),
-            )),
-            None,
-        )),
-        materialize::AcpModelResolution::DelegatedCloud { model_id } => Ok((
-            None,
-            Some(ModelSelection {
-                model_name: model_id.to_owned(),
-                model_type: model.model_type.clone(),
-                options: model.options.clone(),
-                from_persisted: model.from_persisted,
-            }),
-        )),
-        materialize::AcpModelResolution::None => Ok((None, None)),
-    }
-}
-
-fn continuation_model(selection: &Value) -> Result<Option<ModelSelection>, FastApiError> {
-    if selection.is_null() {
-        return Ok(None);
-    }
-    let field = |key: &str| {
-        selection[key]
-            .as_str()
-            .filter(|v| !v.trim().is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid model selection"))
-    };
-    let selection = ModelSelection {
-        model_name: field("modelName")?,
-        model_type: field("modelType")?,
-        options: selection["options"]
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-        from_persisted: false,
-    };
-    Ok(Some(selection))
-}
-
-#[test]
-fn continuation_can_use_existing_model() {
-    assert!(continuation_model(&Value::Null).unwrap().is_none());
-    assert!(continuation_model(&json!({})).is_err());
-    assert!(
-        continuation_model(&json!({"modelName":"m","modelType":"public"}))
-            .unwrap()
-            .is_some()
-    );
-}
-
-#[test]
-fn acp_continuation_extracts_native_model_id_and_rejects_foreign_provider() {
-    let selected = continuation_model(&json!({
-        "modelName": "acp:[\"antigravity\",\"gemini-4-carbon\"]",
-        "modelType": "runtime",
-        "options": {
-            "providerInstanceId": "antigravity",
-            "nativeModelId": "gemini-4-carbon",
-            "runnerModelProvider": "antigravity"
-        }
-    }))
-    .unwrap();
-    let (native, cloud) = resolve_acp_continuation_model(
-        Some(&json!({"providerInstanceId": "antigravity"})),
-        selected.as_ref(),
-    )
-    .unwrap();
-    assert!(cloud.is_none());
-    let (model_id, provider, _) = native.unwrap();
-    assert_eq!(model_id, "gemini-4-carbon");
-    assert_eq!(provider, "antigravity");
-
-    let delegated = continuation_model(&json!({
-        "modelName": "acp:[\"antigravity\",\"cloud-model\"]",
-        "modelType": "public",
-        "options": {
-            "providerInstanceId": "antigravity",
-            "weworkAntigravityModel": "cloud-model"
-        }
-    }))
-    .unwrap();
-    let (native, cloud) = resolve_acp_continuation_model(
-        Some(&json!({"providerInstanceId": "antigravity"})),
-        delegated.as_ref(),
-    )
-    .unwrap();
-    assert!(native.is_none());
-    assert_eq!(cloud.unwrap().model_name, "cloud-model");
-
-    let mismatched = continuation_model(&json!({
-        "modelName": "acp:[\"antigravity\",\"gemini-4-carbon\"]",
-        "modelType": "runtime",
-        "options": {
-            "providerInstanceId": "antigravity",
-            "nativeModelId": "gemini-4-carbon",
-            "runnerModelProvider": "other"
-        }
-    }))
-    .unwrap();
-    assert!(
-        resolve_acp_continuation_model(
-            Some(&json!({"providerInstanceId": "antigravity"})),
-            mismatched.as_ref(),
-        )
-        .is_err()
-    );
-}
+#[path = "wework_runtime/continuation.rs"]
+mod continuation;

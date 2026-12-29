@@ -2,13 +2,17 @@
 //! DingTalk browser sign-in and dd.config signing.
 mod provider;
 mod users;
-use crate::{AppState, http_compat::FastApiError};
+use crate::config::AuthConfig;
+use crate::erp_provider::ErpProvider;
+use crate::http_compat::FastApiError;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use brz_http_server::{AuthFailure, AuthRequest, Authenticator, StatusCode};
+use brz_redis::RedisService;
 use hmac::{Hmac, Mac};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use std::{
     collections::HashMap,
     net::IpAddr,
@@ -127,16 +131,20 @@ fn denied(msg: impl Into<String>) -> FastApiError {
 
 #[brz_http_server::post("/api/auth/dingtalk/login")]
 async fn login(
-    #[inject(state)] state: &AppState,
+    #[inject(onboarding)] onboarding: &wegent_onboarding::OnboardingResources,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(erp)] erp: &Arc<dyn ErpProvider + Send + Sync>,
     #[auth] peer: LoginPeer,
     body: Value,
 ) -> Result<Session, FastApiError> {
     check_mount(crate::config::optional_env_or_dotenv)?;
-    login_enabled(state, peer, body).await
+    login_enabled(onboarding, auth_config, erp.as_ref(), peer, body).await
 }
 
 async fn login_enabled(
-    state: &AppState,
+    onboarding: &wegent_onboarding::OnboardingResources,
+    auth_config: &AuthConfig,
+    erp: &dyn ErpProvider,
     peer: LoginPeer,
     body: Value,
 ) -> Result<Session, FastApiError> {
@@ -164,7 +172,7 @@ async fn login_enabled(
         return Err(denied("Invalid signature"));
     }
     let auth_error = |e: anyhow::Error| denied(format!("DingTalk auth failed: {e}"));
-    let employee = provider::Provider::new(state.redis.as_ref())
+    let employee = provider::Provider::new(onboarding.redis.as_ref())
         .map_err(auth_error)?
         .employee(&body.auth_code)
         .await
@@ -174,10 +182,10 @@ async fn login_enabled(
     if employee.is_empty() {
         return Err(missing());
     }
-    let email = state.erp.staff_email(&employee).await.ok_or_else(missing)?;
-    let user = users::resolve(state, &email).await?;
+    let email = erp.staff_email(&employee).await.ok_or_else(missing)?;
+    let user = users::resolve(onboarding, &email).await?;
     let access_token =
-        wegent_identity::access_token::subject_access_token(&state.auth, &user.user_name)?;
+        wegent_identity::access_token::subject_access_token(auth_config, &user.user_name)?;
     Ok(Session {
         access_token,
         token_type: "bearer",
@@ -219,14 +227,17 @@ fn sign(ticket: &str, time_stamp: i64, url: &str) -> Signed {
 }
 #[brz_http_server::get("/api/auth/dingtalk/jsapi-sign",access=public)]
 async fn jsapi_sign(
-    #[inject(state)] state: &AppState,
+    #[inject(redis)] redis: &Option<RedisService>,
     url: Option<String>,
 ) -> Result<Signed, FastApiError> {
     check_mount(crate::config::optional_env_or_dotenv)?;
-    sign_enabled(state, url).await
+    sign_enabled(redis.as_ref(), url).await
 }
 
-async fn sign_enabled(state: &AppState, url: Option<String>) -> Result<Signed, FastApiError> {
+async fn sign_enabled(
+    redis: Option<&RedisService>,
+    url: Option<String>,
+) -> Result<Signed, FastApiError> {
     let url=url.ok_or_else(||FastApiError::request_validation(serde_json::json!([{"type":"missing","loc":["query","url"],"msg":"Field required","input":null}])))?;
     let error = |e: anyhow::Error| {
         FastApiError::detail(
@@ -234,7 +245,7 @@ async fn sign_enabled(state: &AppState, url: Option<String>) -> Result<Signed, F
             format!("Failed to get JSAPI signature: {e}"),
         )
     };
-    let ticket = provider::Provider::new(state.redis.as_ref())
+    let ticket = provider::Provider::new(redis)
         .map_err(error)?
         .ticket()
         .await
@@ -307,17 +318,23 @@ mod tests {
             json!(["body", "auth_code"])
         );
         assert_eq!(bad.body_json()["errors"][1]["type"], "string_type");
-        let error = login_enabled(&state, LoginPeer("192.0.2.42".parse().unwrap()), request)
-            .await
-            .err()
-            .unwrap();
+        let error = login_enabled(
+            &state.onboarding_resources(),
+            &state.auth,
+            state.erp.as_ref(),
+            LoginPeer("192.0.2.42".parse().unwrap()),
+            request,
+        )
+        .await
+        .err()
+        .unwrap();
         assert_eq!(error.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
             error.body_json(),
             serde_json::json!({"detail":"Invalid signature"})
         );
         assert_eq!(
-            sign_enabled(&state, None)
+            sign_enabled(state.redis.as_ref(), None)
                 .await
                 .err()
                 .unwrap()

@@ -4,7 +4,6 @@
   "noProjects": "No projects yet",
   "noProjectsDesc": "Create a project to organize your tasks",
   "taskCount": "{{count}} tasks",
-  "emptyProject": "No tasks",
   "emptyProjectDesc": "Drag tasks here",
   "dropHere": "Drop to this project",
   "section": {
@@ -54,7 +53,6 @@
     "device": "Device",
     "devicePlaceholder": "Select a device",
     "directoryPath": "Directory Path",
-    "directoryPathPlaceholder": "Enter local directory path",
     "selectDirectory": "Select device directory",
     "selectDirectoryHint": "Select the project directory from the chosen device",
     "projectNamePreview": "Project name: {{name}}",
@@ -66,7 +64,6 @@
     "noOnlineDevices": "No online devices. Please start a device first.",
     "unknownDeviceVersion": "unknown version",
     "deviceVersionUnsupported": "Selected device version {{version}} is below {{requiredVersion}}. Upgrade to {{requiredVersion}} or later before creating a project.",
-    "defaultPathHint": "If empty, defaults to ~/.wegent-executor/workspace/project{id}",
     "local": "Local device",
     "cloud": "Cloud device",
     "remote": "Remote device",
@@ -76,7 +73,6 @@
     "localPath": "Local path",
     "gitUrl": "Git URL",
     "gitRepo": "Repository name (optional)",
-    "gitBranch": "Branch, default main",
     "checkoutPath": "Checkout path (optional)",
     "localPathPlaceholder": "Directory path",
     "directoryPicker": {
@@ -152,7 +148,6 @@
   "menu": {
     "edit": "Edit",
     "delete": "Delete",
-    "removeTask": "Remove from project",
     "moveToGroup": "Move to Group",
     "createGroup": "Create Group",
     "removeFromGroup": "Remove from Group"

@@ -18,28 +18,30 @@ export function createHostRegistrationPublisher({ getState, publish, freshnessMs
       }
 
       const state = getState()
-      if (!state.port) return
+      if (!state.port) return undefined
       if (
         !poll &&
         published &&
         sameRegistration(published.state, state) &&
         Date.now() < published.expiresAt
       )
-        return
+        return published.result
 
       // Serialize writes so a late response cannot restore obsolete declarations.
       published = undefined
       const expiresAt = Date.now() + freshnessMs
+      let result
       inFlight = Promise.resolve()
         .then(() => publish(state.port, poll, signal))
-        .then(() => {
-          if (state.connection) published = { state, expiresAt }
+        .then(value => {
+          result = value
+          if (state.connection) published = { state, expiresAt, result: value }
         })
         .finally(() => {
           inFlight = undefined
         })
       await inFlight
-      if (poll || sameRegistration(state, getState())) return
+      if (poll || sameRegistration(state, getState())) return result
     }
   }
 }

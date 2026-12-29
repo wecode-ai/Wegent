@@ -52,6 +52,23 @@ fn delegated_space_tool(tool: &Value) -> Value {
 fn select(context: &SpaceMcpRequestContext) -> ToolList {
     static CONTROL: LazyLock<Catalog> =
         LazyLock::new(|| Catalog::new(crate::workbench_control::tools()));
+    static SCOPED_CONTROL: LazyLock<Catalog> =
+        LazyLock::new(|| Catalog::new(crate::workbench_control::scoped_connection_event_tools()));
+    static PERSONAL_TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
+        let mut personal = tools().to_vec();
+        personal.push(task_link::DEFINITION.clone());
+        personal.push(task_link::UNLINK_DEFINITION.clone());
+        let create = personal
+            .iter_mut()
+            .find(|tool| tool["name"] == "create_board_item")
+            .unwrap();
+        create["inputSchema"]["properties"]["link_current_task"] = json!({"type":"boolean","default":true,"description":"Automatically link the current personal task, keeping other Issue links. Set false if the user opts out."});
+        if let Value::String(description) = &mut create["description"] {
+            description.push_str(" Creation links this task by default and retains previous links. Report current_task_link in the success reply without asking. If linking failed, retry only link_current_task, never creation.");
+        }
+        personal
+    });
+    static PERSONAL: LazyLock<Catalog> = LazyLock::new(|| Catalog::new(&PERSONAL_TOOLS));
     static SPACE: LazyLock<Catalog> = LazyLock::new(|| Catalog::new(tools()));
     static LIMITED_TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
         tools()
@@ -63,7 +80,17 @@ fn select(context: &SpaceMcpRequestContext) -> ToolList {
     static LIMITED: LazyLock<Catalog> = LazyLock::new(|| Catalog::new(&LIMITED_TOOLS));
     match context.surface {
         WeworkMcpSurface::StandIn => ToolList::Scoped(stand_in::tools(context)),
-        WeworkMcpSurface::Control => ToolList::Shared(&CONTROL),
+        WeworkMcpSurface::Control => {
+            if context
+                .control
+                .as_ref()
+                .is_some_and(crate::workbench_control::ControlContext::allows_personal_control)
+            {
+                ToolList::Shared(&CONTROL)
+            } else {
+                ToolList::Shared(&SCOPED_CONTROL)
+            }
+        }
         WeworkMcpSurface::Notifications => ToolList::Scoped(
             tools()
                 .iter()
@@ -90,6 +117,9 @@ fn select(context: &SpaceMcpRequestContext) -> ToolList {
                     .chain(feedback::available(context).then(|| feedback::tool(context)))
                     .collect(),
             )
+        }
+        WeworkMcpSurface::ProjectSpace if task_link::allowed(context) => {
+            ToolList::Shared(&PERSONAL)
         }
         WeworkMcpSurface::ProjectSpace if project_config::allowed(context) => {
             ToolList::Shared(&SPACE)

@@ -30,7 +30,7 @@ pub struct LegacyCardActionServices<'a, D> {
     pub mysql: &'a MysqlService,
     pub tasks: &'a dyn TaskStore,
     pub kinds: &'a KindCacheStore<'a, MysqlService>,
-    pub state: &'a crate::AppState,
+    pub state: &'a crate::RuntimeResources,
     pub redis: &'a brz_redis::RedisService,
     pub accounts: &'a D,
 }
@@ -236,9 +236,22 @@ pub(crate) async fn prepare_claimed<D: CardAccountDirectory>(
         inbox.save(&record).await?;
         return Ok(terminal(record));
     };
-    let ids = media.persist(services.state, account.user_id(), 0).await;
+    let ids = media
+        .persist(
+            &services.state.requests.mysql,
+            &services.state.attachment_upload,
+            account.user_id(),
+            0,
+        )
+        .await;
     if ids.len() != record.image_urls.len() {
-        media::discard(services.state, account.user_id(), &ids).await;
+        media::discard(
+            &services.state.requests.mysql,
+            &services.state.attachment_upload,
+            account.user_id(),
+            &ids,
+        )
+        .await;
         record.state = CardActionState::Failed;
         inbox.save(&record).await?;
         return Ok(terminal(record));
@@ -275,7 +288,13 @@ pub(crate) async fn prepare_claimed<D: CardAccountDirectory>(
         })
         .await;
     if !matches!(&result, Ok(LegacyCardSubmission::Inserted { .. })) {
-        media::discard(services.state, account.user_id(), &ids).await;
+        media::discard(
+            &services.state.requests.mysql,
+            &services.state.attachment_upload,
+            account.user_id(),
+            &ids,
+        )
+        .await;
     }
     let submitted = result?;
     let (turn, joined) = match submitted {

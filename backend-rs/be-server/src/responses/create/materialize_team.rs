@@ -3,13 +3,14 @@
 
 //! Compile native Team work from an authorized Team and a transient Task.
 //! Never persist the transient ids or look up a same-named Team under another owner.
-use super::{AppState, FastApiError, Intent, ModelSelection, StatusCode, Value, json};
+use super::{FastApiError, Intent, ModelSelection, RequestServices, StatusCode, Value, json};
+use crate::config::AuthConfig;
+use crate::permissions::ResourceLookup;
 use crate::responses::create::{
     request::{BuildExecutionRequestInput, build_background_execution_request},
     resolution,
 };
 use wegent_execution_knowledge::{knowledge::AclContextSource, team_shared_for_use};
-use wegent_runtime_work::ContinuationCompiler;
 
 fn inaccessible() -> FastApiError {
     FastApiError::detail(
@@ -78,13 +79,15 @@ fn fixed_cloud_model(spec: &Value) -> Result<Option<ModelSelection>, FastApiErro
 }
 
 async fn fixed_lead_config(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
     user: &crate::auth::UserRow,
     spec: &Value,
     cloud: Option<&ModelSelection>,
 ) -> Result<Option<serde_json::Map<String, Value>>, FastApiError> {
     if let Some(model) = cloud {
-        let config = super::super::base_cloud_model_config(state, user, model).await?;
+        let config =
+            super::super::base_cloud_model_config(lookup, auth_config, user, model).await?;
         let Value::Object(config) = config else {
             return Err(FastApiError::internal());
         };
@@ -102,7 +105,7 @@ async fn fixed_lead_config(
 }
 
 pub(super) async fn build(
-    state: &AppState,
+    state: &RequestServices,
     owner: i64,
     team_id: i64,
     intent: &Intent,
@@ -125,7 +128,7 @@ pub(super) async fn build(
         false
     };
     if shared {
-        super::ensure_owned_device(state, owner, device).await?;
+        super::ensure_owned_device(&state.mysql, owner, device).await?;
     }
     let acl = AclContextSource::new(mysql, &resolvers, state.redis.as_ref());
     if !shared
@@ -135,7 +138,7 @@ pub(super) async fn build(
     {
         return Err(inaccessible());
     }
-    crate::background_jobs::project::agents::readiness(state, &team, owner, None)
+    crate::background_jobs::project::agents::readiness(state.resource_lookup(), &team, owner, None)
         .await
         .map_err(|error| {
             FastApiError::detail(
@@ -198,7 +201,7 @@ pub(super) async fn build(
         }
         let mut payload = super::compile_execution(
             state,
-            super::super::user_row(state, owner).await?,
+            super::super::user_row(&state.mysql, owner).await?,
             intent.task_id.as_deref().unwrap_or_default(),
             device,
             &intent.message,
@@ -244,7 +247,7 @@ pub(super) async fn build(
     .await
     .map_err(|_| FastApiError::internal())?
     .ok_or_else(inaccessible)?;
-    let user = super::super::user_row(state, owner).await?;
+    let user = super::super::user_row(&state.mysql, owner).await?;
     let (task_id, assistant_subtask_id) = super::super::runtime_execution_ids();
     let task = task_document(
         task_id,
@@ -261,11 +264,19 @@ pub(super) async fn build(
     });
     let spec = &bot.json.0["spec"];
     let fixed = fixed_cloud_model(spec)?;
-    let lead_model = fixed_lead_config(state, &user, spec, fixed.as_ref()).await?;
+    let lead_model = fixed_lead_config(
+        state.resource_lookup(),
+        &state.auth,
+        &user,
+        spec,
+        fixed.as_ref(),
+    )
+    .await?;
     let request = build_background_execution_request(
         state,
         &BuildExecutionRequestInput {
             user_id: owner,
+            task_owner_user_id: owner,
             user_name: &user.user_name,
             user_git_info: &git,
             user_preferences: Some(&user.preferences),
@@ -318,15 +329,22 @@ pub(super) async fn build(
             // Compilation already authorized this resource and attached user runtime settings.
             model.apply_cloud_options(&mut payload["model_config"]);
         } else {
-            payload["model_config"] =
-                super::super::cloud_model_config(state, owner, &model).await?;
+            payload["model_config"] = super::super::cloud_model_config(
+                state.resource_lookup(),
+                &state.auth,
+                owner,
+                &model,
+            )
+            .await?;
         }
     }
     if let Some(id) = intent.task_id.as_deref().filter(|v| !v.is_empty()) {
         payload["task_id"] = json!(id);
     }
     payload["user_subtask_id"] = Value::Null;
-    payload["attachments"] = json!(state.attachments(owner, &intent.attachment_ids).await?);
+    payload["attachments"] = json!(
+        super::super::runtime_attachments(&state.mysql, owner, &intent.attachment_ids).await?
+    );
     Ok((payload, false))
 }
 

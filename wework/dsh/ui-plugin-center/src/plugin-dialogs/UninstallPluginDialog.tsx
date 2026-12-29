@@ -46,7 +46,9 @@ export function UninstallPluginDialog({
         }
       >
         <h2 id="uninstall-plugin-dialog-title" className="heading-subsection text-text-primary">
-          {t('workbench.plugins_uninstall_plugin_title', '卸载插件？')}
+          {scope === 'account'
+            ? t('workbench.plugin_device_uninstall_title', { name: pluginName })
+            : t('workbench.plugins_uninstall_plugin_title', '卸载插件？')}
         </h2>
         <p className="mt-2 text-sm leading-5 text-text-secondary">
           {t(
@@ -77,7 +79,9 @@ export function UninstallPluginDialog({
             className="h-9 rounded-lg bg-destructive px-4 text-sm font-medium text-destructive-contrast hover:bg-destructive/90 wework:bg-red-600 wework:text-white wework:hover:bg-red-700"
             onClick={onConfirm}
           >
-            {t('workbench.plugins_uninstall', '卸载')}
+            {scope === 'account'
+              ? t('workbench.plugin_device_uninstall_all')
+              : t('workbench.plugins_uninstall', '卸载')}
           </ControlButton>
         </div>
       </DialogSurface>

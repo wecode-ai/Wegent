@@ -3,7 +3,7 @@
 
 //! Effective group membership reads scoped to one request transaction.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction, MysqlTransactionService};
 use wegent_backend_persistence::sql_support::quote_sql_literal;
@@ -65,15 +65,7 @@ async fn roles_for_names<R: brz_redis::Redis>(
     user_id: i64,
     active: &[String],
 ) -> MysqlResult<Vec<GroupRoleEntry>> {
-    let scoped_names = active
-        .iter()
-        .flat_map(|group| {
-            group
-                .match_indices('/')
-                .map(|(end, _)| &group[..end])
-                .chain(std::iter::once(group.as_str()))
-        })
-        .collect::<BTreeSet<_>>()
+    let scoped_names = super::group_chain(active)
         .into_iter()
         .map(quote_sql_literal)
         .collect::<Vec<_>>()
@@ -87,7 +79,7 @@ async fn roles_for_names<R: brz_redis::Redis>(
     let mut roles = Vec::new();
     let direct_scope = format!(" AND resource_members.entity_id = '{}'", user_id);
     let direct = scoped_members(transaction, "user", &direct_scope, &namespace_scope).await?;
-    roles.extend(roles_for_members(transaction, "user", direct).await?);
+    append_roles(transaction, &mut roles, "user", direct).await?;
 
     for entity_type in resolvers.types() {
         let members = scoped_members(transaction, entity_type, "", &namespace_scope).await?;
@@ -107,7 +99,7 @@ async fn roles_for_names<R: brz_redis::Redis>(
             .into_iter()
             .collect();
         let members = keep_matched_entity_members(members, &matched);
-        roles.extend(roles_for_members(transaction, entity_type, members).await?);
+        append_roles(transaction, &mut roles, entity_type, members).await?;
     }
     Ok(roles)
 }
@@ -128,13 +120,14 @@ async fn scoped_members(
         .await
 }
 
-async fn roles_for_members(
+async fn append_roles(
     transaction: &mut MysqlTransactionService,
+    roles: &mut Vec<GroupRoleEntry>,
     entity_type: &str,
     members: Vec<EntityMemberRow>,
-) -> MysqlResult<Vec<GroupRoleEntry>> {
+) -> MysqlResult<()> {
     if members.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let ids = members
         .iter()
@@ -146,19 +139,6 @@ async fn roles_for_members(
          WHERE namespace.id IN ({ids}) AND namespace.is_active = 1"
     );
     let namespaces: Vec<super::NamespaceRow> = transaction.fetch_all(sql, ()).await?;
-    let names: std::collections::HashMap<_, _> = namespaces
-        .into_iter()
-        .map(|row| (row.namespace_id, row.namespace_name))
-        .collect();
-    Ok(members
-        .into_iter()
-        .filter_map(|row| {
-            Some(GroupRoleEntry {
-                group_name: names.get(&row.resource_id)?.clone(),
-                role: row.role,
-                source_entity_type: Some(entity_type.to_owned()),
-                source_entity_id: Some(row.entity_id),
-            })
-        })
-        .collect())
+    super::append_member_roles(roles, members, namespaces, entity_type, None);
+    Ok(())
 }

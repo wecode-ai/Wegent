@@ -3,12 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Immediate text replies over the authenticated chatbot session.
-use super::{AppState, ChatbotOutcome};
+use super::ChatbotOutcome;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use wegent_channel_streaming::dingtalk_chatbot::ChatbotMessage;
 mod binding;
-pub(super) use binding::bind;
+pub(super) use binding::{bind, fence_unbound_delivery};
 
 pub(super) struct Reply {
     webhook: Option<String>,
@@ -39,14 +39,18 @@ impl Reply {
         }
     }
 
-    pub(super) async fn send(&self, state: &AppState, text: &str) -> Result<ChatbotOutcome> {
+    pub(super) async fn send(
+        &self,
+        attachment_http: &brz_http::Client,
+        text: &str,
+    ) -> Result<ChatbotOutcome> {
         if !text.is_empty() {
             let url = self
                 .webhook
                 .as_deref()
                 .filter(|url| trusted_webhook(url))
                 .context("No valid DingTalk session webhook")?;
-            let response=state.attachment_http.post(url)?.json(&json!({"msgtype":"text","text":{"content":text},"at":{"atUserIds":[self.staff_id]}})).send().await?;
+            let response=attachment_http.post(url)?.json(&json!({"msgtype":"text","text":{"content":text},"at":{"atUserIds":[self.staff_id]}})).send().await?;
             ensure!(response.status().is_success(), "DingTalk reply rejected");
             let result: Value = response.json().await?;
             ensure!(result["errcode"] == 0, "DingTalk reply failed");

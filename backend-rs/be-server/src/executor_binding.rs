@@ -2,15 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Persist a scheduler-confirmed executor before it can run the assistant turn.
+use crate::config::AuthConfig;
+use crate::task_store::TaskStore;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlRow, MysqlTransaction as _};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use crate::internal_callback::completion::{
     dispatchable_task_status, is_active_task, latest_assistant_id, task_column,
 };
-use crate::{http_compat::FastApiError, state::AppState, task_routing::ByTaskId};
+use crate::{http_compat::FastApiError, task_routing::ByTaskId};
 
 const PURPOSE: &str = "executor_binding";
 pub(crate) const AUTHORIZATION_SCHEME: &str = "WegentExecutorBinding";
@@ -21,14 +25,14 @@ pub(crate) struct DispatchRequest {
 }
 
 pub(crate) fn dispatch_request(
-    state: &AppState,
+    auth_config: &AuthConfig,
     request: &crate::responses::create::dispatch::ExecutionRequest,
 ) -> Result<DispatchRequest, String> {
-    dispatch_request_at(state, request, chrono::Utc::now().timestamp())
+    dispatch_request_at(auth_config, request, chrono::Utc::now().timestamp())
 }
 
 pub(crate) fn dispatch_request_at(
-    state: &AppState,
+    auth_config: &AuthConfig,
     request: &crate::responses::create::dispatch::ExecutionRequest,
     issued: i64,
 ) -> Result<DispatchRequest, String> {
@@ -41,8 +45,8 @@ pub(crate) fn dispatch_request_at(
         "exp": issued + 24 * 60 * 60,
     });
     let token = wegent_identity::wework_auth_tokens::sign_ordered_jwt(
-        &state.auth.jwt_key,
-        &state.auth.algorithm,
+        &auth_config.jwt_key,
+        &auth_config.algorithm,
         &wegent_python_compat::json_compat::python_json_compact(&claims),
     )
     .map_err(|_| "Could not sign executor binding credential".to_owned())?;
@@ -139,8 +143,12 @@ impl BoundSubtask {
 
 // The dispatcher credential is purpose-bound and never sent to the runtime.
 #[brz_http_server::post("/api/internal/tasks/:task_id/subtasks/:subtask_id/executor-binding", access = public)]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn bind_executor(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(jwt_secret_keys)] jwt_secret_keys: &[Arc<str>],
     task_id: i64,
     subtask_id: i64,
     #[header("authorization")] authorization: Option<&str>,
@@ -148,8 +156,8 @@ async fn bind_executor(
 ) -> Result<Value, FastApiError> {
     let claims = crate::jwt_compat::decode_pyjwt::<BindingClaims>(
         &crate::auth::extract_authorization_token(authorization),
-        state.jwt_secret_keys.iter().map(|key| key.as_bytes()),
-        crate::auth::algorithm(&state.auth).ok_or_else(FastApiError::internal)?,
+        jwt_secret_keys.iter().map(|key| key.as_bytes()),
+        crate::auth::algorithm(auth_config).ok_or_else(FastApiError::internal)?,
     )
     .filter(|claims| claims.matches(task_id, subtask_id, chrono::Utc::now().timestamp()))
     .ok_or_else(|| FastApiError::forbidden("A matching executor binding credential is required"))?;
@@ -159,19 +167,28 @@ async fn bind_executor(
         .ok_or_else(|| {
             FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid executor binding")
         })?;
-    persist_binding(state, task_id, subtask_id, claims.user_id, &request).await
+    persist_binding(
+        mysql,
+        task_store,
+        task_id,
+        subtask_id,
+        claims.user_id,
+        &request,
+    )
+    .await
 }
 
 pub(crate) async fn persist_binding(
-    state: &AppState,
+    pool: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     subtask_id: i64,
     user_id: i64,
     request: &BindingRequest,
 ) -> Result<Value, FastApiError> {
-    let tables = state.task_store.table_templates();
+    let tables = task_store.table_templates();
     let table = tables.subtasks;
-    let mysql = state.mysql.route(ByTaskId(task_id as u64));
+    let mysql = pool.route(ByTaskId(task_id as u64));
     mysql
         .with_transaction(async |tx| {
             let task: Option<MysqlRow> = tx

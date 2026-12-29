@@ -1,11 +1,16 @@
+import type { useIssueAssignmentCount } from '@/features/todo/useIssueAssignmentCount'
+import type { WorkspaceDisplayTabs } from './workspaceDisplayTabs'
 import { createContext, useContext } from 'react'
 import type { createWorkspaceTabsSession } from './workspaceTabsSession'
 import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
 
 export interface WorkspaceTabsContextValue {
+  display?: WorkspaceDisplayTabs
+  previousTaskView?: WorkspaceTab
   tabs: WorkspaceTab[]
   activeTabId: string
   activeTab: WorkspaceTab
+  focusedWindow?: { tab: WorkspaceTab; expand(): void }
   openTab: (kind: WorkspaceTabKind, overrides?: Partial<WorkspaceTab>) => WorkspaceTab
   selectTab: (
     tabId: string,
@@ -20,6 +25,9 @@ export interface WorkspaceTabsContextValue {
   updateActiveTab: (updates: Partial<Pick<WorkspaceTab, 'title' | 'contentRoute'>>) => void
 }
 
+export const AssignmentCountContext =
+  createContext<ReturnType<typeof useIssueAssignmentCount>>(null)
+
 export const WorkspaceTabsSessionContext = createContext<ReturnType<
   typeof createWorkspaceTabsSession
 > | null>(null)
@@ -28,6 +36,15 @@ export function useWorkspaceTabsSession() {
   const session = useContext(WorkspaceTabsSessionContext)
   if (!session) throw new Error('useWorkspaceTabsSession must be used inside WorkspaceTabsProvider')
   return session
+}
+
+// Event handlers read the last committed window state without subscribing every pane.
+export const WorkspaceTabsReaderContext = createContext<(() => WorkspaceTabsContextValue) | null>(
+  null
+)
+
+export function useWorkspaceTabsReader() {
+  return useContext(WorkspaceTabsReaderContext)
 }
 
 export const WorkspaceTabsContext = createContext<WorkspaceTabsContextValue | null>(null)
@@ -46,4 +63,9 @@ export function useOptionalWorkspaceTabs(): WorkspaceTabsContextValue | null {
 
 export function useOptionalWorkspaceTabActivity(): WorkspaceTabActivity | null {
   return useContext(WorkspaceTabActivityContext)
+}
+
+export function useWorkspaceDisplayTabs() {
+  const { display, tabs } = useWorkspaceTabs()
+  return display?.tabs ?? tabs
 }

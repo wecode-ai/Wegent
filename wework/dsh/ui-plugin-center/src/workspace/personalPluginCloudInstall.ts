@@ -4,6 +4,7 @@ import {
   type RuntimeLocalPluginApi as LocalCodexPluginApi,
 } from '@/providers'
 import { ApiError } from '@/api/http'
+import { raceWithTimeout } from '@/lib/promise-timeout'
 import {
   getKnownLocalExecutorDeviceId,
   getInitializedBundledPluginMarketplace,
@@ -12,7 +13,10 @@ import { isPersonalMarketplaceId } from '@/features/plugins/builtinPlugins'
 import { readStoredCloudConnection } from '@/features/cloud-connection/cloudConnectionStorage'
 import { beginOperation } from '@/telemetry/operationBus'
 import type { InstalledPlugin, PluginMarketplaceItem } from '@/types/api'
-import { linkedCloudPluginId } from '@/components/plugins/installedPluginMerge'
+import {
+  hasLocalCodexMaterialization,
+  linkedCloudPluginId,
+} from '@/components/plugins/installedPluginMerge'
 import { toInstalledPluginItem } from '@/components/plugins/installedPluginPresentation'
 import { installedPluginMarketplaceId } from '@/components/plugins/pluginDistribution'
 import {
@@ -20,7 +24,10 @@ import {
   isPackableCreatedPlugin,
   personalPluginListingType,
 } from '../pluginOwnerLocalPackage'
-import { createDefaultPluginApi } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
+import {
+  createDefaultPluginApi,
+  readOwnedPersonalPluginRelease,
+} from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
 import type { PluginWorkspaceServices } from './pluginWorkspaceTypes'
 
 interface PersonalPluginCloudScope {
@@ -39,6 +46,7 @@ class PersonalPluginInstallError extends Error {}
 interface BackgroundInstall {
   cancelled: boolean
   isCurrent(): boolean
+  publication: Promise<number | undefined>
   settled?: Promise<void>
   completed?: boolean
   listingId?: number
@@ -53,6 +61,29 @@ export function isLocalPersonalPlugin(plugin: InstalledPlugin): boolean {
     isPersonalMarketplaceId(installedPluginMarketplaceId(plugin) ?? '') &&
     isPackableCreatedPlugin(toInstalledPluginItem(plugin))
   )
+}
+
+/** A retained source survives uninstall. Only an installed author copy can be repaired. */
+export function personalPluginRepairSource(
+  listing: PluginMarketplaceItem | null,
+  created: InstalledPlugin | undefined,
+  installed: InstalledPlugin | undefined
+): LocalPluginSource | undefined {
+  if (listing?.accessRole !== 'owner' || listing.visibility !== 'personal') return
+  if (created && isLocalPersonalPlugin(created)) {
+    const linked = linkedCloudPluginId(created)
+    if (
+      created.spec.installState !== 'installed' ||
+      (linked !== null && linked !== Number(listing.id))
+    )
+      return
+    if (linked === null || listing.accountInstalled === false) return created
+    return
+  }
+  // Legacy unscoped links leave a materialized account row whose device state
+  // can still be not_installed. findImportedInstall verifies the author source.
+  if (installed?.spec.pluginId === Number(listing.id) && hasLocalCodexMaterialization(installed))
+    return listing.localPersonalSource ?? undefined
 }
 
 export function ownedPersonalPluginSourceKey(item: PluginMarketplaceItem | null | undefined) {
@@ -70,25 +101,31 @@ export async function cancelPersonalPluginCloudInstall(pluginKey: string | undef
   await job.settled?.catch(() => undefined)
 }
 
+/** An import can publish the first private release while the share dialog is open. */
+export async function waitForPersonalPluginPublication(pluginKey: string) {
+  const device = getKnownLocalExecutorDeviceId()
+  if (!device) return
+  const job = pending.get(workKey(device, pluginKey))
+  if (!job || job.cancelled || !job.isCurrent()) return
+  // Only detach this dialog. The import owns the upload and may still finish.
+  return raceWithTimeout(
+    job.publication,
+    30_000,
+    () =>
+      new ApiError(
+        'Personal plugin publication is still pending',
+        408,
+        'PLUGIN_PUBLICATION_TIMEOUT'
+      )
+  )
+}
+
 function sourceKey(source: LocalPluginSource): string | undefined {
   if ('spec' in source)
     return isLocalPersonalPlugin(source) ? source.spec.source.pluginKey : undefined
   if (getInitializedBundledPluginMarketplace()?.defaultPluginNames?.includes(source.pluginName))
     return undefined
   return source.pluginName
-}
-
-export async function readOwnedPersonalPluginRelease(
-  api: Pick<AccountApi, 'listMarketplacePlugins'>,
-  slug: string
-) {
-  const { items } = await api.listMarketplacePlugins()
-  const matches = items.filter(
-    item => item.visibility === 'personal' && item.accessRole === 'owner' && item.name === slug
-  )
-  if (matches.length > 1)
-    throw new PersonalPluginInstallError('Personal plugin cloud identity is ambiguous')
-  return matches[0]
 }
 
 async function readPackageVersion(file: File): Promise<string> {
@@ -128,6 +165,7 @@ async function publishFirstRelease(
       displayName: plugin.spec.displayName || plugin.spec.source.pluginKey,
       version,
       listingType: personalPluginListingType(detailed),
+      reuseExistingListingType: true,
       purpose: 'restricted_share',
       visibility: 'personal',
       targets: [],
@@ -253,6 +291,7 @@ async function syncPersonalInstall(
   source: LocalPluginSource,
   pluginKey: string,
   job: BackgroundInstall,
+  publicationSettled: (pluginId?: number) => void,
   selectedListing?: PersonalPluginSyncListing
 ) {
   const requireCurrent = () => {
@@ -275,7 +314,9 @@ async function syncPersonalInstall(
     if (
       !Number.isSafeInteger(selectedId) ||
       selectedId <= 0 ||
-      (linkedId !== null ? linkedId !== selectedId : sourceSlug !== selectedListing.name)
+      (linkedId !== null
+        ? linkedId !== selectedId
+        : sourceSlug !== createdPluginSlugFromKey(selectedListing.name))
     )
       throw new PersonalPluginInstallError(
         'Local personal plugin does not match the selected cloud source'
@@ -285,7 +326,7 @@ async function syncPersonalInstall(
     api,
     local,
     plugin,
-    selectedListing?.name ?? sourceSlug,
+    selectedListing ? createdPluginSlugFromKey(selectedListing.name) : sourceSlug,
     requireCurrent,
     selectedListing
   )
@@ -296,12 +337,14 @@ async function syncPersonalInstall(
     requireCurrent()
     if (restored.spec.pluginId !== plan.pluginId || !restored.spec.releaseId)
       throw new PersonalPluginInstallError('Restored private plugin identity was not confirmed')
+    publicationSettled(plan.pluginId)
     await local.linkPersonalPluginRelease(plugin, plan.pluginId, restored.spec.releaseId, {
       isCurrent: () => !job.cancelled && job.isCurrent(),
       accountInstall: 'updateRelease',
     })
     return
   }
+  publicationSettled(plan.pluginId)
   await local.linkPersonalPluginRelease(plugin, plan.pluginId, plan.releaseId, {
     isCurrent: () => !job.cancelled && job.isCurrent(),
     accountInstall: plan.firstRelease ? 'updateRelease' : 'keepRelease',
@@ -353,9 +396,13 @@ export function capturePersonalPluginCloudInstall(
       if (previous.completed !== true || previous.cancelled || !isCurrent()) return false
       if (!selectedListing || previous.listingId === Number(selectedListing.id)) return true
     }
+    let publicationSettled!: (pluginId?: number) => void
     const job: BackgroundInstall = {
       cancelled: false,
       isCurrent,
+      publication: new Promise<number | undefined>(resolve => {
+        publicationSettled = resolve
+      }),
       listingId: selectedListing ? Number(selectedListing.id) : undefined,
     }
     const attempt = beginOperation('plugin.install_request')
@@ -372,6 +419,7 @@ export function capturePersonalPluginCloudInstall(
         source,
         pluginKey,
         job,
+        publicationSettled,
         selectedListing
       )
       await job.settled
@@ -391,6 +439,8 @@ export function capturePersonalPluginCloudInstall(
       attempt.fail('request')
       throw error
     } finally {
+      // Even after a failed import, sharing must check the authoritative cloud state.
+      publicationSettled()
       if (pending.get(key) === job) pending.delete(key)
     }
   }

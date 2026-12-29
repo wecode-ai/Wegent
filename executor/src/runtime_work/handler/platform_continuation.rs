@@ -302,7 +302,7 @@ impl RuntimeWorkRpcHandler {
                 messages.truncate(prefix);
                 let mut applied = false;
                 self.store
-                    .update_task_without_snapshot(&local_id, |link| {
+                    .update_task_without_snapshot_with_transcript(&local_id, |link| {
                         if link.runtime != existing.runtime
                             || link.thread_id != existing.thread_id
                             || link.execution_backend != existing.execution_backend

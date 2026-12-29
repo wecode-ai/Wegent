@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::permissions::EntityResolvers;
 use anyhow::{Context, Result, ensure};
 use brz_mysql::MysqlService;
 use brz_redis::RedisService;
@@ -11,7 +12,7 @@ use wegent_execution_preparation::resolution::{self, KindRow, ModelResolutionErr
 use wegent_execution_preparation::subtask_bot::bot_by_id;
 use wegent_python_compat::json_compat::python_truthy;
 
-use crate::AppState;
+use crate::RuntimeResources;
 use crate::task_skills::kinds::KindCacheStore;
 
 use super::conversation::cache_value;
@@ -32,7 +33,7 @@ pub(super) struct Selection {
 }
 
 pub(super) async fn resolve(
-    state: &AppState,
+    state: &RuntimeResources,
     primary_mysql: &MysqlService,
     redis: &RedisService,
     message: &ResolvedChatbotMessage,
@@ -46,10 +47,11 @@ pub(super) async fn resolve(
         super::commands::resolve_team(state, primary_mysql, redis, message, &spec, task_mode)
             .await?
             .context("DingTalk default team is unavailable")?;
-    let resolvers = state.entity_resolvers.for_execution();
+    let resolvers = state.requests.entity_resolvers.for_execution();
     let directory = state
+        .requests
         .entity_resolvers
-        .execution_directory(state.erp.as_ref());
+        .execution_directory(state.requests.erp.as_ref());
     let kinds = KindCacheStore::new(primary_mysql, Some(redis), directory, &resolvers);
     let bots = resolution::resolve_team_bots(&kinds, team.user_id, &team.json.0).await?;
     ensure!(
@@ -82,7 +84,15 @@ pub(super) async fn resolve(
     };
     if let Some(name) = model_id.as_deref()
         && (name.is_empty()
-            || !model_allowed(state, primary_mysql, redis, user_id, &bots.bot_ids, name).await?)
+            || !model_allowed(
+                &state.requests.entity_resolvers,
+                primary_mysql,
+                redis,
+                user_id,
+                &bots.bot_ids,
+                name,
+            )
+            .await?)
     {
         model_id = None;
     }
@@ -113,14 +123,14 @@ fn cloud_warning(
 }
 
 async fn model_allowed(
-    state: &AppState,
+    entity_resolvers: &EntityResolvers,
     mysql: &MysqlService,
     redis: &RedisService,
     user_id: i64,
     bots: &[i64],
     model_id: &str,
 ) -> Result<bool> {
-    let resolvers = state.entity_resolvers.for_execution();
+    let resolvers = entity_resolvers.for_execution();
     for &bot_id in bots {
         let Some(bot) = bot_by_id(mysql, Some(bot_id)).await? else {
             continue;

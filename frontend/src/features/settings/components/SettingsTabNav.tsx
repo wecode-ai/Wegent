@@ -18,7 +18,13 @@ import { useIsMobile } from '@/features/layout/hooks/useMediaQuery'
 import { SettingsResourceGuide } from '@/features/settings/components/SettingsResourceGuide'
 import { useTranslation } from '@/hooks/useTranslation'
 
-export type SettingsTabId = 'general' | 'integrations' | 'api-keys' | 'group-manager' | 'pet'
+export type SettingsTabId =
+  | 'general'
+  | 'integrations'
+  | 'authorized-apps'
+  | 'api-keys'
+  | 'group-manager'
+  | 'pet'
 
 interface SettingsTabNavProps {
   activeTab: SettingsTabId
@@ -38,6 +44,7 @@ export function SettingsTabNav({ activeTab, onTabChange }: SettingsTabNavProps) 
     () => [
       { id: 'general', label: t('sections.general') },
       { id: 'integrations', label: t('navigation.integrations') },
+      { id: 'authorized-apps', label: t('delegation.grants') },
       { id: 'api-keys', label: t('navigation.apiKeys') },
       { id: 'group-manager', label: t('navigation.groupManager') },
       { id: 'pet', label: t('pet:title') },
@@ -55,16 +62,18 @@ export function SettingsTabNav({ activeTab, onTabChange }: SettingsTabNavProps) 
           <SelectContent>
             <SelectGroup>
               {tabs.map(tab => (
-                <SelectItem key={tab.id} value={tab.id}>
+                <SelectItem key={tab.id} data-testid={`settings-mobile-${tab.id}`} value={tab.id}>
                   {tab.label}
                 </SelectItem>
               ))}
             </SelectGroup>
           </SelectContent>
         </Select>
-        <div className="mt-2">
-          <SettingsResourceGuide />
-        </div>
+        {activeTab !== 'authorized-apps' && (
+          <div className="mt-2">
+            <SettingsResourceGuide />
+          </div>
+        )}
       </div>
     )
   }
@@ -78,6 +87,13 @@ export function SettingsTabNav({ activeTab, onTabChange }: SettingsTabNavProps) 
           return (
             <button
               key={tab.id}
+              data-testid={
+                tab.id === 'authorized-apps'
+                  ? 'oauth-grants'
+                  : tab.id === 'api-keys'
+                    ? 'developer-api-keys-tab'
+                    : `settings-${tab.id}`
+              }
               type="button"
               onClick={() => onTabChange(tab.id)}
               className={`relative rounded-md px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors duration-200 ${
@@ -92,9 +108,11 @@ export function SettingsTabNav({ activeTab, onTabChange }: SettingsTabNavProps) 
           )
         })}
       </div>
-      <div className="px-4 pb-3">
-        <SettingsResourceGuide />
-      </div>
+      {activeTab !== 'authorized-apps' && (
+        <div className="px-4 pb-3">
+          <SettingsResourceGuide />
+        </div>
+      )}
     </div>
   )
 }

@@ -4,7 +4,48 @@
 
 use brz_mysql::{MysqlResult, MysqlTransaction};
 
-use super::{ExecutionRow, RuntimeIdentity};
+use super::{ExecutionRow, Message, RuntimeIdentity, event_data, final_text};
+
+// A failed or cancelled turn can also contain partial assistant output.
+pub(super) fn notification_text(status: &str, payload: &serde_json::Value) -> Option<String> {
+    match status {
+        "completed" => final_text(payload),
+        "failed" | "cancelled" => {
+            let error = payload
+                .get("error")
+                .or_else(|| event_data(payload)?.get("error"))?;
+            let message = error.get("message").unwrap_or(error);
+            message.is_string().then(|| super::error_text(message))
+        }
+        _ => None,
+    }
+}
+
+pub(super) async fn lifecycle_effects(
+    tx: &mut impl MysqlTransaction,
+    matched: Option<ExecutionRow>,
+    previous_version: Option<i64>,
+    identity: &RuntimeIdentity<'_>,
+    messages: Vec<Message>,
+) -> MysqlResult<Effects> {
+    let changed = previous_version.is_some()
+        && item_version(tx, matched.as_ref())
+            .await?
+            .zip(previous_version)
+            .is_some_and(|(current, previous)| current != previous);
+    let detail = matched
+        .as_ref()
+        .filter(|row| !row.authorization_revoked())
+        .and_then(|row| notification_text(row.status_or_empty(), identity.payload))
+        .unwrap_or_default();
+    Ok(Effects {
+        matched,
+        changed,
+        detail,
+        messages,
+        settled_reply: None,
+    })
+}
 
 /// Reuse the normal stream lookup before writing the execution. A missing
 /// activity can start the Issue and needs the same lock order as revocation.

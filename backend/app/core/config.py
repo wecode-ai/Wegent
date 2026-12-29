@@ -5,7 +5,7 @@
 import json
 import os
 from pathlib import Path
-from typing import Any, Literal, Mapping, Optional, Tuple, Type
+from typing import Any, Mapping, Optional, Tuple, Type
 
 from dotenv import dotenv_values
 from pydantic import Field, SecretStr, field_validator
@@ -111,10 +111,6 @@ class Settings(BaseSettings):
         default="+08:00",
         pattern=r"^(?:[+-](?:0[0-9]|1[0-3]):[0-5][0-9]|\+14:00)$",
     )
-
-    # Database auto-migration configuration (only in development)
-    DB_AUTO_MIGRATE: bool = True
-    DB_INITIALIZATION_OWNER: Literal["python", "rust"] = "python"
 
     # Database connection pool configuration. Each Backend or Celery process owns
     # its own pool, so deployment capacity must account for every process.
@@ -623,18 +619,6 @@ class Settings(BaseSettings):
     # Allow PII (Personally Identifiable Information) in webhook notifications
     # When False, email addresses are masked in notification descriptions
     ALLOW_PII_IN_WEBHOOKS: bool = False
-
-    # YAML initialization configuration
-    INIT_DATA_DIR: str = "/app/init_data"
-    INIT_DATA_ENABLED: bool = True
-    INIT_DATA_FORCE: bool = (
-        False  # Force re-initialize YAML resources (delete and recreate)
-    )
-    BUILTIN_PLUGINS_DIR: str = "/app/init_data/plugins"
-    # Create missing built-in DingTalk connector apps on every startup.
-    # A physically deleted built-in app is recreated; disable it instead when
-    # it should stay visible but non-callable.
-    CONNECTOR_BUILTIN_APPS_ENABLED: bool = True
 
     # Default headers forwarded to the model backend on every LLM call.
     # Keys are sent verbatim as HTTP headers (resolved by model_resolver against

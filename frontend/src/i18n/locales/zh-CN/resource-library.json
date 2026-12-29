@@ -311,12 +311,10 @@
     "remove_from_team_agent_confirm": "确定从「{{group}}」移除智能体「{{agent}}」吗？源智能体不会被删除。"
   },
   "publish": {
-    "description": "选择已有智能体或技能并发布到市场",
-    "select_resource": "选择已有能力"
+    "description": "选择已有智能体或技能并发布到市场"
   },
   "new_capability": {
     "description": "选择要创建的能力类型，发布范围在新建页面中设置。",
-    "core_resources": "核心能力",
     "common": "常用",
     "advanced": "高级",
     "advanced_description": "模型、执行器与检索器",

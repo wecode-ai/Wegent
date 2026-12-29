@@ -18,6 +18,32 @@ function draftText(value: InteractionDraftState[string] | undefined): string | u
   return typeof value === 'string' ? value : value?.text
 }
 
+function retainedReplies(values: InteractionDraftState) {
+  return Object.values(values).filter(
+    (value): value is InteractionReplyDraft => typeof value === 'object'
+  )
+}
+
+function retainedDraft(
+  interaction: InteractionHistory,
+  previous: InteractionDraftState[string] | undefined,
+  unsaved: string | undefined,
+  nativeReply?: { id: string; text: string }
+): InteractionReplyDraft | undefined {
+  const retained = typeof previous === 'object' ? previous : undefined
+  // An acknowledgement retry must not replace newer edits.
+  const freshReply =
+    nativeReply && !retained?.nativeReplyIds.includes(nativeReply.id) ? nativeReply : undefined
+  const text =
+    unsaved !== undefined ? unsaved || freshReply?.text : (freshReply?.text ?? draftText(previous))
+  if (!text) {
+    if (nativeReply) throw new Error('Native interaction reply has no recoverable text')
+    return
+  }
+  const ids = retained?.nativeReplyIds ?? []
+  return { text, interaction, nativeReplyIds: freshReply ? [...ids, freshReply.id] : ids }
+}
+
 function withDraftText(
   state: InteractionDraftState,
   id: string,
@@ -34,7 +60,8 @@ function withDraftText(
 export function createInteractionDraftStore(accountKey: string) {
   const key = `wework.interactions:${accountKey}:drafts`
   const historyKey = `wework.interactions:${accountKey}:history`
-  let values = readInteractionDraftState(key, historyKey)
+  const initial = readInteractionDraftState(key, historyKey)
+  let snapshot = { values: initial, replyDrafts: retainedReplies(initial) }
   let active = true
   let revision = 0
   let pending = 0
@@ -42,9 +69,18 @@ export function createInteractionDraftStore(accountKey: string) {
   let writes = Promise.resolve()
   const pendingText = new Map<string, string>()
   const listeners = new Set<() => void>()
-  const publish = (next: typeof values) => {
-    if (JSON.stringify(next) === JSON.stringify(values)) return
-    values = next
+  const publish = (next: InteractionDraftState, editedId?: string) => {
+    const { values, replyDrafts } = snapshot
+    // A local edit changes just one key. Keep the recovery index stable while typing.
+    if (editedId === undefined && JSON.stringify(next) === JSON.stringify(values)) return
+    const retainedChanged =
+      editedId === undefined ||
+      typeof values[editedId] === 'object' ||
+      typeof next[editedId] === 'object'
+    snapshot = {
+      values: next,
+      replyDrafts: retainedChanged ? retainedReplies(next) : replyDrafts,
+    }
     listeners.forEach(listener => listener())
   }
   const refresh = () => {
@@ -103,7 +139,8 @@ export function createInteractionDraftStore(accountKey: string) {
   }
   let disconnect: (() => void) | undefined
   return {
-    getSnapshot: () => values,
+    getSnapshot: () => snapshot.values,
+    getViewSnapshot: () => snapshot,
     subscribe: (listener: () => void) => {
       listeners.add(listener)
       if (listeners.size === 1) disconnect = connect()
@@ -118,7 +155,8 @@ export function createInteractionDraftStore(accountKey: string) {
     setDraft(id: string, text: string) {
       if (!active) return
       pendingText.set(id, text)
-      publish(withDraftText(values, id, text))
+      const { values } = snapshot
+      if (draftText(values[id]) !== text) publish(withDraftText(values, id, text), id)
       const operation = enqueue(latest => ({
         state: withDraftText(latest, id, text),
         save: true,
@@ -130,48 +168,39 @@ export function createInteractionDraftStore(accountKey: string) {
     },
     /** Test and handoff barrier for queued mutations of this store. */
     flush: () => writes,
-    async retainDraft(interaction: InteractionHistory, nativeReply?: { id: string; text: string }) {
+    async retainDraft(
+      ...args: [InteractionHistory, { id: string; text: string }?] | [InteractionHistory[]]
+    ) {
       if (!active) throw new Error('Interaction account changed')
-      let appliedUnsaved: string | undefined
+      const [input, nativeReply] = args
+      const entries = Array.isArray(input) ? input : [input]
+      const applied = new Map<string, string>()
       await enqueue(latest => {
-        const previous = latest[interaction.id]
-        const retained = typeof previous === 'object' ? previous : undefined
-        // An acknowledgement retry must not replace newer edits.
-        const alreadyRetained = nativeReply && retained?.nativeReplyIds.includes(nativeReply.id)
-        const unsaved = pendingText.get(interaction.id)
-        const text =
-          unsaved !== undefined
-            ? unsaved || (nativeReply && !alreadyRetained ? nativeReply.text : '')
-            : alreadyRetained && retained
-              ? retained.text
-              : nativeReply
-                ? nativeReply.text
-                : draftText(previous)
-        if (!text) {
-          // A native reply must never be acknowledged without a recoverable copy.
-          if (nativeReply) throw new Error('Native interaction reply has no recoverable text')
-          return null
+        let next = latest
+        let found = false
+        for (const interaction of entries) {
+          const { id } = interaction
+          const unsaved = pendingText.get(id)
+          const entry = retainedDraft(interaction, latest[id], unsaved, nativeReply)
+          if (!entry) continue
+          found = true
+          if (unsaved !== undefined) applied.set(id, unsaved)
+          if (JSON.stringify(entry) === JSON.stringify(latest[id])) continue
+          if (next === latest) next = { ...latest }
+          next[id] = entry
         }
-        appliedUnsaved = unsaved
-        const entry: InteractionReplyDraft = {
-          text,
-          interaction,
-          nativeReplyIds: [
-            ...new Set([
-              ...(retained?.nativeReplyIds ?? []),
-              ...(nativeReply ? [nativeReply.id] : []),
-            ]),
-          ],
+        if (!found) return null
+        // A native acknowledgement must wait for durable storage even on retry.
+        return {
+          state: next,
+          save: next !== latest,
+          flush: next !== latest || !!nativeReply,
+          publish: 'before',
         }
-        const next = { ...latest, [interaction.id]: entry }
-        const unchanged = JSON.stringify(entry) === JSON.stringify(previous)
-        // Retrying a native acknowledgement still waits for the existing text to be durable.
-        if (unchanged && !nativeReply)
-          return { state: latest, save: false, flush: false, publish: 'before' }
-        return { state: next, save: !unchanged, flush: true, publish: 'before' }
       })
-      if (appliedUnsaved !== undefined && pendingText.get(interaction.id) === appliedUnsaved)
-        pendingText.delete(interaction.id)
+      for (const [id, text] of applied) {
+        if (pendingText.get(id) === text) pendingText.delete(id)
+      }
     },
     async discardDraft(id: string): Promise<boolean> {
       if (!active) return false
@@ -191,17 +220,14 @@ export function createInteractionDraftStore(accountKey: string) {
       }
     },
     retainedReply: (id: string) =>
-      Object.values(values).find(
-        (value): value is InteractionReplyDraft =>
-          typeof value === 'object' && value.nativeReplyIds.includes(id)
-      ),
+      snapshot.replyDrafts.find(value => value.nativeReplyIds.includes(id)),
   }
 }
 
 /** Account-owned drafts publish input edits synchronously and expose explicit durable transfers. */
 export function useInteractionDrafts(accountKey: string) {
   const store = useMemo(() => createInteractionDraftStore(accountKey), [accountKey])
-  const values = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  const { values, replyDrafts } = useSyncExternalStore(store.subscribe, store.getViewSnapshot)
   return useMemo(
     () => ({
       drafts: Object.fromEntries(
@@ -210,14 +236,12 @@ export function useInteractionDrafts(accountKey: string) {
           typeof value === 'string' ? value : value.text,
         ])
       ),
-      replyDrafts: Object.values(values).filter(
-        (value): value is InteractionReplyDraft => typeof value === 'object'
-      ),
+      replyDrafts,
       setDraft: store.setDraft,
       discardDraft: store.discardDraft,
       retainDraft: store.retainDraft,
       retainedReply: store.retainedReply,
     }),
-    [store, values]
+    [store, values, replyDrafts]
   )
 }

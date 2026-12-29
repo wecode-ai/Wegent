@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use super::{
-    remote_projects::{remote_project_items, upsert_remote_project_payload},
+    remote_projects::{remote_project_items, upsert_remote_projects_payload},
     util::{normalize_workspace_path, now_ms, workspace_label},
 };
 
@@ -20,6 +20,7 @@ pub(crate) use super::remote_projects::CodexGlobalRemoteProject;
 
 use wegent_runtime_logging::project_index_diagnostics as diagnostics;
 mod migration;
+mod project_order;
 mod project_state_store;
 pub use migration::run_project_state_query;
 
@@ -79,6 +80,7 @@ pub(crate) struct CodexGlobalProject {
 
 #[derive(Debug, Default)]
 pub(crate) struct CodexGlobalProjectIndex {
+    source: Option<CodexGlobalProjectSourceSignature>,
     projects: Vec<CodexGlobalProject>,
     projects_by_key: HashMap<String, usize>,
     projects_by_root: HashMap<String, usize>,
@@ -240,6 +242,10 @@ impl CodexGlobalProjectIndex {
     pub fn load_shared() -> Arc<Self> {
         let _stage = diagnostics::Stage::start("load");
         cached_codex_global_project_index()
+    }
+
+    pub(crate) fn project_position(&self, key: &str) -> Option<usize> {
+        self.projects_by_key.get(key).copied()
     }
 
     pub fn projects(&self) -> &[CodexGlobalProject] {
@@ -610,6 +616,7 @@ pub(crate) fn upsert_codex_global_local_project(
     roots: &[String],
     default_project_space: Option<Value>,
     ai_settings: Option<Value>,
+    expected: Option<&Value>,
 ) -> Result<CodexGlobalProject, String> {
     let project_key = clean_text(project_key).ok_or_else(|| "projectKey is required".to_owned())?;
     let name = clean_text(name).ok_or_else(|| "name is required".to_owned())?;
@@ -625,7 +632,7 @@ pub(crate) fn upsert_codex_global_local_project(
     }
     let clear_default_project_space = default_project_space.as_ref().is_some_and(Value::is_null);
     let clear_ai_settings = ai_settings.as_ref().is_some_and(Value::is_null);
-    apply_project_state_record(&CodexGlobalStateOplogRecord {
+    let record = CodexGlobalStateOplogRecord {
         kind: OPLOG_KIND_UPSERT_LOCAL_PROJECT.to_owned(),
         workspace_path: roots[0].clone(),
         project_key: Some(project_key.clone()),
@@ -637,6 +644,37 @@ pub(crate) fn upsert_codex_global_local_project(
         clear_ai_settings,
         updated_at: now_ms(),
         ..Default::default()
+    };
+    project_state_store::update(|payload| {
+        if let Some(expected) = expected {
+            let project = payload
+                .get(LOCAL_PROJECTS_KEY)
+                .and_then(|v| v.get(&project_key))
+                .ok_or_else(|| "Project no longer exists".to_owned())?;
+            let (key, name, roots) = local_project_fields(
+                &project_key,
+                project,
+                payload
+                    .get(PROJECT_WRITABLE_ROOTS_KEY)
+                    .and_then(Value::as_object),
+            );
+            let expected_roots = expected["roots"]
+                .as_array()
+                .ok_or_else(|| "Missing expected roots".to_owned())?;
+            if key != project_key
+                || expected["name"] != name
+                || expected_roots.is_empty()
+                || !roots.eq(expected_roots
+                    .iter()
+                    .map(|v| v.as_str().unwrap_or_default()))
+                || (expected.get("defaultProjectSpace").is_some()
+                    && project["defaultProjectSpace"] != expected["defaultProjectSpace"])
+            {
+                return Err("Project changed. Reload before editing.".to_owned());
+            }
+        }
+        apply_codex_global_state_ops(payload, std::slice::from_ref(&record));
+        Ok(((), true))
     })?;
     CodexGlobalProjectIndex::load()
         .project_for_key(&project_key)
@@ -848,9 +886,9 @@ fn apply_codex_global_state_ops(
                 if let (Some(project_key), Some(remote_host_id)) =
                     (op.project_key.as_deref(), op.remote_host_id.as_deref())
                 {
-                    upsert_remote_project_payload(
+                    upsert_remote_projects_payload(
                         payload,
-                        &CodexGlobalRemoteProject {
+                        [&CodexGlobalRemoteProject {
                             id: project_key.to_owned(),
                             host_id: remote_host_id.to_owned(),
                             remote_path: op.workspace_path.clone(),
@@ -860,9 +898,9 @@ fn apply_codex_global_state_ops(
                             default_project_space: None,
                             ai_settings: None,
                             account_scope: None,
-                        },
+                        }],
                     );
-                    upsert_project_order(payload, project_key);
+                    project_order::include(payload, [project_key]);
                 }
             }
             OPLOG_KIND_UPSERT_REMOTE_PROJECTS => {
@@ -1021,46 +1059,38 @@ fn apply_codex_global_state_ops(
                         }
                     }
                 }
-                let foreign_project_ids = if !op.remote_projects.is_empty() {
-                    if let Some(scope) = op_scope.as_deref() {
-                        payload
-                            .get(REMOTE_PROJECTS_KEY)
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|item| {
-                                let id = item.get("id")?.as_str()?.trim();
-                                let existing_scope = item
-                                    .get("accountScope")
-                                    .or_else(|| item.get("account_scope"))
-                                    .and_then(Value::as_str)
-                                    .and_then(clean_text)?;
-                                (!id.is_empty() && existing_scope != scope).then(|| id.to_owned())
-                            })
-                            .collect::<HashSet<_>>()
-                    } else {
-                        HashSet::new()
-                    }
-                } else {
-                    HashSet::new()
-                };
-                let existing_ordered_ids = if op.incremental && !op.remote_projects.is_empty() {
-                    normalized_text_list(payload.get(PROJECT_ORDER_KEY))
+                if op.remote_projects.is_empty() {
+                    continue;
+                }
+                let foreign_project_ids = if let Some(scope) = op_scope.as_deref() {
+                    payload
+                        .get(REMOTE_PROJECTS_KEY)
+                        .and_then(Value::as_array)
                         .into_iter()
+                        .flatten()
+                        .filter_map(|item| {
+                            let id = item.get("id")?.as_str()?.trim();
+                            let existing_scope = item
+                                .get("accountScope")
+                                .or_else(|| item.get("account_scope"))
+                                .and_then(Value::as_str)
+                                .and_then(clean_text)?;
+                            (!id.is_empty() && existing_scope != scope).then(|| id.to_owned())
+                        })
                         .collect::<HashSet<_>>()
                 } else {
                     HashSet::new()
                 };
-                for project in &op.remote_projects {
-                    if foreign_project_ids.contains(&project.id) {
-                        continue;
-                    }
-                    upsert_remote_project_payload(payload, project);
-                    let normalized_id = normalize_path_or_raw(&project.id);
-                    if !op.incremental || !existing_ordered_ids.contains(&normalized_id) {
-                        upsert_project_order(payload, &project.id);
-                    }
+                let updates = op
+                    .remote_projects
+                    .iter()
+                    .filter(|project| !foreign_project_ids.contains(&project.id))
+                    .collect::<Vec<_>>();
+                if updates.is_empty() {
+                    continue;
                 }
+                project_order::include(payload, updates.iter().map(|project| project.id.as_str()));
+                upsert_remote_projects_payload(payload, updates);
             }
             OPLOG_KIND_RENAME => {
                 if let Some(label) = op.label.as_deref() {
@@ -1080,9 +1110,8 @@ fn apply_codex_global_state_ops(
             }
             OPLOG_KIND_REORDER_PROJECT => {
                 if let Some(project_key) = op.project_key.as_deref() {
-                    reorder_text_list_item(
+                    project_order::reorder(
                         payload,
-                        PROJECT_ORDER_KEY,
                         project_key,
                         op.before_id.as_deref(),
                         op.insert_at_end.unwrap_or(false),
@@ -1119,6 +1148,10 @@ fn apply_codex_global_state_ops(
                 if let (Some(project_key), Some(thread_id)) =
                     (op.project_key.as_deref(), op.thread_id.as_deref())
                 {
+                    assign_thread_to_project_payload(payload, thread_id, project_key);
+                    if let Some(before_thread_id) = op.before_id.as_deref() {
+                        assign_thread_to_project_payload(payload, before_thread_id, project_key);
+                    }
                     reorder_project_thread_payload(
                         payload,
                         project_key,
@@ -1176,11 +1209,14 @@ fn refresh_codex_global_project_cache_with_signature(
             return Arc::new(CodexGlobalProjectIndex::default());
         }
     };
-    let index = Arc::new(index_from_payload(&payload));
     let signature = CodexGlobalProjectSourceSignature {
         version: Some(version),
         ..signature
     };
+    let index = Arc::new(CodexGlobalProjectIndex {
+        source: Some(signature.clone()),
+        ..index_from_payload(&payload)
+    });
     if codex_global_project_source_signature() == signature {
         cache.signature = Some(signature);
         cache.index = Arc::clone(&index);
@@ -1214,8 +1250,9 @@ fn index_from_payload(payload: &Map<String, Value>) -> CodexGlobalProjectIndex {
         .get(PROJECT_APPEARANCES_KEY)
         .and_then(Value::as_object);
 
-    for workspace_path in normalized_text_list(payload.get(SAVED_WORKSPACE_ROOTS_KEY)) {
-        let mut project = local_project_from_path(&workspace_path, payload);
+    let roots = normalized_text_list(payload.get(SAVED_WORKSPACE_ROOTS_KEY));
+    for workspace_path in &roots {
+        let mut project = local_project_from_path(workspace_path, payload);
         apply_project_ui_state(
             &mut project,
             &pinned_project_ids,
@@ -1247,7 +1284,7 @@ fn index_from_payload(payload: &Map<String, Value>) -> CodexGlobalProjectIndex {
     }
 
     let mut projects = Vec::new();
-    for key in reconciled_project_order(payload) {
+    for key in project_order::reconciled(payload, &roots) {
         if let Some(project) = candidates.remove(&key) {
             projects.push(project);
         }
@@ -1302,6 +1339,7 @@ fn index_from_payload(payload: &Map<String, Value>) -> CodexGlobalProjectIndex {
         .collect();
 
     CodexGlobalProjectIndex {
+        source: None,
         projects,
         projects_by_key,
         projects_by_root,
@@ -1344,29 +1382,35 @@ fn apply_project_ui_state(
         .cloned();
 }
 
-fn reconciled_project_order(payload: &Map<String, Value>) -> Vec<String> {
-    let mut order = text_list(payload.get(PROJECT_ORDER_KEY))
-        .into_iter()
-        .map(|value| normalize_path_or_raw(&value))
-        .collect::<Vec<_>>();
-    let mut insertion_index = 0;
-    for saved_root in normalized_text_list(payload.get(SAVED_WORKSPACE_ROOTS_KEY)) {
-        if let Some(index) = order.iter().position(|value| value == &saved_root) {
-            insertion_index = index + 1;
-        } else {
-            let index = insertion_index.min(order.len());
-            order.insert(index, saved_root);
-            insertion_index = index + 1;
-        }
-    }
-    order
-}
-
 fn project_state_loaded_from_payload(payload: &Map<String, Value>) -> bool {
     payload.contains_key(SAVED_WORKSPACE_ROOTS_KEY)
         || payload.contains_key(PROJECT_ORDER_KEY)
         || payload.contains_key(LOCAL_PROJECTS_KEY)
         || payload.contains_key(REMOTE_PROJECTS_KEY)
+}
+
+fn local_project_fields<'a>(
+    project_key: &str,
+    project: &Value,
+    writable_roots: Option<&'a Map<String, Value>>,
+) -> (String, String, impl Iterator<Item = String> + 'a) {
+    let key = project
+        .get("id")
+        .and_then(clean_string)
+        .unwrap_or_else(|| project_key.to_owned());
+    let name = project
+        .get("name")
+        .and_then(clean_string)
+        .unwrap_or_else(|| key.clone());
+    let roots = writable_roots
+        .and_then(|items| items.get(&key).or_else(|| items.get(project_key)))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|root| root.get("path").and_then(clean_string))
+        .map(|path| normalize_workspace_path(&path))
+        .filter(|path| !path.is_empty());
+    (key, name, roots)
 }
 
 fn local_projects_from_payload(payload: &Map<String, Value>) -> Vec<CodexGlobalProject> {
@@ -1379,25 +1423,10 @@ fn local_projects_from_payload(payload: &Map<String, Value>) -> Vec<CodexGlobalP
         .into_iter()
         .flatten()
         .map(|(project_key, project)| {
-            let key = project
-                .get("id")
-                .and_then(clean_string)
-                .unwrap_or_else(|| project_key.to_owned());
-            let name = project
-                .get("name")
-                .and_then(clean_string)
-                .unwrap_or_else(|| key.clone());
+            let (key, name, roots) = local_project_fields(project_key, project, writable_roots);
+            let roots = roots.collect::<Vec<_>>();
             let default_project_space = project.get("defaultProjectSpace").cloned();
             let ai_settings = project.get("aiSettings").cloned();
-            let roots = writable_roots
-                .and_then(|items| items.get(&key).or_else(|| items.get(project_key)))
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|root| root.get("path").and_then(clean_string))
-                .map(|path| normalize_workspace_path(&path))
-                .filter(|path| !path.is_empty())
-                .collect::<Vec<_>>();
             CodexGlobalProject {
                 key: key.clone(),
                 workspace_path: roots.first().cloned().unwrap_or_else(|| key.clone()),
@@ -1521,8 +1550,7 @@ fn upsert_codex_global_project_payload(
     workspace_path: &str,
     label: Option<&str>,
 ) {
-    upsert_text_list(payload, SAVED_WORKSPACE_ROOTS_KEY, workspace_path);
-    upsert_project_order(payload, workspace_path);
+    project_order::include_workspace(payload, workspace_path);
     set_workspace_root_label(payload, workspace_path, label);
 }
 
@@ -1569,7 +1597,7 @@ fn upsert_local_project_payload(
                     .collect(),
             ),
         );
-    upsert_project_order(payload, project_key);
+    project_order::include(payload, [project_key]);
 }
 
 fn set_local_project_default_space_payload(
@@ -1590,6 +1618,31 @@ fn set_local_project_default_space_payload(
     } else {
         project.insert("defaultProjectSpace".to_owned(), default_project_space);
     }
+}
+
+/// Merge under the same lock as UI project edits. A stale task must never
+/// recreate a removed project or replace its writable roots or space binding.
+pub(crate) fn patch_local_project_ai_settings(
+    key: &str,
+    patch: Map<String, Value>,
+) -> Result<Value, String> {
+    project_state_store::update(|payload| {
+        let project = payload
+            .get(LOCAL_PROJECTS_KEY)
+            .and_then(|projects| projects.get(key))
+            .and_then(Value::as_object)
+            .filter(|project| project.get("id").is_none_or(|id| id == key))
+            .ok_or("Unknown local project")?;
+        let mut settings = match project.get("aiSettings") {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(current)) => current.clone(),
+            _ => return Err("Unreadable project AI settings".to_owned()),
+        };
+        settings.extend(patch);
+        let value = Value::Object(settings);
+        set_local_project_ai_settings_payload(payload, key, value.clone());
+        Ok((value, true))
+    })
 }
 
 fn set_local_project_ai_settings_payload(
@@ -1808,69 +1861,9 @@ fn set_workspace_root_label(
     }
 }
 
-fn upsert_text_list(payload: &mut Map<String, Value>, key: &str, value: &str) {
-    let mut values = text_list(payload.get(key));
-    values.retain(|item| item != value);
-    values.insert(0, value.to_owned());
-    payload.insert(
-        key.to_owned(),
-        Value::Array(values.into_iter().map(Value::String).collect()),
-    );
-}
-
-fn upsert_project_order(payload: &mut Map<String, Value>, preferred_value: &str) {
-    let saved_roots = normalized_text_list(payload.get(SAVED_WORKSPACE_ROOTS_KEY));
-    let project_order = normalized_text_list(payload.get(PROJECT_ORDER_KEY));
-    let mut seen = HashSet::new();
-    let mut values = Vec::new();
-
-    push_unique_text(&mut values, &mut seen, preferred_value);
-    for value in project_order {
-        push_unique_text(&mut values, &mut seen, &value);
-    }
-    for value in saved_roots {
-        push_unique_text(&mut values, &mut seen, &value);
-    }
-
-    payload.insert(
-        PROJECT_ORDER_KEY.to_owned(),
-        Value::Array(values.into_iter().map(Value::String).collect()),
-    );
-}
-
-fn push_unique_text(values: &mut Vec<String>, seen: &mut HashSet<String>, value: &str) {
-    let value = normalize_path_or_raw(value);
-    if !value.is_empty() && seen.insert(value.clone()) {
-        values.push(value);
-    }
-}
-
 fn remove_text_list_item(payload: &mut Map<String, Value>, key: &str, value: &str) {
     let mut values = text_list(payload.get(key));
     values.retain(|item| item != value);
-    payload.insert(
-        key.to_owned(),
-        Value::Array(values.into_iter().map(Value::String).collect()),
-    );
-}
-
-fn reorder_text_list_item(
-    payload: &mut Map<String, Value>,
-    key: &str,
-    value: &str,
-    before_value: Option<&str>,
-    insert_at_end: bool,
-) {
-    let mut values = text_list(payload.get(key));
-    values.retain(|item| item != value);
-    let index = if insert_at_end {
-        values.len()
-    } else {
-        before_value
-            .and_then(|before| values.iter().position(|item| item == before))
-            .unwrap_or(0)
-    };
-    values.insert(index, value.to_owned());
     payload.insert(
         key.to_owned(),
         Value::Array(values.into_iter().map(Value::String).collect()),
@@ -1916,6 +1909,164 @@ fn set_project_appearance_payload(
     }
 }
 
+impl CodexGlobalProjectIndex {
+    // Check the exact snapshot used to resolve both endpoints under the writer
+    // lock. This also covers derived membership from workspace roots and hints.
+    fn update_order<G>(
+        &self,
+        guard: impl Fn() -> Option<G>,
+        edit: impl FnOnce(&mut Map<String, Value>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let path = project_state_store::path();
+        let version = self
+            .source
+            .as_ref()
+            .filter(|source| source.state_path == path)
+            .and_then(|source| source.version.as_ref())
+            .ok_or("Missing sidebar snapshot")?;
+        project_state_store::update_guarded(&path, version, edit, guard)
+    }
+
+    pub(crate) fn sort_existing_project_thread<G>(
+        &self,
+        project_key: &str,
+        thread_id: &str,
+        before: Option<&str>,
+        guard: impl Fn() -> Option<G>,
+    ) -> Result<(), String> {
+        self.update_order(guard, |payload| {
+            validate_thread_order(payload, project_key)?;
+            reorder_project_thread_payload(
+                payload,
+                project_key,
+                thread_id,
+                before,
+                before.is_none(),
+            );
+            Ok(())
+        })
+    }
+
+    pub(crate) fn move_project_thread<G>(
+        &self,
+        project_key: &str,
+        thread_id: &str,
+        guard: impl Fn() -> Option<G>,
+    ) -> Result<(), String> {
+        self.update_order(guard, |payload| {
+            validate_thread_order(payload, project_key)?;
+            sidebar_entry(payload, THREAD_PROJECT_ASSIGNMENTS_KEY, thread_id)?;
+            if payload
+                .get(PROJECTLESS_THREAD_IDS_KEY)
+                .is_some_and(|ids| !ids.is_array())
+            {
+                return Err("Invalid projectless threads".into());
+            }
+            set_thread_assignment(payload, thread_id, project_key);
+            if self.is_projectless_thread(thread_id) {
+                remove_text_list_item(payload, PROJECTLESS_THREAD_IDS_KEY, thread_id);
+            }
+            // Publication rechecks the snapshot under the writer lock.
+            if self.has_manual_thread_order(project_key)
+                && !self.is_thread_in_manual_order(project_key, thread_id)
+            {
+                if let Some(ids) = payload
+                    .get_mut(SIDEBAR_PROJECT_THREAD_ORDERS_KEY)
+                    .and_then(|orders| orders.get_mut(project_key))
+                    .and_then(|order| order.get_mut("threadIds"))
+                    .and_then(Value::as_array_mut)
+                {
+                    ids.push(json!(thread_id));
+                    return Ok(());
+                }
+            }
+            reorder_project_thread_payload(payload, project_key, thread_id, None, true);
+            Ok(())
+        })
+    }
+
+    pub(crate) fn sort_existing_project(
+        &self,
+        project: &CodexGlobalProject,
+        before: Option<&str>,
+    ) -> Result<(), String> {
+        self.update_order(
+            || Some(()),
+            |payload| {
+                if project.pinned {
+                    set_text_list_item_pinned(
+                        payload,
+                        PINNED_PROJECT_IDS_KEY,
+                        &project.key,
+                        true,
+                        before,
+                    );
+                } else {
+                    project_order::reorder(payload, &project.key, before, before.is_none());
+                }
+                Ok(())
+            },
+        )
+    }
+}
+
+fn validate_thread_order(payload: &Map<String, Value>, project_key: &str) -> Result<(), String> {
+    let order = sidebar_entry(payload, SIDEBAR_PROJECT_THREAD_ORDERS_KEY, project_key)?;
+    if order
+        .and_then(|item| item.get("threadIds"))
+        .is_some_and(|ids| !ids.is_array())
+    {
+        return Err("Invalid thread order".into());
+    }
+    Ok(())
+}
+
+fn sidebar_entry<'a>(
+    payload: &'a Map<String, Value>,
+    section: &str,
+    key: &str,
+) -> Result<Option<&'a Map<String, Value>>, String> {
+    let Some(items) = payload.get(section) else {
+        return Ok(None);
+    };
+    let items = items
+        .as_object()
+        .ok_or_else(|| format!("Invalid {section}"))?;
+    items
+        .get(key)
+        .map(|value| {
+            value
+                .as_object()
+                .ok_or_else(|| format!("Invalid entry in {section}"))
+        })
+        .transpose()
+}
+
+pub(crate) fn change_project_color(key: &str, color: Option<&str>) -> Result<(), String> {
+    project_state_store::update(|payload| {
+        let entry = sidebar_entry(payload, PROJECT_APPEARANCES_KEY, key)?;
+        let stored = entry.and_then(|a| a.get("color"));
+        if match color {
+            None => stored.is_none(),
+            Some(value) => stored.and_then(Value::as_str) == Some(value),
+        } {
+            return Ok(((), false));
+        }
+        let mut appearance = entry.cloned().unwrap_or_default();
+        if let Some(color) = color {
+            appearance.insert("color".into(), json!(color));
+        } else {
+            appearance.remove("color");
+        }
+        set_project_appearance_payload(
+            payload,
+            key,
+            (!appearance.is_empty()).then_some(Value::Object(appearance)),
+        );
+        Ok(((), true))
+    })
+}
+
 fn reorder_project_thread_payload(
     payload: &mut Map<String, Value>,
     project_key: &str,
@@ -1923,10 +2074,6 @@ fn reorder_project_thread_payload(
     before_thread_id: Option<&str>,
     insert_at_end: bool,
 ) {
-    assign_thread_to_project_payload(payload, thread_id, project_key);
-    if let Some(before_thread_id) = before_thread_id {
-        assign_thread_to_project_payload(payload, before_thread_id, project_key);
-    }
     let orders = payload
         .entry(SIDEBAR_PROJECT_THREAD_ORDERS_KEY.to_owned())
         .or_insert_with(|| Value::Object(Map::new()));
@@ -1967,6 +2114,11 @@ fn assign_thread_to_project_payload(
     thread_id: &str,
     project_key: &str,
 ) {
+    set_thread_assignment(payload, thread_id, project_key);
+    remove_text_list_item(payload, PROJECTLESS_THREAD_IDS_KEY, thread_id);
+}
+
+fn set_thread_assignment(payload: &mut Map<String, Value>, thread_id: &str, project_key: &str) {
     let assignments = payload
         .entry(THREAD_PROJECT_ASSIGNMENTS_KEY.to_owned())
         .or_insert_with(|| Value::Object(Map::new()));
@@ -1980,7 +2132,6 @@ fn assign_thread_to_project_payload(
             *assignment = json!({"projectId": project_key});
         }
     }
-    remove_text_list_item(payload, PROJECTLESS_THREAD_IDS_KEY, thread_id);
 }
 
 fn normalized_text_list(value: Option<&Value>) -> Vec<String> {
@@ -2155,7 +2306,7 @@ mod tests {
         );
         assert_eq!(
             payload["project-order"],
-            json!(["retained", "local", "removed"])
+            json!(["local", "removed", "retained"])
         );
         assert_eq!(
             payload["pinned-project-ids"],
@@ -2333,7 +2484,7 @@ mod tests {
         );
         assert_eq!(
             payload["project-order"],
-            json!(["online-kept", "local", shared_root, "offline-kept"])
+            json!(["local", shared_root, "offline-kept", "online-kept"])
         );
         assert_eq!(payload["pinned-project-ids"], json!(["offline-kept"]));
         assert!(payload.get("active-remote-project-id").is_none());

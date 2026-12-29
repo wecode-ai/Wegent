@@ -865,6 +865,16 @@ export function createLocalWorkspaceApi(
       updated_at: now,
     }
     assertValidCollaborationGroup(group.leader, group.members, group.stages)
+    if (input.templateSource && group.owner_type === 'project') {
+      group.template_source = {
+        ...input.templateSource,
+        responsibilities: Object.fromEntries(
+          [...group.members, group.leader]
+            .filter(member => member.kind === 'agent')
+            .map(member => [member.id, member.responsibility])
+        ),
+      }
+    }
     await persistProjectCollaborationGroups(project, [...groups, group])
     return group
   }

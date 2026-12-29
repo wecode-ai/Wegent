@@ -1,9 +1,10 @@
+import GithubSlugger from 'github-slugger'
 import { math } from '@streamdown/math'
 import type { Element } from 'hast'
 import 'katex/dist/katex.min.css'
 import { FileReferenceIcon } from '../composer/FileReferenceIcon'
 import { MarkdownLinkScope } from './markdownLinkScope'
-import { Fragment, createContext, memo, useContext, useMemo, useState } from 'react'
+import { Fragment, createContext, memo, use, useContext, useMemo, useState } from 'react'
 import type { HTMLAttributes, OlHTMLAttributes, ReactNode } from 'react'
 import { Folder, Link2 } from 'lucide-react'
 import {
@@ -52,7 +53,7 @@ import { getRecognizedLink } from './link-preview'
 import { createTableMarkdownRehypePlugins } from './markdownTableSource'
 import { preprocessCjkEmphasis } from './preprocessCjkEmphasis'
 import { normalizeMathDelimiters, remarkMathDelimiters } from './remarkMathDelimiters'
-import { isPlainMarkdownProse, remarkPlainProse } from './remarkPlainProse'
+import { isPlainLine, isPlainMarkdownProse, remarkPlainProse } from './remarkPlainProse'
 import { useBufferedStreamingText } from './useBufferedStreamingText'
 
 const ASSISTANT_MARKDOWN_LINK_CLASS = [
@@ -79,48 +80,99 @@ const MarkdownStreamingContext = createContext(false)
 const MarkdownSourceLinesContext = createContext(false)
 const completeMarkdownSource = (content: string) => [content]
 
-// Reuse only a list boundary already established by Streamdown. A rewrite,
-// Markdown syntax or trailing whitespace can change block boundaries.
+type ListTarget = { index: number; block: string }
+type ListTail = { source: string; target: ListTarget; block: string; text?: string }
+const StreamingBlocks = createContext<ReturnType<typeof createStreamingBlockParser> | undefined>(
+  undefined
+)
+const StreamingListTail = createContext<ListTail | undefined>(undefined)
+
+// Keep Streamdown's block boundaries while an already parsed plain list grows.
+// New rows update just that block. Literal appends update just its last item.
 function createStreamingBlockParser() {
-  let previous: { source: string; blocks: string[]; list: string } | undefined
-  return (source: string): string[] => {
-    if (previous && source.startsWith(previous.source)) {
-      const { list, blocks } = previous
-      const delta = source.slice(previous.source.length)
-      if (!delta) return blocks
-      const lastLine = list.slice(list.lastIndexOf('\n') + 1)
-      if (!/\s$/.test(delta) && isPlainMarkdownProse(lastLine + delta)) {
-        const next = source.slice(previous.source.length - list.length)
-        const updated = blocks.slice()
-        updated[updated.length - 1] = next
-        previous = { source, blocks: updated, list: next }
-        return updated
+  let base: { source: string; target: ListTarget; start: number } | undefined
+  let projected: ListTail | undefined
+  let previous: ListTarget | undefined
+  const parse = (source: string) => {
+    const blocks = parseMarkdownIntoBlocks(source)
+    const block = blocks.at(-1)
+    base = undefined
+    projected = undefined
+    if (
+      block?.startsWith('- ') &&
+      !/\s$/.test(block) &&
+      source.endsWith(block) &&
+      isPlainMarkdownProse(block)
+    ) {
+      base = {
+        source,
+        target: { index: blocks.length - 1, block },
+        start: source.length - block.length,
       }
     }
-
-    const blocks = parseMarkdownIntoBlocks(source)
-    const list = blocks.at(-1)
-    previous =
-      list?.startsWith('- ') &&
-      !/\s$/.test(list) &&
-      source.endsWith(list) &&
-      isPlainMarkdownProse(list)
-        ? { source, blocks, list }
-        : undefined
     return blocks
   }
+
+  function project(source: string, streaming: boolean) {
+    // A rewrite can still share the parsed block even if it replaces a projected row.
+    const tail = projected && source.startsWith(projected.source) ? projected : undefined
+    if (streaming && base && !/\s$/.test(source) && (tail || source.startsWith(base.source))) {
+      const { target, start } = base
+      const block = tail?.block ?? target.block
+      const lastItem = start + block.lastIndexOf('- ')
+      const text = source.slice(lastItem + 2)
+      if (isPlainLine(text)) {
+        projected = { source, target, block, text }
+        return { content: base.source, tail: projected }
+      }
+      if (isPlainMarkdownProse(source.slice(lastItem))) {
+        projected = { source, target, block: source.slice(start) }
+        return { content: base.source, tail: projected }
+      }
+    }
+    // Keep the visible text until Streamdown commits a new block after a
+    // structural append. Rewrites and other blocks must never inherit it.
+    previous = tail?.target
+    return { content: source, tail }
+  }
+
+  function targetFor(index: number, content: string) {
+    if (base?.target.index === index && base.target.block === content) return base.target
+    if (previous?.index === index && previous.block === content) return previous
+  }
+  return { parse, project, targetFor }
 }
 
 const markdownPlugins = { math }
 const plainRemarkPlugins = [remarkPlainProse]
 const plainRehypePlugins: NonNullable<StreamdownProps['rehypePlugins']> = []
 
+const PlainListTail = createContext<string | undefined>(undefined)
+
+// Streamdown maps the blocks after parsing. Select the subscriber here so
+// completed lists never subscribe to the stream, even on the first append.
+function StreamingMarkdownBlock(props: BlockProps) {
+  const blocks = useContext(StreamingBlocks)
+  const target = blocks?.targetFor(props.index, props.content)
+  const tail = target ? use(StreamingListTail) : undefined
+  const active = tail?.target === target ? tail : undefined
+  return (
+    <PlainListTail.Provider value={active?.text}>
+      <AssistantMarkdownBlock {...props} content={active?.block ?? props.content} />
+    </PlainListTail.Provider>
+  )
+}
+
 const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props: BlockProps) {
   // Plain prose cannot contain URLs. Omit the transform so Streamdown skips
   // walking the entire list for links on every append.
   // Use the same Block and element components so streaming preserves row identity.
   const sourceLineAnchors = useContext(MarkdownSourceLinesContext)
-  return !sourceLineAnchors && isPlainMarkdownProse(props.content) ? (
+  const plain = useMemo(
+    () => !sourceLineAnchors && isPlainMarkdownProse(props.content),
+    [props.content, sourceLineAnchors]
+  )
+  return plain ? (
     <Block
       {...props}
       remarkPlugins={plainRemarkPlugins}
@@ -134,15 +186,56 @@ const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props: Block
 // Math nodes can originate in delimiters, raw HTML or a language-math fence.
 const mathSyntax = /[$<\\]|```|~~~/
 
-type MarkdownPositionedNode = { position?: { start?: { line?: number } } }
+type ListItemProps = { children?: ReactNode } & ExtraProps
 
-function sourceLineData(
-  node: MarkdownPositionedNode | undefined,
-  enabled: boolean
-): { 'data-source-line'?: number } {
+// A loose Markdown list wraps text in a paragraph between two line breaks.
+// Only reuse that exact shape or a tight list's literal text. Inline markup,
+// annotations and nested lists must always reach React.
+function listParagraphText(node: Element | undefined) {
+  if (node?.children.length !== 3) return
+  const [start, paragraph, end] = node.children
+  if (start.type !== 'text' || start.value !== '\n' || end.type !== 'text' || end.value !== '\n')
+    return
+  if (paragraph.type !== 'element' || paragraph.tagName !== 'p' || paragraph.children.length !== 1)
+    return
+  const text = paragraph.children[0]
+  if (text.type === 'text') return text.value
+}
+
+function useListText(node: Element | undefined, children: ReactNode) {
+  return node?.properties.dataPlainListTail && typeof children === 'string'
+    ? (use(PlainListTail) ?? children)
+    : children
+}
+
+function sameListText(previous: ListItemProps, next: ListItemProps) {
+  if (previous.node?.properties.dataPlainListTail !== next.node?.properties.dataPlainListTail)
+    return false
+  if (typeof previous.children === 'string') return previous.children === next.children
+  const text = listParagraphText(previous.node)
+  return text !== undefined && text === listParagraphText(next.node)
+}
+
+function sourceLineData(node: Element | undefined, enabled: boolean) {
   if (!enabled) return {}
   const line = node?.position?.start?.line
-  return typeof line === 'number' ? { 'data-source-line': line } : {}
+  return { 'data-source-line': line }
+}
+
+// A document may span several independent Markdown trees around visualizations.
+// React attaches their heading refs in document order during the same commit.
+function createHeadingRef(index: React.RefObject<Map<string, HTMLHeadingElement>>) {
+  const slugger = new GithubSlugger()
+  return (node: HTMLHeadingElement | null) => {
+    if (!node) return
+    const slug = slugger.slug(node.textContent ?? '')
+    const headings = index.current
+    headings.set(slug, node)
+    return () => {
+      headings.delete(slug)
+      if (!headings.size) slugger.reset()
+    }
+  }
 }
 
 export interface AssistantMarkdownProps {
@@ -151,6 +244,7 @@ export interface AssistantMarkdownProps {
   textBatched?: boolean
   preserveLineBreaks?: boolean
   variant?: 'default' | 'document' | 'process' | 'user'
+  headingIndex?: React.RefObject<Map<string, HTMLHeadingElement>>
   sourceLineAnchors?: boolean
   renderLink?: (href: string, text: string, children?: ReactNode) => ReactNode
   extraRemarkPlugins?: NonNullable<StreamdownProps['remarkPlugins']>
@@ -225,6 +319,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   isStreaming = false,
   preserveLineBreaks = false,
   variant = 'default',
+  headingIndex,
   sourceLineAnchors = false,
   onOpenFile,
   renderVisualization: renderVisualizationOverride,
@@ -293,76 +388,53 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   // A single streamed chunk has no sibling to window. Keep its mounted layout
   // through completion and let the conversation row own offscreen virtualization.
   const keepSingleStreamedChunk = hasStreamed && contentParts.length === 1
-  const splitStreamingBlocks = useMemo(
-    () => (isStreaming ? createStreamingBlockParser() : undefined),
-    [isStreaming]
+  const blocks = useMemo(
+    () => (hasStreamed && !sourceLineAnchors ? createStreamingBlockParser() : undefined),
+    [hasStreamed, sourceLineAnchors]
+  )
+  const indexedContent = headingIndex ? displayContent : undefined
+  const headingRef = useMemo(
+    () => headingIndex && indexedContent ? createHeadingRef(headingIndex) : undefined,
+    [headingIndex, indexedContent]
   )
   const headingClasses = MARKDOWN_HEADING_CLASSES[variant === 'user' ? 'default' : variant]
+  const headings = useMemo(() => {
+    const heading = (Tag: keyof typeof headingClasses) =>
+      function MarkdownHeading({ children, node }: { children?: ReactNode } & ExtraProps) {
+        return (
+          <Tag
+            ref={headingRef}
+            data-scroll-anchor
+            {...sourceLineData(node, sourceLineAnchors)}
+            className={headingClasses[Tag]}
+          >
+            {children}
+          </Tag>
+        )
+      }
+    return {
+      h1: heading('h1'),
+      h2: heading('h2'),
+      h3: heading('h3'),
+      h4: heading('h4'),
+      h5: heading('h5'),
+      h6: heading('h6'),
+    }
+  }, [headingClasses, headingRef, sourceLineAnchors])
   const components = useMemo(
     () => ({
-      h1: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <h1
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={headingClasses.h1}
-        >
-          {children}
-        </h1>
-      ),
-      h2: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <h2
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={headingClasses.h2}
-        >
-          {children}
-        </h2>
-      ),
-      h3: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <h3
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={headingClasses.h3}
-        >
-          {children}
-        </h3>
-      ),
-      h4: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <h4
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={headingClasses.h4}
-        >
-          {children}
-        </h4>
-      ),
-      h5: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <h5
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={headingClasses.h5}
-        >
-          {children}
-        </h5>
-      ),
-      h6: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <h6
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={headingClasses.h6}
-        >
-          {children}
-        </h6>
-      ),
-      p: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <p
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={`${variant === 'process' ? 'mb-1.5' : variant === 'user' ? 'mb-2 whitespace-pre-wrap' : 'mb-3'} min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'}`}
-        >
-          {children}
-        </p>
-      ),
+      ...headings,
+      p: function MarkdownParagraph({ children, node }: ListItemProps) {
+        return (
+          <p
+            data-scroll-anchor
+            {...sourceLineData(node, sourceLineAnchors)}
+            className={`${variant === 'process' ? 'mb-1.5' : variant === 'user' ? 'mb-2 whitespace-pre-wrap' : 'mb-3'} min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'}`}
+          >
+            {useListText(node, children)}
+          </p>
+        )
+      },
       ul: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
         <ul
           {...sourceLineData(node, sourceLineAnchors)}
@@ -380,14 +452,19 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
           {children}
         </ol>
       ),
-      li: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <li
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={`min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'} ${variant === 'process' ? '' : 'pl-1'}`}
-        >
-          {children}
-        </li>
+      li: memo(
+        function MarkdownListItem({ children, node }: ListItemProps) {
+          return (
+            <li
+              data-scroll-anchor
+              {...sourceLineData(node, sourceLineAnchors)}
+              className={`min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'} ${variant === 'process' ? '' : 'pl-1'}`}
+            >
+              {useListText(node, children)}
+            </li>
+          )
+        },
+        sourceLineAnchors ? undefined : sameListText
       ),
       strong: ({ children }: { children?: ReactNode }) => (
         <strong className={variant === 'document' ? 'font-semibold' : 'font-medium'}>
@@ -485,7 +562,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
         />
       ),
     }),
-    [headingClasses, variant, sourceLineAnchors]
+    [headings, variant, sourceLineAnchors]
   )
   // Streamdown's memo comparator skips the plugin and component props. Refresh
   // its context when those inputs change, and retain it across text deltas.
@@ -507,37 +584,46 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
             const key = `markdown-${index}`
             const isLastPart = index === contentParts.length - 1
             const partStreaming = isStreaming && (!windowMarkdown || isLastPart)
+            const source =
+              variant === 'user'
+                ? part.content
+                : prepareAssistantMarkdownContent(part.content, partStreaming)
+            const complete = streamdownMode === 'static' || part.wholeSource || parseWindowInOnePass
+            const projection =
+              isLastPart && !complete ? blocks?.project(source, partStreaming) : undefined
             const markdown = (
               <MarkdownStreamingContext.Provider key={key} value={partStreaming}>
-                <Streamdown
-                  mode={streamdownMode}
-                  BlockComponent={AssistantMarkdownBlock}
-                  parseIncompleteMarkdown={variant === 'default' || isStreaming}
-                  plugins={mathSyntax.test(part.content) ? markdownPlugins : undefined}
-                  parseMarkdownIntoBlocksFn={
-                    streamdownMode === 'static' || part.wholeSource || parseWindowInOnePass
-                      ? completeMarkdownSource
-                      : isLastPart
-                        ? splitStreamingBlocks
-                        : undefined
-                  }
-                  isAnimating={false}
-                  controls={false}
-                  linkSafety={linkSafety}
-                  lineNumbers={false}
-                  urlTransform={transformMarkdownUrl}
-                  components={components}
-                  rehypePlugins={
-                    part.content.includes('<')
-                      ? htmlMarkdownRehypePlugins
-                      : tableMarkdownRehypePlugins
-                  }
-                  remarkPlugins={remarkPlugins}
-                >
-                  {variant === 'user'
-                    ? part.content
-                    : prepareAssistantMarkdownContent(part.content, partStreaming)}
-                </Streamdown>
+                <StreamingBlocks.Provider value={projection ? blocks : undefined}>
+                  <StreamingListTail.Provider value={projection?.tail}>
+                    <Streamdown
+                      mode={streamdownMode}
+                      BlockComponent={hasStreamed ? StreamingMarkdownBlock : AssistantMarkdownBlock}
+                      parseIncompleteMarkdown={partStreaming}
+                      plugins={mathSyntax.test(part.content) ? markdownPlugins : undefined}
+                      parseMarkdownIntoBlocksFn={
+                        complete
+                          ? completeMarkdownSource
+                          : isLastPart && partStreaming
+                            ? blocks?.parse
+                            : undefined
+                      }
+                      isAnimating={false}
+                      controls={false}
+                      linkSafety={linkSafety}
+                      lineNumbers={false}
+                      urlTransform={transformMarkdownUrl}
+                      components={components}
+                      rehypePlugins={
+                        part.content.includes('<')
+                          ? htmlMarkdownRehypePlugins
+                          : tableMarkdownRehypePlugins
+                      }
+                      remarkPlugins={remarkPlugins}
+                    >
+                      {projection?.content ?? source}
+                    </Streamdown>
+                  </StreamingListTail.Provider>
+                </StreamingBlocks.Provider>
               </MarkdownStreamingContext.Provider>
             )
             return windowMarkdown ? (
@@ -655,6 +741,7 @@ function areAssistantMarkdownPropsEqual(
     previous.isStreaming === next.isStreaming &&
     previous.textBatched === next.textBatched &&
     previous.preserveLineBreaks === next.preserveLineBreaks &&
+    previous.headingIndex === next.headingIndex &&
     previous.sourceLineAnchors === next.sourceLineAnchors &&
     previous.renderVisualization === next.renderVisualization &&
     previous.variant === next.variant &&
@@ -730,6 +817,7 @@ function formatMarkdownLineLabel(target: Extract<MarkdownLinkTarget, { kind: 'fi
 function getMarkdownFileOpenOptions(
   target: Extract<MarkdownLinkTarget, { kind: 'file' }>
 ): MarkdownFileOpenOptions | undefined {
+  if (target.fragment) return { fragment: target.fragment }
   if (typeof target.lineStart !== 'number' && !target.isDirectory) return undefined
   return {
     lineStart: target.lineStart,
@@ -762,7 +850,9 @@ function AssistantMarkdownLink({
   const linkContent = (
     <MarkdownLinkScope.Provider value={true}>{children}</MarkdownLinkScope.Provider>
   )
-  const target: MarkdownLinkTarget = citation ?? classifyMarkdownLink(href)
+  const inDocument = useContext(MarkdownSourceLinesContext)
+  const target: MarkdownLinkTarget =
+    citation ?? classifyMarkdownLink(href, inDocument ? 'document' : 'open')
   const icon =
     target.kind === 'file' ? (
       target.isDirectory ? (
@@ -800,7 +890,7 @@ function AssistantMarkdownLink({
           : artifact?.kind === 'workbook'
             ? `${artifact.sheet}${artifact.range ? `!${artifact.range}` : `, ${citation?.label || artifact.objectId}`}`
             : formatMarkdownLineLabel(target)
-    const tooltip = lineLabel ? `${target.path} (${lineLabel})` : target.path
+    const tooltip = lineLabel ? `${target.path} (${lineLabel})` : target.path || href || ''
     const openOptions = getMarkdownFileOpenOptions(target)
     return (
       <Tooltip
