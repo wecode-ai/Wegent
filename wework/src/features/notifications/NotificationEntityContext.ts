@@ -1,6 +1,9 @@
 import { createContext, useContext } from 'react'
 import type { RuntimeTaskAddress } from '@/types/api'
 
+// Embedded editors own Escape while editing and delegate it to their host otherwise.
+export const InteractionCloseContext = createContext<(() => void) | undefined>(undefined)
+
 export const NotificationEntityContext = createContext<{
   id: string
   projectId: string

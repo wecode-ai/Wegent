@@ -1790,6 +1790,15 @@ async function updateDesktopPreferences(
     patch = { ...patch, appearanceThemeSnapshot: snapshot }
   }
   const updated = await desktopPreferences.update(patch, expectedTelemetryConsentRevision, verify)
+  if (
+    Object.hasOwn(patch, 'language') ||
+    Object.hasOwn(patch, 'trayRunningEnabled') ||
+    Object.hasOwn(patch, 'trayUsageEnabled') ||
+    Object.hasOwn(patch, 'trayWegentUsageEnabled') ||
+    Object.hasOwn(patch, 'localCodexSubscriptionEnabled')
+  ) {
+    void trayNativeStatus?.refresh()
+  }
   if (Object.hasOwn(patch, 'appearanceMode') || Object.hasOwn(patch, 'appearanceThemeSnapshot')) {
     desktopAppearance.update(updated)
   }
@@ -3675,16 +3684,8 @@ async function configureDesktopRuntime(): Promise<void> {
             pendingTrayState = state
             trayManager?.setState(state)
             syncDockBadge(app.dock, state.unreadCount, developmentDockIdentity?.badge)
-            // Notification bursts update the badge without polling both quota providers.
-            // The native controller also tracks running tasks directly from executor events.
-            if (
-              !previous ||
-              previous.unreadCount === state.unreadCount ||
-              previous.language !== state.language ||
-              previous.showRunningStatus !== state.showRunningStatus ||
-              previous.usageTitle !== state.usageTitle ||
-              previous.usageTooltip !== state.usageTooltip
-            ) {
+            // Refresh quotas for task transitions, independently of menu and badge updates.
+            if (state.runningRevision > 0 && previous?.runningRevision !== state.runningRevision) {
               void trayNativeStatus?.refresh()
             }
           },
