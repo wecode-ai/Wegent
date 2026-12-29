@@ -2,11 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::config::AuthConfig;
+use crate::user_reader::UserByIdReader;
 use brz_http_server::Response;
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlTransaction, MysqlTransactionService as Tx};
+use brz_redis::RedisService;
 use serde_json::json;
+use std::sync::Arc;
 use wegent_backend_persistence::transaction_outcome::{Completion, run_with_options};
 use wegent_identity::flexible_auth::FlexibleUser;
+use wegent_project_coordination::loop_item_pages::IssuePageCache;
 use wegent_project_coordination::{
     loop_tasks::{
         assignment_events::{active_events, member_type_key},
@@ -97,7 +103,9 @@ fn matching<'a>(
 
 #[brz_http_server::post("/api/v1/loop-items/:item_id/assignments")]
 async fn create_assignment(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(queue_scan)] scan: &Arc<QueueScan>,
+    #[inject(issue_page_cache)] issue_page_cache: &IssuePageCache,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
     #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     item_id: &str,
     #[auth] actor: FlexibleUser,
@@ -109,8 +117,14 @@ async fn create_assignment(
     let user = actor.0;
     let actor_id = user.id;
     let name = user.user_name.clone();
-    crate::loop_tasks::assignments::ensure_shadow(state, item_id, actor_id).await?;
-    let (saved,assignment,comment)=run_with_options(&state.mysql,store::automation_write_options(),async move |tx|{
+    wegent_project_participation::issue_access::ensure_shadow(
+        scan.queue.project_issues(),
+        &scan.attachment_http,
+        item_id,
+        actor_id,
+    )
+    .await?;
+    let (saved,assignment,comment)=run_with_options(&scan.queue.mysql,store::automation_write_options(),async move |tx|{
         let item=locked(tx,item_id,actor_id).await?;
         let project=parse_project_id(&item.entity.cloud_project_id)?;
         let previous=events(tx,item_id).await?;
@@ -123,15 +137,15 @@ async fn create_assignment(
         if let Some(ref upstream)=external{
             if upstream.id!=item.entity.cloud_project_id{return Err(HttpError::todo_not_found().into_fastapi());}
             if let Some(content)=request.comment_body.as_deref(){
-                let reads=wegent_project_coordination::ExternalIssueReads{mysql:&state.mysql,attachment_http:&http,jwt_key:&state.auth.jwt_key};
+                let reads=wegent_project_coordination::ExternalIssueReads{mysql:&scan.queue.mysql,attachment_http:&http,jwt_key:&scan.queue.auth.jwt_key};
                 let issue=wegent_project_coordination::loop_tasks::external_item(&reads,upstream,item_id,&user,true).await?;
                 if !issue.can_edit{return Err(HttpError::insufficient_permission().into_fastapi());}
-                comment=wegent_project_coordination::loop_tasks::comments::post_external_comment(&http,&state.auth.jwt_key,upstream,item_id,content).await?;
+                comment=wegent_project_coordination::loop_tasks::comments::post_external_comment(&http,&scan.queue.auth.jwt_key,upstream,item_id,content).await?;
             }
         }
         let local=external.is_none();
         let principal=Actor::Verified(Box::new(user),local.then(||Box::new(item)),None);
-        let saved=Box::pin(assign_on(tx,state,http,Some(project),item_id,principal,&input,None)).await.map_err(assignment_write_error)??;
+        let saved=Box::pin(assign_on(tx,scan,issue_page_cache,http,Some(project),item_id,principal,&input,None)).await.map_err(assignment_write_error)??;
         let rows=events(tx,item_id).await?;
         let event=matching(&rows,&request).ok_or_else(FastApiError::internal)?;
         let row=event.comment;
@@ -144,7 +158,7 @@ async fn create_assignment(
         if let Some(receipt)=&meta.dispatch_receipt{assignment["dispatch_receipt"]=receipt.clone();}
         Ok(Completion::Commit((saved,assignment,comment)))
     },FastApiError::internal).await?;
-    let issue = respond(state, item_id, saved, true).await?;
+    let issue = respond(scan, user_reader, item_id, saved, true).await?;
     comments::created(json!({"issue":issue,"assignment":assignment,"comment":comment}))
 }
 
@@ -189,13 +203,25 @@ async fn attach(
 
 #[brz_http_server::delete("/api/v1/loop-items/:item_id/assignments/:assignment_id")]
 async fn remove_assignment(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(attachment_http)] attachment_http: &brz_http::Client,
     item_id: &str,
     assignment_id: &str,
     #[auth] user: FlexibleUser,
 ) -> Result<Response, FastApiError> {
-    crate::loop_tasks::assignments::ensure_shadow(state, item_id, user.id).await?;
-    let recipients=run_with_options(&state.mysql,store::automation_write_options(),async |tx|{
+    wegent_project_participation::issue_access::ensure_shadow(
+        wegent_project_coordination::project_issues::IssueStore {
+            mysql,
+            credential_key: &auth_config.jwt_key,
+        },
+        attachment_http,
+        item_id,
+        user.id,
+    )
+    .await?;
+    let recipients=run_with_options(mysql,store::automation_write_options(),async |tx|{
         let item=locked(tx,item_id,user.id).await?;
         let rows=events(tx,item_id).await?;
         let current=active_events(&rows);
@@ -209,12 +235,7 @@ async fn remove_assignment(
         let recipients=change_recipients_for_item_on(&mut &mut *tx,item_id,project,item.entity.version+1,i64::from(item.entity.created_by_user_id.unwrap_or_default()),i64::from(user.id)).await.map_err(assignment_write_error)?;
         Ok(Completion::Commit(recipients))
     },FastApiError::internal).await?;
-    queue_item_changes(
-        state.redis.clone(),
-        item_id,
-        recipients,
-        "assignment_removed",
-    );
+    queue_item_changes(redis.clone(), item_id, recipients, "assignment_removed");
     Ok(Response::empty(StatusCode::NO_CONTENT))
 }
 

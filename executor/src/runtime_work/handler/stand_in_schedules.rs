@@ -64,6 +64,7 @@ fn arrangement_run_is_active(run: &AutomationRun) -> bool {
 }
 
 struct AuthorizedStandInSchedule {
+    local_grant: Option<crate::protocol::StandInTaskPermissions>,
     automation: Automation,
     run: Option<AutomationRun>,
     user: i64,
@@ -126,7 +127,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         request: &ExecutionRequest,
         task_id: &str,
-    ) -> Result<(), String> {
+    ) -> Result<Option<crate::protocol::StandInTaskPermissions>, String> {
         let schedule = request.extra.get("standInSchedule");
         if let Some(info) = request
             .extra
@@ -158,12 +159,13 @@ impl RuntimeWorkRpcHandler {
             }
         }
         let Some(schedule) = schedule else {
-            return Ok(());
+            return Ok(None);
         };
         let AuthorizedStandInSchedule {
             automation,
             run,
             user,
+            local_grant,
         } = self.authorize_stand_in_schedule(request, schedule, task_id)?;
         if let Some(run) = run {
             if !self
@@ -195,7 +197,7 @@ impl RuntimeWorkRpcHandler {
                 return Err("The followed work is waiting for your answer or approval".into());
             }
         }
-        Ok(())
+        Ok(local_grant)
     }
 
     // Resolve current authorization without settling the run. Dispatch owns calendar skips.
@@ -242,8 +244,8 @@ impl RuntimeWorkRpcHandler {
             .ok_or("Missing arrangement owner")?;
         let store =
             LocalTaskStore::open(self.task_store_path.as_ref()).map_err(|e| e.to_string())?;
-        let settings = store
-            .read_personal_stand_in(user, &self.device_id)
+        let (settings, persisted) = store
+            .configured_personal_stand_in_snapshot(user, &self.device_id)
             .map_err(|e| e.to_string())?;
         if schedule["settingsVersion"] != settings["version"] {
             return Err("The identity settings changed before starting".into());
@@ -295,7 +297,20 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
+        let local_grant = if user == 0 {
+            let device = role["executionDeviceId"]
+                .as_str()
+                .or_else(|| settings["executionDeviceId"].as_str());
+            super::stand_in_role_grant::local_role_grant(
+                role,
+                persisted,
+                device.is_none_or(|id| self.stand_in_device_runs_here(id)),
+            )
+        } else {
+            None
+        };
         Ok(AuthorizedStandInSchedule {
+            local_grant,
             automation: current,
             run,
             user,
@@ -339,6 +354,7 @@ impl RuntimeWorkRpcHandler {
             automation,
             run,
             user,
+            ..
         } = self.authorize_stand_in_schedule(request, schedule, task_id)?;
         let run = run.ok_or("Protected execution requires the original arrangement command")?;
         if !protected_schedule_origin(origin)

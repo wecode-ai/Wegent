@@ -1,3 +1,4 @@
+import { openInteractionInbox } from './pending-interactions-tab.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import assert from 'node:assert/strict'
 import { selectE2EModel } from './shared.mjs'
@@ -91,7 +92,7 @@ export function createPersistentInteractionNoticeCase() {
       const submit = `${ORIGINAL} [data-testid="request-user-input-submit-button"]:not(:disabled)`
       await control.command('waitFor', submit)
       await control.command('click', submit)
-      await control.command('click', '[data-testid="workspace-tab-select-pending-interactions"]')
+      await openInteractionInbox(control)
       await control.command('waitFor', `${page} [data-testid="interactions-pending-count"]`, {
         text: '0',
       })

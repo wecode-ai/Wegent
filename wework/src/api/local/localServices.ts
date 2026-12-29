@@ -38,6 +38,7 @@ import {
 } from '@wegent/chat-core/runtime-composer-api'
 import type { InstalledPlugin } from '@wegent/chat-core/installed-plugin-types'
 import { codexRuntimeModels } from '@wegent/chat-core/runtime-model-catalog'
+import { providerExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
 import { conversationRunnerModels } from '@wegent/collaboration'
 import {
   buildLocalRuntimeExecutionRequest as buildRuntimeExecutionRequest,
@@ -219,6 +220,7 @@ import {
   findHarnessLaunchPolicy,
   findRuntimeProvider,
   getDefaultRuntimeProvider,
+  getRuntimeProviderForToolId,
   getRuntimeProviderShellType,
   listRuntimeProviders,
   normalizeRuntimeProviderId,
@@ -1773,7 +1775,8 @@ async function createLocalRuntimeSendPayload(
     taskId,
     ...(workspacePath ? { workspacePath } : {}),
   }
-  const runtime = runtimeForLocalAddress(normalizedAddress) ?? getDefaultRuntimeProvider().id
+  const runtime =
+    runtimeForLocalAddress(normalizedAddress, normalizedData) ?? getDefaultRuntimeProvider().id
   const teamId = recordValue(handle.wegentTeam).id
   const wegentTeamId = typeof teamId === 'number' && teamId > 0 ? teamId : undefined
   const executionDeviceId = await executionDeviceFor(
@@ -1869,8 +1872,36 @@ async function createLocalRuntimeSendPayload(
   } as unknown as Record<string, unknown>
 }
 
-function runtimeForLocalAddress(address: RuntimeTaskAddress): string | null {
-  return stringValue(address.runtime) ?? stringValue(recordValue(address.runtimeHandle).runtime)
+function runtimeForLocalAddress(
+  address: RuntimeTaskAddress,
+  selection?: {
+    modelId?: string | null
+    modelOptions?: Record<string, string> | null
+    modelSelection?: ModelSelectionConfig | null
+  }
+): string | null {
+  const explicit =
+    stringValue(address.runtime) ?? stringValue(recordValue(address.runtimeHandle).runtime)
+  if (explicit) return explicit
+  const handle = recordValue(address.runtimeHandle)
+  const boundInstance = stringValue(handle.providerInstanceId)
+  if (boundInstance) {
+    const provider = getRuntimeProviderForToolId(providerExecutionToolId(boundInstance))
+    if (provider) return provider.id
+  }
+  const savedSelection =
+    selection?.modelSelection ??
+    modelSelectionValue(handle.modelSelection ?? handle.model_selection)
+  const modelName = stringValue(selection?.modelId) ?? stringValue(savedSelection?.modelName)
+  const byModelKey = modelName ? getRuntimeProviderForToolId(modelName) : undefined
+  if (byModelKey) return byModelKey.id
+  const modelOptions = selection?.modelOptions ?? savedSelection?.options
+  const instanceId = stringValue(modelOptions?.providerInstanceId)
+  if (instanceId) {
+    const provider = getRuntimeProviderForToolId(providerExecutionToolId(instanceId))
+    if (provider) return provider.id
+  }
+  return null
 }
 
 function usesCodexHistory(address: RuntimeTaskAddress): boolean {
@@ -2501,7 +2532,7 @@ export function createRuntimeWorkApiFromIpc(
   const prepareAddressModel = (deviceId: string, data: RuntimeSendRequest) =>
     prepareRuntimeModel({
       deviceId,
-      runtime: runtimeForLocalAddress(data.address) ?? undefined,
+      runtime: runtimeForLocalAddress(data.address, data) ?? undefined,
       modelId: data.modelId,
     })
 
@@ -2728,7 +2759,7 @@ export function createRuntimeWorkApiFromIpc(
       }
       const inputResponse = data.requestUserInputResponse ?? data.request_user_input_response
       if (inputResponse) {
-        // A reply resolves an existing turn and uses that turn's execution context.
+        // Async answers can resume in a new turn. Keep the caller's visibility and queue policy.
         const { taskId } = data.address
         if (!taskId?.trim()) throw new Error('Runtime task address missing taskId')
         return request(
@@ -2738,6 +2769,8 @@ export function createRuntimeWorkApiFromIpc(
             address: { ...data.address, deviceId: localDeviceId, taskId },
             message: data.message,
             requestUserInputResponse: inputResponse,
+            ...(data.conversationContext ? { conversationContext: data.conversationContext } : {}),
+            ...(data.queueIfBusy !== undefined ? { queueIfBusy: data.queueIfBusy } : {}),
             ...(data.clientUserMessageId ? { clientUserMessageId: data.clientUserMessageId } : {}),
             ...(data.attachmentIds?.length ? { attachmentIds: data.attachmentIds } : {}),
             ...(data.attachments?.length ? { attachments: data.attachments } : {}),
@@ -2752,7 +2785,7 @@ export function createRuntimeWorkApiFromIpc(
     },
     async rollbackRuntimeTask(data: RuntimeRollbackRequest): Promise<RuntimeSendResponse> {
       if (
-        !resolveRuntimeProvider(runtimeForLocalAddress(data.address)).conversationPolicy
+        !resolveRuntimeProvider(runtimeForLocalAddress(data.address, data)).conversationPolicy
           .preparesRollbackPayload
       ) {
         return requestWithLocalDevice('runtime.tasks.rollback', {

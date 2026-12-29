@@ -924,7 +924,7 @@ mod json_contract_tests {
                 output.push(wegent_backend_test_support::serialized(brief).unwrap());
             }
         }
-        wegent_backend_test_support::assert_fixture("task_contexts", output);
+        wegent_backend_test_support::assert_fixture_variants("task_contexts", output);
     }
     #[test]
     fn subtask_json_baseline() {

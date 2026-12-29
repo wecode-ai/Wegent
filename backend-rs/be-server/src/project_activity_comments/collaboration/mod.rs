@@ -2,7 +2,9 @@
 
 //! Native collaboration public replies. Persist the reply and its Issue effects atomically.
 mod author;
+use crate::permissions::ResourceLookup;
 pub(crate) use author::{manager_session, next_manager};
+use brz_redis::RedisService;
 mod authority;
 mod manager_reply;
 pub(crate) use manager_reply::{manager_resume_id, manager_round_turn};
@@ -22,7 +24,7 @@ use super::{
     validation_error,
     write::WriteError,
 };
-use crate::{http_compat::FastApiError, issue_notification::Notification, state::AppState};
+use crate::{config::AuthConfig, http_compat::FastApiError, issue_notification::Notification};
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction, MysqlTransactionService};
 use serde::Deserialize;
@@ -160,8 +162,11 @@ impl Message {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn publish(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth: &AuthConfig,
+    socketio_redis: Option<&RedisService>,
     http: &brz_http::RequestHttp<'_>,
     project_id: &str,
     item_id: &str,
@@ -178,10 +183,11 @@ pub(super) async fn publish(
         project_number: parse_project_id(project_id)?,
     };
     let (saved, notifications) =
-        super::write::persist!(&state.mysql, principal, async |tx, user| {
+        super::write::persist!(lookup.mysql, principal, async |tx, user| {
             write_on(
                 tx,
-                (state, http),
+                lookup,
+                (auth, http),
                 &scope,
                 user,
                 input,
@@ -191,20 +197,21 @@ pub(super) async fn publish(
             .await
         })
         .await?;
-    crate::issue_notification::deliver(state, notifications);
-    finish_publication(state, item_id, saved).await
+    crate::issue_notification::deliver(lookup.mysql, lookup.redis, socketio_redis, notifications);
+    finish_publication(lookup.mysql, lookup.redis, socketio_redis, item_id, saved).await
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 async fn write_on(
     tx: &mut MysqlTransactionService,
-    provider: (&AppState, &brz_http::RequestHttp<'_>),
+    lookup: ResourceLookup<'_>,
+    provider: (&AuthConfig, &brz_http::RequestHttp<'_>),
     scope: &CommentScope<'_>,
     user: &wegent_identity::auth::UserRow,
     input: &ActivityCommentCreate,
     (who, header): (&Identity, Option<&str>),
     body: &CommentBody<'_>,
 ) -> Result<(Saved, Vec<Notification>), WriteError> {
-    let state = provider.0;
     let project = scope.project_id;
     let item_id = scope.item_id;
     let access = authorize_scope_on(tx, scope, user, provider).await??;
@@ -243,7 +250,8 @@ async fn write_on(
         .unwrap_or_default();
     let runs = CommentExecution::for_issue(tx, project, item_id).await?;
     let (dispatch, answer) = authority::dispatch(
-        state,
+        lookup,
+        provider.0,
         tx,
         &runs,
         (who, header),
@@ -256,7 +264,16 @@ async fn write_on(
         lit(project),
         lit(item_id)
     );
-    let author = author::resolve(state, tx, &runs, dispatch, who, &filter).await?;
+    let author = author::resolve(
+        lookup.mysql,
+        lookup.redis,
+        tx,
+        &runs,
+        dispatch,
+        who,
+        &filter,
+    )
+    .await?;
     let mentions = &input.mentions;
     if who.trigger_comment_id.is_some() && input.reply_to_comment_id.is_some() {
         return Err(invalid("Choose one Issue reply target").into());
@@ -320,7 +337,7 @@ async fn write_on(
     publication.close_guidance(tx, &reply).await?;
     automation_journal::enqueue_on(tx, project, item_id, &message_id, true).await?;
     let external = access.external.then_some(super::external::ExternalIssue {
-        state,
+        auth: provider.0,
         http: provider.1,
         project_id: project,
         item_id,

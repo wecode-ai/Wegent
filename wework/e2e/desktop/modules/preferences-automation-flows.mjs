@@ -476,7 +476,7 @@ async function verifySitesAccessConfiguration(control) {
     {
       audience: 'custom',
       subjects: ['e2e-viewer-a', 'e2e-viewer-b'],
-      department_ids: [],
+      department_targets: [],
       expected_revision_number: 2,
     },
     'Saving Site access did not send the loaded policy revision'
@@ -621,12 +621,12 @@ async function verifySitesAccessConfiguration(control) {
     'Saving a mixed Site access policy dropped the selected members'
   )
   assert.deepEqual(
-    control.siteAccessPolicy.department_ids,
-    ['7001'],
+    control.siteAccessPolicy.department_targets,
+    [{ entity_type: 'namespace', entity_id: '7001', display_name: 'Team' }],
     'Saving Site access did not persist the selected department'
   )
   assert.equal(
-    control.siteAccessPolicy.department_names['7001'],
+    control.siteAccessPolicy.department_targets[0].display_name,
     'Team',
     'Saving Site access did not persist the department display name'
   )
@@ -640,7 +640,7 @@ async function verifySitesAccessConfiguration(control) {
     {
       audience: 'custom',
       subjects: ['e2e-viewer-a', 'e2e-viewer-b'],
-      department_ids: ['7001'],
+      department_targets: [{ entity_type: 'namespace', entity_id: '7001', display_name: 'Team' }],
       expected_revision_number: revisionBeforeDepartmentSave,
     },
     'Saving Site access did not use the expected policy revision'

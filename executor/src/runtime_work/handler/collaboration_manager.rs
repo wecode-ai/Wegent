@@ -193,7 +193,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, String> {
         static REFRESH: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
         let mut failures = 0;
-        let params = json!({"project_id":command.project_id,"loop_item_id":command.item_id,
+        let params = json!({"device_model_auth":true, "project_id":command.project_id,"loop_item_id":command.item_id,
             "dispatch_id":command.dispatch_id,"round_id":command.round_id,
             "runtime_task_id":task_id,"dispatch_task_id":self.collaboration_dispatch_task_id(command)?});
         let current = || {

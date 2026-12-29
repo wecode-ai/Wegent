@@ -9,6 +9,7 @@ import App from '../../App'
 import { MobileWorkbenchTabs } from './MobileWorkbenchTabs'
 import { MobileWorkbenchTabs as IosWorkbenchTabs } from './MobileWorkbenchTabs.ios'
 import { WorkspaceContext } from './workspaceContext'
+import { WorkbenchWorkspace } from './WorkbenchWorkspace'
 import { WorkbenchAppsScreen } from './WorkbenchTabPages'
 import { AssistantSessionProvider } from './AssistantSession'
 import { MobileAssistantWorkspace } from './MobileAssistantWorkspace'
@@ -40,6 +41,7 @@ const runtime = vi.hoisted(() => ({
   failures: [] as import('@/hooks/useRuntimeFailures').RuntimeFailureAction[],
   retryFailure: vi.fn(),
   cloudConnected: true,
+  selectAllDevices: vi.fn(),
   connectionError: null as string | null,
   archiveConversation: vi.fn(),
   openConversation: vi.fn(),
@@ -70,6 +72,7 @@ vi.mock('@/components/LocalRuntimeSettings', () => ({
   LocalRuntimeSettings: 'LocalRuntimeSettings',
 }))
 vi.mock('@/services/phoneLocalModels', () => ({ phoneLocalModels: {} }))
+vi.mock('@/components/PhoneToolsScreen', () => ({ PhoneToolsScreen: 'PhoneToolsScreen' }))
 vi.mock('@/components/SettingsScreen', () => ({
   SettingsScreen: 'SettingsScreen',
   LocalExecutionScreen: 'LocalExecutionScreen',
@@ -164,20 +167,24 @@ vi.mock('@react-navigation/native-stack', () => ({
     }: {
       children: React.ReactNode
       screenOptions: object
-      layout: (props: object) => React.ReactNode
+      layout?: (props: object) => React.ReactNode
     }) =>
       React.createElement(
         'Navigator',
         { screenOptions },
-        layout({
-          children,
-          state: {
-            routes: [
-              { name: navigation.assistantActive ? 'assistantConversation' : 'conversationList' },
-            ],
-            index: 0,
-          },
-        })
+        layout
+          ? layout({
+              children,
+              state: {
+                routes: [
+                  {
+                    name: navigation.assistantActive ? 'assistantConversation' : 'conversationList',
+                  },
+                ],
+                index: 0,
+              },
+            })
+          : children
       ),
     Screen: ({
       children,
@@ -191,11 +198,13 @@ vi.mock('@react-navigation/native-stack', () => ({
       return children({
         route: {
           params:
-            name === 'assistantConversation'
-              ? { entry: 'assistant-test-id' }
-              : name === 'provider' || name === 'modelEditor'
-                ? { providerId: 'service' }
-                : undefined,
+            name === 'localTools'
+              ? { section: 'mcp' }
+              : name === 'assistantConversation'
+                ? { entry: 'assistant-test-id' }
+                : name === 'provider' || name === 'modelEditor'
+                  ? { providerId: 'service' }
+                  : undefined,
         },
         navigation: {
           goBack: navigation.goBack,
@@ -328,6 +337,8 @@ describe('local-first settings navigation', () => {
     expect(settings.props.auth.user.full_name).toBe('Test account')
     await act(() => settings.props.onModels())
     expect(navigation.navigate).toHaveBeenLastCalledWith('localModels')
+    await act(() => settings.props.onLocalSettings('mcp'))
+    expect(navigation.navigate).toHaveBeenLastCalledWith('localTools', { section: 'mcp' })
     await act(() => settings.props.onClose())
     expect(navigation.goBack).toHaveBeenCalledOnce()
   })
@@ -368,11 +379,16 @@ describe('local-first settings navigation', () => {
     const settings = renderer.root.findByType('SettingsScreen' as never)
     await act(() => settings.props.onBackend())
     expect(navigation.navigate).toHaveBeenCalledWith('backendLogin')
+    await act(() => renderer.root.findByType(WorkbenchWorkspace).props.onLogin())
+    expect(navigation.navigate).toHaveBeenLastCalledWith('settings', { screen: 'backendLogin' })
     expect(renderer.root.findAllByType('AuthorizationScreen' as never)).toHaveLength(0)
     expect(renderer.root.findByType('BackendLoginScreen' as never).props.auth.logout).toBe(logout)
   })
 
   it('shows device filters after Backend login', () => {
+    expect(renderer.root.findByType('WorkbenchDrawer' as never).props.onSelectAllDevices).toBe(
+      runtime.selectAllDevices
+    )
     expect(
       renderer.root.findByType('ConversationListScreen' as never).props.showDeviceFilters
     ).toBe(true)
@@ -563,9 +579,9 @@ describe('conversation focus request ownership', () => {
   })
 
   it('uses native keyboard dismissal for every stack screen', () => {
-    expect(
-      renderer.root.findByType('Navigator' as never).props.screenOptions.keyboardHandlingEnabled
-    ).toBe(true)
+    const stacks = renderer.root.findAllByType('Navigator' as never)
+    expect(stacks).toHaveLength(2)
+    for (const stack of stacks) expect(stack.props.screenOptions.keyboardHandlingEnabled).toBe(true)
   })
 
   it('publishes once after entry completes, consumes it, and never replays on the next entry', async () => {

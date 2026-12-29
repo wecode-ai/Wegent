@@ -77,7 +77,7 @@ test('desktop fixture enforces department revisions and directory availability f
 
     const initial = await (await fetch(accessUrl)).json()
     assert.equal(initial.department_sharing, true)
-    assert.deepEqual(initial.department_ids, [])
+    assert.deepEqual(initial.department_targets, [])
 
     const departments = await (await fetch(departmentUrl)).json()
     assert.deepEqual(
@@ -102,22 +102,24 @@ test('desktop fixture enforces department revisions and directory availability f
       {
         audience: 'custom',
         subjects: ['e2e-viewer-a', 'e2e-viewer-b'],
-        department_ids: ['7001'],
+        department_targets: [{ entity_type: 'namespace', entity_id: '7001', display_name: 'Team' }],
         expected_revision_number: 2,
       },
       'site-access-1'
     )
     assert.equal(savedResponse.status, 200)
     const saved = await savedResponse.json()
-    assert.deepEqual(saved.department_ids, ['7001'])
-    assert.deepEqual(saved.department_names, { 7001: 'Team' })
+    assert.deepEqual(saved.department_targets, [
+      { entity_type: 'namespace', entity_id: '7001', display_name: 'Team' },
+    ])
+    assert.equal(saved.department_targets[0].display_name, 'Team')
     assert.equal(saved.revision_number, 3)
 
     const staleResponse = await putAccess(
       {
         audience: 'custom',
         subjects: ['e2e-viewer-a'],
-        department_ids: ['7001'],
+        department_targets: [{ entity_type: 'namespace', entity_id: '7001', display_name: 'Team' }],
         expected_revision_number: 2,
       },
       'site-access-2'
@@ -131,7 +133,7 @@ test('desktop fixture enforces department revisions and directory availability f
       {
         audience: 'custom',
         subjects: ['e2e-viewer-a'],
-        department_ids: ['7001'],
+        department_targets: [{ entity_type: 'namespace', entity_id: '7001', display_name: 'Team' }],
         expected_revision_number: 3,
       },
       'site-access-3'

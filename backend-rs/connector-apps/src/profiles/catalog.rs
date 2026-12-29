@@ -59,9 +59,12 @@ pub(super) fn mismatch() -> FastApiError {
 
 pub(super) async fn definitions(profile: &Profile) -> Result<Vec<Value>, FastApiError> {
     if let Some(reference) = &profile.release {
-        return super::releases::fetch(&reference.digest)
-            .await?
-            .definitions(profile);
+        let release = if profile.assistant.is_some() {
+            super::releases::artifact(&reference.digest).await?
+        } else {
+            super::releases::fetch(&reference.digest).await?
+        };
+        return release.definitions(profile);
     }
     let manifest: Manifest = get(&profile.endpoint).await?.ok_or_else(unavailable)?;
     manifest.select(profile)
@@ -127,7 +130,13 @@ impl Manifest {
         } else {
             self.matches_fields(&profile.fields)
         };
-        if !matching || !valid_version(&self.version) {
+        if !matching
+            || !valid_version(&self.version)
+            || profile
+                .assistant
+                .as_ref()
+                .is_some_and(|a| a.version != self.version)
+        {
             return Err(mismatch());
         }
         profile

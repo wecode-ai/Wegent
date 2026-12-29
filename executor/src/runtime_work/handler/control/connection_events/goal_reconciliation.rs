@@ -180,7 +180,7 @@ impl RuntimeWorkRpcHandler {
         self.close_completed_goal_inquiries(task, &current)?;
         let link = self
             .store
-            .get_task(task)
+            .read_task(task, RuntimeTaskLink::event_identity_snapshot)
             .ok_or_else(|| invalid("Conversation no longer exists"))?;
         // Read records again after the RPC: admission can advance a waiting phase.
         for (id, mut record) in self.connection_goal_records(task)? {

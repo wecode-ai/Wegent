@@ -4,19 +4,11 @@ use super::*;
 fn upstream_request_preserves_codex_headers_without_forwarding_proxy_credentials() {
     let upstream = LocalModelProxyUpstream {
         base_url: "https://example.com/v1".to_owned(),
-        request_url: None,
-        api_format: "openai-responses".to_owned(),
-        convert_custom_tools: false,
         native_tool_search: true,
         native_namespace_tools: true,
         api_key: "upstream-secret".to_owned(),
-        default_headers: Vec::new(),
-        proxy_url: None,
         model_id: Some("gpt-5.6-sol".to_owned()),
-        routing_model_id: None,
-        codex_request_mode: Default::default(),
-        max_output_tokens: None,
-        model_context_window: None,
+        ..test_upstream()
     };
     let mut incoming_headers = HeaderMap::new();
     incoming_headers.insert(
@@ -234,19 +226,10 @@ fn extracts_native_responses_tool_diagnostics_without_arguments() {
 fn removes_encrypted_history_before_an_explicit_model_switch() {
     let upstream = LocalModelProxyUpstream {
         base_url: "https://example.com".to_owned(),
-        request_url: None,
-        api_format: "openai-responses".to_owned(),
-        convert_custom_tools: false,
-        native_tool_search: false,
-        native_namespace_tools: false,
         api_key: "secret".to_owned(),
-        default_headers: Vec::new(),
-        proxy_url: None,
         model_id: Some("gpt-5.6-luna".to_owned()),
         routing_model_id: Some("wework-gpt-5.6-sol".to_owned()),
-        codex_request_mode: Default::default(),
-        max_output_tokens: None,
-        model_context_window: None,
+        ..test_upstream()
     };
     let body = serde_json::to_vec(&json!({
         "model": "wework-gpt-5.6-sol",
@@ -294,19 +277,12 @@ fn removes_encrypted_compaction_on_the_first_proxied_request_after_a_model_switc
         "first-proxied-request-after-switch",
         LocalModelProxyUpstream {
             base_url: "https://example.com".to_owned(),
-            request_url: None,
             api_format: "openai-chat-completions".to_owned(),
             convert_custom_tools: true,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
             model_id: Some("kimi-k3".to_owned()),
             routing_model_id: Some("wework-kimi-k3".to_owned()),
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     mark_model_switch(&token);
@@ -337,19 +313,12 @@ fn removes_encrypted_compaction_on_the_first_proxied_request_after_a_model_switc
     let prepared = prepare_model_switch_request(
         &LocalModelProxyUpstream {
             base_url: "https://example.com".to_owned(),
-            request_url: None,
             api_format: "openai-chat-completions".to_owned(),
             convert_custom_tools: true,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
             model_id: Some("kimi-k3".to_owned()),
             routing_model_id: Some("wework-kimi-k3".to_owned()),
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
         body,
         routing.model_switched,
@@ -398,19 +367,10 @@ fn consumes_pending_model_switch_cleanup_on_the_first_plain_request() {
         "first-plain-request-after-switch",
         LocalModelProxyUpstream {
             base_url: "https://example.com".to_owned(),
-            request_url: None,
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
             model_id: Some("kimi-k3".to_owned()),
             routing_model_id: Some("wework-kimi-k3".to_owned()),
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     mark_model_switch(&token);
@@ -444,19 +404,10 @@ fn consumes_pending_model_switch_cleanup_on_the_first_plain_request() {
 fn removes_previous_response_id_from_a_switched_request_without_encrypted_items() {
     let upstream = LocalModelProxyUpstream {
         base_url: "https://example.com".to_owned(),
-        request_url: None,
-        api_format: "openai-responses".to_owned(),
-        convert_custom_tools: false,
-        native_tool_search: false,
-        native_namespace_tools: false,
         api_key: "secret".to_owned(),
-        default_headers: Vec::new(),
-        proxy_url: None,
         model_id: Some("kimi-k3".to_owned()),
         routing_model_id: Some("wework-kimi-k3".to_owned()),
-        codex_request_mode: Default::default(),
-        max_output_tokens: None,
-        model_context_window: None,
+        ..test_upstream()
     };
     let body = serde_json::to_vec(&json!({
         "model": "stale-codex-model",
@@ -481,19 +432,10 @@ fn removes_previous_response_id_from_a_switched_request_without_encrypted_items(
 fn preserves_encrypted_history_without_a_model_switch_marker() {
     let upstream = LocalModelProxyUpstream {
         base_url: "https://example.com".to_owned(),
-        request_url: None,
-        api_format: "openai-responses".to_owned(),
-        convert_custom_tools: false,
-        native_tool_search: false,
-        native_namespace_tools: false,
         api_key: "secret".to_owned(),
-        default_headers: Vec::new(),
-        proxy_url: None,
         model_id: Some("gpt-5.6-sol".to_owned()),
         routing_model_id: Some("wework-gpt-5.6-sol".to_owned()),
-        codex_request_mode: Default::default(),
-        max_output_tokens: None,
-        model_context_window: None,
+        ..test_upstream()
     };
     let body = serde_json::to_vec(&json!({
         "model": "wework-gpt-5.6-sol",
@@ -516,19 +458,10 @@ fn preserves_encrypted_history_without_a_model_switch_marker() {
 fn preserves_new_encrypted_history_after_the_model_switch_is_recorded() {
     let upstream = LocalModelProxyUpstream {
         base_url: "https://example.com".to_owned(),
-        request_url: None,
-        api_format: "openai-responses".to_owned(),
-        convert_custom_tools: false,
-        native_tool_search: false,
-        native_namespace_tools: false,
         api_key: "secret".to_owned(),
-        default_headers: Vec::new(),
-        proxy_url: None,
         model_id: Some("gpt-5.6-sol".to_owned()),
         routing_model_id: Some("wework-gpt-5.6-sol".to_owned()),
-        codex_request_mode: Default::default(),
-        max_output_tokens: None,
-        model_context_window: None,
+        ..test_upstream()
     };
     let body = serde_json::to_vec(&json!({
         "model": "wework-gpt-5.6-sol",

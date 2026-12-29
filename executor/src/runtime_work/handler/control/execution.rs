@@ -1,5 +1,9 @@
 use super::*;
 
+pub(super) struct EventDelivery {
+    callback: Option<super::super::manager_event::Callback>,
+}
+
 pub(in crate::runtime_work::handler) fn continuation_operation_id(
     device: &str,
     task: &str,
@@ -173,7 +177,7 @@ impl RuntimeWorkRpcHandler {
         link: RuntimeTaskLink,
         args: Value,
     ) -> Result<Value, AppIpcError> {
-        self.control_continue_on_device(context, &self.device_id, link, args, false)
+        self.control_continue_on_device(context, &self.device_id, link, args, None)
             .await
     }
 
@@ -182,9 +186,16 @@ impl RuntimeWorkRpcHandler {
         context: &ControlContext,
         link: RuntimeTaskLink,
         args: Value,
+        callback: Option<super::super::manager_event::Callback>,
     ) -> Result<Value, AppIpcError> {
-        self.control_continue_on_device(context, &self.device_id, link, args, true)
-            .await
+        self.control_continue_on_device(
+            context,
+            &self.device_id,
+            link,
+            args,
+            Some(EventDelivery { callback }),
+        )
+        .await
     }
 
     pub(super) async fn control_continue_on_device(
@@ -193,8 +204,9 @@ impl RuntimeWorkRpcHandler {
         device: &str,
         link: RuntimeTaskLink,
         args: Value,
-        from_event: bool,
+        event: Option<EventDelivery>,
     ) -> Result<Value, AppIpcError> {
+        let from_event = event.is_some();
         let gate = self.task_send_gate(&format!("control:{device}:{}", link.local_task_id));
         let _guard = gate.lock().await;
         let message = args["message"].as_str().unwrap();
@@ -310,8 +322,8 @@ impl RuntimeWorkRpcHandler {
             });
             self.control_backend(context, "/runtime-work/send", payload)
                 .await
-        } else if from_event {
-            self.send_message_from_event(payload).await
+        } else if let Some(event) = event {
+            self.send_connection_event(payload, event.callback).await
         } else if let Some(scope) = continuation_scope {
             self.send_control_continuation(payload, scope).await
         } else {

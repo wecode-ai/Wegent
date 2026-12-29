@@ -1,13 +1,23 @@
 //! Explicit inactivity cleanup of one task's executors, with archive safeguards.
-use crate::AppState;
+use crate::executor_manager::ExecutorManager;
+use crate::task_store::TaskStore;
 use anyhow::{Context, Result, bail};
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlCol, Json, MysqlRow};
 use chrono::{Local, NaiveDateTime};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 fn task<T: FromMysqlCol>(row: &MysqlRow, name: &str) -> Result<T> {
     Ok(row.get_at(crate::task_store::task_column_index(name).context("Unknown task field")?)?)
+}
+
+pub struct ExecutorCleanup {
+    pub mysql: MysqlService,
+    pub task_store: Arc<dyn TaskStore>,
+    pub attachment_http: brz_http::Client,
+    pub executor_manager: ExecutorManager,
 }
 
 struct Executor {
@@ -20,7 +30,7 @@ struct Executor {
 /// None means the task is absent or is not a Task resource. Inactivity is the
 /// sole eligibility gate; a stale RUNNING status does not pin resources.
 pub async fn cleanup_stale_task_executor(
-    state: &AppState,
+    state: &ExecutorCleanup,
     task_id: i64,
     inactive: i64,
     mut max_inactive: i64,
@@ -100,7 +110,9 @@ pub async fn cleanup_stale_task_executor(
     let mut failed_archive = Vec::new();
     for executor in groups.into_values() {
         if let Err(error) = crate::archive_task_workspace(
-            state,
+            &state.task_store,
+            &state.attachment_http,
+            &state.executor_manager,
             task_id,
             owner,
             &executor.name,

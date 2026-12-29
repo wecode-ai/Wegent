@@ -34,6 +34,71 @@ pnpm --filter wework components:audit
 
 当前示例包括按钮、文本输入、多行输入、复选框、开关、普通与可搜索选择、多选、滑块、分段选择、设置行、确认与输入弹窗，以及模型、权限、协作者和设备选择。示例分别展示禁用、只读、空结果、加载、失败、混合选择等适用状态。
 
+## 自定义子智能体头像
+
+### 制作可导入的头像主题包
+
+在桌面端 **设置 → 个人 → 外观 → 子智能体头像 → 主题包** 点 **下载静态模板**。解压后修改 `manifest.json` 中的名称，换掉图片即可。最小主题包只需在同一目录放入以下清单、领队图 `leader.svg` 和成员图 `member.svg`。
+
+```json
+{ "version": 1, "name": "Citrus Cats" }
+```
+
+- 可选的 `leaderWorking.svg` 用于工作中的领队。成员可提供 `working.svg`、`done.svg`、`interrupted.svg` 和 `failed.svg`。缺少的状态沿用对应的基础图。
+- 文件名或格式不同，可在清单中加入 `"images": { "leader": "leader.png", "member": "member.webp" }`。路径相对于清单。建议使用透明正方形静态图片，每边最多 2048 像素。SVG 最大 512 KiB，请使用独立图形，避免脚本、样式表、引用外部资源或动画。
+- 名称最多 96 个 UTF-8 字节。清单最多 16 KiB。主题包最多 64 项，压缩前后各不超过 4 MiB。可直接导入文件夹，或把清单和图片一起压缩为 ZIP。清单位于压缩包根目录或第一层子目录。
+
+### 制作动态头像
+
+打开 **设置 → 个人 → 外观 → 子智能体头像 → 主题包**，点 **下载动态模板**。解压后可编辑 `manifest.json` 和 `spritesheet.webp`。保持每格尺寸相同、背景透明，每行从最左侧开始放连续姿势。也可以使用 PNG 并在清单中指定文件名。下面的例子使用两行四列，第一行待机，第二行工作。
+
+```json
+{
+  "version": 2,
+  "name": "My Cats",
+  "spritesheet": "spritesheet.webp",
+  "columns": 4,
+  "rows": 2,
+  "animations": {
+    "idle": { "row": 0, "frames": 4, "fps": 3 },
+    "working": { "row": 1, "frames": 4, "fps": 8 }
+  }
+}
+```
+
+- `row` 从 0 开始。`frames` 是有效帧数，每帧都要有可见内容。`fps` 是每秒帧数，取 1 到 30 的整数，默认 8。默认网格为 8 行 8 列，最多 11 行 8 列。图像上限为 2048 × 2288 像素，宽高需分别能被列数和行数整除。沿用静态包的大小和文件数量限制。
+- `idle` 和 `working` 必填，循环播放。可单独设置领队的 `leader` 和 `leaderWorking`。未指定领队时复用成员图，只有 `leader` 时工作中的领队也使用它。
+- 可选的 `starting` 在成员刚启动时播放一次，随后切到工作动作。完成 `done`、中断 `interrupted`、失败 `failed` 各播放一次并停在最后一帧，缺省时取待机图。为减少动态效果，系统可只显示静止姿势。
+- 内置主题可以直接导出编辑。清单中的 `variants` 表示竖向排列的成员造型组数，默认 1，最多 8。每组有 `rows` 行，共用一份动作表。领队使用第一组。Work Pets 布局固定一组。
+- 1 至 3 组沿用分派顺序，机器人主题为 384 × 1152 像素。4 至 8 组采用紧凑图集，原图最多 442,368 像素，导入时按每格 28 × 28 像素整理。小黄鸭主题共 8 组，尺寸为 224 × 1792。每批同级成员随机分配造型，每种造型用完一次再重新打乱。
+- `monochrome: true` 会用图片透明度作为蒙版，让机器人随界面文字颜色变化。制作彩色机器人时把它设为 `false`。启动动作由各主题的 `starting` 行决定，只有小黄鸭使用破壳动画。
+- 若已有可使用的 Work Pets 精灵图，可把它重命名为 `spritesheet.webp`，与 `{"version":2,"name":"My Pet","layout":"work-pets"}` 清单一起导入。PNG 需设置 `spritesheet`。支持 1536 × 1872 和 1536 × 2288，两者都是每格 192 × 208。采用第 0、3、7、4、6、5 行作为待机、启动、工作、完成、中断、失败，可以用 `animations` 覆盖对应项。移动、检查和视线方向行默认不使用。
+- 在 **主题包** 菜单点 **导入文件夹** 或 **导入主题包** 预览并确认，然后在头像列表中选择主题。修改后用同名包再次导入，点 **替换主题**。
+
+### 开发内置头像组件
+
+在 Storybook 的 `Business/SubagentAvatar` 中切换工作状态，预览机器人、默认小黄鸭、启动动作和替换图案。Web 与桌面共用 `@wegent/collaboration/conversation`，宿主需加载 `@wegent/collaboration/styles.css`。
+
+- 为新内置头像选择一个稳定的 ID。Wework 用它保存用户的选择。不要使用 `cat` 或 `static`，这两个 ID 分别保留给动态猫咪模板和静态模板。
+- 每个内置头像都必须用同一个 ID 在 [subagentAvatars](../../../packages/collaboration/src/conversation/avatars/SubagentAvatar.tsx) 中注册组件，在 [builtInThemes](../../../packages/collaboration/src/conversation/avatars/builtInThemes.ts) 中注册清单和精灵图。缺少后一项会导致设置页的导出功能无法通过类型检查。在中英文 `common.json` 中添加 `workbench.appearance_subagent_avatar_<id>`，为 **设置 → 个人 → 外观 → 子智能体头像** 中的选项命名。
+- 单独使用时，在有尺寸的容器内放入 `<DuckAvatar state="working" assignmentIndex={1} />`。传入 `isLeader` 显示领巾，成员按从零开始的分派序号轮换配饰。
+- 替换整套头像时，用下方的 `TeamTheme` 包住会话和侧栏的共同父节点。将图案组件定义在模块顶层，避免消息更新时重新挂载头像。组件还可以用 `seed` 区分成员，用 `assignmentIndex` 选择配饰。保留宿主提供的尺寸、点击行为和状态文案，自定义动画应尊重系统的减少动态效果设置。
+
+```tsx
+import type { ReactNode } from 'react'
+import { Bird, Feather } from 'lucide-react'
+import { SubagentAvatarContext, type SubagentAvatarArtProps } from '@wegent/collaboration/conversation'
+
+function BirdAvatar({ isLeader, state }: SubagentAvatarArtProps) {
+  const Icon = isLeader ? Bird : Feather
+  return <Icon className="size-full" fill={state === 'working' ? 'currentColor' : 'none'} />
+}
+
+function TeamTheme({ children }: { children: ReactNode }) {
+  return <SubagentAvatarContext.Provider value={BirdAvatar}>{children}</SubagentAvatarContext.Provider>
+}
+```
+
 ## AI 使用
 
 Storybook 配置启用了 `@storybook/addon-mcp` 和组件清单功能。启动后，支持 HTTP MCP 的客户端可连接 `http://127.0.0.1:6006/mcp`，读取组件文档和示例。仓库不会自动修改个人 MCP 配置。
@@ -75,6 +140,39 @@ Composer 上下文行使用 `ComposerContextButton`，选值时使用 `SelectFie
 新建事项和新建项目共用 `ParticipantField` 与 `ParticipantToken`，已选成员和添加入口放在同一字段。
 
 对话框页脚通过 `Button` 的 `primary`、`ghost`、`outline` 和 `destructive` 变体表达操作语义。行内删除入口复用 `DeleteIconButton` 或 `destructive-ghost`。同一组按钮使用统一的 `size`，禁用状态交由组件处理。
+
+## 桌面工作台侧栏
+
+主侧栏按 4px 网格排版。导航入口复用 `DesktopSidebarNavItem`，可折叠分组复用 `DesktopSidebarSectionHeader`。
+
+- 单行条目使用 `sidebar-row`，整行高 32px。同级条目直接相接，连续两行中心相距 32px。排序容器不再添加行间距。
+- 侧栏左右各留 4px，行内再留 8px。图标框从第 12px 开始，宽 16px，与文字相隔 8px。带图标的标题和项目内任务文字从第 36px 开始。无图标的置顶标题从第 12px 开始。
+- 分组前留 24px。`sidebar-section-heading` 高 24px，下方留 8px。设备名称占一整行，不同设备组之间留 8px。
+- 双行优先级任务至少高 48px，账号区保留双行布局。悬停、聚焦和展开时，检查同级标题起点和行中心是否保持对齐。
+
+### 标题栏与右侧操作列
+
+桌面侧栏标题栏紧接标签栏，顶部不再额外留白，让两侧工具按钮水平对齐。标题和图标按可见内容对齐。测量图标时取 SVG 图标框，点击范围单独核对。
+
+- Wework 标题距左边 12px，与下方的首列图标框左边对齐。标题与操作组至少相隔 16px。侧栏变窄时截断标题，保留操作组的宽度。
+- 右侧操作组使用 `sidebar-actions`。普通图标按钮使用 `sidebar-icon-action`，菜单使用 `dense` 尺寸。16px 图标居中放入 28px 方形按钮，按钮间留 4px，相邻图标中心相距 32px。
+- 最右图标的中心线距侧栏右边 20px。标题栏下拉箭头、分组新增、项目行末端操作和账号区末端按钮都对齐这条线。标准图标框的右边距为 12px。
+- 任务视图是分式按钮。主操作和菜单各有 24 × 28px 的独立点击区，两区紧邻。16px 主图标和 12px 箭头各向内偏移 2px，中心相距 20px。分别检查执行当前操作和展开菜单，键盘焦点需清晰可见。
+
+### 会话标题栏
+
+侧栏品牌名使用 `text-lg`（默认 16px），桌面会话标题使用 `text-base`（默认 14px），字重均为 500。文件夹和两侧工具栏的常态图标使用 `text-text-secondary`，标题保留主文字色。悬停、选中、菜单打开和键盘聚焦时保留各自的反馈。
+
+- 标准图标框为 16px，居中放在 28px 方形点击区内。两端图标框距面板边缘 12px。相邻按钮点击区间隔 4px，图标框间隔 16px，中心距 32px。这个规则同样适用于展开侧栏和文件夹按钮。任务视图分式按钮沿用上面的独立规则。
+- 会话标题与侧栏共用 `workbench-icon-label`。从文件夹图标框右边到文字起点留 8px，包含按钮内边距。标题截断时，项目详情和重命名的点击区仍须独立。
+- 下表从会话面板左边缘量起。收起侧栏后，展开图标从 12px 开始。右侧面板增减按钮时，最右图标的位置保持不变。
+
+| 侧栏状态 | 文件夹左边 | 带文件夹的标题起点 | 无文件夹的标题起点 |
+| --- | --- | --- | --- |
+| 展开 | 12px | 36px | 12px |
+| 收起 | 44px | 68px | 44px |
+
+参见[侧栏设计规范](../../../wework/DESIGN.md#53-sidebar)。
 
 ## 面板整行操作
 
@@ -145,7 +243,7 @@ Business/BranchPicker 包含加载、空分支、目录失败后重试和分支�
 | [MemberSearchPicker](../../../wework/src/stories/MemberSearchPicker.stories.tsx)               | 生产组件与适用状态                                                       |
 | [MenuPrimitives](../../../wework/src/stories/MenuPrimitives.stories.tsx)                       | 生产组件与适用状态                                                       |
 | [Menus](../../../wework/src/stories/Menus.stories.tsx)                                         | 生产组件与适用状态                                                       |
-| [ModelSelector](../../../wework/src/stories/ModelSelector.stories.tsx)                         | 模型选择、推理滑杆及支持模型的 ∞ 持续模式。在 Persistent Mode 示例中先打开演示开关，再从 Ultra 直接右拖观察 ∞ 填充。填满后松手，向左拖动 ∞ 试选普通档位。选中持续模式后可演示运行计时和休眠倒计时 |
+| [ModelSelector](../../../wework/src/stories/ModelSelector.stories.tsx)                         | 表单中的单模型选择也使用此控件。通过 `field.defaultOption` 提供跟随选项，选择时回传 `null`。仅有 ID 和名称的目录使用 `ModelReferenceField`。见 Settings Field 示例。 模型选择、推理滑杆及支持模型的 ∞ 持续模式。在 Persistent Mode 示例中先打开演示开关，再从 Ultra 直接右拖观察 ∞ 填充。填满后松手，向左拖动 ∞ 试选普通档位。选中持续模式后可演示运行计时和休眠倒计时 |
 | [OverlayParts](../../../wework/src/stories/OverlayParts.stories.tsx)                           | 浮层箭头、快捷键、上下文菜单、数据菜单                                   |
 | [PanelActionRow](../../../wework/src/stories/PanelActionRow.stories.tsx)                       | 面板整行操作、长标题与禁用状态                                           |
 | [PermissionModeSelector](../../../wework/src/stories/PermissionModeSelector.stories.tsx)       | 生产组件与适用状态                                                       |
@@ -173,6 +271,7 @@ Business/BranchPicker 包含加载、空分支、目录失败后重试和分支�
 | [InlinePanel](../../../wework/src/stories/InlinePanel.stories.tsx)                             | 真实 TemplatePanel 嵌入父 Dialog；普通与提交中步骤，Escape 与焦点恢复    |
 | [AutomationTaskSelection](../../../wework/src/stories/AutomationTaskSelection.stories.tsx)     | 真实自动化工作区的任务搜索、离线项、空态                                 |
 | [ConversationQueue](../../../wework/src/stories/ConversationQueue.stories.tsx)                 | 真实生产组件与适用状态                                                   |
+| [SubagentAvatar](../../../wework/src/stories/SubagentAvatar.stories.tsx) | 机器人、小黄鸭、启动动作、整套替换、五种状态 |
 | [PlanningDragAndDrop](../../../wework/src/stories/PlanningDragAndDrop.stories.tsx)             | 真实生产组件与适用状态                                                   |
 | [RuntimeSettingsPage](../../../wework/src/stories/RuntimeSettingsPage.stories.tsx)             | 真实生产组件与适用状态                                                   |
 | [Sortable](../../../wework/src/stories/Sortable.stories.tsx)                                   | 真实生产组件与适用状态                                                   |

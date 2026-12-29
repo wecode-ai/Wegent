@@ -4,9 +4,9 @@ import { useEffect, useRef } from 'react'
 import { Animated, Easing, Pressable, StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 
+import { mobileTokens } from '@/mobileTokens'
 import type { ComposerVoiceState } from '@/hooks/useComposerVoiceInput'
 
-const voiceBlue = '#0a84ff'
 const voiceRed = '#ff3b30'
 
 interface VoiceInputBarProps {
@@ -43,6 +43,7 @@ export function VoiceInputBar({
   state,
 }: VoiceInputBarProps) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const muted = theme.dark ? '#8e8e93' : '#c7c7cc'
   const surfaceMuted = theme.dark ? '#2c2c2e' : '#f2f2f7'
   const strong = theme.colors.onSurface
@@ -82,12 +83,12 @@ export function VoiceInputBar({
           onPress={onRetry}
           style={({ pressed }) => [
             styles.sendButton,
-            { backgroundColor: voiceBlue },
+            { backgroundColor: tokens.primaryFill },
             pressed && styles.pressed,
           ]}
           testID="composer-voice-retry"
         >
-          <Ionicons color="#ffffff" name="refresh" size={20} />
+          <Ionicons color={tokens.primaryInk} name="refresh" size={20} />
         </Pressable>
       </View>
     )
@@ -139,13 +140,13 @@ export function VoiceInputBar({
         onPress={onSend}
         style={({ pressed }) => [
           styles.sendButton,
-          { backgroundColor: voiceBlue },
+          { backgroundColor: tokens.primaryFill },
           state === 'starting' && styles.stopping,
           pressed && styles.pressed,
         ]}
         testID="composer-voice-send"
       >
-        <Ionicons color="#ffffff" name="arrow-up" size={20} />
+        <Ionicons color={tokens.primaryInk} name="arrow-up" size={20} />
       </Pressable>
     </View>
   )

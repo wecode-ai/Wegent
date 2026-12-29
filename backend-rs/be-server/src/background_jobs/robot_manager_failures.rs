@@ -9,12 +9,13 @@ use super::{
 };
 use crate::project_activity_comments::ACTIVITY_COLUMNS;
 use crate::{
-    AppState,
     project_activity_comments::manager_session,
     transaction_outcome::{self, Completion},
 };
 use anyhow::Result;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
+use brz_redis::RedisService;
 use chrono::{NaiveDateTime, Utc};
 use serde_json::Value;
 use wegent_backend_persistence::sql_support::{
@@ -23,6 +24,7 @@ use wegent_backend_persistence::sql_support::{
 use wegent_project_coordination::loop_item_executions::{
     ExecutionRow, queue_targets::execution_columns,
 };
+use wegent_project_notifications::IssueImRecipientResolver;
 
 const LIVE: &str = "(project_chat_messages.deleted_at IS NULL OR project_chat_messages.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
 
@@ -188,13 +190,13 @@ impl Batch {
 
     pub async fn begin(
         tx: &mut impl MysqlTransaction,
-        app: &AppState,
+        mysql: &MysqlService,
         before: NaiveDateTime,
     ) -> MysqlResult<Self> {
         let rows: Vec<(i64, String)> = tx.fetch_all(candidates(before)?, ()).await?;
         let mut remaining = rows.into_iter();
         let effects = match remaining.next() {
-            Some((id, issue)) => repair_on(tx, app, before, id, &issue).await?,
+            Some((id, issue)) => repair_on(tx, mysql, before, id, &issue).await?,
             None => None,
         };
         Ok(Self {
@@ -204,15 +206,20 @@ impl Batch {
         })
     }
 
-    pub async fn finish(self, app: &AppState) -> Result<()> {
+    pub async fn finish(
+        self,
+        mysql: &MysqlService,
+        redis: Option<&RedisService>,
+        issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+    ) -> Result<()> {
         if let Some(effects) = self.effects {
-            projection::publish(app, effects).await?;
+            projection::publish(mysql, redis, issue_im_recipient, effects).await?;
         }
         for (id, issue) in self.remaining {
             let effects = transaction_outcome::run(
-                &app.mysql,
+                mysql,
                 async |tx| {
-                    Ok(match repair_on(tx, app, self.before, id, &issue).await? {
+                    Ok(match repair_on(tx, mysql, self.before, id, &issue).await? {
                         Some(effects) => Completion::Commit(Some(effects)),
                         None => Completion::Rollback(None),
                     })
@@ -221,7 +228,7 @@ impl Batch {
             )
             .await?;
             if let Some(effects) = effects {
-                projection::publish(app, effects).await?;
+                projection::publish(mysql, redis, issue_im_recipient, effects).await?;
             }
         }
         Ok(())
@@ -230,7 +237,7 @@ impl Batch {
 
 async fn repair_on(
     tx: &mut impl MysqlTransaction,
-    app: &AppState,
+    mysql: &MysqlService,
     before: NaiveDateTime,
     id: i64,
     issue: &str,
@@ -268,7 +275,8 @@ async fn repair_on(
     if changed.rows_affected != 1 {
         return Ok(None);
     }
-    let effects = projection::terminal_on(tx, app, &row, "failed", &detail, "", now, true).await?;
+    let effects =
+        projection::terminal_on(tx, mysql, &row, "failed", &detail, "", now, true).await?;
     Ok(Some(effects))
 }
 

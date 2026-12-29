@@ -43,7 +43,7 @@ fn file_header() -> Bytes {
 async fn accepts_a_100_mib_file_with_multipart_framing() {
     let _lock = env_lock().lock().await;
     let home = tempfile::tempdir().unwrap();
-    let _home = EnvGuard::set("HOME", &home.path().display().to_string());
+    let _home = EnvGuard::set("HOME", home.path());
     let target = home.path().join("attachments/upload.bin");
     let chunk = Bytes::from(vec![b'x'; CHUNK_BYTES]);
     let file_chunks = (0..100 * CHUNKS_PER_MIB).map(move |_| chunk.clone());
@@ -68,7 +68,7 @@ async fn accepts_a_100_mib_file_with_multipart_framing() {
 async fn rejects_an_oversized_multipart_form_without_replacing_the_existing_file() {
     let _lock = env_lock().lock().await;
     let home = tempfile::tempdir().unwrap();
-    let _home = EnvGuard::set("HOME", &home.path().display().to_string());
+    let _home = EnvGuard::set("HOME", home.path());
     let target = home.path().join("upload.bin");
     fs::write(&target, b"original").unwrap();
     let chunk = Bytes::from(vec![b'x'; CHUNK_BYTES]);
@@ -104,7 +104,7 @@ async fn overwrites_a_writable_file_in_a_read_only_directory() {
 
     let _lock = env_lock().lock().await;
     let home = tempfile::tempdir().unwrap();
-    let _home = EnvGuard::set("HOME", &home.path().display().to_string());
+    let _home = EnvGuard::set("HOME", home.path());
     let directory = home.path().join("attachments");
     fs::create_dir(&directory).unwrap();
     let target = directory.join("upload.bin");

@@ -85,17 +85,18 @@ async fn archive(
 }
 
 async fn cancel_executions(tx: &mut impl MysqlTransaction, project: &str) -> MysqlResult<()> {
+    use crate::project_execution::stop_reason::PROJECT_ARCHIVED;
     // A managed claim may already own a Task before its first observation.
     tx.execute("UPDATE loop_item_executions SET status='cancelled',completed_at=UTC_TIMESTAMP(6),
         observed_state='cancelled',observed_at=UTC_TIMESTAMP(6),sync_state='in_sync',
         termination_reason='cancelled_before_start',lease_expires_at='1970-01-01 00:00:01',error_message='',
-        execution_note='Project archived',version=version+1,updated_at=UTC_TIMESTAMP(6)
+        execution_note=?,version=version+1,updated_at=UTC_TIMESTAMP(6)
         WHERE cloud_project_id=? AND (status IN ('waiting_runtime','pending_approval','queued')
         OR (status='claimed' AND (start_requested_at IS NULL OR start_requested_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
-        AND NOT (execution_environment='wegent' AND COALESCE(runtime_task_id,'')<>'')))",(project,)).await?;
+        AND NOT (execution_environment='wegent' AND COALESCE(runtime_task_id,'')<>'')))",(PROJECT_ARCHIVED,project)).await?;
     tx.execute("UPDATE loop_item_executions SET status='cancel_requested',cancel_requested_at=UTC_TIMESTAMP(6),
-        sync_state='pending',execution_note='Project archived',version=version+1,updated_at=UTC_TIMESTAMP(6)
-        WHERE cloud_project_id=? AND status IN ('claimed','running')",(project,)).await?;
+        sync_state='pending',execution_note=?,version=version+1,updated_at=UTC_TIMESTAMP(6)
+        WHERE cloud_project_id=? AND status IN ('claimed','running')",(PROJECT_ARCHIVED,project)).await?;
     Ok(())
 }
 

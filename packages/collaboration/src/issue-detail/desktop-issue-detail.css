@@ -34,8 +34,12 @@
   padding: 32px 32px 0;
 }
 
+.desktop-issue-column,
 .desktop-issue-detail .task-detail-workspace-panel .task-detail-left-inner {
   max-width: 592px;
+}
+
+.desktop-issue-detail .task-detail-workspace-panel .task-detail-left-inner {
   min-height: 100%;
   display: flex;
   flex-direction: column;
@@ -593,10 +597,6 @@
 .desktop-issue-detail .task-detail-comment-bar {
   margin-top: auto;
   padding-top: 12px;
-  background: transparent;
-}
-
-.independent-issue-dialog .desktop-issue-detail .task-detail-comment-bar {
   border-radius: 0;
   background: rgb(var(--color-bg-base));
 }
@@ -1074,89 +1074,6 @@
 
 [data-theme='dark'] .desktop-issue-save-error {
   color: #f87171;
-}
-
-.desktop-issue-reply-trigger {
-  width: fit-content;
-  min-height: var(--issue-control-height);
-  align-items: center;
-  gap: 6px;
-  color: rgb(var(--color-text-secondary));
-  font-size: var(--text-sm);
-  cursor: pointer;
-}
-
-.desktop-issue-detail .task-detail-workspace-panel .is-timeline .desktop-issue-reply-trigger {
-  position: relative;
-  margin-top: 4px;
-  margin-inline-start: 34px;
-}
-
-.desktop-issue-detail
-  .task-detail-workspace-panel
-  .is-timeline
-  .task-detail-comment-card[data-has-replies='true']
-  .desktop-issue-reply-trigger::before {
-  position: absolute;
-  inset-inline-start: -22.5px;
-  top: -4px;
-  width: 17px;
-  height: 18px;
-  border-inline-start: 1.5px solid rgb(var(--color-border));
-  border-bottom: 1.5px solid rgb(var(--color-border));
-  border-end-start-radius: 10px;
-  pointer-events: none;
-  content: '';
-}
-
-.desktop-issue-detail
-  .task-detail-workspace-panel
-  .is-timeline
-  .task-detail-comment-card[data-has-replies='true']
-  .desktop-issue-reply-trigger[aria-expanded='true']::after {
-  position: absolute;
-  inset-inline-start: -22.5px;
-  top: 0;
-  bottom: -6px;
-  width: 1.5px;
-  background: rgb(var(--color-border));
-  pointer-events: none;
-  content: '';
-}
-
-@media (max-width: 767px) {
-  .desktop-issue-reply-trigger {
-    min-height: 44px;
-  }
-
-  .desktop-issue-detail
-    .task-detail-workspace-panel
-    .is-timeline
-    .task-detail-comment-card[data-has-replies='true']
-    .desktop-issue-reply-trigger::before {
-    height: 26px;
-  }
-}
-
-.desktop-issue-reply-avatars {
-  display: inline-flex;
-  align-items: center;
-}
-
-.desktop-issue-reply-avatars > span {
-  width: 16px;
-  height: 16px;
-  font-size: var(--text-2xs);
-  box-shadow: 0 0 0 1.5px rgb(var(--color-bg-base));
-}
-
-.desktop-issue-reply-avatars > span + span {
-  margin-left: -4px;
-}
-
-.desktop-issue-reply-avatars svg {
-  width: 10px;
-  height: 10px;
 }
 
 .desktop-issue-agent-progress-group {

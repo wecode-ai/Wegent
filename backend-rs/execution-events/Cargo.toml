@@ -8,4 +8,3 @@ description = "Execution event protocol shared by HTTP and Socket.IO"
 
 [dependencies]
 serde_json = { workspace = true, features = ["preserve_order"] }
-tracing = { workspace = true }

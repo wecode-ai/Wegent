@@ -12,7 +12,7 @@ use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_project_coordination::loop_tasks::{
     assignment_events::{active_events, member_type_key, uncancelled_events},
     human_task_binding::direct_human_assignment_id,
-    loop_repository::{CommentRow, datetime_is_unset},
+    loop_repository::{CommentRow, locked_assignment_comments_query},
 };
 use wegent_project_participation::assignment_index::index_id;
 
@@ -58,44 +58,17 @@ pub(super) async fn comments_on(
     tx: &mut brz_mysql::MysqlTransactionService,
     issue_id: &str,
 ) -> MysqlResult<Vec<Comment>> {
-    // Lock from the Issue identity index. Combining the subtype/deletion
-    // predicates with the lock can touch uncommitted rows on other Issues.
     let rows: Vec<MysqlRow> = tx
-        .fetch_all(
-            format!(
-                "SELECT id AS loop_items_id, resource_type AS loop_items_resource_type, \
-                 deleted_at AS loop_items_deleted_at, loop_item_id AS loop_items_loop_item_id, \
-                 created_by_user_id AS loop_items_created_by_user_id, created_at AS loop_items_created_at, \
-                 updated_at AS loop_items_updated_at, metadata AS loop_items_metadata, \
-                 NULL AS loop_items_description FROM loop_items \
-                 WHERE loop_items.loop_item_id IN ({}) \
-                 ORDER BY loop_items.created_at, loop_items.id FOR UPDATE",
-                quote_sql_literal(issue_id),
-            ),
-            (),
-        )
+        .fetch_all(locked_assignment_comments_query(), (issue_id,))
         .await?;
-    let mut comments = Vec::new();
-    for row in rows {
-        if row.get_required::<String>("loop_items_resource_type")? != "comment"
-            || !datetime_is_unset(row.get("loop_items_deleted_at")?)
-        {
-            continue;
-        }
-        let metadata: Option<Json<Value>> = row.get("loop_items_metadata")?;
-        if metadata
-            .as_ref()
-            .and_then(|value| value.0["event_type"].as_str())
-            != Some("assignment")
-        {
-            continue;
-        }
-        comments.push(Comment {
-            event: CommentRow::from_mysql_row(row)?,
-            metadata,
-        });
-    }
-    Ok(comments)
+    rows.into_iter()
+        .map(|row| {
+            Ok(Comment {
+                metadata: row.get("loop_items_metadata")?,
+                event: CommentRow::from_mysql_row(row)?,
+            })
+        })
+        .collect()
 }
 
 pub(super) async fn record(

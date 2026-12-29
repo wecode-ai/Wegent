@@ -23,6 +23,7 @@ import {
   assertStandInAccountDevice,
   chooseStandInExecutionDevice,
 } from './stand-in-instance-flows.mjs'
+import { selectDesktopView } from './workbench-navigation.mjs'
 
 const example = new URL(
   '../../../resources/bundled-plugins/wework-personal/plugins/wework-runtime/skills/connection-provider/assets/npm-release/',
@@ -246,8 +247,11 @@ export function createCloudTemporaryConnectionStory({
           timeoutMs: modelResponseTimeoutMs,
         })
       const send = async (phase, surface = '') => {
-        const input = `${surface} ${testId('chat-message-input')}`.trim()
-        const button = `${surface} ${testId('send-message-button')}`.trim()
+        // Notification navigation retains the previous task's composer in the DOM.
+        const owner =
+          '[data-workspace-tab-content][aria-hidden="false"]' + (surface ? ' ' + surface : '')
+        const input = `${owner} ${testId('chat-message-input')}`
+        const button = `${owner} ${testId('send-message-button')}`
         await control.command('waitFor', input, { visible: true, timeoutMs: uiTimeoutMs })
         await control.command('fill', input, { value: prompt(phase) })
         await control.command('clickWhenEnabled', button, { timeoutMs: uiTimeoutMs })
@@ -354,7 +358,7 @@ export function createCloudTemporaryConnectionStory({
         }
 
         await ensureExperimentalFeaturesEnabled(control)
-        await control.command('clickWhenEnabled', testId('personal-stand-in-button'))
+        await selectDesktopView(control, 'assistant', uiTimeoutMs)
         const ownedDevice = () => assertStandInAccountDevice(1, CLOUD_DEVICE_ID, uiTimeoutMs, cloud)
         const definition = await fetch(`${cloud.backendUrl}/api/v1/personal-assistant`, {
           headers: { Authorization: `Bearer ${cloud.authToken}` },

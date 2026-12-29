@@ -52,6 +52,10 @@ impl MysqlValue for StatementArg {
     }
 }
 
+/// Bind a unique collection of integer IDs with `brz_mysql::Json`. Drive the
+/// join from these keys so dense batches need no per-ID SQL or index names.
+pub const ID_BATCH: &str = "JSON_TABLE(?, '$[*]' COLUMNS(target_id BIGINT PATH '$')) targets";
+
 /// SQLAlchemy's `column IN (...)` rendering for an id list.
 ///
 /// A non-empty list binds one parameter per id; the empty list keeps the

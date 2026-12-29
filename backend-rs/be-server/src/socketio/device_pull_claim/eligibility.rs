@@ -5,69 +5,88 @@
 //! Shared checks for dispatch and pull. Infrastructure errors remain retryable.
 
 use super::{
-    AppState, CandidateSource, DeviceKindRow, authority, load_issue_binding,
-    matches_issue_device_affinity, model, robot_authority, routing, runner_failover,
-    runner_recovery,
+    CandidateSource, DeviceKindRow, authority, load_issue_binding, matches_issue_device_affinity,
+    model, robot_authority, routing, runner_failover, runner_recovery,
 };
+use crate::config::AuthConfig;
+use crate::permissions::ResourceLookup;
 
-pub(crate) async fn claim_blocker(
-    app: &AppState,
+pub(crate) enum Eligibility {
+    Blocked(&'static str),
+    Ready { coordinator: Option<i64> },
+}
+
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
+pub(crate) async fn eligibility(
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
     owner_user_id: i64,
     execution_target_id: &str,
     runner: &DeviceKindRow,
     execution: &model::Execution,
     project_reads: &authority::ProjectReads,
     source: CandidateSource,
-) -> anyhow::Result<Option<&'static str>> {
+) -> anyhow::Result<Eligibility> {
     let selection = execution.selection();
     if selection["assignment_request"].is_object() {
-        return Ok(Some("assignment_pending"));
+        return Ok(Eligibility::Blocked("assignment_pending"));
     }
     if !matches!(execution.execution_environment.as_str(), "local" | "cloud") {
-        return Ok(Some("environment"));
+        return Ok(Eligibility::Blocked("environment"));
     }
-    if !robot_authority::authorized_for_claim_on(
-        app,
-        &mut &app.mysql,
+    let Some(grant) = robot_authority::authorized_for_claim(
+        lookup,
+        &auth_config.jwt_key,
         execution,
-        None,
-        Some(project_reads),
+        project_reads,
         robot_authority::ClaimingDevice {
             owner_id: owner_user_id,
             record: runner,
         },
     )
     .await?
-    {
-        return Ok(Some("authorization"));
-    }
-    if selection["runner_routing"].is_object() {
-        return routing_blocker(app, execution, owner_user_id, runner, source, &selection).await;
-    }
-    let matches =
-        matches_issue_device_affinity(app, owner_user_id, execution_target_id, runner, execution)
-            .await?;
-    Ok((!matches).then_some("issue_affinity"))
+    else {
+        return Ok(Eligibility::Blocked("authorization"));
+    };
+    let blocker = if selection["runner_routing"].is_object() {
+        routing_blocker(lookup, execution, owner_user_id, runner, source, &selection).await?
+    } else {
+        let matches = matches_issue_device_affinity(
+            lookup.mysql,
+            owner_user_id,
+            execution_target_id,
+            runner,
+            execution,
+        )
+        .await?;
+        (!matches).then_some("issue_affinity")
+    };
+    Ok(match blocker {
+        Some(reason) => Eligibility::Blocked(reason),
+        None => Eligibility::Ready {
+            coordinator: grant.coordinator,
+        },
+    })
 }
 
 /// `runner_routing.eligible_runner` (`runner_routing.py:492-528`): the bound
 /// Runner wins, then every route's candidate set and cloud model must accept
 /// this device.
 async fn routing_blocker(
-    app: &AppState,
+    mut lookup: ResourceLookup<'_>,
     execution: &model::Execution,
     owner_user_id: i64,
     runner: &DeviceKindRow,
     source: CandidateSource,
     selection: &serde_json::Value,
 ) -> anyhow::Result<Option<&'static str>> {
-    if !runner_recovery::session_matches_on(&mut &app.mysql, execution, runner.id).await? {
+    if !runner_recovery::session_matches_on(&mut lookup.mysql, execution, runner.id).await? {
         return Ok(Some("session"));
     }
     // The projector checked affinity. The reservation checks it again
     // under the Issue lock before changing the binding.
     if matches!(source, CandidateSource::Queue) {
-        let bound = match load_issue_binding(app, &execution.loop_item_id).await {
+        let bound = match load_issue_binding(lookup.mysql, &execution.loop_item_id).await {
             Ok(bound) => bound,
             Err(error) if robot_authority::infrastructure(&error) => return Err(error),
             Err(_) => return Ok(Some("binding_unavailable")),
@@ -75,8 +94,9 @@ async fn routing_blocker(
         if let Some(bound) = bound
             && bound != runner.id.to_string()
             && !runner_recovery::original_session(execution)
-            && !runner_recovery::permits_on(&mut &app.mysql, execution, &bound).await?
-            && !runner_failover::permits_on(app, &mut &app.mysql, execution, &bound).await?
+            && !runner_recovery::permits_on(&mut lookup.mysql, execution, &bound).await?
+            && !runner_failover::permits_on(lookup.redis, &mut lookup.mysql, execution, &bound)
+                .await?
         {
             return Ok(Some("issue_binding"));
         }
@@ -89,7 +109,7 @@ async fn routing_blocker(
     let automatic = execution.automatic();
     for (agent_id, route) in model::runner_routes(&execution.agent_id, selection) {
         match routing::runner_matches_snapshot_on(
-            &mut &app.mysql,
+            &mut lookup.mysql,
             &execution.cloud_project_id,
             agent_id,
             route,
@@ -104,7 +124,7 @@ async fn routing_blocker(
             Ok(false) | Err(_) => return Ok(Some("route_mismatch")),
         }
         let Some(offer) = crate::loop_item_executions::agent_offer::checked_on(
-            &mut &app.mysql,
+            &mut lookup.mysql,
             &execution.cloud_project_id,
             agent_id,
             route,
@@ -114,7 +134,7 @@ async fn routing_blocker(
             return Ok(Some("offer_revoked"));
         };
         match routing::runner_model_selection(
-            app,
+            lookup,
             execution.assigner_user_id,
             &runner.json,
             &route["model"],

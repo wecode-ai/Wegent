@@ -7,6 +7,7 @@ import { ConversationTranslationProvider } from './ConversationTranslation'
 import { ToolBlockItem } from './blocks/ToolBlockItem'
 import { ToolBlocksDisplay } from './blocks/ToolBlocksDisplay'
 import { WebSearchSourcesChip } from './blocks/WebSearchSources'
+import { getWebSearchSourceItems } from './blocks/webSearchActivity'
 import type { ToolBlock } from './blocks/types'
 import { getBlockLabel } from './blocks/toolBlockLabels'
 import { MarkdownServicesProvider, browserMarkdownServices } from '../markdown/MarkdownServices'
@@ -209,6 +210,42 @@ describe('shared tool output without a desktop host', () => {
     )!
     await act(async () => link.click())
     expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith('https://example.com/docs')
+  })
+
+  it('renders domain-scoped web search without showing a missing-output notice', () => {
+    const search: ToolBlock = {
+      ...block('acp-web-search'),
+      toolName: 'web_search',
+      status: 'done',
+      toolInput: {
+        domain: 'antigravity.google',
+        query: 'antigravity.google plans',
+      },
+      toolOutput: undefined,
+    }
+    render(<ToolBlockItem block={search} forceExpanded />)
+    expect(
+      container.querySelector('[data-testid="web-search-activity-results"]')?.textContent
+    ).toContain('antigravity.google plans | antigravity.google')
+    expect(container.querySelector('[data-testid="web-search-source-icon"]')).not.toBeNull()
+    expect(container.textContent).not.toContain('Tool returned no content')
+    expect(getWebSearchSourceItems([search])).toEqual([
+      expect.objectContaining({
+        domain: 'antigravity.google',
+        label: 'antigravity.google',
+        url: 'https://antigravity.google',
+      }),
+    ])
+
+    render(
+      <ToolBlockItem
+        block={{ ...search, id: 'acp-web-search-error', status: 'error', toolOutput: 'Quota exceeded' }}
+        forceExpanded
+      />
+    )
+    expect(
+      container.querySelector('[data-testid="web-search-error-output"]')?.textContent
+    ).toBe('Quota exceeded')
   })
   it('does not expose a working ignore button without a runtime handler', () => {
     const request: ToolBlock = {

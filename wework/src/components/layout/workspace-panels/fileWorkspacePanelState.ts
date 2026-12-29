@@ -46,10 +46,8 @@ async function preserveElectronE2EFileTransition(): Promise<void> {
   await new Promise(resolve => window.setTimeout(resolve, ELECTRON_E2E_FILE_TRANSITION_MS))
 }
 
-interface PreviewLineTarget {
+type PreviewTarget = Pick<WorkspaceFileOpenOptions, 'lineStart' | 'lineEnd' | 'fragment'> & {
   filePath: string
-  lineStart: number
-  lineEnd?: number
 }
 
 interface FileReadOptions extends WorkspaceFileOpenOptions {
@@ -61,13 +59,14 @@ function decodeBase64(value: string): Uint8Array {
   return Uint8Array.from(decoded, character => character.charCodeAt(0))
 }
 
-function createPreviewLineTarget(
+function createPreviewTarget(
   filePath: string,
   options?: WorkspaceFileOpenOptions
-): PreviewLineTarget | null {
-  if (typeof options?.lineStart !== 'number') return null
+): PreviewTarget | null {
+  if (typeof options?.lineStart !== 'number' && !options?.fragment) return null
   return {
     filePath,
+    fragment: options.fragment,
     lineStart: options.lineStart,
     lineEnd: options.lineEnd,
   }
@@ -86,7 +85,7 @@ interface FileWorkspaceState {
   editedContent: string
   loadVersion: number | undefined
   binaryPreview: WorkspacePreviewSource | null
-  previewLineTarget: PreviewLineTarget | null
+  previewTarget: PreviewTarget | null
   previewLoading: boolean
   previewTransitionVisible: boolean
   previewError: string | null
@@ -124,7 +123,7 @@ export function createFileWorkspacePanelState(
     editedContent: '',
     loadVersion: undefined,
     binaryPreview: null,
-    previewLineTarget: null,
+    previewTarget: null,
     previewLoading: false,
     previewTransitionVisible: false,
     previewError: null,
@@ -206,8 +205,8 @@ export function createFileWorkspacePanelState(
     publish({ attachmentPreview })
   const setBinaryPreview = (binaryPreview: FileWorkspaceState['binaryPreview']) =>
     publish({ binaryPreview })
-  const setPreviewLineTarget = (previewLineTarget: FileWorkspaceState['previewLineTarget']) =>
-    publish({ previewLineTarget })
+  const setPreviewTarget = (previewTarget: FileWorkspaceState['previewTarget']) =>
+    publish({ previewTarget })
   const setPreviewTransitionVisible = (
     previewTransitionVisible: FileWorkspaceState['previewTransitionVisible']
   ) => publish({ previewTransitionVisible })
@@ -268,7 +267,7 @@ export function createFileWorkspacePanelState(
       editedContent: file.content,
       loadVersion,
       // A jump to a line belongs to the open request, not a subsequent reload from disk.
-      previewLineTarget: options?.preserveView ? null : snapshot.previewLineTarget,
+      previewTarget: options?.preserveView ? null : snapshot.previewTarget,
       previewMode,
       editing:
         Boolean(file.editable && writeWorkspaceTextFile) &&
@@ -311,9 +310,9 @@ export function createFileWorkspacePanelState(
       navigate(() => void openFile(entry, options))
       return true
     }
-    const nextLineTarget = options?.preserveView
-      ? snapshot.previewLineTarget
-      : createPreviewLineTarget(entry.path, options)
+    const nextTarget = options?.preserveView
+      ? snapshot.previewTarget
+      : createPreviewTarget(entry.path, options)
     fileRequestSequence = requestId
     logFilePreviewDiagnostic(traceId, 'open_file_start', {
       ...pathMetadata,
@@ -328,7 +327,7 @@ export function createFileWorkspacePanelState(
     publish({
       selectedFilePath: entry.path,
       selectedPathIsDirectory: false,
-      previewLineTarget: nextLineTarget,
+      previewTarget: nextTarget,
       previewLoading: true,
       previewError: null,
       saveError: null,
@@ -408,7 +407,7 @@ export function createFileWorkspacePanelState(
       setEditing(false)
       clearSaveError()
       setBinaryPreview(null)
-      setPreviewLineTarget(null)
+      setPreviewTarget(null)
       setPreviewError(
         error instanceof Error
           ? error.message
@@ -451,7 +450,7 @@ export function createFileWorkspacePanelState(
         editedContent: '',
         loadVersion: undefined,
         binaryPreview: null,
-        previewLineTarget: null,
+        previewTarget: null,
         previewError: null,
         previewLoading: false,
         editing: false,
@@ -478,7 +477,18 @@ export function createFileWorkspacePanelState(
         tracedOptions
       )
 
-    if (options?.isDirectory === false || options?.lineStart !== undefined) {
+    if (
+      options?.fragment &&
+      snapshot.preview?.path === resolvedPath &&
+      snapshot.previewMode === 'preview' &&
+      !snapshot.previewLoading &&
+      !snapshot.previewError &&
+      !snapshot.editing
+    ) {
+      setPreviewTarget(createPreviewTarget(resolvedPath, options))
+      return
+    }
+    if (options?.isDirectory === false || options?.lineStart !== undefined || options?.fragment) {
       openAsFile()
       return
     }
@@ -641,6 +651,7 @@ export function createFileWorkspacePanelState(
       ? JSON.stringify([
           request.id,
           request.path,
+          request.fragment,
           request.lineStart,
           request.lineEnd,
           request.isDirectory,
@@ -664,12 +675,7 @@ export function createFileWorkspacePanelState(
           setAttachmentPreview(request.attachment)
           if (request.attachment) return
           setDirectoryTreeVisible(false)
-          openFilePath(request.path, {
-            lineStart: request.lineStart,
-            lineEnd: request.lineEnd,
-            isDirectory: request.isDirectory,
-            traceId,
-          })
+          openFilePath(request.path, { ...request, traceId })
         })
       })
     } else {

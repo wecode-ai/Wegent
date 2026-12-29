@@ -23,6 +23,8 @@ export async function loadMobileLocalPayloadBuilders() {
     ...mobileBuilderConfig(),
     configFile: false,
     envFile: false,
+    // Match the Node bundle's TypeScript transform without loading Expo's base config.
+    oxc: { tsconfig: false },
     logLevel: 'error',
     optimizeDeps: { noDiscovery: true, include: [] },
     server: { middlewareMode: true, watch: null, hmr: false },

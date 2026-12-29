@@ -6,14 +6,18 @@
 
 mod schema;
 
+use crate::permissions::EntityResolvers;
+use crate::permissions::ResourceLookup;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
+use brz_redis::RedisService;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{auth::SessionUser, http_compat::FastApiError, state::AppState};
+use crate::{auth::SessionUser, http_compat::FastApiError};
 
 const COLUMNS: &str = "id,user_id,name,namespace,json,0 AS granted";
 
@@ -148,16 +152,16 @@ fn template_grants_query(
     // In both grant queries CONCAT on a numeric ID lets the indexed column
     // determine collation. Keep the binary check for exact ID spelling.
     // FirstMatch prevents materializing every unrelated template grant per batch.
-    let (index, target) = if let Some(id) = template_id {
+    let target = if let Some(id) = template_id {
         args.push(Int(id));
-        ("uniq_resource_members_entity", "AND m.resource_id=?")
+        "AND m.resource_id=?"
     } else {
-        ("idx_resource_members_entity_lookup", "")
+        ""
     };
     let sql = format!(
-        "SELECT /*+ INDEX(n ix_namespace_name) */ n.name,n.id
+        "SELECT n.name,n.id
          FROM namespace n WHERE n.is_active=true AND ({}) AND ({})
-         AND EXISTS (SELECT /*+ SEMIJOIN(FIRSTMATCH) INDEX(m {index}) */ 1 FROM resource_members m
+         AND EXISTS (SELECT /*+ SEMIJOIN(FIRSTMATCH) */ 1 FROM resource_members m
              WHERE m.entity_type='namespace' AND m.resource_type='Template'
                AND m.entity_id=CONCAT(n.id)
                AND BINARY m.entity_id=BINARY CONCAT(n.id)
@@ -169,24 +173,20 @@ fn template_grants_query(
 }
 
 async fn template_group_ids(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     user_id: i64,
     template_id: Option<i64>,
 ) -> Result<Vec<String>, FastApiError> {
     use crate::permissions::{effective_roles_in_groups, iter_user_groups_with_roles};
 
-    let memberships = iter_user_groups_with_roles(
-        &state.mysql,
-        &state.entity_resolvers,
-        state.redis.as_ref(),
-        user_id,
-    )
-    .await
-    .map_err(internal)?;
+    let memberships =
+        iter_user_groups_with_roles(lookup.mysql, lookup.entity_resolvers, lookup.redis, user_id)
+            .await
+            .map_err(internal)?;
     let mut candidates = std::collections::HashMap::new();
     for batch in memberships.chunks(GROUP_BATCH) {
         let (sql, args) = template_grants_query(batch, template_id);
-        let rows: Vec<(String, i64)> = state.mysql.fetch_all(sql, args).await.map_err(internal)?;
+        let rows: Vec<(String, i64)> = lookup.mysql.fetch_all(sql, args).await.map_err(internal)?;
         candidates.extend(rows);
     }
     let names = candidates.keys().cloned().collect::<Vec<_>>();
@@ -212,20 +212,24 @@ fn visible(row: &Row, user_id: i64) -> bool {
     }
 }
 
-async fn can_read(state: &AppState, row: &Row, user_id: i64) -> Result<bool, FastApiError> {
+async fn can_read(
+    lookup: ResourceLookup<'_>,
+    row: &Row,
+    user_id: i64,
+) -> Result<bool, FastApiError> {
     if !collaboration(row) {
         return Ok(false);
     }
     if visible(row, user_id) {
         return Ok(true);
     }
-    let reference: Option<IdRow> = state.mysql.fetch_optional("SELECT id FROM resource_members WHERE resource_type='Template' AND resource_id=? AND entity_type='user' AND entity_id=? AND status='approved' LIMIT 1", (row.id, user_id.to_string())).await.map_err(internal)?;
+    let reference: Option<IdRow> = lookup.mysql.fetch_optional("SELECT id FROM resource_members WHERE resource_type='Template' AND resource_id=? AND entity_type='user' AND entity_id=? AND status='approved' LIMIT 1", (row.id, user_id.to_string())).await.map_err(internal)?;
     if reference.is_some_and(|reference| reference.id > 0) {
         return Ok(true);
     }
     // Resolve small audiences by name. If the template is widely shared,
     // intersect its grants with the caller's memberships in MySQL instead.
-    let grants: Vec<(String,)> = state
+    let grants: Vec<(String,)> = lookup
         .mysql
         .fetch_all(
             "SELECT n.name FROM resource_members m
@@ -241,15 +245,15 @@ async fn can_read(state: &AppState, row: &Row, user_id: i64) -> Result<bool, Fas
         return Ok(false);
     }
     if grants.len() > GROUP_BATCH {
-        return Ok(!template_group_ids(state, user_id, Some(row.id))
+        return Ok(!template_group_ids(lookup, user_id, Some(row.id))
             .await?
             .is_empty());
     }
     let names = grants.into_iter().map(|(name,)| name).collect::<Vec<_>>();
     let roles = crate::permissions::effective_roles_for_names(
-        &state.mysql,
-        &state.entity_resolvers,
-        state.redis.as_ref(),
+        lookup.mysql,
+        lookup.entity_resolvers,
+        lookup.redis,
         user_id,
         &names,
         true,
@@ -261,14 +265,27 @@ async fn can_read(state: &AppState, row: &Row, user_id: i64) -> Result<bool, Fas
 
 #[brz_http_server::get("/api/v1/collaboration-templates")]
 async fn list_templates(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
     #[auth] user: SessionUser,
 ) -> Result<Value, FastApiError> {
     let user_id = i64::from(user.id);
-    let namespaces = Json(json!(template_group_ids(state, user_id, None).await?));
+    let namespaces = Json(json!(
+        template_group_ids(
+            ResourceLookup {
+                mysql,
+                redis: redis.as_ref(),
+                entity_resolvers: resolvers
+            },
+            user_id,
+            None
+        )
+        .await?
+    ));
     // Start each branch at its indexed owner or member. A combined OR on kinds
     // reads every deleted template, and rechecking grants per result repeats SQL.
-    let rows: Vec<Row> = state.mysql.fetch_all(
+    let rows: Vec<Row> = mysql.fetch_all(
         "WITH candidates AS (
             SELECT id,0 AS granted FROM kinds
             WHERE user_id=? AND kind='Template' AND namespace='default' AND is_active=true
@@ -303,13 +320,14 @@ async fn list_templates(
 
 #[brz_http_server::get("/api/v1/collaboration-templates/:template_id")]
 async fn get_template(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
     #[auth] user: SessionUser,
     template_id: i64,
 ) -> Result<Value, FastApiError> {
     // Resolve the immutable numeric locator, then read the complete Kind identity.
-    let locator: Option<Row> = state
-        .mysql
+    let locator: Option<Row> = mysql
         .fetch_optional(
             format!(
                 "SELECT {COLUMNS} FROM kinds WHERE id=? AND kind='Template' AND is_active=true"
@@ -319,13 +337,33 @@ async fn get_template(
         .await
         .map_err(internal)?;
     let locator = locator.ok_or_else(not_found)?;
-    if !can_read(state, &locator, i64::from(user.id)).await? {
+    if !can_read(
+        ResourceLookup {
+            mysql,
+            redis: redis.as_ref(),
+            entity_resolvers: resolvers,
+        },
+        &locator,
+        i64::from(user.id),
+    )
+    .await?
+    {
         return Err(not_found());
     }
-    let row: Option<Row> = state.mysql.fetch_optional(format!("SELECT {COLUMNS} FROM kinds WHERE kind='Template' AND user_id=? AND namespace=? AND name=? AND id=? AND is_active=true"), (locator.user_id, locator.namespace.as_str(), locator.name.as_str(), locator.id)).await.map_err(internal)?;
+    let row: Option<Row> = mysql.fetch_optional(format!("SELECT {COLUMNS} FROM kinds WHERE kind='Template' AND user_id=? AND namespace=? AND name=? AND id=? AND is_active=true"), (locator.user_id, locator.namespace.as_str(), locator.name.as_str(), locator.id)).await.map_err(internal)?;
     let row = row.ok_or_else(not_found)?;
     // Permission is checked on the returned version, including concurrent revocation.
-    if !can_read(state, &row, i64::from(user.id)).await? {
+    if !can_read(
+        ResourceLookup {
+            mysql,
+            redis: redis.as_ref(),
+            entity_resolvers: resolvers,
+        },
+        &row,
+        i64::from(user.id),
+    )
+    .await?
+    {
         return Err(not_found());
     }
     schema::validate_stored(&portable(&row))?;
@@ -390,13 +428,13 @@ async fn retired_creation(
 
 #[brz_http_server::delete("/api/v1/collaboration-templates/:template_id")]
 async fn delete_template(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     template_id: i64,
     #[header("if-match")] if_match: Option<&str>,
 ) -> Result<Value, FastApiError> {
     let user_id = i64::from(user.id);
-    let matched = state.mysql.with_transaction(async |tx| {
+    let matched = mysql.with_transaction(async |tx| {
         // Use the same identity lock as save; deletion must not race with a save.
         let _: Option<IdRow> = tx.fetch_optional("SELECT id FROM users WHERE id=? FOR UPDATE", (user_id,)).await?;
         let row: Option<Row> = tx.fetch_optional(format!("SELECT {COLUMNS} FROM kinds WHERE id=? AND user_id=? AND namespace='default' AND kind='Template' AND is_active=true FOR UPDATE"), (template_id,user_id)).await?;
@@ -426,7 +464,7 @@ async fn delete_template(
 
 #[brz_http_server::put("/api/v1/collaboration-templates/:name")]
 async fn save_template(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     name: String,
     body: Value,
@@ -445,7 +483,7 @@ async fn save_template(
         ));
     }
     let user_id = i64::from(user.id);
-    let outcome = state.mysql.with_transaction(async |tx| {
+    let outcome = mysql.with_transaction(async |tx| {
         // Serialize identity creation without relying on a nonexistent Kind uniqueness constraint.
         let _: Option<IdRow> = tx.fetch_optional("SELECT id FROM users WHERE id=? FOR UPDATE", (user_id,)).await?;
         // A locking miss on the shared name index takes a gap lock across
@@ -506,7 +544,7 @@ async fn save_template(
             ));
         }
     };
-    let row: Option<Row> = state.mysql.fetch_optional(format!("SELECT {COLUMNS} FROM kinds WHERE id=? AND user_id=? AND namespace='default' AND name=? AND kind='Template' AND is_active=true"), (id,user_id,name.as_str())).await.map_err(internal)?;
+    let row: Option<Row> = mysql.fetch_optional(format!("SELECT {COLUMNS} FROM kinds WHERE id=? AND user_id=? AND namespace='default' AND name=? AND kind='Template' AND is_active=true"), (id,user_id,name.as_str())).await.map_err(internal)?;
     Ok(record(&row.ok_or_else(not_found)?, user_id))
 }
 
@@ -535,7 +573,7 @@ pub(crate) mod tests {
             if let Some(key) = key {
                 body["creationId"] = key.into();
             }
-            save_template(&state, account(actor).await, name.into(), body)
+            save_template(&state.mysql, account(actor).await, name.into(), body)
                 .await
                 .map(|row| row["id"].as_i64().unwrap())
                 .map_err(|e| e.status())
@@ -544,7 +582,7 @@ pub(crate) mod tests {
         for (name, key) in [("catalog", None), ("Choir", Some("first"))] {
             let original = save(owner, name, key).await.unwrap();
             assert_eq!(save(owner, name, key).await, Ok(original));
-            delete_template(&state, account(owner).await, original, Some("\"1\""))
+            delete_template(&state.mysql, account(owner).await, original, Some("\"1\""))
                 .await
                 .unwrap();
             assert_eq!(

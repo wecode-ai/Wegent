@@ -15,6 +15,8 @@
 //! Deferred history jobs can originate on any Backend process and use the
 //! process-owned Redis RPC waiter to receive the socket owner's remote ACK.
 
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,7 +28,7 @@ use tokio::sync::mpsc;
 use crate::device_identity::{DeviceBinding, DeviceKindRow};
 use crate::json_compat::python_json_value;
 use crate::shutdown_state::ShutdownState;
-use crate::state::AppState;
+use wegent_plugin_runtime::PluginState;
 use wegent_plugin_runtime::{
     CapabilityDispatch, DispatchOutcome, PluginPreparation, has_pending_removals,
     prepare_plugins_for_registered_device, prepare_plugins_for_registered_device_bound,
@@ -44,11 +46,12 @@ const SYNC_NAMESPACE: &str = "/local-executor";
 /// The worker loop. Runs until the queue closes or the process shuts down.
 pub(crate) async fn run_worker(
     jobs: mpsc::Receiver<DeviceJob>,
-    state: Arc<AppState>,
+    plugins: Arc<PluginState>,
+    shutdown: Arc<ShutdownState>,
     emitters: Arc<SocketEmitters>,
     callbacks: Arc<CallbackIds>,
 ) {
-    run_jobs(jobs, state, emitters, callbacks).await;
+    run_jobs(jobs, plugins, shutdown, emitters, callbacks).await;
 }
 
 /// The heartbeat's `sync_pending_plugin_removals` drain.
@@ -61,11 +64,12 @@ pub(crate) async fn run_worker(
 /// merge into one follow-up while its existing removal ACK is being persisted.
 pub(crate) async fn run_plugin_removal_worker(
     jobs: mpsc::Receiver<DeviceJob>,
-    state: Arc<AppState>,
+    plugins: Arc<PluginState>,
+    shutdown: Arc<ShutdownState>,
     emitters: Arc<SocketEmitters>,
     callbacks: Arc<CallbackIds>,
 ) {
-    run_jobs(jobs, state, emitters, callbacks).await;
+    run_jobs(jobs, plugins, shutdown, emitters, callbacks).await;
 }
 
 /// The most jobs one queue keeps in flight at once. A registration sync can
@@ -77,20 +81,21 @@ const MAX_IN_FLIGHT_JOBS: usize = 64;
 /// One job consumer. Each queue carries one job class with bounded admission.
 async fn run_jobs(
     jobs: mpsc::Receiver<DeviceJob>,
-    state: Arc<AppState>,
+    plugins: Arc<PluginState>,
+    shutdown: Arc<ShutdownState>,
     emitters: Arc<SocketEmitters>,
     callbacks: Arc<CallbackIds>,
 ) {
-    let shutdown = Arc::clone(&state.shutdown);
-    run_job_queue(jobs, shutdown, move |job| {
-        let state = Arc::clone(&state);
+    run_job_queue(jobs, shutdown.clone(), move |job| {
+        let plugins = plugins.clone();
+        let shutdown = shutdown.clone();
         let emitters = Arc::clone(&emitters);
         let callbacks = Arc::clone(&callbacks);
         async move {
             match job {
                 DeviceJob::RegisterSync { user_id, device_id } => {
                     reconcile_device_capabilities(
-                        &state, &emitters, &callbacks, user_id, device_id, None,
+                        &plugins, &shutdown, &emitters, &callbacks, user_id, device_id, None,
                     )
                     .await;
                 }
@@ -100,10 +105,11 @@ async fn run_jobs(
                     device_id,
                 } => {
                     if let Some(binding) =
-                        history_ready_binding(&state, user_id, record_id, &device_id).await
+                        history_ready_binding(&plugins.mysql, user_id, record_id, &device_id).await
                     {
                         reconcile_device_capabilities(
-                            &state,
+                            &plugins,
+                            &shutdown,
                             &emitters,
                             &callbacks,
                             user_id,
@@ -114,13 +120,11 @@ async fn run_jobs(
                     }
                 }
                 DeviceJob::PluginRemoval { user_id, device_id } => {
-                    if has_pending_removals(&state.plugin_runtime_state(), user_id, &device_id)
-                        .await
-                    {
+                    if has_pending_removals(&plugins, user_id, &device_id).await {
                         // The authoritative snapshot removes inactive plugins and records
                         // the device's acknowledgement using the existing sync protocol.
                         reconcile_device_capabilities(
-                            &state, &emitters, &callbacks, user_id, device_id, None,
+                            &plugins, &shutdown, &emitters, &callbacks, user_id, device_id, None,
                         )
                         .await;
                     }
@@ -132,12 +136,12 @@ async fn run_jobs(
 }
 
 async fn history_ready_binding(
-    state: &AppState,
+    mysql: &MysqlService,
     user_id: i64,
     record_id: i64,
     device_id: &str,
 ) -> Option<DeviceBinding> {
-    let row: Option<DeviceKindRow> = match state.mysql.fetch_optional(
+    let row: Option<DeviceKindRow> = match mysql.fetch_optional(
         "SELECT id AS kinds_id,name AS kinds_name,json AS kinds_json FROM kinds WHERE id=? AND user_id=? AND kind='Device' AND namespace='default' AND is_active=true",
         (record_id, user_id),
     ).await {
@@ -230,22 +234,22 @@ async fn run_job_queue<F, J>(
 
 /// Reconcile a newly registered device or one with a persisted plugin removal.
 async fn reconcile_device_capabilities(
-    state: &AppState,
+    plugins: &PluginState,
+    shutdown: &ShutdownState,
     emitters: &SocketEmitters,
     callbacks: &CallbackIds,
     user_id: i64,
     device_id: String,
     binding: Option<DeviceBinding>,
 ) {
-    if state.shutdown.is_shutting_down() {
+    if shutdown.is_shutting_down() {
         return;
     }
-    let plugins = state.plugin_runtime_state();
     let preparation = match binding.as_ref() {
         Some(binding) => {
-            prepare_plugins_for_registered_device_bound(&plugins, user_id, binding).await
+            prepare_plugins_for_registered_device_bound(plugins, user_id, binding).await
         }
-        None => prepare_plugins_for_registered_device(&plugins, user_id, &device_id).await,
+        None => prepare_plugins_for_registered_device(plugins, user_id, &device_id).await,
     };
     let include_plugins = match preparation {
         PluginPreparation::Ready => true,
@@ -267,22 +271,27 @@ async fn reconcile_device_capabilities(
     let result = match binding.as_ref() {
         Some(binding) => {
             sync_registration_capabilities_bound(
-                &plugins,
+                plugins,
                 user_id,
                 binding,
                 include_plugins,
-                &BoundDispatch { state, user_id },
+                &BoundDispatch {
+                    plugins,
+                    shutdown,
+                    user_id,
+                },
             )
             .await
         }
         None => {
             sync_registration_capabilities(
-                &plugins,
+                plugins,
                 user_id,
                 &device_id,
                 include_plugins,
                 &LocalDispatch {
-                    state,
+                    redis: plugins.redis.as_ref(),
+                    shutdown,
                     emitters,
                     callbacks,
                 },
@@ -297,31 +306,43 @@ async fn reconcile_device_capabilities(
         tracing::warn!(
             user_id,
             device_id,
+            acknowledged = result.acknowledged,
+            executor_version = result.executor_version.as_deref(),
+            device_type = result
+                .device_binding
+                .as_ref()
+                .map(|binding| binding.runtime_identity().device_type.value()),
+            versioned_plugin_sync = result.desired_plugin_snapshot.is_some(),
             error = result.error,
             "device capability reconciliation failed"
         );
     }
-    if include_plugins && !state.shutdown.is_shutting_down() {
-        record_registration_sync_result(&plugins, user_id, &result).await;
+    if include_plugins && !shutdown.is_shutting_down() {
+        record_registration_sync_result(plugins, user_id, &result).await;
     }
 }
 
 /// Deferred history work may run on a different process than the socket owner.
 /// Register the Redis callback waiter before publishing its capability request.
 struct BoundDispatch<'a> {
-    state: &'a AppState,
+    plugins: &'a PluginState,
+    shutdown: &'a ShutdownState,
     user_id: i64,
 }
 
 #[cfg(test)]
 pub(crate) async fn dispatch_bound_for_test(
-    state: &AppState,
+    state: &crate::AppState,
     socket_id: &str,
     payload: &Value,
 ) -> DispatchOutcome {
-    BoundDispatch { state, user_id: 7 }
-        .dispatch(socket_id, payload, Duration::from_secs(3))
-        .await
+    BoundDispatch {
+        plugins: state.plugins(),
+        shutdown: &state.shutdown,
+        user_id: 7,
+    }
+    .dispatch(socket_id, payload, Duration::from_secs(3))
+    .await
 }
 
 #[async_trait::async_trait]
@@ -335,7 +356,11 @@ impl CapabilityDispatch for BoundDispatch<'_> {
         let deadline = tokio::time::Instant::now() + timeout;
         tokio::select! {
             result = wegent_runtime_work::call_socketio_event(
-                crate::runtime_work::transport(self.state),
+                crate::runtime_work::transport(
+                    self.plugins.redis.as_ref(),
+                    &self.plugins.socketio_rpc,
+                    self.plugins.socketio_redis.as_ref(),
+                ),
                 self.user_id,
                 socket_id,
                 SYNC_NAMESPACE,
@@ -354,7 +379,7 @@ impl CapabilityDispatch for BoundDispatch<'_> {
                     DispatchOutcome::Failure("")
                 }
             },
-            ended = wait_for_deadline(deadline, &self.state.shutdown) => match ended {
+            ended = wait_for_deadline(deadline, self.shutdown) => match ended {
                 DeadlineWait::Expired => DispatchOutcome::Failure(""),
                 DeadlineWait::Cancelled => DispatchOutcome::Cancelled,
             },
@@ -364,7 +389,8 @@ impl CapabilityDispatch for BoundDispatch<'_> {
 
 /// The registration path's local socket plus adapter publish.
 struct LocalDispatch<'a> {
-    state: &'a AppState,
+    redis: Option<&'a RedisService>,
+    shutdown: &'a ShutdownState,
     emitters: &'a SocketEmitters,
     callbacks: &'a CallbackIds,
 }
@@ -378,7 +404,7 @@ impl CapabilityDispatch for LocalDispatch<'_> {
         timeout: Duration,
     ) -> DispatchOutcome {
         let callback_id = self.callbacks.next(socket_id);
-        if !publish_sync_call(self.state, socket_id, callback_id, payload).await {
+        if !publish_sync_call(self.redis, socket_id, callback_id, payload).await {
             return DispatchOutcome::Failure("Socket.IO Redis adapter is unavailable");
         }
         // `sio.call(..., timeout=120)` starts its callback waiter before the
@@ -389,7 +415,7 @@ impl CapabilityDispatch for LocalDispatch<'_> {
         // left: the source has no local receiver, so nothing is delivered to
         // the socket and the call merely awaits its remote callback.
         if !self.emitters.has_local_executor_socket(socket_id) {
-            return match wait_for_deadline(deadline, &self.state.shutdown).await {
+            return match wait_for_deadline(deadline, self.shutdown).await {
                 DeadlineWait::Expired => DispatchOutcome::Failure(""),
                 DeadlineWait::Cancelled => DispatchOutcome::Cancelled,
             };
@@ -403,7 +429,7 @@ impl CapabilityDispatch for LocalDispatch<'_> {
             // socketioxide reports `Timeout`/`SocketClosed` immediately when
             // the waiter disappears; the source still waits out its deadline.
             Err(error) if missing_ack(&error) => {
-                match wait_for_deadline(deadline, &self.state.shutdown).await {
+                match wait_for_deadline(deadline, self.shutdown).await {
                     // A real expiry keeps the source's failure/persistence.
                     DeadlineWait::Expired => DispatchOutcome::Failure(emitter_error_text(&error)),
                     // Shutdown cancels the pending call: the source never
@@ -456,12 +482,12 @@ async fn wait_for_deadline(
 
 /// `AsyncPubSubManager.emit`'s Redis half for one `sio.call`.
 async fn publish_sync_call(
-    state: &AppState,
+    optional_redis: Option<&RedisService>,
     socket_id: &str,
     callback_id: u64,
     payload: &Value,
 ) -> bool {
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = optional_redis else {
         return false;
     };
     use brz_redis::Redis as _;

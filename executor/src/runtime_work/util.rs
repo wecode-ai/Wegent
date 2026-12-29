@@ -31,20 +31,34 @@ pub(crate) fn execution_request(payload: &Value) -> Option<ExecutionRequest> {
         .and_then(|value| serde_json::from_value::<ExecutionRequest>(value).ok())
 }
 
+pub(crate) const CONNECTION_EVENT_TIMER_MARKER: &str = "connection_event_timer";
+
 pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, payload: &Value) {
     request.extra.remove("resource_event_keys");
+    request.extra.remove(CONNECTION_EVENT_TIMER_MARKER);
     if let Some(keys) = payload.get("resourceEventKeys") {
         request
             .extra
             .insert("resource_event_keys".into(), keys.clone());
     }
-    if let Some(mode) = payload
-        .pointer("/modelOptions/commandApproval")
-        .or_else(|| payload.pointer("/modelSelection/options/commandApproval"))
+    let options = &payload["modelOptions"];
+    let selection = &payload["modelSelection"]["options"];
+    if let Some(mode) = options
+        .get("commandApproval")
+        .or_else(|| selection.get("commandApproval"))
     {
         request
             .extra
             .insert("runtime_command_approval".into(), mode.clone());
+    } else if options
+        .get("permissionMode")
+        .or_else(|| selection.get("permissionMode"))
+        .is_some()
+    {
+        // A composer selection carries the default reviewer even when it was omitted on disk.
+        request
+            .extra
+            .insert("runtime_command_approval".into(), json!("ai"));
     }
     // Conversation privacy belongs to this send, never to the task's immutable origin.
     request.extra.remove("conversationContext");
@@ -392,11 +406,14 @@ pub(crate) fn runtime_origin(runtime_handle: &Value) -> Option<&Value> {
         })
 }
 
-pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Value) {
-    if runtime_handle.pointer("/executionRequest/task_data/project_group_execution")
+pub(super) fn stored_group_execution(runtime_handle: &Value) -> bool {
+    runtime_handle.pointer("/executionRequest/task_data/project_group_execution")
         == Some(&Value::Bool(true))
         || runtime_origin(runtime_handle).is_some_and(ExecutionRequest::project_group_origin)
-    {
+}
+
+pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Value) {
+    if stored_group_execution(runtime_handle) {
         // A generic personal send does not grant its login or model session to this group.
         if !request.project_group_execution() {
             request.auth_token = None;
@@ -498,11 +515,20 @@ pub(crate) enum ExternalWorkKind {
 }
 
 pub(crate) fn external_work_kind(request: &ExecutionRequest) -> Option<ExternalWorkKind> {
-    external_work_kind_from_origin(
-        request.extra.get("origin"),
-        request.extra.contains_key("standInDelegation")
-            || scheduled_continuation(request).is_some(),
-    )
+    let origin = request.extra.get("origin");
+    let delegated_or_scheduled = request.extra.contains_key("standInDelegation")
+        || scheduled_continuation(request).is_some();
+    if let Some(kind) = external_work_kind_from_origin(origin, delegated_or_scheduled) {
+        return Some(kind);
+    }
+    if origin.is_some_and(|origin| origin["type"] == "issue_dispatch")
+        && (request.project_group_execution()
+            || request.extra.get("source").is_some_and(|v| !v.is_null())
+            || request.extra.contains_key("automation_info"))
+    {
+        return Some(ExternalWorkKind::Project);
+    }
+    None
 }
 
 pub(crate) fn saved_execution_origin(runtime_handle: &Value) -> (Option<&Value>, bool) {
@@ -542,7 +568,9 @@ pub(crate) fn external_work_kind_from_origin(
     ) || uses_calendar_connection_policy(origin)
     {
         Some(ExternalWorkKind::Message)
-    } else if origin["type"] == "issue_dispatch" {
+    } else if origin["type"] == "issue_dispatch"
+        && !crate::workbench_control::is_personal_issue_assignment(origin)
+    {
         Some(ExternalWorkKind::Project)
     } else {
         None
@@ -1405,6 +1433,31 @@ mod tests {
             &json!({"executionRequest": request})
         ));
         assert_eq!(request.extra["origin"], origin);
+    }
+
+    #[test]
+    fn restricted_composer_defaults_and_legacy_automation_keep_review() {
+        for options in [
+            json!({"permissionMode":"read-only"}),
+            json!({"permissionMode":"read-only","commandApproval":"automatic"}),
+        ] {
+            let mut request: ExecutionRequest =
+                serde_json::from_value(json!({"runtime_permission_profile":":read-only"})).unwrap();
+            apply_runtime_payload_metadata(&mut request, &json!({"modelOptions":options}));
+            assert_eq!(
+                request.extra["runtime_command_approval"],
+                options
+                    .get("commandApproval")
+                    .cloned()
+                    .unwrap_or(json!("ai"))
+            );
+            assert_eq!(
+                crate::agents::codex_runtime_approval_policy(&request)["granular"]
+                    ["request_permissions"],
+                false
+            );
+            assert!(!crate::agents::CodexApprovalPolicy::resolve(&request).automatic_commands);
+        }
     }
 
     #[test]

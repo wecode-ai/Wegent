@@ -1,57 +1,74 @@
 //! Dispatch continues after the scheduler acknowledges task creation.
 use super::{context::ContextData, execution::mark_running, state};
 use crate::{
-    AppState,
     responses::create::{
         self,
         request::BuildExecutionRequestInput,
         resolution::{KindRow, TeamBots},
         session::ChatSessionSetup,
     },
+    responses::dispatch::DispatchResources,
 };
 use anyhow::Result;
+use brz_mysql::MysqlTransaction;
 use std::sync::Arc;
+use wegent_http_compat::FastApiError;
 
 #[path = "subscription_dispatch/objects.rs"]
-mod objects;
+pub(super) mod objects;
 
-pub(super) async fn submit(
-    app: &Arc<AppState>,
-    data: ContextData,
-    setup: ChatSessionSetup,
-    bots: TeamBots,
-    bot: KindRow,
-) -> Result<()> {
-    let app = Arc::clone(app);
-    let id = data.execution.id;
-    tokio::spawn(async move {
-        if let Err(error) = dispatch(&app, data, setup, bots, bot).await {
-            let message = format!("Execution failed: {error}");
-            if let Err(error) = state::transition(
-                &app.mysql,
-                app.redis.as_ref(),
-                id,
-                "FAILED",
-                None,
-                Some(&message),
-            )
-            .await
-            {
-                tracing::error!(execution_id=id,%error,"failed to persist subscription dispatch failure");
-            }
-        }
-    });
-    Ok(())
+// The scheduler stores Display as the failure message. Keep diagnostic fields
+// separate so they are only emitted by the existing dispatch failure event.
+#[derive(Debug)]
+pub(super) struct DispatchError {
+    pub stage: &'static str,
+    pub request_id: String,
+    pub task_id: i64,
+    pub subtask_id: i64,
+    pub status: u16,
+    pub reason: Option<&'static str>,
+    message: String,
 }
 
-async fn dispatch(
-    app: &AppState,
+impl std::fmt::Display for DispatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for DispatchError {}
+
+fn dispatch_error(
+    error: &FastApiError,
+    stage: &'static str,
+    fallback: &str,
+    request_id: &str,
+    task_id: i64,
+    subtask_id: i64,
+) -> DispatchError {
+    DispatchError {
+        stage,
+        request_id: request_id.to_owned(),
+        task_id,
+        subtask_id,
+        status: error.status().as_u16(),
+        reason: error.detail_reason(),
+        message: error.detail_message().unwrap_or(fallback).to_owned(),
+    }
+}
+
+pub(super) async fn submit(
+    app: &Arc<DispatchResources>,
     data: ContextData,
     setup: ChatSessionSetup,
     bots: TeamBots,
     bot: KindRow,
 ) -> Result<()> {
-    let Some(objects) = objects::load(app, &data, &setup).await? else {
+    // Hold the delivery lease through preparation and the durable handoff.
+    // Only the long-running managed stream continues after acknowledgement.
+    let Some(objects) =
+        objects::load(&app.requests.mysql, &app.requests.task_store, &data, &setup).await?
+    else {
         return Ok(());
     };
     let member = &objects.team.json.0["spec"]["members"][0];
@@ -64,11 +81,11 @@ async fn dispatch(
     };
     let mut request = wegent_execution_preparation::subscription::scope(
         history,
-        app.mysql.clone(),
+        app.requests.mysql.clone(),
         data.subscription.user_id,
         objects.role.clone(),
         create::request::build_subscription_execution_request(
-            app,
+            &app.requests,
             &BuildExecutionRequestInput {
                 user_id: data.subscription.user_id,
                 task_owner_user_id: data.subscription.user_id,
@@ -100,9 +117,9 @@ async fn dispatch(
                 // A resumed session carries its Task's effective `project_id`;
                 // a freshly created subscription Task has none.
                 task_project_id: objects.project_id,
-                executor_name: &objects.executor_name,
-                executor_namespace: &objects.executor_namespace,
-                executor_deleted: objects.executor_deleted,
+                executor_name: &objects.binding.executor_name,
+                executor_namespace: &objects.binding.executor_namespace,
+                executor_deleted: objects.binding.executor_deleted,
                 new_session: false,
                 allow_new_session_fallback: false,
                 knowledge_base_refs: &[],
@@ -118,22 +135,33 @@ async fn dispatch(
         ),
     )
     .await
-    .map_err(|e| {
-        anyhow::anyhow!(
-            "{}",
-            e.detail_message()
-                .unwrap_or("Subscription request compilation failed")
+    .map_err(|error| {
+        dispatch_error(
+            &error,
+            "compile_request",
+            "Subscription request compilation failed",
+            &request_id,
+            setup.task_id,
+            setup.assistant_subtask_id,
         )
     })?;
     request.is_subscription = true;
-    let device = objects.task["spec"]["device_id"]
-        .as_str()
-        .filter(|id| !id.is_empty());
-    create::recover_executor_if_needed(app, &mut request, device, false).await?;
+    let device = objects.device();
+    objects.recover_executor(app, &mut request).await?;
+    // Recheck after compilation and remote preparation, without holding locks across either.
+    if !app
+        .requests
+        .mysql
+        .with_transaction(async |tx| dispatchable(tx, &data, &setup).await)
+        .await?
+    {
+        return Ok(());
+    }
     if let Some(device) = device {
+        let (task_id, subtask_id) = (request.task_id, request.subtask_id);
         if let Err(error) = create::seam::dispatch_chat_turn(
             app,
-            &mut request,
+            request,
             &request_id,
             None,
             Some(device),
@@ -141,29 +169,98 @@ async fn dispatch(
         )
         .await
         {
-            use crate::internal_callback::{completion, tables};
-            let message = error.detail_message().unwrap_or("Device dispatch failed");
-            let Some(redis) = app.redis.as_ref() else {
-                anyhow::bail!("{message}");
+            use crate::internal_callback::completion;
+            const FALLBACK: &str = "Device dispatch failed";
+            let Some(redis) = app.requests.redis.as_ref() else {
+                return Err(dispatch_error(
+                    &error,
+                    "dispatch_device",
+                    FALLBACK,
+                    &request_id,
+                    task_id,
+                    subtask_id,
+                )
+                .into());
             };
-            let ctx = completion::Completion {
-                app: Some(app),
-                mysql: &app.mysql,
-                redis,
-                tables: tables(app),
-                executor_manager: &app.executor_manager,
-            };
-            completion::reject_dispatch(&ctx, request.task_id, request.subtask_id, message).await?;
+            let message = error.detail_message().unwrap_or(FALLBACK);
+            let ctx = app.hooks.completion(redis);
+            completion::reject_dispatch(&ctx, task_id, subtask_id, message).await?;
         }
     } else {
         mark_running(
-            app,
+            &app.requests.mysql,
+            app.requests.redis.as_ref(),
+            &app.requests.task_store,
             setup.task_id,
             setup.assistant_subtask_id,
             data.subscription.user_id,
         )
         .await?;
-        super::super::project::managed::dispatch(app, &request).await?
+        let app = Arc::clone(app);
+        let id = data.execution.id;
+        tokio::spawn(async move {
+            if let Err(error) = super::super::project::managed::dispatch(&app, &request).await {
+                let message = format!("Execution failed: {error}");
+                if let Err(error) = state::transition(
+                    &app.requests.mysql,
+                    app.requests.redis.as_ref(),
+                    id,
+                    "FAILED",
+                    None,
+                    Some(&message),
+                )
+                .await
+                {
+                    tracing::error!(execution_id=id,%error,"failed to persist subscription dispatch failure");
+                }
+            }
+        });
     }
     Ok(())
+}
+
+async fn dispatchable(
+    tx: &mut impl MysqlTransaction,
+    data: &ContextData,
+    setup: &ChatSessionSetup,
+) -> brz_mysql::MysqlResult<bool> {
+    let execution = &data.execution;
+    let current: Option<(i64,)> = tx
+        .fetch_optional(
+            "SELECT id FROM background_executions WHERE id=? AND subscription_id=? \
+             AND user_id=? AND task_id=? AND version=? \
+             AND status IN ('PENDING','RUNNING','RETRYING') FOR UPDATE",
+            (
+                execution.id,
+                data.subscription.id,
+                data.subscription.user_id,
+                setup.task_id,
+                execution.version,
+            ),
+        )
+        .await?;
+    Ok(current.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn internal_failure_keeps_diagnostics_out_of_the_stored_message() {
+        let error: anyhow::Error = dispatch_error(
+            &FastApiError::internal(),
+            "compile_request",
+            "Subscription request compilation failed",
+            "sub-celery-7-9",
+            11,
+            13,
+        )
+        .into();
+        assert_eq!(error.to_string(), "Internal Server Error");
+        let diagnostic = error.downcast_ref::<DispatchError>().unwrap();
+        assert_eq!(diagnostic.status, 500);
+        assert_eq!(diagnostic.request_id, "sub-celery-7-9");
+        assert_eq!((diagnostic.task_id, diagnostic.subtask_id), (11, 13));
+    }
 }

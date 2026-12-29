@@ -100,9 +100,30 @@ function connection(type, fields) {
 }
 
 async function releasePlan({ digest, version, name, listing }) {
-  if (listing) return { ok: true, result: await listReleases(process.argv[2]) }
-  const release = await readRelease(process.argv[2], digest)
-  if (!release) return failure('not_found')
+  const libraries = process.argv.slice(2)
+  if (listing) {
+    const results = await Promise.allSettled(libraries.map(listReleases))
+    const available = results.filter(result => result.status === 'fulfilled')
+    if (!available.length) return failure('library_unavailable')
+    const unique = new Map()
+    for (const { value } of available) {
+      for (const item of value) unique.set(item.digest, item)
+    }
+    // A partial outage must not make an unavailable library look empty.
+    if (!unique.size && available.length !== libraries.length) return failure('library_unavailable')
+    return { ok: true, result: [...unique.values()] }
+  }
+  let release
+  let unavailable = false
+  for (const directory of libraries) {
+    try {
+      release = await readRelease(directory, digest)
+    } catch {
+      unavailable = true
+    }
+    if (release) break
+  }
+  if (!release) return failure(unavailable ? 'library_unavailable' : 'not_found')
   const { info, policy, bytes } = release
   if (version === undefined && name === undefined) return { ok: true, result: { ...info, digest } }
   const tool = info.tools.find(candidate => candidate.name === name)

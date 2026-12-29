@@ -165,10 +165,31 @@ async fn save(
 const VISIBLE_APP: &str = "FROM kinds JOIN users ON users.id = ? AND users.is_active = 1";
 const APP_KEY: &str = "kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
     AND kinds.user_id = 0 AND kinds.name = ? AND kinds.is_active = 1";
+const ASSISTANT_KEY: &str = "kinds.kind = 'AssistantConnectorApp' AND kinds.user_id = users.id \
+    AND kinds.name = ? AND kinds.is_active = 1 \
+    AND kinds.namespace = JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.metadata.namespace'))";
 
-fn visible_app(row: MysqlRow, slug: &str) -> MysqlResult<Option<ConnectorApp>> {
+pub(crate) fn assistant_slug(slug: &str) -> bool {
+    slug.strip_prefix("ap-self-").is_some_and(|suffix| {
+        suffix.len() == 32
+            && suffix
+                .bytes()
+                .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+    })
+}
+
+fn visible_app(row: MysqlRow, slug: &str, user_id: i64) -> MysqlResult<Option<ConnectorApp>> {
     let role: String = row.get_required("actor_role")?;
-    let app = service::row_to_app(&KindRow::from_mysql_row(row)?);
+    let row = KindRow::from_mysql_row(row)?;
+    let app = service::row_to_app(&row);
+    if assistant_slug(slug)
+        && (row.kinds_user_id != user_id
+            || row.kinds_kind != "AssistantConnectorApp"
+            || !profiles::assistant_id(&app)
+                .is_some_and(|id| profiles::assistant_store::namespace(id) == row.kinds_namespace))
+    {
+        return Ok(None);
+    }
     Ok((app.slug == slug && service::is_visible_for_role(&app, &role)).then_some(app))
 }
 
@@ -180,11 +201,16 @@ async fn save_locked(
 ) -> Result<(), FastApiError> {
     // Serialize against activation changes, including a first insert where
     // there is no connection row to lock yet.
+    let key = if assistant_slug(slug) {
+        ASSISTANT_KEY
+    } else {
+        APP_KEY
+    };
     let app_row: MysqlRow = tx.fetch_optional(
-        format!("SELECT {KIND_COLUMNS}, users.`role` AS actor_role {VISIBLE_APP} WHERE {APP_KEY} LIMIT 1 FOR UPDATE"),
+        format!("SELECT {KIND_COLUMNS}, users.`role` AS actor_role {VISIBLE_APP} WHERE {key} LIMIT 1 FOR UPDATE"),
         (user_id, slug),
     ).await.map_err(internal)?.ok_or_else(unavailable)?;
-    let app = visible_app(app_row, slug)
+    let app = visible_app(app_row, slug, user_id)
         .map_err(internal)?
         .ok_or_else(unavailable)?;
     let profile = profile(&app).ok_or_else(unavailable)?;

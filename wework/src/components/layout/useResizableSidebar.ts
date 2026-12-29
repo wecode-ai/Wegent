@@ -100,16 +100,20 @@ interface ResizableSidebarOptions {
   onResizeStateChange?: (resizing: boolean) => void
 }
 
-export function useResizableSidebar({
-  onCollapse,
-  onResizeStateChange,
-}: ResizableSidebarOptions = {}) {
+export function useSidebarWidth() {
   const preferredWidth = useSyncExternalStore(
     subscribeSidebarWidth,
     readSidebarWidth,
     () => DEFAULT_SIDEBAR_WIDTH
   )
-  const sidebarWidth = Math.min(preferredWidth, useSidebarMaxWidth())
+  return Math.min(preferredWidth, useSidebarMaxWidth())
+}
+
+export function useResizableSidebar({
+  onCollapse,
+  onResizeStateChange,
+}: ResizableSidebarOptions = {}) {
+  const sidebarWidth = useSidebarWidth()
   const [resizing, setResizing] = useState(false)
   const { startResize, stopResize } = usePanelResizeDrag()
 

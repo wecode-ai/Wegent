@@ -173,6 +173,7 @@ fn method_call_anon_send_forgot_email_is_registered() {
 #[test]
 fn mcp_aliases_register_one_get_and_post_per_path() {
     let mut routes = wegent_connector_apps::registered_routes();
+    routes.extend(wegent_mcp_apis::registered_routes());
     routes.extend(
         brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
             .into_iter()

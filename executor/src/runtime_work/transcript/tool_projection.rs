@@ -24,14 +24,30 @@ pub(super) fn tool_block(item: &Value, timestamp: i64, options: TranscriptBuildO
     ) {
         return command_block(item, timestamp, options);
     }
+    let created_at = item_timestamp(item);
     let mut block = new_tool_block(
         item,
-        item_timestamp(item).unwrap_or(timestamp),
+        created_at.unwrap_or(timestamp),
         &tool_name(item),
         Some(tool_input(item)),
     );
     enrich_tool_block(&mut block, item, options, true);
+    if created_at.is_none() && block["render_payload"]["kind"] == "request_user_input" {
+        restore_question_time(&mut block, item);
+    }
     block
+}
+
+// Codex timeline items can carry millisecond event times without a rollout timestamp.
+// The question is delivered on item completion. A turn start alone only orders the card.
+pub(super) fn restore_question_time(block: &mut Value, item: &Value) {
+    if let Some(at) = timestamp_ms_field(item, "completedAtMs")
+        .or_else(|| timestamp_ms_field(item, "startedAtMs"))
+    {
+        block["timestamp"] = json!(at);
+    } else {
+        block["createdAtInferred"] = json!(true);
+    }
 }
 
 pub(super) fn merge_tool_output(
@@ -72,8 +88,11 @@ fn merge_tool_timing(object: &mut Map<String, Value>, item: &Value) {
     if completed_at.is_none() && duration_ms.is_none() {
         return;
     }
-    if let Some(timestamp) = item_timestamp(item) {
-        object.insert("timestamp".to_owned(), json!(timestamp));
+    // Acknowledging a question does not change when the tool originally raised it.
+    if object.get("tool_name").and_then(Value::as_str) != Some("request_user_input") {
+        if let Some(timestamp) = item_timestamp(item) {
+            object.insert("timestamp".to_owned(), json!(timestamp));
+        }
     }
     if let Some(completed_at) = completed_at {
         object.insert("completedAt".to_owned(), json!(completed_at));

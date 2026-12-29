@@ -31,7 +31,8 @@ async fn creation_response_survives_replica_lag() {
                     started.wait().await;
                 }
                 Box::pin(write_issue(
-                    &state,
+                    state.resource_lookup(),
+                    &state.erp,
                     tx,
                     1001,
                     Arc::new(user),
@@ -44,7 +45,17 @@ async fn creation_response_survives_replica_lag() {
             .await
             .unwrap()
             .unwrap();
-        response_body(&state, 1001, &mut saved.0).await.unwrap()
+        response_body(
+            &state.mysql,
+            state.redis.as_ref(),
+            &state.user_reader,
+            state.socketio_redis.as_ref(),
+            &state.issue_creation_notices,
+            1001,
+            &mut saved.0,
+        )
+        .await
+        .unwrap()
     };
     let input =
         Input::decode(json!({"title":"New issue","notify_assignee":false,"request_id":"lag-test"}))
@@ -160,7 +171,8 @@ async fn explicit_creation_stages_one_assignment_even_on_replay() {
                 .mysql
                 .with_transaction(async |tx| {
                     Box::pin(write_issue(
-                        &state,
+                        state.resource_lookup(),
+                        &state.erp,
                         tx,
                         1001,
                         actor.clone(),

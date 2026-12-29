@@ -18,9 +18,12 @@ const PROVIDERS_KEY = 'wework.mobile.model-providers.v1'
 export type { ModelProvider, ProviderModel, PublicModelProvider, ModelApiFormat }
 export interface PhoneProviderSnapshot {
   revision: string
-  providers: PublicModelProvider[]
+  providers: Array<PublicModelProvider & { keySuffix?: string }>
 }
-export type PhoneProviderDraft = ModelProvider & { api_key_configured?: boolean }
+export type PhoneProviderDraft = ModelProvider & {
+  api_key_configured?: boolean
+  keySuffix?: string
+}
 
 export function phoneModelRequestUrl(provider: ModelProvider, model?: ProviderModel): string {
   const format = model?.api_format ?? provider.api_format
@@ -63,6 +66,7 @@ function snapshot(providers: ModelProvider[]): PhoneProviderSnapshot {
     providers: providers.map(({ api_key, ...provider }) => ({
       ...provider,
       api_key_configured: Boolean(api_key),
+      ...(api_key && api_key.length > 12 ? { keySuffix: api_key.slice(-4) } : {}),
     })),
   }
 }
@@ -90,7 +94,7 @@ export class PhoneModelProviderStore {
     expectedRevision: string
   ): Promise<PhoneProviderSnapshot> {
     return this.change(expectedRevision, providers => {
-      const { api_key_configured: _configured, ...draft } = input
+      const { api_key_configured: _configured, keySuffix: _suffix, ...draft } = input
       const previous = providers.find(provider => provider.id === draft.id)
       const next = {
         ...draft,
@@ -200,7 +204,7 @@ export class PhoneModelProviderStore {
   private async resolveDraft(input: PhoneProviderDraft): Promise<ModelProvider> {
     await this.mutation
     const previous = (await this.read()).find(provider => provider.id === input.id)
-    const { api_key_configured: _configured, ...draft } = input
+    const { api_key_configured: _configured, keySuffix: _suffix, ...draft } = input
     return validateProviders([
       {
         ...draft,

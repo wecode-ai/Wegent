@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native'
 import { useTheme } from 'react-native-paper'
 
+import { mobileTokens } from '@/mobileTokens'
 import { LiquidGlassSurface } from './LiquidGlass'
 
 interface ModelControlSurfaceProps {
@@ -18,6 +19,7 @@ export function ModelControlSurface({
   testID,
 }: ModelControlSurfaceProps) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const shape = StyleSheet.flatten(style)
 
   return (
@@ -27,8 +29,8 @@ export function ModelControlSurface({
           <LiquidGlassSurface
             colorScheme={theme.dark ? 'dark' : 'light'}
             fallbackStyle={{
-              backgroundColor: theme.colors.surface,
-              borderColor: theme.colors.outlineVariant,
+              backgroundColor: tokens.cardSurface,
+              borderColor: tokens.cardBorder,
             }}
             glassEffectStyle="regular"
             isInteractive={false}

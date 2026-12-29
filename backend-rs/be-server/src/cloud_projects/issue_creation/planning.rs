@@ -3,8 +3,15 @@
 
 //! A planner reserves an unassigned native Issue. Dispatch still needs its own authorization.
 use super::*;
-use crate::{auth::RuntimeAccount, project_coordination::require_execution_binding_on};
+use crate::auth::RuntimeAccount;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::EntityResolvers;
+use crate::permissions::ResourceLookup;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
+use std::sync::Arc;
 use wegent_project_coordination::{project_group_access as groups, project_store};
+use wegent_project_execution::binding::require_execution_binding_on;
 use wegent_protocol::initiative::{InitiativeMode, InitiativePolicy};
 
 const RECEIPT: &str = "coordination_creation";
@@ -30,8 +37,12 @@ fn planned_input(body: &Value) -> Result<Input, FastApiError> {
 }
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id/issues")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn create_planned_issue(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
+    #[inject(erp)] erp: &Arc<dyn ErpProvider + Send + Sync>,
     #[auth] actor: RuntimeAccount,
     project_id: &str,
     group_id: &str,
@@ -48,7 +59,7 @@ async fn create_planned_issue(
         &[project_id, group_id, &input.title.to_lowercase()],
     );
     let (receipt, created) = transaction_outcome::run(
-        &state.mysql,
+        mysql,
         async |tx| {
             let mut project = repository::lock_project(tx, numeric)
                 .await
@@ -82,7 +93,17 @@ async fn create_planned_issue(
                 security,
             };
             let (issue, schema, _) = draft
-                .insert(state, tx, status, bucket)
+                .insert(
+                    ResourceLookup {
+                        mysql,
+                        redis: redis.as_ref(),
+                        entity_resolvers: resolvers,
+                    },
+                    erp,
+                    tx,
+                    status,
+                    bucket,
+                )
                 .await
                 .map_err(HttpError::internal)??;
             let receipt = json!({"batchId":batch,"issueId":issue.id,"issueVersion":1});
@@ -96,7 +117,8 @@ async fn create_planned_issue(
     .await?;
     if created {
         crate::socketio::project_chat_snapshot::publish_committed_item_change(
-            state,
+            mysql,
+            redis.as_ref(),
             receipt["issueId"].as_str().unwrap(),
             user,
             "project_coordination_creation",

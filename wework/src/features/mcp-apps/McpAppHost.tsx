@@ -7,7 +7,7 @@ import type { ToolBlock } from '@wegent/chat-core/runtime-conversation'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { useTranslation } from '@/hooks/useTranslation'
 import { appDisplayModes } from './hostContext'
-import { record } from './mcpAppDocument'
+import { isWorkbenchInteraction, record } from './mcpAppDocument'
 import { createMcpAppState } from './mcpAppState'
 
 type McpAppHostProps = {
@@ -105,11 +105,12 @@ export function McpAppHost({
             ? 'flex h-full min-h-0 flex-1 flex-col bg-background text-text-primary'
             : mode === 'pip' && !closed
               ? 'fixed bottom-4 right-4 z-critical w-96 overflow-hidden rounded-xl border border-border bg-background text-text-primary shadow-lg'
-              : `my-2 overflow-hidden bg-background text-text-primary ${prefersBorder ? 'rounded-lg shadow-sm outline-1 -outline-offset-1 outline-border' : ''}`
+              : `mb-4 overflow-hidden bg-background text-text-primary ${prefersBorder ? 'rounded-lg border border-border' : ''}`
       }
     >
       {(mode !== 'fullscreen' || closed || panelDismissed || failure || !document) && (
         <div
+          data-testid="mcp-app-header"
           className={
             discoveryFailed
               ? 'flex min-h-7 items-start gap-1.5'
@@ -184,18 +185,28 @@ export function McpAppHost({
         </p>
       )}
       {!closed && descriptor && (
-        <iframe
-          ref={bindFrame}
-          hidden={panelDismissed}
-          data-testid="mcp-app-frame"
-          data-ready={document && initializedDocument === document.id ? 'true' : undefined}
-          title={title}
-          sandbox="allow-scripts allow-same-origin allow-forms"
-          referrerPolicy="no-referrer"
-          className="w-full min-w-0 flex-1 border-0"
-          style={{ height: mode === 'fullscreen' ? undefined : height }}
-          src="about:blank"
-        />
+        <div
+          className={
+            isWorkbenchInteraction(descriptor) && !panelDismissed
+              ? mode === 'fullscreen'
+                ? 'flex min-h-0 flex-1 flex-col p-3'
+                : 'p-3'
+              : 'contents'
+          }
+        >
+          <iframe
+            ref={bindFrame}
+            hidden={panelDismissed}
+            data-testid="mcp-app-frame"
+            data-ready={document && initializedDocument === document.id ? 'true' : undefined}
+            title={title}
+            sandbox="allow-scripts allow-same-origin allow-forms"
+            referrerPolicy="no-referrer"
+            className="w-full min-w-0 flex-1 border-0"
+            style={{ height: mode === 'fullscreen' ? undefined : height }}
+            src="about:blank"
+          />
+        </div>
       )}
     </section>
   )

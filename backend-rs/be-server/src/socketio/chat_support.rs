@@ -8,6 +8,9 @@
 //! `_check_token_expiry`/`_handle_token_expired`, the `{"error": ...}` ACK
 //! shape, and the `can_access_task` guard.
 
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::sync::Arc;
 
 use brz_socket_io::ClientError;
@@ -16,7 +19,6 @@ use serde_json::{Value, json};
 use crate::socketio::chat_session::ChatSession;
 use crate::socketio::device_lifecycle::publish_room_event;
 use crate::socketio::runtime::{CHAT_NAMESPACE, SocketRuntime};
-use crate::state::AppState;
 
 /// The source's generic acknowledgement error shape.
 pub(crate) fn error_ack(message: &str) -> Value {
@@ -25,7 +27,7 @@ pub(crate) fn error_ack(message: &str) -> Value {
 
 /// `_handle_token_expired`: emit `auth_error` to the socket and answer.
 pub(crate) async fn token_expired(
-    state: &AppState,
+    redis: Option<&RedisService>,
     runtime: &Arc<SocketRuntime>,
     socket_id: &str,
 ) -> Value {
@@ -37,7 +39,7 @@ pub(crate) async fn token_expired(
     {
         tracing::warn!(%error, "auth_error local delivery failed");
     }
-    publish_room_event(state, "auth_error", &payload, CHAT_NAMESPACE, socket_id).await;
+    publish_room_event(redis, "auth_error", &payload, CHAT_NAMESPACE, socket_id).await;
     error_ack("Token expired")
 }
 
@@ -48,12 +50,15 @@ pub(crate) fn internal_error() -> ClientError {
 
 /// `can_access_task` for one authenticated chat caller.
 pub(crate) async fn access_denied(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     session: &ChatSession,
     task_id: i64,
     event: &str,
 ) -> Result<Option<Value>, ClientError> {
-    match super::chat_task_join::can_access_task(state, session.user_id(), task_id).await {
+    match super::chat_task_join::can_access_task(mysql, task_store, session.user_id(), task_id)
+        .await
+    {
         Ok(true) => Ok(None),
         Ok(false) => Ok(Some(error_ack("Access denied"))),
         Err(error) => {
@@ -66,11 +71,11 @@ pub(crate) async fn access_denied(
 /// The `_handle_token_expired` guard returns `Some(ack)` when expired.
 pub(crate) fn expired<'a>(
     session: &ChatSession,
-    state: &'a AppState,
+    redis: Option<&'a RedisService>,
     runtime: &'a Arc<SocketRuntime>,
     socket_id: &'a str,
 ) -> Option<impl std::future::Future<Output = Value> + 'a> {
     session
         .token_expired(chrono::Utc::now().timestamp())
-        .then(|| token_expired(state, runtime, socket_id))
+        .then(|| token_expired(redis, runtime, socket_id))
 }

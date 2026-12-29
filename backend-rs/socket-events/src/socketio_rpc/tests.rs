@@ -488,7 +488,7 @@ async fn delayed_probe_uses_existing_subscription_and_waits_for_its_callback() {
         .await
         .unwrap();
 
-    // Echo each published callback on the already-established subscription.
+    // Expose published messages to the test so it can send replies on the subscription.
     let (send, mut messages) = tokio::sync::mpsc::channel(4);
     let server = tokio::spawn(async move {
         let mut peers = tokio::task::JoinSet::new();

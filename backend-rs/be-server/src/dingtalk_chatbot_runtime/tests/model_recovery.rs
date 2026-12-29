@@ -44,8 +44,8 @@ async fn group_and_private_turns_after_new_resolve_the_team_owners_shell() -> Re
                 (channel,),
             ).await?;
             let runtime = NativeDingTalkChat::new(
-                channel, crate::app_test_support::app(mysql.clone()), mysql.clone(),
-                redis.clone(), DefaultStaffMapper, brz_http::Client::builder().build()?,
+                channel, crate::app_test_support::app(mysql.clone()).dingtalk_resources(), mysql.clone(),
+                redis.clone(), StaffMapper::default(), brz_http::Client::builder().build()?,
                 "http://127.0.0.1:1".into(),
             );
             let inbox = CardActionInbox::new(redis.clone(), channel);
@@ -124,8 +124,8 @@ async fn group_callback_replaces_an_unavailable_conversation_task() -> Result<()
             (group_channel,),
         ).await?;
         let runtime = NativeDingTalkChat::new(
-            group_channel, crate::app_test_support::app(mysql.clone()), mysql.clone(),
-            redis.clone(), DefaultStaffMapper, brz_http::Client::builder().build()?,
+            group_channel, crate::app_test_support::app(mysql.clone()).dingtalk_resources(), mysql.clone(),
+            redis.clone(), StaffMapper::default(), brz_http::Client::builder().build()?,
             "http://127.0.0.1:1".into(),
         );
         let inbox = CardActionInbox::new(redis.clone(), group_channel);
@@ -247,8 +247,8 @@ async fn model_rejection_settles_the_turn_and_removes_the_recovery_index() -> Re
         crate::migrations::upgrade(mysql).await?;
         seed(mysql, CHANNEL).await?;
         let runtime = NativeDingTalkChat::new(
-            CHANNEL, crate::app_test_support::app(mysql.clone()), mysql.clone(),
-            redis.clone(), DefaultStaffMapper, brz_http::Client::builder().build()?,
+            CHANNEL, crate::app_test_support::app(mysql.clone()).dingtalk_resources(), mysql.clone(),
+            redis.clone(), StaffMapper::default(), brz_http::Client::builder().build()?,
             "http://127.0.0.1:1".into(),
         );
         let inbox = CardActionInbox::new(redis.clone(), CHANNEL);

@@ -121,25 +121,49 @@ pub(super) fn projected_current(
     ))
 }
 
-fn projected_with_expiry(spec: &Value, connection_id: &str, now: f64, expiry: &Value) -> Value {
+fn current_recovery(spec: &Value) -> &Value {
     let recovery = &spec["authRecovery"];
-    let current_recovery = recovery["credential_generation"].as_i64() == Some(generation(spec));
-    let recovering =
-        current_recovery && matches!(recovery["state"].as_str(), Some("pending" | "claimed"));
+    if recovery["credential_generation"].as_i64() == Some(generation(spec)) {
+        recovery
+    } else {
+        &Value::Null
+    }
+}
+
+fn pending_recovery_state(recovery: &Value, now: f64) -> Option<&'static str> {
+    if !matches!(recovery["state"].as_str(), Some("pending" | "claimed")) {
+        return None;
+    }
+    Some(
+        if recovery["expires_at"].as_f64().is_some_and(|end| end > now) {
+            "recovering"
+        } else {
+            "waiting_source"
+        },
+    )
+}
+
+fn default_reason(state: &str) -> &'static str {
+    match state {
+        "needs_auth" => "plugin_auth_reconnect_required",
+        "refreshing" => "plugin_auth_refresh_in_progress",
+        "refresh_required" => "plugin_auth_refresh_required",
+        "recovering" => "plugin_auth_recovery_pending",
+        "waiting_source" => "plugin_auth_source_unavailable",
+        _ => "",
+    }
+}
+
+fn projected_with_expiry(spec: &Value, connection_id: &str, now: f64, expiry: &Value) -> Value {
+    let recovery = current_recovery(spec);
     let state = if spec["oauthRefresh"]["state"] == "in_flight" && !refresh_abandoned(spec, now) {
         "refreshing"
-    } else if recovering
-        && recovery["expires_at"]
-            .as_f64()
-            .is_some_and(|expires| expires > now)
-    {
-        "recovering"
-    } else if current_recovery && recovery["state"] == "needs_auth" {
+    } else if let Some(state) = pending_recovery_state(recovery, now) {
+        state
+    } else if recovery["state"] == "needs_auth" {
         "needs_auth"
-    } else if current_recovery && recovery["state"] == "unavailable" {
+    } else if recovery["state"] == "unavailable" {
         "unavailable"
-    } else if recovering {
-        "waiting_source"
     } else if refresh_abandoned(spec, now) {
         "needs_auth"
     } else if spec["credentialType"] == "oauth2"
@@ -155,23 +179,12 @@ fn projected_with_expiry(spec: &Value, connection_id: &str, now: f64, expiry: &V
         "ready" => "ok",
         other => other,
     };
-    let reason = if current_recovery && matches!(state, "needs_auth" | "unavailable") {
-        if recovering {
-            "plugin_auth_recovery_expired"
-        } else {
-            recovery["reason"]
-                .as_str()
-                .unwrap_or("plugin_auth_reconnect_required")
-        }
+    let reason = if !recovery.is_null() && matches!(state, "needs_auth" | "unavailable") {
+        recovery["reason"]
+            .as_str()
+            .unwrap_or("plugin_auth_reconnect_required")
     } else {
-        match state {
-            "needs_auth" => "plugin_auth_reconnect_required",
-            "refreshing" => "plugin_auth_refresh_in_progress",
-            "refresh_required" => "plugin_auth_refresh_required",
-            "recovering" => "plugin_auth_recovery_pending",
-            "waiting_source" => "plugin_auth_source_unavailable",
-            _ => "",
-        }
+        default_reason(state)
     };
     json!({
         "status":status,"managedState":state,
@@ -182,6 +195,59 @@ fn projected_with_expiry(spec: &Value, connection_id: &str, now: f64, expiry: &V
     })
 }
 
+pub(super) const AUTH_REQUIRED: &str = "connector_auth_required";
+
+// An execution rejection asks the host to check the current policy. Only status
+// can authorize an interactive prompt (a logout can race the failed command).
+pub(super) fn check_after_refusal(reason: &str) -> bool {
+    matches!(
+        reason,
+        "plugin_auth_device_not_granted" | "plugin_auth_reconnect_required"
+    )
+}
+
+pub(super) fn interactive_operation(operation: &str) -> bool {
+    matches!(
+        operation,
+        super::EXECUTE | super::OAUTH_BEGIN | super::OAUTH_FINISH
+    )
+}
+
+pub(super) fn mark_chat_check(operation: &str, reply: &mut Value) {
+    // A committed refresh can succeed as a transaction while the provider
+    // rejected the refresh. Keep that distinction for existing callers.
+    if interactive_operation(operation)
+        && (reply["error"].as_str().is_some_and(check_after_refusal)
+            || operation == super::OAUTH_FINISH && reply["state"] == "uncertain")
+    {
+        reply["code"] = json!(AUTH_REQUIRED);
+    }
+}
+
+pub(super) fn selection_required() -> Value {
+    json!({"status":"error","managedState":"unavailable","probeOutcome":"confirmed",
+        "reasonCode":"plugin_auth_account_selection_required","actionScope":"managed"})
+}
+
+pub(super) fn no_device_grant<T>(rows: &[T], spec: impl Fn(&T) -> &Value, now: f64) -> Value {
+    if rows.is_empty() {
+        return json!({"status":Value::Null});
+    }
+    if rows.iter().any(|row| spec(row)["status"] == "disconnected") {
+        return disabled("plugin_auth_disconnected");
+    }
+    let [row] = rows else {
+        return selection_required();
+    };
+    // Do not disclose an ungranted account or connection to the caller.
+    if let Some(state) = pending_recovery_state(current_recovery(spec(row)), now) {
+        return json!({"status":state,"managedState":state,"probeOutcome":"confirmed",
+            "reasonCode":default_reason(state),"actionScope":"managed"});
+    }
+    json!({"status":"need_login","managedState":"needs_auth","probeOutcome":"reauth_required",
+        "reasonCode":"plugin_auth_device_not_granted","actionScope":"managed"})
+}
+
 pub(super) fn disabled(reason: &str) -> Value {
     json!({"status":"need_login","managedState":"disabled","probeOutcome":"confirmed", "reasonCode":reason,"actionScope":"managed"})
 }
@@ -189,6 +255,36 @@ pub(super) fn disabled(reason: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_device_grant_allows_interaction_but_does_not_expose_account_identity() {
+        let status = |rows: &[Value]| no_device_grant(rows, |spec| spec, 99.0);
+        let required = status(&[json!({"status":"connected"})]);
+        assert_eq!(required["status"], "need_login");
+        assert_eq!(required["managedState"], "needs_auth");
+        assert_eq!(required["probeOutcome"], "reauth_required");
+        assert!(required.get("account_id").is_none());
+        assert!(required.get("connection_id").is_none());
+        assert_eq!(
+            status(&[json!({"status":"disconnected"})]),
+            disabled("plugin_auth_disconnected")
+        );
+        assert_eq!(status(&[json!({}), json!({})]), selection_required());
+        let mut claimed = json!({"credentialGeneration":2,"authRecovery":{"credential_generation":2,"state":"claimed","expires_at":100}});
+        assert_eq!(
+            status(std::slice::from_ref(&claimed))["managedState"],
+            "recovering"
+        );
+        claimed["authRecovery"]["expires_at"] = json!(99);
+        let waiting = status(std::slice::from_ref(&claimed));
+        assert_eq!(waiting["managedState"], "waiting_source");
+        assert_eq!(waiting["probeOutcome"], "confirmed");
+        assert_eq!(waiting["reasonCode"], "plugin_auth_source_unavailable");
+        claimed["credentialGeneration"] = json!(3);
+        assert_eq!(status(&[claimed]), required);
+        assert!(!check_after_refusal("plugin_auth_permission_denied"));
+        assert!(!check_after_refusal("plugin_auth_sync_disabled"));
+    }
 
     #[test]
     fn only_a_live_refresh_lease_can_be_presented_as_refreshing() {

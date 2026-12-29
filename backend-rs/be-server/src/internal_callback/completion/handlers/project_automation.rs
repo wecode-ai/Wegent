@@ -29,7 +29,7 @@ pub(crate) async fn handle_project_automation_task_completed<M: Mysql, R: Redis>
         event.user_id,
         event.status,
         None,
-        ctx.app.map(|app| (app, event)),
+        ctx.hooks.map(|hooks| (hooks, event)),
     )
     .await
     {

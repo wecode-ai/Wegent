@@ -391,23 +391,25 @@ export function useFocusRequest(
   ]);
 }
 
+interface ScrollTargetOptions extends ScrollIntoViewOptions {
+  container?: "all" | "nearest";
+}
+
 /** Scroll a native descendant only for an explicit navigation request. */
 export function useScrollRequest(
   target: RefObject<HTMLElement | null>,
-  selector: string,
+  selector: string | null,
   request: unknown,
   {
     enabled = true,
     block = "nearest",
     inline,
     behavior,
+    container,
     animationFrame = false,
     onScroll,
-  }: {
+  }: ScrollTargetOptions & {
     enabled?: boolean;
-    block?: ScrollLogicalPosition;
-    inline?: ScrollLogicalPosition;
-    behavior?: ScrollBehavior;
     animationFrame?: boolean;
     onScroll?(phase: "before" | "after", target: HTMLElement | null): void;
   } = {},
@@ -418,16 +420,18 @@ export function useScrollRequest(
   }, [onScroll]);
   useEffect(() => {
     const scroll = () => {
-      const node = enabled
-        ? (target.current?.querySelector<HTMLElement>(selector) ?? null)
-        : null;
+      const node = !enabled
+        ? null
+        : selector === null
+          ? target.current
+          : (target.current?.querySelector<HTMLElement>(selector) ?? null);
       observer.current?.("before", node);
       if (!enabled) return;
-      node?.scrollIntoView?.({
-        block,
-        ...(inline ? { inline } : {}),
-        ...(behavior ? { behavior } : {}),
-      });
+      const options: ScrollTargetOptions = { block };
+      if (inline) options.inline = inline;
+      if (behavior) options.behavior = behavior;
+      if (container) options.container = container;
+      node?.scrollIntoView?.(options);
       observer.current?.("after", node);
     };
     if (!animationFrame || !enabled) {
@@ -444,6 +448,7 @@ export function useScrollRequest(
     block,
     inline,
     behavior,
+    container,
     animationFrame,
   ]);
 }
@@ -765,6 +770,27 @@ function sameGeometry(
 
 function quantizeSize(size: number) {
   return Math.round(size * 64) / 64;
+}
+
+/** Track a child's size, its container size and direct sibling changes without watching scroll. */
+export function observeChildLayout(
+  child: HTMLElement,
+  onChange: (parent: HTMLElement) => void,
+) {
+  const parent = child.parentElement;
+  if (!parent) return;
+  const update = () => onChange(parent);
+  const resize =
+    typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+  resize?.observe(parent);
+  resize?.observe(child);
+  if (!resize) update();
+  const siblings = new MutationObserver(update);
+  siblings.observe(parent, { childList: true });
+  return () => {
+    resize?.disconnect();
+    siblings.disconnect();
+  };
 }
 
 /** Width-only consumers have no dependency on scrolling or subtree layout. */
@@ -1384,4 +1410,25 @@ export function useHorizontalScrollFade(
       element.style.removeProperty("--horizontal-scroll-fade-end");
     };
   }, [element, enabled]);
+}
+
+const animationObservers = new WeakMap<Document, IntersectionObserver>()
+
+/** Share visibility tracking across looping animations within each window. */
+export function observeAnimationVisibility(element: HTMLElement | null) {
+  if (!element || typeof IntersectionObserver === 'undefined') return
+  const owner = element.ownerDocument
+  let observer = animationObservers.get(owner)
+  if (!observer) {
+    observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        entry.target.toggleAttribute('data-offscreen', !entry.isIntersecting)
+      }
+    })
+    animationObservers.set(owner, observer)
+  }
+  observer.observe(element)
+  return () => {
+    observer.unobserve(element)
+  }
 }

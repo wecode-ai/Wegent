@@ -7,6 +7,7 @@ use axum::{
 };
 use tokio::sync::oneshot;
 
+mod chat_recovery;
 mod confirmation;
 
 fn context(base: &str) -> LocalAuthContext {

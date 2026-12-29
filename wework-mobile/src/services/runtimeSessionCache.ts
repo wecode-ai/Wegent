@@ -1,5 +1,6 @@
 import { mobileOperableDevices } from '../domain/deviceOrdering'
 import { isPhoneLocalDeviceId } from '../domain/phoneDeviceId'
+import type { RuntimeTaskAddress } from '@/types/runtime'
 import type { MobileRuntimeCache, RuntimeCacheSnapshot } from './runtimeCache'
 
 const empty = (): RuntimeCacheSnapshot => ({
@@ -13,13 +14,41 @@ const empty = (): RuntimeCacheSnapshot => ({
 /** Device-owned local history is independent of the currently authorized Backend. */
 export class RuntimeSessionCache {
   constructor(
-    private readonly local: Pick<MobileRuntimeCache, 'read' | 'write'> | null,
-    private readonly cloud: Pick<MobileRuntimeCache, 'read' | 'write'> | null,
+    private readonly local: Pick<
+      MobileRuntimeCache,
+      'read' | 'write' | 'preview' | 'revokeDevice'
+    > | null,
+    private readonly cloud: Pick<
+      MobileRuntimeCache,
+      'read' | 'write' | 'preview' | 'revokeDevice'
+    > | null,
     private readonly scope?: string
   ) {}
 
   private owns(id: string): boolean {
     return isPhoneLocalDeviceId(id) && Boolean(this.scope && id.endsWith(`:${this.scope}`))
+  }
+
+  private forDevice(id: string) {
+    return isPhoneLocalDeviceId(id) ? (this.owns(id) ? this.local : null) : this.cloud
+  }
+
+  preview(address: RuntimeTaskAddress) {
+    return this.forDevice(address.deviceId)?.preview(address)
+  }
+
+  private readonly listeners = new Set<(ids: ReadonlySet<string>) => void>()
+
+  subscribeRevocations = (listener: (ids: ReadonlySet<string>) => void) => {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  revokeDevices(ids: ReadonlySet<string>) {
+    for (const id of ids) this.forDevice(id)?.revokeDevice(id)
+    for (const listener of this.listeners) listener(ids)
   }
 
   async read(): Promise<RuntimeCacheSnapshot> {

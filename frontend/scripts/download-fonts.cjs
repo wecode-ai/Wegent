@@ -13,7 +13,7 @@
  * - Skip via environment variables
  * - Progress and timeout
  * - Atomic write with temp file
- * - Stable Google Sans CSS manifest unless explicitly refreshed
+ * - Generate local UI fonts only when requested
  * - Configurable Google Sans CSS source URL(s) for internal deployments
  */
 
@@ -338,9 +338,10 @@ async function downloadPdfFonts() {
 
 async function downloadGoogleSansAssets() {
   try {
-    if (fs.existsSync(GOOGLE_SANS_CSS_OUTPUT) && !REFRESH_UI_FONT_CSS) {
+    if (!REFRESH_UI_FONT_CSS && !configuredGoogleSansCssUrls.length) return true
+    if (!REFRESH_UI_FONT_CSS && fs.existsSync(GOOGLE_SANS_CSS_OUTPUT)) {
       console.log(`✓ Reusing ${path.relative(process.cwd(), GOOGLE_SANS_CSS_OUTPUT)}`)
-      console.log('  Set REFRESH_UI_FONT_CSS=1 to refresh the tracked CSS manifest.\n')
+      console.log('  Set REFRESH_UI_FONT_CSS=1 to refresh the local CSS manifest.\n')
       return true
     }
 

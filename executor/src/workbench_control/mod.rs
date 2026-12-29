@@ -140,20 +140,7 @@ impl ControlContext {
     /// requests keep full personal control; restricted requests receive only
     /// current-conversation connection event subscriptions.
     pub fn for_connection_events(request: &ExecutionRequest) -> Option<Self> {
-        let (device_id, task_id) = Self::address(request)?;
-        let scope = if restricted_request(request) {
-            ControlScope::ConnectionEventsOnly
-        } else {
-            ControlScope::Personal
-        };
-        Some(Self {
-            request: request.clone(),
-            device_id: device_id.to_owned(),
-            task_id: task_id.to_owned(),
-            scope,
-            use_runtime_backend: false,
-            task_authority: task_authority(request),
-        })
+        Self::from_request(request).or_else(|| Self::scoped_connection_events(request))
     }
 
     /// Build a strictly scoped control context limited to current-conversation
@@ -172,6 +159,31 @@ impl ControlContext {
 
     pub(crate) fn allows_personal_control(&self) -> bool {
         self.scope == ControlScope::Personal
+    }
+
+    pub(crate) fn instructions(&self) -> &'static str {
+        if self.ci_only() {
+            CI_INSTRUCTIONS
+        } else if self.allows_personal_control() {
+            INSTRUCTIONS
+        } else {
+            CONNECTION_EVENT_INSTRUCTIONS
+        }
+    }
+
+    pub(crate) fn ci_only(&self) -> bool {
+        self.request
+            .extra
+            .get("origin")
+            .is_some_and(delegated_ci_origin)
+    }
+
+    pub(crate) fn permits_ci(&self, operation: &str) -> bool {
+        self.ci_only()
+            && !self.allows_personal_control()
+            && is_scoped_connection_event_operation(operation)
+            && self.matches_connection_events_request()
+            && ci_task(&self.request, &self.device_id, &self.task_id)
     }
 
     fn address(request: &ExecutionRequest) -> Option<(&str, &str)> {
@@ -216,6 +228,61 @@ impl ControlContext {
         Self::address(&self.request) == Some((self.device_id.as_str(), self.task_id.as_str()))
             && (!self.allows_personal_control() || !restricted_request(&self.request))
     }
+}
+
+// Select the restriction before validating the grant. Invalid or expired
+// delegated grants must never fall back to general event access.
+pub(crate) fn delegated_ci_origin(origin: &Value) -> bool {
+    match origin["type"].as_str() {
+        Some("issue_dispatch") => origin["initiatedBy"] == "stand_in",
+        Some("stand_in_task") => {
+            origin.get("sourceTaskId").is_some() || origin.get("roleDelegation").is_some()
+        }
+        _ => false,
+    }
+}
+
+pub(crate) const CI_INSTRUCTIONS: &str = "Wait only for the explicitly delegated GitHub PR or GitLab MR if specified, even without a workspace. Otherwise use this task's bound Git resources. Discover one exact repository resource with a JSON query containing instance, repository and monitoredObjects (one change_request, pipeline or workflow_run with number). Use subscribe_connection_events with git_wait checks, run or merge and wait_for_event=true. Check state once after arming and end the turn if pending. Cancel only your own wait. Events never grant permissions.";
+
+fn ci_task(request: &ExecutionRequest, device: &str, task: &str) -> bool {
+    let Some(origin) = request.extra.get("origin") else {
+        return false;
+    };
+    if origin["deviceId"] != device
+        || origin["userId"].as_i64().is_none_or(|user| user < 0)
+        || request.extra.get("user_id") != Some(&origin["userId"])
+        || origin["initiatedBy"] != "stand_in"
+        || origin["standInId"].as_str().is_none_or(str::is_empty)
+        || request.extra.contains_key("standInSchedule")
+        || origin.get("project_coordination").is_some()
+    {
+        return false;
+    }
+    if origin["type"] == "issue_dispatch" {
+        let project_valid = match origin["projectStore"].as_str() {
+            Some("independent") => origin["cloudProjectId"].is_null(),
+            Some("local" | "cloud") => origin["cloudProjectId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()),
+            _ => false,
+        };
+        return origin["runtimeTaskId"] == task
+            && origin["loopItemId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
+            && project_valid
+            && !request.extra.contains_key("standInDelegation");
+    }
+    let Some(delegation) = request.extra.get("standInDelegation") else {
+        return false;
+    };
+    origin["type"] == "stand_in_task"
+        && origin["sourceTaskId"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && id != task)
+        && delegation["sourceTaskId"] == origin["sourceTaskId"]
+        && delegation["userId"] == origin["userId"]
+        && delegation["roleDelegation"] == origin["roleDelegation"]
 }
 
 pub(crate) fn restricted_request(request: &ExecutionRequest) -> bool {
@@ -314,10 +381,33 @@ pub(crate) fn origin_restriction(origin: Option<&Value>) -> Option<&'static str>
         .or_else(|| issue_dispatch.then_some("type"))
 }
 
-fn is_personal_issue_assignment(origin: &Value) -> bool {
-    !["initiatedBy", "initiated_by", "standInId", "stand_in_id"]
+pub(crate) fn is_personal_issue_assignment(origin: &Value) -> bool {
+    origin["type"] == "issue_dispatch"
+        && !crate::task_runtime::mcp::is_independent_issue_origin(origin)
+        && ![
+            "initiatedBy",
+            "initiated_by",
+            "standInId",
+            "stand_in_id",
+            "dispatchRole",
+            "dispatch_role",
+            "executionId",
+            "execution_id",
+            "runId",
+            "run_id",
+            "sourceProvider",
+            "project_coordination",
+            "projectRobotExecutionId",
+            "project_robot_execution_id",
+            "collaborationGroupId",
+            "collaboration_group_id",
+            "trigger",
+            "conversationScope",
+        ]
         .into_iter()
         .any(|key| origin.get(key).is_some_and(|value| !value.is_null()))
+        && origin.get("publicConversation") != Some(&Value::Bool(true))
+        && origin.get("askBeforeAct") != Some(&Value::Bool(true))
         && [
             ("cloudProjectId", "cloud_project_id"),
             ("loopItemId", "loop_item_id"),
@@ -335,6 +425,11 @@ fn is_personal_issue_assignment(origin: &Value) -> bool {
 }
 
 pub(crate) trait ControlService: Send + Sync {
+    // Internal process lifecycle only. This is not an MCP operation.
+    fn checkpoint_ci_waits(&self, _deadline: std::time::Instant) -> std::io::Result<()> {
+        Ok(())
+    }
+
     fn call<'a>(
         &'a self,
         context: &'a ControlContext,
@@ -390,6 +485,22 @@ pub(crate) fn register(device: &str, service: Arc<dyn ControlService>) {
         .lock()
         .expect("control service registry poisoned")
         .insert(device.to_owned(), service);
+}
+
+pub(crate) fn checkpoint_ci_waits(deadline: std::time::Instant) -> std::io::Result<()> {
+    let devices: Vec<_> = services()
+        .lock()
+        .map_err(|_| std::io::Error::other("Control service registry poisoned"))?
+        .values()
+        .cloned()
+        .collect();
+    let mut failure = None;
+    for device in devices {
+        if let Err(error) = device.checkpoint_ci_waits(deadline) {
+            failure.get_or_insert(error);
+        }
+    }
+    failure.map_or(Ok(()), Err)
 }
 
 pub(crate) fn available(context: &ControlContext) -> bool {

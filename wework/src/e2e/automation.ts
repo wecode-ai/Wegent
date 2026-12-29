@@ -1437,8 +1437,16 @@ function pressDesktopControlPointer(selector: string, click = false): string {
 }
 
 async function pressDesktopControlKey(selector: string, key: string): Promise<string> {
-  const element = findDesktopControlElements(selector)[0]
-  if (!element) throw new Error(`Unable to find selector "${selector}"`)
+  const target = findDesktopControlElements(selector)[0]
+  if (!target) throw new Error(`Unable to find selector "${selector}"`)
+  // Modal triggers become inert. Keyboard events belong to the active popup.
+  const popup =
+    target.closest('[inert]') && target.getAttribute('aria-expanded') === 'true'
+      ? target.ownerDocument.getElementById(target.getAttribute('aria-controls') ?? '')
+      : null
+  const active = target.ownerDocument.activeElement
+  const element =
+    popup && active instanceof HTMLElement && popup.contains(active) ? active : (popup ?? target)
   element.focus()
   const keyboardEvent = parseDesktopControlKey(key)
   recordComposerSubmitModel(element, keyboardEvent)

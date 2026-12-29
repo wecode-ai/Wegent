@@ -17,7 +17,7 @@ pub trait OidcCallbackHandler: Send + Sync {
     /// and return the source's `302` redirect or a `FastApiError` body.
     async fn handle(
         &self,
-        state: &crate::state::AppState,
+        state: &crate::state::LoginResources,
         query: CallbackQuery,
     ) -> Result<brz_http_server::Redirect, crate::http_compat::FastApiError>;
 }
@@ -32,7 +32,7 @@ pub struct DefaultOidcCallbackHandler;
 impl OidcCallbackHandler for DefaultOidcCallbackHandler {
     async fn handle(
         &self,
-        state: &crate::state::AppState,
+        state: &crate::state::LoginResources,
         query: CallbackQuery,
     ) -> Result<brz_http_server::Redirect, crate::http_compat::FastApiError> {
         callback_response_with_state(&state.oidc_config, &state.oidc, Some(state), query).await
@@ -49,11 +49,11 @@ pub struct CallbackQuery {
 }
 
 /// The two dependency fields the callback path reads, borrowed from
-/// `AppState` (or a minimal test state) by [`oidc_callback_inner`].
+/// `LoginResources` (or a minimal test state) by [`oidc_callback_inner`].
 struct OidcParts<'a> {
     oidc_config: &'a OidcConfig,
     oidc: &'a OidcService,
-    state: Option<&'a crate::state::AppState>,
+    state: Option<&'a crate::state::LoginResources>,
 }
 
 /// Decoded `state` JWT payload (`oidc_login` in `app/api/endpoints/oidc.py`).
@@ -96,7 +96,7 @@ pub async fn callback_response(
 async fn callback_response_with_state(
     config: &OidcConfig,
     oidc: &OidcService,
-    state: Option<&crate::state::AppState>,
+    state: Option<&crate::state::LoginResources>,
     query: CallbackQuery,
 ) -> Result<brz_http_server::Redirect, crate::http_compat::FastApiError> {
     let app = OidcParts {
@@ -314,12 +314,7 @@ async fn exchange_and_login(
     .await
     .map_err(ExchangeError::AuthenticationFailed)?;
     if user.created {
-        wegent_onboarding::new_user_resources::apply(
-            &state.onboarding,
-            state.seed_tasks.as_ref(),
-            i64::from(user.id),
-        )
-        .await;
+        wegent_onboarding::new_user_resources::apply(&state.onboarding, i64::from(user.id)).await;
     }
     if !user.is_active {
         return Err(ExchangeError::AuthenticationFailed(
@@ -436,10 +431,10 @@ mod tests {
     }
 
     /// Minimal state the callback path reads: just the OIDC config and the
-    /// retained provider client (the same two fields `AppState` exposes).
+    /// retained provider client (the same two fields `LoginResources` exposes).
     struct TestApp {
         oidc_config: OidcConfig,
-        #[allow(dead_code, reason = "mirrors the AppState field set")]
+        #[allow(dead_code, reason = "mirrors the LoginResources field set")]
         oidc: OidcService,
     }
 

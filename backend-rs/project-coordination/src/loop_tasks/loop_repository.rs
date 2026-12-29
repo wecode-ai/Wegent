@@ -80,10 +80,20 @@ pub fn has_permission(user_role: &str, required_role: &str) -> bool {
     role_level(user_role) <= role_level(required_role)
 }
 
-/// The Issue row serializes its assignments. Never take locks across the
-/// project-wide comment index when two different Issues are being assigned.
-pub fn locked_assignment_comments_query() -> String {
-    format!("{} FOR UPDATE", assignment_query("?", true))
+/// All writers hold the Issue lock. Keep the locking range scoped to that
+/// Issue: a separate subtype or deletion predicate can lead MySQL to lock
+/// comments belonging to unrelated Issues before filtering them out.
+pub fn locked_assignment_comments_query() -> &'static str {
+    "SELECT id AS loop_items_id, loop_item_id AS loop_items_loop_item_id,
+            created_by_user_id AS loop_items_created_by_user_id, created_at AS loop_items_created_at,
+            updated_at AS loop_items_updated_at, metadata AS loop_items_metadata,
+            NULL AS loop_items_description
+     FROM loop_items
+     WHERE loop_item_id = ?
+       AND CASE WHEN resource_type = 'comment'
+                 AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
+                THEN JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.event_type')) END = 'assignment'
+     ORDER BY created_at, id FOR UPDATE"
 }
 
 fn ordered_comments_query(comment_filter: &str) -> String {
@@ -108,10 +118,10 @@ pub fn assignment_comments_query(item_ids: &[String]) -> String {
         .map(|id| format!("'{id}'"))
         .collect::<Vec<_>>()
         .join(", ");
-    assignment_query(&quoted, item_ids.len() > 1)
+    assignment_query(&quoted)
 }
 
-fn assignment_query(quoted: &str, by_issue: bool) -> String {
+fn assignment_query(quoted: &str) -> String {
     const ASSIGNMENT_COMMENT_COLUMNS: &str = "loop_items.id AS loop_items_id, \
         loop_items.resource_type AS loop_items_resource_type, \
         loop_items.loop_item_id AS loop_items_loop_item_id, \
@@ -121,13 +131,8 @@ fn assignment_query(quoted: &str, by_issue: bool) -> String {
         loop_items.created_at AS loop_items_created_at, \
         loop_items.updated_at AS loop_items_updated_at";
 
-    let index_hint = if by_issue {
-        "/*+ JOIN_INDEX(loop_items ix_loop_items_loop_item_id) */ "
-    } else {
-        ""
-    };
     format!(
-        "SELECT {index_hint}{ASSIGNMENT_COMMENT_COLUMNS} \nFROM loop_items \n\
+        "SELECT {ASSIGNMENT_COMMENT_COLUMNS} \nFROM loop_items \n\
          WHERE loop_items.loop_item_id IN ({quoted}) \
          AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
              ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \

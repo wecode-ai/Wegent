@@ -183,3 +183,51 @@ async fn device_key_registers_without_secrets_then_refreshes_through_original_co
     assert_eq!(profiles["manager_model_config"]["model"], "renewed");
     server.abort();
 }
+
+#[tokio::test]
+async fn manager_event_rebinds_the_original_turn_without_reusing_device_credentials() {
+    use crate::runtime_work::handler::manager_event;
+    let root = tempfile::tempdir().unwrap();
+    let backend = "https://manager.invalid";
+    let handler = round_handler(root.path(), backend);
+    let mut link = source_link();
+    link.runtime_handle["collaborationDispatchTaskId"] = json!("codex-queue-1");
+    let origin = &mut link.runtime_handle["origin"];
+    origin["cloudProjectId"] = json!("7");
+    origin["dispatch_kind"] = json!("collaboration_group");
+    origin["dispatch_protocol_version"] = json!(2);
+    let mut request = ExecutionRequest {
+        subtask_id: "original".into(),
+        ..Default::default()
+    };
+    request.extra.insert("origin".into(), origin.clone());
+    let binding = manager_event::binding(&link, &request).unwrap();
+    let relay: Arc<wegent_execution_contracts::ipc::DeviceRoleRelay> = Arc::new(|wire, _| {
+        assert_eq!(wire["params"]["event_turn"], "original");
+        assert!(wire["params"].get("auth_token").is_none());
+        Box::pin(async move {
+            Ok(json!({"id":wire["id"],"ok":true,"result":{"manager_callback_token":"task-only"}}))
+        })
+    });
+    *handler.device_role_relay.lock().unwrap() =
+        Some(crate::runtime_work::reader::DeviceRoleConnection {
+            backend: backend.into(),
+            relay: Arc::downgrade(&relay),
+        });
+    request.subtask_id = "op_event".into();
+    let grant = handler.manager_callback(&link, &binding).await.unwrap();
+    handler
+        .apply_manager_callback(&link, grant, &mut request)
+        .unwrap();
+    assert_eq!(request.auth_token.as_deref(), Some("task-only"));
+    assert_eq!(request.subtask_id, "op_event");
+    assert_eq!(manager_event::binding(&link, &request).unwrap(), binding);
+    let grant = handler.manager_callback(&link, &binding).await.unwrap();
+    link.runtime_handle["origin"]["dispatchId"] = json!("new-owner");
+    assert!(handler
+        .apply_manager_callback(&link, grant, &mut request)
+        .is_err());
+    assert!(handler.manager_callback(&link, &binding).await.is_err());
+    link.runtime_handle["origin"]["dispatchRole"] = json!("member");
+    assert!(manager_event::binding(&link, &request).is_none());
+}

@@ -148,21 +148,52 @@ impl RuntimeWorkRpcHandler {
                 Some(id) => Some(indexed_codex_turn_id(source, &id)?),
                 None => None,
             };
-            Some(
-                if remote_app {
-                    app_prediction_request(source, &payload)
-                } else {
-                    runtime_model_request(source, &payload)
-                }
-                .map(|request| (thread_id, expected_turn_id, request)),
-            )
+            let scoped = super::group_model_turn::scoped(source)
+                && super::super::util::stored_group_execution(&source.runtime_handle);
+            let request = if scoped {
+                // The fork uses the same personal model path as a direct reply.
+                // It cannot reuse the dispatch grant or a client-selected endpoint.
+                let mut request = runtime_event_request_from_link(source);
+                super::group_model_turn::prepare_personal(source, &Value::Null, &mut request);
+                Ok(request)
+            } else if remote_app {
+                app_prediction_request(source, &payload)
+            } else {
+                runtime_model_request(source, &payload)
+            };
+            Some(request.map(|request| (thread_id, expected_turn_id, request, scoped)))
         });
         let Some(prediction) = prediction.flatten() else {
             return Ok(json!({"suggestion": null}));
         };
-        let (thread_id, expected_turn_id, mut request) = prediction?;
+        let (thread_id, expected_turn_id, mut request, scoped) = prediction?;
         self.require_device_task_address(&local_task_id, Some(&thread_id))?;
         self.apply_backend_connection(&mut request);
+        // Concurrent windows can request suggestions for the same source.
+        // Only serialize scoped forks, never the parent send or another task.
+        let gate = scoped.then(|| self.task_send_gate_for_canonical_id(&local_task_id));
+        let _prediction = if let Some(gate) = &gate {
+            Some(tokio::select! {
+                biased;
+                _ = &mut cancellation => return Ok(json!({"suggestion": null})),
+                guard = gate.prediction.lock() => guard,
+            })
+        } else {
+            None
+        };
+        let credentials = if scoped {
+            if self.is_active_local_task(&local_task_id) {
+                return Ok(json!({"suggestion": null}));
+            }
+            tokio::select! {
+                biased;
+                _ = &mut cancellation => return Ok(json!({"suggestion":null})),
+                result = self.personal_model_credentials(&local_task_id, &mut request) =>
+                    result.map_err(|e| AppIpcError::new("model_route_failed", e))?,
+            }
+        } else {
+            None
+        };
         let client = self
             .codex_app_server
             .for_request(&request)
@@ -172,6 +203,7 @@ impl RuntimeWorkRpcHandler {
                 &thread_id,
                 expected_turn_id.as_deref(),
                 &request,
+                credentials,
                 cancellation,
             )
             .await

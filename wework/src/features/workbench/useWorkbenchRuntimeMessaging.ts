@@ -22,6 +22,7 @@ import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import {
   WEWORK_MIN_EXECUTOR_VERSION,
   isDeviceBelowWeWorkVersion,
+  isRemoteTaskDevice,
   isWeWorkCompatibleDevice,
 } from '@/lib/device-capabilities'
 import { modelSelectionKey } from '@/lib/model-ui'
@@ -197,7 +198,7 @@ function runtimeAttachmentsUseRemoteFilesystem(
   const position = getWorkbenchDeviceAliasIndex(devices).get(deviceId)
   if (position === null) throw new Error(i18n.t('standIn.errors.executor_ambiguous'))
   const device = position === undefined ? undefined : devices[position]
-  return device?.device_type === 'cloud' || device?.device_type === 'remote'
+  return Boolean(device && isRemoteTaskDevice(device))
 }
 
 async function prepareRuntimeAttachmentRecordsForDevice(
@@ -1211,6 +1212,8 @@ export function useWorkbenchRuntimeMessaging({
           return false
         }
         lifecycleStore.stopRequested(address)
+        if (ack.cleanupPending)
+          reportError(i18n.t('operation_errors.stop_cleanup_pending'), options)
         try {
           await refreshWorkLists()
         } catch (error) {
@@ -1256,10 +1259,9 @@ export function useWorkbenchRuntimeMessaging({
           ? (selectedProjectDeviceId ?? selectedProjectWorkspace.deviceId)
           : getActiveWorkbenchDeviceId({
               currentProject: activeProject,
-              standaloneDeviceId: getPreferredStandaloneDeviceId(
-                state.devices,
-                state.standaloneDeviceId
-              ),
+              standaloneDeviceId: state.standaloneDevicePin
+                ? state.standaloneDeviceId
+                : getPreferredStandaloneDeviceId(state.devices, state.standaloneDeviceId),
             }))
 
       const intent: PreparedRuntimeTaskIntent = {
@@ -1335,6 +1337,7 @@ export function useWorkbenchRuntimeMessaging({
       state.runtimeWork,
       state.selectedDeviceWorkspaceId,
       state.standaloneDeviceId,
+      state.standaloneDevicePin,
     ]
   )
 
@@ -1445,7 +1448,8 @@ export function useWorkbenchRuntimeMessaging({
       const sourcePosition = options.sideSource
         ? getWorkbenchDeviceAliasIndex(state.devices).get(options.sideSource.deviceId)
         : undefined
-      const targetDevices = sourcePosition == null ? state.devices : [state.devices[sourcePosition]]
+      const sourceDevice = sourcePosition == null ? undefined : state.devices[sourcePosition]
+      const targetDevices = sourceDevice ? [sourceDevice] : state.devices
       const submission: ConversationLaunchProperties = {
         entry_point: options.origin?.type ?? options.entryPoint,
         launch_id: crypto.randomUUID(),
@@ -1461,6 +1465,16 @@ export function useWorkbenchRuntimeMessaging({
       const reportPreflightFailure = (stage: ConversationLaunchFailureStage) =>
         trackLaunchFailure(submission, stage)
 
+      // The peer App HTTP contract cannot inherit an ACP session. Reject before uploading files.
+      if (
+        options.sideSource?.runtime === 'acp' &&
+        sourceDevice?.device_type === 'app' &&
+        isRemoteTaskDevice(sourceDevice)
+      ) {
+        reportPreflightFailure('device_incompatible')
+        reportSendBlocked(i18n.t('operation_errors.remote_app_side_source'), undefined, options)
+        return false
+      }
       if (!options.ephemeral && activeDeviceId) {
         const device = findWorkbenchDevice(state.devices, activeDeviceId)
         const request = options.taskCreateRequest
@@ -1722,7 +1736,7 @@ export function useWorkbenchRuntimeMessaging({
       const sequence = options?.initialMessageSequence
       const createMessage =
         runtimeCreateMessage(intent) ||
-        (sequence?.steps[0]?.attachmentIds?.length
+        (intent.attachmentIds?.length || sequence?.steps[0]?.attachmentIds?.length
           ? i18n.t('workbench.message_sequence_attached_files')
           : '')
       const draftRequest: RuntimeTaskCreateRequest = {
@@ -2171,14 +2185,11 @@ export function useWorkbenchRuntimeMessaging({
             })
           }
         }
-        if (
-          options?.openInMainPane !== false &&
-          sourceBlankChatKey !== null &&
-          runtimeTasks.isCurrentRuntimeTask(address)
-        ) {
+        if (mainSurface && sourceBlankChatKey !== null) {
           dispatch({
             type: 'blank_chat_committed',
             standaloneChatKey: sourceBlankChatKey,
+            background: !runtimeTasks.isCurrentRuntimeTask(address),
           })
         }
         return address
@@ -2393,8 +2404,8 @@ export function useWorkbenchRuntimeMessaging({
       options?: CreateTemporaryRuntimeTaskOptions
     ): Promise<RuntimeTaskAddress | false> => {
       const message = input.trim()
-      if (!message) {
-        reportSendBlocked('请输入内容后再发送', undefined, options)
+      if (!message && !options?.attachments?.length) {
+        reportSendBlocked('请输入内容或添加附件后再发送', undefined, options)
         return false
       }
       const sideSource = temporaryChatSideSource(options?.source)
@@ -2634,16 +2645,8 @@ export function useWorkbenchRuntimeMessaging({
   const pauseCurrentResponse = useCallback(async () => {
     if (!state.currentRuntimeTask) return
 
-    const ack = await executorClient.runtime.cancelRuntimeTask(state.currentRuntimeTask)
-    if (!ack.accepted) {
-      dispatch({
-        type: 'error_set',
-        error: formatOperationError(ack, i18n.t('operation_errors.stop_reply')),
-      })
-      return
-    }
-    await refreshWorkLists()
-  }, [dispatch, executorClient, refreshWorkLists, state.currentRuntimeTask])
+    await cancelRuntimePaneTask(state.currentRuntimeTask)
+  }, [cancelRuntimePaneTask, state.currentRuntimeTask])
 
   return {
     sendRuntimePaneMessage,

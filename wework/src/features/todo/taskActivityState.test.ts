@@ -528,7 +528,7 @@ test('keeps terminal recovery pending when the active artifact collection change
   }
 })
 
-test('stream chunks retain discussion membership and invalidate only a changed activity time', async () => {
+test('stream chunks retain the creation order and refresh membership when text appears', async () => {
   type Client = NonNullable<Parameters<typeof createTaskActivityState>[0]>
   let receiveChunk: NonNullable<Parameters<Client['subscribe']>[4]> | undefined
   let receiveMessage: Parameters<Client['subscribe']>[3] | undefined
@@ -588,7 +588,6 @@ test('stream chunks retain discussion membership and invalidate only a changed a
     const streamed = source.getSnapshot()
     expect(streamed.messages[0].content).toBe('first second')
     expect(streamed.discussionStructureMessages).toBe(before.discussionStructureMessages)
-    expect(streamed.discussionOrderMessages).toBe(before.discussionOrderMessages)
 
     const legacy = { ...initial, metadata: {}, updatedAt: '2026-12-01T00:00:02Z' }
     receiveMessage?.(legacy)
@@ -598,8 +597,15 @@ test('stream chunks retain discussion membership and invalidate only a changed a
     const moved = source.getSnapshot()
     expect(moved.messages[0].content).toBe('first third')
     expect(moved.discussionStructureMessages).toBe(newStructure.discussionStructureMessages)
-    expect(moved.discussionOrderMessages).toBe(moved.messages)
-    expect(moved.discussionOrderMessages).not.toBe(newStructure.discussionOrderMessages)
+    expect(moved.discussionStructureMessages[0].createdAt).toBe(moved.messages[0].createdAt)
+    receiveChunk?.({
+      ...legacy,
+      updatedAt: moved.messages[0].updatedAt,
+      content: '',
+      metadata: { contentMode: 'snapshot' },
+    })
+    expect(source.getSnapshot().discussionStructureMessages).toBe(moved.discussionStructureMessages)
+    expect(source.getSnapshot().messages[0].content).toBe('first third')
     receiveVerified?.(
       {
         ...legacy,
@@ -644,6 +650,13 @@ test('stream chunks retain discussion membership and invalidate only a changed a
     source.receiveMessages([{ ...history[0], content: 'Current observation' }])
     expect(previousSnapshot.messages[1].content).toBe('Previous observation')
     expect(source.getSnapshot().messages[1].content).toBe('Current observation')
+    const empty = { ...initial, messageId: 'empty', sequenceNumber: 130, content: ' ' }
+    receiveMessage?.(empty)
+    const placeholder = source.getSnapshot()
+    receiveChunk?.({ ...empty, content: 'visible', updatedAt: '2026-12-01T00:00:05Z' })
+    const visible = source.getSnapshot()
+    expect(visible.discussionStructureMessages).not.toBe(placeholder.discussionStructureMessages)
+    expect(visible.discussionStructureMessages.at(-1)?.content).toBe(' visible')
   } finally {
     stopRefresh?.()
     stop()

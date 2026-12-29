@@ -3,6 +3,9 @@
 
 //! Record only tags added by the committed edit, under the Issue's write lock.
 use super::*;
+use crate::user_reader::UserByIdReader;
+use brz_mysql::MysqlService;
+use std::sync::Arc;
 
 fn additions(previous: &Value, current: &[String]) -> Vec<String> {
     let mut added: Vec<_> = current
@@ -19,9 +22,11 @@ fn additions(previous: &Value, current: &[String]) -> Vec<String> {
     added
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(in crate::issue_assignment) async fn stage(
     tx: &mut MysqlTransactionService,
-    state: &AppState,
+    mysql: &MysqlService,
+    user_reader: &Arc<dyn UserByIdReader>,
     id: &str,
     actor: &UserRow,
     access: &ItemReadAccess,
@@ -35,8 +40,8 @@ pub(in crate::issue_assignment) async fn stage(
         .await
         .map_err(assignment_write_error)?;
     let view = project_response_on(
-        state,
-        &TransactionView::new(tx, &state.mysql),
+        user_reader,
+        &TransactionView::new(tx, mysql),
         &current,
         actor,
         access,
@@ -88,8 +93,8 @@ pub(in crate::issue_assignment) async fn stage(
     .map_err(assignment_write_error)
 }
 
-pub(in crate::issue_assignment) async fn dispatch(state: &AppState, event: &str) {
-    if let Err(error) = state.process_issue_automation(event).await {
+pub(in crate::issue_assignment) async fn dispatch(automation: &AutomationGateway, event: &str) {
+    if let Err(error) = automation.process_issue_automation(event).await {
         tracing::warn!(%error,"Issue tag automation deferred to pending event scan");
     }
 }

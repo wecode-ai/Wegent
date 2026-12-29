@@ -6,7 +6,7 @@ sidebar_position: 4
 
 本文档介绍 Wegent 项目的单元测试框架设置。
 
-推送前检查默认使用 2 个 Jest worker 运行前端完整单元测试，避免并行 JSDOM 实例争抢资源导致超时。可通过 `FRONTEND_PRE_PUSH_TEST_WORKERS` 调整并发数；该设置不改变测试范围或超时限制。
+本地 pre-push 保留前端和 Wework 的静态检查，以及 Executor 的 cargo fmt 检查。单元测试只运行本次改动的 Wework 渲染层测试文件和与改动源码同名的相邻测试文件。前端、chat-core、Electron、DSH、Wework 脚本和 Executor 的完整单测以及 Executor Clippy 由 CI 按变更范围执行。
 
 ## 概述
 

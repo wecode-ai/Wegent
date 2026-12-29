@@ -33,4 +33,19 @@ export {
 } from '../../wework-mobile/src/domain/followUpQueue.ts'
 export { RuntimeTaskLifecycleProjection } from '../../wework-mobile/src/domain/runtimeTaskLifecycle.ts'
 export { remoteMessages } from '../../wework-mobile/src/services/remoteMessages.ts'
+export { readMobileSubagentTranscript } from '../../wework-mobile/src/services/mobileSubagentTranscript.ts'
 export { hydrateRuntimeTranscript } from '../../wework-mobile/src/domain/runtimeTranscriptHydration.ts'
+export {
+  browseProjectDirectory,
+  localAttachmentPath,
+  readRecordedAttachment,
+  copyWorkspaceFileChunks,
+} from '../../wework-mobile/src/services/mobileRemoteFiles.ts'
+export { listSkills, toggleSkill } from '../../wework-mobile/src/services/phoneSkillInventory.ts'
+export { parseServers } from '../../wework-mobile/src/services/phoneMcp.ts'
+export { createConfigClient } from '../src/providers/codex/configClient.ts'
+export { createCustomMcp } from '../src/providers/codex/mcpService.ts'
+export {
+  readShellEnvironment,
+  writeShellEnvironment,
+} from '../src/providers/codex/shellEnvironment.ts'

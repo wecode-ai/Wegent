@@ -597,6 +597,10 @@ async fn reassignment_during_launch_wait_invalidates_the_verified_issue() {
     *handler.backend_connection.lock().unwrap() = Some(connection);
     let turn = bound_specialist(&handler, &store);
     handler.verify_saved_issue_role_launch(&turn).await.unwrap();
+    handler
+        .verify_saved_issue_role_for_ci("test")
+        .await
+        .unwrap();
     let gate = handler.task_send_gate("test");
     let guard = gate.lock().await;
     let slots = handler.restore_startup_semaphore.available_permits();
@@ -623,6 +627,11 @@ async fn reassignment_during_launch_wait_invalidates_the_verified_issue() {
     assert_eq!(error.code, "permission_denied");
     assert_eq!(error.message, "Issue is no longer assigned to you");
     assert_eq!(handler.restore_startup_semaphore.available_permits(), slots);
+
+    assert!(handler
+        .verify_saved_issue_role_for_ci("test")
+        .await
+        .is_err());
 
     // The owner can still use the exact bound task after reassignment and intake pause.
     settings["roles"][0]["collaboration"]["policy"]["automatic"] = json!(false);

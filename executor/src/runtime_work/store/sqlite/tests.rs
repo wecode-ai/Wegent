@@ -256,7 +256,7 @@ fn peers_apply_turn_rows_without_reading_retained_history() {
     .unwrap();
     append("later", "After another turn").unwrap();
     owner
-        .try_update_task("task", |task| {
+        .try_update_task_with_transcript("task", |task| {
             let messages = task.runtime_handle["messages"].as_array_mut().unwrap();
             messages[0]["content"] = serde_json::json!("Revised turn");
             messages.truncate(1);
@@ -379,7 +379,10 @@ fn imports_the_old_file_then_commits_task_and_turn_rows_atomically() {
         revision: None,
         presentation: None,
         clear_messages: false,
+        allow_duplicate_message: false,
+        fallback_local_execution: None,
         role_receipt: None,
+        removed_workspaces: &[],
         terminal_status,
         changed: true,
     };
@@ -801,7 +804,10 @@ fn visible_transcript_positions_survive_revision_rollback_and_backfill() {
         revision,
         presentation: None,
         clear_messages: false,
+        allow_duplicate_message: false,
+        fallback_local_execution: None,
         role_receipt: None,
+        removed_workspaces: &[],
         terminal_status: Some(PortableTurnStatus::Completed),
         changed: true,
     };

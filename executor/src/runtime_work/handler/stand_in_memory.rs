@@ -182,7 +182,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         request: &mut ExecutionRequest,
     ) -> Result<(), String> {
-        self.refresh_stand_in_context_with_delivery(request, None)
+        self.refresh_stand_in_context_with_delivery(request, None, false)
             .map(|_| ())
     }
 
@@ -191,8 +191,13 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         resumed: bool,
         request: &mut ExecutionRequest,
+        inherit_local_grant: bool,
     ) -> Result<Option<Value>, String> {
-        self.refresh_stand_in_context_with_delivery(request, Some((local_task_id, resumed)))
+        self.refresh_stand_in_context_with_delivery(
+            request,
+            Some((local_task_id, resumed)),
+            inherit_local_grant,
+        )
     }
 
     pub(super) fn record_stand_in_delivered_policy(&self, local_task_id: &str, policy: &Value) {
@@ -207,7 +212,9 @@ impl RuntimeWorkRpcHandler {
         &self,
         request: &mut ExecutionRequest,
         delivery: Option<(&str, bool)>,
+        inherit_local_grant: bool,
     ) -> Result<Option<Value>, String> {
+        request.issue_review_responsibilities = None;
         request.extra.remove("standInDeliveryContext");
         request.extra.remove("standInTurnWitness");
         if let Some(additional) = request
@@ -242,8 +249,8 @@ impl RuntimeWorkRpcHandler {
         let role_id = origin["standInId"].as_str().filter(|id| *id != "@primary");
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(|error| error.to_string())?;
-        let settings = store
-            .configured_personal_stand_in(user, &self.device_id)
+        let (settings, persisted) = store
+            .configured_personal_stand_in_snapshot(user, &self.device_id)
             .map_err(|error| error.to_string())?;
         let role = if let Some(id) = role_id {
             settings["roles"]
@@ -278,11 +285,19 @@ impl RuntimeWorkRpcHandler {
             .as_str()
             .or_else(|| settings["executionDeviceId"].as_str())
             .unwrap_or(&self.device_id);
-        if origin["type"] != "issue_dispatch" {
-            request.stand_in_command_approval =
-                crate::protocol::StandInTaskPermissions::from_role(role).command_approval;
-        }
         let runs_here = self.stand_in_device_runs_here(role_device);
+        if origin["type"] != "issue_dispatch" {
+            if inherit_local_grant && user == 0 {
+                request.stand_in_task_permissions =
+                    super::stand_in_role_grant::local_role_grant(role, persisted, runs_here);
+                request.stand_in_command_approval = request
+                    .stand_in_task_permissions
+                    .and_then(|grant| grant.command_approval);
+            } else {
+                request.stand_in_command_approval =
+                    crate::protocol::StandInTaskPermissions::from_role(role).command_approval;
+            }
+        }
         let memories = store
             .recall_stand_in_memories(
                 user,
@@ -298,6 +313,12 @@ impl RuntimeWorkRpcHandler {
         let memories = bounded_memories(memories);
         let forgetting_policy = crate::task_runtime::memory_policy::STAND_IN_FORGETTING_POLICY;
         let prompt = role["prompt"].as_str().unwrap_or_default();
+        let review_identity = (origin["type"] == "issue_dispatch"
+            && role["enabled"] == true
+            && runs_here
+            && !prompt.trim().is_empty()
+            && !request.extra.contains_key("standInDelegation"))
+        .then(|| super::stand_in_task_permissions::issue_conversation_identity(origin));
         let preferences = if source.is_none() {
             settings["primary"]["preferences"]
                 .as_str()
@@ -398,12 +419,25 @@ impl RuntimeWorkRpcHandler {
         }));
         let delivered_policy = if let Some((local_task_id, resumed)) = delivery {
             let current = stand_in_policy_fingerprint(prompt, preferences, ask_before_act);
-            let previous = self
+            let (previous, bound) = self
                 .store
-                .read_task(local_task_id, |link| {
-                    link.runtime_handle.get("standInDeliveredPolicy").cloned()
+                .read_task_with_conversation_bindings(local_task_id, |link, bindings, _| {
+                    let bound = review_identity.as_ref().is_some_and(|identity| {
+                        bindings.get(identity).map(String::as_str) == Some(local_task_id)
+                            && self.owned_issue_origin(link).is_some_and(|saved| {
+                                super::stand_in_task_permissions::issue_conversation_identity(saved)
+                                    == *identity
+                            })
+                    });
+                    (
+                        link.runtime_handle.get("standInDeliveredPolicy").cloned(),
+                        bound,
+                    )
                 })
-                .flatten();
+                .unwrap_or_default();
+            if tools_enabled && bound {
+                request.issue_review_responsibilities = Some(prompt.to_owned());
+            }
             if resumed && previous.as_ref() != Some(&current) {
                 additional.insert(
                     "wework.stand-in.policy-update".into(),
@@ -875,6 +909,56 @@ mod tests {
     }
 
     #[test]
+    fn issue_review_scope_requires_current_binding_and_refreshes_on_resume() {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        settings["roles"] = json!([crate::test_env::stand_in_role("mac")]);
+        settings["roles"][0]["enabled"] = json!(true);
+        settings["roles"][0]["prompt"] = json!("Review changes");
+        let mut saved = store.save_personal_stand_in(7, "mac", settings).unwrap();
+
+        let origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,
+            "deviceId":"mac","userId":7,"standInId":"default","projectStore":"cloud",
+            "cloudProjectId":"p","loopItemId":"issue"});
+        let identity =
+            super::super::stand_in_task_permissions::issue_conversation_identity(&origin);
+        let mut task = RuntimeTaskLink::new_pending("issue-chat".into(), "".into(), "Issue".into());
+        task.runtime_handle = json!({"origin":origin,"executionRequest":{"user_id":7}});
+        handler.store.upsert_task(task);
+        let mut request: ExecutionRequest =
+            serde_json::from_value(json!({"origin":origin})).unwrap();
+        let refresh = |request: &mut ExecutionRequest, resumed| {
+            handler
+                .refresh_stand_in_context_for_turn("issue-chat", resumed, request, false)
+                .unwrap();
+            request.issue_review_responsibilities.clone()
+        };
+        assert_eq!(refresh(&mut request, false), None);
+        handler
+            .store
+            .bind_issue_conversation(&identity, "issue-chat")
+            .unwrap();
+        assert_eq!(
+            refresh(&mut request, false).as_deref(),
+            Some("Review changes")
+        );
+        request.extra.get_mut("origin").unwrap()["loopItemId"] = json!("other");
+        assert_eq!(refresh(&mut request, true), None);
+        request.extra.insert("origin".into(), origin);
+        assert_eq!(
+            refresh(&mut request, true).as_deref(),
+            Some("Review changes")
+        );
+        saved["roles"][0]["prompt"] = json!("");
+        store.save_personal_stand_in(7, "mac", saved).unwrap();
+        assert_eq!(refresh(&mut request, true), None);
+    }
+
+    #[test]
     fn sending_turn_uses_its_role_prompt_and_clears_attribution_when_learning_stops() {
         use sha2::{Digest, Sha256};
         let root = tempfile::tempdir().unwrap();
@@ -1069,7 +1153,7 @@ mod tests {
 
         // First turn returns baseline fingerprint without redundant policy-update entry.
         let initial_policy = handler
-            .refresh_stand_in_context_for_turn(&task_id, false, &mut request)
+            .refresh_stand_in_context_for_turn(&task_id, false, &mut request, false)
             .unwrap()
             .expect("initial turn should return a policy fingerprint");
         assert!(
@@ -1081,7 +1165,7 @@ mod tests {
 
         // Unchanged resumed turn stays quiet.
         let unchanged_policy = handler
-            .refresh_stand_in_context_for_turn(&task_id, true, &mut request)
+            .refresh_stand_in_context_for_turn(&task_id, true, &mut request, false)
             .unwrap()
             .expect("resumed turn should return a policy fingerprint");
         assert!(
@@ -1098,7 +1182,7 @@ mod tests {
         request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(false);
 
         let updated_policy = handler
-            .refresh_stand_in_context_for_turn(&task_id, true, &mut request)
+            .refresh_stand_in_context_for_turn(&task_id, true, &mut request, false)
             .unwrap()
             .expect("updated resumed turn should return a policy fingerprint");
         let transport = crate::agents::turn_context_for_test(&request);
@@ -1111,7 +1195,7 @@ mod tests {
         // If the turn fails before starting (so delivered policy is not recorded),
         // the next retry must still deliver the inline policy update.
         handler
-            .refresh_stand_in_context_for_turn(&task_id, true, &mut request)
+            .refresh_stand_in_context_for_turn(&task_id, true, &mut request, false)
             .unwrap();
         let retried = crate::agents::turn_context_for_test(&request);
         assert!(
@@ -1125,7 +1209,7 @@ mod tests {
         // Once the turn actually starts and records delivery, a subsequent unchanged turn clears it.
         handler.record_stand_in_delivered_policy(&task_id, &updated_policy);
         handler
-            .refresh_stand_in_context_for_turn(&task_id, true, &mut request)
+            .refresh_stand_in_context_for_turn(&task_id, true, &mut request, false)
             .unwrap();
         assert!(
             crate::agents::turn_context_for_test(&request)["additionalContext"]

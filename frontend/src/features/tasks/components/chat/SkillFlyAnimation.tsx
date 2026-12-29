@@ -4,7 +4,7 @@
 
 'use client'
 
-import React, { useEffect, useState, useCallback, useRef } from 'react'
+import React, { useEffect, useState, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { Zap } from 'lucide-react'
 
@@ -198,44 +198,4 @@ function FlyingSkillElement({ skill }: FlyingSkillElementProps) {
       </div>
     </div>
   )
-}
-
-/**
- * Hook to manage skill fly animation state
- */
-export function useSkillFlyAnimation() {
-  const [animationState, setAnimationState] = useState<{
-    skillName: string | null
-    startPosition: { x: number; y: number } | null
-    endPosition: { x: number; y: number } | null
-  }>({
-    skillName: null,
-    startPosition: null,
-    endPosition: null,
-  })
-
-  const triggerAnimation = useCallback(
-    (skillName: string, startPos: { x: number; y: number }, endPos: { x: number; y: number }) => {
-      setAnimationState({
-        skillName,
-        startPosition: startPos,
-        endPosition: endPos,
-      })
-    },
-    []
-  )
-
-  const clearAnimation = useCallback(() => {
-    setAnimationState({
-      skillName: null,
-      startPosition: null,
-      endPosition: null,
-    })
-  }, [])
-
-  return {
-    animationState,
-    triggerAnimation,
-    clearAnimation,
-  }
 }

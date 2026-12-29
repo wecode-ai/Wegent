@@ -65,11 +65,10 @@ export function supportedInput(prop) {
 // Credentials are single-line values supplied directly to an action. Neither
 // multiline signing keys nor an intermediate token exchange are supported.
 export function customAuthIssue(fields) {
-  if (
-    fields.some(
-      ({ key, label }) => /private[-_ ]?key/i.test(key) || /private[-_ ]?key/i.test(label)
-    )
-  )
+  // Service account JSON keys embed a signing key and need an additional
+  // token exchange even when the form describes them as a single secret.
+  const signingKey = /private[-_ ]?key|service[-_ ]?account[-_ ]?(?:json[-_ ]?)?key/i
+  if (fields.some(({ key, label }) => signingKey.test(key) || signingKey.test(label)))
     return 'Private-key authentication is unsupported. Use a direct credential.'
   if (!fields.some(field => field.secret)) return 'No supported secret field'
 }
@@ -210,6 +209,36 @@ export function validateRelease({ bundleSha256, info, policy }) {
       assert.ok(names(fields) && fields.length, 'Select output fields for ' + tool.name)
     }
   }
+}
+
+function pointer(value) {
+  return (
+    typeof value === 'string' &&
+    value.length <= 128 &&
+    value.startsWith('/') &&
+    value.slice(1).split('/').every(identifier)
+  )
+}
+
+// A change detector may use only a projected output of a reviewed action.
+// No npm metadata or client input can grant access or select an event source.
+export function toolsWithChanges(tools, changes = {}, outputs) {
+  assert.ok(record(changes))
+  const selected = new Set(tools.map(tool => tool.name))
+  for (const [name, change] of Object.entries(changes)) {
+    assert.ok(selected.has(name) && record(change) && pointer(change.path), 'Invalid observation')
+    assert.ok(Object.keys(change).every(key => ['path', 'id', 'version'].includes(key)))
+    assert.ok(outputs[name]?.includes(change.path.split('/')[1]), 'Unselected observation field')
+    if (change.id !== undefined || change.version !== undefined) {
+      assert.ok(pointer(change.id) && (change.version === undefined || pointer(change.version)))
+    }
+  }
+  return tools.map(({ name, displayName, description }) => ({
+    name,
+    ...(displayName ? { title: displayName } : {}),
+    description: description ?? '',
+    ...(Object.hasOwn(changes, name) ? { change: changes[name] } : {}),
+  }))
 }
 
 export function releaseSummary(digest, info) {

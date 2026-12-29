@@ -3,11 +3,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Cancel the previous turn before dispatching a bound subscription.
-use super::{AppState, model};
+use super::model;
+use crate::task_store::TaskStore;
 use anyhow::{Context, Result};
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlRow, MysqlTransaction};
 use brz_redis::Redis;
+use brz_redis::RedisService;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_task_store::{
     projection::task_column,
@@ -21,11 +25,16 @@ fn sql_time(now: chrono::DateTime<chrono::Local>) -> String {
     model::iso(now.naive_local()).replace('T', " ")
 }
 
-async fn cancel_executor(app: &AppState, task: i64, user: i64, running: MysqlRow) -> Result<()> {
+async fn cancel_executor(
+    optional_redis: Option<&RedisService>,
+    task: i64,
+    user: i64,
+    running: MysqlRow,
+) -> Result<()> {
     let subtask = running.get_at::<i64>(0)?;
     let executor = running.get_at::<Option<String>>(8)?.unwrap_or_default();
     if let Some(device) = executor.strip_prefix("device-") {
-        if let Some(redis) = app.redis.as_ref() {
+        if let Some(redis) = optional_redis {
             let event = crate::socketio_emit::device_execution_message(
                 "task:cancel",
                 &json!({"task_id": task, "subtask_id": subtask}),
@@ -37,7 +46,7 @@ async fn cancel_executor(app: &AppState, task: i64, user: i64, running: MysqlRow
             }
         }
     } else {
-        wegent_execution_runtime::stream_state::cancel_stream(app.redis.as_ref(), subtask).await;
+        wegent_execution_runtime::stream_state::cancel_stream(optional_redis, subtask).await;
     }
     Ok(())
 }
@@ -72,12 +81,17 @@ async fn task_update(table: &str, task: i64, mut value: Value) -> Result<Option<
     )))
 }
 
-pub(crate) async fn cancel_task(app: &AppState, task: i64, user: i64) -> Result<bool> {
+pub(crate) async fn cancel_task(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
+    task: i64,
+    user: i64,
+) -> Result<bool> {
     // A legacy task can have migrated to its owner's shard while its subtasks
     // remain in the base table. Resolve the pair independently of the caller.
-    let tables = app.task_store.message_edit_tables(task).await?;
-    let Some(row): Option<MysqlRow> = app
-        .mysql
+    let tables = task_store.message_edit_tables(task).await?;
+    let Some(row): Option<MysqlRow> = mysql
         .fetch_optional(
             active_task_projection_statement(&tables.tasks).replace('?', &task.to_string()),
             (),
@@ -92,7 +106,7 @@ pub(crate) async fn cancel_task(app: &AppState, task: i64, user: i64) -> Result<
     let value = task_column::<Json<Value>>(&row, "json")
         .context("Task has no CRD")?
         .0;
-    let subtask_table = app.task_store.cleanup_subtask_table(task);
+    let subtask_table = task_store.cleanup_subtask_table(task);
     let table = subtask_table.as_str();
     let filter = format!("{table}.task_id = {task} AND {table}.status IN ('PENDING', 'RUNNING')");
     let select = format!(
@@ -107,24 +121,23 @@ pub(crate) async fn cancel_task(app: &AppState, task: i64, user: i64) -> Result<
             let sql = owner_matches_task_id_labeled_statement(&tables.tasks)
                 .replacen('?', &task.to_string(), 1)
                 .replacen('?', &user.to_string(), 1);
-            let owner: Option<MysqlRow> = app.mysql.fetch_optional(sql, ()).await?;
+            let owner: Option<MysqlRow> = mysql.fetch_optional(sql, ()).await?;
             if owner.is_none() {
                 return Ok(false);
             }
             String::new()
         }
     };
-    if let Some(running) = app
-        .mysql
+    if let Some(running) = mysql
         .fetch_optional(format!("{select}{ownership} \n LIMIT 1"), ())
         .await?
     {
-        cancel_executor(app, task, user, running).await?;
+        cancel_executor(redis, task, user, running).await?;
     }
     let update = task_update(&tables.tasks, task, value).await?;
     let completed = sql_time(chrono::Local::now());
     let updated = sql_time(chrono::Local::now());
-    app.mysql.with_transaction(async |tx| {
+    mysql.with_transaction(async |tx| {
         // The store collects previous failures for metrics, then synchronizes
         // affected identities before flushing the pending Task document.
         let _: Vec<MysqlRow> = tx.fetch_all(format!("{select} AND {table}.`role` = 'ASSISTANT' AND {table}.status = 'FAILED'"),()).await?;

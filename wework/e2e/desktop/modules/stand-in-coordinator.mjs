@@ -1,3 +1,4 @@
+import { selectDesktopView } from './workbench-navigation.mjs'
 import { returnFromProjectTeams } from './collaboration-project-navigation.mjs'
 import { openStandInSettings } from './stand-in-profile-navigation.mjs'
 import { verifyStandInScheduleActivity } from './stand-in-schedule-activity.mjs'
@@ -352,7 +353,11 @@ export function createStandInCoordinatorVerification({
       await control.command('waitFor', 'html[data-theme="light"]')
       await rpc('runtime.automations.delete', { automationId: schedule.id })
 
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await control.command('clickWhenEnabled', '[data-testid="settings-back-button"]', {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await selectDesktopView(control, 'board', uiTimeoutMs)
       await createLocalCollaborationProject(control, CONTENT, PROJECT)
       const projects = await rpc('projects.list', {})
       const project = projects.find(row => row.name === PROJECT)

@@ -8,6 +8,7 @@ fn task() -> ComposerCatalogScope {
         project_plugin_ids: vec!["project-tool@local".to_owned()],
         runtime: Some("codex".to_owned()),
         native_commands: Vec::new(),
+        plugins_only: false,
     }
 }
 
@@ -419,4 +420,29 @@ async fn composer_plugin_image_rejects_invalid_and_unregistered_paths() {
         .await
         .unwrap_err();
     assert_eq!(denied.code, "plugin_image_read_failed");
+}
+
+#[tokio::test]
+async fn composer_catalog_plugin_projection_does_not_require_skills() {
+    let scope = workspace_catalog_scope(&json!({
+        "scope":"workspace", "runtime":"codex", "pluginsOnly":true
+    }))
+    .unwrap();
+    let store = json!({"storePath":"/store","plugins":[{"name":"managed"}]});
+    let snapshot = read_catalog_snapshot(
+        &scope,
+        false,
+        |method, _| {
+            assert_eq!(method, "config/read");
+            ready(Ok(json!({"config":{}})))
+        },
+        ready(Ok(store.clone())),
+        Path::new("/unused-composer-test-home"),
+        TEST_INSTALLED_TIMEOUT,
+    )
+    .await
+    .unwrap();
+    assert_eq!(snapshot["store"], store);
+    assert_eq!(snapshot["skills"], json!([]));
+    assert_eq!(snapshot["marketplaces"], json!([]));
 }

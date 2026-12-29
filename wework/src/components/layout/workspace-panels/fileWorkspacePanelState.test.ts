@@ -268,3 +268,17 @@ it('never restores edits of a different file whose POSIX name contains a backsla
     content: 'mine',
   })
 })
+
+it('navigates within the loaded Markdown revision without rereading a changed file', async () => {
+  const disk = createDisk('guide.md', '## 功能演示')
+  const { state, leave } = await openEditor(disk)
+  disk.changeElsewhere('different revision')
+  state.openFilePath(disk.path, { fragment: '功能演示' })
+  await vi.runAllTimersAsync()
+  expect(state.getSnapshot()).toMatchObject({
+    preview: { content: '## 功能演示' },
+    previewTarget: { filePath: disk.path, fragment: '功能演示' },
+    previewLoading: false,
+  })
+  leave()
+})

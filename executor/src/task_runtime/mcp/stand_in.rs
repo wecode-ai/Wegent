@@ -371,6 +371,7 @@ pub(crate) fn stand_in_mcp_client_config(
         .get("runtime_command_id")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    context.assistant_connectors = stand_in_connectors::Access::bind(&context);
     let origin = &request.extra["origin"];
     context.stand_in_model_catalog = super::stand_in_tasks::supports_model_catalog(origin)
         && context.stand_in_caller_command.is_some();
@@ -499,6 +500,9 @@ pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
         return access.tools();
     }
     let mut tools = scoped_tools(context);
+    if context.assistant_connectors.is_some() {
+        tools.extend(stand_in_connectors::tools());
+    }
     if context.stand_in_model_catalog {
         tools.push(super::stand_in_tasks::model_catalog_tool());
     }
@@ -721,6 +725,9 @@ pub(super) async fn call(
     };
     if identity.is_project_inquiry() && !StandInMcpIdentity::permits_project_inquiry(name) {
         return text_result("Outside project inquiry scope".into(), true);
+    }
+    if stand_in_connectors::handles(name) {
+        return stand_in_connectors::call(context, name, arguments).await;
     }
     if let Some(ScheduledRead::PersonalReview(access)) = &context.stand_in_scheduled_read {
         return match access
@@ -1213,6 +1220,14 @@ async fn reply_to_work(
                 "Email sending requires current source authorization; new recipients require native user confirmation".into(),
             );
         }
+        if !identity.ask_before_act
+            && (message["replyAddressVerified"] == false
+                || (!is_generic_email && message["replyAddressVerified"] != true))
+        {
+            return Err(
+                "email_confirmation_required: Reply address is not verified; native user confirmation is required".into(),
+            );
+        }
 
         let admit_store_path = store.path().to_path_buf();
         let admit_user = identity.user;
@@ -1305,7 +1320,8 @@ async fn reply_to_work(
                 reply: arguments["reply"].as_bool().unwrap_or(true),
             });
             match outbox
-                .reserve_sending(&outbox_key)
+                .reserve_sending_async(outbox_key.clone())
+                .await
                 .map_err(|e| format!("{}: {}", e.code, e.message))?
             {
                 OutboxReservation::DuplicateSent(entry) => Ok(json!({
@@ -1334,14 +1350,19 @@ async fn reply_to_work(
                                 );
                             };
                             outbox
-                                .commit_sent(&outbox_key, sent_id, res["inReplyTo"].as_str())
+                                .commit_sent_async(
+                                    outbox_key.clone(),
+                                    sent_id.to_owned(),
+                                    res["inReplyTo"].as_str().map(str::to_owned),
+                                )
+                                .await
                                 .map_err(|e| format!("{}: {}", e.code, e.message))?;
                             Ok(res)
                         }
                         Ok(_) => Err(
                             "email_send_unknown: Email action completed with an unrecognized status; do not retry automatically".into(),
                         ),
-                        Err(err) => Err(handle_email_send_error(&outbox, &outbox_key, err)),
+                        Err(err) => Err(handle_email_send_error(&outbox, &outbox_key, err).await),
                     }
                 }
             }
@@ -1469,13 +1490,13 @@ async fn reply_to_work(
     Ok(result)
 }
 
-fn handle_email_send_error(
+async fn handle_email_send_error(
     outbox: &crate::runtime_work::connection_action_lease::ActionOutbox,
     outbox_key: &str,
     err: crate::local::app_ipc::AppIpcError,
 ) -> String {
     if crate::runtime_work::connection_action_lease::is_pre_delivery_rejection(&err) {
-        if let Err(rollback_err) = outbox.rollback_sending(outbox_key) {
+        if let Err(rollback_err) = outbox.rollback_sending_async(outbox_key.to_owned()).await {
             crate::logging::log_executor_event(
                 "Stand-in email outbox rollback failed after pre-delivery rejection",
                 &[
@@ -1518,8 +1539,8 @@ mod tests {
         })
     }
 
-    #[test]
-    fn email_send_error_retains_outbox_on_replayed_token_and_reports_rollback_failure() {
+    #[tokio::test]
+    async fn email_send_error_retains_outbox_on_replayed_token_and_reports_rollback_failure() {
         let temp = tempfile::tempdir().unwrap();
         let outbox_dir = temp.path().join("action-outbox");
         let outbox = ActionOutbox::new(outbox_dir.clone());
@@ -1537,7 +1558,8 @@ mod tests {
                 "connection_action_token_replayed",
                 "Action token has already been used",
             ),
-        );
+        )
+        .await;
         assert!(replay_msg.starts_with("email_send_unknown:"));
         assert!(replay_msg.contains("connection_action_token_replayed"));
         assert_eq!(
@@ -1555,7 +1577,8 @@ mod tests {
             &outbox,
             &denied_key,
             AppIpcError::new("connection_action_denied", "Action token is missing"),
-        );
+        )
+        .await;
         assert_eq!(
             denied_msg,
             "connection_action_denied: Action token is missing"
@@ -1578,10 +1601,140 @@ mod tests {
             &outbox,
             &rollback_fail_key,
             AppIpcError::new("connection_action_denied", "Action token is missing"),
-        );
+        )
+        .await;
         assert!(rollback_msg.starts_with("connection_action_denied: Action token is missing"));
         assert!(rollback_msg.contains("outbox rollback failed:"));
         assert!(rollback_msg.contains("email_send_unknown"));
+    }
+
+    #[test]
+    fn reuse_work_rejects_continuous_reply_to_unverified_or_missing_flag_message() {
+        const CUSTOM_MAIL_PROVIDER: &str = "@example/custom-mail/inbox";
+
+        let _lock = crate::test_env::lock();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let manifest = json!({
+                "name": "@example/custom-mail",
+                "wework": {
+                    "connections": {
+                        "apiVersion": 1,
+                        "dependencies": {},
+                        "providers": [{
+                            "id": "inbox",
+                            "uses": [],
+                            "channel": "email",
+                            "actions": [{"id": "send_email", "resourceKinds": ["inbox"]}]
+                        }]
+                    }
+                }
+            });
+            crate::runtime_work::connection_host::set_managed_manifests(vec![manifest]);
+
+            let directory = tempfile::tempdir().unwrap();
+            let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
+            let source = json!({
+                "providerId": CUSTOM_MAIL_PROVIDER,
+                "profile": "owner@example.com",
+                "kind": "inbox",
+                "id": "INBOX",
+                "name": "owner@example.com",
+                "policy": {"automatic": true, "askBeforeAct": false}
+            });
+            let mut settings = store.personal_stand_in(7, "mac").unwrap();
+            settings["roles"] = json!([crate::test_env::stand_in_role("mac")]);
+            settings["roles"][0]["enabled"] = json!(true);
+            settings["roles"][0]["connections"] = json!([source.clone()]);
+            store.save_personal_stand_in(7, "mac", settings).unwrap();
+            store
+                .ensure_coordinated_work(7, "default", "reuse-work", &source, "Thread")
+                .unwrap();
+            let (_, m1_unverified) = store
+                .ingest_stand_in_message_with_record(
+                    7,
+                    "default",
+                    &source,
+                    &json!({
+                        "id": "INBOX:101",
+                        "replyAddressVerified": false,
+                        "text": "Unverified first message",
+                        "at": "2026-01-01T00:00:00Z"
+                    }),
+                    Some("reuse-work"),
+                )
+                .unwrap();
+            let (_, m1_missing) = store
+                .ingest_stand_in_message_with_record(
+                    7,
+                    "default",
+                    &source,
+                    &json!({
+                        "id": "INBOX:102",
+                        "text": "Legacy message missing replyAddressVerified",
+                        "at": "2026-01-01T00:01:00Z"
+                    }),
+                    Some("reuse-work"),
+                )
+                .unwrap();
+            let (_, _m2_verified) = store
+                .ingest_stand_in_message_with_record(
+                    7,
+                    "default",
+                    &source,
+                    &json!({
+                        "id": "INBOX:103",
+                        "replyAddressVerified": true,
+                        "text": "Verified second message",
+                        "at": "2026-01-01T00:02:00Z"
+                    }),
+                    Some("reuse-work"),
+                )
+                .unwrap();
+
+            let runtime = TaskRuntime::new(store).unwrap();
+            let identity = StandInMcpIdentity {
+                task_id: "reuse-work".into(),
+                user: 7,
+                device: "mac".into(),
+                role: Some("default".into()),
+                work: Some("reuse-work".into()),
+                ask_before_act: false,
+                coordinator_batch: None,
+                project: None,
+                review: false,
+                memory_review: false,
+                readonly_worker: false,
+            };
+
+            for record in [&m1_unverified, &m1_missing] {
+                let err = reply_to_work(
+                    &runtime,
+                    &identity,
+                    &json!({
+                        "messageId": record["recordId"],
+                        "from": "owner@example.com",
+                        "to": "sender@example.com",
+                        "subject": "Re: Thread",
+                        "text": "Auto reply",
+                        "reply": true
+                    }),
+                    true,
+                    None,
+                )
+                .await
+                .unwrap_err();
+                assert!(
+                    err.starts_with("email_confirmation_required:"),
+                    "expected email_confirmation_required, got: {err}"
+                );
+            }
+
+            crate::runtime_work::connection_host::clear_account_manifests();
+        });
     }
 }
 

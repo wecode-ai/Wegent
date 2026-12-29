@@ -1,4 +1,4 @@
-import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
+import { isDefaultWorkItemProject, type CloudLoopItem, type CloudProject } from '@/api/deliveries'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
 import { projectKey, type ProjectSpaceApi } from '@/features/todo/projectSpaceSelection'
@@ -124,9 +124,13 @@ function WorkItemComposerGuideContent({
         ? `${taskCount} 个任务${otherTaskCount ? `，还有 ${otherTaskCount} 个` : ''}`
         : null
 
+  const boardLabel =
+    project?.name && !isDefaultWorkItemProject(project)
+      ? project.name
+      : t('workbench.default_work_item_board', '我的任务')
   const title = resolvedItem
     ? `${resolvedItem.title}${taskSummary ? ` · ${taskSummary}` : ''}`
-    : (project?.name ?? t('workbench.default_work_item_board', '我的任务'))
+    : boardLabel
 
   const projectMenu = menuOpen ? (
     <ProjectSpacePickerMenu
@@ -284,7 +288,7 @@ function WorkItemComposerGuideContent({
         aria-hidden="true"
       />
       <span className={toolbar ? 'min-w-0 truncate' : 'min-w-0 truncate font-medium'}>
-        {project?.name ?? t('workbench.default_work_item_board', '我的任务')}
+        {boardLabel}
       </span>
       {canChangeProject ? (
         <ChevronDown
@@ -305,7 +309,6 @@ function WorkItemComposerGuideContent({
   }
 
   if (toolbar && canChangeProject) {
-    const boardLabel = project?.name ?? t('workbench.default_work_item_board', '我的任务')
     return (
       <div className="relative min-w-0 max-w-[10rem] shrink-0">
         <Tooltip label={boardLabel} disabled={open} onlyWhenTruncated>

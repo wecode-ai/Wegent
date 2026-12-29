@@ -16,7 +16,14 @@
 //!
 //! Mention delivery and durable stand-in wakeups share the comment transaction.
 
+use crate::background_jobs::robot::QueueContext;
+use crate::config::AuthConfig;
+use crate::socketio_rpc::SocketIoRpc;
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::sync::Arc;
+use wegent_project_notifications::IssueImRecipientResolver;
 
 use brz_socket_io::{ClientError, Reply};
 use serde_json::{Map, Value, json};
@@ -30,13 +37,12 @@ use super::project_chat_messages::{
 };
 use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectAccess, has_permission};
 use crate::loop_item_pages::PageIssue;
-use crate::loop_tasks::{assignment_repository, assignments, loop_repository::LoopItemRepository};
+use crate::loop_tasks::{assignment_repository, loop_repository::LoopItemRepository};
 use crate::socketio::device_lifecycle::publish_room_event;
 use crate::socketio::device_runtime_event::{
     PROJECT_CHAT_CREATED_EVENT, RUNTIME_NAMESPACE, project_chat_room,
 };
 use crate::socketio::runtime::SocketRuntime;
-use crate::state::AppState;
 
 #[path = "project_chat_reply.rs"]
 mod reply;
@@ -102,7 +108,9 @@ impl ScopeError {
 
 /// Authorize the project and, for a task thread, the issue in that same project.
 pub(super) async fn require_scope(
-    state: &AppState,
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    attachment_http: &brz_http::Client,
     user_id: i64,
     project_id: &str,
     task_id: Option<&str>,
@@ -111,7 +119,7 @@ pub(super) async fn require_scope(
     let project_id = project_id
         .parse::<i64>()
         .map_err(|_| ScopeError::Invalid("project_id: Input should be a valid integer".into()))?;
-    let access = BoardSnapshotRepository::new(&state.mysql)
+    let access = BoardSnapshotRepository::new(mysql)
         .require_cloud_project_role(project_id, user_id as i32)
         .await
         .map_err(|error| {
@@ -127,7 +135,7 @@ pub(super) async fn require_scope(
         let missing = || ScopeError::NotFound("Project task not found");
         if matches!(access.project.task_provider().as_str(), "github" | "gitlab") {
             let missing_issue = || ScopeError::NotFound("TODO not found");
-            let issue_project = LoopItemRepository::new(&state.mysql)
+            let issue_project = LoopItemRepository::new(mysql)
                 .find_external_project(task_id)
                 .await
                 .map_err(|_| missing_issue())?
@@ -136,22 +144,36 @@ pub(super) async fn require_scope(
                 return Err(missing());
             }
             external_issue = Some(
-                assignments::require_provider_issue_view(state, &access, task_id, user_id as i32)
-                    .await
-                    .map_err(|_| missing_issue())?,
+                wegent_project_participation::issue_access::require_provider_issue_view(
+                    wegent_project_coordination::project_issues::IssueStore {
+                        mysql,
+                        credential_key: &auth_config.jwt_key,
+                    },
+                    attachment_http,
+                    &access,
+                    task_id,
+                    user_id as i32,
+                )
+                .await
+                .map_err(|_| missing_issue())?,
             );
         } else {
-            if !project_task_exists(state, &access.project.id, task_id).await {
+            if !project_task_exists(mysql, &access.project.id, task_id).await {
                 return Err(missing());
             }
-            let item = assignment_repository::loop_item_access(&state.mysql, task_id)
+            let item = assignment_repository::loop_item_access(mysql, task_id)
                 .await
                 .map_err(|_| missing())?
                 .filter(|item| item.cloud_project_id == access.project.id)
                 .ok_or_else(missing)?;
-            if !assignments::can_view_item(state, &access, &item, user_id as i32)
-                .await
-                .map_err(|_| missing())?
+            if !wegent_project_participation::issue_access::can_view_item(
+                mysql,
+                &access,
+                &item,
+                user_id as i32,
+            )
+            .await
+            .map_err(|_| missing())?
             {
                 return Err(missing());
             }
@@ -165,18 +187,30 @@ pub(super) async fn require_scope(
 
 /// Explicit invitations authorize only this Issue's public discussion.
 async fn require_comment_scope(
-    state: &AppState,
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    attachment_http: &brz_http::Client,
     user_id: i64,
     project_id: &str,
     task_id: Option<&str>,
     developer: bool,
 ) -> Result<(ProjectAccess, Option<PageIssue>), ScopeError> {
-    let failure = match require_scope(state, user_id, project_id, task_id, false).await {
+    let failure = match require_scope(
+        mysql,
+        auth_config,
+        attachment_http,
+        user_id,
+        project_id,
+        task_id,
+        false,
+    )
+    .await
+    {
         Ok((mut access, external_issue)) => {
             if let Some(issue_id) = task_id
                 && access.role == "Viewer"
                 && crate::loop_tasks::issue_invitation::permits_read(
-                    &state.mysql,
+                    mysql,
                     issue_id,
                     user_id as i32,
                 )
@@ -202,18 +236,18 @@ async fn require_comment_scope(
     let Some(task_id) = task_id else {
         return Err(failure);
     };
-    if !crate::loop_tasks::issue_invitation::permits_read(&state.mysql, task_id, user_id as i32)
+    if !crate::loop_tasks::issue_invitation::permits_read(mysql, task_id, user_id as i32)
         .await
         .map_err(|_| ScopeError::NotFound("Project task not found"))?
     {
         return Err(failure);
     }
-    let item = crate::loop_tasks::assignment_repository::loop_item_access(&state.mysql, task_id)
+    let item = crate::loop_tasks::assignment_repository::loop_item_access(mysql, task_id)
         .await
         .map_err(|_| ScopeError::NotFound("Project task not found"))?
         .filter(|item| item.cloud_project_id == project_id)
         .ok_or(ScopeError::NotFound("Project task not found"))?;
-    let project: Option<crate::board_snapshot::repository::ProjectRow> = state.mysql.fetch_optional(
+    let project: Option<crate::board_snapshot::repository::ProjectRow> = mysql.fetch_optional(
         format!("SELECT {} FROM loop_items WHERE loop_items.id = ? AND loop_items.resource_type = 'project'",
             crate::cloud_projects::LOOP_ITEMS_COLUMNS), (item.cloud_project_id.as_str(),)
     ).await.map_err(|_| ScopeError::NotFound("Project task not found"))?;
@@ -229,7 +263,9 @@ async fn require_comment_scope(
 
 /// `on_project_chat_subscribe`.
 pub(crate) async fn subscribe(
-    state: &AppState,
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    attachment_http: &brz_http::Client,
     runtime: &SocketRuntime,
     socket_id: &str,
     user_id: i64,
@@ -240,7 +276,9 @@ pub(crate) async fn subscribe(
         Err(message) => return Ok(Reply::payload(ack_error("INVALID_MESSAGE", &message))),
     };
     let (access, provider_issue) = match require_comment_scope(
-        state,
+        mysql,
+        auth_config,
+        attachment_http,
         user_id,
         &request.project_id,
         request.task_id.as_deref(),
@@ -288,7 +326,7 @@ pub(crate) async fn subscribe(
         }
     };
     let messages = match load_messages(
-        &state.mysql,
+        mysql,
         user_id,
         &request.project_id,
         request.task_id.as_deref(),
@@ -307,7 +345,9 @@ pub(crate) async fn subscribe(
         .and_then(Value::as_i64)
         .unwrap_or(request.after_sequence);
     let (final_access, final_issue) = match require_comment_scope(
-        state,
+        mysql,
+        auth_config,
+        attachment_http,
         user_id,
         &request.project_id,
         request.task_id.as_deref(),
@@ -377,8 +417,13 @@ pub(crate) async fn unsubscribe(data: Value) -> Result<Reply<Value>, ClientError
 }
 
 /// `on_project_chat_message_send`.
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(crate) async fn send(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    auth_config: &AuthConfig,
+    attachment_http: &brz_http::Client,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     runtime: &Arc<SocketRuntime>,
     user_id: i64,
     user_name: &str,
@@ -389,7 +434,9 @@ pub(crate) async fn send(
         Err(message) => return Ok(Reply::payload(ack_error("INVALID_MESSAGE", &message))),
     };
     let (access, _) = match require_comment_scope(
-        state,
+        mysql,
+        auth_config,
+        attachment_http,
         user_id,
         &request.project_id,
         request.task_id.as_deref(),
@@ -400,13 +447,25 @@ pub(crate) async fn send(
         Ok(scope) => scope,
         Err(scope) => return Ok(Reply::payload(scope.ack())),
     };
-    match send_message(state, user_id, user_name, &request, &access).await {
+    match send_message(
+        mysql,
+        redis,
+        auth_config,
+        attachment_http,
+        issue_im_recipient,
+        user_id,
+        user_name,
+        &request,
+        &access,
+    )
+    .await
+    {
         Ok((view, created)) => {
             if created {
-                emit_created(state, runtime, &view).await;
+                emit_created(redis, runtime, &view).await;
                 if let Some(item_id) = request.task_id.as_deref() {
                     super::project_chat_snapshot::publish_item_change(
-                        state, runtime, item_id, user_id,
+                        mysql, redis, runtime, item_id, user_id,
                     )
                     .await;
                 }
@@ -453,7 +512,10 @@ impl SendRequest {
 
 /// `on_project_chat_agent_start`.
 pub(crate) async fn agent_start(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    auth_config: &AuthConfig,
+    attachment_http: &brz_http::Client,
     runtime: &Arc<SocketRuntime>,
     user_id: i64,
     data: Value,
@@ -463,7 +525,9 @@ pub(crate) async fn agent_start(
         Err(message) => return Ok(Reply::payload(ack_error("INVALID_MESSAGE", &message))),
     };
     if let Err(scope) = require_scope(
-        state,
+        mysql,
+        auth_config,
+        attachment_http,
         user_id,
         &request.project_id,
         request.task_id.as_deref(),
@@ -473,9 +537,9 @@ pub(crate) async fn agent_start(
     {
         return Ok(Reply::payload(scope.ack()));
     }
-    match start_agent(state, user_id, &request).await {
+    match start_agent(mysql, user_id, &request).await {
         Ok(view) => {
-            emit_created(state, runtime, &view).await;
+            emit_created(redis, runtime, &view).await;
             Ok(Reply::payload(json!({"ok": true, "result": view})))
         }
         Err(ack) => Ok(Reply::payload(ack)),
@@ -516,16 +580,16 @@ impl AgentStartRequest {
 
 /// `start_agent_response`.
 async fn start_agent(
-    state: &AppState,
+    mysql: &MysqlService,
     user_id: i64,
     request: &AgentStartRequest,
 ) -> Result<Value, Value> {
-    let agent = load_agent(state, &request.agent_id).await?;
+    let agent = load_agent(mysql, &request.agent_id).await?;
     validate_agent(&agent, &request.project_id, user_id)?;
     let trigger = match &request.trigger_message_id {
         Some(trigger_id) => {
             let found = load_trigger(
-                state,
+                mysql,
                 &request.project_id,
                 request.task_id.as_deref(),
                 trigger_id,
@@ -541,12 +605,12 @@ async fn start_agent(
         }
         None => None,
     };
-    if let Some(existing) = existing_agent_response(state, request).await? {
+    if let Some(existing) = existing_agent_response(mysql, request).await? {
         if existing.status == "streaming" {
             let mut metadata = metadata_map(&existing);
             metadata.insert("run_status".into(), Value::String("running".into()));
             update_message(
-                state,
+                mysql,
                 &existing,
                 existing.message_type.as_str(),
                 None,
@@ -554,12 +618,12 @@ async fn start_agent(
                 Value::String("streaming".into()),
             )
             .await?;
-            let refreshed = load_message_by_id(state, existing.id)
+            let refreshed = load_message_by_id(mysql, existing.id)
                 .await?
                 .ok_or_else(|| ack_error("INVALID_MESSAGE", "message refresh lost the row"))?;
-            return message_view_with_actor(state, user_id, &refreshed).await;
+            return message_view_with_actor(mysql, user_id, &refreshed).await;
         }
-        return message_view_with_actor(state, user_id, &existing).await;
+        return message_view_with_actor(mysql, user_id, &existing).await;
     }
     let message_id = uuid4();
     let run_id = uuid4();
@@ -592,7 +656,7 @@ async fn start_agent(
         trigger_id,
     );
     let id = insert_message(
-        state,
+        mysql,
         &InsertMessage {
             message_id: &message_id,
             client_message_id: &message_id,
@@ -615,15 +679,18 @@ async fn start_agent(
         },
     )
     .await?;
-    let row = load_message_by_id(state, id)
+    let row = load_message_by_id(mysql, id)
         .await?
         .ok_or_else(|| ack_error("INVALID_MESSAGE", "message refresh lost the row"))?;
-    message_view_with_actor(state, user_id, &row).await
+    message_view_with_actor(mysql, user_id, &row).await
 }
 
 /// `on_project_chat_agent_failed`.
 pub(crate) async fn agent_failed(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    auth_config: &AuthConfig,
+    attachment_http: &brz_http::Client,
     runtime: &Arc<SocketRuntime>,
     user_id: i64,
     data: Value,
@@ -633,7 +700,9 @@ pub(crate) async fn agent_failed(
         Err(message) => return Ok(Reply::payload(ack_error("INVALID_MESSAGE", &message))),
     };
     if let Err(scope) = require_scope(
-        state,
+        mysql,
+        auth_config,
+        attachment_http,
         user_id,
         &request.project_id,
         request.task_id.as_deref(),
@@ -643,9 +712,9 @@ pub(crate) async fn agent_failed(
     {
         return Ok(Reply::payload(scope.ack()));
     }
-    match fail_agent(state, user_id, &request).await {
+    match fail_agent(mysql, user_id, &request).await {
         Ok(view) => {
-            emit_created(state, runtime, &view).await;
+            emit_created(redis, runtime, &view).await;
             Ok(Reply::payload(json!({"ok": true, "result": view})))
         }
         Err(ack) => Ok(Reply::payload(ack)),
@@ -673,17 +742,17 @@ impl AgentFailureRequest {
 
 /// `fail_agent_response`.
 async fn fail_agent(
-    state: &AppState,
+    mysql: &MysqlService,
     user_id: i64,
     request: &AgentFailureRequest,
 ) -> Result<Value, Value> {
-    let Some(row) = load_active_agent_response(state, request).await? else {
+    let Some(row) = load_active_agent_response(mysql, request).await? else {
         return Err(ack_error("SCOPE_NOT_FOUND", "Active AI response not found"));
     };
     let trigger = if row.trigger_message_id.is_empty() {
         None
     } else {
-        load_user_message(state, &row.trigger_message_id, user_id).await?
+        load_user_message(mysql, &row.trigger_message_id, user_id).await?
     };
     let started_by_user = row.trigger_message_id.is_empty()
         && row
@@ -707,7 +776,7 @@ async fn fail_agent(
     metadata.insert("run_status".into(), Value::String("failed".into()));
     metadata.insert("activity_at".into(), Value::String(utc_isoformat_micros()));
     update_message(
-        state,
+        mysql,
         &row,
         "text",
         content,
@@ -715,15 +784,18 @@ async fn fail_agent(
         Value::String("failed".into()),
     )
     .await?;
-    let refreshed = load_message_by_id(state, row.id)
+    let refreshed = load_message_by_id(mysql, row.id)
         .await?
         .ok_or_else(|| ack_error("INVALID_MESSAGE", "message refresh lost the row"))?;
-    message_view_with_actor(state, user_id, &refreshed).await
+    message_view_with_actor(mysql, user_id, &refreshed).await
 }
 
 /// `on_project_chat_comment_execute`'s migrated scope check.
 pub(crate) async fn comment_execute(
-    state: &AppState,
+    state: &QueueContext,
+    task_store: &Arc<dyn TaskStore>,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    attachment_http: &brz_http::Client,
     runtime: &Arc<SocketRuntime>,
     user_id: i64,
     data: Value,
@@ -739,11 +811,23 @@ pub(crate) async fn comment_execute(
             "invalid payload",
         )));
     };
-    if let Err(scope) = require_scope(state, user_id, &project_id, Some(&task_id), true).await {
+    if let Err(scope) = require_scope(
+        &state.mysql,
+        &state.auth,
+        attachment_http,
+        user_id,
+        &project_id,
+        Some(&task_id),
+        true,
+    )
+    .await
+    {
         return Ok(Reply::payload(scope.ack()));
     }
     match super::project_chat_comment::enqueue_root(
         state,
+        task_store,
+        socketio_rpc,
         user_id,
         &project_id,
         &task_id,
@@ -755,7 +839,7 @@ pub(crate) async fn comment_execute(
         Ok((result, created)) => {
             if created {
                 for message in &result {
-                    emit_created(state, runtime, message).await;
+                    emit_created(state.redis.as_ref(), runtime, message).await;
                 }
             }
             Ok(Reply::payload(json!({"ok": true, "result": result})))
@@ -774,7 +858,7 @@ pub(crate) async fn comment_execute(
 }
 
 /// `sio.emit(PROJECT_CHAT_CREATED_EVENT, message, room=...)`.
-async fn emit_created(state: &AppState, runtime: &Arc<SocketRuntime>, view: &Value) {
+async fn emit_created(redis: Option<&RedisService>, runtime: &Arc<SocketRuntime>, view: &Value) {
     let project_id = view
         .get("projectId")
         .and_then(Value::as_str)
@@ -790,7 +874,7 @@ async fn emit_created(state: &AppState, runtime: &Arc<SocketRuntime>, view: &Val
         tracing::warn!(%error, room, "project chat local delivery failed");
     }
     publish_room_event(
-        state,
+        redis,
         PROJECT_CHAT_CREATED_EVENT,
         &shared,
         RUNTIME_NAMESPACE,
@@ -855,93 +939,25 @@ pub(crate) fn optional_i64(payload: &Map<String, Value>, key: &str) -> Option<i6
 }
 
 pub(crate) async fn permits_comment(
-    state: &AppState,
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    attachment_http: &brz_http::Client,
     user_id: i64,
     project_id: &str,
     issue_id: &str,
 ) -> bool {
-    require_comment_scope(state, user_id, project_id, Some(issue_id), false)
-        .await
-        .is_ok()
+    require_comment_scope(
+        mysql,
+        auth_config,
+        attachment_http,
+        user_id,
+        project_id,
+        Some(issue_id),
+        false,
+    )
+    .await
+    .is_ok()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::socketio::project_chat_messages::MessageRow;
-
-    #[test]
-    fn payload_aliases_normalize_the_public_shape() {
-        let normalized = payload(&json!({
-            "projectId": "p",
-            "clientMessageId": "c",
-            "taskId": "t",
-            "afterSequence": 4
-        }));
-        assert_eq!(normalized.get("project_id"), Some(&json!("p")));
-        assert_eq!(normalized.get("client_message_id"), Some(&json!("c")));
-        assert_eq!(normalized.get("task_id"), Some(&json!("t")));
-        assert_eq!(normalized.get("after_sequence"), Some(&json!(4)));
-    }
-
-    #[test]
-    fn exact_message_reads_do_not_target_subscription_rooms() {
-        for task_id in [None, Some("issue")] {
-            let mut data = json!({"projectId": "project", "taskId": task_id});
-            let history = SubscribeRequest::parse(&payload(&data)).unwrap();
-            assert_eq!(
-                history.subscription_room(),
-                Some(project_chat_room("project", task_id))
-            );
-
-            data["messageId"] = json!("message");
-            let exact = SubscribeRequest::parse(&payload(&data)).unwrap();
-            assert_eq!(exact.subscription_room(), None);
-        }
-    }
-
-    #[test]
-    fn the_view_renders_empty_columns_as_null() {
-        let row = MessageRow {
-            id: 1345,
-            message_id: "m".into(),
-            client_message_id: String::new(),
-            project_id: "1562781927862537980".into(),
-            task_id: String::new(),
-            sender_type: "user".into(),
-            sender_id: "157".into(),
-            sender_name: "sifang".into(),
-            message_type: "text".into(),
-            content: "hi".into(),
-            metadata: None,
-            trigger_message_id: String::new(),
-            reply_to_message_id: String::new(),
-            thread_root_message_id: String::new(),
-            agent_id: String::new(),
-            runtime_device_id: String::new(),
-            runtime_task_id: String::new(),
-            status: "completed".into(),
-            created_at: chrono::NaiveDate::from_ymd_opt(2026, 11, 9)
-                .unwrap()
-                .and_hms_opt(13, 13, 8)
-                .unwrap(),
-            updated_at: chrono::NaiveDate::from_ymd_opt(2026, 11, 9)
-                .unwrap()
-                .and_hms_opt(13, 13, 8)
-                .unwrap(),
-        };
-        let view = super::super::project_chat_messages::message_view(&row);
-        assert_eq!(view["clientMessageId"], Value::Null);
-        assert_eq!(view["taskId"], Value::Null);
-        assert_eq!(view["createdAt"], json!("2026-11-09T05:13:08+00:00"));
-        assert_eq!(view["metadata"], json!({}));
-    }
-
-    #[test]
-    fn activity_keys_match_the_source_sha256() {
-        let key = runtime_activity_key("d", "t", "m").expect("identity");
-        assert_eq!(key.len(), 64);
-        assert!(key.chars().all(|c| c.is_ascii_hexdigit()));
-        assert!(runtime_activity_key("", "t", "m").is_none());
-    }
-}
+mod tests;

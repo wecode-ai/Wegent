@@ -15,13 +15,12 @@ import {
   requestUserInputQuestionTarget,
 } from '@/components/layout/requestUserInputOverlay'
 import type { WorkbenchMessage } from '@/types/workbench'
-import { canQuickReply } from './runtimeInteractions'
+import { isBusinessQuestion } from './runtimeInteractions'
 
 export function canDiscussQuestion(payload: RequestUserInputPayload): boolean {
   return Boolean(
     requestUserInputPayloadKey(payload) &&
-    payload.questions?.length &&
-    payload.questions.every(question => canQuickReply({ ...payload, questions: [question] })) &&
+    isBusinessQuestion(payload) &&
     (!payload.interactionStatus || payload.interactionStatus === 'pending') &&
     !hasRequestUserInputResponse(payload) &&
     (!payload.expiresAtUnixMs || payload.expiresAtUnixMs > Date.now())

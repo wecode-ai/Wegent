@@ -388,6 +388,27 @@ export function createDesktopScenario({
       await verifyStandInInstantReturn(control)
       // The selected project from the loaded inventory reaches native task creation.
       const previousDraft = await control.command('getValue', ASSISTANT_COMPOSER)
+      const assignmentRecipient =
+        selector('stand-in-assignment-recipient') + '[data-value="@primary"]'
+      const draft = 'Review the release plan before Friday'
+      await control.command('clickWhenEnabled', selector('stand-in-assign-work'))
+      await control.command('waitFor', assignmentRecipient, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('fill', ASSISTANT_COMPOSER, { value: draft })
+      await control.command('clickWhenEnabled', selector('workspace-tab-select-fixed-task'))
+      await control.command('waitFor', selector('new-chat-button'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', selector('personal-stand-in-button'))
+      await control.command('waitFor', assignmentRecipient, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', ASSISTANT_COMPOSER, { text: draft, timeoutMs: uiTimeoutMs })
+      assert.equal(await control.command('getValue', ASSISTANT_COMPOSER), draft)
       await control.command('fill', ASSISTANT_COMPOSER, { value: `${SELECTED_PROJECT_REQUEST} @` })
       await control.command('clickWhenEnabled', selector('mention-execution-devices'))
       await control.command('waitFor', selector('mention-execution-back'), { visible: true })
@@ -414,6 +435,10 @@ export function createDesktopScenario({
         '[data-testid="stand-in-conversation"] [data-testid="message-assistant"]',
         { text: SELECTED_PROJECT_CREATED, visible: true, timeoutMs: modelResponseTimeoutMs }
       )
+      await control.command('waitFor', selector('stand-in-assignment'), {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
       assert.ok(selectedProjectTaskId, 'Native creation must return a task ID')
       const { workspaces } = await requestExecutor(control, 'runtime.tasks.list', {}, uiTimeoutMs)
       const selectedProject = workspaces.find(

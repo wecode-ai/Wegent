@@ -475,20 +475,28 @@ export const CollaborationPlatformNavigation = memo(function CollaborationPlatfo
       >
         {fullSidebar ? (
           <>
-            <div className="collaboration-platform-brand">
-              <span>{messages.collaborationHome}</span>
-              <div className="collaboration-platform-brand-actions">
-                {sidebarControl?.onCollapse ? (
-                  <CollaborationSidebarToggleButton
-                    collapsed={false}
-                    label={sidebarControl.collapseLabel}
-                    onClick={sidebarControl.onCollapse}
-                    testId="collaboration-collapse-sidebar"
-                  />
-                ) : null}
-                {host.sidebarHeaderActions}
+            {host.SidebarHeader ? (
+              <host.SidebarHeader
+                actions={host.sidebarHeaderActions}
+                createIssue={navigationHost.createIndependentIssue}
+                createIssueLabel={messages.createIndependentIssue}
+              />
+            ) : (
+              <div className="collaboration-platform-brand">
+                <span>{messages.collaborationHome}</span>
+                <div className="collaboration-platform-brand-actions">
+                  {sidebarControl?.onCollapse ? (
+                    <CollaborationSidebarToggleButton
+                      collapsed={false}
+                      label={sidebarControl.collapseLabel}
+                      onClick={sidebarControl.onCollapse}
+                      testId="collaboration-collapse-sidebar"
+                    />
+                  ) : null}
+                  {host.sidebarHeaderActions}
+                </div>
               </div>
-            </div>
+            )}
             <CollaborationPrimaryNavigation
               domain={domain}
               host={navigationHost}

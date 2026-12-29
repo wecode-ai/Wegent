@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use crate::config::AuthConfig;
+use crate::task_store::TaskStore;
 use brz_mysql::Json;
+use brz_mysql::MysqlService;
+use std::sync::Arc;
 use wegent_identity::task_token::{extract_token_from_header, verify_mcp_task_token};
 const REVOKED: &str = "Issue dispatch is no longer current";
 #[derive(Deserialize)]
@@ -11,13 +15,15 @@ pub(super) struct Identity {
     pub subtask_id: i64,
     #[serde(default)]
     pub project_group_execution: bool,
+    #[serde(default)]
+    pub manager_comment_event: bool,
     pub device_manager_execution_id: Option<i64>,
     dispatch_id: Option<String>,
     dispatch_role: Option<String>,
     manager_agent_id: Option<String>,
 }
-pub(super) fn identity(state: &AppState, header: Option<&str>) -> Option<Identity> {
-    let (v, _) = verify_mcp_task_token(&state.auth, extract_token_from_header(header?)?).ok()?;
+pub(super) fn identity(auth_config: &AuthConfig, header: Option<&str>) -> Option<Identity> {
+    let (v, _) = verify_mcp_task_token(auth_config, extract_token_from_header(header?)?).ok()?;
     serde_json::from_value(v).ok()
 }
 pub(super) fn is_executor(l: &Value) -> bool {
@@ -33,12 +39,16 @@ fn string(v: &Value) -> String {
         crate::json_compat::python_str(v)
     }
 }
-pub(super) async fn resolve(state: &AppState, t: &Identity, manager: bool) -> ToolResult<Context> {
+pub(super) async fn resolve(
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
+    t: &Identity,
+    manager: bool,
+) -> ToolResult<Context> {
     if t.task_id == 0 && !manager {
         return Ok(Context::default());
     }
-    let row = state
-        .task_store
+    let row = task_store
         .get_active_task_owned(t.task_id, t.user_id)
         .await
         .map_err(unavailable)?
@@ -66,7 +76,7 @@ pub(super) async fn resolve(state: &AppState, t: &Identity, manager: bool) -> To
         return Err(REVOKED);
     }
     if crate::json_compat::python_truthy(&l["projectRobotExecutionId"]) {
-        bind(state, t, &task, &mut l, manager).await?;
+        bind(mysql, task_store, t, &task, &mut l, manager).await?;
     } else {
         let turn = l
             .get("projectAutomationManagerSubtaskId")
@@ -91,7 +101,8 @@ pub(super) async fn resolve(state: &AppState, t: &Identity, manager: bool) -> To
     Ok(Context::from_labels(&l))
 }
 async fn bind(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     t: &Identity,
     task: &Value,
     l: &mut Value,
@@ -100,7 +111,7 @@ async fn bind(
     let id = string(&l["projectRobotExecutionId"])
         .parse::<i64>()
         .map_err(|_| REVOKED)?;
-    let (payload,env,status,team,runtime):(String,String,String,i64,String)=state.mysql.fetch_optional("SELECT execution_payload,execution_environment,status,team_id,runtime_task_id FROM loop_item_executions WHERE id=? AND backend_task_id=? AND executor_owner_user_id=? AND cloud_project_id=? AND loop_item_id=?",(id,t.task_id,t.user_id,string(&l["weworkSpaceProjectId"]),string(&l["weworkSpaceTaskId"]))).await.map_err(unavailable)?.ok_or(REVOKED)?;
+    let (payload,env,status,team,runtime):(String,String,String,i64,String)=mysql.fetch_optional("SELECT execution_payload,execution_environment,status,team_id,runtime_task_id FROM loop_item_executions WHERE id=? AND backend_task_id=? AND executor_owner_user_id=? AND cloud_project_id=? AND loop_item_id=?",(id,t.task_id,t.user_id,string(&l["weworkSpaceProjectId"]),string(&l["weworkSpaceTaskId"]))).await.map_err(unavailable)?.ok_or(REVOKED)?;
     let intent: Value = serde_json::from_str(&payload).map_err(|_| REVOKED)?;
     let o = &intent["origin_context"];
     let role = o["dispatch_role"].as_str().ok_or(REVOKED)?;
@@ -188,9 +199,9 @@ async fn bind(
     {
         return Err(REVOKED);
     }
-    let store = &state.task_store;
+    let store = task_store;
     let db = store
-        .with_task_routing(state.mysql.clone())
+        .with_task_routing(mysql.clone())
         .route(crate::task_routing::ByTaskId(t.task_id as u64));
     let table = store.table_templates().subtasks;
     let mut sql = format!(
@@ -224,8 +235,7 @@ async fn bind(
         let sql = format!(
             "SELECT metadata FROM loop_items WHERE id=? AND cloud_project_id=? AND resource_type='task' AND {LIVE}"
         );
-        let (Json(meta),): (Json<Value>,) = state
-            .mysql
+        let (Json(meta),): (Json<Value>,) = mysql
             .fetch_optional(
                 sql,
                 (

@@ -149,7 +149,7 @@ impl RuntimeWorkRpcHandler {
             .map(|_| ())
     }
 
-    // Only a live batch bound to the same custom provider may use the role grant.
+    // Only a live batch bound to the same provider may use the role grant.
     pub(super) fn refresh_source_policy(
         &self,
         local_task_id: &str,
@@ -160,10 +160,15 @@ impl RuntimeWorkRpcHandler {
         let Some(origin) = request.extra.get("origin") else {
             return Ok(false);
         };
-        if origin["initiatedBy"] != "stand_in" {
-            return Ok(false);
+        // Private and calendar bindings are validated at launch by their own
+        // admission checks. There is no source batch that could revoke the grant.
+        if matches!(
+            origin["type"].as_str(),
+            Some("stand_in_identity" | "stand_in_schedule")
+        ) {
+            return Ok(true);
         }
-        if origin["type"] == "stand_in_schedule" {
+        if origin["initiatedBy"] != "stand_in" {
             return Ok(false);
         }
         let Some(user) = origin["userId"].as_i64() else {
@@ -312,8 +317,7 @@ impl RuntimeWorkRpcHandler {
         let manual = manual_source_processing(request);
         let custom = crate::runtime_work::custom_connection_work(origin);
         let codex = is_codex_runtime(runtime);
-        let mut inherit = custom
-            && codex
+        let mut inherit = codex
             && role["enabled"] == true
             && settings["lifecycle"]["status"].is_null()
             && !request.extra.contains_key("resource_event_keys");
@@ -352,36 +356,14 @@ impl RuntimeWorkRpcHandler {
                 return Err(unavailable());
             }
             inherit &= origin["sourceProvider"]
-                == crate::task_runtime::personal_stand_in::source_provider(source);
+                == crate::task_runtime::personal_stand_in::source_provider(source)
+                || (origin["type"] == "dingtalk_work"
+                    && crate::task_runtime::personal_stand_in::source_provider(source)
+                        == crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER);
             confirm |= message_requires_send_confirmation(source, message);
         }
         Ok((confirm, profile.map(str::to_owned), inherit))
     }
-    // A cheap preflight for the optional cloud lookup only. The launch-time
-    // refresh verifies every bound message and rechecks the live policies.
-    pub(super) fn custom_connection_role(&self, turn: &SpawnTurnRequest) -> Option<(i64, String)> {
-        let origin = turn.request.extra.get("origin")?;
-        if !custom_codex_connection(&turn.runtime, origin)
-            || origin["initiatedBy"] != "stand_in"
-            || origin["deviceId"] != self.device_id
-        {
-            return None;
-        }
-        let user = origin["userId"].as_i64()?;
-        if turn.request.extra.get("user_id").and_then(Value::as_i64) != Some(user) {
-            return None;
-        }
-        let bindings = turn
-            .request
-            .extra
-            .get("standInSourceBindings")?
-            .as_array()?;
-        if bindings.is_empty() || turn.request.extra.contains_key("resource_event_keys") {
-            return None;
-        }
-        Some((user, origin["standInId"].as_str()?.to_owned()))
-    }
-
     fn stand_in_report_runs(
         &self,
         user: i64,
@@ -862,6 +844,7 @@ impl RuntimeWorkRpcHandler {
         store
             .acknowledge_stand_in_source_error(user, source)
             .map_err(settings_error)?;
+        self.invalidate_watch_deadline(user, source);
         Ok(json!({"success":true}))
     }
 
@@ -1067,8 +1050,24 @@ fn dingtalk_client_id(work: &str, ids: &[String]) -> String {
     )
 }
 
+fn requires_explicit_reply_address_verification(source: &Value) -> bool {
+    let provider = crate::task_runtime::personal_stand_in::source_provider(source);
+    if provider == crate::task_runtime::personal_stand_in::EMAIL_PROVIDER {
+        return false;
+    }
+    source["channel"].as_str() == Some("email")
+        || crate::runtime_work::connection_host::provider_channel(provider).as_deref()
+            == Some("email")
+}
+
 pub(super) fn message_requires_send_confirmation(source: &Value, message: &Value) -> bool {
-    source["policy"]["askBeforeAct"] != false || message["replyAddressVerified"] == false
+    if source["policy"]["askBeforeAct"] != false {
+        return true;
+    }
+    if requires_explicit_reply_address_verification(source) {
+        return message["replyAddressVerified"] != true;
+    }
+    message["replyAddressVerified"] == false
 }
 
 fn connection_source_identity(source: &Value) -> Value {
@@ -1105,20 +1104,75 @@ mod tests {
 
     #[test]
     fn unverified_reply_address_forces_send_confirmation_even_when_ask_before_act_is_false() {
+        let _lock = crate::test_env::lock();
+        crate::runtime_work::connection_host::clear_account_manifests();
+
         let auto_source = json!({"policy": {"automatic": true, "askBeforeAct": false}});
+        let generic_email_source = json!({
+            "providerId": crate::task_runtime::personal_stand_in::EMAIL_PROVIDER,
+            "policy": {"automatic": true, "askBeforeAct": false}
+        });
+        let custom_email_channel_source = json!({
+            "providerId": "@example/custom-mail/inbox",
+            "channel": "email",
+            "policy": {"automatic": true, "askBeforeAct": false}
+        });
+        let manifest_email_source = json!({
+            "providerId": "@example/manifest-mail/inbox",
+            "policy": {"automatic": true, "askBeforeAct": false}
+        });
         let manual_source = json!({"policy": {"automatic": true, "askBeforeAct": true}});
-        assert!(!message_requires_send_confirmation(
-            &auto_source,
-            &json!({"replyAddressVerified": true})
-        ));
-        assert!(!message_requires_send_confirmation(
-            &auto_source,
-            &json!({})
-        ));
-        assert!(message_requires_send_confirmation(
-            &auto_source,
-            &json!({"replyAddressVerified": false})
-        ));
+
+        // Non-email and built-in generic email only require confirmation when explicitly false.
+        for source in [&auto_source, &generic_email_source] {
+            assert!(!message_requires_send_confirmation(
+                source,
+                &json!({"replyAddressVerified": true})
+            ));
+            assert!(!message_requires_send_confirmation(source, &json!({})));
+            assert!(message_requires_send_confirmation(
+                source,
+                &json!({"replyAddressVerified": false})
+            ));
+        }
+
+        // Custom email-channel sources (either via source.channel or loaded manifest channel)
+        // must fail closed whenever replyAddressVerified is missing, null, non-bool, or false.
+        let manifest = json!({
+            "name": "@example/manifest-mail",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{
+                        "id": "inbox",
+                        "uses": [],
+                        "channel": "email",
+                        "actions": [{"id": "send_email", "resourceKinds": ["inbox"]}]
+                    }]
+                }
+            }
+        });
+        crate::runtime_work::connection_host::set_managed_manifests(vec![manifest]);
+        for source in [&custom_email_channel_source, &manifest_email_source] {
+            assert!(!message_requires_send_confirmation(
+                source,
+                &json!({"replyAddressVerified": true})
+            ));
+            for unverified in [
+                json!({}),
+                json!({"replyAddressVerified": null}),
+                json!({"replyAddressVerified": false}),
+                json!({"replyAddressVerified": "true"}),
+            ] {
+                assert!(
+                    message_requires_send_confirmation(source, &unverified),
+                    "expected fail-closed confirmation for {source} and {unverified}"
+                );
+            }
+        }
+        crate::runtime_work::connection_host::clear_account_manifests();
+
         assert!(message_requires_send_confirmation(
             &manual_source,
             &json!({"replyAddressVerified": true})

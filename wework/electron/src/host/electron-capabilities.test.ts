@@ -1095,6 +1095,61 @@ describe('Popout Window sizing capabilities', () => {
     await router.invoke(WEWORK_APP_PRINCIPAL, 'window.closeWorkspace', { label: 'workspace-task' })
     expect(closeWorkspace).toHaveBeenCalledWith('workspace-task')
   })
+
+  describe('titlebar commands from a separate window', () => {
+    const createNativeWindow = (maximized = false) => ({
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      isMaximized: () => maximized,
+      isFullScreen: () => false,
+      isFocused: () => true,
+      getBounds: vi.fn(),
+      getNormalBounds: vi.fn(),
+      minimize: vi.fn(),
+      maximize: vi.fn(),
+      unmaximize: vi.fn(),
+      close: vi.fn(),
+    })
+
+    test('act only on the window that sent them', async () => {
+      const first = createNativeWindow()
+      const second = createNativeWindow(true)
+      const windows: Record<string, unknown> = { 'workspace-a': first, 'workspace-b': second }
+      const { router } = createIsolatedClipboardRouter(true, {
+        dockVisible: () => true,
+        labeledWindow: label => (windows[label] ?? null) as never,
+      })
+      const invoke = (capability: string, windowLabel: string) =>
+        router.invoke(WEWORK_APP_PRINCIPAL, capability, { windowLabel })
+
+      await invoke('window.minimize', 'workspace-a')
+      await invoke('window.toggleMaximize', 'workspace-a')
+      await invoke('window.toggleMaximize', 'workspace-b')
+      await invoke('window.close', 'workspace-b')
+
+      expect(first.minimize).toHaveBeenCalledOnce()
+      expect(first.maximize).toHaveBeenCalledOnce()
+      expect(first.close).not.toHaveBeenCalled()
+      expect(second.unmaximize).toHaveBeenCalledOnce()
+      expect(second.close).toHaveBeenCalledOnce()
+      expect(second.minimize).not.toHaveBeenCalled()
+      await expect(invoke('window.getState', 'workspace-a')).resolves.toMatchObject({
+        maximized: false,
+      })
+      await expect(invoke('window.getState', 'workspace-b')).resolves.toMatchObject({
+        maximized: true,
+      })
+    })
+
+    test('fail for a closed window instead of falling back to the main window', async () => {
+      const { router } = createIsolatedClipboardRouter(true, { labeledWindow: () => null })
+      await expect(
+        router.invoke(WEWORK_APP_PRINCIPAL, 'window.close', { windowLabel: 'workspace-closed' })
+      ).rejects.toMatchObject({ code: 'window_unavailable' })
+    })
+  })
+
   test('forwards validated conversation and menu states to the native window', async () => {
     const popoutHost = {
       openPopoutTaskInMain: vi.fn(),

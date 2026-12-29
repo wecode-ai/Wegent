@@ -13,7 +13,10 @@ mod claude_code;
 use wegent_claude_harness::claude_options;
 mod codex;
 #[cfg(test)]
-pub(crate) use codex::{bind_dingtalk_source, turn_context_for_test};
+pub(crate) use codex::{
+    bind_dingtalk_source, stand_in_approval as stand_in_approval_for_test,
+    task_identity_thread_config, turn_context_for_test,
+};
 pub(crate) use codex::{
     codex_error_type, codex_guidance_input, CodexTurnConnection, SIDE_BOUNDARY_PROMPT,
 };
@@ -66,14 +69,14 @@ use claude_code::{
 };
 pub use claude_options::{extract_claude_options, ClaudeOptions};
 pub(crate) use codex::{
-    codex_auto_approve_commands, codex_full_access_command_approval, codex_has_full_access,
+    codex_full_access_command_approval, codex_has_full_access,
     codex_notification_requires_user_input, codex_request_inherits_wework_default,
     codex_runtime_approval_policy, completed_native_codex_turn,
     configured_inference_model_provider, executor_home, is_codex_reasoning_effort,
     mcp_server_elicitation_request_user_input_params, normalize_reasoning_effort_alias,
-    prepare_codex_runtime_notification, reload_skill_configuration, replace_config,
-    restrict_stand_in_approval, same_goal_configuration, select_wework_codex_user_instructions,
-    wework_codex_home, CodexAppToolError, CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
+    reload_skill_configuration, replace_config, restrict_stand_in_approval,
+    same_goal_configuration, select_wework_codex_user_instructions, wework_codex_home,
+    CodexAppToolError, CodexApprovalPolicy, CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
     CODEX_READ_ONLY_PERMISSION_PROFILE, CODEX_WORKSPACE_PERMISSION_PROFILE,
 };
 pub use codex::{

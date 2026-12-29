@@ -171,10 +171,12 @@ mod git_source_workspace;
 mod git_webhook_setup;
 mod goal_model_route;
 mod goal_status;
+mod group_model_turn;
 mod history_inventory;
 mod history_maintenance;
 mod hooks;
 pub(super) mod lifecycle;
+mod manager_event;
 mod mcp_app_source;
 mod mcp_approval_context;
 mod mcp_apps;
@@ -239,6 +241,7 @@ mod stand_in_review;
 mod stand_in_role_cancellation;
 mod stand_in_role_delegation;
 mod stand_in_role_dependencies;
+mod stand_in_role_grant;
 mod stand_in_role_results;
 mod stand_in_schedules;
 mod stand_in_share_sync;
@@ -314,9 +317,9 @@ use super::{
         RuntimeWorkspaceLink, SearchResultMatch,
     },
     runtime_handle_messages::{
-        append_runtime_handle_message, append_runtime_handle_user_message_presentation,
-        append_unique_transcript_messages, bind_runtime_handle_user_message_presentation_to_turn,
-        cached_messages, clear_completed_transcript_messages, clear_runtime_handle_messages,
+        append_runtime_handle_user_message_presentation, append_unique_transcript_messages,
+        bind_runtime_handle_user_message_presentation_to_turn, cached_messages,
+        clear_completed_transcript_messages, clear_runtime_handle_messages,
         clear_transcript_snapshot_messages, completed_transcript_messages,
         merge_assistant_transcript_message, set_runtime_handle_messages,
         set_transcript_snapshot_messages, transcript_snapshot_message_refs,
@@ -721,7 +724,10 @@ pub struct RuntimeWorkRpcHandler {
     cloud_connection_observations: Arc<AtomicBool>,
     connection_dispatcher_started: Arc<AtomicBool>,
     connection_event_store_preparation_pending: Arc<AtomicBool>,
+    connection_event_recovery_deferred: Arc<AtomicBool>,
+    ci_turn_released: broadcast::Sender<String>,
     connection_subscribers: Arc<Mutex<stand_in_ingress::ConnectionSubscribers>>,
+    timer_schedule_changed: Arc<tokio::sync::Notify>,
     connection_observation_wakeup: Arc<tokio::sync::Notify>,
 }
 
@@ -762,6 +768,7 @@ struct ActiveLocalExecution {
     codex_turn: Option<CountedCodexTurn>,
     native_turn_settled: bool,
     settled: watch::Sender<()>,
+    running_commands: Arc<background_terminals::RunningCommands>,
 }
 
 enum ActiveLocalExecutionSettlement {
@@ -822,6 +829,7 @@ struct ActiveCodexTranscriptItems {
     // Keep settled request IDs until the turn ends so replay cannot reopen them.
     user_input_requests: HashMap<String, bool>,
     guidance_references: HashMap<String, Value>,
+    running_commands: Arc<background_terminals::RunningCommands>,
 }
 
 #[derive(Clone)]
@@ -831,6 +839,8 @@ struct CachedCodexTranscriptNavigation {
 }
 
 struct RuntimeThreadEventRoute {
+    chat_delivery: Option<crate::plugin_account_auth::broker::chat::Delivery>,
+    approvals: crate::agents::CodexApprovalPolicy,
     goal_model_route: Option<crate::agents::ModelActionRegistration>,
     goal_route_revision: u64,
     local_task_id: String,
@@ -1049,11 +1059,13 @@ struct SideSourceThread {
 impl RuntimeThreadEventRoute {
     fn new(
         local_task_id: String,
-        request: ExecutionRequest,
+        (request, approvals): (ExecutionRequest, crate::agents::CodexApprovalPolicy),
         active: bool,
         generation: u64,
     ) -> Self {
         Self {
+            chat_delivery: None,
+            approvals,
             goal_model_route: None,
             goal_route_revision: 0,
             local_task_id,
@@ -1224,7 +1236,7 @@ impl RuntimeWorkRpcHandler {
         let legacy_owner_replays =
             command_journal::restore_interrupted_turns(&store, &mut persisted_turns, &device_id);
         let active_goal_turns = persisted_turns.active_goal_turns.clone();
-        let command_journal = persisted_turns.commands;
+        let mut command_journal = persisted_turns.commands;
         for turn in persisted_turns.active_goal_turns.values_mut() {
             turn.initial_thread_goal = None;
             turn.request.prompt = Value::String(String::new());
@@ -1275,8 +1287,11 @@ impl RuntimeWorkRpcHandler {
                 ],
             );
         }
-        let removed_worktree_turn_count =
-            turns::remove_worktree_turns_after_restart(&worktrees, &mut queued_turns);
+        let removed_worktree_turn_count = turns::remove_worktree_turns_after_restart(
+            &worktrees,
+            &mut queued_turns,
+            &mut command_journal,
+        );
         if removed_worktree_turn_count > 0 {
             log_executor_event(
                 "persisted worktree turns removed after executor restart",
@@ -1413,7 +1428,10 @@ impl RuntimeWorkRpcHandler {
             cloud_connection_observations: Arc::new(AtomicBool::new(false)),
             connection_dispatcher_started: Arc::new(AtomicBool::new(false)),
             connection_event_store_preparation_pending: Arc::new(AtomicBool::new(false)),
+            connection_event_recovery_deferred: Arc::new(AtomicBool::new(false)),
+            ci_turn_released: broadcast::channel(64).0,
             connection_subscribers: Arc::new(Mutex::new(Default::default())),
+            timer_schedule_changed: Arc::new(tokio::sync::Notify::new()),
             connection_observation_wakeup: Arc::new(tokio::sync::Notify::new()),
         };
         let queued = handler
@@ -1423,7 +1441,7 @@ impl RuntimeWorkRpcHandler {
             .queued_turns
             .clone();
         handler.project_quota_waits(&queued);
-        handler.prepare_connection_event_store();
+        handler.schedule_connection_event_indexes();
         handler.reconcile_command_recovery();
         handler.spawn_archived_delete_worker(archived_delete_rx);
         crate::workbench_control::register(&handler.device_id, Arc::new(handler.clone()));
@@ -1598,23 +1616,18 @@ impl RuntimeWorkRpcHandler {
     }
 
     fn apply_backend_connection(&self, request: &mut ExecutionRequest) {
-        self.apply_backend_connection_with_snapshot(request, None, false);
+        let connection = self.backend_connection_for_launch(request);
+        Self::apply_backend_connection_with_snapshot(request, connection, false);
     }
 
-    fn apply_backend_connection_with_snapshot(
+    fn backend_connection_for_launch(
         &self,
-        request: &mut ExecutionRequest,
-        pinned_connection: Option<ConnectionConfig>,
-        replace_unscoped_credentials: bool,
-    ) {
+        request: &ExecutionRequest,
+    ) -> Option<ConnectionConfig> {
         if request.is_local_project() {
-            request.clear_backend_credentials();
-            return;
+            return None;
         }
-        let project_credentials = Self::preserves_saved_grant_credentials(request);
-        let replace_connection_credentials =
-            replace_unscoped_credentials && pinned_connection.is_some() && !project_credentials;
-        let connection = pinned_connection.or_else(|| match self.backend_connection_snapshot() {
+        match self.backend_connection_snapshot() {
             Ok(connection) => connection,
             Err(error) => {
                 log_executor_event(
@@ -1623,7 +1636,22 @@ impl RuntimeWorkRpcHandler {
                 );
                 None
             }
-        });
+        }
+    }
+
+    // None is an offline snapshot, never a request to look up a later account.
+    fn apply_backend_connection_with_snapshot(
+        request: &mut ExecutionRequest,
+        connection: Option<ConnectionConfig>,
+        replace_unscoped_credentials: bool,
+    ) {
+        if request.is_local_project() {
+            request.clear_backend_credentials();
+            return;
+        }
+        let project_credentials = Self::preserves_saved_grant_credentials(request);
+        let replace_connection_credentials =
+            replace_unscoped_credentials && connection.is_some() && !project_credentials;
         // A saved assistant execution profile keeps its model route without its bearer.
         if let Some(connection) = connection.as_ref() {
             runner_cloud_models::restore_stand_in_gateway_credential(request, connection);

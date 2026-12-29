@@ -224,6 +224,22 @@ impl RuntimeCommand {
         )
     }
 
+    // A filtered worktree turn can disappear before the first queue write.
+    pub(super) fn is_unlaunched_ci(&self) -> bool {
+        self.state == CommandState::Queued
+            && self.native.is_none()
+            && super::control::connection_events::ci::is_ci_input(&self.turn.request)
+            && !self.turn.request.extra.contains_key(quota_recovery::MARKER)
+            && !self.turn.request.extra.contains_key(INTERRUPTED_TURN)
+    }
+
+    // Release only unconsumed CI events, retaining the command's own identity.
+    pub(super) fn release_unlaunched_ci_events(&mut self) {
+        if self.is_unlaunched_ci() {
+            self.resource_event_keys.clear();
+        }
+    }
+
     fn retire_request(&mut self) {
         let binding = self.turn.request.extra.get(submitted_model::BINDING_KEY);
         let legacy = binding
@@ -385,6 +401,7 @@ pub(super) fn project_queue(
             continue;
         }
         if command.state == CommandState::Queued {
+            command.release_unlaunched_ci_events();
             command.state = CommandState::Cancelled;
             command.retire_request();
         }
@@ -951,6 +968,8 @@ impl RuntimeWorkRpcHandler {
         for (task_id, operations) in unconfirmed_event_admissions {
             let operation_refs = operations.iter().map(String::as_str).collect::<Vec<_>>();
             if let Err(error) = self.fail_event_goal_admissions(&task_id, &operation_refs) {
+                self.connection_event_recovery_deferred
+                    .store(true, Ordering::Release);
                 log_executor_event(
                     "connection event startup admission reconciliation deferred",
                     &[("task_id", task_id), ("error_code", error.code)],

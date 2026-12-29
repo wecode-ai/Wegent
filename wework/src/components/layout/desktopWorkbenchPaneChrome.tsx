@@ -15,10 +15,7 @@ import { BackgroundTerminalsSummary } from './BackgroundTerminalsSummary'
 import { ConversationHeaderTitle } from './ConversationHeaderTitle'
 import { PANE_HEADER_BUTTON_CLASS } from './paneHeaderStyles'
 import { DesktopWindowControls } from './DesktopWindowControls'
-import {
-  MACOS_COLLAPSED_SIDEBAR_CONTROL_ALIGNMENT_CLASS,
-  RIGHT_PANEL_VAR_TRANSITION_CLASS,
-} from './desktopWorkbenchMainHelpers'
+import { RIGHT_PANEL_VAR_TRANSITION_CLASS } from './desktopWorkbenchMainHelpers'
 import { MacOSTitleBarDragRegion } from './MacOSTitleBarDragRegion'
 import type { useDesktopWorkbenchPaneModel } from './useDesktopWorkbenchPaneModel'
 import { EnvironmentInfoPopover } from './EnvironmentInfoPopover'
@@ -87,7 +84,7 @@ export function createDesktopWorkbenchPaneChrome(
     devices,
     rightPanelOpen,
     rightPanelExpanded,
-    subagentConversations,
+    subagentOverview,
     setForkDialogOpen,
     isDesktop,
     environmentInfoPanelElement,
@@ -168,10 +165,11 @@ export function createDesktopWorkbenchPaneChrome(
       open={environmentInfoOpen || environmentInfoPanelVisible}
       onOpenChange={setEnvironmentInfoOpen}
       footer={
-        subagentConversations.length > 0 || runningBackgroundTerminals.length > 0 ? (
+        subagentOverview.total > 0 || runningBackgroundTerminals.length > 0 ? (
           <div className="flex flex-col gap-3">
             <SubagentEnvironmentSummary
-              blocks={subagentConversations}
+              counts={subagentOverview.counts}
+              total={subagentOverview.total}
               onOpen={openSubagentOverview}
             />
             <BackgroundTerminalsSummary
@@ -271,7 +269,7 @@ export function createDesktopWorkbenchPaneChrome(
         data-testid="workbench-pane-task-title"
         className={cn(
           'pointer-events-none absolute left-0 top-0 z-chrome flex h-11 min-w-0 truncate items-center pr-7 text-sm font-medium leading-none text-text-primary',
-          sidebarCollapsed ? 'pl-[14rem]' : 'pl-4',
+          sidebarCollapsed ? 'pl-[14rem]' : 'pl-3',
           'transition-none'
         )}
         style={{ width: paneTitleWidth }}
@@ -384,17 +382,15 @@ export function createDesktopWorkbenchPaneChrome(
     <div className="relative flex h-full min-w-0 flex-1 items-center overflow-hidden">
       <MacOSTitleBarDragRegion className="absolute inset-0 z-0 h-full w-full" />
       {sidebarCollapsed && (
+        // The 36px control strip and 8px title inset place the first two icons on a 32px pitch.
         <div
           data-testid="workbench-main-header-left-controls"
-          className={cn(
-            'electron-titlebar-interactive-region relative z-0 flex h-full shrink-0 items-center gap-1 pr-1',
-            MACOS_COLLAPSED_SIDEBAR_CONTROL_ALIGNMENT_CLASS
-          )}
+          className="electron-titlebar-interactive-region relative z-0 flex h-full shrink-0 items-center pl-1.5 pr-0.5"
         >
           <DesktopWindowControls
             sidebarCollapsed={sidebarCollapsed}
             onToggleSidebar={() => onSidebarCollapsedChange(!sidebarCollapsed)}
-            className="gap-1"
+            buttonClassName={PANE_HEADER_BUTTON_CLASS}
           />
         </div>
       )}
@@ -402,8 +398,8 @@ export function createDesktopWorkbenchPaneChrome(
         <div
           data-testid="workbench-pane-task-title"
           className={cn(
-            'pointer-events-none relative z-0 flex h-full min-w-0 flex-1 items-center truncate pl-4 text-sm font-medium leading-none text-text-primary',
-            'transition-none'
+            'pointer-events-none relative z-0 flex h-full min-w-0 flex-1 items-center truncate text-base font-medium leading-none text-text-primary transition-none',
+            sidebarCollapsed ? 'pl-2' : 'pl-3'
           )}
         >
           {conversationHeaderTitle}
@@ -414,7 +410,7 @@ export function createDesktopWorkbenchPaneChrome(
       <div
         data-testid="titlebar-main-actions"
         className={cn(
-          'electron-titlebar-interactive-region relative z-0 flex h-full shrink-0 items-center justify-end gap-1 pr-1',
+          'electron-titlebar-interactive-region relative z-0 flex h-full shrink-0 items-center justify-end gap-1 pr-1.5',
           rightPanelExpanded && 'invisible'
         )}
       >
@@ -488,7 +484,7 @@ export function createDesktopWorkbenchPaneChrome(
         id={portalTargets.titlebarActionsPortalId}
         data-testid="titlebar-actions"
         className={cn(
-          'electron-titlebar-interactive-region pointer-events-auto absolute top-0 z-chrome flex h-full items-center justify-end gap-1 pr-2',
+          'electron-titlebar-interactive-region pointer-events-auto absolute top-0 z-chrome flex h-full items-center justify-end gap-1 pr-1.5',
           !(background.imagePath && background.inTopBar) && 'bg-background',
           'transition-none'
         )}

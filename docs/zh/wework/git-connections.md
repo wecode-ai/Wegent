@@ -87,6 +87,8 @@ GitHub 复用原生 GitHub CLI 连接。GitLab 使用按实例隔离的原生设
 
 当前 CLI 来源由原生读取端点、连接提供方、接收边界和界面测试覆盖；GitLab 真账号联调仍待验证。真实账号验证与内部协议集成分别记录，不能将内部测试称为外部平台验证。
 
+`conversation-event-wakeup` 中的 GitHub 合并等待属于协议集成测试。仅此场景允许在模型之外用本地服务模拟 GitHub REST 和 GraphQL 响应，以便稳定复现同一 PR 的失败、恢复、冲突和审查变化。Electron、Codex、`gh`、采集器、执行器和 SQLite 均真实运行。测试不创建或修改真实 PR，未验证与线上 GitHub 的兼容性。
+
 协议集成场景 stand-in-git 保留真实 Backend、Redis、Executor 的验签、去重、领取和确认测试，用于底层 Webhook 能力。底层接口仍保留，当前连接界面不开放配置入口；此能力不用于新的 CLI 来源。
 
 使用执行设备现有原生 GitHub 登录的只读扩展已验证指定仓库活动 GET，以及保存 CLI 仓库连接不创建云端接收器。还验证底层协议工作对话中的只读能力与原生拒绝写入。通过 WEWORK_GIT_READONLY_REPOSITORY=owner/repository 显式启用同一 checkpoint 的扩展；真实 gh 只允许身份、指定仓库及其活动 GET 和版本查询，测试数据与代码工作区保持隔离，不复制凭据。未验证真实个人活动读取、平台新事件触发或成功外部写入。

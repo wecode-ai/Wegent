@@ -20,13 +20,16 @@ The title bar and sidebar form one continuous base beneath the work. Preserve th
   Clamp resize to `240px–520px` and preserve the user's choice. The supplied
   `1512px × 897px` logical-size capture shows a resized width of about `275px`.
   Screenshot-matched review artifacts must use that width.
-- Sidebar rows are `30px` high with a `10px` radius, `8px–10px` horizontal
-  padding, `14px` text, and an ordinary `16px` icon.
-- Align the title with the leading icon column and Search with the trailing
-  action column. Center adjacent menu and disclosure buttons on the row axis.
-  Their icon boxes, hit areas, and hover backgrounds must match in size and
-  stay aligned on hover, keyboard focus, selection, and expansion. Check the
-  rendered minimum dimensions of nested controls as well as their wrappers.
+- Follow the [desktop sidebar grid](../../../wework/DESIGN.md#53-sidebar).
+  Single-line rows use a `32px` box with no extra gap, a `10px` radius,
+  `14px` text and a `16px` icon box. Sortable and static rows share the
+  same stride, including at the boundary between pinned tasks and projects.
+- Align the title with the leading icon column. Keep the view menu chevron
+  on the same trailing axis as section and project actions. Follow the
+  [header alignment rules](../../../wework/DESIGN.md#header-and-trailing-action-alignment).
+  The main view button runs the selected action. Its adjacent chevron opens
+  the menu. Preserve separate focus and pointer targets. Check the rendered
+  controls and their SVG centers on hover, focus, selection and expansion.
 - Reserve a leading icon column for optional project badges. Sibling labels
   must start on the same vertical line with or without a badge.
 - Leading status icons may occupy reserved indentation only when their negative
@@ -50,7 +53,7 @@ The title bar and sidebar form one continuous base beneath the work. Preserve th
   a short label, may start pointer sorting after at least `6px` of movement.
   Trailing actions and metadata must remain outside the activator. Preserve
   keyboard sorting on the sortable container.
-- Section spacing may be larger than row spacing. Avoid divider-heavy grouping.
+- Separate sections with whitespace. Keep the first project directly below its device row.
 - The desktop shell uses surface elevation. The title bar and task/conversation
   sidebar share one continuous base surface. In the 2026-11-15 Codex capture,
   this is the outer navigation rail and title-bar gray (`#F4F4F4`), not the
@@ -66,17 +69,18 @@ The title bar and sidebar form one continuous base beneath the work. Preserve th
   handles and transient menus above the frame. Collapsed sidebar previews use
   their own floating layer. Mobile layouts and popout windows keep their
   existing surface composition.
-- Preserve the traffic-light safe area and Wework's four-item global top
-  navigation. Keep the sidebar toggle first, followed by the
-  Wework current-app entry, TODO/work-items entry, and application-list entry.
-  Style those controls with Codex sizing and neutral states. Never replace,
-  reorder, or remove them merely to imitate Codex's Back and Forward controls.
-- Keep the sidebar in this order. Start with the product title and Search,
-  followed by primary destinations, pinned projects, projects, expandable
-  tasks and the account footer. Do not replace this with an app-switcher or a generic SaaS workspace
-  navigation.
-- The icon beside the product title is the only sidebar entry for Search. Do
-  not duplicate Search as a primary-navigation list row.
+- 桌面主窗口左上角保留系统窗口按钮的安全区，放置侧栏开关、工作台入口和当前视图工具。右侧标题或标签与操作按钮共用一行。
+- Leave native window controls clear. Group the sidebar toggle, workspace
+  launcher and view tools at the upper left. Use a single row on the right
+  for the title or open tabs, current actions, notifications and feedback.
+  Opening an extra page exposes tabs. Returning to the main workspace alone
+  restores the title. Keep the launcher available with the sidebar collapsed.
+- 任务、协作、助理和待处理在左侧切换。新建任务、新建事项和交办工作随视图切换，在右侧填写。待处理入口旁的数字只统计仍需处理的工作。
+- Keep the action for the current view above the sidebar switcher. Show
+  one pending item below it when available outside the pending list. Hover
+  can expose a quick response. Activation opens the selected item in the
+  pending view with its source context. Keep pending counts independent
+  from notification read state. Preserve the lists and account actions below.
 - Secondary row actions can appear on hover/focus but must not steal the row's
   primary click and must have a keyboard path. While task actions are visible,
   hide the trailing status and metadata in place. Restore them when the pointer
@@ -135,6 +139,15 @@ Use the supplied Codex capture as the composition target for home.
   conversation and its composer. Full workspace reveals navigation in place.
   Keep native window controls available. Moving an existing tab to a window
   retains its full workspace.
+- 会话标题栏遵循[侧栏图文对齐规则](../../../wework/DESIGN.md#55-active-conversation-baseline)。项目详情和重命名保留独立的点击区与键盘焦点。
+  会话标题默认 14px。文件夹与工具栏常态图标使用次级文字色。
+  两端图标框距边缘各 12px。展开侧栏和文件夹按钮与右侧面板按钮采用相同的 32px 中心距，28px 点击区之间留 4px。
+- Follow the [conversation title alignment rules](../../../wework/DESIGN.md#55-active-conversation-baseline).
+  Keep separate pointer targets and keyboard focus for project details and rename.
+  Use 14px for the title at default desktop scale.
+  Use secondary text for resting toolbar and folder icons. Inset outer icon
+  boxes by 12px. The expand and folder buttons match the right panel toggles
+  with 28px targets, 4px gaps and 32px between centers.
 - Preserve native title-bar drag regions and window controls. Interactive
   elements are `no-drag` equivalents.
 - 原生标题栏拖拽区域不得与可交互控件的可见边界重叠；即使控件声明为
@@ -156,6 +169,8 @@ Use the supplied Codex capture as the composition target for home.
 - File paths, terminals, permissions, and external applications reflect the
   actual current environment.
 - Keep pane resize and open/close motion stable under window zoom.
+- Keep the active workspace tab visible on selection, resize and tab insertion
+  or removal. Allow manual horizontal scrolling without snapping back.
 
 ## Terminal and editors
 

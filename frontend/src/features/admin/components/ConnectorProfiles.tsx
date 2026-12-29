@@ -5,7 +5,7 @@
 'use client'
 
 import { memo, useCallback, useMemo, useState } from 'react'
-import { Cable, CheckCircle2, Loader2, PackagePlus, Puzzle } from 'lucide-react'
+import { Cable, CheckCircle2, Loader2, PackagePlus, Puzzle, Store } from 'lucide-react'
 import { adminApis } from '@/apis/admin'
 import { ApiError } from '@/apis/client'
 import type { ConnectorProfile } from '@/apis/connectorProfiles'
@@ -15,7 +15,10 @@ import { Tag } from '@/components/ui/tag'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
 import { ConnectorImportDialog } from './ConnectorImportDialog'
+import { ConnectorMarketplace } from './ConnectorMarketplace'
 import { useConnectorResource } from './useConnectorResource'
+
+type Target = 'new' | 'marketplace' | ConnectorProfile | null
 
 export const ConnectorProfiles = memo(function ConnectorProfiles({
   showEmpty,
@@ -33,15 +36,17 @@ export const ConnectorProfiles = memo(function ConnectorProfiles({
     reload,
     update,
   } = useConnectorResource(adminApis.getConnectorProfiles, isCurrent)
-  const [target, setTarget] = useState<'new' | ConnectorProfile | null>(null)
+  const [target, setTarget] = useState<Target>(null)
   const [savedName, setSavedName] = useState('')
-  const begin = useCallback((next: 'new' | ConnectorProfile | null) => {
+  const begin = useCallback((next: Target) => {
     setSavedName('')
     setTarget(next)
   }, [])
   const usedSlugs = useMemo(
     () =>
-      target === 'new' ? new Set(profiles.map(profile => profile.slug.toLowerCase())) : undefined,
+      typeof target === 'string'
+        ? new Set(profiles.map(profile => profile.slug.toLowerCase()))
+        : undefined,
     [profiles, target]
   )
   const conflict = useCallback(() => {
@@ -53,7 +58,7 @@ export const ConnectorProfiles = memo(function ConnectorProfiles({
     setSavedName(saved.name)
     if (status !== 'ready') return reload()
     update(items =>
-      target === 'new'
+      typeof target === 'string'
         ? [saved, ...items]
         : items.map(item => (item.slug === saved.slug ? saved : item))
     )
@@ -83,25 +88,45 @@ export const ConnectorProfiles = memo(function ConnectorProfiles({
             )}
           </p>
         </div>
-        <Button
-          variant="outline"
-          className="max-md:h-11"
-          data-testid="open-connector-import"
-          onClick={() => begin('new')}
-        >
-          <PackagePlus className="h-4 w-4" aria-hidden />
-          {t('connector_apps.import.open')}
-        </Button>
+        <div className="flex flex-wrap gap-2 max-md:w-full">
+          <Button
+            variant="primary"
+            className="max-md:h-11 max-md:grow"
+            data-testid="open-connector-marketplace"
+            onClick={() => begin('marketplace')}
+          >
+            <Store className="h-4 w-4" aria-hidden />
+            {t('connector_apps.marketplace.open')}
+          </Button>
+          <Button
+            variant="outline"
+            className="max-md:h-11 max-md:grow"
+            data-testid="open-connector-import"
+            onClick={() => begin('new')}
+          >
+            <PackagePlus className="h-4 w-4" aria-hidden />
+            {t('connector_apps.import.open')}
+          </Button>
+        </div>
       </div>
-      {target && (
-        <ConnectorImportDialog
-          profile={target === 'new' ? undefined : target}
+      {target === 'marketplace' ? (
+        <ConnectorMarketplace
           usedSlugs={usedSlugs}
           isCurrent={isCurrent}
           onClose={() => setTarget(null)}
-          onConflict={conflict}
           onSaved={imported}
         />
+      ) : (
+        target && (
+          <ConnectorImportDialog
+            profile={target === 'new' ? undefined : target}
+            usedSlugs={usedSlugs}
+            isCurrent={isCurrent}
+            onClose={() => setTarget(null)}
+            onConflict={conflict}
+            onSaved={imported}
+          />
+        )
       )}
       {status === 'ready' && !profiles.length && showEmpty && (
         <div className="rounded-lg border border-dashed border-border py-16 text-center">

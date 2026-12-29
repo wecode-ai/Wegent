@@ -13,7 +13,10 @@ import {
 } from '../modules/subagent-request.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { createNativeSubagentResumeStory } from '../modules/stand-in-native-subagent-resume.mjs'
-import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
+import {
+  openStandInSettings,
+  startTaskFromStandIn,
+} from '../modules/stand-in-profile-navigation.mjs'
 import {
   updateIssueAssistantDefinitions,
   verifyStandInRoleDeviceChange,
@@ -84,6 +87,7 @@ export function createDesktopScenario({
     localRoleId: DEV_ROLE,
     testRoleId: TEST_ROLE,
     remoteRoleId: REMOTE_DEV_ROLE,
+    resultDir,
   })
   const waitOutputs = []
   const messageVisibility = []
@@ -142,6 +146,9 @@ export function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
+    prepareApp(context) {
+      return delegation.prepareApp(context)
+    },
     async prepareCloud(value) {
       cloud = value
       user = await assignmentFixtureOwner(cloud, uiTimeoutMs)
@@ -825,7 +832,7 @@ export function createDesktopScenario({
       })
       await control.command('waitFor', assistantReply, { visible: true, timeoutMs: uiTimeoutMs })
       await control.command('waitFor', roleBadge, { visible: false, timeoutMs: uiTimeoutMs })
-      await control.command('click', '[data-testid="new-chat-button"]')
+      await startTaskFromStandIn(control)
       await control.command('waitFor', '[data-testid="stand-in-overview"]', {
         visible: false,
         timeoutMs: uiTimeoutMs,
@@ -983,7 +990,7 @@ export function createDesktopScenario({
     async cleanup() {
       heldChild?.destroy()
       heldChild = null
-      delegation.cleanup()
+      await delegation.cleanup()
       try {
         if (duplicateExecutor) await stopProcessGroup(duplicateExecutor)
         if (duplicateDeviceId) {

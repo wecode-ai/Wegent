@@ -433,20 +433,12 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 40px;
   background: rgb(0 0 0 / 0.82);
   cursor: zoom-out;
 }
 
-.task-description-attachment-image-lightbox > img {
-  display: block;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  cursor: default;
-}
-
 .task-description-attachment-image-lightbox-close {
+  z-index: 1;
   position: absolute;
   top: 20px;
   right: 20px;
@@ -631,6 +623,40 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   white-space: nowrap;
   position: relative;
   z-index: 2;
+}
+
+@layer components {
+  .workbench-icon-label {
+    @apply flex min-w-0 items-center gap-2;
+  }
+
+  .sidebar-row {
+    @apply h-8;
+  }
+
+  /* With the 4px rail gutter, center a 28px action 20px from the edge. */
+  .sidebar-actions {
+    @apply flex shrink-0 items-center gap-1 pr-0.5;
+  }
+
+  .sidebar-icon-action {
+    @apply flex size-7 shrink-0 items-center justify-center rounded-lg text-sidebar-text-secondary hover:bg-sidebar-hover hover:text-sidebar-text-primary;
+  }
+
+  /* Two contiguous targets with the glyphs inset toward their shared edge. */
+  @screen md {
+    .sidebar-view-split button {
+      @apply w-6 min-w-6;
+    }
+  }
+
+  .sidebar-task-action {
+    @apply flex size-6 shrink-0 items-center justify-center text-sidebar-text-muted hover:text-sidebar-text-primary;
+  }
+
+  .sidebar-section-heading {
+    @apply mb-2 flex h-6 shrink-0 items-center px-2;
+  }
 }
 
 /* Radix's intrinsic table measurement must not widen the sidebar for long titles. */
@@ -2374,4 +2400,14 @@ button.plugin-market-card-menu:active {
     animation: none;
     will-change: auto;
   }
+}
+
+/* The title, tools and tab strip share the native row in the main window. */
+[data-unified-header] [data-testid='workbench-main-header-left-controls'],
+[data-unified-header='tabs'] [data-testid='workbench-pane-task-title'] {
+  display: none;
+}
+
+[data-unified-header] [data-testid='titlebar-actions'] {
+  background-color: rgb(var(--color-titlebar));
 }

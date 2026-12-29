@@ -81,7 +81,10 @@ export function getWebSearchActivityItems(
       return;
     }
 
-    const siteScopedQuery = getSiteScopedQuery(query);
+    const siteScopedQuery = getSiteScopedQuery(
+      query,
+      getStringField(action, "domain"),
+    );
     addItem({
       id: `${block.id}-query`,
       label: siteScopedQuery?.label ?? query,
@@ -145,7 +148,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function getSiteScopedQuery(query: string | undefined):
+function getSiteScopedQuery(
+  query: string | undefined,
+  explicitDomain?: string,
+):
   | {
       label: string;
       domain: string;
@@ -153,19 +159,25 @@ function getSiteScopedQuery(query: string | undefined):
     }
   | undefined {
   const normalizedQuery = query?.trim();
-  if (!normalizedQuery) return undefined;
-
-  const siteMatch = normalizedQuery.match(/(?:^|\s)site:([^\s]+)/i);
+  const siteMatch = normalizedQuery?.match(/(?:^|\s)site:([^\s]+)/i);
   const rawDomain = siteMatch?.[1];
-  const domain = normalizeDomain(rawDomain);
-  if (!siteMatch || !domain) return undefined;
+  const siteDomain = normalizeDomain(rawDomain);
+  if (siteMatch && siteDomain && normalizedQuery) {
+    const queryWithoutSite = normalizedQuery
+      .replace(siteMatch[0], siteMatch[0].startsWith(" ") ? " " : "")
+      .replace(/\s+/g, " ")
+      .trim();
+    return {
+      label: queryWithoutSite ? `${queryWithoutSite} | ${siteDomain}` : siteDomain,
+      domain: siteDomain,
+      iconUrl: getFaviconUrl(siteDomain),
+    };
+  }
 
-  const queryWithoutSite = normalizedQuery
-    .replace(siteMatch[0], siteMatch[0].startsWith(" ") ? " " : "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const domain = normalizeDomain(explicitDomain);
+  if (!domain) return undefined;
   return {
-    label: queryWithoutSite ? `${queryWithoutSite} | ${domain}` : domain,
+    label: normalizedQuery ? `${normalizedQuery} | ${domain}` : domain,
     domain,
     iconUrl: getFaviconUrl(domain),
   };

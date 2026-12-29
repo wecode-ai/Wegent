@@ -37,15 +37,6 @@ export const EMBEDDED_BROWSER_ANNOTATION_STATE_EVENT = 'wework:embedded-browser-
 export const EMBEDDED_BROWSER_FIND_OPENED_EVENT = 'wework:embedded-browser-find-opened'
 export const CONVERSATION_FIND_OPENED_EVENT = 'wework:conversation-find-opened'
 
-export function browserDiagnosticUrl(value: string): string {
-  try {
-    const url = new URL(value)
-    return `${url.protocol}//${url.host}${url.pathname}`
-  } catch {
-    return '<invalid-url>'
-  }
-}
-
 export interface EmbeddedBrowserOcclusionChange {
   id: string
   occluded: boolean
@@ -585,8 +576,8 @@ function startElectronBrowserEventListening(): void {
     if (!route) return
     const payload = browserEvent.payload
     route.all.forEach(handler => handler(payload))
-    const label = typeof payload.label === 'string' ? payload.label : undefined
-    if (label !== undefined) route.byLabel.get(label)?.forEach(handler => handler(payload))
+    const key = browserEvent.type === 'open-request' ? payload.surfaceId : payload.label
+    if (typeof key === 'string') route.byLabel.get(key)?.forEach(handler => handler(payload))
   })
   electronBrowserEventUnlisten = () => {
     stopEvents()
@@ -850,13 +841,6 @@ export async function setEmbeddedBrowserZoom(
   await invokeDesktopHost<void>('browser.setZoom', { label, scaleFactor })
 }
 
-export async function evalEmbeddedBrowser(
-  script: string,
-  label = DEFAULT_EMBEDDED_BROWSER_LABEL
-): Promise<void> {
-  await invokeDesktopHost<void>('browser.evaluate', { label, expression: script })
-}
-
 export async function evalEmbeddedBrowserJson<T = unknown>(
   expression: string,
   label = DEFAULT_EMBEDDED_BROWSER_LABEL
@@ -1000,14 +984,13 @@ export function createUserBrowserOpenRequest(
 }
 
 export function listenEmbeddedBrowserOpenRequests(
-  handler: (request: EmbeddedBrowserOpenRequest) => void
+  handler: (request: EmbeddedBrowserOpenRequest) => void,
+  surfaceId?: string
 ): Promise<UnlistenFn> | null {
   if (!canUseEmbeddedBrowser()) return null
   embeddedBrowserOpenRequestHandlers.add(handler)
-  return listenElectronBrowserEvents<EmbeddedBrowserOpenRequest>('open-request', handler).then(
-    unlisten => () => {
-      embeddedBrowserOpenRequestHandlers.delete(handler)
-      unlisten()
-    }
-  )
+  return listenElectronBrowserEvents('open-request', handler, surfaceId).then(unlisten => () => {
+    embeddedBrowserOpenRequestHandlers.delete(handler)
+    unlisten()
+  })
 }

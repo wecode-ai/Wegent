@@ -1,9 +1,14 @@
 //! Continue a subscription on a verified task, keeping the history, executor
 //! handoff and new message pair on the same writer transaction.
 use super::*;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
 use crate::responses::create::continuation;
+use crate::task_store::TaskStore;
 use anyhow::ensure;
 use brz_mysql::MysqlRow;
+use brz_redis::RedisService;
+use std::sync::Arc;
 use wegent_task_store::{
     message_pair::{next_message_ids, subtask_rows},
     task_store::{self, AssistantExecutor, CreateSubtasksRequest, MessageEditTables},
@@ -86,7 +91,7 @@ impl Turn {
     }
 
     async fn ancestors(
-        app: &AppState,
+        task_store: &Arc<dyn TaskStore>,
         tx: &mut MysqlTransactionService,
         task: i64,
         doc: &Value,
@@ -102,7 +107,7 @@ impl Turn {
             );
             let task = fork.source_task_id;
             ensure!(seen.insert(task), "cycle in subscription fork history");
-            let tables = app.task_store.message_edit_tables(task).await?;
+            let tables = task_store.message_edit_tables(task).await?;
             // Only follow persisted fork links. Resolve each parent's own owner and storage.
             let row: MysqlRow = tx
                 .fetch_one(
@@ -116,7 +121,7 @@ impl Turn {
             parents.push((
                 Turn {
                     tables,
-                    lookup: app.task_store.task_lookup(task),
+                    lookup: task_store.task_lookup(task),
                     task,
                     owner,
                 },
@@ -245,7 +250,7 @@ impl Turn {
 
     async fn reserve(
         &self,
-        app: &AppState,
+        task_store: &Arc<dyn TaskStore>,
         tx: &mut MysqlTransactionService,
     ) -> Result<Option<(i64, i64)>> {
         if let Some(lookup) = self.lookup {
@@ -260,13 +265,13 @@ impl Turn {
                 "legacy owner changed during allocation"
             );
             return Ok(Some(
-                app.task_store
+                task_store
                     .reserve_owner_turn_ids(owner)
                     .await?
                     .context("missing shard allocator")?,
             ));
         }
-        Ok(app.task_store.reserve_new_turn_ids(self.task, true).await?)
+        Ok(task_store.reserve_new_turn_ids(self.task, true).await?)
     }
 }
 
@@ -300,7 +305,10 @@ pub(super) async fn refresh_subtask(
 }
 
 pub(super) async fn create(
-    app: &AppState,
+    lookup: ResourceLookup<'_>,
+    task_store: &Arc<dyn TaskStore>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
+    kind_cache_redis: Option<&RedisService>,
     data: &mut ContextData,
 ) -> Result<(
     session::ChatSessionSetup,
@@ -310,20 +318,27 @@ pub(super) async fn create(
     let task = data.bound_task;
     let owner = data.subscription.user_id;
     let turn = Turn {
-        tables: app.task_store.message_edit_tables(task).await?,
-        lookup: app.task_store.task_lookup(task),
+        tables: task_store.message_edit_tables(task).await?,
+        lookup: task_store.task_lookup(task),
         task,
         owner,
     };
-    let (mut setup, bots, bot, hidden) = transaction_outcome::run(
-        &app.mysql,
+    let (setup, bots, bot) = transaction_outcome::run(
+        lookup.mysql,
         async |tx| {
             let row = turn.read_task(tx).await?;
             let hidden = task_column::<i64>(&row, "is_active") == Some(2);
             let raw_project_id = task_column::<i64>(&row, "project_id").filter(|id| *id > 0);
             let before = task_document(&row, owner)?;
             let mut doc = before.clone();
-            let (bots, bot) = super::super::execution::bots(app, data).await?;
+            let (bots, bot) = super::super::execution::bots(
+                lookup.mysql,
+                lookup.entity_resolvers,
+                erp,
+                kind_cache_redis,
+                data,
+            )
+            .await?;
             if let Some(device) = &data.device
                 && !device.trim().is_empty()
                 && doc["metadata"]["labels"]["taskType"]
@@ -345,7 +360,7 @@ pub(super) async fn create(
                 continuation::apply_request_labels(&mut doc, Some(model), force_override, None);
                 updated = chrono::Local::now();
             }
-            let ancestors = Turn::ancestors(app, tx, task, &before).await?;
+            let ancestors = Turn::ancestors(task_store, tx, task, &before).await?;
             let existing_subtasks = turn
                 .history(tx, &ancestors, data.history_limit(), false)
                 .await?;
@@ -371,7 +386,7 @@ pub(super) async fn create(
             turn.check(tx, false).await?;
             turn.check(tx, false).await?;
             let executor = turn.executor(tx, &before, &mut doc).await?;
-            let reserved = turn.reserve(app, tx).await?;
+            let reserved = turn.reserve(task_store, tx).await?;
             let at = |time: chrono::DateTime<chrono::Local>| {
                 time.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
             };
@@ -413,18 +428,7 @@ pub(super) async fn create(
                 &executor,
             )
             .await?;
-            if let (Some(redis), Some(created)) =
-                (app.redis.as_ref(), inserted.assistant_created_at)
-                && let Err(error) = crate::task_run_metrics::record_inserted_assistant_subtask(
-                    redis,
-                    inserted.assistant_subtask_id,
-                    created,
-                )
-                .await
-            {
-                tracing::warn!(%error,"subscription task metrics publish failed");
-            }
-            let setup = session::ChatSessionSetup {
+            let mut setup = session::ChatSessionSetup {
                 task_id: task,
                 workspace_id: 0,
                 user_subtask_id: inserted.user_subtask_id,
@@ -441,11 +445,11 @@ pub(super) async fn create(
                 raw_project_id,
                 task_json: doc,
             };
-            Ok(Completion::Commit((setup, bots, bot, hidden)))
+            finish_creation(tx, lookup.redis, data, &mut setup, &turn.tables, hidden).await?;
+            Ok(Completion::Commit((setup, bots, bot)))
         },
         || anyhow::anyhow!("subscription continuation failed"),
     )
     .await?;
-    finish_creation(app, data, &mut setup, &turn.tables, hidden).await?;
     Ok((setup, bots, bot))
 }

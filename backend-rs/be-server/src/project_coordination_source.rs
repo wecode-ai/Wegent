@@ -2,6 +2,7 @@
 //! a bounded Issue keyset. Point refreshes are mandatory even on an idle page.
 use super::*;
 use crate::{sql_support::StatementArg, stand_in_comment_events as comments};
+use brz_mysql::MysqlService;
 use brz_mysql::{
     MysqlExecutor, MysqlIsolationLevel, MysqlResult, MysqlRow, MysqlTransactionOptions,
 };
@@ -56,7 +57,7 @@ pub(super) async fn initialize(
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id/source")]
 async fn project_source(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mut mysql: &MysqlService,
     #[auth] actor: RuntimeAccount,
     project_id: &str,
     group_id: &str,
@@ -65,14 +66,14 @@ async fn project_source(
     canonical_id(group_id)?;
     let numeric = canonical_id(project_id)?;
     let user = i64::from(actor.id);
-    let group = groups::authorize(&state.mysql, project_id, group_id, user)
+    let group = groups::authorize(mysql, project_id, group_id, user)
         .await
         .map_err(group_error)?;
     if group["leader"]["kind"] != "agent" {
         return Err(not_found());
     }
     let device = crate::device_identity::resolve_owned_device_alias_on(
-        &mut &state.mysql,
+        &mut mysql,
         user,
         body["deviceId"].as_str().ok_or_else(not_found)?,
     )
@@ -86,8 +87,7 @@ async fn project_source(
         .ok_or_else(not_found)?;
     let context =
         json!({"userId":user,"generation":body["generation"],"deviceId":device.runtime_device_id});
-    state
-        .mysql
+    mysql
         .with_transaction_options(
             MysqlTransactionOptions::default()
                 .with_isolation_level(MysqlIsolationLevel::RepeatableRead),
@@ -204,7 +204,7 @@ async fn read_page(
         }
         // Page before filtering. InnoDB appends the primary key to this secondary index.
         let rows: Vec<MysqlRow> = tx.fetch_all(
-            "SELECT id FROM loop_items FORCE INDEX(idx_loop_items_project_type) WHERE cloud_project_id=? AND resource_type='task' AND id>? ORDER BY id LIMIT ?",
+            "SELECT id FROM loop_items WHERE cloud_project_id=? AND resource_type='task' AND id>? ORDER BY id LIMIT ?",
             (project,body["issueAfter"].as_str().unwrap_or_default(),(ISSUE_LIMIT+1) as i64)
         ).await?;
         let more = rows.len() > ISSUE_LIMIT;

@@ -1,8 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{ApiError, ApiResult, AppState, Deserialize, Serialize, StatusCode};
+use super::{ApiError, ApiResult, Deserialize, Serialize, StatusCode};
+use crate::permissions::EntityResolvers;
+use crate::responses::dispatch::DispatchResources;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use serde_json::Value;
+use std::sync::Arc;
 use wegent_execution_preparation::model_config::{extract_model_config, process_user_model_config};
 use wegent_models::{aggregation::list_available_model_resources_for_user, models::UnifiedQuery};
 
@@ -24,7 +29,9 @@ struct ModelRef {
 
 #[brz_http_server::post("/uds/models/list", group = ipc, access = public)]
 async fn model_list(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
     input: ModelList,
 ) -> ApiResult<Vec<ModelRef>> {
     let personal = input.namespace == "default";
@@ -37,9 +44,9 @@ async fn model_list(
         client_origin: None,
     };
     let models = list_available_model_resources_for_user(
-        &state.mysql,
-        state.redis.as_ref(),
-        &state.entity_resolvers,
+        mysql,
+        redis.as_ref(),
+        resolvers,
         input.user_id,
         &input.user_name,
         &query,
@@ -64,10 +71,7 @@ struct ConfigRequest {
 }
 
 #[brz_http_server::post("/uds/models/config", group = ipc, access = public)]
-async fn model_config(
-    #[inject(state)] _state: &AppState,
-    input: ConfigRequest,
-) -> ApiResult<Value> {
+async fn model_config(input: ConfigRequest) -> ApiResult<Value> {
     config_for_user(input)
 }
 
@@ -108,7 +112,7 @@ struct SummaryResponse {
 
 #[brz_http_server::post("/uds/models/summary", group = ipc, access = public)]
 async fn summary(
-    #[inject(state)] state: &AppState,
+    #[inject(dispatch)] state: &Arc<DispatchResources>,
     input: SummaryRequest,
 ) -> ApiResult<SummaryResponse> {
     use crate::background_jobs::execution::{BackgroundChat, execute};

@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    AppState, CallbackRequest, CallbackResponse, FastApiError, Outcome, apply_request,
+    CallbackRequest, CallbackResponse, DispatchResources, FastApiError, Outcome, apply_request,
     parse_request, validation_error,
 };
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 #[brz_http_server::post("/api/internal/callback/batch", access = public)]
 async fn handle_batch_callback(
-    #[inject(state)] state: &AppState,
+    #[inject(dispatch)] state: &Arc<DispatchResources>,
     body: Value,
 ) -> Result<CallbackResponse, FastApiError> {
     // Validate the entire list before publishing anything. Delivery order matters

@@ -192,17 +192,10 @@ fn tracks_additional_context_for_default_runtime_issues() {
         .create_task(
             DEFAULT_WORK_ITEM_PROJECT_ID,
             TaskCreate {
-                milestone_id: None,
                 title: "Temporary child context".to_owned(),
-                description: String::new(),
                 status: "completed".to_owned(),
-                priority: "none".to_owned(),
                 parent_id: Some(parent_id.clone()),
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -252,17 +245,8 @@ fn lists_task_bindings_for_multiple_items_in_one_query() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "First bound task".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -270,17 +254,8 @@ fn lists_task_bindings_for_multiple_items_in_one_query() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Second bound task".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -330,17 +305,8 @@ fn keeps_one_system_binding_alongside_the_current_user_binding() {
         .create_task(
             DEFAULT_WORK_ITEM_PROJECT_ID,
             TaskCreate {
-                milestone_id: None,
                 title: "System task".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -348,17 +314,9 @@ fn keeps_one_system_binding_alongside_the_current_user_binding() {
         .create_task(
             &user_project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "User issue".to_owned(),
-                description: String::new(),
                 status: "pending".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -439,17 +397,8 @@ fn stores_project_content_without_persisting_external_issues() {
         .create_task(
             &local_project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Persisted".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -615,16 +564,8 @@ fn finalized_delivery_is_bound_to_the_source_workflow_node() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Workflow delivery".to_owned(),
-                description: String::new(),
                 status: "pending".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
                 workflow: Some(json!({
                     "version": 1,
                     "nodes": [{
@@ -638,6 +579,7 @@ fn finalized_delivery_is_bound_to_the_source_workflow_node() {
                         "delivery_ids": []
                     }]
                 })),
+                ..task_input()
             },
         )
         .unwrap();

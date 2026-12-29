@@ -276,7 +276,8 @@ async fn human_assignment_checks_version_then_stages_the_inbox_in_one_transactio
         .unwrap();
     let context = Context::default();
     let caller = Caller {
-        state: &state,
+        scan: state.queue_scan(),
+        user_reader: &state.user_reader,
         actor: &actor,
         context: &context,
     };
@@ -355,14 +356,24 @@ async fn batch_comment_source_is_checked_before_claiming_and_preview_never_write
     let mut raw = json!({"operation_key":"post","items":[{"request_id":"first","target":{"space":{"project_store":"local","device_id":"device","space_id":"42"},"item_id":"abc"},"body":"hello"}]});
     let tool =
         |args: &Value| parse_tool(Some(&json!({"name":COMMENT_NAME,"arguments":args}))).unwrap();
-    let result = call_with_source(&state, Some(&auth), tool(&raw), Some(source.clone()))
-        .await
-        .unwrap();
+    let result = call_with_source(
+        &test_resources(&state),
+        Some(&auth),
+        tool(&raw),
+        Some(source.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(result["error"]["code"], "invalid_request");
     raw["preview"] = json!(true);
-    let result = call_with_source(&state, Some(&auth), tool(&raw), Some(source))
-        .await
-        .unwrap();
+    let result = call_with_source(
+        &test_resources(&state),
+        Some(&auth),
+        tool(&raw),
+        Some(source),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         result["results"][0]["error"]["code"],
         "unsupported_operation"

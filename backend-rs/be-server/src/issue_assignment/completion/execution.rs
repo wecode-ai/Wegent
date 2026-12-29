@@ -14,10 +14,10 @@ pub(super) struct Refresh {
 }
 
 impl Refresh {
-    pub(super) async fn publish(self, state: &Arc<AppState>) {
-        self.cancellations.publish(state).await;
+    pub(super) async fn publish(self, scan: &QueueScan) {
+        self.cancellations.publish(scan).await;
         if let Some(id) = self.queued {
-            crate::background_jobs::robot::wake_after_enqueue(state, id).await;
+            crate::background_jobs::robot::wake_after_enqueue(&scan.queue, id).await;
         }
     }
 }
@@ -35,7 +35,7 @@ pub(super) fn needs_refresh(
 
 pub(super) async fn refresh(
     tx: &mut MysqlTransactionService,
-    state: &Arc<AppState>,
+    scan: &QueueScan,
     id: &str,
     actor: i32,
 ) -> Result<Option<Refresh>, FastApiError> {
@@ -54,9 +54,9 @@ pub(super) async fn refresh(
     };
     let cancellations = archive::cancel_active(
         tx,
-        state,
+        scan,
         id,
-        "Execution configuration changed before the Run finished",
+        wegent_project_coordination::project_execution::stop_reason::RECONFIGURED,
     )
     .await
     .map_err(assignment_write_error)?;
@@ -72,9 +72,16 @@ pub(super) async fn refresh(
     let config = if snapshot.is_object() {
         snapshot
     } else {
-        fallback = workflow::robot_config(tx, state, &issue.cloud_project_id, &agent.id, actor)
-            .await
-            .map_err(assignment_write_error)??;
+        fallback = workflow::robot_config(
+            tx,
+            scan.queue.resource_lookup(),
+            &scan.queue.erp,
+            &issue.cloud_project_id,
+            &agent.id,
+            actor,
+        )
+        .await
+        .map_err(assignment_write_error)??;
         &fallback
     };
     let subject = if agent.created_by_user_id == 0 {
@@ -84,7 +91,8 @@ pub(super) async fn refresh(
     };
     let context = workflow::execution_context(config, subject);
     let admission = match Box::pin(assignments::agent_admission(
-        state,
+        scan.queue.resource_lookup(),
+        &scan.queue.erp,
         &issue,
         &agent,
         i64::from(actor),
@@ -96,9 +104,11 @@ pub(super) async fn refresh(
     {
         Ok(plan) => plan,
         Err(error) => {
-            return Err(runner::routing_error(tx, state, actor, error)
-                .await
-                .map_err(assignment_write_error)?);
+            return Err(
+                runner::routing_error(tx, scan.queue.resource_lookup(), actor, error)
+                    .await
+                    .map_err(assignment_write_error)?,
+            );
         }
     };
     let execution = queue::enqueue_intent_on(

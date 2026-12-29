@@ -154,6 +154,33 @@ describe('ModelSelector desktop layout', () => {
     })
   })
 
+  test('a saved but unavailable model can return to inheritance with an empty catalog', () => {
+    const onSelectModel = vi.fn()
+    render(
+      <ModelSelector
+        models={[]}
+        selectedModel={null}
+        selectedModelOptions={{}}
+        disabled={false}
+        onSelectModel={onSelectModel}
+        field={{
+          value: 'removed',
+          getValue: model => model.name,
+          placeholder: 'Removed (unavailable)',
+          defaultOption: { value: '', label: 'Inherit' },
+        }}
+      />
+    )
+    const trigger = screen.getByTestId('model-selector-button')
+    expect(trigger).toHaveTextContent('Removed (unavailable)')
+    fireEvent.click(trigger)
+    const inherit = screen.getByTestId('model-option-inherit')
+    expect(inherit).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(inherit)
+    expect(onSelectModel).toHaveBeenCalledWith(null)
+    expect(screen.queryByTestId('model-selector-menu')).not.toBeInTheDocument()
+  })
+
   test('Escape closes the model menu before its containing conversation dialog', () => {
     const onClose = vi.fn()
     render(

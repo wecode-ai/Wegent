@@ -56,13 +56,28 @@ export function decodeCodexComposerApps(value: unknown): LocalDeviceApp[] {
 
 /** Preserve the PC skill description precedence and permission filtering. */
 export function decodeCodexComposerSkills(value: unknown): LocalDeviceSkill[] {
+  return decodeCodexSkillInventory(value, false);
+}
+
+export function decodeCodexSkillInventory(
+  value: unknown,
+): Array<LocalDeviceSkill & { enabled: boolean }>;
+export function decodeCodexSkillInventory(
+  value: unknown,
+  includeDisabled: false,
+): LocalDeviceSkill[];
+export function decodeCodexSkillInventory(
+  value: unknown,
+  includeDisabled = true,
+): Array<LocalDeviceSkill & { enabled?: boolean }> {
   return catalogArray(value).flatMap((item) => {
     const entry = catalogRecord(item);
     if (entry.errors != null && catalogArray(entry.errors).length)
       throw new Error("The task skill catalog contains read errors");
     return catalogArray(entry.skills).flatMap((item) => {
       const skill = catalogRecord(item);
-      if (optionalBoolean(skill.enabled) === false) return [];
+      const enabled = optionalBoolean(skill.enabled) !== false;
+      if (!enabled && !includeDisabled) return [];
       const metadata =
         skill.interface == null ? {} : catalogRecord(skill.interface);
       const description =
@@ -74,6 +89,7 @@ export function decodeCodexComposerSkills(value: unknown): LocalDeviceSkill[] {
       const scope = optionalText(skill.scope) ?? undefined;
       return [
         {
+          ...(includeDisabled ? { enabled } : {}),
           name: catalogString(skill.name),
           description: description || optionalText(skill.description) || "",
           short_description: description,

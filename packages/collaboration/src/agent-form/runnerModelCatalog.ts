@@ -25,7 +25,7 @@ export function runnerModelDisplayName(
   model: RunnerModel,
   translate?: (key: string, fallback: string) => string
 ): string {
-  return providerModelDisplayName(model, translate) ?? model.label
+  return providerModelDisplayName(model, translate) ?? (model.label?.trim() || model.model_id)
 }
 
 export function conversationRunnerModels(nativeModels: RunnerModel[]): UnifiedModel[] {

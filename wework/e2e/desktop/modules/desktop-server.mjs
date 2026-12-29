@@ -611,8 +611,7 @@ class DesktopE2EServer {
       target: 'inner',
       audience: 'owner',
       subjects: [],
-      department_ids: [],
-      department_names: {},
+      department_targets: [],
       department_sharing: true,
       revision_number: 2,
       created_by: 'wework-desktop-e2e-cloud-user',
@@ -1037,6 +1036,7 @@ class DesktopE2EServer {
         'workspace_selection_streaming',
         'memory',
         'concurrent_memory',
+        'side_chat_image_only',
         'side_chat_attachment',
         'side_chat_guidance',
         'cloud_initial',
@@ -1989,13 +1989,15 @@ class DesktopE2EServer {
       const body = await readRequestBody(request)
       assert.ok(['all', 'login', 'owner', 'custom'].includes(body.audience))
       assert.ok(Array.isArray(body.subjects))
-      const departmentIds = body.department_ids ?? []
+      const targets = body.department_targets ?? []
+      assert.ok(targets.every(t => t.entity_type === 'namespace'))
+      const departmentIds = targets.map(t => t.entity_id)
       assert.ok(Array.isArray(departmentIds), 'Site department access must be a list')
       assert.ok(
         departmentIds.every(id => /^[1-9][0-9]{0,18}$/.test(String(id))),
         'Site department access must use positive namespace IDs'
       )
-      if (body.department_ids !== undefined) {
+      if (body.department_targets !== undefined) {
         assert.equal(
           typeof body.expected_revision_number,
           'number',
@@ -2041,7 +2043,7 @@ class DesktopE2EServer {
       this.siteAccessUpdateRequests.push({
         audience: body.audience,
         subjects: [...body.subjects].sort(),
-        department_ids: sortedDepartmentIds,
+        department_targets: targets,
         expected_revision_number: body.expected_revision_number,
       })
       this.siteAccessPolicy = {
@@ -2049,8 +2051,11 @@ class DesktopE2EServer {
         id: 'pol_e2e_2',
         audience: body.audience,
         subjects: [...body.subjects].sort(),
-        department_ids: sortedDepartmentIds,
-        department_names: departmentNames,
+        department_targets: sortedDepartmentIds.map(id => ({
+          entity_type: 'namespace',
+          entity_id: id,
+          display_name: departmentNames[id],
+        })),
         revision_number: this.siteAccessPolicy.revision_number + 1,
         created_at: '2026-09-08T00:01:00Z',
       }
@@ -4850,6 +4855,17 @@ class DesktopE2EServer {
       this.writeSse(response, [
         responseCreated(responseId),
         assistantMessage(DROPPED_PATH_COMPLETION_TEXT),
+        responseCompleted(responseId),
+      ])
+      return
+    }
+
+    if (this.scenario === 'side_chat_image_only') {
+      this.recordScenarioRequest(this.scenario, modelRequest)
+      const turn = this.scenarioRequests.get(this.scenario).length
+      this.writeSse(response, [
+        responseCreated(responseId),
+        assistantMessage(`Side image received ${turn}`),
         responseCompleted(responseId),
       ])
       return

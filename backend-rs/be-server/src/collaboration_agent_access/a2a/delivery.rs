@@ -7,7 +7,7 @@ use std::time::Duration;
 
 pub(super) struct Batch<'a> {
     pub started: tokio::time::Instant,
-    pub state: &'a AppState,
+    pub state: &'a DeliveryResources,
     pub actor: &'a RuntimeAccount,
     pub id: &'a str,
     pub route: &'a Route,
@@ -37,7 +37,34 @@ fn selected(reply: &Value, refs: &[Value]) -> Result<Vec<Value>> {
     Ok(seen.into_iter().map(|i| refs[i].clone()).collect())
 }
 
+// Remote responses are untrusted. Never log arbitrary codes or error text.
+fn response_failure(response: &Value) -> &'static str {
+    if response["success"] != false {
+        return "task_id_mismatch";
+    }
+    match response["code"].as_str() {
+        Some("permission_denied") => "permission_denied",
+        Some("model_unavailable") => "model_unavailable",
+        Some("runtime_unavailable") => "runtime_unavailable",
+        Some("invalid_model_output") => "invalid_model_output",
+        Some("bad_request") => "bad_request",
+        Some("busy") => "busy",
+        _ => "runtime_error",
+    }
+}
+
 impl Batch<'_> {
+    fn warn(&self, stage: &'static str, reason: &'static str, index: Option<usize>) {
+        tracing::warn!(task=%self.id, recipient=?index, stage, reason,
+            elapsed_ms=self.started.elapsed().as_millis() as u64, "A2A delivery failed");
+    }
+
+    async fn check_active(&self) -> Result<()> {
+        tasks::active(self.state.redis.as_ref(), self.actor.id, self.id)
+            .await
+            .inspect_err(|_| self.warn("receipt", "active_check_failed", None))
+    }
+
     fn target(&self, index: usize) -> &Target {
         self.route
             .targets
@@ -47,7 +74,7 @@ impl Batch<'_> {
 
     async fn invoke(&self, index: usize, message: &str, replies: &[Value]) -> Result<Value> {
         let actor = self.actor.id;
-        tasks::active(self.state, actor, self.id).await?;
+        self.check_active().await?;
         let target = self.target(index);
         let recipient = &self.recipients[index];
         let id = format!("{}-{index}-{}", self.id, replies.len());
@@ -56,14 +83,23 @@ impl Batch<'_> {
                 let owner = directory::positive_id(user_id)?;
                 let device = stand_in_account::role_device(&self.state.mysql, owner, None)
                     .await
+                    .inspect_err(|_| self.warn("assistant_device", "lookup_failed", Some(index)))
                     .map_err(super::super::internal_error)?
                     .and_then(|d| d.execution_device_id)
-                    .ok_or_else(unavailable)?;
+                    .ok_or_else(|| {
+                        self.warn("assistant_device", "missing_binding", Some(index));
+                        unavailable()
+                    })?;
                 (owner, device, "assistant", String::new())
             }
             Target::Agent { team_id, .. } => {
-                let instructions =
-                    agent_runs::a2a_instructions(self.state, *team_id, actor.into()).await?;
+                let instructions = agent_runs::a2a_instructions(
+                    self.state.resource_lookup(),
+                    &self.state.erp,
+                    *team_id,
+                    actor.into(),
+                )
+                .await?;
                 (
                     i64::from(actor),
                     self.route.device_id.clone(),
@@ -80,13 +116,14 @@ impl Batch<'_> {
                     return Err(invalid());
                 }
                 let answer = crate::external_agents::a2a::send_direct(
-                    self.state,
+                    &self.state.mysql,
+                    &self.state.auth,
                     actor,
                     project_id,
                     agent_id,
                     approved_text,
                     &id,
-                    || tasks::active(self.state, actor, self.id),
+                    || tasks::active(self.state.redis.as_ref(), actor, self.id),
                 )
                 .await?;
                 return Ok(json!({"answer":answer}));
@@ -132,8 +169,14 @@ impl Batch<'_> {
                 &device,
             )
             .await
-            .map_err(|_| unavailable())?
-            .ok_or_else(unavailable)
+            .map_err(|_| {
+                self.warn("runtime_route", "lookup_failed", Some(index));
+                unavailable()
+            })?
+            .ok_or_else(|| {
+                self.warn("runtime_route", "missing_identity", Some(index));
+                unavailable()
+            })
         };
         // The ordinary agents in a delegation share the caller's execution device.
         let personal;
@@ -143,7 +186,7 @@ impl Batch<'_> {
             personal = resolve().await?;
             &personal
         };
-        tasks::active(self.state, actor, self.id).await?;
+        self.check_active().await?;
         // Parallel reviews can use time saved by the coordinator. Keep the
         // first two stages within 160s, leaving 80s for synthesis and
         // 10s for coordination under the overall 250s deadline.
@@ -154,7 +197,9 @@ impl Batch<'_> {
             payload["peerBudgetSeconds"] = json!(rpc_seconds - 5);
         }
         let response = runtime_rpc::call_on_route(
-            self.state,
+            &self.state.mysql,
+            self.state.redis.as_ref(),
+            &self.state.socketio_rpc,
             owner,
             route,
             "runtime.a2a.turn",
@@ -163,16 +208,22 @@ impl Batch<'_> {
         )
         .await
         .map_err(|_| {
-            tracing::warn!(task=%id,"A2A runtime dispatch failed");
+            self.warn("runtime_rpc", "dispatch_failed", Some(index));
             failed()
         })?;
         if response["taskId"] != id {
+            self.warn("runtime_response", response_failure(&response), Some(index));
             return Err(failed());
         }
         Ok(response)
     }
 
     fn project(&self, index: usize, response: &Value) -> Result<Value> {
+        self.project_result(index, response)
+            .inspect_err(|_| self.warn("projection", "invalid_result", Some(index)))
+    }
+
+    fn project_result(&self, index: usize, response: &Value) -> Result<Value> {
         let recipient = &self.recipients[index];
         let mut result = match self.target(index) {
             Target::Assistant {
@@ -275,9 +326,18 @@ impl Batch<'_> {
     }
 
     async fn recheck(&self) -> Result<()> {
-        tasks::active(self.state, self.actor.id, self.id).await?;
-        let current = registry::resolve(self.state, self.actor, self.route).await?;
+        self.check_active().await?;
+        let current = registry::resolve(
+            self.state.resource_lookup(),
+            &self.state.auth,
+            &self.state.decision_http,
+            self.actor,
+            self.route,
+        )
+        .await
+        .inspect_err(|_| self.warn("authorization", "resolve_failed", None))?;
         if self.recipients != current {
+            self.warn("authorization", "scope_changed", None);
             return Err(unavailable());
         }
         Ok(())
@@ -308,6 +368,22 @@ impl Batch<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn response_diagnostics_exclude_untrusted_values() {
+        assert_eq!(
+            response_failure(&json!({"success":false,"code":"private content"})),
+            "runtime_error"
+        );
+        assert_eq!(
+            response_failure(&json!({"success":false,"code":"permission_denied"})),
+            "permission_denied"
+        );
+        assert_eq!(
+            response_failure(&json!({"taskId":"other"})),
+            "task_id_mismatch"
+        );
+    }
+
     #[test]
     fn assistant_text_is_never_a_delivery_source() {
         let refs = [json!({"documentId":8}), json!({"documentId":9})];

@@ -5,6 +5,7 @@ import { TabsTab } from '@wegent/collaboration/controls/Tabs'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Pin, X } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { observeWorkspaceTab } from './revealWorkspaceTab'
 
 /** Shared title-tab treatment for task and collaboration workspace panels. */
 export function WorkspaceTitleTab({
@@ -45,7 +46,7 @@ export function WorkspaceTitleTab({
   return (
     <TabsTab
       value={value ?? id ?? testId ?? label}
-      render={<div />}
+      render={<div ref={active ? observeWorkspaceTab : undefined} />}
       onContextMenu={
         onMenu
           ? event => {

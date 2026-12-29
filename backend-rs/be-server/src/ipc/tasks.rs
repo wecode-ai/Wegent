@@ -1,9 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{AppState, Deserialize, Serialize};
+use super::{Deserialize, Serialize};
 use crate::http_compat::FastApiError;
+use crate::permissions::EntityResolvers;
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use serde_json::Value;
+use std::sync::Arc;
 use wegent_execution_knowledge::{
     bound_knowledge::task_member, knowledge::AclContextSource,
     knowledge_access::knowledge_access_error,
@@ -25,13 +30,16 @@ struct Defaults {
 
 #[brz_http_server::post("/uds/tasks/default-knowledge", group = ipc, access = public)]
 async fn defaults(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
     input: Viewer,
 ) -> Result<Defaults, FastApiError> {
-    let acl = AclContextSource::new(&state.mysql, &state.entity_resolvers, state.redis.as_ref());
+    let acl = AclContextSource::new(mysql, resolvers, redis.as_ref());
     let result = resolve_task_default_knowledge_bases(
         &acl,
-        state.task_store.as_ref(),
+        task_store.as_ref(),
         input.task_id,
         input.user_id,
         input.knowledge_base_id,
@@ -57,16 +65,15 @@ struct Membership {
 }
 
 #[brz_http_server::post("/uds/tasks/member", group = ipc, access = public)]
-async fn member(#[inject(state)] state: &AppState, input: Viewer) -> super::ApiResult<Membership> {
+async fn member(
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    input: Viewer,
+) -> super::ApiResult<Membership> {
     Ok(Membership {
-        member: task_member(
-            &state.mysql,
-            state.task_store.as_ref(),
-            input.task_id,
-            input.user_id,
-        )
-        .await
-        .map_err(failed)?,
+        member: task_member(mysql, task_store.as_ref(), input.task_id, input.user_id)
+            .await
+            .map_err(failed)?,
     })
 }
 
@@ -80,9 +87,11 @@ struct Parent {
 }
 
 #[brz_http_server::post("/uds/tasks/parent", group = ipc, access = public)]
-async fn parent(#[inject(state)] state: &AppState, input: Subtask) -> super::ApiResult<Parent> {
-    let row = state
-        .task_store
+async fn parent(
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    input: Subtask,
+) -> super::ApiResult<Parent> {
+    let row = task_store
         .get_subtask_ref(input.subtask_id)
         .await
         .map_err(failed)?;
@@ -108,8 +117,11 @@ struct Snapshot {
 }
 
 #[brz_http_server::post("/uds/tasks/snapshot", group = ipc, access = public)]
-async fn snapshot(#[inject(state)] state: &AppState, input: Lookup) -> super::ApiResult<Snapshot> {
-    let store = &state.task_store;
+async fn snapshot(
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    input: Lookup,
+) -> super::ApiResult<Snapshot> {
+    let store = task_store;
     let row = match input {
         Lookup::Owned { task_id, user_id } => store.get_task_owned(task_id, user_id).await,
         Lookup::ById { task_id } => store.get_task(task_id).await,
@@ -140,7 +152,11 @@ struct Applied {
 // Name-only bindings are upgraded opportunistically. Compare the exact refs
 // observed by the reader so a concurrent edit cannot be overwritten.
 #[brz_http_server::post("/uds/tasks/backfill-knowledge-ids", group = ipc, access = public)]
-async fn backfill(#[inject(state)] state: &AppState, input: Backfill) -> super::ApiResult<Applied> {
+async fn backfill(
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    input: Backfill,
+) -> super::ApiResult<Applied> {
     let mut refs = input.refs.clone();
     let invalid = || super::ApiError::bad_request("invalid knowledge binding");
     for (index, id) in input.resolved {
@@ -159,8 +175,7 @@ async fn backfill(#[inject(state)] state: &AppState, input: Backfill) -> super::
         }
         item.insert("id".to_owned(), Value::from(id));
     }
-    let table = state
-        .task_store
+    let table = task_store
         .message_edit_tables(input.task_id)
         .await
         .map_err(failed)?
@@ -168,8 +183,7 @@ async fn backfill(#[inject(state)] state: &AppState, input: Backfill) -> super::
     let sql = format!(
         "UPDATE {table} SET json=JSON_SET(json,'$.spec.knowledgeBaseRefs',CAST(? AS JSON)),updated_at=NOW() WHERE id=? AND kind='Task' AND namespace!='system' AND is_active=1 AND JSON_EXTRACT(json,'$.spec.knowledgeBaseRefs')=CAST(? AS JSON)"
     );
-    let result = state
-        .mysql
+    let result = mysql
         .execute(
             sql,
             (

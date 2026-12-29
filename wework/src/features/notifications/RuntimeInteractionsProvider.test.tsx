@@ -15,7 +15,7 @@ import {
   ConversationTranslationProvider,
   RequestUserInputCard,
 } from '@wegent/collaboration/conversation'
-import { canReplyToInteraction } from './runtimeInteractions'
+import { canReplyToInteraction, interactionReplyTarget } from './runtimeInteractions'
 
 import {
   interactionQuestion,
@@ -39,7 +39,7 @@ describe('unified human response', () => {
             runtime_task_id: 'two',
             question: id,
             status: 'pending',
-            created_at: '2026-10-30T00:00:00Z',
+            created_at: '2026-10-29T00:00:00Z',
           })),
         }),
         list: async () => ({ items: [] }),
@@ -107,14 +107,27 @@ describe('unified human response', () => {
     expect(context?.pendingProjectCount).toBe(2)
     expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(2)
 
+    // A remote handoff can replace the selected Issue with a question in one update.
+    // Advance once, and keep the selection when the previous Issue reappears.
+    fireEvent.click(screen.getAllByTestId('interaction-list-item')[1])
+    update('two')
+    expect(screen.getByTestId('interaction-list-item')).toHaveAttribute('aria-pressed', 'true')
+    update()
     questionIds = ['first', 'second']
     await act(() => context!.refresh())
     expect(context!.projectIssues!.items.map(row => row.item.id)).toEqual(['one'])
+    expect(
+      screen
+        .getAllByTestId('interaction-list-item')
+        .find(row => row.getAttribute('aria-pressed') === 'true')
+    ).toHaveTextContent('one')
     update('two')
     questionIds = ['second']
     await act(() => context!.refresh())
     update()
     expect(context!.pending.map(item => item.question)).toEqual(['second'])
+    // Newer ordinary Issues precede older questions from the same source.
+    expect(screen.getAllByTestId('interaction-list-item')[0]).toHaveTextContent('one')
     expect(context!.projectIssues!.items.map(row => row.item.id)).toEqual(['one'])
     questionIds = []
     await act(() => context!.refresh())
@@ -260,7 +273,7 @@ describe('unified human response', () => {
   )
 
   it('rejects a stale response without discarding its unsent text after its acceptance marker has been cleaned', async () => {
-    view()
+    const first = view()
     await waitFor(() => expect(context!.pending).toHaveLength(1))
     const item = context!.pending[0]
     await act(async () => {
@@ -277,7 +290,53 @@ describe('unified human response', () => {
     expect(context!.errors).toEqual({})
     expect(context!.drafts[item.id]).toBe('stale second answer')
     expect(context!.replyDrafts).toEqual([expect.objectContaining({ text: 'stale second answer' })])
+    expect(screen.queryByTestId('interaction-unsent-text')).toBeNull()
+    fireEvent.click(screen.getByTestId('interactions-history'))
+    expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(1)
     expect(screen.getByTestId('interaction-unsent-text')).toHaveValue('stale second answer')
+
+    // The draft must still be reachable when its question falls outside the last 100 entries.
+    const entry = context!.replyDrafts[0].interaction
+    first.unmount()
+    const key = 'wework.interactions:test:1:drafts'
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        ...JSON.parse(localStorage.getItem(key)!),
+        middle: {
+          text: 'newer draft',
+          interaction: { ...entry, id: 'middle', answeredAt: entry.answeredAt + 1 },
+          nativeReplyIds: [],
+        },
+      })
+    )
+    localStorage.setItem(
+      'wework.interactions:test:1:history',
+      JSON.stringify(
+        Array.from({ length: 100 }, (_, i) => ({
+          ...entry,
+          id: `newer-${i}`,
+          answeredAt: entry.answeredAt + i + 2,
+        }))
+      )
+    )
+    view(undefined, undefined, true, undefined, false)
+    fireEvent.click(screen.getByTestId('interactions-history'))
+    expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(100)
+    expect(screen.queryByTestId('interaction-unsent-text')).toBeNull()
+    fireEvent.click(screen.getByTestId('interaction-history-pages-next'))
+    expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(2)
+    fireEvent.click(screen.getAllByTestId('interaction-draft-label')[0])
+    expect(screen.getByTestId('interaction-unsent-text')).toHaveValue('newer draft')
+    fireEvent.click(screen.getByTestId('interaction-discard-unsent'))
+    await waitFor(() => expect(screen.getAllByTestId('interaction-draft-label')).toHaveLength(1))
+    expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(1)
+    fireEvent.click(screen.getByTestId('interaction-draft-label'))
+    expect(screen.getByTestId('interaction-unsent-text')).toHaveValue('stale second answer')
+    fireEvent.click(screen.getByTestId('interaction-discard-unsent'))
+    await waitFor(() => expect(screen.queryByTestId('interaction-draft-label')).toBeNull())
+    expect(context!.history).toHaveLength(100)
+    expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(100)
   })
 
   it('does not replay a failed native answer or overwrite its draft after renderer reload', async () => {
@@ -521,15 +580,194 @@ describe('unified human response', () => {
     expect(canReplyToInteraction(context!.pending[0])).toBe(false)
   })
 
+  async function openStandInQuestion(createdAt?: string) {
+    const { taskSource, rerenderSource } = view(undefined, undefined, false, undefined, false)
+    await waitFor(() => expect(context!.loading).toBe(false))
+    const origin = {
+      type: 'issue_dispatch',
+      initiatedBy: 'stand_in',
+      publicConversation: true,
+      runtimeTaskId: interactionTask.address.taskId,
+      deviceId: interactionTask.address.deviceId,
+      userId: 7,
+      standInId: 'reviewer',
+      projectStore: 'cloud',
+      cloudProjectId: '22',
+      loopItemId: 'issue',
+      triggerCommentId: 'mention',
+    }
+    const transcript = { ...interactionTranscript(), origin }
+    transcript.messages[0].createdAt = '2026-10-29T00:00:00Z'
+    transcript.messages[0].blocks![0].createdAt = createdAt
+    const list = vi.fn().mockResolvedValue({ items: [] })
+    harness.transcript.mockResolvedValue(transcript)
+    rerenderSource({
+      ...taskSource,
+      userId: 7,
+      items: [interactionTask],
+      services: {
+        ...taskSource.services,
+        issueHumanRequestsApi: { inbox: async () => ({ items: [] }), list },
+      } as WorkbenchServices,
+    })
+    await waitFor(() => expect(context!.pending).toHaveLength(1))
+    const item = context!.pending[0]
+    expect(interactionReplyTarget(item)).toBe('owner')
+    expect(canReplyToInteraction(item)).toBe(true)
+    return { item, list, transcript, origin }
+  }
+
+  it('rechecks the owner and shared handoff before answering a private Issue question', async () => {
+    const { item, list, transcript, origin } = await openStandInQuestion()
+    expect(item.createdAt).toBe(Date.parse('2026-10-29T00:00:00Z'))
+    expect(item.createdAtInferred).toBe(true)
+    const postComment = vi.fn(async () => true)
+    await act(async () => {
+      expect(await context!.respond(item, 'keep', { send: postComment })).toBe(false)
+      harness.transcript.mockResolvedValueOnce({ ...transcript, origin: { ...origin, userId: 8 } })
+      expect(await context!.respond(item, 'keep')).toBe(false)
+      list.mockRejectedValueOnce(new Error('Access revoked'))
+      expect(await context!.respond(item, 'keep')).toBe(false)
+      list.mockResolvedValueOnce({
+        items: [
+          {
+            item_id: interactionQuestion.itemId,
+            runtime_task_id: interactionTask.address.taskId,
+            recipient_user_id: 8,
+            status: 'pending',
+          },
+        ],
+      })
+      expect(await context!.respond(item, 'keep')).toBe(false)
+    })
+    expect(postComment).not.toHaveBeenCalled()
+    expect(harness.send).not.toHaveBeenCalled()
+    expect(context!.history).toHaveLength(0)
+    await act(async () => {
+      expect(await context!.respond(item, 'keep')).toBe(true)
+    })
+    expect(harness.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: interactionTask.address,
+        conversationContext: 'private_discussion',
+        queueIfBusy: true,
+        requestUserInputResponse: expect.objectContaining({
+          itemId: interactionQuestion.itemId,
+          delivery: 'async',
+          answers: { compatibility: { answers: ['keep'] } },
+        }),
+      })
+    )
+    expect(context!.history[0]).toMatchObject({ id: item.id, source: 'stand_in' })
+  })
+
+  it('retires only earlier async questions when an Issue closes during a long-lived assistant session', async () => {
+    const before = '2026-10-30T11:00:00Z'
+    const at = '2026-10-30T12:00:00Z'
+    const { item, list, transcript } = await openStandInQuestion(before)
+    const blocks = transcript.messages[0].blocks!
+    const initial = blocks[0]
+    for (const [id, createdAt, changes] of [
+      ['older', before, {}],
+      ['new', '2026-10-30T12:01:00Z', {}],
+      ['same', at, {}],
+      ['unknown', undefined, {}],
+      [
+        'multi',
+        undefined,
+        {
+          questions: [...interactionQuestion.questions!, { id: 'second', question: 'When?' }],
+        },
+      ],
+      ['sync', before, { delivery: undefined }],
+      ['approval', before, { interactionKind: 'approval', approvalKind: 'command' }],
+    ] as const) {
+      blocks.push({
+        ...initial,
+        id,
+        createdAt,
+        render_payload: { ...interactionQuestion, itemId: id, ...changes },
+      })
+    }
+    const issue = { project_id: '22', issue_id: 'issue', status: 'archived', status_changed_at: at }
+    const shared = ['multi', 'same'].map(item_id => ({
+      id: item_id,
+      item_id,
+      runtime_task_id: item.task.address.taskId,
+      recipient_user_id: 7,
+      status: 'pending',
+    }))
+    list.mockClear().mockResolvedValue({ items: shared, issue })
+    act(() => context!.setDraft(item.id, 'keep'))
+    harness.commitStorage.mockClear()
+    await act(() => context!.refresh())
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(
+      harness.commitStorage.mock.calls.filter(([key]) => key.endsWith(':history'))
+    ).toHaveLength(1)
+    expect(context!.history).toHaveLength(2)
+    expect(context!.history).toContainEqual(
+      expect.objectContaining({
+        id: item.id,
+        issueClosure: { status: 'archived', at: Date.parse(at) },
+      })
+    )
+    expect(context!.replyDrafts[0]).toMatchObject({ text: 'keep', interaction: { id: item.id } })
+    const remaining = ['approval', 'multi', 'new', 'same', 'sync', 'unknown']
+    expect(context!.pending.map(row => row.payload.itemId).sort()).toEqual(remaining)
+    for (const row of context!.pending) {
+      expect(interactionReplyTarget(row)).toBe(
+        ['new', 'unknown'].includes(row.payload.itemId!) ? 'owner' : null
+      )
+    }
+    list.mockResolvedValue({ items: [], issue: { ...issue, status: 'in_progress' } })
+    await act(() => context!.refresh())
+    expect(context!.pending.map(row => row.payload.itemId).sort()).toEqual(remaining)
+    expect(harness.send).not.toHaveBeenCalled()
+  })
+
+  it('archives a just-closed Issue without sending the assistant reply or losing its draft', async () => {
+    const questionTime = '2026-10-30T11:00:00Z'
+    const { item, list } = await openStandInQuestion(questionTime)
+    expect(item.createdAt).toBe(Date.parse(questionTime))
+    act(() => context!.setDraft(item.id, 'keep'))
+    const closedAt = '2026-10-30T12:00:00Z'
+    list.mockResolvedValue({
+      items: [],
+      issue: {
+        project_id: '22',
+        issue_id: 'issue',
+        status: 'completed',
+        status_changed_at: closedAt,
+      },
+    })
+    await act(async () => {
+      expect(await context!.respond(item, 'keep')).toBe(false)
+    })
+    expect(harness.send).not.toHaveBeenCalled()
+    expect(context!.pending).toHaveLength(0)
+    expect(context!.history[0]).toMatchObject({
+      id: item.id,
+      issueClosure: { status: 'completed', at: Date.parse(closedAt) },
+      answeredAt: Date.parse(closedAt),
+    })
+    expect(context!.replyDrafts[0]).toMatchObject({ text: 'keep', interaction: { id: item.id } })
+  })
+
   it('revalidates a request already answered in its original conversation', async () => {
     view()
     await waitFor(() => expect(context!.pending).toHaveLength(1))
+    const item = context!.pending[0]
+    act(() => context!.setDraft(item.id, 'keep'))
     harness.transcript.mockResolvedValue(
       interactionTranscript({ ...interactionQuestion, interactionStatus: 'answered' })
     )
     await act(async () => {
-      expect(await context!.respond(context!.pending[0], 'keep')).toBe(false)
+      expect(await context!.respond(item, 'keep')).toBe(false)
     })
     expect(harness.send).not.toHaveBeenCalled()
+    expect(context!.pending).toHaveLength(0)
+    expect(context!.history[0]).toMatchObject({ id: item.id })
+    expect(context!.replyDrafts[0]).toMatchObject({ text: 'keep', interaction: { id: item.id } })
   })
 })

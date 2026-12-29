@@ -2,6 +2,7 @@ import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SettingsScreen, BackendLoginScreen, LocalExecutionScreen } from './SettingsScreen'
+import { CodexAccountScreen } from './CodexAccountScreen'
 import { PhoneStandaloneModelEditorScreen } from './PhoneStandaloneModelEditorScreen'
 import { PrivacyPolicyScreen } from './PrivacyPolicyScreen'
 import policies from '@/content/mobilePrivacyPolicy.json'
@@ -22,6 +23,8 @@ vi.mock('@/services/privacyPolicy', () => ({
   openPrivacyPolicy: privacy.open,
   confirmModelDataSharing: privacy.confirm,
 }))
+vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }))
+vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn() }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => `model-${++stored.id}` }))
 vi.mock('expo-secure-store', () => ({
   getItemAsync: async () => stored.raw,
@@ -38,6 +41,17 @@ vi.mock('@/services/phoneModelProviders', () => ({
   },
 }))
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
+vi.mock('react-native-svg', () => ({
+  __esModule: true,
+  default: 'Svg',
+  Circle: 'Circle',
+  Defs: 'Defs',
+  Ellipse: 'Ellipse',
+  Pattern: 'Pattern',
+  RadialGradient: 'RadialGradient',
+  Rect: 'Rect',
+  Stop: 'Stop',
+}))
 vi.mock('react-native', () => ({
   Platform: {
     get OS() {
@@ -45,6 +59,26 @@ vi.mock('react-native', () => ({
     },
   },
   View: 'View',
+  FlatList: ({
+    ListHeaderComponent,
+    ListFooterComponent,
+    data,
+    renderItem,
+  }: {
+    ListHeaderComponent: React.ReactNode
+    ListFooterComponent: React.ReactNode
+    data: unknown[]
+    renderItem: (info: { item: unknown; index: number }) => React.ReactNode
+  }) => (
+    <>
+      {ListHeaderComponent}
+      {data.map((item, index) => (
+        <React.Fragment key={index}>{renderItem({ item, index })}</React.Fragment>
+      ))}
+      {ListFooterComponent}
+    </>
+  ),
+  KeyboardAvoidingView: 'KeyboardAvoidingView',
   TextInput: 'TextInput',
   Switch: 'Switch',
   Pressable: 'Pressable',
@@ -62,6 +96,12 @@ vi.mock('react-native-safe-area-context', () => ({
 }))
 vi.mock('react-native-keyboard-controller', () => ({
   KeyboardAwareScrollView: 'KeyboardAwareScrollView',
+}))
+vi.mock('./LiquidGlass', () => ({ LiquidGlassSurface: 'Glass' }))
+vi.mock('./ConversationMenuNative', () => ({ ConversationMenuNative: 'Menu' }))
+vi.mock('@react-navigation/native', () => ({
+  useNavigation: () => ({}),
+  usePreventRemove: vi.fn(),
 }))
 vi.mock('./AuthorizationScreen', () => ({ AuthorizationScreen: 'AuthorizationScreen' }))
 vi.mock('./LocalRuntimeSettings', () => ({ LocalRuntimeSettings: 'LocalRuntimeSettings' }))
@@ -121,6 +161,7 @@ describe('full-page local settings', () => {
       environment.platform = platform
       const onClose = vi.fn()
       const onModels = vi.fn()
+      const onLocalSettings = vi.fn()
       const onBackend = vi.fn()
       const onPrivacy = vi.fn()
       await act(() => {
@@ -129,8 +170,11 @@ describe('full-page local settings', () => {
             auth={auth()}
             status={status}
             localError={null}
+            devices={[]}
+            cloudConnected={false}
             onClose={onClose}
             onModels={onModels}
+            onLocalSettings={onLocalSettings}
             onBackend={onBackend}
             onExecution={vi.fn()}
             onPrivacy={onPrivacy}
@@ -142,15 +186,26 @@ describe('full-page local settings', () => {
       )
       expect(control('settings-page-scroll').props.keyboardShouldPersistTaps).toBe('handled')
       expect(renderer.root.findAllByType('Dialog' as never)).toHaveLength(0)
+      expect(control('settings-backend')).toBeUndefined()
+      expect(control('settings-reply-prediction')).toBeUndefined()
+      await act(() => control('settings-tab-general').props.onPress())
+      expect(control('settings-models')).toBeUndefined()
       const prediction = () => control('settings-reply-prediction').props
       expect(prediction().value).toBe(true)
       await act(() => prediction().onValueChange(false))
       expect(prediction().value).toBe(false)
       expect(stored.raw).toBe('false')
       await act(() => prediction().onValueChange(true))
-      await act(() => control('settings-models').props.onPress())
-      await act(() => control('settings-backend').props.onPress())
       await act(() => control('settings-privacy-policy').props.onPress())
+      await act(() => control('settings-tab-phone').props.onPress())
+      for (const section of ['environment', 'skills', 'mcp']) {
+        await act(() => control('settings-' + section).props.onPress())
+        expect(onLocalSettings).toHaveBeenLastCalledWith(section)
+      }
+      await act(() => control('settings-models').props.onPress())
+      await act(() => control('settings-tab-remote').props.onPress())
+      expect(control('settings-skills')).toBeUndefined()
+      await act(() => control('settings-backend').props.onPress())
       await act(() => control('close-settings').props.onPress())
       expect(onModels).toHaveBeenCalledOnce()
       expect(onBackend).toHaveBeenCalledOnce()
@@ -159,6 +214,96 @@ describe('full-page local settings', () => {
       expect(privacy.open).not.toHaveBeenCalled()
     }
   )
+  it('only exposes the authenticated remote inventory and revokes it on disconnect', async () => {
+    const props = {
+      auth: auth({ id: 2, user_name: 'cloud-user' }),
+      status,
+      localError: null,
+      devices: ['mobile-local:one', 'remote-pc'].map((device_id, id) => ({
+        id,
+        device_id,
+        name: device_id,
+        status: 'online' as const,
+        device_type: 'local' as const,
+        bind_shell: 'claudecode' as const,
+      })),
+      onLocalSettings: vi.fn(),
+      onModels: vi.fn(),
+      onBackend: vi.fn(),
+      onPrivacy: vi.fn(),
+      onClose: vi.fn(),
+      onExecution: vi.fn(),
+    }
+    await act(() => {
+      renderer = create(<SettingsScreen {...props} cloudConnected />)
+    })
+    const labels = () =>
+      renderer.root.findAllByType('Text' as never).map(node => node.props.children)
+    expect(labels()).not.toContain('cloud-user')
+    await act(() => control('settings-tab-remote').props.onPress())
+    expect(labels()).toContain('remote-pc')
+    expect(labels()).not.toContain('mobile-local:one')
+    await act(() => renderer.update(<SettingsScreen {...props} cloudConnected={false} />))
+    expect(labels()).not.toContain('remote-pc')
+    expect(control('settings-backend')).toBeDefined()
+  })
+  it('keeps device authorization pending until the matching event and presents accounts without waiting for models', async () => {
+    const account = { id: 'one', accountType: 'chatgpt', email: 'one@example.com', planType: 'pro' }
+    let snapshot = { accounts: [] as (typeof account)[], activeAccountId: null as string | null }
+    let finish!: (event: Record<string, unknown>) => void
+    const request = vi.fn().mockResolvedValue({
+      type: 'chatgptDeviceCode',
+      loginId: 'login',
+      processGeneration: 4,
+      userCode: 'ABCD',
+      verificationUrl: 'https://auth.openai.com/codex/device',
+    })
+    const runtime = {
+      accountScope: 'phone',
+      subscribeAccount: () => () => {},
+      accounts: () => snapshot,
+      readAccounts: async (refresh: boolean) => {
+        if (refresh) snapshot = { accounts: [account], activeAccountId: account.id }
+        return snapshot
+      },
+      onEvent: (f: typeof finish) => {
+        finish = f
+        return () => {}
+      },
+      request,
+    } as unknown as LocalRuntime
+    const onChanged = vi.fn(() => new Promise<void>(() => {}))
+    await act(() => {
+      renderer = create(
+        <CodexAccountScreen
+          runtime={runtime}
+          status={{ ...status, accountScope: 'phone' }}
+          error={null}
+          onExecution={vi.fn()}
+          onChanged={onChanged}
+          onBack={vi.fn()}
+          onRetry={vi.fn()}
+          onPrivacy={vi.fn()}
+        />
+      )
+    })
+    privacy.confirm.mockImplementationOnce(() => undefined)
+    await act(() => control('codex-device-login').props.onPress())
+    expect(request).not.toHaveBeenCalled()
+    await act(() => control('codex-device-login').props.onPress())
+    expect(control('codex-device-code').props.children).toBe('ABCD')
+    expect(control('codex-account-login')).toBeUndefined()
+    await act(() =>
+      finish({
+        event: 'runtime.codex.auth.login.completed',
+        payload: { loginId: 'login', processGeneration: 4, success: true },
+      })
+    )
+    expect(control('codex-account-one').props.accessibilityState.checked).toBe(true)
+    expect(control('codex-device-code')).toBeUndefined()
+    expect(onChanged).toHaveBeenCalledOnce()
+  })
+
   it.each(['zh', 'en'] as const)(
     'reads the complete %s privacy policy offline with native scrolling',
     async language => {

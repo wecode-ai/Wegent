@@ -2,15 +2,20 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::permissions::EntityResolvers;
+use crate::responses::dispatch::DispatchResources;
+use crate::task_store::TaskStore;
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use brz_mysql::{FromMysqlCol, Json, MysqlRow, MysqlService};
+use brz_redis::RedisService;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use wegent_execution_preparation::resolution::KindRow;
 use wegent_task_store::projection::task_column;
 use wegent_task_store::task_store_statements::subtask_column_index;
 
-use crate::AppState;
+use crate::RuntimeResources;
 use crate::responses::create::{
     dispatch::ExecutionRequest,
     executor_client,
@@ -25,7 +30,8 @@ use super::store::Plan;
 /// Match execution request compilation: the Team owns the Shell lookup,
 /// even when the sender has a private Shell with the same name.
 pub(super) async fn executor_bot(
-    state: &AppState,
+    redis: Option<&RedisService>,
+    resolvers: &EntityResolvers,
     mysql: &MysqlService,
     team_owner_id: i64,
     bot_id: Option<i64>,
@@ -36,8 +42,8 @@ pub(super) async fn executor_bot(
     let reference = &bot.json.0["spec"]["shellRef"];
     let shell = crate::responses::create::shell::resolve_shell(
         mysql,
-        &state.entity_resolvers.for_execution(),
-        state.redis.as_ref(),
+        &resolvers.for_execution(),
+        redis,
         team_owner_id,
         reference["name"].as_str().unwrap_or_default(),
         reference["namespace"].as_str().unwrap_or("default"),
@@ -62,7 +68,7 @@ pub(super) struct Prepared {
 
 /// Reject permanent model configuration failures while keeping read failures retryable.
 pub(super) async fn build(
-    state: &AppState,
+    state: &RuntimeResources,
     mysql: &MysqlService,
     plan: &Plan,
 ) -> Result<Option<Prepared>> {
@@ -75,10 +81,16 @@ pub(super) async fn build(
     let team = resolution::team_by_id(mysql, plan.team_id)
         .await?
         .context("DingTalk executor team unavailable")?;
-    let bot = executor_bot(state, mysql, team.user_id, plan.bot_ids.first().copied())
-        .await?
-        .context("DingTalk executor shell unavailable or unsupported")?;
-    let mut turn = load_turn(state, mysql, plan, task_owner_user_id).await?;
+    let bot = executor_bot(
+        state.requests.redis.as_ref(),
+        &state.requests.entity_resolvers,
+        mysql,
+        team.user_id,
+        plan.bot_ids.first().copied(),
+    )
+    .await?
+    .context("DingTalk executor shell unavailable or unsupported")?;
+    let mut turn = load_turn(&state.requests.task_store, mysql, plan, task_owner_user_id).await?;
     apply_device(&mut turn.task_json, plan.device_id.as_deref());
     let (bot_role, team_member_prompt) =
         team_member_context(&team.json.0, &turn.task_json, &bot.name, &bot.namespace);
@@ -118,7 +130,7 @@ pub(super) async fn build(
         attachment_ids: &plan.attachment_ids,
     };
     let mut request = match crate::responses::create::request::build_chat_execution_request(
-        state,
+        &state.requests,
         &input,
         false,
         &[],
@@ -155,7 +167,8 @@ pub(super) async fn build(
     });
     if plan.device_id.is_some() && !plan.attachment_ids.is_empty() {
         if plan.image_turn {
-            request.prompt = device_images(state, mysql, plan, &turn.prompt).await?;
+            request.prompt =
+                device_images(&state.attachment_http, mysql, plan, &turn.prompt).await?;
             request.attachments.clear();
         } else {
             request.prompt = Value::String(turn.prompt);
@@ -177,7 +190,7 @@ pub(super) async fn build(
 /// Device turns carry the original images inline. The durable plan stores only
 /// the IDs so a recovery never needs a still-valid DingTalk download URL.
 async fn device_images(
-    state: &AppState,
+    attachment_http: &brz_http::Client,
     mysql: &MysqlService,
     plan: &Plan,
     prompt: &str,
@@ -200,7 +213,7 @@ async fn device_images(
         );
         let data = crate::get_attachment_binary_data(
             mysql,
-            &state.attachment_http,
+            attachment_http,
             crate::MinioConfig::from_env().as_ref(),
             &context,
         )
@@ -241,15 +254,14 @@ struct Turn {
 }
 
 async fn load_turn(
-    state: &AppState,
+    task_store: &Arc<dyn TaskStore>,
     mysql: &MysqlService,
     plan: &Plan,
     owner_id: i64,
 ) -> Result<Turn> {
     let mut sql = mysql;
     let owner = owner_id.try_into()?;
-    let task = state
-        .task_store
+    let task = task_store
         .get_active_task_owned_on(&mut sql, plan.task_id, owner)
         .await?
         .context("DingTalk executor task unavailable")?;
@@ -260,13 +272,11 @@ async fn load_turn(
         task_json["status"]["status"] == "PENDING",
         "DingTalk executor task is no longer pending"
     );
-    let assistant = state
-        .task_store
+    let assistant = task_store
         .refresh_subtask_on(&mut sql, plan.task_id, plan.assistant_id)
         .await?
         .context("Missing DingTalk assistant subtask")?;
-    let user = state
-        .task_store
+    let user = task_store
         .refresh_subtask_on(&mut sql, plan.task_id, plan.user_subtask_id)
         .await?
         .context("Missing DingTalk user subtask")?;
@@ -305,16 +315,17 @@ pub(super) fn column<T: FromMysqlCol>(row: &MysqlRow, name: &str) -> Result<T> {
 }
 
 async fn broadcast_user_message(
-    state: &AppState,
+    mysql: &MysqlService,
+    optional_redis: Option<&RedisService>,
     request: &ExecutionRequest,
     mut payload: Value,
 ) -> Result<()> {
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = optional_redis else {
         return Ok(());
     };
     let subtask = request.user_subtask_id.context("Missing user subtask")?;
     payload["contexts"] =
-        wegent_execution_request::contexts::context_briefs(&state.mysql, subtask).await?;
+        wegent_execution_request::contexts::context_briefs(mysql, subtask).await?;
     crate::internal_callback::publish_emit_in_room(
         redis,
         "chat:message",
@@ -326,7 +337,7 @@ async fn broadcast_user_message(
 }
 
 pub(super) async fn submit(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     http: &brz_http::Client,
     executor_url: &str,
     prepared: Prepared,
@@ -338,7 +349,13 @@ pub(super) async fn submit(
         device_id,
     } = prepared;
     if let Some(payload) = web_message
-        && let Err(error) = broadcast_user_message(state, &request, payload).await
+        && let Err(error) = broadcast_user_message(
+            &state.requests.mysql,
+            state.requests.redis.as_ref(),
+            &request,
+            payload,
+        )
+        .await
     {
         tracing::warn!(task_id=request.task_id, %error, "DingTalk Web message broadcast failed");
     }
@@ -356,7 +373,7 @@ pub(super) async fn submit(
         let request_id = request.request_id.clone();
         seam::dispatch_chat_turn(
             state,
-            &mut request,
+            request,
             &request_id,
             None,
             device_id.as_deref(),
@@ -365,7 +382,13 @@ pub(super) async fn submit(
         .await
         .map_err(|error| anyhow!("DingTalk turn dispatch failed: {error:?}"))?;
         if let Some(device) = device_id.as_deref() {
-            broadcast_slots(state, task_owner_user_id, device).await;
+            broadcast_slots(
+                state.requests.redis.as_ref(),
+                &state.requests.task_store,
+                task_owner_user_id,
+                device,
+            )
+            .await;
         }
         return Ok(());
     }
@@ -377,18 +400,31 @@ pub(super) async fn submit(
             .as_deref()
             .context("DingTalk executor endpoint unavailable")?,
     );
-    let recovered =
-        crate::responses::create::recover_executor_if_needed(state, &mut request, None, true)
-            .await
-            .map_err(|error| anyhow!("DingTalk executor recovery failed: {error:?}"))?;
-    if let Err(error) = seam::mark_subtask_running(state, &request).await {
+    let recovered = crate::responses::create::recover_executor_if_needed(
+        &state.requests.mysql,
+        &state.requests.task_store,
+        &state.hooks.mutations.views.attachment_http,
+        &state.hooks.mutations.executor_manager,
+        &mut request,
+        None,
+        true,
+    )
+    .await
+    .map_err(|error| anyhow!("DingTalk executor recovery failed: {error:?}"))?;
+    if let Err(error) = seam::mark_subtask_running(&state.hooks, &request).await {
         if recovered {
-            crate::responses::create::discard_recovered_executor(state, &request).await;
+            crate::responses::create::discard_recovered_executor(
+                &state.requests.mysql,
+                &state.requests.task_store,
+                &state.hooks.mutations.executor_manager,
+                &request,
+            )
+            .await;
         }
         return Err(anyhow!("DingTalk executor running state failed: {error:?}"));
     }
-    let dispatch =
-        crate::executor_binding::dispatch_request(state, &request).map_err(anyhow::Error::msg)?;
+    let dispatch = crate::executor_binding::dispatch_request(&state.requests.auth, &request)
+        .map_err(anyhow::Error::msg)?;
     crate::responses::dispatch::send_executor(http, &endpoint, &dispatch)
         .await
         .map_err(anyhow::Error::msg)
@@ -396,11 +432,16 @@ pub(super) async fn submit(
 
 /// The actual device dispatch is complete before the UI capacity update.
 /// An unavailable slot feed cannot cause a second task submission.
-async fn broadcast_slots(state: &AppState, user_id: i64, device_id: &str) {
-    let redis = state.redis.as_ref();
+async fn broadcast_slots(
+    optional_redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
+    user_id: i64,
+    device_id: &str,
+) {
+    let redis = optional_redis;
     let payload = match wegent_device_lifecycle::device_heartbeat::slot_update_payload(
         redis,
-        state.task_store.as_ref(),
+        task_store.as_ref(),
         user_id,
         device_id,
     )
@@ -434,7 +475,7 @@ async fn broadcast_slots(state: &AppState, user_id: i64, device_id: &str) {
 
 pub(super) async fn announce(
     mysql: &MysqlService,
-    redis: &brz_redis::RedisService,
+    redis: &RedisService,
     plan: &Plan,
     card: &wegent_channel_streaming::dingtalk_card::DeliveredTemplateCard,
 ) {

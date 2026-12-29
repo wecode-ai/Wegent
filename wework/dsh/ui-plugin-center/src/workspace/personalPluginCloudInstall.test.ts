@@ -126,6 +126,7 @@ test('reopens a cancelled install while its previous detail read is still pendin
   const operations = createPluginWorkspaceOperations('personal-install/reopen')
   const { result } = renderHook(() =>
     usePluginWorkspaceInstallation({
+      remote: false,
       catalog: {
         captureScope: () => () => true,
         getSnapshot: () => ({
@@ -752,6 +753,7 @@ test.each([
     })
     const view = renderHook(() =>
       usePluginWorkspaceInstallation({
+        remote: false,
         catalog,
         operations: createPluginWorkspaceOperations('personal-install/navigation'),
         installedPlugins: [],
