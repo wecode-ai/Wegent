@@ -211,7 +211,7 @@ Selecting **Pending** directly opens the first item. After a successful response
 
 On desktop, open **Pending → Stand-in** from your workspace. Each entry shows the question before the task name. Select an issue question that supports private replies. A popover opens beside the row with your workspace still visible behind it. Reply in the popover or press **Esc** to close it and leave the question pending.
 
-A private reply continues the original conversation with your assistant without automatically posting to the issue. Choosing an option sends your answer immediately. Use **Add a note** when available to write your own reply. For more context, select **View conversation** to review the exchange or **View issue** to expand the issue description and discussion.
+A private reply continues the original conversation with your assistant without automatically posting to the issue. The popover shows the task name above the question and reply options. Choosing an option sends your answer immediately. To write your own reply, select **Add a note** above the options when available, then type and send your reply below. At the bottom of the popover, choose **View conversation** to review the exchange or **View issue** to expand the issue description and discussion.
 
 Only one input field appears at a time. Expand the issue and select **Join discussion** to leave a public comment. Public and private drafts are kept separate. Select **Back to question** to resume editing your unsent private draft. If the question calls for a reply in the issue discussion, use the original thread’s reply field. Select **View discussion** to check the thread before posting. Approvals still require the native approval card.
 

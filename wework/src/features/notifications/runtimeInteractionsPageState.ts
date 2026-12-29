@@ -19,6 +19,7 @@ interface PageState {
 }
 interface PageView {
   queue: PendingWorkQueue
+  hasHandledWork: boolean
   originId: string | null
   onComplete(): void
   owner: string
@@ -38,7 +39,14 @@ function projectState(state: PageState, view: PageView): PageState {
     next = {
       ...next,
       twoPanes: view.twoPanes,
-      ...(!view.twoPanes ? { showList: false, focusListRequested: false } : {}),
+      ...(!view.twoPanes
+        ? {
+            showList: Boolean(
+              next.closedId && (next.closedId === next.selected || (next.history && !next.selected))
+            ),
+            focusListRequested: false,
+          }
+        : {}),
     }
   if (next.routeId !== view.selectedId || next.originId !== view.originId)
     next = {
@@ -66,7 +74,7 @@ function projectState(state: PageState, view: PageView): PageState {
   }
   // History previews its first entry without a selection. Pending deep links
   // retain their own detail even when the linked request has expired.
-  const hasDetail = Boolean(next.history ? view.interactions?.history.length : next.selected)
+  const hasDetail = next.history ? view.hasHandledWork : Boolean(next.selected)
   if (!view.twoPanes && !next.showList && !hasDetail) next = { ...next, showList: true }
   const viewed =
     view.active &&
@@ -139,6 +147,7 @@ export function createRuntimeInteractionsPageState(
         'interactions',
         'originId',
         'queue',
+        'hasHandledWork',
         'onComplete',
       ]
       if (observation && keys.every(key => observation!.view[key] === view[key]))

@@ -103,6 +103,20 @@ function ReplyDestinationButton() {
   )
 }
 
+function InteractionSource({ row }: { row: PendingWorkRow }) {
+  const { t } = useTranslation('common')
+  const title =
+    row.title && row.title !== row.question ? row.title : t(`interactions.sources.${row.source}`)
+  return (
+    <>
+      <span className="shrink-0 text-text-secondary">{sourceIcons[row.source]}</span>
+      <Tooltip label={title} onlyWhenTruncated="not-full">
+        <span className="min-w-0 truncate">{title}</span>
+      </Tooltip>
+    </>
+  )
+}
+
 function PendingSearchDialog({ onClose }: { onClose: () => void }) {
   const { searchRuntimeWork } = useWorkbenchPaneContext()
   return (
@@ -139,6 +153,7 @@ export function RuntimeInteractionsPage({
   const interactions = useRuntimeInteractions()
   const projectIssues = interactions?.projectIssues
   const pendingQueue = usePendingWorkRows(interactions)
+  const { archived, unsent, entries: handled } = useHandledWork(interactions, pendingQueue.byId)
   const { t } = useTranslation('common')
   const { originId, returnName, returnToWork, focusedWindow } = usePendingReturn(active, backdropId)
   const discussion = useQuestionDiscussion()
@@ -160,6 +175,7 @@ export function RuntimeInteractionsPage({
     twoPanes,
     interactions,
     queue: pendingQueue,
+    hasHandledWork: handled.length > 0,
     originId,
     onComplete: returnToWork,
   })
@@ -192,7 +208,6 @@ export function RuntimeInteractionsPage({
     selector:
       'button[aria-pressed="true"], :scope:not(:has(button[aria-pressed="true"])) [data-testid="interactions-current"]',
   })
-  const { archived, unsent, entries: handled } = useHandledWork(interactions, pendingQueue.byId)
   const [requestedPage, setRequestedPage] = useState(0)
   const pages = Math.ceil(handled.length / INTERACTION_HISTORY_LIMIT)
   const historyPage = Math.max(0, Math.min(requestedPage, pages - 1))
@@ -402,7 +417,7 @@ export function RuntimeInteractionsPage({
       item={actionItem}
       target={replyTarget}
       contextButton={contextButton}
-      standalone={overlay || (privateReply && !showContext)}
+      presentation={overlay ? 'popover' : privateReply && !showContext ? 'standalone' : 'inline'}
       discuss={!portalHeader && discuss}
       approval={approval}
       originalUrl={originalUrl(row)}
@@ -715,7 +730,10 @@ export function RuntimeInteractionsPage({
               type="button"
               data-testid="interaction-return-to-workspace"
               aria-label={t('interactions.return_to', { name: returnName })}
-              className="absolute inset-0 cursor-default bg-black/[0.03]"
+              className={cn(
+                'absolute inset-0 cursor-default',
+                closedId !== rowId && 'bg-background/35 backdrop-blur-[1px]'
+              )}
               onClick={returnToWork}
             />
           )}
@@ -724,6 +742,7 @@ export function RuntimeInteractionsPage({
               key={overlay ? row.id : undefined}
               enabled={overlay}
               anchorId={anchorId}
+              heading={<InteractionSource row={row} />}
               label={row.question || row.title}
               closed={closedId === row.id}
               onClose={() => page.closePreview(row.id)}
@@ -740,18 +759,19 @@ export function RuntimeInteractionsPage({
                     key={row.id}
                     data-testid="interaction-history-summary"
                     className={cn(
-                      'interaction-issue-actions min-h-0 overflow-y-auto',
-                      showContext
-                        ? 'max-h-[50%] shrink-0 border-b border-border py-4'
-                        : 'interaction-focus-panel flex-1'
+                      'min-h-0 overflow-y-auto overscroll-contain',
+                      overlay ? 'p-4' : 'interaction-issue-actions',
+                      showContext && 'max-h-[50%] shrink-0 border-b border-border py-4',
+                      !showContext && !overlay && 'interaction-focus-panel flex-1'
                     )}
                   >
                     <div
                       className={cn(
                         'desktop-issue-column w-full',
-                        showContext
-                          ? 'mx-auto'
-                          : 'rounded-2xl border border-border bg-background p-4 shadow-sm'
+                        showContext && 'mx-auto',
+                        !showContext &&
+                          !overlay &&
+                          'rounded-2xl border border-border bg-background p-4 shadow-sm'
                       )}
                     >
                       <h2
@@ -760,7 +780,12 @@ export function RuntimeInteractionsPage({
                         }}
                         tabIndex={0}
                         data-testid="interaction-question-heading"
-                        className="max-h-[22vh] overflow-y-auto overscroll-contain whitespace-pre-wrap text-heading-md font-medium leading-relaxed outline-none [overflow-wrap:anywhere] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+                        className={cn(
+                          'whitespace-pre-wrap outline-none [overflow-wrap:anywhere] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
+                          overlay
+                            ? 'text-lg font-normal leading-relaxed'
+                            : 'max-h-[22vh] overflow-y-auto overscroll-contain text-heading-md font-medium leading-relaxed'
+                        )}
                       >
                         {row.question || row.title}
                       </h2>
@@ -774,16 +799,11 @@ export function RuntimeInteractionsPage({
                           }
                         />
                         <span className="shrink-0 tabular-nums">{detailTime}</span>
-                        <span className="flex min-w-0 flex-1 basis-24 items-center gap-1.5 border-l border-border pl-3">
-                          <span className="shrink-0">{sourceIcons[row.source]}</span>
-                          <Tooltip label={row.title} onlyWhenTruncated="not-full">
-                            <span className="truncate">
-                              {row.title && row.title !== row.question
-                                ? row.title
-                                : t(`interactions.sources.${row.source}`)}
-                            </span>
-                          </Tooltip>
-                        </span>
+                        {!overlay && (
+                          <span className="flex min-w-0 flex-1 basis-24 items-center gap-1.5 border-l border-border pl-3">
+                            <InteractionSource row={row} />
+                          </span>
+                        )}
                         {contextButton}
                         {openOriginal}
                       </div>
