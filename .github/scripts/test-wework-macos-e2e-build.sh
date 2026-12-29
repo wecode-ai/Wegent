@@ -177,12 +177,14 @@ puts build.sub('$HOME/.cache/wegent/wework-macos-e2e-runtimes', '$TEST_RUNTIME_R
 RUBY
 
 mkdir -p "$repo/bin"
+ln -s /bin/echo "$repo/bin/sccache"
 cat >"$repo/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "$*" == *"--bin wegent-backend-rs"* ]]; then
   test "$INCLUDE_BACKEND" = true
   test "$CARGO_INCREMENTAL" = 0
+  test -z "$CC$CXX"
   output="$CARGO_TARGET_DIR/debug/wegent-backend-rs"
 else
   echo executor >> "$BUILD_EVENTS"
@@ -190,6 +192,8 @@ else
   [[ "$*" == *'--config profile.release.lto="off"'* ]]
   [[ "$*" == *"--config profile.release.package.wegent-executor.opt-level=$EXPECTED_LEVEL"* ]]
   test "$CARGO_INCREMENTAL" = 0
+  test "$CC" = "sccache cc"
+  test "$CXX" = "sccache c++"
   if [[ "$EXPECTED_LEVEL" == 3 ]]; then
     # The parent wrapper echoes the arguments it would pass to rustc.
     export CARGO_PRIMARY_PACKAGE=1
@@ -199,7 +203,7 @@ else
     unset CARGO_PRIMARY_PACKAGE
     test "$(CARGO_PKG_NAME=wegent-executor "$RUSTC_WRAPPER" rustc)" = rustc
   else
-    test "$RUSTC_WRAPPER" = /bin/echo
+    test "$RUSTC_WRAPPER" = sccache
   fi
   if [[ "$WARM_EXECUTOR_TARGET" == true || "$EXPECTED_LEVEL" != 0 ]]; then
     test -z "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}"
@@ -251,7 +255,7 @@ verify_build() {
     PATH="$repo/bin:$PATH" TEST_RUNTIME_ROOT="$temp_dir/runtime-$case_id" \
       BUILD_EVENTS="$events" INCLUDE_BACKEND="$include_backend" GITHUB_OUTPUT="$temp_dir/output-$case_id" \
       EXECUTOR_OPT_LEVEL="$opt_level" WARM_EXECUTOR_TARGET="$warm" WARM_EXECUTOR_INCREMENTAL="$incremental" \
-      CI=true CARGO_INCREMENTAL=0 RUSTC_WRAPPER=/bin/echo EXPECTED_LEVEL="$expected_level" \
+      CI=true CARGO_INCREMENTAL=0 RUSTC_WRAPPER=sccache CC= CXX= EXPECTED_LEVEL="$expected_level" \
       WEWORK_BACKEND_RS_TARGET_DIR="$temp_dir/backend-$case_id" \
       WEWORK_EXECUTOR_TARGET_DIR="$temp_dir/target-$case_id" \
       FAIL_RUNTIME_BUILD="$fail_runtime" FAIL_DEPENDENCIES="$fail_install" \

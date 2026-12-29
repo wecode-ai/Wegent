@@ -41,6 +41,11 @@ if [[ ! -x "$executor_destination" ]]; then
         --config 'profile.release.lto="off"'
         --config "profile.release.package.wegent-executor.opt-level=$level"
       )
+      # cc-rs only recognizes sccache by name. Keep native compiler inputs
+      # identical across the warmup and PR builds, even with our rustc wrapper.
+      if [[ "${RUSTC_WRAPPER:-}" == sccache ]]; then
+        export CC="${CC:-sccache cc}" CXX="${CXX:-sccache c++}"
+      fi
       if [[ "$level" == 3 ]]; then
         export WEWORK_PARENT_RUSTC_WRAPPER="${RUSTC_WRAPPER:-}"
         export WEWORK_EXECUTOR_INCREMENTAL_DIR="$executor_target_dir/aarch64-apple-darwin/release/incremental"
