@@ -1,3 +1,4 @@
+import { updateSubagentBranches } from '@wegent/collaboration/conversation'
 import { isMcpAppPanelTab } from '@/features/mcp-apps/workspacePanels'
 import {
   isRightWorkspaceBrowserTab,
@@ -87,6 +88,7 @@ export interface DesktopPaneWorkspaceSnapshot {
   selectedAssistantPlan: SelectedAssistantPlan | null
   selectedSubagentActivityId: string | null
   subagentTranscripts: Record<string, SubagentTranscriptState>
+  subagentBranches?: Record<string, SubagentTranscriptState>
   rightPanelExtensionTabs: Partial<
     Record<RightWorkspaceExtensionTab, RightWorkspaceExtensionTabState>
   >
@@ -264,9 +266,21 @@ export function createDesktopPaneWorkspaceState(initial: DesktopPaneWorkspaceSna
     setSelectedSubagentActivityId: (
       value: SetStateAction<DesktopPaneWorkspaceSnapshot['selectedSubagentActivityId']>
     ) => update('selectedSubagentActivityId', value),
-    setSubagentTranscripts: (
-      value: SetStateAction<DesktopPaneWorkspaceSnapshot['subagentTranscripts']>
-    ) => update('subagentTranscripts', value),
+    resetSubagentTranscripts() {
+      if (!alive) return
+      snapshot = { ...snapshot, subagentTranscripts: {}, subagentBranches: undefined }
+      publish()
+    },
+    setSubagentTranscript(thread: string, record: SubagentTranscriptState) {
+      if (!alive) return
+      // Loading indicators and leaf transcripts do not change the graph.
+      snapshot = {
+        ...snapshot,
+        subagentTranscripts: { ...snapshot.subagentTranscripts, [thread]: record },
+        subagentBranches: updateSubagentBranches(snapshot.subagentBranches, thread, record),
+      }
+      publish()
+    },
     setRightPanelExtensionTabs: (
       value: SetStateAction<DesktopPaneWorkspaceSnapshot['rightPanelExtensionTabs']>
     ) => update('rightPanelExtensionTabs', value),

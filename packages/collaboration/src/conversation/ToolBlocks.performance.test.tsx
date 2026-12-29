@@ -907,3 +907,49 @@ it('keeps sibling avatars through late arrivals, inline guidance and paged histo
   expect(avatars(allocated).slice(2)).toEqual(avatars(initial).slice(1))
   expect(allocated.resumed?.get('x')).toMatchObject({ assignmentGroup: 'x', assignmentIndex: 0 })
 })
+
+it('keeps an early child clickable without a false leader, edge or delivery until its parent arrives', () => {
+  const collect = createSubagentCollector()
+  const open = vi.fn()
+  const worker = {
+    type: 'subagent' as const,
+    id: 'worker',
+    title: 'Worker',
+    createdAt: 1,
+    status: 'streaming' as const,
+  }
+  const root: WorkbenchMessage = {
+    id: 'start',
+    role: 'assistant',
+    content: '',
+    createdAt: '',
+    status: 'streaming',
+    blocks: [{ ...worker, agentPath: '/root/worker' }],
+  }
+  const child = { ...root, blocks: [{ ...worker, agentPath: '/root/team/worker' }] }
+  const parent = {
+    ...root,
+    id: 'late',
+    blocks: [
+      { ...worker, id: 'team', title: 'Team', agentPath: '/root/team', status: 'done' as const },
+    ],
+  }
+  const show = (messages: WorkbenchMessage[]) => {
+    const [turn] = collect(messages, true).turns
+    render(<SubagentTurnGraph turn={turn} onOpenSubagent={open} />)
+    return container.querySelector<HTMLButtonElement>('[aria-label="Open Worker subagent"]')!
+  }
+  expect(show([root]).getAttribute('aria-description')).toContain('Assigned by')
+  for (const cycle of [1, 2]) {
+    const early = show([child])
+    expect(early.getAttribute('aria-description')).toContain('Working')
+    expect(early.getAttribute('aria-description')).not.toContain('Assigned by')
+    expect(container.querySelectorAll('.subagent-map-edge, .subagent-map-delivery')).toHaveLength(0)
+    act(() => early.click())
+    expect(open).toHaveBeenCalledTimes(cycle)
+    expect(open).toHaveBeenCalledWith('worker')
+    expect(show([child, parent]).getAttribute('aria-description')).toContain('Assigned by Team')
+    expect(container.querySelectorAll('.subagent-map-edge')).toHaveLength(2)
+    expect(container.querySelectorAll('.subagent-map-delivery')).toHaveLength(1)
+  }
+})
