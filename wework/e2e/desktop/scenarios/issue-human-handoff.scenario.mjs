@@ -93,7 +93,7 @@ export function createDesktopScenario({
     }
   }
   async function openPending(control) {
-    await control.command('clickWhenEnabled', testId('workspace-tab-select-pending-interactions'))
+    await control.command('clickWhenEnabled', scoped('workspace-tab-select-pending-interactions'))
     await control.command('waitFor', scoped('runtime-interactions-page'))
     await control.command('clickWhenEnabled', scoped('interactions-refresh'))
   }
@@ -103,7 +103,7 @@ export function createDesktopScenario({
       todo: { title: `待我处理的子事项-${process.pid}`, parent_id: parent.id },
     })
     assert.equal(child.parent_id, parent.id)
-    await control.command('clickWhenEnabled', testId('workspace-tab-select-fixed-board'))
+    await control.command('clickWhenEnabled', scoped('workspace-tab-select-fixed-board'))
     await control.command('waitFor', scoped('cloud-board-toolbar'))
     await reloadMainWindow(control, 'Restore the board with one pending child')
 
@@ -323,10 +323,7 @@ export function createDesktopScenario({
         assert.ok(Number.isInteger(viewerId) && viewerId > 0)
         const otherId = viewerId === 7 ? 8 : 7
         await ensureExperimentalFeaturesEnabled(control)
-        await control.command(
-          'clickWhenEnabled',
-          '[data-testid="workspace-tab-select-fixed-board"]'
-        )
+        await control.command('clickWhenEnabled', scoped('workspace-tab-select-fixed-board'))
         const name = `人工介入闭环-${process.pid}`
         await createLocalCollaborationProject(control, ACTIVE, name)
         await configureFirstProjectExecutionEnvironment(control, ACTIVE, uiTimeoutMs)
@@ -449,12 +446,12 @@ export function createDesktopScenario({
         assert.equal(
           await control.command(
             'getAttribute',
-            testId('workspace-tab-select-pending-interactions'),
+            scoped('workspace-tab-select-pending-interactions'),
             { value: 'aria-selected' }
           ),
           'true'
         )
-        await control.command('clickWhenEnabled', testId('workspace-tab-select-fixed-board'))
+        await control.command('clickWhenEnabled', scoped('workspace-tab-select-fixed-board'))
         await control.command('waitFor', scoped('cloud-project-header-title'), { text: name })
         const catalog = await rpc(control, 'runtime.runner.catalog', {})
         const model = catalog.models.find(
@@ -774,7 +771,7 @@ export function createDesktopScenario({
         ])
 
         // Completing work in Collaboration updates the inactive pending tab.
-        await control.command('clickWhenEnabled', testId('workspace-tab-select-fixed-board'))
+        await control.command('clickWhenEnabled', scoped('workspace-tab-select-fixed-board'))
         await control.command(
           'clickWhenEnabled',
           scoped(`collaboration-workspace-project-${project.id}`),
@@ -797,8 +794,9 @@ export function createDesktopScenario({
         await verifyPendingInteractionsTab(control, 0, { expectedProjectCount: 0 })
         await control.command(
           'clickWhenEnabled',
-          testId('workspace-tab-select-pending-interactions')
+          scoped('workspace-tab-select-pending-interactions')
         )
+        await control.command('waitFor', scoped('runtime-interactions-page'))
         await control.command('waitFor', pendingIssue, { visible: false })
         await verifyPendingChild(control, project, foreign)
       } finally {
