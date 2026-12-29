@@ -80,6 +80,7 @@ function filterGroups(
 export const AutomationListPane = memo(function AutomationListPane({
   automations,
   directory,
+  directoryIncomplete,
   query,
   status,
   onFilterChange,
@@ -99,6 +100,7 @@ export const AutomationListPane = memo(function AutomationListPane({
 }: {
   automations: Automation[]
   directory?: ScheduleIndex
+  directoryIncomplete?: boolean
   query: string
   status: StatusFilter
   onFilterChange: (value: StatusFilter) => void
@@ -121,6 +123,7 @@ export const AutomationListPane = memo(function AutomationListPane({
   const [owner, setOwner] = useState('all')
   const executor = directory?.groups.has(owner) ? owner : 'all'
   const filtered = Boolean(query.trim()) || status !== 'all' || executor !== 'all'
+  const settled = !loading && !pending && !error && !directoryIncomplete
   const groups = useMemo(
     () => filterGroups(directory, automations, executor, status, query),
     [directory, automations, executor, status, query]
@@ -263,7 +266,7 @@ export const AutomationListPane = memo(function AutomationListPane({
               )
             })}
           </div>
-        ) : !loading && !pending && !error ? (
+        ) : settled ? (
           <div className="flex flex-col items-center gap-3 py-10 text-center text-sm text-text-secondary">
             {directory && !filtered && <CalendarDays aria-hidden className="size-6" />}
             <p role="status">
@@ -303,15 +306,11 @@ export const AutomationListPane = memo(function AutomationListPane({
             {t('standIn.onboarding.review_add')}
           </Button>
         )}
-        {!filtered &&
-          !loading &&
-          !pending &&
-          !error &&
-          (directory || (!calendar && automations.length > 0)) && (
-            <div className="mt-6 border-t border-border pt-4">
-              <AutomationSuggestions onSelect={create} compact />
-            </div>
-          )}
+        {!filtered && settled && (directory || (!calendar && automations.length > 0)) && (
+          <div className="mt-6 border-t border-border pt-4">
+            <AutomationSuggestions onSelect={create} compact />
+          </div>
+        )}
       </div>
     </aside>
   )

@@ -95,15 +95,30 @@ type PersonalStandInWorkspaceProps = {
   rightWorkspaceAction?: ReactNode
 }
 
+type HostedDirectory = { directory: StandInRoleCatalog; directoryIncomplete: boolean }
+
 const FallbackTarget = createContext<{
-  directoryRef: Ref<StandInRoleCatalog>
+  directoryRef: Ref<HostedDirectory>
   hosted: boolean
 }>({ directoryRef: null, hosted: false })
 
-function AssistantFallback({ children, ...source }: StandInRoleSource & { children: ReactNode }) {
+function AssistantFallback({
+  children,
+  incomplete = false,
+  ...source
+}: StandInRoleSource & {
+  children: ReactNode
+  incomplete?: boolean
+}) {
   const { directoryRef } = useContext(FallbackTarget)
   const directory = useStandInRoleCatalog(directoryRef ? source : {})
-  useImperativeHandle(directoryRef, () => directory, [directory])
+  useImperativeHandle(directoryRef, () => ({ directory, directoryIncomplete: incomplete }), [
+    directory,
+    incomplete,
+  ])
+  // Keep the original lookup status and recovery actions above the schedule editor.
+  if (directoryRef && incomplete)
+    return <div className="max-h-[40%] shrink-0 overflow-y-auto">{children}</div>
   // Hide only setup UI. Account and device discovery must stay subscribed.
   return <Activity mode={directoryRef ? 'hidden' : 'visible'}>{children}</Activity>
 }
@@ -118,7 +133,7 @@ function AssistantScheduleHost({
   children: ReactNode
 }) {
   const personal = useStandInSchedules()?.mode === 'personal'
-  const [directory, setDirectory] = useState<StandInRoleCatalog | null>(null)
+  const [directory, setDirectory] = useState<HostedDirectory | null>(null)
   const hosted = personal && directory !== null
   const target = useMemo(
     () => ({ directoryRef: personal ? setDirectory : null, hosted }),
@@ -127,15 +142,13 @@ function AssistantScheduleHost({
   return (
     <FallbackTarget.Provider value={target}>
       {children}
-      {hosted && (
-        <StandInSchedulePane active={active} userId={userId} directory={directory} showBack />
-      )}
+      {hosted && <StandInSchedulePane active={active} userId={userId} {...directory} showBack />}
     </FallbackTarget.Provider>
   )
 }
 
-function renderAssistantFallback(content: ReactNode) {
-  return <AssistantFallback>{content}</AssistantFallback>
+function renderAssistantFallback(content: ReactNode, incomplete = false) {
+  return <AssistantFallback incomplete={incomplete}>{content}</AssistantFallback>
 }
 
 export function PersonalStandInWorkspace(props: PersonalStandInWorkspaceProps) {
@@ -865,6 +878,13 @@ function AccountStandInWorkspace({
   const overviewAvailable = roleSource && !needsDevice && api
   // Keep the same schedule page until the user leaves, even as devices recover.
   if (!overviewAvailable || hosted)
-    return <AssistantFallback {...roleSource}>{!overviewAvailable && workspace}</AssistantFallback>
+    return (
+      <AssistantFallback
+        {...roleSource}
+        incomplete={Boolean(entryError || entryLoading || !binding)}
+      >
+        {!overviewAvailable && workspace}
+      </AssistantFallback>
+    )
   return workspace
 }

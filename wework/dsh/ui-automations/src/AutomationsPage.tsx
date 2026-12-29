@@ -60,6 +60,7 @@ export function AutomationsPage({
   embedded = false,
   active = true,
   scheduleDirectory,
+  directoryIncomplete,
   standInOwner,
   standInDeviceId,
   initialSchedule,
@@ -610,6 +611,7 @@ export function AutomationsPage({
         <AutomationListPane
           calendar={Boolean(standInOwner || scheduleDirectory)}
           directory={directory}
+          directoryIncomplete={directoryIncomplete}
           automations={automations}
           query={query}
           status={statusFilter}
@@ -632,9 +634,9 @@ export function AutomationsPage({
         <div
           data-testid="automation-detail-status"
           className="p-5 text-sm text-text-secondary"
-          role="alert"
+          role={directoryIncomplete ? 'status' : 'alert'}
         >
-          {t('todo.automation_not_found')}
+          {!directoryIncomplete && t('todo.automation_not_found')}
           <ControlButton
             variant="ghost"
             size="sm"

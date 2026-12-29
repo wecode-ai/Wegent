@@ -54,6 +54,7 @@ export function StandInScheduleProvider({ children }: { children: ReactNode }) {
 export function StandInSchedulePane({
   owner,
   directory,
+  directoryIncomplete,
   userId,
   showBack,
   active = true,
@@ -61,6 +62,7 @@ export function StandInSchedulePane({
   owner?: ScheduleOwner
   active?: boolean
   directory: StandInRoleCatalog
+  directoryIncomplete?: boolean
   userId: number
   showBack?: boolean
 }) {
@@ -157,6 +159,7 @@ export function StandInSchedulePane({
             ref={editorRef}
             active={active}
             scheduleDirectory={catalog}
+            directoryIncomplete={directoryIncomplete}
             scheduleOwnerName={selected?.name}
             initialSchedule={matchingDraft}
             standInOwner={selected && { userId: selected.userId, roleId: selected.roleId }}

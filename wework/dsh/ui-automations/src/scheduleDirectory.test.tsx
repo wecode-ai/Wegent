@@ -37,11 +37,20 @@ it('isolates the same role and schedule ID on two devices when access changes du
     services: { automationApi: { listAutomations: async () => ({ items }), listAutomationRuns } },
     refreshWorkLists: vi.fn(),
   } as unknown as WorkbenchContextValue
-  render(
+  const view = (incomplete: boolean) => (
     <WorkbenchContext.Provider value={workbench}>
-      <AutomationsPage embedded scheduleDirectory={{ userId: 7, members }} />
+      <AutomationsPage
+        embedded
+        scheduleDirectory={{ userId: 7, members: incomplete ? new Map() : members }}
+        directoryIncomplete={incomplete}
+      />
     </WorkbenchContext.Provider>
   )
+  const { rerender } = render(view(true))
+  await waitFor(() => expect(screen.queryByTestId('automations-loading')).toBeNull())
+  expect(screen.queryByRole('status')).toBeNull()
+  expect(screen.queryByTestId('automation-suggestions')).toBeNull()
+  rerender(view(false))
   await screen.findByText('Local review')
   expect(screen.queryByText('Other account')).toBeNull()
   fireEvent.click(screen.getByTestId('automation-owner-filter'))
@@ -55,6 +64,10 @@ it('isolates the same role and schedule ID on two devices when access changes du
       expect.objectContaining({ id: 'weekly', sourceDeviceId: 'remote' })
     )
   )
+  expect(screen.getByTestId('automation-schedule-owner')).toHaveTextContent('remote reviewer')
+  rerender(view(true))
+  expect(screen.queryByRole('alert')).toBeNull()
+  rerender(view(false))
   expect(screen.getByTestId('automation-schedule-owner')).toHaveTextContent('remote reviewer')
   items = items.slice(0, 1)
   await act(async () => notifyWorkbenchAutomationsChanged())

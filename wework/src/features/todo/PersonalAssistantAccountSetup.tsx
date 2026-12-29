@@ -218,7 +218,7 @@ export function PersonalAssistantAccountSetup({
   initialEntry?: StandInEntry
   devices?: DeviceInfo[]
   deviceCatalogStatus?: CloudWorkCheckStatus
-  renderSetup?(content: ReactNode): ReactNode
+  renderSetup?(content: ReactNode, incomplete: boolean): ReactNode
   children(
     account: PersonalAssistantAccount | undefined,
     publish: (account: PersonalAssistantAccount) => void,
@@ -451,5 +451,6 @@ export function PersonalAssistantAccountSetup({
       </section>
     </>
   )
-  return renderSetup ? renderSetup(setup) : setup
+  const incomplete = Boolean(failure || (!data?.local && !data?.recoveryDevice))
+  return renderSetup ? renderSetup(setup, incomplete) : setup
 }

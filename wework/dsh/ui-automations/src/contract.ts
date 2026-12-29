@@ -26,6 +26,8 @@ export interface AutomationPageProps {
   embedded?: boolean
   active?: boolean
   scheduleDirectory?: ScheduleDirectory
+  /** The host is displaying a pending or failed assistant lookup. */
+  directoryIncomplete?: boolean
   ref?: Ref<AutomationNavigationHandle>
   onEditorChange?(open: boolean, dirty: boolean): void
   onNavigate?(action: () => void): void
