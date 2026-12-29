@@ -7,12 +7,48 @@ import {
   type DialogOpenChangeDetails,
   type DialogProps,
 } from '@ui-sdk/react/dialog'
-import { cloneElement, useRef, type ReactElement, type ReactNode } from 'react'
+import {
+  cloneElement,
+  createContext,
+  useContext,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from 'react'
 import { createBodyFlagRef } from '../domFlagRefs'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { isModalPopoverDismissal } from './Popover'
 
 const markModalDialogOpen = createBodyFlagRef('data-collaboration-modal-open')
+const DialogOpener = createContext<HTMLElement | null>(null)
+
+function focusedElement() {
+  return typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+    ? document.activeElement
+    : null
+}
+
+/** A loading surface and its replacement belong to the same dialog launch. */
+export function DialogLaunch({
+  children,
+  active = true,
+}: {
+  children: ReactNode
+  active?: boolean
+}) {
+  const [opener] = useState(focusedElement)
+  return <DialogOpener.Provider value={active ? opener : null}>{children}</DialogOpener.Provider>
+}
+
+export function useDialogOpener() {
+  const launch = useContext(DialogOpener)
+  const [opener] = useState(focusedElement)
+  // A sibling dialog still owns its live trigger. Only a removed surface needs the launch target.
+  return () => {
+    if (opener?.isConnected && opener !== document.body) return opener
+    return launch?.isConnected && launch !== document.body ? launch : null
+  }
+}
 
 export interface DialogSurfaceProps {
   children: ReactNode
@@ -44,9 +80,7 @@ export function DialogSurface({
   initialFocus,
   finalFocus,
 }: DialogSurfaceProps) {
-  const opener = useRef(
-    typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null)
-  )
+  const getOpener = useDialogOpener()
   // Embedded panels keep their parent layer's focus ownership.
   if (!active) return cloneElement(render, {}, children)
   const Content = kind === 'alertdialog' ? AlertDialogContent : DialogContent
@@ -78,13 +112,9 @@ export function DialogSurface({
             })
       }
       initialFocus={initialFocus}
-      finalFocus={
-        suspended
-          ? 'none'
-          : (finalFocus ?? (() => (opener.current?.isConnected ? opener.current : null)))
-      }
+      finalFocus={suspended ? 'none' : (finalFocus ?? getOpener)}
     >
-      {children}
+      <DialogOpener.Provider value={null}>{children}</DialogOpener.Provider>
     </Content>
   )
   return kind === 'alertdialog' ? (

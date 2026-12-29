@@ -112,7 +112,7 @@ const measuredReasoningPieces = 25
 const localProfileUserId = 0
 const limits = {
   idleCpuPercent: 3,
-  singleTaskCpuPercent: 15,
+  singleTaskCpuPercent: 10,
   tenTaskCpuPercent: 20,
   executorIdleCpuPercent: 1.5,
   executorSingleTaskCpuPercent: 5,

@@ -17,6 +17,8 @@ sidebar_position: 20
 
 Rust enables every registered kind subject to business settings. Disable both switches to stop the runtime. Rust does not consume Celery queues.
 
+Each process with scheduling enabled starts a scheduler only for shared or dedicated queues with registered schedules. Startup jobs are submitted directly. Workers claim delayed jobs when due. To count replicas, group startup logs from live processes by queue and role. The logged poll interval is a configured value. Check Redis metrics for the same period to measure actual rates.
+
 Python keeps knowledge jobs, including scheduled Code Wiki updates and recovery. Rust handles ordinary subscriptions and both robot jobs.
 
 The native `stand_in_comment_retention` job runs by default and removes bounded batches of comment events older than 30 days every minute. It preserves the original comments, stream sequence numbers, and expiry positions.

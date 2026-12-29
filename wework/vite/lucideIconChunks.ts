@@ -60,17 +60,36 @@ export function lucideIconChunks(): Plugin {
       if (!catalog) return null
       const entries = await catalog.entries
       if (id === catalog.mapId) {
-        const loaders = entries.map(
-          ({ name }) =>
-            `${JSON.stringify(name)}:()=>import(${JSON.stringify(catalog.catalogImport)}).then(module=>module.icons[${JSON.stringify(name)}])`
-        )
-        return `export default {${loaders.join(',')}}`
+        // Lucide enumerates names on startup. Materialize a stable loader only on lookup,
+        // and give Vite one import site for the entire catalog's preload dependencies.
+        const indices = Object.fromEntries(entries.map(({ name }, index) => [name, index]))
+        return `
+          let catalog
+          function load(index) {
+            catalog ??= import(${JSON.stringify(catalog.catalogImport)})
+              .then(module => module.icons)
+              .catch(error => {
+                catalog = undefined
+                throw error
+              })
+            return catalog.then(icons => icons[index])
+          }
+          export default new Proxy(${JSON.stringify(indices)}, {
+            get(target, name) {
+              const index = target[name]
+              if (typeof index !== 'number') return index
+              const loader = () => load(index)
+              target[name] = loader
+              return loader
+            }
+          })
+        `
       }
       const imports = entries.map(
         ({ module }, index) => `import * as icon${index} from ${JSON.stringify(module)}`
       )
-      const icons = entries.map(({ name }, index) => `${JSON.stringify(name)}:icon${index}`)
-      return `${imports.join('\n')}\nexport const icons={${icons.join(',')}}`
+      const icons = entries.map((_, index) => `icon${index}`)
+      return `${imports.join('\n')}\nexport const icons=[${icons.join(',')}]`
     },
   }
 }

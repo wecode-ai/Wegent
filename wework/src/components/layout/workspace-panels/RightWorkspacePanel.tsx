@@ -34,8 +34,6 @@ import {
   useSyncExternalStore,
 } from 'react'
 
-import { FileChangesReviewPanel } from '@/components/chat/FileChangesReviewPanel'
-
 import { CentralHarnessTerminal } from '@/components/layout/CentralHarnessTerminal'
 
 import { MacOSTitleBarDragRegion } from '@/components/layout/MacOSTitleBarDragRegion'
@@ -55,7 +53,7 @@ import { isWorkspaceFileTab } from './workspaceFileTabs'
 
 import { WorkspacePanelCards } from './WorkspacePanelCards'
 
-import { BackgroundTerminalPanel } from './BackgroundTerminalPanel'
+import { BackgroundTerminalPanel, FileChangesReviewPanel } from './WorkspacePanelViews'
 import { TemporaryChatPanel } from './TemporaryChatPanel'
 
 import { DshSidebarExtensionPanel } from './DshSidebarExtensionPanel'
