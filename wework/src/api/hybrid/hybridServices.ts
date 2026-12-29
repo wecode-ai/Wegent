@@ -99,6 +99,8 @@ import i18n from '@/i18n'
 import { isRemoteTaskDevice, isUsableDevice } from '@/lib/device-capabilities'
 import { shouldUseCloudDeviceCommand } from '@extensions/device-command-routing'
 import { readElectronLocalFile } from '@/lib/electron-local-file'
+import { getErrorMessage } from '@/lib/error-message'
+import { attachmentUploadError } from '@/api/attachments'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { LocalExecutorEvent } from '@/desktop/localExecutor'
 import { EMPTY_RUNTIME_WORK } from '@/features/workbench/workbenchCloudStatus'
@@ -157,7 +159,14 @@ async function uploadLocalAttachmentToCloud(
     throw new Error(`Attachment ${attachment.filename} has no local file path`)
   }
 
-  const file = new File([await readElectronLocalFile(localPath)], attachment.filename, {
+  const content = await readElectronLocalFile(localPath).catch(cause => {
+    throw attachmentUploadError(
+      attachment.filename,
+      getErrorMessage(cause, 'Local file read failed'),
+      'attachment_local_file'
+    )
+  })
+  const file = new File([content], attachment.filename, {
     type: attachment.mime_type || 'application/octet-stream',
   })
   return uploadAttachment(file)
