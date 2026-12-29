@@ -17,11 +17,7 @@ import type {
   WeworkExtensionHost,
 } from '../../app-wework/client'
 import { splitContentChunks } from './contentChunks'
-import {
-  conversationExportFilename,
-  formatConversation,
-  type ConversationExportFormat,
-} from './formatConversation'
+import type { ConversationExportFormat } from './formatConversation'
 import {
   countConversationExportContent,
   defaultConversationExportSelection,
@@ -139,12 +135,10 @@ export default function ConversationExportDialog() {
     try {
       const backend = host.backend.scope(BACKEND_ID)
       await yieldToRenderer()
-      const prepared = await prepareConversationExport(
-        snapshot,
-        format,
-        selection,
-        host.conversations
-      )
+      const [prepared, { formatConversation, conversationExportFilename }] = await Promise.all([
+        prepareConversationExport(snapshot, format, selection, host.conversations),
+        import('./formatConversation'),
+      ])
       const content = formatConversation(prepared.snapshot, format)
       const archive = prepared.assets.length > 0
       const documentName = conversationExportFilename(snapshot.title, format)
@@ -153,7 +147,7 @@ export default function ConversationExportDialog() {
       const result = await host.dialog.save({
         title: translate('导出会话', 'Export conversation'),
         buttonLabel: translate('导出', 'Export'),
-        defaultPath: conversationExportArtifactFilename(snapshot.title, format, archive),
+        defaultPath: archive ? `${documentName.replace(/\.(?:md|html)$/i, '')}.zip` : documentName,
         filters: [
           {
             name: archive ? 'ZIP' : format === 'html' ? 'HTML' : 'Markdown',
@@ -598,15 +592,6 @@ function ensureArtifactExtension(
   const extension = archive ? '.zip' : format === 'html' ? '.html' : '.md'
   if (path.toLowerCase().endsWith(extension)) return path
   return `${path}${extension}`
-}
-
-function conversationExportArtifactFilename(
-  title: string,
-  format: ConversationExportFormat,
-  archive: boolean
-): string {
-  const documentName = conversationExportFilename(title, format)
-  return archive ? `${documentName.replace(/\.(?:md|html)$/i, '')}.zip` : documentName
 }
 
 function translate(chinese: string, english: string): string {
