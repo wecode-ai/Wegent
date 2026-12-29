@@ -43,6 +43,7 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
     let (status, grant) = request_path(base, "POST", CONNECTOR, Some(DEVICE_KEY), None).await;
     assert_eq!(status, 200, "Device must be able to mint a connector token");
     let connector_token = grant["access_token"].as_str().unwrap();
+    verify_stateless_model_auth(base, &session).await;
 
     // Match the status after authentication and route dispatch. Missing context
     // and unsupported methods are observable responses in their own right.
@@ -171,6 +172,49 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
     );
     verify_share_recipient(base, mysql).await;
     verify_personal_assignment(base, mysql, connector_token).await;
+}
+
+async fn verify_stateless_model_auth(base: &str, session: &str) {
+    let inference = wegent_identity::wework_auth_tokens::create_token(
+        super::http_e2e::SIGNING_KEY,
+        "HS256",
+        json!({"sub":"assignment-e2e-7","scope":"model:inference","model_kind_id":1}),
+    )
+    .unwrap();
+    // An absent private model exercises the real account and Model lookup
+    // without dispatching to Chat Shell. Only its owner may reach the lookup.
+    for (label, credential, status, detail) in [
+        ("session", session, 404, "Cloud model not found"),
+        ("device", DEVICE_KEY, 404, "Cloud model not found"),
+        ("other owner", OTHER_KEY, 403, "Cloud model access denied"),
+        ("expired", EXPIRED_KEY, 401, "Invalid or expired API key"),
+        (
+            "inference",
+            inference.as_str(),
+            401,
+            "Could not validate credentials",
+        ),
+        (
+            "delegated",
+            "wgma_contract",
+            401,
+            "Could not validate credentials",
+        ),
+    ] {
+        let body = json!({
+            "model": "missing-private", "input": "test", "stream": false,
+            "model_ref": {"name":"missing-private","type":"user","namespace":"default","resource_user_id":7}
+        });
+        let result = request_path(
+            base,
+            "POST",
+            "/api/model-runtime/responses",
+            Some(credential),
+            Some(body),
+        )
+        .await;
+        assert_eq!(result, (status, json!({"detail":detail})), "{label}");
+    }
 }
 
 async fn verify_share_recipient(base: &str, mysql: &MysqlService) {
