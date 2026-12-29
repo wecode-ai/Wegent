@@ -3,7 +3,7 @@ use super::*;
 
 pub(crate) const PUBLIC_REPLIES: &str = "standInIssueReplies";
 pub(crate) const HUMAN_REQUESTS: &str = "issueHumanRequestOutbox";
-const PENDING_REPLIES: &str = "pendingPublicReplyIds";
+pub(super) const PENDING_REPLIES: &str = "pendingPublicReplyIds";
 const REPLY_COUNT: &str = "standInIssueReplyPendingCount";
 const QUESTION_COUNT: &str = "issueHumanRequestPendingCount";
 
@@ -178,6 +178,34 @@ pub(crate) fn next_reply(link: &RuntimeTaskLink) -> Option<(String, Value)> {
     Some((key.to_owned(), report))
 }
 
+// Only the start ID is needed until the server settles an autonomous turn.
+// Replayed outputs use the same server-side client key. Assignment and
+// stand-in reports retain their local result receipts.
+pub(crate) fn acknowledge(handle: &mut Value, key: &str, report: &Value, start_id: Option<&str>) {
+    let terminal = report["phase"] == "terminal";
+    let autonomous = report["publicTurn"]["reportOutcome"] == true
+        && !report["origin"]["humanAssignmentId"].is_string();
+    if terminal && autonomous {
+        if let Some(turn) = report["messageId"].as_str() {
+            let start = &handle[PUBLIC_REPLIES][turn];
+            if start["sent"] == true && start["startId"] == report["startId"] {
+                update(handle, PUBLIC_REPLIES, turn, None, false);
+            }
+        }
+    }
+    let receipt = if terminal || (autonomous && report["phase"] == "output") {
+        None
+    } else {
+        let mut saved = serde_json::json!({"sent":true,"messageId":report["messageId"],
+            "origin":report["origin"],"publicTurn":report["publicTurn"]});
+        if let Some(id) = start_id {
+            saved["startId"] = Value::String(id.to_owned());
+        }
+        Some(saved)
+    };
+    update(handle, PUBLIC_REPLIES, key, receipt, false);
+}
+
 pub(super) fn ready(task: &RuntimeTaskLink) -> bool {
     has_pending(task, PUBLIC_REPLIES) || has_pending(task, HUMAN_REQUESTS)
 }
@@ -328,7 +356,11 @@ mod tests {
             assert_eq!(key, "terminal:t");
             assert_eq!(receipt["startId"], "root");
             assert_eq!(receipt["publicTurn"]["terminalStatus"], expected);
-            update(&mut link.runtime_handle, PUBLIC_REPLIES, &key, None, false);
+            acknowledge(&mut link.runtime_handle, &key, &receipt, None);
+            assert!(link.runtime_handle[PUBLIC_REPLIES]
+                .as_object()
+                .unwrap()
+                .is_empty());
             assert!(next_reply(&link).is_none());
         }
     }
@@ -359,6 +391,12 @@ mod tests {
                     update(&mut link.runtime_handle, HUMAN_REQUESTS, "question", Some(json!({"question":"Clarify scope","backendUrl":"https://example.test","userId":7})), true);
                 }).unwrap();
             }
+            let persisted = store
+                .read_task("ready-000", |link| {
+                    persisted_runtime_handle(&link.runtime_handle, &link.runtime)
+                })
+                .unwrap();
+            assert_eq!(persisted[PENDING_REPLIES], json!(["reply"]));
             drop(store);
             let reopened = open();
             let page = reopened.pending_issue_publications().unwrap();

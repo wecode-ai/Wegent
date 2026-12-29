@@ -452,20 +452,11 @@ impl RuntimeWorkRpcHandler {
                             }
                         }
                         if let Err(error) = handler.store.try_update_task(&task, |link| {
-                            let receipt = (report["phase"] != "terminal").then(|| {
-                                let mut saved = json!({"sent":true,"messageId":report["messageId"],
-                                    "origin":report["origin"],"publicTurn":report["publicTurn"]});
-                                if let Some(id) = &start_id {
-                                    saved["startId"] = json!(id);
-                                }
-                                saved
-                            });
-                            issue_publications::update(
+                            issue_publications::acknowledge(
                                 &mut link.runtime_handle,
-                                PUBLIC_REPLIES,
                                 &key,
-                                receipt,
-                                false,
+                                &report,
+                                start_id.as_deref(),
                             );
                         }) {
                             log_executor_event(
