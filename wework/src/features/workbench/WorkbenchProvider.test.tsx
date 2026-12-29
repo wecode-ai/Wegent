@@ -13291,6 +13291,51 @@ describe('WorkbenchProvider runtime tasks', () => {
     })
   })
 
+  test('does not carry a history cursor into a task awaiting creation', async () => {
+    const address = { deviceId: 'device-1', taskId: 'runtime-a' }
+    function RetainedPane() {
+      const [task, setTask] = useState({ ...address, taskId: 'runtime-b' })
+      const session = useWorkbenchPaneSession({ currentRuntimeTask: task })
+      return (
+        <>
+          <button onClick={() => setTask(address)}>switch task</button>
+          <button onClick={() => void session.loadMoreTranscriptBefore()}>load older</button>
+          <span>{session.transcriptHasMoreBefore ? 'more' : 'done'}</span>
+        </>
+      )
+    }
+    const getRuntimeTranscript = vi.fn(async ({ taskId }: RuntimeTranscriptRequest) => ({
+      taskId,
+      workspacePath: '/workspace/project-alpha',
+      runtime: 'claude_code',
+      messages: [{ id: taskId, role: 'user', content: taskId }],
+      hasMoreBefore: true,
+      beforeCursor: 'older-page',
+    }))
+    const { lifecycleStore } = renderWorkbenchWithLifecycleCoordinator(
+      <RetainedPane />,
+      runtimeServices(
+        createRuntimeWorkApiMock({
+          getRuntimeTranscript,
+          listRuntimeWork: vi.fn().mockResolvedValue(emptyMappedProjectWork()),
+        })
+      )
+    )
+    await screen.findByText('more')
+    getRuntimeTranscript.mockClear()
+    act(() => lifecycleStore.sendRequested(address))
+    await userEvent.click(screen.getByText('switch task'))
+    await userEvent.click(screen.getByText('load older'))
+    expect(getRuntimeTranscript).not.toHaveBeenCalled()
+    expect(screen.getByText('done')).toBeInTheDocument()
+
+    act(() => lifecycleStore.sendAccepted(address))
+    await screen.findByText('more')
+    expect(
+      getRuntimeTranscript.mock.calls.map(([request]) => [request.taskId, request.beforeCursor])
+    ).toEqual([['runtime-a', undefined]])
+  })
+
   test('ignores an older transcript page that finishes after switching tasks', async () => {
     const runtimeBOlderTranscript = deferred<RuntimeTranscriptResponse>()
     const getRuntimeTranscript = vi.fn((request: RuntimeTranscriptRequest) => {

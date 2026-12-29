@@ -26,6 +26,7 @@ import {
 } from '@/features/workbench/runtimeConversationReadCancellation'
 import {
   createPaneSessionState,
+  emptyTranscriptPage,
   type PaneSessionState,
   type PaneSessionStateActions,
 } from './workbenchPaneSessionState'
@@ -776,8 +777,10 @@ export function createWorkbenchPaneSessionSource(
           })
         } else {
           live.loadedRuntimeTranscriptKey = null
+          live.displayedTranscriptIdentity = null
           state = {
             ...state,
+            ...emptyTranscriptPage(),
             transcriptLoadingKey: null,
             transcriptError: null,
             transcriptLoadingMoreBeforeKey: null,
