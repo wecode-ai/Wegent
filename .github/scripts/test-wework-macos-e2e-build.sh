@@ -228,8 +228,11 @@ chmod +x "$repo/.github/scripts/build-macos-e2e-runtimes.sh" "$repo/bin/pnpm" "$
 
 verify_build() {
   local include_backend="$1" fail_runtime="$2" fail_install="$3" expected="$4" opt_level="${5:-3}"
-  local warm="${6:-false}" restored="${7:-false}" expected_level="${8:-$opt_level}"
-  local case_id="$include_backend-$fail_runtime-$fail_install-$opt_level-$warm-$restored"
+  local cache="${6:-cold}" restored="${7:-false}" expected_level="${8:-$opt_level}"
+  local case_id="$include_backend-$fail_runtime-$fail_install-$opt_level-$cache-$restored"
+  local warm=false incremental=false
+  if [[ "$cache" != cold ]]; then warm=true; fi
+  if [[ "$cache" == incremental ]]; then incremental=true; fi
   local events="$temp_dir/build-$case_id.events" status=0
   touch "$events" "$temp_dir/output-$case_id"
   if [[ "$restored" == true ]]; then
@@ -240,7 +243,7 @@ verify_build() {
     cd "$repo"
     PATH="$repo/bin:$PATH" TEST_RUNTIME_ROOT="$temp_dir/runtime-$case_id" \
       BUILD_EVENTS="$events" INCLUDE_BACKEND="$include_backend" GITHUB_OUTPUT="$temp_dir/output-$case_id" \
-      EXECUTOR_OPT_LEVEL="$opt_level" WARM_EXECUTOR_TARGET="$warm" \
+      EXECUTOR_OPT_LEVEL="$opt_level" WARM_EXECUTOR_TARGET="$warm" WARM_EXECUTOR_INCREMENTAL="$incremental" \
       CI=true CARGO_INCREMENTAL=0 EXPECTED_LEVEL="$expected_level" \
       WEWORK_BACKEND_RS_TARGET_DIR="$temp_dir/backend-$case_id" \
       WEWORK_EXECUTOR_TARGET_DIR="$temp_dir/target-$case_id" \
@@ -258,14 +261,15 @@ verify_build() {
 
 verify_build true 0 0 $'executor\npackage'
 verify_build true 1 0 executor
-verify_build true 0 0 package 3 false true
+verify_build true 0 0 package 3 cold true
 verify_build false 0 0 $'executor\npackage' 0
-verify_build false 0 0 $'executor\npackage' 0 true
+verify_build false 0 0 $'executor\npackage' 0 dependencies
 verify_build false 0 0 $'executor\npackage' 1
-verify_build false 0 0 $'executor\npackage' 1 true false 3
-verify_build false 0 0 package 0 false true
+verify_build false 0 0 $'executor\npackage' 1 dependencies
+verify_build false 0 0 $'executor\npackage' 1 incremental false 3
+verify_build false 0 0 package 0 cold true
 verify_build false 1 0 executor 1
-verify_build false 1 0 executor 1 true false 3
+verify_build false 1 0 executor 1 incremental false 3
 verify_build false 0 1 executor 0
 
 echo "Wework macOS E2E build tests passed"

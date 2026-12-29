@@ -65,6 +65,9 @@ runs:
         echo "Minimum Executor optimization level on a cache miss: $EXECUTOR_OPT_LEVEL"
         echo "executor-opt-level=$EXECUTOR_OPT_LEVEL" >> "$GITHUB_OUTPUT"
         echo "executor-target-prefix=$EXECUTOR_TARGET_PREFIX" >> "$GITHUB_OUTPUT"
+        # A lockfile does not identify changes to local path dependencies.
+        workspace="$(git rev-parse HEAD:executor/Cargo.toml HEAD:executor/crates HEAD:executor/vendor HEAD:shared/rust | shasum -a 256 | cut -d ' ' -f 1)"
+        echo "executor-workspace=$workspace" >> "$GITHUB_OUTPUT"
         executor_digest="$(node .github/scripts/macos-e2e-source-digest.mjs executor)"
         backend_digest="$(node .github/scripts/macos-e2e-source-digest.mjs backend-rs)"
         echo "executor=$executor_digest" >> "$GITHUB_OUTPUT"
@@ -213,12 +216,19 @@ runs:
         # The final binary has its own source-keyed cache. Always relink it on a miss.
         path: |
           executor/target/release
-          executor/target/aarch64-apple-darwin/release/incremental
           executor/target/aarch64-apple-darwin/release/build/*
           !executor/target/aarch64-apple-darwin/release/build/wegent-executor
         key: ${{ steps.macos-source.outputs.executor-target-prefix }}${{ hashFiles('executor/Cargo.lock') }}
-        # Read-only jobs may reuse older dependencies. Never repack a previous lockfile's incremental data.
+        # Read-only jobs may reuse older dependencies.
         restore-keys: ${{ inputs.save-cache != 'true' && steps.macos-source.outputs.executor-target-prefix || '' }}
+
+    - name: Restore matching macOS Executor incremental objects
+      id: macos-executor-incremental
+      if: steps.macos-executor-target-cache.outputs.cache-hit == 'true' && steps.macos-source.outputs.executor-opt-level != '0'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: executor/target/aarch64-apple-darwin/release/incremental
+        key: ${{ steps.macos-executor-target-cache.outputs.cache-primary-key }}-${{ steps.macos-source.outputs.executor-workspace }}
 
     - name: Restore macOS Backend build dependencies
       if: inputs.include-backend == 'true' && steps.missing-runtimes.outputs.backend-rs == 'true'
@@ -240,6 +250,7 @@ runs:
         INCLUDE_BACKEND: ${{ inputs.include-backend }}
         EXECUTOR_OPT_LEVEL: ${{ steps.macos-source.outputs.executor-opt-level }}
         WARM_EXECUTOR_TARGET: ${{ steps.macos-executor-target-cache.outputs.cache-hit }}
+        WARM_EXECUTOR_INCREMENTAL: ${{ steps.macos-executor-incremental.outputs.cache-hit }}
         PREPARE_SIMULATOR_IMAGES: ${{ runner.environment == 'github-hosted' && inputs.optimized-executor == 'true' }}
       run: |
         children=()
@@ -261,7 +272,7 @@ runs:
         destinations=("$runtime_root/wegent-executor")
         if [[ "$INCLUDE_BACKEND" == true ]]; then
           destinations+=("$runtime_root/wegent-backend-rs")
-        elif [[ "$EXECUTOR_OPT_LEVEL" == 1 && "$WARM_EXECUTOR_TARGET" == true ]]; then
+        elif [[ "$EXECUTOR_OPT_LEVEL" == 1 && "$WARM_EXECUTOR_INCREMENTAL" == true ]]; then
           # Match the trusted main build so rustc can reuse its codegen units.
           EXECUTOR_OPT_LEVEL=3
         fi
@@ -408,10 +419,18 @@ runs:
       with:
         path: |
           executor/target/release
-          executor/target/aarch64-apple-darwin/release/incremental
           executor/target/aarch64-apple-darwin/release/build/*
           !executor/target/aarch64-apple-darwin/release/build/wegent-executor
         key: ${{ steps.macos-executor-target-cache.outputs.cache-primary-key }}
+
+    # Only seed incremental objects alongside a new dependency cache. Publishing
+    # on every local crate change would evict unrelated caches from the repository.
+    - name: Save macOS Executor incremental objects
+      if: steps.missing-runtimes.outputs.executor == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-executor-target-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: executor/target/aarch64-apple-darwin/release/incremental
+        key: ${{ steps.macos-executor-target-cache.outputs.cache-primary-key }}-${{ steps.macos-source.outputs.executor-workspace }}
 
     - name: Save macOS Backend build dependencies
       if: inputs.include-backend == 'true' && steps.missing-runtimes.outputs.backend-rs == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-backend-target-cache.outputs.cache-hit != 'true'
