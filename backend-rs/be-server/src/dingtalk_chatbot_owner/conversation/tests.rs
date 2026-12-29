@@ -59,6 +59,23 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
         matches!(conversation.snapshot(&redis).await?.candidate, Candidate::Cached(id) if id == task_id)
     );
 
+    // A primary that disappears after the snapshot can still be restored while
+    // the conversation generation is unchanged.
+    redis
+        .del(conversation.conversation_key("offline-dingtalk-conversation"))
+        .await?;
+    conversation
+        .remember(
+            &redis,
+            task_id + 2,
+            now,
+            &conversation.snapshot(&redis).await?,
+            None,
+        )
+        .await?;
+    assert!(
+        matches!(conversation.snapshot(&redis).await?.candidate, Candidate::Cached(id) if id == task_id + 2)
+    );
     redis
         .del(conversation.conversation_key("offline-dingtalk-conversation"))
         .await?;

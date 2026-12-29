@@ -42,7 +42,8 @@ return redis.call('del', KEYS[1], KEYS[2], KEYS[3])
 
 const PUBLISH_MAPPING: &str = "
 if redis.call('get', KEYS[2]) ~= ARGV[1] then return 0 end
-if (redis.call('get', KEYS[1]) or '') ~= ARGV[2] then return 0 end
+local current = redis.call('get', KEYS[1])
+if current and current ~= ARGV[2] then return 0 end
 redis.call('set', KEYS[1], ARGV[3], 'EX', ARGV[4])
 if KEYS[3] then redis.call('set', KEYS[3], ARGV[3]) end
 return 1
@@ -206,6 +207,15 @@ impl<'a> Conversation<'a> {
                     ),
                 )
                 .await?;
+            if saved == 0 {
+                tracing::warn!(
+                    channel_id = self.channel_id,
+                    user_id = self.user_id,
+                    conversation_id,
+                    task_id,
+                    "DingTalk conversation mapping publication was rejected"
+                );
+            }
             saved == 1
         };
         if published && let Some(session_key) = self.session_key() {
