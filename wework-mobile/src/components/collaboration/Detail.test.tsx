@@ -638,6 +638,78 @@ it('confirms only requested routing fields and cancels without replaying the com
   }
 })
 
+it('reveals the requested discussion once when its replies and variable-height rows arrive', async () => {
+  const message = {
+    taskId: 'i',
+    projectId: 'p',
+    sender: { type: 'user', id: '7', name: 'Me' },
+    metadata: {},
+    content: '讨论',
+    createdAt: '2026-12-27T04:01:00Z',
+  }
+  const value = {
+    userId: 7,
+    runtime: { devices: [] },
+    service: {
+      detail: async () => ({ id: 'i', title: '事项', cloud_project_id: 'p', status: 'pending' }),
+      attachments: () => ({ invalidate: vi.fn(), dispose: vi.fn() }),
+      comments: async () => [
+        { ...message, taskId: 'another', messageId: 'wrong', sequenceNumber: 1 },
+        { ...message, messageId: 'first', sequenceNumber: 2 },
+        { ...message, messageId: 'root', sequenceNumber: 3 },
+        { ...message, messageId: 'r1', rootMessageId: 'root', sequenceNumber: 4 },
+        { ...message, messageId: 'r2', rootMessageId: 'root', sequenceNumber: 5 },
+      ],
+    },
+  } as unknown as React.ContextType<typeof Context>
+  const project = { id: 'p', project_store: 'local', access_role: 'Viewer' }
+  const props = {
+    navigation: {},
+    route: { params: { id: 'i', project, rootCommentId: 'root' } },
+  } as unknown as Screen<'issue'>
+  let renderer!: ReactTestRenderer
+  let frame!: () => void
+  const schedule = vi.fn((callback: () => void) => {
+    frame = callback
+    return 1
+  })
+  vi.stubGlobal('requestAnimationFrame', schedule)
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  try {
+    await act(async () => {
+      renderer = create(
+        <Context.Provider value={value}>
+          <Detail {...props} />
+        </Context.Provider>
+      )
+    })
+    const control = (testID: string) => renderer.root.findByProps({ testID }).props
+    const list = () => control('collab-detail')
+    expect(control('collab-replies-root').accessibilityState.expanded).toBe(true)
+    expect(control('collab-body-comment-r2').markdown).toBe('讨论')
+    const scrollToEnd = vi.fn()
+    const scrollToLocation = vi.fn().mockImplementationOnce(() => {
+      list().onScrollToIndexFailed({ highestMeasuredFrameIndex: 1 })
+    })
+    list().ref.current = { scrollToLocation, getScrollResponder: () => ({ scrollToEnd }) }
+    await act(() => frame())
+    expect(scrollToEnd).toHaveBeenCalledOnce()
+    list().onContentSizeChange()
+    await act(() => frame())
+    expect(scrollToLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sectionIndex: 0, itemIndex: 2, viewOffset: 111 })
+    )
+    await act(() => control('collab-replies-root').onPress())
+    expect(control('collab-replies-root').accessibilityState.expanded).toBe(false)
+    schedule.mockClear()
+    list().onContentSizeChange()
+    expect(schedule).not.toHaveBeenCalled()
+  } finally {
+    await act(() => renderer?.unmount())
+    vi.unstubAllGlobals()
+  }
+})
+
 it('keeps an attachment request alive while the same reply is streaming', async () => {
   const openFile = vi.fn()
   const preview = { openFile } as unknown as MobileFilePreviewActions

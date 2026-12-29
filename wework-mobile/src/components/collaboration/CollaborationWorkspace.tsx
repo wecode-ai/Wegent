@@ -1,16 +1,16 @@
 import { InterfaceIcon } from '../InterfaceIcon'
 import { useIsFocused } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, useEffect } from 'react'
 import { Keyboard, Platform, Pressable, View } from 'react-native'
 import { Text } from 'react-native-paper'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useKeyboardState } from 'react-native-keyboard-controller'
-import { createCollaboration, type Project } from '@/services/collaboration'
+import type { Collaboration, Project } from '@/services/collaboration'
 import { FloatingTabBar, floatingTabLayout } from '../FloatingTabBar'
 import { LiquidGlassSurface } from '../LiquidGlass'
 import { WorkbenchGlassButton, WorkbenchMenuGlyph } from '../WorkbenchGlassControls'
-import { useDrawer } from '../workspaceContext'
+import { useDrawer, useWorkspace } from '../workspaceContext'
 import {
   Context,
   type CollaborationProps,
@@ -25,6 +25,8 @@ import { MyWork, ProjectPage, Projects } from './MyWork'
 import { Agents } from './Agents'
 import { Compose } from './Compose'
 import { Detail } from './Detail'
+import { usePendingQueue } from '../pending/context'
+import { PendingOverview, PendingDetailScreen } from '../pending/PendingScreens'
 import { CollaborationViewport } from './CollaborationViewport'
 
 const Stack = createNativeStackNavigator<Routes>()
@@ -35,20 +37,16 @@ const tabs = [
 ] as const
 type TabItem = (typeof tabs)[number]
 type Tab = TabItem['id']
-export default function CollaborationWorkspace(props: CollaborationProps) {
-  const {
-    runtime: { api },
-    phone,
-    userId,
-    userLabel,
-  } = props
-  const service = useMemo(
-    () =>
-      createCollaboration(userId ? api.collaborationTransport() : null, phone, userId, userLabel),
-    [api, phone, userId, userLabel]
-  )
-  const cloud = useResource(service.cloudProjects, !!service.personal)
-  const local = useResource(service.localProjects, service.hasPhone)
+export default function CollaborationWorkspace(
+  props: CollaborationProps & { service: Collaboration }
+) {
+  const { service } = props
+  const queue = usePendingQueue()
+  const active = useWorkspace()?.active
+  const [catalog, setCatalog] = useState(active === 'collaboration')
+  if (active === 'collaboration' && !catalog) setCatalog(true)
+  const cloud = useResource(service.cloudProjects, catalog && !!service.personal)
+  const local = useResource(service.localProjects, catalog && service.hasPhone)
   const projects = useMemo<Project[]>(
     () => [...(local.data ?? []), ...(cloud.data ?? [])],
     [local.data, cloud.data]
@@ -66,6 +64,13 @@ export default function CollaborationWorkspace(props: CollaborationProps) {
       },
     }
   }, [])
+  useEffect(
+    () =>
+      events.onChange(target =>
+        queue.updateIssue(target.project?.project_store === 'local' ? 'local' : 'backend')
+      ),
+    [events, queue]
+  )
   const { colors, accent } = usePalette()
   return (
     <Context.Provider value={{ ...props, service, projects, ...events }}>
@@ -89,7 +94,20 @@ export default function CollaborationWorkspace(props: CollaborationProps) {
           contentStyle: { backgroundColor: colors.background },
         }}
       >
-        <Stack.Screen name="overview" component={Overview} options={{ headerShown: false }} />
+        <Stack.Screen
+          name="overview"
+          component={WorkspaceOverview}
+          options={{ headerShown: false }}
+        />
+        <Stack.Screen
+          name="pendingDetail"
+          component={PendingDetailScreen}
+          options={({ route }) => ({
+            title: route.params.history ? '处理记录' : '待办详情',
+            headerTransparent: false,
+            headerStyle: { backgroundColor: colors.background },
+          })}
+        />
         <Stack.Screen
           name="project"
           component={ProjectPage}
@@ -103,6 +121,22 @@ export default function CollaborationWorkspace(props: CollaborationProps) {
         />
       </Stack.Navigator>
     </Context.Provider>
+  )
+}
+
+function WorkspaceOverview(props: Screen<'overview'>) {
+  const active = useWorkspace()?.active
+  const [visited, setVisited] = useState(active === 'collaboration')
+  if (active === 'collaboration' && !visited) setVisited(true)
+  return (
+    <>
+      {visited && (
+        <View style={{ flex: 1, display: active === 'collaboration' ? 'flex' : 'none' }}>
+          <Overview {...props} />
+        </View>
+      )}
+      {active === 'pending' && <PendingOverview {...props} />}
+    </>
   )
 }
 

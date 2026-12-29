@@ -182,6 +182,7 @@ export function createIssueDiscussion(
           projectId,
           taskId: issueId,
           clientMessageId: clientId,
+          sendFailedText: '未收到评论消息 ID',
           ...comment,
           replyToMessageId: replyTo,
           externalAgentId: options.externalAgent?.id,

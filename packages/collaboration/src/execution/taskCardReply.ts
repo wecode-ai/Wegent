@@ -1,4 +1,4 @@
-import type { ProjectChatMessage, ProjectChatClient } from "@wegent/chat-core";
+import type { ProjectChatMessage } from "@wegent/chat-core";
 import type { RuntimeTaskAddress } from "@wegent/chat-core/runtime";
 import type { RuntimePaneQueuedMessage } from "@wegent/chat-core/conversation-queue";
 import { remoteAttachmentIds } from "@wegent/chat-core/runtime-attachments";
@@ -7,32 +7,16 @@ import {
   type CommentExecutionTask,
   type StartTaskAiRunInput,
 } from "./taskAiExecution";
-import { projectReplyTarget, sendProjectComment } from './projectComment'
-
+import { projectReplyTarget } from './projectComment'
+import {
+  cardSessionAddress,
+  dispatchTaskCommentReply,
+  type TaskCardDispatchResult,
+  type TaskReplyCard,
+} from './taskCommentReply'
+export { cardSessionAddress, dispatchTaskCommentReply, type TaskCardDispatchResult, type TaskReplyCard }
 export { commentAgentMentions } from './projectComment'
 
-export interface TaskReplyCard {
-  root: ProjectChatMessage;
-  replies: ProjectChatMessage[];
-}
-export interface TaskCardDispatchResult {
-  ok: boolean;
-  persisted: boolean;
-  error?: string;
-}
-export function cardSessionAddress(
-  card: TaskReplyCard,
-): RuntimeTaskAddress | null {
-  const message = [card.root, ...card.replies]
-    .filter(
-      (message) =>
-        message.sender.type === "agent" &&
-        message.runtimeAddress?.deviceId &&
-        message.runtimeAddress.taskId,
-    )
-    .at(-1);
-  return message?.runtimeAddress ?? null;
-}
 export function cardSessionActive(
   card: TaskReplyCard,
   busy: (address: RuntimeTaskAddress) => boolean | undefined,
@@ -71,57 +55,6 @@ export interface TaskCardReplyInput<
   ): Promise<string>;
   onPersisted?(message: ProjectChatMessage): void;
   sendFailedText: string;
-}
-
-/** Server-owned comment continuation, shared by Issue composers and the global inbox. */
-export async function dispatchTaskCommentReply(input: {
-  client: ProjectChatClient;
-  projectId: string;
-  taskId: string;
-  rootMessageId: string;
-  externalAgentId?: string;
-  reply: RuntimePaneQueuedMessage;
-  humanRequestId?: string;
-  prepareComment?: TaskCardReplyInput<
-    unknown,
-    CommentExecutionTask
-  >["prepareComment"];
-  onMessages(messages: ProjectChatMessage[]): void;
-  onPersisted?(message: ProjectChatMessage): void;
-  onError(error: string): void;
-  sendFailedText: string;
-}): Promise<TaskCardDispatchResult> {
-  let persisted = false;
-  try {
-    if (!input.reply.content.trim() || !input.client.executeTaskComment)
-      throw new Error(input.sendFailedText);
-    const attachments = input.reply.attachments ?? [];
-    const text = input.prepareComment
-      ? await input.prepareComment(input.reply.content, attachments)
-      : input.reply.content;
-    await sendProjectComment({
-      client: input.client,
-      projectId: input.projectId,
-      taskId: input.taskId,
-      clientMessageId: input.reply.id,
-      text,
-      mentions: input.reply.mentions,
-      replyToMessageId: input.rootMessageId,
-      externalAgentId: input.externalAgentId,
-      humanRequestId: input.humanRequestId,
-      attachmentIds: remoteAttachmentIds(attachments),
-      onPersisted(message) {
-        persisted = true
-        input.onPersisted?.(message)
-      },
-      onMessages: input.onMessages,
-    })
-    return { ok: true, persisted };
-  } catch (cause) {
-    const error = cause instanceof Error ? cause.message : input.sendFailedText;
-    input.onError(error);
-    return { ok: false, persisted, error };
-  }
 }
 
 /** The PC reply flow, shared by native and browser hosts. */

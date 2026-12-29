@@ -87,7 +87,7 @@ export interface RuntimeTaskArchiveResponse {
 
 export interface RuntimeTaskSummary extends Pick<
   import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeTaskSummary,
-  'executionState' | 'interactionStatus' | 'goalStatus'
+  'executionState' | 'interactionStatus' | 'goalStatus' | 'goalExecutionStatus' | 'completedAt'
 > {
   taskId: string
   runtimeHandle?: Record<string, unknown> | null
@@ -137,10 +137,16 @@ export interface RuntimeProjectWork {
 }
 
 export interface RuntimeWorkListResponse {
+  localIssueQuestionsPending?: boolean
   projects: RuntimeProjectWork[]
   chats: RuntimeDeviceWorkspace[]
   totalTasks: number
 }
+
+export type RuntimeInputDelivery = Pick<
+  import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeSendRequest,
+  'clientUserMessageId' | 'queueIfBusy' | 'conversationContext'
+>
 
 type RuntimeAssistantMetadata = Pick<
   WorkbenchMessage,

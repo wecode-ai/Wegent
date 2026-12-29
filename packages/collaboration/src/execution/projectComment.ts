@@ -71,10 +71,12 @@ export async function refreshTaskAfterComment<Task>({
 
 /** Saving is final even when starting or continuing the server-owned run fails. */
 export async function sendProjectComment(input: {
-  client: ProjectChatClient
+  client: Pick<ProjectChatClient, 'send' | 'executeTaskComment'>
   projectId: string
   taskId: string
   clientMessageId: string
+  persistedMessageId?: string
+  sendFailedText: string
   text: string
   mentions?: ProjectChatMention[]
   replyToMessageId?: string
@@ -87,26 +89,36 @@ export async function sendProjectComment(input: {
   canExecute?(): boolean
 }) {
   const { client, projectId, taskId, replyToMessageId, mentions = [] } = input
-  const message = await client.send({
-    projectId,
-    taskId,
-    clientMessageId: input.clientMessageId,
-    text: input.text,
-    mentions: replyToMessageId
-      ? mentions.filter(mention => mention.type === 'user' || mention.id === input.externalAgentId)
-      : mentions,
-    replyToMessageId: replyToMessageId ?? null,
-    model: null,
-  })
-  input.onPersisted(message)
-  input.onMessages([message])
-  if (isCommentOnly(message) || input.canExecute?.() === false) return
+  let triggerMessageId = input.persistedMessageId
+  if (!triggerMessageId) {
+    const message = await client.send({
+      projectId,
+      taskId,
+      clientMessageId: input.clientMessageId,
+      text: input.text,
+      mentions: replyToMessageId
+        ? mentions.filter(
+            mention =>
+              mention.type === 'user' ||
+              (mention.type === 'agent' && mention.id === input.externalAgentId)
+          )
+        : mentions,
+      replyToMessageId: replyToMessageId ?? null,
+      model: null,
+    })
+    if (!message.messageId) throw new Error(input.sendFailedText)
+    triggerMessageId = message.messageId
+    input.onPersisted(message)
+    input.onMessages([message])
+    if (isCommentOnly(message)) return
+  }
+  if (input.canExecute?.() === false) return
   if (!client.executeTaskComment) throw new Error('Comment execution is unavailable')
   const execution = {
     ...(input.humanRequestId ? { humanRequestId: input.humanRequestId } : {}),
     projectId,
     taskId,
-    triggerMessageId: message.messageId,
+    triggerMessageId,
     attachmentIds: input.attachmentIds,
   }
   input.onMessages(
