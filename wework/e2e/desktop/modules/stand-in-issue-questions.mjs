@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict'
+import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
+import { isDetachedResponsesContext } from './model-tool-output.mjs'
+import { requestExecutor } from './executor-rpc.mjs'
+import { openInteractionInbox } from './pending-interactions-tab.mjs'
+import {
+  assistantMessage,
+  modelMessageText,
+  selectedToolCall,
+  selectTool,
+  toolOutputText,
+} from './response-protocol.mjs'
+import { waitForLocalStandInTask } from './stand-in-status-flows.mjs'
+
+const ISSUE = '确认试用版本的发布计划'
+const QUESTION = '这个版本先开放给哪组用户？'
+const ANSWER = '先开放给内部体验组'
+const DISMISS = '需要我整理一份培训材料吗？'
+const CLOSE = '试用结束后要向谁发送报告？'
+const DRAFT = '先发给试用负责人'
+const PAGE =
+  '[data-workspace-tab-content][aria-hidden="false"] [data-testid="runtime-interactions-page"]'
+const ROW = `${PAGE} [data-testid="interaction-source-group-stand_in"] [data-testid="interaction-list-item"]`
+const HEADER = `${PAGE} [data-testid="interaction-action-summary"]`
+
+/** Ask one question at a time, with distinct receipts for both independent follow-ups. */
+export function issueQuestionEvents(body) {
+  const input = body.input ?? body.messages
+  if (!Array.isArray(input)) return
+  const latest = input.findLast(item => item.role === 'user' && !isDetachedResponsesContext(item))
+  const text = modelMessageText(latest)
+  const answered = text.includes(ANSWER)
+  if (!answered && !text.includes(ISSUE)) return
+  const questions = answered ? [DISMISS, CLOSE] : [QUESTION]
+  for (const [index, title] of questions.entries()) {
+    const id = 'stand-in-issue-' + (answered ? 'followup' : 'initial') + '-' + index
+    const output = toolOutputText(body, id)
+    if (output === null) {
+      const tool = selectTool(body, 'request_user_input_async', { questions: [{ title }] })
+      return selectedToolCall(id, tool)
+    }
+    assert.deepEqual(JSON.parse(output), { accepted: true })
+  }
+  return [assistantMessage(answered ? `已记下你的选择，${ANSWER}。` : '已记录待确认的问题。')]
+}
+
+export async function verifyStandInIssueQuestions(control, options) {
+  const { projectId, userId, uiTimeoutMs } = options
+  const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+  const params = { projectId, userId, projectStore: 'local' }
+  const previous = await rpc('runtime.stand_in.get', params)
+  const catalog = await rpc('runtime.runner.catalog', {})
+  const model = catalog.models.find(row => row.runtime === 'codex' && row.is_default)
+  assert.ok(model?.local_model_id, 'The role needs the real executor default Codex model')
+  await setNativeCatalogOverride(
+    control,
+    model.local_model_id,
+    {
+      experimental_supported_tools: ['request_user_input_async'],
+    },
+    uiTimeoutMs
+  )
+  const saved = await rpc('runtime.stand_in.save', {
+    ...params,
+    settings: { ...previous, enabled: false, model },
+  })
+  try {
+    await verifyOwnerQuestions(control, rpc, options)
+  } finally {
+    await rpc('runtime.stand_in.save', {
+      ...params,
+      settings: { ...previous, version: saved.version },
+    })
+  }
+}
+
+/** A project owner can reply, dismiss one reminder, and later recover an unsent draft. */
+async function verifyOwnerQuestions(
+  control,
+  rpc,
+  { projectId, userId, uiTimeoutMs, modelResponseTimeoutMs, captureScreenshot }
+) {
+  const click = selector =>
+    control.command('clickWhenEnabled', selector, { visible: true, timeoutMs: uiTimeoutMs })
+  const select = async text => {
+    await control.command('waitFor', `${ROW} [data-testid="interaction-list-title"]`, {
+      text,
+      timeoutMs: modelResponseTimeoutMs,
+    })
+    await control.command('clickElementWithText', ROW, {
+      text,
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', `${HEADER} [data-testid="interaction-question-heading"]`, {
+      text,
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', `${HEADER} [data-testid="interaction-reply-input"]:enabled`, {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
+    const id = await control.command('getAttribute', `${ROW}[aria-pressed="true"]`, {
+      value: 'data-interaction-id',
+    })
+    assert.ok(id, 'The selected reminder must be identifiable even after advancing to the next one')
+    return `[data-interaction-id=${JSON.stringify(id)}]`
+  }
+  const waitForRemoval = row =>
+    control.command('waitFor', `${PAGE}:not(:has(${row}))`, { timeoutMs: uiTimeoutMs })
+  const issue = await rpc('todos.create', {
+    project_id: projectId,
+    todo: { title: ISSUE, assignee_user_id: userId },
+  })
+  const ref = { project_id: projectId, task_id: issue.id }
+  const { taskId } = await rpc('runtime.stand_in.run', {
+    projectId,
+    issueId: issue.id,
+    userId,
+    projectStore: 'local',
+  })
+  const userMessages = async () => {
+    const { messages } = await rpc('runtime.tasks.transcript', {
+      taskId,
+      includeFullContent: true,
+      refresh: true,
+      limit: 100,
+    })
+    return messages.filter(message => message.role === 'user').map(message => message.id)
+  }
+  await waitForLocalStandInTask(rpc, issue, modelResponseTimeoutMs)
+  await openInteractionInbox(control, { showPending: true })
+  const first = await select(QUESTION)
+  await control.command('waitFor', HEADER, {
+    text: '不会自动同步到事项讨论',
+    timeoutMs: uiTimeoutMs,
+  })
+  await control.command('waitFor', `${HEADER} [data-testid="interaction-open-original"]`, {
+    text: '查看原会话',
+  })
+  await captureScreenshot(control, 'stand-in-issue-question.png', PAGE)
+  const initial = await userMessages()
+  await control.command('fill', `${HEADER} [data-testid="interaction-reply-input"]`, {
+    value: ANSWER,
+  })
+  await click(`${HEADER} [data-testid="interaction-reply-send"]`)
+  await waitForRemoval(first)
+  const manual = await select(DISMISS)
+  await waitForLocalStandInTask(rpc, issue, modelResponseTimeoutMs)
+  await control.command('waitFor', ROW, { text: CLOSE, timeoutMs: uiTimeoutMs })
+  const answered = await userMessages()
+  assert.equal(answered.length, initial.length + 1, 'The answer must resume its original task once')
+  await click(`${HEADER} [data-testid="interaction-move-to-handled"]`)
+  await waitForRemoval(manual)
+  const automatic = await select(CLOSE)
+  await control.command('fill', `${HEADER} [data-testid="interaction-reply-input"]`, {
+    value: DRAFT,
+  })
+
+  // Another participant can finish the Issue while the owner is drafting a reply.
+  const current = await rpc('todos.get', ref)
+  assert.notEqual(current.status, 'completed')
+  await rpc('todos.update', { ...ref, todo: { version: current.version, status: 'completed' } })
+  await click(`${PAGE} [data-testid="interactions-refresh"]`)
+  await waitForRemoval(automatic)
+  await click(`${PAGE} [data-testid="interactions-history"]`)
+  await control.command('waitFor', `${ROW}${manual}:has([data-status="dismissed"])`, {
+    text: DISMISS,
+  })
+  await control.command('clickElementWithText', `${ROW}${automatic}`, {
+    text: CLOSE,
+    visible: true,
+  })
+  const history = `${PAGE} [data-testid="interaction-history-summary"]`
+  await control.command('waitFor', history, { text: CLOSE })
+  await control.command('waitFor', `${history} [data-testid="interaction-history-status"]`, {
+    text: '事项已完成',
+  })
+  const draft = `${PAGE} [data-testid="interaction-unsent-text"]`
+  assert.equal(
+    await control.command('getValueWhenReady', draft, { visible: true, timeoutMs: uiTimeoutMs }),
+    DRAFT
+  )
+  assert.deepEqual(await userMessages(), answered, 'Moving reminders must not send answers')
+  const comments = await rpc('todos.comment.list', { ...ref, after_sequence: 0 })
+  assert.ok(
+    !comments.some(comment => comment.content.includes(ANSWER) || comment.content.includes(DRAFT)),
+    'Neither a private reply nor an unsent draft may become an Issue comment'
+  )
+  await captureScreenshot(control, 'stand-in-issue-handled.png', PAGE)
+  await click('[data-testid="workspace-tab-select-fixed-board"]')
+}

@@ -39,6 +39,7 @@ import { memo, useCallback, useId, useMemo, useRef, useState, useSyncExternalSto
 import { InteractionDraftRecovery } from './InteractionDraftRecovery'
 import { InteractionTime } from './InteractionTime'
 import { RuntimeInteractionReply } from './RuntimeInteractionReply'
+import { InteractionActionSummary } from './InteractionActionSummary'
 import { IssueWaitingTime } from './IssueWaitingTime'
 import { NotificationEntitySurface } from './NotificationEntitySurface'
 import { canDiscussQuestion, useQuestionDiscussion } from './questionDiscussion'
@@ -108,7 +109,7 @@ const PendingWorkListRow = memo(function PendingWorkListRow({
   onDismiss: (id: string) => void
 }) {
   const history = historyLabel !== null
-  const questionFirst = projectItem || history
+  const questionFirst = projectItem || history || source === 'stand_in'
   const heading = questionFirst ? question || title : title || question
   const summary = questionFirst ? title : question
   const showSummary = summary && summary !== heading
@@ -133,7 +134,12 @@ const PendingWorkListRow = memo(function PendingWorkListRow({
             <Tooltip label={heading} onlyWhenTruncated="not-full">
               <span
                 data-testid="interaction-list-title"
-                className="min-w-0 truncate text-base leading-5"
+                className={cn(
+                  'min-w-0 text-base leading-5',
+                  source === 'stand_in' && !history
+                    ? 'line-clamp-2 [overflow-wrap:anywhere]'
+                    : 'truncate'
+                )}
               >
                 {heading}
               </span>
@@ -302,8 +308,10 @@ export function RuntimeInteractionsPage({
   const quickReply = liveQuestion && canReplyToInteraction(liveQuestion) ? liveQuestion : null
   const approval =
     (liveQuestion?.payload.interactionKind ?? liveQuestion?.payload.interaction_kind) === 'approval'
+  const actionItem =
+    row?.source === 'stand_in' || pendingQuestion?.project ? pendingQuestion : undefined
   const showProcessing = Boolean(
-    !originId && pendingQuestion && !pendingQuestion.project && !approval
+    !originId && pendingQuestion && !actionItem && !pendingQuestion.project && !approval
   )
   const showContext = Boolean(row && (contextRowId === row.id || !showProcessing))
   const portalHeader = active && unified && originId && !history && headerTarget
@@ -354,6 +362,12 @@ export function RuntimeInteractionsPage({
   const { errors } = interactions
   const handledLabel = t('interactions.history')
   const dismissedLabel = t('interactions.dismissed')
+  const historyStatus = (entry: PendingWorkRow) =>
+    entry.dismissed
+      ? dismissedLabel
+      : entry.issueClosure
+        ? t(`interactions.issue_${entry.issueClosure.status}`)
+        : handledLabel
   const emptyLabel = t(history ? 'interactions.history_empty' : 'interactions.empty')
   const listLoading = !history && loading
   const refresh = (
@@ -400,10 +414,10 @@ export function RuntimeInteractionsPage({
                 {row.title || row.question}
               </span>
             </h2>
-            <span className="hidden xl:block">{detailTime}</span>
+            {!actionItem && <span className="hidden xl:block">{detailTime}</span>}
             <div className="electron-titlebar-interactive-region flex shrink-0 items-center gap-1">
               {discuss}
-              {openOriginal}
+              {!actionItem && openOriginal}
             </div>
           </div>
         </WorkbenchMainHeaderPortal>
@@ -514,7 +528,7 @@ export function RuntimeInteractionsPage({
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
             <InteractionDraftRecovery />
-            {dismissFailed && (
+            {dismissFailed && (!actionItem || (!twoPanes && showList)) && (
               <p role="alert" className="px-3 py-2 text-sm text-status-error">
                 {t('interactions.dismiss_failed')}
               </p>
@@ -544,9 +558,7 @@ export function RuntimeInteractionsPage({
                       waitingSince={entry.waitingSince}
                       projectItem={entry.projectItem}
                       dismissed={entry.dismissed}
-                      historyLabel={
-                        history ? (entry.dismissed ? dismissedLabel : handledLabel) : null
-                      }
+                      historyLabel={history ? historyStatus(entry) : null}
                       selected={row?.id === entry.id}
                       dismissLabel={dismissLabel}
                       dismissDisabled={dismissing || interactions.busy.has(entry.id)}
@@ -653,10 +665,7 @@ export function RuntimeInteractionsPage({
                       {row.question || row.title}
                     </h2>
                     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-text-secondary">
-                      <HistoryStatus
-                        dismissed={row.dismissed}
-                        label={row.dismissed ? dismissedLabel : handledLabel}
-                      />
+                      <HistoryStatus dismissed={row.dismissed} label={historyStatus(row)} />
                       <span className="shrink-0 tabular-nums">{detailTime}</span>
                       <span className="flex min-w-0 flex-1 basis-24 items-center gap-1.5 border-l border-border pl-3">
                         <span className="shrink-0">{sourceIcons[row.source]}</span>
@@ -673,7 +682,7 @@ export function RuntimeInteractionsPage({
                   </div>
                 </header>
               )}
-              {!history && !projectPreview && !portalHeader && (
+              {!history && !actionItem && !projectPreview && !portalHeader && (
                 <div
                   key={row.id}
                   className={cn(
@@ -787,6 +796,21 @@ export function RuntimeInteractionsPage({
                     )}
                   </div>
                 </div>
+              )}
+              {actionItem && (
+                <InteractionActionSummary
+                  key={actionItem.id}
+                  item={actionItem}
+                  discuss={!portalHeader && discuss}
+                  approval={approval}
+                  originalUrl={originalUrl(row)}
+                  headingRef={element => {
+                    detailFocus.current = element
+                  }}
+                  disabled={dismissing || interactions.busy.has(actionItem.id)}
+                  dismissFailed={dismissFailed}
+                  onDismiss={dismissRow}
+                />
               )}
               {showContext && (
                 <div

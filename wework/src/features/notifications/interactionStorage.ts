@@ -1,4 +1,5 @@
 import type { InteractionHistory, InteractionReplyDraft } from './RuntimeInteractionsContext'
+import { isTerminalIssueStatus } from '@wegent/collaboration'
 import {
   interactionId,
   interactionOriginalScheme,
@@ -160,6 +161,10 @@ function interactionHistoryRows(value: unknown): InteractionHistory[] {
         typeof row.question === 'string' &&
         typeof row.answeredAt === 'number' &&
         Number.isFinite(row.answeredAt) &&
+        (row.issueClosure === undefined ||
+          (record(row.issueClosure) &&
+            isTerminalIssueStatus(row.issueClosure.status) &&
+            Number.isFinite(row.issueClosure.at))) &&
         ((record(row.address) &&
           typeof row.address.deviceId === 'string' &&
           typeof row.address.taskId === 'string') ||

@@ -216,6 +216,16 @@ export function createDesktopScenario(options) {
       await control.command('click', '[data-testid="stand-in-work-open-pending"]')
       await control.command('waitFor', '[data-testid="runtime-interactions-page"]')
       await control.command('waitFor', '[data-testid="interaction-open-original"]')
+      const decision = '[data-testid="interaction-action-summary"]'
+      await control.command('waitFor', decision, {
+        text: 'stand-in-approved.txt',
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', `${decision} [data-testid="interaction-move-to-handled"]`, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       assert.equal(
         Number(await control.command('getElementCount', '[data-testid="interaction-answer-0"]')),
         0

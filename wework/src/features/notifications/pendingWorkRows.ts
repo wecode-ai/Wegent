@@ -23,6 +23,7 @@ export interface PendingWorkRow {
   projectItem?: boolean
   dismissalId?: string
   dismissed?: boolean
+  issueClosure?: RuntimeInteraction['issueClosure']
   request?: RuntimeInteraction
 }
 

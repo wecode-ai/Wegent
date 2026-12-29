@@ -18,6 +18,26 @@ function draftText(value: InteractionDraftState[string] | undefined): string | u
   return typeof value === 'string' ? value : value?.text
 }
 
+function retainedDraft(
+  interaction: InteractionHistory,
+  previous: InteractionDraftState[string] | undefined,
+  unsaved: string | undefined,
+  nativeReply?: { id: string; text: string }
+): InteractionReplyDraft | undefined {
+  const retained = typeof previous === 'object' ? previous : undefined
+  // An acknowledgement retry must not replace newer edits.
+  const freshReply =
+    nativeReply && !retained?.nativeReplyIds.includes(nativeReply.id) ? nativeReply : undefined
+  const text =
+    unsaved !== undefined ? unsaved || freshReply?.text : (freshReply?.text ?? draftText(previous))
+  if (!text) {
+    if (nativeReply) throw new Error('Native interaction reply has no recoverable text')
+    return
+  }
+  const ids = retained?.nativeReplyIds ?? []
+  return { text, interaction, nativeReplyIds: freshReply ? [...ids, freshReply.id] : ids }
+}
+
 function withDraftText(
   state: InteractionDraftState,
   id: string,
@@ -130,48 +150,39 @@ export function createInteractionDraftStore(accountKey: string) {
     },
     /** Test and handoff barrier for queued mutations of this store. */
     flush: () => writes,
-    async retainDraft(interaction: InteractionHistory, nativeReply?: { id: string; text: string }) {
+    async retainDraft(
+      ...args: [InteractionHistory, { id: string; text: string }?] | [InteractionHistory[]]
+    ) {
       if (!active) throw new Error('Interaction account changed')
-      let appliedUnsaved: string | undefined
+      const [input, nativeReply] = args
+      const entries = Array.isArray(input) ? input : [input]
+      const applied = new Map<string, string>()
       await enqueue(latest => {
-        const previous = latest[interaction.id]
-        const retained = typeof previous === 'object' ? previous : undefined
-        // An acknowledgement retry must not replace newer edits.
-        const alreadyRetained = nativeReply && retained?.nativeReplyIds.includes(nativeReply.id)
-        const unsaved = pendingText.get(interaction.id)
-        const text =
-          unsaved !== undefined
-            ? unsaved || (nativeReply && !alreadyRetained ? nativeReply.text : '')
-            : alreadyRetained && retained
-              ? retained.text
-              : nativeReply
-                ? nativeReply.text
-                : draftText(previous)
-        if (!text) {
-          // A native reply must never be acknowledged without a recoverable copy.
-          if (nativeReply) throw new Error('Native interaction reply has no recoverable text')
-          return null
+        let next = latest
+        let found = false
+        for (const interaction of entries) {
+          const { id } = interaction
+          const unsaved = pendingText.get(id)
+          const entry = retainedDraft(interaction, latest[id], unsaved, nativeReply)
+          if (!entry) continue
+          found = true
+          if (unsaved !== undefined) applied.set(id, unsaved)
+          if (JSON.stringify(entry) === JSON.stringify(latest[id])) continue
+          if (next === latest) next = { ...latest }
+          next[id] = entry
         }
-        appliedUnsaved = unsaved
-        const entry: InteractionReplyDraft = {
-          text,
-          interaction,
-          nativeReplyIds: [
-            ...new Set([
-              ...(retained?.nativeReplyIds ?? []),
-              ...(nativeReply ? [nativeReply.id] : []),
-            ]),
-          ],
+        if (!found) return null
+        // A native acknowledgement must wait for durable storage even on retry.
+        return {
+          state: next,
+          save: next !== latest,
+          flush: next !== latest || !!nativeReply,
+          publish: 'before',
         }
-        const next = { ...latest, [interaction.id]: entry }
-        const unchanged = JSON.stringify(entry) === JSON.stringify(previous)
-        // Retrying a native acknowledgement still waits for the existing text to be durable.
-        if (unchanged && !nativeReply)
-          return { state: latest, save: false, flush: false, publish: 'before' }
-        return { state: next, save: !unchanged, flush: true, publish: 'before' }
       })
-      if (appliedUnsaved !== undefined && pendingText.get(interaction.id) === appliedUnsaved)
-        pendingText.delete(interaction.id)
+      for (const [id, text] of applied) {
+        if (pendingText.get(id) === text) pendingText.delete(id)
+      }
     },
     async discardDraft(id: string): Promise<boolean> {
       if (!active) return false

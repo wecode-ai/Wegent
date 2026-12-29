@@ -8,6 +8,10 @@ import {
   sendStandInNotificationFollowUp,
 } from '../modules/stand-in-flows.mjs'
 import { verifyLocalStandInStatuses } from '../modules/stand-in-status-flows.mjs'
+import {
+  issueQuestionEvents,
+  verifyStandInIssueQuestions,
+} from '../modules/stand-in-issue-questions.mjs'
 import { createStandInFailureRegression } from '../modules/stand-in-failure-notification.mjs'
 import { createSubscriptionConfigRegression } from '../modules/stand-in-subscription-config.mjs'
 import { verifyStandInArchiveRecovery } from '../modules/stand-in-archive-recovery.mjs'
@@ -128,7 +132,7 @@ export function createDesktopScenario({
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
       const output = createSse([
         responseCreated(id),
-        assistantMessage(result),
+        ...(issueQuestionEvents(body) ?? [assistantMessage(result)]),
         responseCompleted(id),
       ])
       if (isFollowUp && !followUpReleased && !followUpResponse)
@@ -411,6 +415,13 @@ export function createDesktopScenario({
         modelResponseTimeoutMs,
         userId
       )
+      await verifyStandInIssueQuestions(control, {
+        projectId: project.id,
+        userId,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        captureScreenshot,
+      })
       await failureRegression.verify(
         control,
         project.id,
