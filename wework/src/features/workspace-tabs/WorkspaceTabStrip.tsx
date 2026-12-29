@@ -157,16 +157,18 @@ function WorkspaceTabButton({
         if (event.button === 1 && !tab.fixed && !main) closeTab(tab.id)
       }}
       className={cn(
-        'group relative flex h-12 w-36 min-w-0 max-w-[min(188px,var(--workspace-tab-viewport-width,188px))] flex-none items-center rounded-md text-sm transition-[background-color,color,opacity] duration-150 md:h-7',
-        pendingCount !== null && 'w-40',
-        tab.fixed &&
+        'group relative flex h-12 min-w-0 max-w-[min(188px,var(--workspace-tab-viewport-width,188px))] flex-none items-center text-sm transition-[background-color,color,opacity] duration-150 md:h-7',
+        unified ? 'w-max rounded-lg' : 'w-36 rounded-md border border-transparent',
+        !unified && pendingCount !== null && 'w-40',
+        !unified &&
+          tab.fixed &&
           'max-md:w-[clamp(7rem,calc((var(--workspace-tab-viewport-width,18rem)-0.125rem)/2),9rem)]',
         tab.contentRoute.startsWith('/app/harness-') && 'smart-app-workspace-tab-enter',
         active && unified
           ? 'bg-text-primary/[0.07] text-text-primary'
           : active
-            ? 'border border-border/70 bg-surface text-text-primary shadow-sm wework:bg-white wework:dark:bg-white/[0.09]'
-            : 'border border-transparent text-text-secondary hover:bg-muted hover:text-text-primary wework:hover:bg-black/[0.045] wework:dark:hover:bg-white/[0.06]',
+            ? 'border-border/70 bg-surface text-text-primary shadow-sm wework:bg-white wework:dark:bg-white/[0.09]'
+            : 'text-text-secondary hover:bg-muted hover:text-text-primary wework:hover:bg-black/[0.045] wework:dark:hover:bg-white/[0.06]',
         draggedTabId === tab.id && 'opacity-55'
       )}
     >
@@ -203,7 +205,11 @@ function WorkspaceTabButton({
           }
           data-tab-kind={tab.kind}
           data-unavailable={unavailable || undefined}
-          className="flex h-full min-w-11 flex-1 items-center gap-1.5 px-2.5 text-left outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus md:min-w-0"
+          className={cn(
+            'flex h-full min-w-11 flex-1 items-center text-left outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus md:min-w-0',
+            unified ? 'gap-2 px-2 font-medium' : 'gap-1.5 px-2.5',
+            !unified && active && 'font-medium'
+          )}
           onClick={() => {
             if (!active) return
             if (unavailable) onUnavailableAgent()
@@ -211,7 +217,7 @@ function WorkspaceTabButton({
           }}
         >
           {tabKindIcon(tab, unavailable)}
-          <span className={cn('flex min-w-0 items-center', active && 'font-medium')}>
+          <span className="flex min-w-0 items-center">
             <WorkspaceTabText
               className="truncate"
               exposure={collaboration ? 'entry_visible' : undefined}
@@ -410,8 +416,7 @@ export function WorkspaceTabStrip({
                 aria-label={t('workbench.workspace_tabs', '工作区标签页')}
                 className={cn(
                   'workspace-tab-strip-scrollbar flex h-full min-w-0 max-w-[calc(100%-3rem)] flex-none items-center gap-0.5 overflow-x-auto overflow-y-hidden md:max-w-[calc(100%-2rem)]',
-                  unified &&
-                    'max-w-full md:max-w-full [&>div]:min-w-24 [&>div>div]:w-full [&>div>div]:min-w-0',
+                  unified && 'max-w-full md:max-w-full',
                   visibleTabs.length > 1 && 'max-md:w-full'
                 )}
                 onFocusCapture={event => {
@@ -437,7 +442,7 @@ export function WorkspaceTabStrip({
                       key={tab.id}
                       className={cn(
                         'flex h-full items-center',
-                        unified && 'w-36 shrink',
+                        unified && 'shrink-0',
                         !unified &&
                           index > 0 &&
                           !tab.fixed &&

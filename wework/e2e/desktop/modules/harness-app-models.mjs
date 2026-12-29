@@ -290,6 +290,9 @@ async function verifySmartAppSidebar(control) {
   const guest = `[data-wework-browser-webview="smart-app:${INSTALLED_APP_ID}"]:not([aria-hidden="true"])`
   const [bounds] = JSON.parse(await control.command('getElementMetrics', panel))
   const fullWidth = width => Math.abs(width - bounds.width) <= 1
+  const appTabId = await harnessAppTabId(control, INSTALLED_APP_ID)
+  const tab = `[data-testid="workspace-tab-select-${appTabId}"]`
+  const tabLeft = async () => JSON.parse(await control.command('getElementMetrics', tab))[0].left
   await control.command('waitFor', `${toggle}[aria-expanded="false"]`)
   await waitForElementWidth(
     control,
@@ -297,6 +300,11 @@ async function verifySmartAppSidebar(control) {
     fullWidth,
     'Smart app with the sidebar initially closed'
   )
+  const initialLeft = await tabLeft()
+  await control.command('click', '[data-testid="workspace-rail-search"]')
+  await control.command('waitFor', '[data-testid="workbench-search-input"]', { visible: true })
+  await control.command('click', '[data-testid="workbench-search-close-button"]')
+  await control.command('waitFor', `${tab}[aria-selected="true"]`, { visible: true })
 
   await control.command('click', toggle)
   await control.command('waitFor', `${panel} [data-testid="desktop-view-navigation"]`, {
@@ -313,8 +321,8 @@ async function verifySmartAppSidebar(control) {
   )
   assert.ok(Math.abs(app.left - sidebar.right) <= 1, 'The Smart app must start at the sidebar edge')
   await verifySplitFrame(control, guest)
+  assert.equal(await tabLeft(), initialLeft, 'Expanding the sidebar must keep the tab in place')
 
-  const appTabId = await harnessAppTabId(control, INSTALLED_APP_ID)
   await control.command('click', `${panel} [data-testid="new-chat-button"]`)
   await control.command(
     'waitFor',
@@ -323,7 +331,8 @@ async function verifySmartAppSidebar(control) {
       visible: true,
     }
   )
-  await control.command('click', `[data-testid="workspace-tab-select-${appTabId}"]`)
+  assert.equal(await tabLeft(), initialLeft, 'Switching to the task must keep the app tab in place')
+  await control.command('click', tab)
   await control.command('waitFor', `${toggle}[aria-expanded="true"]`)
   await waitForElementWidth(
     control,
@@ -334,6 +343,21 @@ async function verifySmartAppSidebar(control) {
   await control.command('toggleSidebar', 'body')
   await control.command('waitFor', `${toggle}[aria-expanded="false"]`)
   await waitForElementWidth(control, guest, fullWidth, 'Smart app after collapsing the sidebar')
+  assert.equal(await tabLeft(), initialLeft, 'Collapsing the sidebar must keep the tab in place')
+  await control.command('click', '[data-testid="workspace-rail-new-task"]')
+  await control.command(
+    'waitFor',
+    '[data-testid="workspace-tab-select-main-workspace"][aria-selected="true"]'
+  )
+  await control.command('click', tab)
+  await control.command('waitFor', `${tab}[aria-selected="true"]`, { visible: true })
+  await control.command('waitFor', `${toggle}[aria-expanded="false"]`)
+  await waitForElementWidth(control, guest, fullWidth, 'Smart app after returning from a new task')
+  assert.equal(
+    await tabLeft(),
+    initialLeft,
+    'Returning to the collapsed app must preserve the tab position'
+  )
 }
 
 async function verifySmartAppLoadingHandoff(

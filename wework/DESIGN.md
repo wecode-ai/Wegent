@@ -426,8 +426,12 @@ scrolling. With reduced motion enabled, allow only manual scrolling.
 Support trackpad swipes, Shift + mouse wheel, dragging
 and the left and right arrow keys when focused. Scrolling preserves the
 same item and its unread status. Clicking opens that item in Pending.
-When the queue is empty or Pending is open, leave this space clear for
-dragging the window. Hide the preview when the sidebar is collapsed.
+With multiple tabs, keep the tab strip aligned to the expanded sidebar edge
+even when the sidebar is collapsed. Size tabs to their content and preserve
+their width across selection changes. Give the pending preview priority.
+When the sidebar is collapsed and the queue is empty, offer Search conversations
+and New task in the same space. Leave it clear for dragging in Pending.
+With a single tab, keep the collapsed title bar compact.
 
 All four views share one row below the window bar. Place WeWork on the left
 and the magnifying glass followed by More tools (…) on the right. Search

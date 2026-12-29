@@ -7,12 +7,8 @@ import { WorkbenchSearchDialog } from '@/components/layout/WorkbenchSearchDialog
 import { ConnectionsSettingsPage } from '@/components/settings/ConnectionsSettingsPage'
 import { MobileSettingsPage } from '@/components/settings/MobileSettingsPage'
 import { useAuth } from '@/features/auth/useAuth'
-import { openPrimaryWorkspaceView } from '@/features/workspace-tabs/workspaceDisplayTabs'
-import { useWorkspaceTabsReader } from '@/features/workspace-tabs/workspaceTabsContextValue'
-import {
-  ActiveTaskNavigationContext,
-  type TaskNavigation,
-} from '@/features/workbench/workbenchContexts'
+import { useOpenWorkspaceTask } from '@/features/workspace-tabs/useOpenWorkspaceTask'
+import type { TaskNavigation } from '@/features/workbench/workbenchContexts'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import { Menu } from 'lucide-react'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
@@ -21,7 +17,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { useContext, useState, type ComponentProps, type ReactNode } from 'react'
+import { useState, type ComponentProps, type ReactNode } from 'react'
 
 interface WorkbenchRouteLayoutProps {
   activeItem?: ComponentProps<typeof MobileDrawer>['activeItem']
@@ -45,14 +41,7 @@ export function WorkbenchRouteLayout(props: WorkbenchRouteLayoutProps) {
 }
 
 export function WorkspaceAppSidebarContent({ onCollapse }: { onCollapse: () => void }) {
-  const readTabs = useWorkspaceTabsReader()
-  const navigation = useContext(ActiveTaskNavigationContext)
-  const openTask = () => {
-    if (!readTabs || !navigation) throw new Error('Missing workspace navigation')
-    openPrimaryWorkspaceView(readTabs(), 'task')
-    if (!navigation.current) throw new Error('Task view did not mount')
-    return navigation.current
-  }
+  const openTask = useOpenWorkspaceTask()
   return (
     <RouteLayout
       sidebarCollapsed={false}
@@ -153,6 +142,8 @@ function RouteLayout({
           devices={state.devices}
           registeredDeviceNames={state.registeredDeviceNames}
           runtimeWork={state.runtimeWork}
+          runtimeWorkLoad={state.runtimeWorkLoad}
+          onRetryRuntimeWork={workbench.refreshWorkLists}
           currentRuntimeTask={state.currentRuntimeTask}
           cloudWorkStatus={cloudWorkStatus}
           standaloneDeviceId={state.standaloneDeviceId}
@@ -213,6 +204,8 @@ function RouteLayout({
             devices={state.devices}
             projects={state.projects}
             runtimeWork={state.runtimeWork}
+            runtimeWorkLoad={state.runtimeWorkLoad}
+            onRefreshWorkLists={workbench.refreshWorkLists}
             currentProjectId={state.currentProject?.id}
             currentRuntimeTask={state.currentRuntimeTask}
             activeItem={activeItem}

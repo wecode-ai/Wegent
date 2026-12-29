@@ -19,6 +19,7 @@ import {
   useWorkspaceTabPortalTargetId,
 } from '@/components/topnav/workspaceTabPortalOwnership'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
+import { WorkspaceRailActions } from '@/features/workspace-tabs/WorkspaceRailActions'
 import { useDesktopSidebarToggleRequest } from '@/components/layout/useDesktopSidebarCollapsed'
 import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
 import { useAvailableDshRoutes } from '@/features/dsh-runtime/useAvailableDshRoutes'
@@ -587,7 +588,10 @@ function WorkspaceDirectory({
   const navigation = useRef<TaskNavigation>(null)
   return (
     <StandInDirectoryContext.Provider value={directory}>
-      <ActiveTaskNavigationContext value={navigation}>{children}</ActiveTaskNavigationContext>
+      <ActiveTaskNavigationContext value={navigation}>
+        <WorkspaceRailActions services={services} />
+        {children}
+      </ActiveTaskNavigationContext>
     </StandInDirectoryContext.Provider>
   )
 }

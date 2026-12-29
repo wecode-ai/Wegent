@@ -207,7 +207,7 @@ The count next to **Pending** shows how many items still need your attention. Th
 
 Automatic scrolling pauses when you hover over the strip, focus it or scroll manually. Swipe left or right with a trackpad, hold **Shift** while scrolling the mouse wheel, drag the text sideways, or focus the strip and press **←** or **→**. If your system uses reduced motion, only manual scrolling is available. Scrolling keeps the same item in view and leaves its unread status unchanged.
 
-Click the strip to open that item's conversation or issue in **Pending**. Hover to see the source and reply to supported questions. When the queue is empty or **Pending** is open, you can drag the window from the empty space beside the toggle. Collapsing the sidebar hides the preview.
+Click the strip to open that item's conversation or issue in **Pending**. Hover to see the source and reply to supported questions. With multiple tabs open, the preview stays visible when you collapse the sidebar. If the queue is empty, **Search conversations** and **New task** appear in its place. In **Pending**, drag the window from this space. With a single tab, collapsing the sidebar hides the preview.
 
 Selecting **Pending** directly opens the first item. After a successful response, the next item opens automatically. Finish the queue to return to your previous work. To leave earlier, choose **Task**, **Assistants** or **Collaboration** in the sidebar.
 
