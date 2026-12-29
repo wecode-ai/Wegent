@@ -27,6 +27,10 @@ import type {
 } from '@/types/workbench'
 import type { RuntimePaneMessageAction } from './runtimePaneMessages'
 import {
+  persistRuntimeConversationQueues,
+  readPersistedRuntimeConversationQueues,
+} from './runtimeConversationQueuePersistence'
+import {
   excludeSupersededTurns,
   findHistoryTurn,
   hasStartedTurnForMessage,
@@ -181,6 +185,25 @@ function recordSequenceFollowers(messages: RuntimePaneQueuedMessage[]) {
   return messages
 }
 export const queuedMessagesPausedByConversation = new Map<string, boolean>()
+const restoredQueuedMessageIds = new Set<string>()
+
+/** Bring back follow-ups that a reload or quit left unsent. The user resumes them explicitly. */
+export function restoreRuntimeConversationQueues(): void {
+  for (const [key, messages] of readPersistedRuntimeConversationQueues()) {
+    if (queuedMessagesByConversation.has(key)) continue
+    messages.forEach(message => restoredQueuedMessageIds.add(message.id))
+    cacheBoundedEntry(queuedMessagesByConversation, key, recordSequenceFollowers(messages))
+    if (messages.some(message => message.status === 'queued')) {
+      cacheBoundedEntry(queuedMessagesPausedByConversation, key, true)
+    }
+    notifyRuntimeConversation(key)
+  }
+}
+
+/** Attachments finish uploading in place, without a queue update. */
+export function flushRuntimeConversationQueues(): void {
+  persistRuntimeConversationQueues(queuedMessagesByConversation)
+}
 export const interruptedGuidanceIdsByConversation = new Map<string, Set<string>>()
 const pendingStreamingNotifications = new Map<string, () => void>()
 const terminalConversationEvictionTimers = new Map<
@@ -334,6 +357,7 @@ function migrateRuntimeConversation(previousKey: string, nextKey: string): void 
     token: current.token,
     bufferedActions: [...previous.bufferedActions, ...current.bufferedActions],
   }))
+  const movesQueue = queuedMessagesByConversation.has(previousKey)
   moveEntry(queuedMessagesByConversation, previousKey, nextKey, (previous, current) => {
     const messages = isMoreRecent(previous, current)
       ? [...current, ...previous]
@@ -344,6 +368,7 @@ function migrateRuntimeConversation(previousKey: string, nextKey: string): void 
       )
     )
   })
+  if (movesQueue) flushRuntimeConversationQueues()
   moveEntry(queuedMessagesPausedByConversation, previousKey, nextKey, (_, current) => current)
   moveEntry(interruptedGuidanceIdsByConversation, previousKey, nextKey, mergeSets)
   moveEntry(goalSnapshotVersionsByConversation, previousKey, nextKey, Math.max)
@@ -569,6 +594,10 @@ export function cacheRuntimeConversationQueuedMessagesByKey(
   messages: RuntimePaneQueuedMessage[]
 ): void {
   if (archivedConversationKeys.has(key)) return
+  // Once this window sends a restored message, its own request decides the outcome.
+  for (const message of messages) {
+    if (message.status === 'sending') restoredQueuedMessageIds.delete(message.id)
+  }
   if (messages.length === 0) {
     queuedMessagesByConversation.delete(key)
     scheduleTerminalConversationEviction(key)
@@ -576,19 +605,31 @@ export function cacheRuntimeConversationQueuedMessagesByKey(
     cancelTerminalConversationEviction(key)
     cacheBoundedEntry(queuedMessagesByConversation, key, recordSequenceFollowers(messages))
   }
+  flushRuntimeConversationQueues()
   notifyRuntimeConversation(key)
 }
 
 function reconcileAcceptedQueuedMessages(key: string, turns: RuntimeConversationTurn[]): void {
   const queuedMessages = queuedMessagesByConversation.get(key)
   if (!queuedMessages) return
-  const remaining = queuedMessages.filter(
-    message =>
+  let droppedRestored = false
+  const remaining = queuedMessages.filter(message => {
+    if (restoredQueuedMessageIds.has(message.id)) {
+      // The transcript proves that the message was sent before the reload.
+      if (!turns.some(turn => turnContainsClientUserMessage(turn, message.id))) return true
+      restoredQueuedMessageIds.delete(message.id)
+      droppedRestored = true
+      return false
+    }
+    return (
       message.status !== 'sending' ||
       message.deliveryMode !== 'message' ||
       !hasStartedTurnForMessage(turns, message.id)
-  )
+    )
+  })
   if (remaining.length === queuedMessages.length) return
+  // Nothing is left to resume, so a later follow-up must not start out paused.
+  if (droppedRestored && remaining.length === 0) queuedMessagesPausedByConversation.delete(key)
   cacheRuntimeConversationQueuedMessagesByKey(key, remaining)
 }
 
@@ -615,7 +656,7 @@ export function evictRuntimeConversationKey(key: string): void {
   messageStructureRevisionByConversation.delete(key)
   goalSnapshotVersionsByConversation.delete(key)
   hydrationByConversation.delete(key)
-  queuedMessagesByConversation.delete(key)
+  if (queuedMessagesByConversation.delete(key)) flushRuntimeConversationQueues()
   queuedMessagesPausedByConversation.delete(key)
   interruptedGuidanceIdsByConversation.delete(key)
   evictConversationViewport(key)
@@ -661,6 +702,7 @@ export function clearRuntimeConversationCacheStore(): void {
   }
   canonicalDeviceIdByAlias.clear()
   archivedConversationKeys.clear()
+  restoredQueuedMessageIds.clear()
   revisionByValue = new WeakMap()
   nextRevision = 1
   clearConversationViewportCache()

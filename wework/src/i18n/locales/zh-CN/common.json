@@ -428,6 +428,8 @@
     "queue_promoting": "正在将消息移到队首…",
     "queue_cancel_failed": "未能取消排队，请先确认消息是否仍在排队，再决定是否重试。",
     "queue_promote_failed": "未能将消息移到队首，请检查队列，需要时再试一次。",
+    "queue_restored_unconfirmed": "可能已经发出，请先查看对话再重试",
+    "queue_restored_attachment_missing": "附件没有传完，请移除后重新添加",
     "message_edit_failed": "编辑后的消息未能发送，请检查对话状态后再试。",
     "runtime_profiles_title": "个人 Runtime",
     "runtime_profiles_description": "管理仅你可见、可跨项目复用的设备、模型和工作区策略。",

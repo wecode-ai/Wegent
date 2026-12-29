@@ -34,6 +34,10 @@ import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { installFrontendRecoveryBridge } from '@/lib/frontendRecovery'
 import { DshClientContextProvider } from '@/features/dsh-runtime/DshClientContextProvider'
 import { initializeDesktopLocalStoragePersistence } from '@/desktop/localStoragePersistence'
+import {
+  flushRuntimeConversationQueues,
+  restoreRuntimeConversationQueues,
+} from '@/features/workbench/runtimeConversationCacheStore'
 import { reportDesktopStartupFailure } from '@/desktop/startupFailure'
 import { applyAppearance } from '@/features/appearance/applyAppearance'
 import { readStoredAppearance } from '@/features/appearance/storage'
@@ -138,6 +142,8 @@ const desktopStorageReady = (async () => {
   logRendererStartupStep('renderer-storage-initialize', 'started')
   try {
     await initializeDesktopLocalStoragePersistence()
+    restoreRuntimeConversationQueues()
+    window.addEventListener('pagehide', flushRuntimeConversationQueues)
     applyAppearance(readStoredAppearance())
     void initializeProviderModelConfiguration().catch(error => {
       console.error('[Wework] Failed to initialize model configuration:', error)
