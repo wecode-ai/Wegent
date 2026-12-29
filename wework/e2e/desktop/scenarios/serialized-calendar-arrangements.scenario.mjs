@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { createDesktopScenario as createExistingScenario } from './coordination-arrangements.scenario.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
@@ -20,6 +21,69 @@ const AUTOMATION = 'calendar-serialized-deadlines'
 const PERSONAL_AUTOMATION = 'personal-schedule-after-restart'
 const PERSONAL_PROMPT = 'Review the linked project after restart'
 const WORKSPACE_PROJECT = 'arrangement-recovery-workspace'
+
+const REJECTED = 'calendar-rejected-options'
+const UNCERTAIN = 'calendar-journal-unavailable'
+const JOURNAL_FAILURE = 'Calendar command journal write interrupted'
+
+function seedDeadlines(state, automationId, runs) {
+  for (const offset of [2000, 1000]) {
+    const id =
+      runs.length === 0 && automationId === UNCERTAIN
+        ? `interrupted-journal-write-${randomUUID()}${randomUUID()}`
+        : randomUUID()
+    const at = new Date(Date.now() - offset).toISOString()
+    const run = {
+      id,
+      automationId,
+      scheduledFor: at,
+      trigger: 'scheduled',
+      status: 'pending',
+      taskId: null,
+      error: null,
+      createdAt: at,
+      updatedAt: at,
+      coordination: {
+        userId: USER,
+        roleId: '@primary',
+        automationVersion: state.automations[automationId].version,
+        taskId: `stand-in-arrangement-${USER}-${id}`,
+      },
+    }
+    state.runs.push(run)
+    runs.push(run)
+  }
+}
+
+// Fail only the first uncertain command's real SQLite transaction. Its distinctive
+// task ID length selects the sealed owner (12-byte nonce and 16-byte tag) without
+// reading keys, changing a receipt or interfering with the other arrangements.
+function withQueue(home, statement) {
+  const db = new DatabaseSync(join(home, 'runtime-work', 'turn-queue-v2.sqlite'))
+  try {
+    db.exec('PRAGMA busy_timeout = 5000')
+    db.exec(statement)
+  } finally {
+    db.close()
+  }
+}
+
+function installJournalFault(home, taskId) {
+  withQueue(
+    home,
+    `CREATE TRIGGER calendar_admission_fault BEFORE INSERT ON records
+    WHEN NEW.kind = 3 AND length(NEW.owner) = ${Buffer.byteLength(taskId) + 12 + 16}
+    BEGIN SELECT RAISE(ABORT, '${JOURNAL_FAILURE}'); END`
+  )
+}
+
+function receipt(rpc, run) {
+  return rpc('runtime.tasks.commands.get', {
+    taskId: run.coordination.taskId,
+    commandId: `arrangement-run:${run.id}`,
+    userId: USER,
+  })
+}
 
 /** Reuse the existing recovery checkpoint and hold only its model service. */
 export function createDesktopScenario(options) {
@@ -64,6 +128,9 @@ export function createDesktopScenario(options) {
       const model = catalog.models.find(row => row.runtime === 'codex' && row.is_default)
       assert.ok(model)
       const runs = []
+      const rejected = []
+      const uncertain = []
+      let faultInstalled = false
       const interruptedRunId = randomUUID()
       try {
         await rpc('runtime.stand_in.personal.save', {
@@ -91,23 +158,29 @@ export function createDesktopScenario(options) {
             },
           },
         })
-        await rpc('runtime.automations.create', {
-          automation: {
-            id: AUTOMATION,
-            version: 0,
-            name: '同一安排逐轮执行',
-            prompt: MARKER,
-            enabled: true,
-            timezone: 'UTC',
-            schedule: { type: 'interval', value: 1, unit: 'hours' },
-            conversationMode: 'independent',
-            taskRequest: {
-              standInOwner: { userId: USER, roleId: '@primary' },
-              standInCalendar: {},
+        for (const [id, taskOptions] of [
+          [AUTOMATION, {}],
+          [REJECTED, { modelOptions: { summary: 'unsupported-summary' } }],
+          [UNCERTAIN, {}],
+        ]) {
+          await rpc('runtime.automations.create', {
+            automation: {
+              id,
+              version: 0,
+              name: '同一安排逐轮执行',
+              prompt: MARKER,
+              enabled: true,
+              timezone: 'UTC',
+              schedule: { type: 'interval', value: 1, unit: 'hours' },
+              conversationMode: 'independent',
+              taskRequest: {
+                standInOwner: { userId: USER, roleId: '@primary' },
+                standInCalendar: {},
+              },
+              taskPayload: { runtime: 'codex', title: '同一安排逐轮执行', ...taskOptions },
             },
-            taskPayload: { runtime: 'codex', title: '同一安排逐轮执行' },
-          },
-        })
+          })
+        }
         await rpc('runtime.automations.create', {
           automation: {
             id: PERSONAL_AUTOMATION,
@@ -130,29 +203,11 @@ export function createDesktopScenario(options) {
           afterStop: async () => {
             const path = join(options.executorHome, 'runtime-work', 'automations.json')
             const state = JSON.parse(await readFile(path, 'utf8'))
-            for (const offset of [2000, 1000]) {
-              const id = randomUUID()
-              const at = new Date(Date.now() - offset).toISOString()
-              const run = {
-                id,
-                automationId: AUTOMATION,
-                scheduledFor: at,
-                trigger: 'scheduled',
-                status: 'pending',
-                taskId: null,
-                error: null,
-                createdAt: at,
-                updatedAt: at,
-                coordination: {
-                  userId: USER,
-                  roleId: '@primary',
-                  automationVersion: state.automations[AUTOMATION].version,
-                  taskId: `stand-in-arrangement-${USER}-${id}`,
-                },
-              }
-              state.runs.push(run)
-              runs.push(run)
-            }
+            seedDeadlines(state, AUTOMATION, runs)
+            seedDeadlines(state, REJECTED, rejected)
+            seedDeadlines(state, UNCERTAIN, uncertain)
+            installJournalFault(options.executorHome, uncertain[0].coordination.taskId)
+            faultInstalled = true
             const interruptedAt = new Date(Date.now() - 60_000).toISOString()
             state.runs.push({
               id: interruptedRunId,
@@ -175,16 +230,46 @@ export function createDesktopScenario(options) {
           'The first real calendar execution did not reach its model',
           options.modelResponseTimeoutMs + options.uiTimeoutMs
         )
+        // Discovery enqueues all due occurrences even when the background worker admits one per pass.
+        await rpc('runtime.coordination.contexts')
+        const failures = await until(
+          () => rpc('runtime.automation_runs.list'),
+          ({ items }) =>
+            [...rejected, uncertain[0]].every(expected =>
+              items.some(item => item.id === expected.id && item.status === 'needs_attention')
+            ),
+          'Both rejected deadlines must settle while the interrupted command retains its claim',
+          options.uiTimeoutMs
+        )
+        for (const expected of rejected) {
+          const item = failures.items.find(row => row.id === expected.id)
+          assert.equal(item.taskId, null)
+          assert.equal(item.error, 'Unsupported reasoning summary')
+          await assert.rejects(receipt(rpc, expected), { rpcCode: 'not_found' })
+        }
+        const interrupted = failures.items.find(row => row.id === uncertain[0].id)
+        assert.equal(interrupted.taskId, uncertain[0].coordination.taskId)
+        assert.match(interrupted.error, new RegExp(JOURNAL_FAILURE))
+        await assert.rejects(receipt(rpc, uncertain[0]), { rpcCode: 'not_found' })
+        withQueue(options.executorHome, 'DROP TRIGGER calendar_admission_fault')
+        faultInstalled = false
         // A second snapshot while the first model is held must retain the next deadline.
         const contexts = await rpc('runtime.coordination.contexts', {})
         const context = contexts.contexts.find(row => row.id === `personal:${USER}`)
         assert.ok(context)
-        await rpc('runtime.coordination.snapshot', {
+        const snapshot = await rpc('runtime.coordination.snapshot', {
           contextId: context.id,
           revision: context.revision,
         })
+        assert.ok(
+          !snapshot.events.some(
+            event => event.kind === 'calendar' && JSON.parse(event.sourceKey)[0].id === UNCERTAIN
+          ),
+          'An unconfirmed calendar must not offer the next deadline to the router'
+        )
         const blocked = await rpc('runtime.automation_runs.list', {})
         assert.equal(blocked.items.find(run => run.id === runs[1].id).status, 'pending')
+        assert.equal(blocked.items.find(run => run.id === uncertain[1].id).status, 'pending')
         assert.equal(calls, 1, 'The same arrangement must not execute overlapping model turns')
         releaseFirst()
         releaseFirst = null
@@ -197,6 +282,14 @@ export function createDesktopScenario(options) {
           'Both preserved deadlines must finish in order after the first execution releases',
           options.modelResponseTimeoutMs + options.uiTimeoutMs
         )
+        for (const run of runs) {
+          const command = await receipt(rpc, run)
+          assert.equal(command.state, 'settled')
+          assert.equal(command.taskId, run.coordination.taskId)
+        }
+        const retained = await rpc('runtime.automation_runs.list', { automationId: UNCERTAIN })
+        assert.equal(retained.items.find(row => row.id === uncertain[1].id).status, 'pending')
+        await assert.rejects(receipt(rpc, uncertain[1]), { rpcCode: 'not_found' })
         assert.equal(calls, 2, 'Each deadline must execute exactly once')
 
         const scheduledItem = `[data-testid="automation-open-${PERSONAL_AUTOMATION}"]`
@@ -259,6 +352,9 @@ export function createDesktopScenario(options) {
         throw error
       } finally {
         releaseFirst?.()
+        if (faultInstalled) withQueue(options.executorHome, 'DROP TRIGGER calendar_admission_fault')
+        await rpc('runtime.automations.delete', { automationId: REJECTED })
+        await rpc('runtime.automations.delete', { automationId: UNCERTAIN })
         await rpc('runtime.automations.delete', { automationId: AUTOMATION })
         await rpc('runtime.automations.delete', { automationId: PERSONAL_AUTOMATION })
         const latest = await rpc('runtime.stand_in.personal.get', { userId: USER })
