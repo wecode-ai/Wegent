@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { waitForLocalProjectNavigation } from './collaboration-project-navigation.mjs'
+import { getSingleElementMetrics } from './conversation-layout.mjs'
+import { waitForElementWidth } from './layout-metrics.mjs'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
 import { isDetachedResponsesContext } from './model-tool-output.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
@@ -12,23 +15,76 @@ import {
 } from './response-protocol.mjs'
 import { waitForLocalStandInTask } from './stand-in-status-flows.mjs'
 import { seedStandInRoleFixture } from './stand-in-role-fixture.mjs'
+import { ACTIVE_WORKSPACE } from './workbench-navigation.mjs'
 import {
   createLocalCollaborationProject,
   configureFirstProjectExecutionEnvironment,
 } from './workspace-flows.mjs'
 
+const PROJECT = '助理待办-' + process.pid
 const ISSUE = '确认试用版本的发布计划'
 const QUESTION = '这个版本先开放给哪组用户？'
 const ANSWER = '先开放给内部体验组'
 const DISMISS = '需要我整理一份培训材料吗？'
 const CLOSE = '试用结束后要向谁发送报告？'
 const DRAFT = '先发给试用负责人'
-const PAGE =
-  '[data-workspace-tab-content][aria-hidden="false"] [data-testid="runtime-interactions-page"]'
+const PAGE = `${ACTIVE_WORKSPACE} [data-testid="runtime-interactions-page"]`
+const POPOVER = `${PAGE} [data-testid="interaction-popover"]`
+const BOARD = '[data-testid="collaboration-board"]'
 const ROW = `${PAGE} [data-testid="interaction-source-group-stand_in"] [data-testid="interaction-list-item"]`
 const ACTION = `${PAGE} [data-testid="interaction-action-summary"]`
 const PRIVATE_INPUT = `${ACTION} [data-testid="interaction-reply-input"]`
 const DISCUSSION = `${PAGE} [data-testid="cloud-task-activity-composer"]`
+
+async function openFromProjectBoard(control, captureScreenshot) {
+  await waitForLocalProjectNavigation(control, ACTIVE_WORKSPACE, PROJECT)
+  const id = await control.command('getAttribute', ACTIVE_WORKSPACE, {
+    value: 'data-workspace-tab-content',
+  })
+  assert.ok(id, 'The original project must have a workspace tab')
+  const original = await getSingleElementMetrics(
+    control,
+    `${ACTIVE_WORKSPACE} ${BOARD}`,
+    'Project board'
+  )
+  await captureScreenshot(control, 'stand-in-origin.png', 'body')
+  await openInteractionInbox(control, { showPending: true })
+  const backdrop = `[data-workspace-tab-content=${JSON.stringify(id)}][data-workspace-backdrop="true"][inert]`
+  return async () => {
+    const board = `${backdrop} ${BOARD}`
+    const retained = await waitForElementWidth(
+      control,
+      board,
+      width => Math.abs(width - original.width) <= 1,
+      'Retained board'
+    )
+    assert.ok(
+      Math.abs(retained.left - original.left) <= 1 &&
+        Math.abs(retained.height - original.height) <= 1,
+      'The original board must keep its layout'
+    )
+    await control.command('waitFor', `${backdrop} [data-testid="cloud-project-header-title"]`, {
+      text: PROJECT,
+    })
+  }
+}
+
+async function verifyPopoverAnchor(control, row) {
+  const trigger = await getSingleElementMetrics(control, `${ROW}${row}`, 'Selected question')
+  const panel = await getSingleElementMetrics(control, POPOVER, 'Question popover')
+  assert.ok(
+    panel.left >= trigger.right - 1 && panel.left - trigger.right <= 16,
+    'The popover belongs beside the selected row'
+  )
+  assert.ok(
+    panel.top < trigger.bottom && panel.bottom > trigger.top,
+    'The popover must overlap its trigger vertically'
+  )
+  assert.ok(
+    panel.right <= panel.viewportWidth && panel.bottom <= panel.viewportHeight && panel.top >= 0,
+    'The popover must stay on screen'
+  )
+}
 
 async function verifyReplyLayout(control, timeoutMs) {
   const column = `${PAGE} .desktop-issue-detail .task-detail-left-inner`
@@ -81,13 +137,12 @@ export function issueQuestionEvents(body) {
 export async function prepareStandInIssueProject(control, userId, uiTimeoutMs) {
   const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   await seedStandInRoleFixture(rpc, userId)
-  const content = '[data-workspace-tab-content][aria-hidden="false"]'
   const { id: projectId } = await createLocalCollaborationProject(
     control,
-    content,
-    '助理待办-' + process.pid
+    ACTIVE_WORKSPACE,
+    PROJECT
   )
-  await configureFirstProjectExecutionEnvironment(control, content, uiTimeoutMs)
+  await configureFirstProjectExecutionEnvironment(control, ACTIVE_WORKSPACE, uiTimeoutMs)
   return projectId
 }
 
@@ -177,7 +232,7 @@ async function verifyOwnerQuestions(
     return messages.filter(message => message.role === 'user').map(message => message.id)
   }
   await waitForLocalStandInTask(rpc, issue, modelResponseTimeoutMs)
-  await openInteractionInbox(control, { showPending: true })
+  const verifyBackdrop = await openFromProjectBoard(control, captureScreenshot)
   const first = await select(QUESTION)
   await control.command('waitFor', ACTION, {
     text: '不会自动同步到事项讨论',
@@ -188,11 +243,44 @@ async function verifyOwnerQuestions(
   })
   const context = PAGE + ' [data-testid="interaction-entity-container"]'
   assert.equal(Number(await control.command('getElementCount', context)), 0)
-  await captureScreenshot(control, 'stand-in-issue-focus.png', PAGE)
+  await verifyBackdrop()
+  await verifyPopoverAnchor(control, first)
+  await captureScreenshot(control, 'stand-in-issue-focus.png', 'body')
+  const initial = await userMessages()
+  await control.command('fill', PRIVATE_INPUT, { value: ANSWER })
+  await control.command('press', PRIVATE_INPUT, { key: 'Escape' })
+  await control.command('waitFor', `${PAGE}:not(:has([data-testid="interaction-popover"]))`)
+  // Chromium drops :focus when the OS deactivates the window, but retains activeElement.
+  await control.command('waitFor', `${ROW}${first}[aria-expanded="false"]`, {
+    visible: true,
+    timeoutMs: uiTimeoutMs,
+  })
+  assert.equal(
+    Number(
+      await control.command('getElementCount', PAGE + ' [data-testid="interaction-list-item"]')
+    ),
+    1
+  )
+  assert.equal(await control.command('getActiveElementTestId', 'body'), 'interaction-list-item')
+  await verifyBackdrop()
+  await captureScreenshot(control, 'stand-in-dismissed.png', 'body')
+  await click(`${ROW}${first}`)
+  assert.equal(await control.command('getValueWhenReady', PRIVATE_INPUT, { visible: true }), ANSWER)
+  assert.deepEqual(await userMessages(), initial, 'Esc must not submit a reply')
+
+  // Returning from the board must reopen the question, even when the inbox tab was retained.
+  await click(PAGE + ' [data-testid="interaction-return-to-workspace"]')
+  await control.command('waitFor', ACTIVE_WORKSPACE + ' ' + BOARD, {
+    visible: true,
+    timeoutMs: uiTimeoutMs,
+  })
+  await openInteractionInbox(control)
+  await control.command('waitFor', POPOVER, { visible: true, timeoutMs: uiTimeoutMs })
+  assert.equal(await control.command('getValueWhenReady', PRIVATE_INPUT, { visible: true }), ANSWER)
+  await verifyBackdrop()
   await click(ACTION + ' [data-testid="interaction-show-context"]')
   await control.command('waitFor', context, { visible: true, text: ISSUE, timeoutMs: uiTimeoutMs })
   await verifyReplyLayout(control, uiTimeoutMs)
-  const initial = await userMessages()
   await control.command('fill', PRIVATE_INPUT, { value: ANSWER })
   await captureScreenshot(control, 'stand-in-issue-question.png', PAGE)
   const previousSize = await control.command('setMainWindowSize', 'body', {
@@ -280,7 +368,9 @@ async function verifyOwnerQuestions(
     'Neither a private reply nor an unsent draft may become an Issue comment'
   )
   assert.equal(Number(await control.command('getElementCount', context)), 0)
-  await captureScreenshot(control, 'stand-in-issue-handled.png', PAGE)
+  await verifyBackdrop()
+  await verifyPopoverAnchor(control, automatic)
+  await captureScreenshot(control, 'stand-in-issue-handled.png', 'body')
   await click(`${history} [data-testid="interaction-copy-unsent"]`)
   await control.command('waitFor', `${history} [data-testid="interaction-copy-unsent"]`, {
     ...ready,
@@ -300,5 +390,16 @@ async function verifyOwnerQuestions(
   )
   assert.equal(Number(await control.command('getElementCount', draft)), 0)
   assert.deepEqual(await userMessages(), answered, 'Recovering a draft must not send it')
+  await click(POPOVER + ' [data-testid="interaction-popover-close"]')
+  await control.command('waitFor', PAGE + ':not(:has([data-testid="interaction-popover"]))', {
+    timeoutMs: uiTimeoutMs,
+  })
+  await click(PAGE + ' [data-testid="interaction-return-to-workspace"]')
+  await control.command(
+    'waitFor',
+    ACTIVE_WORKSPACE + ' [data-testid="cloud-project-header-title"]',
+    { text: PROJECT, timeoutMs: uiTimeoutMs }
+  )
+  await control.command('waitFor', ACTIVE_WORKSPACE + ' ' + BOARD, ready)
   await click('[data-testid="workspace-tab-select-fixed-board"]')
 }

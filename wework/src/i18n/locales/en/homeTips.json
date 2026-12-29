@@ -285,7 +285,7 @@
     {
       "id": "inbox",
       "module": "workbench",
-      "text": "In Pending → Stand-in, the private reply field appears below the issue. Select Join discussion to comment publicly or Back to question to resume your private draft."
+      "text": "On desktop, select a private question in Pending → Stand-in to reply in a popover beside the row. Press Esc to close it and leave the question pending."
     },
     {
       "id": "browserLogin",
