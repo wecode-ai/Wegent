@@ -1113,10 +1113,22 @@ export async function createDesktopScenario(options) {
         errors.push(error)
       }
       try {
-        const shutdownSnapshot =
-          control && process.platform === 'win32' && checkpoint === 'app-rollback-recovery'
-            ? JSON.parse(await control.command('getOwnedProcessSnapshot', 'body'))
-            : null
+        // A release handoff replaces the original child. Wait for the current
+        // host's whole process tree before removing its profile. Historical
+        // sources do not all support snapshots.
+        let shutdownSnapshot
+        try {
+          if (
+            control &&
+            process.platform === 'win32' &&
+            (checkpoint === 'app-rollback-recovery' ||
+              (passed && (await installedVersion()) === pair.to.version))
+          ) {
+            shutdownSnapshot = JSON.parse(await control.command('getOwnedProcessSnapshot', 'body'))
+          }
+        } catch (error) {
+          errors.push(error)
+        }
         if (shutdownSnapshot)
           await writeFile(
             join(resultDir, 'shutdown-processes-result.json'),
