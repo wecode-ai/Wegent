@@ -12,7 +12,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { projectSpaceRef, sameProjectSpace } from './projectSpaceSelection'
 
 interface TaskBoardAssociationDialogProps {
-  project: CloudProject | null
+  project: CloudProject
   currentProject: CloudProject | null
   items: CloudLoopItem[]
   loading: boolean
@@ -40,8 +40,8 @@ export function TaskBoardAssociationDialog({
   const dialogRef = useRef<HTMLDivElement>(null)
 
   const moving =
-    Boolean(currentProject && project) &&
-    !sameProjectSpace(projectSpaceRef(currentProject!), projectSpaceRef(project!))
+    currentProject !== null &&
+    !sameProjectSpace(projectSpaceRef(currentProject), projectSpaceRef(project))
   const candidates = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase()
     return items
@@ -50,8 +50,6 @@ export function TaskBoardAssociationDialog({
         normalized ? `${item.id} ${item.title}`.toLocaleLowerCase().includes(normalized) : true
       )
   }, [items, query])
-
-  if (!project) return null
 
   const execute = (choice: AssociationChoice) => {
     if (choice.kind === 'create') {

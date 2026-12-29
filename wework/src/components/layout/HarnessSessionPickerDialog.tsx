@@ -17,14 +17,12 @@ interface HarnessSessionPickerOption {
 }
 
 interface HarnessSessionPickerDialogProps {
-  open: boolean
   options: HarnessSessionPickerOption[]
   onClose: () => void
   onSelect: (id: LocalHarnessId, model: LocalHarnessModelOption | null) => void | Promise<void>
 }
 
 export function HarnessSessionPickerDialog({
-  open,
   options,
   onClose,
   onSelect,
@@ -45,13 +43,8 @@ export function HarnessSessionPickerDialog({
     selectedOption?.models.find(model => model.key === effectiveSelectedModelKey) ?? null
   const closeDialog = () => {
     submissionGenerationRef.current += 1
-    setSelectedHarnessId(null)
-    setSelectedModelKey(undefined)
-    setSubmitting(false)
     onClose()
   }
-
-  if (!open) return null
 
   return createPortal(
     <div
@@ -62,9 +55,7 @@ export function HarnessSessionPickerDialog({
       }}
     >
       <DialogSurface
-        onClose={() => {
-          if (open) closeDialog()
-        }}
+        onClose={closeDialog}
         render={
           <section
             aria-labelledby="harness-session-picker-title"
