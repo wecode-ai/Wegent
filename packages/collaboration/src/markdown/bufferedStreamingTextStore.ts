@@ -45,18 +45,21 @@ export function createBufferedStreamingTextStore(initialContent: string) {
     queueMicrotask(cancelIfDetached)
   }
 
+  const publish = (content: string) => {
+    if (frame !== null || batch !== null) cancel()
+    snapshot = content
+  }
   return {
+    publish,
     getSnapshot: () => snapshot,
-    subscribe(notify: () => void, content: string, isStreaming: boolean, flushIntervalMs: number) {
+    subscribe(notify: () => void, content: string, flushIntervalMs: number) {
       if (
-        !isStreaming ||
         content === snapshot ||
         (flushIntervalMs > 0 && !snapshot) ||
         !content.startsWith(snapshot)
       ) {
         // The caller already displays this value. Commit its baseline for the next append.
-        if (frame !== null || batch !== null) cancel()
-        snapshot = content
+        publish(content)
         return noop
       }
       pending = { content, notify }
