@@ -19,6 +19,7 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { disconnectDesktopCloud, signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
 import { withNativePluginDecision } from '../modules/native-plugin-approval.mjs'
 import { ACTIVE_COMPOSER_SELECTOR } from '../modules/shared.mjs'
+import { openSidebarTools } from '../modules/sidebar-tools.mjs'
 
 const STATUS = '[data-testid="wework-plugin-development-sidebar-status"]'
 const execFileAsync = promisify(execFile)
@@ -592,14 +593,9 @@ export async function createDesktopScenario({
           visible: true,
         }
       )
-      await control.commandForWindow(
-        isolatedWindowLabel,
-        'waitFor',
-        '[data-testid="plugin-development-browser-navigation"]',
-        {
-          visible: true,
-        }
-      )
+      await openSidebarTools(childControl)
+      const browserNavigation = '[data-testid="plugin-development-browser-navigation"]'
+      await childControl.command('waitFor', browserNavigation, { visible: true })
       const dshSlots = JSON.parse(
         await control.commandForWindow(
           isolatedWindowLabel,
@@ -617,12 +613,7 @@ export async function createDesktopScenario({
         'The reloaded Wework shell did not expose the plugin workspace sidebar contribution'
       )
       const routeBeforeSidebarOpen = await control.commandForWindow(isolatedWindowLabel, 'getRoute')
-      await control.commandForWindow(
-        isolatedWindowLabel,
-        'click',
-        '[data-testid="plugin-development-browser-navigation"]',
-        { visible: true }
-      )
+      await childControl.command('clickWhenEnabled', browserNavigation, { visible: true })
       await control.commandForWindow(
         isolatedWindowLabel,
         'waitFor',
