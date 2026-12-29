@@ -2546,3 +2546,32 @@ button.plugin-market-card-menu:active {
   border-radius: 0;
   box-shadow: -1px 0 rgb(var(--color-text-primary) / 12%);
 }
+
+/* The text travels within its native scroll range so manual input can take over anywhere. */
+@media (prefers-reduced-motion: no-preference) {
+  .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll]) {
+    --pan-ms: max(3000, calc(var(--horizontal-scroll-distance) * 34 + 1400));
+    --hold: calc(70000% / var(--pan-ms));
+    mask-image: none;
+  }
+
+  .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll]) > span {
+    animation: pending-preview-pan calc(var(--pan-ms) * 1ms)
+      linear(0, 0 var(--hold), 1 calc(100% - var(--hold)), 1) infinite alternate;
+  }
+
+  button:is(:hover, :focus-within, :active)
+    .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll])
+    > span {
+    animation-play-state: paused;
+  }
+}
+
+@keyframes pending-preview-pan {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(calc(-1px * var(--horizontal-scroll-distance)));
+  }
+}

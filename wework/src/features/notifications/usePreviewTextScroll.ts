@@ -1,6 +1,15 @@
 import { useDOMEvent, useHorizontalScrollFade } from '@wegent/collaboration/dom-events'
 import { useRef, useState, type ButtonHTMLAttributes } from 'react'
 
+// Hand off the visible offset to native scrolling without jumping back to the first word.
+function takeOverScroll(viewport: HTMLElement) {
+  const line = viewport.firstElementChild
+  if (!line || viewport.hasAttribute('data-manual-scroll')) return
+  const offset = viewport.getBoundingClientRect().left - line.getBoundingClientRect().left
+  viewport.setAttribute('data-manual-scroll', '')
+  viewport.scrollTo({ left: offset })
+}
+
 /** Keep the titlebar button stationary while scrolling its single line of text. */
 export function usePreviewTextScroll(open: () => void) {
   const [text, setText] = useState<HTMLSpanElement | null>(null)
@@ -18,6 +27,7 @@ export function usePreviewTextScroll(open: () => void) {
       const delta = vertical ? event.deltaY : event.deltaX
       if (!delta || text.scrollWidth <= text.clientWidth) return
       event.preventDefault()
+      takeOverScroll(text)
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? text.clientWidth : 1
       text.scrollBy({ left: delta * unit })
     },
@@ -31,6 +41,7 @@ export function usePreviewTextScroll(open: () => void) {
       if (!text || text.scrollWidth <= text.clientWidth) return
       event.preventDefault()
       event.stopPropagation()
+      takeOverScroll(text)
       text.scrollBy({ left: (event.key === 'ArrowRight' ? 1 : -1) * text.clientWidth * 0.8 })
     },
     onPointerDown(event) {
@@ -50,7 +61,11 @@ export function usePreviewTextScroll(open: () => void) {
       if (!text || !press || press.pointer !== event.pointerId || !event.buttons) return
       const dx = event.clientX - press.start
       if (!press.moved && Math.abs(dx) < 5) return
-      press.moved = true
+      if (!press.moved) {
+        takeOverScroll(text)
+        press.offset = text.scrollLeft
+        press.moved = true
+      }
       text.scrollTo({ left: press.offset - dx })
     },
     onPointerCancel() {

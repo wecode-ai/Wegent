@@ -82,7 +82,7 @@ export function PendingPreview() {
           <span
             ref={setText}
             data-testid="pending-preview-text"
-            className="horizontal-scroll-fade min-w-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap scrollbar-none"
+            className="pending-preview-scroll horizontal-scroll-fade min-w-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap scrollbar-none"
           >
             <span className="inline-block w-max">{question}</span>
           </span>

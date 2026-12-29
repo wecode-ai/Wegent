@@ -419,8 +419,11 @@ text for resting toolbar icons. Preserve hover, selection and focus feedback.
 In the 48px window bar, show one keyboard-accessible pending preview beside
 the sidebar toggle. Use only a small source icon and a gray summary on a
 lightly tinted background. Omit arrows and extra labels. Show the source
-on hover. Keep the icon fixed. Allow horizontal scrolling only when the
-summary overflows. Support trackpad swipes, Shift + mouse wheel, dragging
+on hover. Keep the icon and short summaries still. When the text overflows,
+pause briefly at the start, scroll horizontally to the end, pause again and
+return to the start. Pause automatic scrolling on hover, focus or manual
+scrolling. With reduced motion enabled, allow only manual scrolling.
+Support trackpad swipes, Shift + mouse wheel, dragging
 and the left and right arrow keys when focused. Scrolling preserves the
 same item and its unread status. Clicking opens that item in Pending.
 When the queue is empty or Pending is open, leave this space clear for
