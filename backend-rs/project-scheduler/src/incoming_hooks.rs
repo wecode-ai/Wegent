@@ -568,7 +568,12 @@ mod tests {
             json!({"status":"duplicate","provider":"stored","eventId":"42","reason":null})
         );
         let queries = writer.requests();
-        assert!(queries.iter().any(|q| q.sql == "ROLLBACK"));
+        let rollback = queries.iter().position(|q| q.sql == "ROLLBACK").unwrap();
+        let lookup = queries
+            .iter()
+            .position(|q| q.sql.starts_with("SELECT"))
+            .unwrap();
+        assert!(rollback < lookup, "resolve the winner only after rollback");
         assert_eq!(
             queries
                 .iter()
