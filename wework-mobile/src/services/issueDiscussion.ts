@@ -155,11 +155,13 @@ export function createIssueDiscussion(
       if (!feed || epoch == null) throw new Error('请先连接项目讨论')
       // A previous refresh must not replace this send's Issue while execution is pending.
       if (!replyTo) detailRead?.abort()
-      const current = () => source === feed && feed.captureSendReceipt() === epoch
-      const comment = await projectComment(service, projectId, body, replyTo, options)
-      if (!current()) throw mobileAbortError()
+      // A failed refresh revokes execution authority, but the composer still owns the save result.
+      const ownsComposer = () => source === feed
+      const current = () => ownsComposer() && feed.captureSendReceipt() === epoch
       let persisted = false
       try {
+        const comment = await projectComment(service, projectId, body, replyTo, options)
+        if (!current()) throw mobileAbortError()
         await sendProjectComment({
           client: feed.getSnapshot().owner.client!,
           projectId,
@@ -171,7 +173,7 @@ export function createIssueDiscussion(
           attachmentIds: [],
           onPersisted() {
             persisted = true
-            if (current()) options.onPersisted?.()
+            if (ownsComposer()) options.onPersisted?.()
           },
           onMessages: incoming => feed.mergeSendReceipt(epoch, incoming),
           canExecute: () => !options.commentOnly && current(),
@@ -183,7 +185,7 @@ export function createIssueDiscussion(
           },
         })
       } catch (error) {
-        if (current() && !(error instanceof Error && error.name === 'RunnerSelectionCancelled'))
+        if (ownsComposer() && !(error instanceof Error && error.name === 'RunnerSelectionCancelled'))
           throw error
       } finally {
         if (persisted && !replyTo && current() && options.onIssueUpdated)

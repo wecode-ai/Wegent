@@ -287,6 +287,8 @@ async function mountDetail() {
     post,
     openFile,
     openTask,
+    service,
+    subscribe,
     send,
     executeTaskComment,
     task,
@@ -458,6 +460,57 @@ it('clears only saved drafts and distinguishes execution failure from send failu
   } finally {
     await act(() => renderer.unmount())
   }
+})
+
+it.each([true, false])(
+  'reports the save outcome after discussion access is lost (saved=%s)',
+  async saved => {
+    const { renderer, control, press, finishComments, send, subscribe, executeTaskComment } =
+      await mountDetail()
+    try {
+      vi.mocked(showErrorAlert).mockClear()
+      await act(async () => finishComments())
+      const pending = Promise.withResolvers<void>()
+      const save = send.getMockImplementation()!
+      send.mockImplementationOnce(() => pending.promise.then(save))
+      await act(() => control('collab-comment').onChangeText('in flight'))
+      await press('collab-comment-send')
+      subscribe.mockRejectedValueOnce(new Error('Access revoked'))
+      await act(async () => control('collab-detail').refreshControl.props.onRefresh())
+      expect(control('collab-error-comments').error).toBe('Access revoked')
+      const failure = new Error('Save failed')
+      await act(async () => (saved ? pending.resolve() : pending.reject(failure)))
+      expect(control('collab-comment').value).toBe(saved ? '' : 'in flight')
+      if (saved) expect(showErrorAlert).not.toHaveBeenCalled()
+      else expect(showErrorAlert).toHaveBeenCalledWith(failure, { title: '评论未发送' })
+      expect(executeTaskComment).not.toHaveBeenCalled()
+    } finally {
+      await act(() => renderer.unmount())
+    }
+  }
+)
+
+it('reports mention lookup failures only while the Issue is open', async () => {
+  const { renderer, control, press, finishComments, service, send } = await mountDetail()
+  const lookup = Promise.withResolvers<[]>()
+  try {
+    vi.mocked(showErrorAlert).mockClear()
+    await act(async () => finishComments())
+    const failure = new Error('Lookup failed')
+    vi.spyOn(service, 'projectAgentMentions')
+      .mockRejectedValueOnce(failure)
+      .mockReturnValueOnce(lookup.promise)
+    await act(() => control('collab-comment').onChangeText('@QA review'))
+    await press('collab-comment-send')
+    expect(showErrorAlert).toHaveBeenCalledWith(failure, { title: '评论未发送' })
+    expect(control('collab-comment').value).toBe('@QA review')
+    await press('collab-comment-send')
+  } finally {
+    await act(() => renderer.unmount())
+  }
+  await act(async () => lookup.resolve([]))
+  expect(showErrorAlert).toHaveBeenCalledOnce()
+  expect(send).not.toHaveBeenCalled()
 })
 
 it('keeps the newest Issue when an earlier refresh returns during the next execution', async () => {
