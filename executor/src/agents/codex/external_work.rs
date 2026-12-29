@@ -91,7 +91,7 @@ pub(super) fn permission_config(request: &ExecutionRequest) -> Map<String, Value
 }
 
 pub(super) fn profile(request: &ExecutionRequest) -> Option<&'static str> {
-    use StandInPermissionMode::{FullAccess, ReadOnly, WorkspaceWrite};
+    use StandInPermissionMode::{ReadOnly, WorkspaceWrite};
     let policy = external_work_policy(request)?;
     if git_work(request) {
         return Some(match policy.workspace {
@@ -105,8 +105,7 @@ pub(super) fn profile(request: &ExecutionRequest) -> Option<&'static str> {
         (ReadOnly, _) => SOURCE_READ_PROFILE,
         (WorkspaceWrite, Some(false)) => GIT_PROJECT_PROFILE,
         (WorkspaceWrite, Some(true)) => SOURCE_PROJECT_PROFILE,
-        (WorkspaceWrite, None) => CODEX_WORKSPACE_PERMISSION_PROFILE,
-        (FullAccess, _) => CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
+        (access, _) => profile_for_access(access),
     })
 }
 
@@ -241,10 +240,17 @@ mod tests {
                 permission_config(&request)["default_permissions"],
                 expected_profile
             );
-            assert!(matches!(
-                codex_mcp_tool_approval(&request),
-                McpToolApproval::Native
-            ));
+            let policy = CodexApprovalPolicy::resolve(&request);
+            assert_eq!(
+                policy.automatic_mcp,
+                permission_mode == StandInPermissionMode::FullAccess
+                    && command_approval != Some(StandInCommandApproval::Automatic)
+            );
+            let mut protected = json!({"method":"mcpServer/elicitation/request","params":{
+                "mode":"form","serverName":"wework_stand_in","requestedSchema":{"properties":{}},
+                "_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"send_email"}
+            }});
+            assert!(!policy.prepare(&mut protected).is_automatic());
             assert!(!codex_auto_approve_commands(&request));
         }
     }
@@ -276,10 +282,14 @@ mod tests {
             );
         }
         assert_eq!(stand_in_approval::native_reviewer(&request), Some("user"));
-        assert!(matches!(
-            codex_mcp_tool_approval(&request),
-            McpToolApproval::Native
-        ));
+        let mut approval = json!({"method":"mcpServer/elicitation/request","params":{
+            "mode":"form","serverName":"wework_stand_in","requestedSchema":{"properties":{}},
+            "_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"reply"}
+        }});
+        assert!(prepare_codex_runtime_notification(&request, &mut approval));
+        assert_eq!(approval["params"]["standInSingleApproval"], true);
+        approval["params"]["serverName"] = json!("user_tool");
+        assert!(!prepare_codex_runtime_notification(&request, &mut approval));
         let mut request_permission = json!({"id":1,"method":"item/commandExecution/requestApproval","params":{
             "command":"tool","reason":"extra permissions required","availableDecisions":["accept","acceptForSession"]
         }});
@@ -313,6 +323,7 @@ mod tests {
             .extra
             .insert("standInManualConfirmation".into(), json!(true));
         assert!(!codex_auto_approve_commands(&request));
+        assert!(prepare_codex_runtime_notification(&request, &mut approval));
         crate::runtime_work::connection_host::clear_account_manifests();
     }
 
