@@ -1674,7 +1674,9 @@ impl AppIpcServer {
                                 }
                                 continue;
                             }
-                            Some("runtime.tasks.send_personal_scoped") => {
+                            // Initial supervision may send the first follow-up before any
+                            // manual continuation. Bind both Owner frames in receive order.
+                            Some("runtime.tasks.create_personal_scoped" | "runtime.tasks.send_personal_scoped") => {
                                 if let Ok(Value::Object(mut message)) = serde_json::from_str::<Value>(&request_line) {
                                     if let Some(params) = message.get_mut("params").filter(|value| value.is_object()) {
                                         let generation = self.runtime_work_handler.as_ref()

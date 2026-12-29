@@ -34,7 +34,11 @@ sidebar_position: 9
 
 在本人直接发起的个人任务中，用 `get_conversation_supervisor` 查看目标会话。对本机支持监督器且可写的会话，用 `set_conversation_supervisor` 指定 `conversation_id`、`model`、`mode` 和 `interval_seconds`（10、30、60 或 300 秒），可用 `instructions` 补充检查要求。模型可用唯一的可选名称或桌面端的完整模型键。选择 `suggest` 只提供建议，选择 `auto` 可能自动发送纠正消息。
 
+通过 `set_conversation_supervisor` 设置时，监督器会按指定间隔快速检查对话。即使之前启用过深度检查，新配置也不会沿用工作区读取授权或关注范围。需要检查文件或 Git 变更时，请在目标会话的监督设置中重新确认。
+
 设置后，已有就绪会话会触发检查。要再次检查，等当前检查结束后调用 `run_conversation_supervisor_now`。`accepted` 表示已受理，可回读 `lastEvaluatedAt` 和 `lastError` 核实结果。用 `clear_conversation_supervisor` 停用监督器。
+
+回退到不支持触发方式的旧版时，旧版不会执行新版保存的监督设置。如果在旧版中修改了会话，重新升级后请检查该会话的监督设置，必要时重新配置。
 
 ## 常用设置
 

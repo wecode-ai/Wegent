@@ -141,6 +141,7 @@ import {
   getRuntimeConversationMetadata,
   getRuntimeConversationQueuedMessages,
   getRuntimeConversationQueuePaused,
+  getRuntimeConversationTurns,
   isRuntimeConversationArchived,
   setRuntimeConversationGoal,
 } from './runtimeConversationCache'
@@ -14503,6 +14504,315 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('queued-messages')).toHaveTextContent('queued:继续修')
     expect(sendRuntimeMessage).not.toHaveBeenCalled()
   })
+
+  test.each([
+    ['codex', 'claude_code'],
+    ['claude_code', 'codex'],
+  ])(
+    'continues on the native handoff target before the list catches up (%s to %s)',
+    async (from, to) => {
+      const address = {
+        deviceId: 'device-1',
+        taskId: 'runtime-a',
+        workspacePath: '/workspace/project-alpha',
+        runtime: from,
+        threadId: 'previous-thread',
+        runtimeHandle: { runtime: from, threadId: 'previous-thread', sessionId: 'previous-thread' },
+      }
+      const work = createRuntimeWork()
+      const task = {
+        ...address,
+        title: 'Original',
+        modelSelection: { modelName: 'previous-model', modelType: 'runtime' as const },
+        snapshotRevision: '1',
+      }
+      work.projects[0].deviceWorkspaces[0].tasks = [task]
+      const sendRuntimeMessage = vi
+        .fn()
+        .mockResolvedValue({ accepted: true, taskId: address.taskId })
+      const listRuntimeWork = vi.fn().mockResolvedValue(work)
+      const runtime = createRuntimeWorkApiMock({ listRuntimeWork, sendRuntimeMessage })
+      let events: ChatStreamHandlers = {}
+      const services = createWorkbenchServices({
+        runtimeWorkApi: runtime as WorkbenchServices['runtimeWorkApi'],
+        chatStream: {
+          subscribe: (handlers: ChatStreamHandlers) => {
+            events = handlers
+            return vi.fn()
+          },
+        } as WorkbenchServices['chatStream'],
+      })
+
+      function HandoffPane() {
+        const pane = useDesktopPaneContext({
+          pane: {
+            currentProject: null,
+            currentRuntimeTask: address,
+            newChatScopeKey: 'runtime:example',
+          },
+          workbenchVisible: true,
+          presentation: 'inline',
+          environmentInfoVisibilityByPane: {},
+          activeLocalHarnessSession: null,
+        })
+        const queued = pane.paneSession.queuedMessages[0]
+        return (
+          <>
+            <button type="button" onClick={() => void pane.paneSession.send('Continue')}>
+              {pane.runtimeTaskSummary?.runtime}
+            </button>
+            {queued && (
+              <button
+                type="button"
+                onClick={() => void pane.paneSession.sendQueuedAsGuidance(queued.id)}
+              >
+                Guide
+              </button>
+            )}
+          </>
+        )
+      }
+
+      const view = renderWorkbenchWithLifecycleCoordinator(<HandoffPane />, services)
+      try {
+        await screen.findByRole('button', { name: from })
+        act(() => {
+          events.onRuntimeTaskHandoff?.({
+            deviceId: address.deviceId,
+            taskId: address.taskId,
+            task: {
+              ...task,
+              runtime: to,
+              runtimeHandle: { runtime: to },
+              threadId: to === 'codex' ? 'active-thread' : null,
+              running: to === 'codex',
+              activeSegmentId: 'next',
+              handoffCount: 1,
+              modelSelection: null,
+              snapshotRevision: '2',
+            },
+          })
+        })
+        await userEvent.click(await screen.findByRole('button', { name: to }))
+        if (to === 'codex') {
+          await userEvent.click(await screen.findByRole('button', { name: 'Guide' }))
+          expect(runtime.guideRuntimeTask).toHaveBeenCalledTimes(1)
+          expect(runtime.guideRuntimeTask).toHaveBeenCalledWith(
+            expect.objectContaining({
+              address: expect.objectContaining({
+                runtime: 'codex',
+                threadId: 'active-thread',
+                runtimeHandle: { runtime: 'codex' },
+              }),
+              message: 'Continue',
+            })
+          )
+          expect(sendRuntimeMessage).not.toHaveBeenCalled()
+          return
+        }
+        await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(1))
+        const sent = sendRuntimeMessage.mock.calls[0][0]
+        expect(sent.address.runtime).toBe('claude_code')
+        expect(sent.address.threadId).toBeUndefined()
+        expect(sent.address.runtimeHandle.threadId).toBeUndefined()
+        expect(sent.address.runtimeHandle.sessionId).toBeUndefined()
+        expect(sent.modelId).toBeUndefined()
+        expect(sent.modelSelection?.modelName).toBeUndefined()
+      } finally {
+        view.unmount()
+      }
+    }
+  )
+
+  test.each(['delivered', 'running', 'settled'])(
+    'preserves a %s handoff turn when its queue receipt arrives late',
+    async phase => {
+      const address = { deviceId: 'device-1', taskId: 'runtime-a' }
+      const delivered = phase === 'delivered'
+      const runtime = delivered ? 'codex' : 'claude_code'
+      const next = {
+        ...address,
+        workspacePath: '/workspace/project-alpha',
+        title: 'Example',
+        runtime: delivered ? 'claude_code' : 'codex',
+        activeSegmentId: 'next',
+        handoffCount: 1,
+      }
+      const receipt = {
+        accepted: true,
+        taskId: address.taskId,
+        runtime: next.runtime,
+        status: 'queued',
+        queuePosition: 2,
+        handoffSegmentId: next.activeSegmentId,
+      }
+      const gate = deferred<typeof receipt>()
+      const sendRuntimeMessage = vi
+        .fn()
+        .mockReturnValueOnce(gate.promise)
+        .mockResolvedValue({ accepted: true, taskId: address.taskId })
+      const getRuntimeTranscript = vi.fn().mockResolvedValue({
+        ...address,
+        workspacePath: next.workspacePath,
+        runtime,
+        messages: [],
+      })
+      const api = createRuntimeWorkApiMock({ sendRuntimeMessage, getRuntimeTranscript })
+      let events: ChatStreamHandlers = {}
+      const services = createWorkbenchServices({
+        runtimeWorkApi: api as WorkbenchServices['runtimeWorkApi'],
+        chatStream: {
+          subscribe: (handlers: ChatStreamHandlers) => {
+            events = handlers
+            return vi.fn()
+          },
+        } as WorkbenchServices['chatStream'],
+      })
+      const onAccepted = vi.fn()
+      let submission!: Promise<boolean>
+      let reload!: () => void
+      function Switch() {
+        const { paneSession } = useWorkbenchProbeSession()
+        return (
+          <button
+            type="button"
+            onClick={() => {
+              reload = paneSession.reloadRuntimeTranscript
+              submission = paneSession.send('Switch', {
+                handoff: { target: { runtime: next.runtime }, onAccepted },
+              })
+            }}
+          >
+            Switch tool
+          </button>
+        )
+      }
+      const view = renderWorkbenchWithLifecycleCoordinator(
+        <>
+          <RuntimeOpenProbe runtime={runtime} />
+          <FollowUpProbe />
+          <Switch />
+        </>,
+        services
+      )
+      try {
+        await userEvent.click(await screen.findByText('open runtime a'))
+        await waitFor(() =>
+          expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent(
+            'device-1:runtime-a'
+          )
+        )
+        await userEvent.click(screen.getByText('Switch tool'))
+        await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(1))
+        const { clientUserMessageId, handoffTarget } = sendRuntimeMessage.mock.calls[0][0]
+        expect(handoffTarget.runtime).toBe(next.runtime)
+        const turn = { ...address, subtaskId: 'native-turn' }
+        act(() => {
+          events.onRuntimeTaskHandoff?.({
+            ...address,
+            task: { ...next, snapshotRevision: '2', running: false },
+          })
+        })
+        if (delivered) {
+          getRuntimeTranscript.mockResolvedValue({
+            ...next,
+            messages: [
+              {
+                id: 'native-user',
+                turnId: turn.subtaskId,
+                clientUserMessageId,
+                role: 'user',
+                content: 'Switch',
+                status: 'done',
+                createdAt: 1000,
+              },
+            ],
+          })
+          act(() => reload())
+          await waitFor(() =>
+            expect(getRuntimeConversationTurns(address)).toMatchObject([
+              { id: turn.subtaskId, clientUserMessageId, status: 'done' },
+            ])
+          )
+          expect(getRuntimeConversationTurns(address)[0].completedAt).toBeUndefined()
+          await act(async () => {
+            gate.resolve(receipt)
+            expect(await submission).toBe(true)
+          })
+          expect(onAccepted).toHaveBeenCalledTimes(1)
+          expect(view.lifecycleStore.getTask(address)?.derived.isQueued).toBe(true)
+          expect(screen.getByTestId('queued-runtime-state')).toHaveTextContent('runtime:2')
+          await userEvent.click(screen.getByTestId('queued-cancel-first'))
+          await waitFor(() => expect(api.cancelRuntimeTask).toHaveBeenCalledTimes(1))
+          expect(screen.getByTestId('queued-messages')).toBeEmptyDOMElement()
+          return
+        }
+        const task = {
+          ...next,
+          running: true,
+          snapshotRevision: '3',
+          executionState: {
+            revision: '3',
+            phase: 'running' as const,
+            turnId: turn.subtaskId,
+            latestTurnId: turn.subtaskId,
+            outcome: null,
+          },
+        }
+        act(() => {
+          events.onRuntimeTurnUpdated?.({
+            ...turn,
+            status: 'started',
+            turnId: turn.subtaskId,
+            task,
+          })
+          events.onChatStart?.({ ...turn, shellType: 'Chat', task, clientUserMessageId })
+          events.onChatChunk?.({ ...turn, itemId: 'answer', offset: 0, content: 'In progress' })
+          if (phase === 'settled') {
+            const done = {
+              ...task,
+              running: false,
+              snapshotRevision: '4',
+              executionState: {
+                ...task.executionState,
+                revision: '4',
+                phase: 'idle' as const,
+                turnId: null,
+                outcome: 'succeeded' as const,
+              },
+            }
+            events.onChatDone?.({ ...turn, task: done, result: { value: 'In progress' } })
+            events.onRuntimeTurnUpdated?.({
+              ...turn,
+              status: 'settled',
+              turnId: turn.subtaskId,
+              task: done,
+            })
+          }
+        })
+        const history = screen.getByTestId('follow-up-messages')
+        await waitFor(() => expect(history).toHaveTextContent('user:Switch|assistant:In progress'))
+        await act(async () => {
+          gate.resolve(receipt)
+          expect(await submission).toBe(true)
+        })
+        expect(onAccepted).toHaveBeenCalledTimes(1)
+        expect(view.lifecycleStore.getTask(address)?.execution.phase).toBe(
+          phase === 'settled' ? 'idle' : 'running'
+        )
+        expect(history).toHaveTextContent('user:Switch|assistant:In progress')
+        expect(screen.getByTestId('queued-messages')).toBeEmptyDOMElement()
+        if (phase === 'settled') {
+          await userEvent.click(screen.getByText('set follow-up'))
+          await userEvent.click(screen.getByText('send follow-up'))
+          await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(2))
+        }
+      } finally {
+        gate.resolve(receipt)
+        view.unmount()
+      }
+    }
+  )
 
   test('applies supervisor stream updates without an out-of-order runtime work refresh', async () => {
     const stream = captureStream(hasRuntimeStreamHandler)

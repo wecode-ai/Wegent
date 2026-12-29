@@ -149,13 +149,14 @@ impl RuntimeWorkStore {
         select_tasks: impl FnOnce(&RuntimeWorkIndex) -> Vec<String>,
         change: impl FnOnce(&mut RuntimeWorkIndex) -> io::Result<bool>,
     ) -> io::Result<()> {
-        self.change_index_when(|_| true, select_tasks, change)
+        self.change_index_when(|_| true, select_tasks, Clone::clone, change)
     }
 
     pub(super) fn change_index_when(
         &self,
         matches: impl FnOnce(&RuntimeWorkIndex) -> bool,
         select_tasks: impl FnOnce(&RuntimeWorkIndex) -> Vec<String>,
+        project: fn(&RuntimeTaskLink) -> RuntimeTaskLink,
         change: impl FnOnce(&mut RuntimeWorkIndex) -> io::Result<bool>,
     ) -> io::Result<()> {
         let _guard = self
@@ -175,7 +176,7 @@ impl RuntimeWorkStore {
         }
         if self.sqlite.is_some() {
             let selected = select_tasks(&current);
-            return self.change_sqlite_collection(&mut current, selected, change);
+            return self.change_sqlite_collection(&mut current, selected, project, change);
         }
         let mut next = current.clone();
         if !change(&mut next)? {
@@ -198,6 +199,7 @@ impl RuntimeWorkStore {
         &self,
         current: &mut RuntimeWorkIndex,
         selected: Vec<String>,
+        project: fn(&RuntimeTaskLink) -> RuntimeTaskLink,
         change: impl FnOnce(&mut RuntimeWorkIndex) -> io::Result<bool>,
     ) -> io::Result<()> {
         let sqlite = self
@@ -208,7 +210,7 @@ impl RuntimeWorkStore {
         before.apply_collection_metadata(collection_metadata(current));
         for id in selected {
             if let Some(task) = current.tasks.get(&id) {
-                before.tasks.insert(id, task.clone());
+                before.tasks.insert(id, project(task));
             }
         }
         let mut next = before.clone();
@@ -232,13 +234,22 @@ impl RuntimeWorkStore {
             current.remove_task(id);
         }
         for (id, task) in next.tasks {
-            if before
-                .tasks
-                .get(&id)
-                .is_none_or(|previous| previous.snapshot_revision != task.snapshot_revision)
-            {
+            let previous = before.tasks.get(&id);
+            if previous.is_some_and(|p| task.archive_marker_changed(p)) {
+                let original = current
+                    .tasks
+                    .get_mut_preserving_attachments(&id)
+                    .expect("selected task is locked");
+                original.pending_archive_deletion_at = task.pending_archive_deletion_at;
+                if original.snapshot_revision != task.snapshot_revision {
+                    original.runtime_handle["standInIdentityHistorical"] = Value::Bool(true);
+                    original.snapshot_revision = task.snapshot_revision;
+                }
+            } else if previous.is_none_or(|p| p.snapshot_revision != task.snapshot_revision) {
                 current.replace_task(task);
-            } else if current.added_issue_wakeups(&before, &id) {
+                continue;
+            }
+            if current.added_issue_wakeups(&before, &id) {
                 current.refresh_deleted_assignment(&id);
             }
         }

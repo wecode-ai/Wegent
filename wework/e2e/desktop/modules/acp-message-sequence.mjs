@@ -3,9 +3,10 @@ import { openMessageSequence } from './message-sequence.mjs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { requestExecutor } from './executor-rpc.mjs'
-import { testId } from './plugin-regression-fixture.mjs'
+import { testId, until } from './plugin-regression-fixture.mjs'
 import { waitForSettledRuntimeSequence } from './runtime-task-evidence.mjs'
 import { ACTIVE_COMPOSER_SELECTOR } from './shared.mjs'
+import { stopRuntimeResponse, waitForWorkbenchDebugState } from './workspace-flows.mjs'
 
 export function readStoredConversation(executorHome, taskId) {
   const database = new DatabaseSync(join(executorHome, 'data', 'tasks.sqlite'), { readOnly: true })
@@ -36,7 +37,7 @@ export async function submitAcpMessageSequence(
   control,
   first,
   second,
-  { verifyModes = false } = {}
+  { verifyModes = false, handoffProviderId } = {}
 ) {
   await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: first })
   await openMessageSequence(control)
@@ -52,11 +53,78 @@ export async function submitAcpMessageSequence(
   }
   await control.command('clickWhenEnabled', testId('sequence-add'))
   await control.command('fill', testId('sequence-content-2'), { value: second })
+  if (handoffProviderId) {
+    const trigger = testId('model-selector-button')
+    const submit = testId('sequence-submit')
+    const candidate = testId(`workbench-conversation-tool-acp:${handoffProviderId}`)
+    const banner = testId('pending-handoff-banner')
+    await control.command('waitFor', `${submit}:enabled`)
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await control.command('clickWhenEnabled', trigger)
+      await control.command('clickWhenEnabled', candidate)
+      await control.command('waitFor', `${candidate}[data-checked]`)
+      await control.command('setExpanded', trigger, { value: 'false', visible: true })
+      await control.command('waitFor', testId('model-selector-menu'), { visible: false })
+      await control.command('waitFor', banner, { visible: true })
+      await control.command('waitFor', `${submit}:disabled`, { visible: true })
+      await control.command('clickWhenEnabled', testId('pending-handoff-restore-button'))
+      await control.command('waitFor', banner, { visible: false })
+      await control.command('waitFor', `${submit}:enabled`)
+    }
+    assert.equal(await control.command('getValueWhenReady', testId('sequence-content-1')), first)
+    assert.equal(await control.command('getValueWhenReady', testId('sequence-content-2')), second)
+  }
   await control.command('clickWhenEnabled', testId('sequence-submit'))
 }
 
 export function readAcpMessageQueue(control, taskId, timeoutMs) {
   return requestExecutor(control, 'runtime.tasks.sequence.get', { taskId }, timeoutMs)
+}
+
+export async function verifyPausedAcpSequence(
+  control,
+  taskId,
+  prompt,
+  reply,
+  { uiTimeoutMs, modelResponseTimeoutMs }
+) {
+  const readQueue = () => readAcpMessageQueue(control, taskId, uiTimeoutMs)
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
+  await openMessageSequence(control)
+  await control.command('clickWhenEnabled', testId('sequence-submit'))
+  await control.command('waitFor', testId('message-assistant'), {
+    text: reply,
+    timeoutMs: modelResponseTimeoutMs,
+  })
+  await stopRuntimeResponse(control)
+  const paused = await until(
+    readQueue,
+    queue => queue.stopReason === 'cancelled',
+    'Stopping the ACP turn did not pause the message group'
+  )
+  assert.deepEqual(
+    paused.steps.map(step => step.content),
+    [prompt]
+  )
+  await waitForWorkbenchDebugState(
+    control,
+    snapshot => snapshot.pane?.status?.isBusy === false,
+    'The stopped turn must settle before testing the paused group'
+  )
+  const trigger = testId('model-selector-button')
+  const menu = testId('model-selector-menu')
+  const tabs = `${menu} ${testId('workbench-harness-selector')}`
+  await control.command('waitFor', testId('resume-queue-button'))
+  await control.command('clickWhenEnabled', trigger)
+  await control.command('waitFor', menu, { visible: true })
+  assert.equal(await control.command('getElementCount', testId('workbench-agent-models')), '0')
+  await control.command('setExpanded', trigger, { value: 'false', visible: true })
+  await control.command('clickWhenEnabled', testId(`queue-cancel-button-${paused.steps[0].id}`))
+  await waitForSettledRuntimeSequence(readQueue, taskId, uiTimeoutMs)
+  await control.command('waitFor', testId('composer-message-sequence-queue'), { visible: false })
+  await control.command('clickWhenEnabled', trigger)
+  await control.command('waitFor', `${tabs} [data-checked]`, { visible: true })
+  await control.command('setExpanded', trigger, { value: 'false', visible: true })
 }
 
 export async function verifyAcpMessageSequence(control, executorHome, taskId, turns, timeoutMs) {

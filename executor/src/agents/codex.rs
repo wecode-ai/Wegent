@@ -141,6 +141,7 @@ mod marketplace_catalog;
 mod memory_review;
 mod native_provider;
 mod native_roles;
+mod supervisor_review;
 use native_roles::coordinate_role_overrides;
 pub(super) use native_roles::coordinate_team;
 mod plugin_cache;
@@ -2603,7 +2604,8 @@ async fn start_persistent_codex_app_server(
             rpc.request_ignoring_notifications("initialize", initialize_params()),
         )
         .await?;
-        configure_codex_log_db_filter(wework_codex_home()).await;
+        // A named process owns its log database independently of the shared home.
+        configure_codex_log_db_filter(home).await;
         with_rpc_timeout_or_shutdown(
             "initialized",
             timeout_seconds,
@@ -3086,16 +3088,24 @@ impl<'a> CodexTurnConnection<'a> {
         };
         // Tool registration is process-scoped in Codex. A shared process cannot
         // establish a no-tools boundary through thread overrides alone.
+        let supervisor = supervisor_review::applies(&request);
         if super::instance_home::request_home(&request).is_some()
             || coordinate_team(&request)
             || request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false)
             || memory_review::applies(&request)
+            || supervisor
         {
             let mut options = options;
             if let Some(thread_id) = options.direct_thread_id.take() {
                 options.resume_thread_id = Some(thread_id);
             }
-            let subscribers = Arc::clone(&client.state.lock().await.runtime_notifications);
+            // A review has no workbench thread. Its private hub still delivers the turn
+            // locally, without putting review events in the owner's pending route queue.
+            let subscribers = if supervisor {
+                Default::default()
+            } else {
+                Arc::clone(&client.state.lock().await.runtime_notifications)
+            };
             return run_private_codex_turn(client, request, options, subscribers).await;
         }
         drive_codex_turn(client, request, options, None, route_command_approvals).await
@@ -3154,6 +3164,13 @@ async fn drive_codex_turn(
         defer_interactive_forms,
     } = options;
     let prepared = prepare_codex_execution_request(request, cancellation.as_mut()).await?;
+    struct GeneratedFilesCleanupGuard(Vec<PathBuf>);
+    impl Drop for GeneratedFilesCleanupGuard {
+        fn drop(&mut self) {
+            cleanup_generated_files(&self.0);
+        }
+    }
+    let _generated_files_guard = GeneratedFilesCleanupGuard(prepared.generated_files.clone());
     // Isolated turns share the owner's config, but have their own process state.
     let mut launch_config = build_codex_launch_config_for_prepared_request(
         private_owner.unwrap_or(client),
@@ -3637,7 +3654,7 @@ async fn drive_codex_turn(
         failed_fields.push(("error_len", error.len().to_string()));
         log_executor_event("codex shared app-server turn failed", &failed_fields);
     }
-    cleanup_generated_files(&prepared.generated_files);
+    drop(_generated_files_guard);
     result
 }
 
@@ -5486,8 +5503,10 @@ fn build_codex_launch_config_with_route_scope(
     }
 
     memory_review::configure(request, &mut launch_config)?;
+    supervisor_review::configure(request, &mut launch_config)?;
     if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false)
         || memory_review::applies(request)
+        || supervisor_review::applies(request)
     {
         if let Some(path) = request.extra.get("weworkTextModelCatalog") {
             launch_config
@@ -7740,6 +7759,9 @@ fn prepare_codex_runtime_notification(request: &ExecutionRequest, message: &mut 
 }
 
 fn codex_runtime_permission_profile(request: &ExecutionRequest) -> &'static str {
+    if supervisor_review::applies(request) {
+        return CODEX_READ_ONLY_PERMISSION_PROFILE;
+    }
     if let Some(profile) = external_work::profile(request) {
         return profile;
     }

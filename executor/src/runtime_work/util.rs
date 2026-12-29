@@ -19,7 +19,11 @@ pub(crate) fn model_provider_routing(runtime: &str) -> Option<&'static str> {
     is_codex_runtime(runtime).then_some("thread")
 }
 
-fn execution_request_value(payload: &Value) -> Option<&Value> {
+pub(super) fn execution_request_value(payload: &Value) -> Option<&Value> {
+    execution_request_field(payload.as_object()?)
+}
+
+pub(super) fn execution_request_field(payload: &serde_json::Map<String, Value>) -> Option<&Value> {
     payload
         .get("executionRequest")
         .or_else(|| payload.get("execution_request"))
@@ -33,6 +37,23 @@ pub(crate) fn execution_request(payload: &Value) -> Option<ExecutionRequest> {
 
 pub(crate) const CONNECTION_EVENT_TIMER_MARKER: &str = "connection_event_timer";
 
+pub(super) fn apply_runtime_command_approval(
+    request: &mut ExecutionRequest,
+    approval: Option<&Value>,
+    has_permission_mode: bool,
+) {
+    if let Some(mode) = approval {
+        request
+            .extra
+            .insert("runtime_command_approval".into(), mode.clone());
+    } else if has_permission_mode {
+        // A composer selection carries the default reviewer even when it was omitted on disk.
+        request
+            .extra
+            .insert("runtime_command_approval".into(), json!("ai"));
+    }
+}
+
 pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, payload: &Value) {
     request.extra.remove("resource_event_keys");
     request.extra.remove(CONNECTION_EVENT_TIMER_MARKER);
@@ -43,23 +64,13 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
     }
     let options = &payload["modelOptions"];
     let selection = &payload["modelSelection"]["options"];
-    if let Some(mode) = options
-        .get("commandApproval")
-        .or_else(|| selection.get("commandApproval"))
-    {
-        request
-            .extra
-            .insert("runtime_command_approval".into(), mode.clone());
-    } else if options
-        .get("permissionMode")
-        .or_else(|| selection.get("permissionMode"))
-        .is_some()
-    {
-        // A composer selection carries the default reviewer even when it was omitted on disk.
-        request
-            .extra
-            .insert("runtime_command_approval".into(), json!("ai"));
-    }
+    apply_runtime_command_approval(
+        request,
+        options
+            .get("commandApproval")
+            .or_else(|| selection.get("commandApproval")),
+        options.get("permissionMode").is_some() || selection.get("permissionMode").is_some(),
+    );
     // Conversation privacy belongs to this send, never to the task's immutable origin.
     request.extra.remove("conversationContext");
     if payload["conversationContext"] == "private_discussion" {
@@ -116,6 +127,13 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
             "threadId":payload.get("threadId"), "runtimeSessionId":payload.get("runtimeSessionId")});
         if let Some(keys) = payload.get("resourceEventKeys") {
             input["resourceEventKeys"] = keys.clone();
+        }
+        if let Some(target) = payload
+            .get("handoffTarget")
+            .or_else(|| payload.get("handoff_target"))
+            .filter(|v| !v.is_null())
+        {
+            input["handoffTarget"] = target.clone();
         }
         request
             .extra
@@ -241,12 +259,16 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
             .extra
             .insert("user_selected_skills".to_owned(), json!(skill_names));
     }
-    if let Some(additional_context) = payload
+    crate::runtime_work::api_context::strip_untrusted_portable_handoff_context(&mut request.extra);
+    if let Some(mut additional_context) = payload
         .get("additionalContext")
         .or_else(|| payload.get("additional_context"))
         .filter(|value| value.is_object())
         .cloned()
     {
+        if let Some(map) = additional_context.as_object_mut() {
+            map.remove(crate::runtime_work::api_context::PORTABLE_HANDOFF_CONTEXT_KEY);
+        }
         request
             .extra
             .insert("additionalContext".to_owned(), additional_context);
@@ -347,7 +369,13 @@ fn runtime_generated_user_message(payload: &Value) -> Option<Value> {
     let source = payload.get("source").filter(|value| value.is_object())?;
     if !matches!(
         string_field(source, "source").as_deref(),
-        Some("im" | "connection_event" | "connection_work" | "wework_control")
+        Some(
+            "im" | "connection_event"
+                | "connection_work"
+                | "wework_control"
+                | "supervisor"
+                | "handoff_retry"
+        )
     ) {
         return None;
     }
@@ -486,7 +514,7 @@ pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Va
     }
 }
 
-fn immutable_execution_origin(runtime_handle: &Value) -> bool {
+pub(crate) fn immutable_execution_origin(runtime_handle: &Value) -> bool {
     let Some(origin) = runtime_origin(runtime_handle) else {
         return false;
     };
@@ -1030,6 +1058,12 @@ pub(crate) fn item_id(item: &Value, prefix: &str) -> String {
     string_field(item, "id").unwrap_or_else(|| format!("{prefix}-{}", now_ms()))
 }
 
+pub(super) fn transcript_part_text(part: &Value) -> Option<&str> {
+    part.as_str()
+        .or_else(|| part["text"].as_str())
+        .or_else(|| part["content"].as_str())
+}
+
 pub(crate) fn extract_text(item: &Value) -> Option<String> {
     for key in ["text", "content", "message"] {
         if let Some(text) = raw_string_field(item, key).filter(|text| !text.is_empty()) {
@@ -1041,16 +1075,8 @@ pub(crate) fn extract_text(item: &Value) -> Option<String> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|part| {
-            part.as_str().map(str::to_owned).or_else(|| {
-                part.get("text")
-                    .or_else(|| part.get("content"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-        })
-        .collect::<Vec<_>>()
-        .join("");
+        .filter_map(transcript_part_text)
+        .collect::<String>();
     if text.is_empty() {
         None
     } else {

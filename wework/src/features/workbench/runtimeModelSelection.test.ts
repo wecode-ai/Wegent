@@ -4,8 +4,9 @@ import { conversationRunnerModels } from '@wegent/collaboration'
 import { modelFromTaskSnapshot } from '@wegent/chat-core/runtime-model-selection'
 import type { ModelSelectionConfig, UnifiedModel } from '@/types/api'
 import { describe, expect, test, vi } from 'vitest'
+import { normalizeModelOptions } from '@/lib/model-ui'
 import { projectAntigravityCatalogModel } from './antigravityCatalogModels'
-import { withAntigravityBilling } from './antigravityBillingPicker'
+import { antigravityMenuToolId, withAntigravityBilling } from './antigravityBillingPicker'
 import {
   conversationExecutionTool,
   conversationExecutionToolLabel,
@@ -15,10 +16,41 @@ import {
   modelForNewChatToolSwitch,
   defaultNewChatModelSelection,
   requiresNewConversationForModelSwitch,
+  restoreSessionPermissions,
+  restoreSessionModelSelection,
   selectedModelExecutionFields,
 } from './runtimeModelSelection'
 
 describe('runtimeModelSelection', () => {
+  test('restores session restrictions despite conflicting saved launcher and model options', () => {
+    const saved = {
+      permissionMode: 'full-access',
+      permission_mode: 'full-access',
+      reasoning: 'high',
+    }
+    const selection = restoreSessionModelSelection(
+      { modelName: 'example', modelType: 'runtime', options: saved },
+      ':danger-full-access',
+      'plan'
+    )
+    const plan = selection?.options
+    if (!plan) throw new Error('Missing restored session options')
+    const model: UnifiedModel = { name: 'example', type: 'runtime' }
+    const cached = normalizeModelOptions(model, plan)
+    expect(selectedModelExecutionFields(model, cached).modelOptions?.permissionMode).toBe(
+      'read-only'
+    )
+    expect(
+      selectedModelExecutionFields(model, { ...cached, permissionMode: 'workspace-write' })
+        .modelOptions?.permissionMode
+    ).toBe('workspace-write')
+    expect(plan).toEqual({ permissionMode: 'read-only', reasoning: 'high' })
+    const next = restoreSessionPermissions(plan, ':workspace', undefined)
+    expect(next).toEqual({ permissionMode: 'workspace-write', reasoning: 'high' })
+    expect(restoreSessionPermissions(next, undefined, undefined)).toBe(next)
+    expect(saved.permissionMode).toBe('full-access')
+  })
+
   test('restores only a selectable model from the same owner and tool after a round trip', () => {
     const values = new Map<string, string>()
     vi.stubGlobal('localStorage', {
@@ -43,6 +75,15 @@ describe('runtimeModelSelection', () => {
         claude
       )
       const refreshed = { ...chosen }
+      // A bound Antigravity session retains both billing tools while other targets
+      // still restore the exact selectable model from the new-chat preference.
+      const separate = conversationExecutionTools(
+        [{ ...codex, name: 'disabled', isActive: false }, codex, refreshed],
+        [],
+        false
+      ).get('codex')!
+      expect(modelForNewChatToolSwitch('a', null, separate, undefined)).toBe(refreshed)
+      expect(modelForNewChatToolSwitch('b', null, separate, undefined)).toBe(codex)
       const target = conversationExecutionTools([codex, refreshed], [], true).get('codex')!
       expect(modelForNewChatToolSwitch('a', claude, target, 'claude_code')).toBe(refreshed)
       expect(modelForNewChatToolSwitch('b', claude, target, 'claude_code')).toBe(codex)
@@ -225,6 +266,19 @@ describe('runtimeModelSelection', () => {
         setSelectedModelOption: vi.fn(),
         setSelectedModelAndOptions: vi.fn(),
       }
+      const disconnectedOwner = conversationExecutionTools(models, [
+        { ...sub, available: target === sub },
+        { ...app, available: target === app, use_for_new_chats: target === app },
+      ])
+      const tab = antigravityMenuToolId(
+        disconnectedOwner,
+        bound,
+        address,
+        address.runtimeHandle,
+        controls
+      )
+      expect(conversationToolSetup(disconnectedOwner, tab).antigravity).toBe(false)
+      expect(disconnectedOwner.get(tab!)?.preferredModel).toBeTruthy()
       const visible = withAntigravityBilling(controls, inventory, bound, address)
       expect(visible.selectedModel?.config?.harnessProviderLabel).toBe(target.label)
       const closed = withAntigravityBilling(
@@ -286,6 +340,16 @@ describe('runtimeModelSelection', () => {
     const missing = conversationExecutionTools(models, [sub, { ...app, available: false }], true)
     expect(missing.has('acp:antigravity')).toBe(false)
     expect(missing.get('acp:antigravity_app')?.preferredModel).toBeNull()
+    expect(conversationToolSetup(missing)).toMatchObject({
+      antigravity: true,
+      antigravityAppKey: true,
+    })
+    const boundTools = conversationExecutionTools(models, [sub, { ...app, available: false }])
+    expect(conversationToolSetup(boundTools, 'acp:antigravity_app')).toMatchObject({
+      antigravity: true,
+      antigravityAppKey: true,
+    })
+    expect(conversationToolSetup(boundTools, 'acp:antigravity').antigravity).toBe(false)
     expect(conversationExecutionTools(models, [], true).size).toBe(0)
     const managed = projectAntigravityCatalogModel({
       name: 'local-model',

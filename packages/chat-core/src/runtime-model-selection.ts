@@ -60,6 +60,18 @@ export interface ModelSelectionIndex {
   find(selection?: ModelSelectionConfig | null): UnifiedModel | null;
 }
 
+/** Native runners and the API protocol used by a managed model are separate identities. */
+export function modelRunnerRuntime(model: UnifiedModel): string | null {
+  if (model.type !== "runtime") return null;
+  const family = model.runtime?.family;
+  if (family === "claude" || family === "claude_code") return "claude_code";
+  // A local API profile may run under either tool.
+  const kind = model.config?.weworkModelKind;
+  if (kind === "model-interface") return null;
+  if (family === "acp" || family === "codex") return family;
+  return kind === "codex-official" || kind === "codex-provider" ? "codex" : null;
+}
+
 function modelSelectionLookupKey(
   modelName: string,
   modelType: string | null,
@@ -86,7 +98,10 @@ export function createModelSelectionIndex(
   models: UnifiedModel[],
 ): ModelSelectionIndex {
   const byCriteria = new Map<string, UnifiedModel>();
+  // Keep the first match for legacy selections. Only collisions need a second index.
+  const alternatives = new Map<string, Map<string, UnifiedModel>>();
   for (const model of models) {
+    const runtime = modelRunnerRuntime(model);
     const configuredProviderId = stringConfigValue(
       model.config,
       "codexProviderId",
@@ -118,8 +133,16 @@ export function createModelSelectionIndex(
                 namespace,
                 owner,
               );
-              if (!byCriteria.has(key)) {
+              const first = byCriteria.get(key);
+              if (!first) {
                 byCriteria.set(key, model);
+              } else if (runtime && modelRunnerRuntime(first) !== runtime) {
+                let byRuntime = alternatives.get(key);
+                if (!byRuntime) {
+                  byRuntime = new Map();
+                  alternatives.set(key, byRuntime);
+                }
+                if (!byRuntime.has(runtime)) byRuntime.set(runtime, model);
               }
             }
           }
@@ -144,7 +167,12 @@ export function createModelSelectionIndex(
         options.weworkCloudModelNamespace || null,
         options.weworkCloudModelResourceUserId || null,
       );
-      return byCriteria.get(key) ?? null;
+      const first = byCriteria.get(key);
+      if (!first) return null;
+      const runtime = options.runnerModelRuntime;
+      return !runtime || modelRunnerRuntime(first) === runtime
+        ? first
+        : alternatives.get(key)?.get(runtime) ?? null;
     },
   };
 }
@@ -166,6 +194,8 @@ export function findModelForSelection(
     );
     return (
       (!selection.modelType || model.type === selection.modelType) &&
+      (!options.runnerModelRuntime ||
+        modelRunnerRuntime(model) === options.runnerModelRuntime) &&
       (!codexProviderId || configuredProviderId === codexProviderId) &&
       (!providerInstanceId ||
         stringConfigValue(model.config, "providerInstanceId") ===
@@ -306,9 +336,11 @@ export function modelFromTaskSnapshot(
     modelId: selection.modelName,
     type: selection.modelType,
     provider: selection.modelType === "runtime" ? "local" : "cloud",
-    ...(selection.modelType === "runtime" && providerId
+    ...(selection.modelType === "runtime" && selection.options?.runnerModelRuntime === "claude_code"
+      ? { runtime: { family: "claude_code", provider: selection.options.runnerModelProvider } }
+      : selection.modelType === "runtime" && (providerId || selection.options?.runnerModelRuntime === "codex")
       ? {
-          config: { codexProviderId: providerId },
+          ...(providerId ? { config: { codexProviderId: providerId } } : {}),
           runtime: { family: "codex", provider: providerId },
         }
       : {}),

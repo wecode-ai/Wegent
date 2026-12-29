@@ -17,6 +17,49 @@ export async function buildCpuSampler() {
   return sampler
 }
 
+// The idle marker identifies the actual renderer thread without probing the page
+// during input. Do not use another window if this one was replaced.
+export function sampleInputThread(pid, idleTrace) {
+  const tid = idleTrace?.traceEvents?.find(
+    event => event.pid === pid && event.name === 'wework-profile:idle-end'
+  )?.tid
+  if (![pid, tid].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return { completed: { unavailable: true, reason: 'missing-idle-thread' } }
+  }
+  const request = run(
+    process.env.WEWORK_PROFILE_CPU_SAMPLER,
+    ['--input', String(pid), String(tid)],
+    {
+      timeout: 6000,
+    }
+  )
+  const completed = request
+    .then(({ stdout }) => ({
+      pid,
+      tid,
+      columns: [
+        'startUs',
+        'endUs',
+        'machRunState',
+        'priority',
+        'processFaults',
+        'processPageins',
+        'threadCpuNs',
+        'processCpuNs',
+      ],
+      samples: stdout
+        .trim()
+        .split('\n')
+        .map(row => JSON.parse(row)),
+    }))
+    .catch(error => ({
+      unavailable: true,
+      reason: 'input-sampling',
+      code: error.code ?? error.name,
+    }))
+  return { completed, stop: () => request.child.stdin?.destroy() }
+}
+
 export function parseCpuCounters(stdout, rendererPids, executorPid) {
   const remaining = new Set([...rendererPids, executorPid])
   assert.equal(remaining.size, rendererPids.length + 1, 'Measured PIDs must be distinct')

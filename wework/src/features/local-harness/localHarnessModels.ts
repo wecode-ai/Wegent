@@ -24,6 +24,40 @@ export function localHarnessModelOptionKey(model: UnifiedModel): string {
     .join(':')
 }
 
+function localHarnessModelSource(model: UnifiedModel) {
+  if (model.isActive === false || model.compatibilityDisabled || model.runtime?.family === 'acp')
+    return null
+  if (model.provider === 'local')
+    return model.config?.weworkModelKind === 'model-interface' ? 'local' : null
+  return ['public', 'user', 'group'].includes(model.type) &&
+    model.namespace &&
+    typeof model.resourceUserId === 'number'
+    ? 'cloud'
+    : null
+}
+
+export function localHarnessModelOption(
+  model: UnifiedModel,
+  selection?: { key: string; options: ModelOptions }
+): LocalHarnessModelOption | null {
+  const source = localHarnessModelSource(model)
+  if (!source) return null
+  let label: string | undefined
+  const key = localHarnessModelOptionKey(model)
+  let options = selection?.key === key ? selection.options : undefined
+  return {
+    key,
+    source,
+    model,
+    get label() {
+      return (label ??= getModelDisplayLabel(model))
+    },
+    get options() {
+      return (options ??= getDefaultModelOptions(model))
+    },
+  }
+}
+
 export function listLocalHarnessModelOptions(
   _harnessId: LocalHarnessId,
   models: UnifiedModel[],
@@ -31,42 +65,12 @@ export function listLocalHarnessModelOptions(
   selectedModelOptions: ModelOptions = {}
 ): LocalHarnessModelOption[] {
   const options: LocalHarnessModelOption[] = []
+  const selection = selectedModel
+    ? { key: localHarnessModelOptionKey(selectedModel), options: selectedModelOptions }
+    : undefined
   for (const model of models) {
-    if (model.isActive === false || model.compatibilityDisabled || model.runtime?.family === 'acp')
-      continue
-    if (model.provider === 'local') {
-      const modelKind =
-        typeof model.config?.weworkModelKind === 'string' ? model.config.weworkModelKind : ''
-      if (modelKind !== 'model-interface') continue
-      options.push({
-        key: localHarnessModelOptionKey(model),
-        label: getModelDisplayLabel(model),
-        source: 'local',
-        model,
-        options:
-          selectedModel?.name === model.name && selectedModel.type === model.type
-            ? selectedModelOptions
-            : getDefaultModelOptions(model),
-      })
-      continue
-    }
-    if (
-      !['public', 'user', 'group'].includes(model.type) ||
-      !model.namespace ||
-      typeof model.resourceUserId !== 'number'
-    ) {
-      continue
-    }
-    options.push({
-      key: localHarnessModelOptionKey(model),
-      label: getModelDisplayLabel(model),
-      source: 'cloud',
-      model,
-      options:
-        selectedModel?.name === model.name && selectedModel.type === model.type
-          ? selectedModelOptions
-          : getDefaultModelOptions(model),
-    })
+    const option = localHarnessModelOption(model, selection)
+    if (option) options.push(option)
   }
   return options
 }

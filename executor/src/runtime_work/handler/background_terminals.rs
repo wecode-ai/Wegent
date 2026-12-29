@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::runtime_work::events::push_limited_tool_output;
+use crate::runtime_work::store::PENDING_TERMINAL_CLEANUP;
 use crate::runtime_work::transcript::tool_update_from_notification;
 
 /// The commands the current turn has running, by item ID.
@@ -169,18 +170,24 @@ impl RuntimeWorkRpcHandler {
 
     /// Stops the background terminals a cancelled turn left running.
     /// Returns false when Codex did not confirm the cleanup in time.
-    pub(super) async fn stop_cancelled_turn_terminals(
+    async fn stop_cancelled_turn_terminals(
         &self,
         thread_id: &str,
         deadline: tokio::time::Instant,
+        register_route: bool,
     ) -> bool {
-        let result = tokio::time::timeout_at(
-            deadline,
-            self.call_codex_thread_method(
-                "thread/backgroundTerminals/clean",
-                json!({"threadId": thread_id}),
-            ),
-        )
+        let result = tokio::time::timeout_at(deadline, async {
+            let method = "thread/backgroundTerminals/clean";
+            let params = json!({"threadId": thread_id});
+            if register_route {
+                self.call_codex_thread_method(method, params).await
+            } else {
+                // The switch already checked the binding. Rebinding an idle
+                // thread here could change the very snapshot we are retiring.
+                self.ensure_notification_router().await;
+                self.codex_app_server.request(method, params).await
+            }
+        })
         .await;
         let error = match result {
             Ok(Ok(_)) => return true,
@@ -258,6 +265,67 @@ impl RuntimeWorkRpcHandler {
         pending_terminal_cleanup(&link, &thread_id).then_some(thread_id)
     }
 
+    /// A successful stop stays settled even when exporting or committing the
+    /// handoff subsequently fails. Only a failed stop merits a thread-wide clean.
+    pub(super) async fn retry_stopped_terminals_before_handoff(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Result<Option<String>, AppIpcError> {
+        let Some(pending) = link.runtime_handle.get(PENDING_TERMINAL_CLEANUP) else {
+            return Ok(link.snapshot_revision.clone());
+        };
+        let failed = || {
+            AppIpcError::new(
+                "background_terminals_clean_failed",
+                "Retry the switch after the previous Codex commands have stopped.",
+            )
+        };
+        let thread_id = pending
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(failed)?;
+        let still_pending = |current: &RuntimeTaskLink| {
+            !current.running
+                && current.active_segment_id == link.active_segment_id
+                && is_codex_runtime(&current.runtime)
+                && runtime_session_id_from_link(current).as_deref() == Some(thread_id)
+                && pending_terminal_cleanup(current, thread_id)
+        };
+        if !still_pending(link) {
+            return Err(failed());
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let gate = self.terminal_cleanup_gate(thread_id);
+        let _cleanup = tokio::time::timeout_at(deadline, gate.lock())
+            .await
+            .map_err(|_| failed())?;
+        // An explicit clean can run outside the task's send gate.
+        if !self.store.task_index_is_readable()
+            || self.store.read_loaded_task(&link.local_task_id, |current| {
+                current.snapshot_revision == link.snapshot_revision && still_pending(current)
+            }) != Some(true)
+            || tokio::time::Instant::now() >= deadline
+            || !self
+                .stop_cancelled_turn_terminals(thread_id, deadline, false)
+                .await
+        {
+            return Err(failed());
+        }
+        self.store
+            .acknowledge_terminal_cleanup(
+                &link.local_task_id,
+                link.snapshot_revision.as_deref(),
+                still_pending,
+            )
+            .map_err(|_| {
+                AppIpcError::new("storage_error", "Could not settle the pending Codex stop")
+            })?
+            .map(Some)
+            .ok_or_else(|| {
+                AppIpcError::new("segment_conflict", "Conversation changed during cleanup")
+            })
+    }
+
     /// Serializes a thread's cleanups with their pending-marker updates, so an
     /// older success cannot erase the record of a newer failure.
     pub(super) fn terminal_cleanup_gate(
@@ -287,7 +355,7 @@ impl RuntimeWorkRpcHandler {
         };
         let stopped = tokio::time::Instant::now() < deadline
             && self
-                .stop_cancelled_turn_terminals(thread_id, deadline)
+                .stop_cancelled_turn_terminals(thread_id, deadline, true)
                 .await;
         self.record_pending_terminal_cleanup(task_id, thread_id, !stopped);
         stopped
@@ -342,8 +410,6 @@ impl RuntimeWorkRpcHandler {
         Ok(task_action_success(&link))
     }
 }
-
-const PENDING_TERMINAL_CLEANUP: &str = "pendingTerminalCleanupThreadId";
 
 fn pending_terminal_cleanup(link: &RuntimeTaskLink, thread_id: &str) -> bool {
     link.runtime_handle[PENDING_TERMINAL_CLEANUP].as_str() == Some(thread_id)
