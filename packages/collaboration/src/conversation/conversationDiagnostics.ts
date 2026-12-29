@@ -143,6 +143,8 @@ const SAFE_DETAIL_KEYS = new Set([
   'presentationInactiveRenderCount',
 ])
 
+// Keep the first calls per component so a busy child cannot crowd out its parent.
+const MAX_RENDER_OFFSETS = 64
 const COMPONENT_RENDER_LABELS = [
   'desktop-workbench-pane-model',
   'workbench-context-providers',
@@ -172,6 +174,7 @@ interface ComponentRenderPhaseSnapshot {
   startedAtMs: number
   endedAtMs: number | null
   components: Record<ComponentRenderLabel, ComponentRenderCounts>
+  renderOffsetsMs?: Partial<Record<ComponentRenderLabel, number[]>>
 }
 let componentRenderCapture: {
   startedAtUnixMs: number
@@ -204,6 +207,7 @@ export function setComponentRenderDiagnosticPhase(marker: string): void {
       ])
     ) as Record<ComponentRenderLabel, ComponentRenderCounts>
     capture.current = { phase, startedAtMs: performance.now(), endedAtMs: null, components }
+    if (phase === 'single-task') capture.current.renderOffsetsMs = {}
     capture.phases[phase] = capture.current
     return
   }
@@ -217,6 +221,10 @@ export function recordComponentRenderDiagnostic(
   const phase = componentRenderCapture?.current
   if (!phase || !Object.prototype.hasOwnProperty.call(phase.components, label)) return
   const counts = phase.components[label]
+  if (phase.renderOffsetsMs && counts.renderCount < MAX_RENDER_OFFSETS) {
+    const offsets = (phase.renderOffsetsMs[label] ??= [])
+    offsets.push(performance.now() - phase.startedAtMs)
+  }
   counts.renderCount++
   if (presentationActive === true) counts.presentationActiveRenderCount++
   if (presentationActive === false) counts.presentationInactiveRenderCount++
@@ -234,6 +242,7 @@ export function stopComponentRenderDiagnosticCapture() {
             phase,
             startedAtMs: snapshot.startedAtMs,
             endedAtMs: snapshot.endedAtMs,
+            ...(snapshot.renderOffsetsMs && { renderOffsetsMs: snapshot.renderOffsetsMs }),
             components: Object.fromEntries(
               COMPONENT_RENDER_LABELS.map(label => [
                 label,
