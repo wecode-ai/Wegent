@@ -12,17 +12,19 @@
 //! `DELETE`, and soft-delete the task.
 
 use brz_http_server::StatusCode;
-use brz_mysql::{FromMysqlCol, FromMysqlRow, Json, MysqlRow};
+use brz_mysql::{FromMysqlCol, FromMysqlRow, Json, MysqlRow, MysqlTransaction};
 use serde_json::Value;
 
 use tracing::{info, warn};
 use wegent_python_compat::json_compat::python_json_value;
 
-use super::socketio;
+use super::{models::MAX_TASK_DELETE_BATCH_SIZE, socketio};
 use crate::TaskMutationsState;
 use wegent_executor_manager::executor_manager::SandboxLookup;
 use wegent_http_compat::FastApiError;
+use wegent_task_store::sql_support::quote_sql_literal;
 use wegent_task_store::task_store::task_update_timestamp;
+use wegent_task_store::task_store_project_count::ProjectDeletionSource;
 
 /// `SubtaskRole.ASSISTANT` — the only role the metric hooks queue.
 const ASSISTANT_ROLE: &str = "ASSISTANT";
@@ -79,6 +81,53 @@ fn decode_subtask_executor(
         executor_name: subtask_column(row, "executor_name")?,
         executor_deleted_at: subtask_column::<Option<i8>>(row, "executor_deleted_at")?.unwrap_or(0),
     })
+}
+
+/// Apply both group flags before limiting, including on older task documents.
+/// The store's visibility filters exclude superseded copies across sources.
+/// Only the count is returned, so avoid sorting all matching tasks on each page.
+fn personal_task_ids_query(
+    sources: &[ProjectDeletionSource],
+    user_id: i64,
+    client_origin: &str,
+) -> String {
+    let origin = quote_sql_literal(client_origin);
+    let limit = MAX_TASK_DELETE_BATCH_SIZE;
+    let pages = sources
+        .iter()
+        .map(|source| {
+            let table = &source.table;
+            let visible = source.filter.as_deref().unwrap_or("TRUE");
+            format!(
+                "(SELECT id FROM {table} WHERE user_id = {user_id} \
+                 AND client_origin = {origin} AND is_active = 1 AND kind = 'Task' \
+                 AND namespace != 'system' AND ({visible}) AND is_group_chat IS NOT TRUE \
+                 AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.is_group_chat')), 'false') \
+                 IN ('false', '0', 'null') LIMIT {limit})"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    format!("SELECT id FROM ({pages}) AS personal LIMIT {limit}")
+}
+
+pub(super) async fn delete_all_personal_tasks(
+    state: &TaskMutationsState,
+    user_id: i64,
+    client_origin: &str,
+) -> Result<i64, FastApiError> {
+    let sources = state.views.task_store.project_deletion_sources(user_id);
+    let sql = personal_task_ids_query(&sources, user_id, client_origin);
+    // Each request must see the previous batch's committed deletes. Release
+    // the writer connection before starting any external runtime cleanup.
+    let rows: Vec<(i64,)> = state
+        .views
+        .mysql
+        .with_transaction(async move |tx| tx.fetch_all(sql, ()).await)
+        .await
+        .map_err(|error| internal(&error))?;
+    let ids: Vec<_> = rows.into_iter().map(|(id,)| id).collect();
+    bulk_delete_tasks(state, user_id, &ids, client_origin).await
 }
 
 /// `task_kinds_service.delete_all_archived_tasks`: list every archived task

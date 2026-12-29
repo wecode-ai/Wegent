@@ -18,6 +18,18 @@ fn update_body(value: Value) -> TaskUpdateBody {
 }
 
 #[test]
+fn delete_all_is_registered_once_as_a_literal_delete_route() {
+    const DELETE: u16 = 1;
+    assert_eq!(
+        crate::registered_routes()
+            .into_iter()
+            .filter(|&(path, methods)| path == "/api/tasks/all" && methods & DELETE != 0)
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn bulk_request_rejects_empty_and_oversized_lists() {
     let empty = TaskBulkDeleteRequest {
         project_id: None,

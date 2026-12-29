@@ -50,6 +50,23 @@ async fn bulk_delete_tasks_route(
     })
 }
 
+/// Delete one batch. The history dialog repeats until the count reaches zero.
+#[brz_http_server::delete("/api/tasks/all")]
+async fn delete_all_personal_tasks_route(
+    #[inject(state)] state: &TaskMutationsState,
+    client_origin: Option<String>,
+    #[auth] current_user: SessionUser,
+) -> Result<TaskArchiveBatchResponse, FastApiError> {
+    let origin = validated_origin(client_origin.as_deref())?;
+    let count =
+        delete_task::delete_all_personal_tasks(state, i64::from(current_user.id), &origin).await?;
+    Ok(TaskArchiveBatchResponse {
+        message: "All personal tasks deleted successfully",
+        count,
+        project: None,
+    })
+}
+
 /// `DELETE /api/tasks/archived`: soft delete every archived chat owned by the
 /// caller. Registered before the `{task_id}` route so the literal segment is
 /// not captured as an integer path parameter.
