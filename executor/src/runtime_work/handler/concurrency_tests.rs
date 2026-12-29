@@ -655,3 +655,64 @@ fn registration_wait_uses_each_restored_credential_expiry() {
     scheduler.bind_backend_device_route(None);
     assert_eq!(scheduler.peek_available_seqs(), [first, second]);
 }
+
+#[test]
+fn registration_backlog_exposes_one_task_head_before_independent_work() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    for count in [16, 4096] {
+        let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(2), VecDeque::new());
+        scheduler.bind_backend_device_route(Some(Arc::new(Mutex::new(None))));
+        let expiry = 4_102_444_800_i64;
+        for offset in 0..count {
+            let mut restored = turn("busy", Value::Null);
+            let claims = URL_SAFE_NO_PAD.encode(format!(r#"{{"exp":{}}}"#, expiry + offset));
+            restored.request.auth_token = Some(format!("header.{claims}.signature"));
+            restored
+                .request
+                .extra
+                .insert(RESTORED_TURN_MARKER.into(), json!(true));
+            restored
+                .request
+                .extra
+                .insert("compiledContinuationAccount".into(), json!({}));
+            restored.request.extra.insert(
+                "savedRoleGrantAccount".into(),
+                json!({"controlUserId":1,"issueIdentity":"issue"}),
+            );
+            scheduler.enqueue_queued(restored);
+        }
+        scheduler.enqueue_queued(turn("independent", Value::Null));
+        let first = scheduler.first_local_seq("busy").unwrap();
+        let independent = scheduler.first_local_seq("independent").unwrap();
+        // The windows share an early block, then split near their expiry.
+        let now = 2_000_000_000_000;
+        assert_eq!(
+            scheduler.peek_available_seqs_at(expiry * 1000 - 1, |_, _| true),
+            [first, independent]
+        );
+        let ready = |at| {
+            scheduler
+                .ready_heads_at([true; 3], at)
+                .map(|(seq, _)| seq)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ready(now), [first, independent]);
+        assert_eq!(
+            ready((expiry + count - 2) * 1000),
+            [independent - 1, independent]
+        );
+        assert_eq!(ready((expiry + count) * 1000), [independent]);
+        scheduler.enqueue_forced(turn("busy", Value::Null));
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            assert_eq!(
+                scheduler.peek_available_seqs_at(now, |_, _| true),
+                [independent]
+            );
+        }
+        eprintln!(
+            "{count} restored turns, 1000 registration scheduling checks: {:?}",
+            start.elapsed()
+        );
+    }
+}
