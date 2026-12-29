@@ -108,20 +108,29 @@ function renderPage(overrides?: { canManageKb?: (kb: KbDataItem) => boolean }) {
     my_role: 'Reporter',
   }
 
-  render(
+  renderKnowledgeGroupListPage({
+    groupId: 'personal',
+    knowledgeBasesWithGroupInfo: [sharedKb],
+    onEditKb: jest.fn(),
+    onDeleteKb: jest.fn(),
+    canManageKb: overrides?.canManageKb,
+    isPersonalMode: true,
+    personalCreatedByMe: [],
+    personalSharedWithMe: [sharedKb],
+  })
+}
+
+function renderKnowledgeGroupListPage(
+  props: Partial<React.ComponentProps<typeof KnowledgeGroupListPage>> = {}
+) {
+  return render(
     <KnowledgeGroupListPage
-      groupId="personal"
+      groupId={null}
       groupName="Personal"
       knowledgeBases={[]}
-      knowledgeBasesWithGroupInfo={[sharedKb]}
       isLoading={false}
       onSelectKb={jest.fn()}
-      onEditKb={jest.fn()}
-      onDeleteKb={jest.fn()}
-      canManageKb={overrides?.canManageKb}
-      isPersonalMode={true}
-      personalCreatedByMe={[]}
-      personalSharedWithMe={[sharedKb]}
+      {...props}
     />
   )
 }
@@ -226,17 +235,13 @@ describe('KnowledgeGroupListPage category filter', () => {
   it('shows the advanced toggle and forwards changes', async () => {
     const user = userEvent.setup()
     const onShowAdvancedKnowledgeChange = jest.fn()
-    render(
-      <KnowledgeGroupListPage
-        groupId="engineering"
-        groupName="Engineering"
-        knowledgeBases={[createKnowledgeBase(1, 'Notebook', 'notebook')]}
-        isLoading={false}
-        onSelectKb={jest.fn()}
-        hasAdvancedKnowledge
-        onShowAdvancedKnowledgeChange={onShowAdvancedKnowledgeChange}
-      />
-    )
+    renderKnowledgeGroupListPage({
+      groupId: 'engineering',
+      groupName: 'Engineering',
+      knowledgeBases: [createKnowledgeBase(1, 'Notebook', 'notebook')],
+      hasAdvancedKnowledge: true,
+      onShowAdvancedKnowledgeChange,
+    })
 
     const toggle = screen.getByTestId('show-advanced-knowledge-toggle')
     expect(toggle).toBeInTheDocument()
@@ -247,36 +252,27 @@ describe('KnowledgeGroupListPage category filter', () => {
   })
 
   it('does not show the advanced toggle when no advanced knowledge is available', () => {
-    render(
-      <KnowledgeGroupListPage
-        groupId="engineering"
-        groupName="Engineering"
-        knowledgeBases={[createKnowledgeBase(1, 'Notebook', 'notebook')]}
-        isLoading={false}
-        onSelectKb={jest.fn()}
-        onShowAdvancedKnowledgeChange={jest.fn()}
-      />
-    )
+    renderKnowledgeGroupListPage({
+      groupId: 'engineering',
+      groupName: 'Engineering',
+      knowledgeBases: [createKnowledgeBase(1, 'Notebook', 'notebook')],
+      onShowAdvancedKnowledgeChange: jest.fn(),
+    })
 
     expect(screen.queryByTestId('show-advanced-knowledge-toggle')).not.toBeInTheDocument()
   })
 
   it('groups notebook and classic bases as documents, separately from code wikis', async () => {
     const user = userEvent.setup()
-    render(
-      <KnowledgeGroupListPage
-        groupId="personal"
-        groupName="Personal"
-        knowledgeBases={[
-          createKnowledgeBase(1, 'Notebook', 'notebook'),
-          createKnowledgeBase(2, 'Classic', 'classic'),
-          createKnowledgeBase(3, 'Code Wiki', 'code_wiki'),
-        ]}
-        isLoading={false}
-        onSelectKb={jest.fn()}
-        showAdvancedKnowledge
-      />
-    )
+    renderKnowledgeGroupListPage({
+      groupId: 'personal',
+      knowledgeBases: [
+        createKnowledgeBase(1, 'Notebook', 'notebook'),
+        createKnowledgeBase(2, 'Classic', 'classic'),
+        createKnowledgeBase(3, 'Code Wiki', 'code_wiki'),
+      ],
+      showAdvancedKnowledge: true,
+    })
 
     expect(screen.getByTestId('knowledge-category-code-filter')).toBeInTheDocument()
     expect(screen.getByTestId('knowledge-category-filter')).toHaveAttribute('role', 'group')
@@ -293,16 +289,11 @@ describe('KnowledgeGroupListPage category filter', () => {
   })
 
   it('hides redundant category controls when only document libraries are visible', () => {
-    render(
-      <KnowledgeGroupListPage
-        groupId="personal"
-        groupName="Personal"
-        knowledgeBases={[createKnowledgeBase(1, 'Notebook', 'notebook')]}
-        isLoading={false}
-        onSelectKb={jest.fn()}
-        showAdvancedKnowledge
-      />
-    )
+    renderKnowledgeGroupListPage({
+      groupId: 'personal',
+      knowledgeBases: [createKnowledgeBase(1, 'Notebook', 'notebook')],
+      showAdvancedKnowledge: true,
+    })
 
     expect(screen.queryByTestId('knowledge-category-all-filter')).not.toBeInTheDocument()
     expect(screen.queryByTestId('knowledge-category-document-filter')).not.toBeInTheDocument()
@@ -311,16 +302,11 @@ describe('KnowledgeGroupListPage category filter', () => {
 
   it('shows the code filter when Code Wiki creation is enabled', () => {
     mockGetRuntimeConfigSync.mockReturnValue({ enableCodeWiki: true })
-    render(
-      <KnowledgeGroupListPage
-        groupId="personal"
-        groupName="Personal"
-        knowledgeBases={[createKnowledgeBase(1, 'Notebook', 'notebook')]}
-        isLoading={false}
-        onSelectKb={jest.fn()}
-        showAdvancedKnowledge
-      />
-    )
+    renderKnowledgeGroupListPage({
+      groupId: 'personal',
+      knowledgeBases: [createKnowledgeBase(1, 'Notebook', 'notebook')],
+      showAdvancedKnowledge: true,
+    })
 
     expect(screen.getByTestId('knowledge-category-code-filter')).toBeInTheDocument()
   })
@@ -398,16 +384,11 @@ it('filters only the real owning space and keeps an empty relationship empty', a
 })
 
 it('reports the search result count without changing the relationship title', async () => {
-  render(
-    <KnowledgeGroupListPage
-      groupId={null}
-      groupName="Created by me"
-      knowledgeBases={[createKnowledgeBase(99, 'Architecture', 'notebook')]}
-      isAllMode
-      isLoading={false}
-      onSelectKb={jest.fn()}
-    />
-  )
+  renderKnowledgeGroupListPage({
+    groupName: 'Created by me',
+    knowledgeBases: [createKnowledgeBase(99, 'Architecture', 'notebook')],
+    isAllMode: true,
+  })
   await userEvent.setup().type(screen.getByTestId('knowledge-search'), 'missing')
   expect(screen.getByTestId('knowledge-result-count')).toHaveTextContent('0')
   expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Created by me')
@@ -472,19 +453,13 @@ it('applies the current type before calculating level counts', async () => {
     group_name: 'Personal',
     group_type: 'personal' as const,
   }))
-  render(
-    <KnowledgeGroupListPage
-      groupId={null}
-      groupName="All"
-      isAllMode
-      knowledgeBases={[]}
-      knowledgeBasesWithGroupInfo={rows}
-      isLoading={false}
-      onSelectKb={jest.fn()}
-      showAdvancedKnowledge
-      onFilterLevelChange={jest.fn()}
-    />
-  )
+  renderKnowledgeGroupListPage({
+    groupName: 'All',
+    isAllMode: true,
+    knowledgeBasesWithGroupInfo: rows,
+    showAdvancedKnowledge: true,
+    onFilterLevelChange: jest.fn(),
+  })
   const user = userEvent.setup()
   await user.click(screen.getByTestId('knowledge-team-filter'))
   expect(screen.getByTestId('knowledge-space-count-organization')).toHaveTextContent('2')
@@ -501,17 +476,12 @@ it.each([
 ])(
   'explains a genuinely empty %s entry without suggesting a first library',
   (groupId, title, hint) => {
-    render(
-      <KnowledgeGroupListPage
-        groupId={groupId}
-        groupName={groupId}
-        isAllMode
-        knowledgeBases={[]}
-        isLoading={false}
-        onSelectKb={jest.fn()}
-        onCreateKb={jest.fn()}
-      />
-    )
+    renderKnowledgeGroupListPage({
+      groupId,
+      groupName: groupId,
+      isAllMode: true,
+      onCreateKb: jest.fn(),
+    })
     expect(screen.getByText('document.navigation.' + title)).toBeVisible()
     expect(screen.getByText('document.navigation.' + hint)).toBeVisible()
     expect(screen.queryByText('document.knowledgeBase.createDesc')).not.toBeInTheDocument()
@@ -630,20 +600,14 @@ it('uses readable vertical mobile rows with space, role, permission and migratio
   }
   const permission = jest.fn(),
     migrate = jest.fn()
-  render(
-    <KnowledgeGroupListPage
-      mobile
-      groupId={null}
-      groupName="Created by me"
-      knowledgeBases={[]}
-      knowledgeBasesWithGroupInfo={[kb]}
-      isLoading={false}
-      onSelectKb={jest.fn()}
-      onViewPermissions={permission}
-      onMigrateKb={migrate}
-      canMigrate={() => true}
-    />
-  )
+  renderKnowledgeGroupListPage({
+    mobile: true,
+    groupName: 'Created by me',
+    knowledgeBasesWithGroupInfo: [kb],
+    onViewPermissions: permission,
+    onMigrateKb: migrate,
+    canMigrate: () => true,
+  })
   expect(screen.queryByRole('table')).not.toBeInTheDocument()
   const row = screen.getByTestId('kb-row-71')
   expect(row).toHaveTextContent(name)
@@ -733,22 +697,18 @@ it('filters personal provenance independently of the creator and sharing destina
 })
 
 it.each([false, true])('ignores stale space filters on the company page (mobile=%s)', mobile => {
-  render(
-    <KnowledgeGroupListPage
-      mobile={mobile}
-      groupId="organization"
-      groupName="Company"
-      isAllMode
-      knowledgeBases={[
-        { ...createKnowledgeBase(301, 'Company guide', 'notebook'), namespace: 'company' },
-      ]}
-      isLoading={false}
-      onSelectKb={jest.fn()}
-      onCreateKb={jest.fn()}
-      filterLevel="personal"
-      onFilterLevelChange={jest.fn()}
-    />
-  )
+  renderKnowledgeGroupListPage({
+    mobile,
+    groupId: 'organization',
+    groupName: 'Company',
+    isAllMode: true,
+    knowledgeBases: [
+      { ...createKnowledgeBase(301, 'Company guide', 'notebook'), namespace: 'company' },
+    ],
+    onCreateKb: jest.fn(),
+    filterLevel: 'personal',
+    onFilterLevelChange: jest.fn(),
+  })
   expect(screen.queryByTestId('knowledge-team-filter')).not.toBeInTheDocument()
   expect(screen.getByTestId('kb-row-301')).toBeInTheDocument()
   expect(screen.getByTestId('knowledge-search')).toBeInTheDocument()
@@ -868,18 +828,12 @@ it.each(
       owner_display_name: displayName,
       shared_from: 'Inviter Bob',
     }
-    render(
-      <KnowledgeGroupListPage
-        mobile={mobile}
-        isAllMode
-        groupId={null}
-        groupName="All"
-        knowledgeBases={[]}
-        knowledgeBasesWithGroupInfo={[kb]}
-        isLoading={false}
-        onSelectKb={jest.fn()}
-      />
-    )
+    renderKnowledgeGroupListPage({
+      mobile,
+      isAllMode: true,
+      groupName: 'All',
+      knowledgeBasesWithGroupInfo: [kb],
+    })
     if (!mobile) {
       expect(screen.getByRole('columnheader', { name: 'document.table.creator' })).toBeVisible()
     }
@@ -906,17 +860,11 @@ it.each([
     group_type: 'group' as const,
     shared_from: 'Inviter Bob',
   }
-  render(
-    <KnowledgeGroupListPage
-      isAllMode
-      groupId={null}
-      groupName="All"
-      knowledgeBases={[]}
-      knowledgeBasesWithGroupInfo={[kb]}
-      isLoading={false}
-      onSelectKb={jest.fn()}
-    />
-  )
+  renderKnowledgeGroupListPage({
+    isAllMode: true,
+    groupName: 'All',
+    knowledgeBasesWithGroupInfo: [kb],
+  })
   const row = screen.getByTestId('kb-row-902')
   expect(row).toHaveTextContent(label)
   expect(row).not.toHaveTextContent('Recipient group')
@@ -934,17 +882,11 @@ it('keeps an unresolved ownership unknown instead of treating its share destinat
     group_name: 'Recipient group',
     group_type: 'group' as const,
   }
-  render(
-    <KnowledgeGroupListPage
-      isAllMode
-      groupId={null}
-      groupName="All"
-      knowledgeBases={[]}
-      knowledgeBasesWithGroupInfo={[kb]}
-      isLoading={false}
-      onSelectKb={jest.fn()}
-    />
-  )
+  renderKnowledgeGroupListPage({
+    isAllMode: true,
+    groupName: 'All',
+    knowledgeBasesWithGroupInfo: [kb],
+  })
   expect(screen.getByTestId('kb-row-903')).toHaveTextContent('document.navigation.unknownOwnership')
   expect(screen.getByTestId('kb-row-903')).not.toHaveTextContent('Recipient group')
   expect(screen.queryByTestId('knowledge-organization-link-903')).not.toBeInTheDocument()
@@ -966,18 +908,13 @@ it.each([false, true])(
         { source_type: 'user' as const, user_id: 15, name: 'mail-prefix', display_name: ' 张羽 ' },
       ],
     }
-    render(
-      <KnowledgeGroupListPage
-        isAllMode
-        mobile={mobile}
-        groupId="shared"
-        groupName="Shared"
-        knowledgeBases={[]}
-        knowledgeBasesWithGroupInfo={[kb]}
-        isLoading={false}
-        onSelectKb={jest.fn()}
-      />
-    )
+    renderKnowledgeGroupListPage({
+      isAllMode: true,
+      mobile,
+      groupId: 'shared',
+      groupName: 'Shared',
+      knowledgeBasesWithGroupInfo: [kb],
+    })
     const row = screen.getByTestId('kb-row-951')
     expect(row).toHaveTextContent('Source group, mail-prefix, 张羽')
     expect(row).not.toHaveTextContent('张羽, 张羽')

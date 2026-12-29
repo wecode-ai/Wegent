@@ -67,11 +67,7 @@ jest.mock('@/features/knowledge/document/hooks/useRetrievalMethods', () => ({
   }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 describe('RetrievalSettingsSection', () => {
   test('keeps retriever selection enabled when embedding models are unavailable', () => {

@@ -36,6 +36,38 @@ fn image_turn_stores_the_selected_generation_size() {
 }
 
 #[test]
+fn video_turn_stores_the_selected_video_model_and_settings() {
+    let payload = ChatSendPayload::parse(&json!({
+        "team_id": 1,
+        "message": "Make a video",
+        "task_type": "video",
+        "force_override_bot_model": "Seedance-2.6",
+        "generate_params": {
+            "model": "Seedance-2.6",
+            "model_display_name": "Seedance 2.6",
+            "resolution": "720p",
+            "ratio": "adaptive",
+            "duration": 10,
+            "generation_mode_id": "omni_reference"
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        payload.user_result(payload.generation_options().as_ref(), None),
+        Some(json!({
+            "video_config": {
+                "model": "Seedance-2.6",
+                "model_display_name": "Seedance 2.6",
+                "resolution": "720p",
+                "ratio": "adaptive",
+                "duration": 10,
+                "generation_mode_id": "omni_reference"
+            }
+        }))
+    );
+}
+
+#[test]
 fn payload_requires_the_source_required_fields() {
     let missing_team = ChatSendPayload::parse(&json!({"message": "x"})).unwrap_err();
     assert!(missing_team.contains("team_id"), "{missing_team}");

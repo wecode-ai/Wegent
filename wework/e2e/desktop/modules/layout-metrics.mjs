@@ -49,3 +49,18 @@ export function waitForElementTop(
 ) {
   return waitForElementMetric(control, selector, 'top', predicate, description, timeoutMs)
 }
+
+export async function verifySplitFrame(control, frame) {
+  const rail = '[data-testid="workspace-rail-header"]'
+  const [header] = JSON.parse(await control.command('getElementMetrics', rail))
+  const [body] = JSON.parse(await control.command('getElementMetrics', frame))
+  assert.ok(
+    Math.abs(header.right - body.left) <= 1,
+    `The header and body divider must align at ${header.right}px, got ${body.left}px`
+  )
+  assert.equal(
+    await control.command('getComputedStyleValue', frame, { value: 'border-top-left-radius' }),
+    '0px',
+    'The divider must continue straight from the header into the workbench'
+  )
+}

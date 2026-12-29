@@ -182,7 +182,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         request: &mut ExecutionRequest,
     ) -> Result<(), String> {
-        self.refresh_stand_in_context_with_delivery(request, None)
+        self.refresh_stand_in_context_with_delivery(request, None, false)
             .map(|_| ())
     }
 
@@ -191,8 +191,13 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         resumed: bool,
         request: &mut ExecutionRequest,
+        inherit_local_grant: bool,
     ) -> Result<Option<Value>, String> {
-        self.refresh_stand_in_context_with_delivery(request, Some((local_task_id, resumed)))
+        self.refresh_stand_in_context_with_delivery(
+            request,
+            Some((local_task_id, resumed)),
+            inherit_local_grant,
+        )
     }
 
     pub(super) fn record_stand_in_delivered_policy(&self, local_task_id: &str, policy: &Value) {
@@ -207,6 +212,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         request: &mut ExecutionRequest,
         delivery: Option<(&str, bool)>,
+        inherit_local_grant: bool,
     ) -> Result<Option<Value>, String> {
         request.issue_review_responsibilities = None;
         request.extra.remove("standInDeliveryContext");
@@ -243,8 +249,8 @@ impl RuntimeWorkRpcHandler {
         let role_id = origin["standInId"].as_str().filter(|id| *id != "@primary");
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(|error| error.to_string())?;
-        let settings = store
-            .configured_personal_stand_in(user, &self.device_id)
+        let (settings, persisted) = store
+            .configured_personal_stand_in_snapshot(user, &self.device_id)
             .map_err(|error| error.to_string())?;
         let role = if let Some(id) = role_id {
             settings["roles"]
@@ -279,11 +285,19 @@ impl RuntimeWorkRpcHandler {
             .as_str()
             .or_else(|| settings["executionDeviceId"].as_str())
             .unwrap_or(&self.device_id);
-        if origin["type"] != "issue_dispatch" {
-            request.stand_in_command_approval =
-                crate::protocol::StandInTaskPermissions::from_role(role).command_approval;
-        }
         let runs_here = self.stand_in_device_runs_here(role_device);
+        if origin["type"] != "issue_dispatch" {
+            if inherit_local_grant && user == 0 {
+                request.stand_in_task_permissions =
+                    super::stand_in_role_grant::local_role_grant(role, persisted, runs_here);
+                request.stand_in_command_approval = request
+                    .stand_in_task_permissions
+                    .and_then(|grant| grant.command_approval);
+            } else {
+                request.stand_in_command_approval =
+                    crate::protocol::StandInTaskPermissions::from_role(role).command_approval;
+            }
+        }
         let memories = store
             .recall_stand_in_memories(
                 user,
@@ -919,7 +933,7 @@ mod tests {
             serde_json::from_value(json!({"origin":origin})).unwrap();
         let refresh = |request: &mut ExecutionRequest, resumed| {
             handler
-                .refresh_stand_in_context_for_turn("issue-chat", resumed, request)
+                .refresh_stand_in_context_for_turn("issue-chat", resumed, request, false)
                 .unwrap();
             request.issue_review_responsibilities.clone()
         };
@@ -1139,7 +1153,7 @@ mod tests {
 
         // First turn returns baseline fingerprint without redundant policy-update entry.
         let initial_policy = handler
-            .refresh_stand_in_context_for_turn(&task_id, false, &mut request)
+            .refresh_stand_in_context_for_turn(&task_id, false, &mut request, false)
             .unwrap()
             .expect("initial turn should return a policy fingerprint");
         assert!(
@@ -1151,7 +1165,7 @@ mod tests {
 
         // Unchanged resumed turn stays quiet.
         let unchanged_policy = handler
-            .refresh_stand_in_context_for_turn(&task_id, true, &mut request)
+            .refresh_stand_in_context_for_turn(&task_id, true, &mut request, false)
             .unwrap()
             .expect("resumed turn should return a policy fingerprint");
         assert!(
@@ -1168,7 +1182,7 @@ mod tests {
         request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(false);
 
         let updated_policy = handler
-            .refresh_stand_in_context_for_turn(&task_id, true, &mut request)
+            .refresh_stand_in_context_for_turn(&task_id, true, &mut request, false)
             .unwrap()
             .expect("updated resumed turn should return a policy fingerprint");
         let transport = crate::agents::turn_context_for_test(&request);
@@ -1181,7 +1195,7 @@ mod tests {
         // If the turn fails before starting (so delivered policy is not recorded),
         // the next retry must still deliver the inline policy update.
         handler
-            .refresh_stand_in_context_for_turn(&task_id, true, &mut request)
+            .refresh_stand_in_context_for_turn(&task_id, true, &mut request, false)
             .unwrap();
         let retried = crate::agents::turn_context_for_test(&request);
         assert!(
@@ -1195,7 +1209,7 @@ mod tests {
         // Once the turn actually starts and records delivery, a subsequent unchanged turn clears it.
         handler.record_stand_in_delivered_policy(&task_id, &updated_policy);
         handler
-            .refresh_stand_in_context_for_turn(&task_id, true, &mut request)
+            .refresh_stand_in_context_for_turn(&task_id, true, &mut request, false)
             .unwrap();
         assert!(
             crate::agents::turn_context_for_test(&request)["additionalContext"]

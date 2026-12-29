@@ -34,9 +34,26 @@ impl DecisionReply {
         Ok(())
     }
 
-    /// The server records the matching question and reply when it enqueues the
-    /// continuation. An ordinary signed comment has no delegation authority.
-    pub(super) fn require_plan(
+    // The transaction already verified the actor, device and signed comment turn.
+    // Never replace a blocking answer or advance the comment boundary on replay.
+    pub(super) fn admit_plan(
+        &self,
+        root: &mut Value,
+        root_id: i64,
+        status: &str,
+        batch: &str,
+        receipt: Option<&Value>,
+    ) -> Result<(), Error> {
+        if status != "active" || !root["pending_reply"].is_null() {
+            return Err(denied());
+        }
+        if receipt.is_none() && root.get("manager_answer").is_none() {
+            return self.claim(root, root_id, status);
+        }
+        self.require_plan(root, root_id, batch, receipt)
+    }
+
+    fn require_plan(
         &self,
         root: &Value,
         root_id: i64,
@@ -115,4 +132,44 @@ fn only_the_matching_answer_can_submit_once_and_replay_its_current_receipt() {
     reply.require_plan(&root, 9, "r1", Some(&receipt)).unwrap();
     root["last_batch"] = json!("r2");
     assert!(reply.require_plan(&root, 9, "r1", Some(&receipt)).is_err());
+}
+
+#[test]
+fn ordinary_comment_can_resume_once_without_displacing_a_question() {
+    let reply = DecisionReply {
+        execution: 793,
+        comment: 15,
+    };
+    let mut root = json!({"manager_reply_comment_id":12});
+    let submit = |root: &mut Value| reply.admit_plan(root, 9, "active", "qa", None);
+    assert!(
+        reply
+            .admit_plan(&mut root, 9, "completed", "qa", None)
+            .is_err()
+    );
+    let mut pending = json!({"pending_reply":{"question_id":13}});
+    assert!(submit(&mut pending).is_err());
+    let mut answered = json!({"manager_answer":{"execution_id":792,"comment_id":14}});
+    assert!(submit(&mut answered).is_err());
+    submit(&mut root).unwrap();
+    let mut receipt = json!({});
+    reply.hand_back(&mut root, &mut receipt);
+    root["last_batch"] = json!("qa");
+    reply
+        .admit_plan(&mut root, 9, "active", "qa", Some(&receipt))
+        .unwrap();
+    assert!(
+        reply
+            .admit_plan(&mut root, 9, "active", "duplicate", None)
+            .is_err()
+    );
+    let stale = DecisionReply {
+        execution: 791,
+        comment: 14,
+    };
+    assert!(
+        stale
+            .admit_plan(&mut root, 9, "active", "next", None)
+            .is_err()
+    );
 }

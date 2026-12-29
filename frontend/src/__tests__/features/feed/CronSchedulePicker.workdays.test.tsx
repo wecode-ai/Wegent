@@ -12,9 +12,7 @@ import type { SubscriptionOptionsSectionProps } from '@/features/feed/components
 import { subscriptionApis } from '@/apis/subscription'
 import type { MarketSubscriptionDetail } from '@/types/subscription'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/features/tasks/components/selector', () => ({
   RepositorySelector: () => null,

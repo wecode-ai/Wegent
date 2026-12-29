@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createRef, useImperativeHandle } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { expect, it, vi } from 'vitest'
 import { useIssueCommentAttachments } from './useIssueCommentAttachments'
 import type { CollaborationAttachment } from '../types'
 
@@ -21,8 +21,6 @@ function deferred<T>() {
   return { promise, resolve }
 }
 const current = createRef<ReturnType<typeof useIssueCommentAttachments>>()
-let root: Root
-let container: HTMLDivElement
 function Harness({
   upload,
   scope,
@@ -34,21 +32,12 @@ function Harness({
   useImperativeHandle(current, () => selection, [selection])
   return null
 }
-beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
-})
+const view = setupTestRoot()
 
 it('invalidates a pending upload when its draft selection is reset', async () => {
   const pending = deferred<CollaborationAttachment>()
   const upload = vi.fn(() => pending.promise)
-  await act(async () => root.render(<Harness upload={upload} />))
+  await act(async () => view.root.render(<Harness upload={upload} />))
   let operation: void | Promise<void> = undefined
   act(() => {
     operation = current.current!.handleFileSelect([file])
@@ -66,13 +55,13 @@ it('invalidates a pending upload when its draft selection is reset', async () =>
 it('does not continue uploading the rest of a batch after its owner unmounts', async () => {
   const pending = deferred<CollaborationAttachment>()
   const upload = vi.fn(() => pending.promise)
-  await act(async () => root.render(<Harness upload={upload} />))
+  await act(async () => view.root.render(<Harness upload={upload} />))
   let operation: void | Promise<void> = undefined
   act(() => {
     operation = current.current!.handleFileSelect([file, file])
   })
   expect(current.current!.uploadingFiles.size).toBe(2)
-  act(() => root.render(null))
+  act(() => view.root.render(null))
   await act(async () => {
     pending.resolve(attachment)
     await operation
@@ -83,12 +72,12 @@ it('does not continue uploading the rest of a batch after its owner unmounts', a
 it('does not attach an old issue response after switching to another draft scope', async () => {
   const pending = deferred<CollaborationAttachment>()
   const upload = vi.fn(() => pending.promise)
-  await act(async () => root.render(<Harness upload={upload} scope="issue-a" />))
+  await act(async () => view.root.render(<Harness upload={upload} scope="issue-a" />))
   let operation: void | Promise<void> = undefined
   act(() => {
     operation = current.current!.handleFileSelect([file])
   })
-  await act(async () => root.render(<Harness upload={upload} scope="issue-b" />))
+  await act(async () => view.root.render(<Harness upload={upload} scope="issue-b" />))
   expect(current.current!.uploadingFiles.size).toBe(0)
   await act(async () => {
     pending.resolve(attachment)
@@ -101,7 +90,7 @@ it('does not let a reset upload finish or clear a newer batch', async () => {
   const old = deferred<CollaborationAttachment>()
   const fresh = deferred<CollaborationAttachment>()
   const upload = vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise)
-  await act(async () => root.render(<Harness upload={upload} />))
+  await act(async () => view.root.render(<Harness upload={upload} />))
   let first: void | Promise<void> = undefined
   let second: void | Promise<void> = undefined
   act(() => {
@@ -128,9 +117,9 @@ it('does not let a reset upload finish or clear a newer batch', async () => {
 it('keeps files in the same scope while using updated upload callbacks for subsequent picks', async () => {
   const first = vi.fn(async () => attachment)
   const second = vi.fn(async () => ({ ...attachment, id: 'new' }))
-  await act(async () => root.render(<Harness upload={first} scope="issue" />))
+  await act(async () => view.root.render(<Harness upload={first} scope="issue" />))
   await act(async () => current.current!.handleFileSelect([file]))
-  await act(async () => root.render(<Harness upload={second} scope="issue" />))
+  await act(async () => view.root.render(<Harness upload={second} scope="issue" />))
   expect(current.current!.attachments.map(item => item.id)).toEqual(['old'])
   await act(async () => current.current!.handleFileSelect([file]))
   expect(first).toHaveBeenCalledOnce()
@@ -144,13 +133,13 @@ it('does not publish text metadata that finishes after switching scopes', async 
   const read = vi.fn(() => text.promise)
   Object.defineProperty(textFile, 'text', { value: read })
   const upload = vi.fn(async () => attachment)
-  await act(async () => root.render(<Harness upload={upload} scope="first" />))
+  await act(async () => view.root.render(<Harness upload={upload} scope="first" />))
   let operation: void | Promise<void> = undefined
   await act(async () => {
     operation = current.current!.handleFileSelect([textFile])
   })
   expect(read).toHaveBeenCalledOnce()
-  await act(async () => root.render(<Harness upload={upload} scope="next" />))
+  await act(async () => view.root.render(<Harness upload={upload} scope="next" />))
   await act(async () => {
     text.resolve('private content')
     await operation

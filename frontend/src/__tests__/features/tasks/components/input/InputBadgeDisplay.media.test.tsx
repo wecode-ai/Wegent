@@ -7,11 +7,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { AttachmentPreviewInline } from '@/features/tasks/components/input/InputBadgeDisplay'
 import type { Attachment } from '@/types/api'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 const videoAttachment: Attachment = {
   id: 42,

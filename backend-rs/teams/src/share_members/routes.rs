@@ -1,0 +1,198 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+
+member_routes!(
+    Team,
+    team_0,
+    "/api/share/team/:resource_id/members",
+    "/api/share/team/:resource_id/members/:member_id"
+);
+member_routes!(
+    Team,
+    team_1,
+    "/api/share/teaM/:resource_id/members",
+    "/api/share/teaM/:resource_id/members/:member_id"
+);
+member_routes!(
+    Team,
+    team_2,
+    "/api/share/teAm/:resource_id/members",
+    "/api/share/teAm/:resource_id/members/:member_id"
+);
+member_routes!(
+    Team,
+    team_3,
+    "/api/share/teAM/:resource_id/members",
+    "/api/share/teAM/:resource_id/members/:member_id"
+);
+member_routes!(
+    Team,
+    team_4,
+    "/api/share/tEam/:resource_id/members",
+    "/api/share/tEam/:resource_id/members/:member_id"
+);
+member_routes!(
+    Team,
+    team_5,
+    "/api/share/tEaM/:resource_id/members",
+    "/api/share/tEaM/:resource_id/members/:member_id"
+);
+member_routes!(
+    Team,
+    team_6,
+    "/api/share/tEAm/:resource_id/members",
+    "/api/share/tEAm/:resource_id/members/:member_id"
+);
+member_routes!(
+    Team,
+    team_7,
+    "/api/share/tEAM/:resource_id/members",
+    "/api/share/tEAM/:resource_id/members/:member_id"
+);
+member_routes!(
+    Team,
+    team_8,
+    "/api/share/Team/:resource_id/members",
+    "/api/share/Team/:resource_id/members/:member_id"
+);
+member_routes!(
+    Team,
+    team_9,
+    "/api/share/TeaM/:resource_id/members",
+    "/api/share/TeaM/:resource_id/members/:member_id"
+);
+member_routes!(
+    Team,
+    team_10,
+    "/api/share/TeAm/:resource_id/members",
+    "/api/share/TeAm/:resource_id/members/:member_id"
+);
+member_routes!(
+    Team,
+    team_11,
+    "/api/share/TeAM/:resource_id/members",
+    "/api/share/TeAM/:resource_id/members/:member_id"
+);
+member_routes!(
+    Team,
+    team_12,
+    "/api/share/TEam/:resource_id/members",
+    "/api/share/TEam/:resource_id/members/:member_id"
+);
+member_routes!(
+    Team,
+    team_13,
+    "/api/share/TEaM/:resource_id/members",
+    "/api/share/TEaM/:resource_id/members/:member_id"
+);
+member_routes!(
+    Team,
+    team_14,
+    "/api/share/TEAm/:resource_id/members",
+    "/api/share/TEAm/:resource_id/members/:member_id"
+);
+member_routes!(
+    Team,
+    team_15,
+    "/api/share/TEAM/:resource_id/members",
+    "/api/share/TEAM/:resource_id/members/:member_id"
+);
+member_routes!(
+    Task,
+    task_0,
+    "/api/share/task/:resource_id/members",
+    "/api/share/task/:resource_id/members/:member_id"
+);
+member_routes!(
+    Task,
+    task_1,
+    "/api/share/tasK/:resource_id/members",
+    "/api/share/tasK/:resource_id/members/:member_id"
+);
+member_routes!(
+    Task,
+    task_2,
+    "/api/share/taSk/:resource_id/members",
+    "/api/share/taSk/:resource_id/members/:member_id"
+);
+member_routes!(
+    Task,
+    task_3,
+    "/api/share/taSK/:resource_id/members",
+    "/api/share/taSK/:resource_id/members/:member_id"
+);
+member_routes!(
+    Task,
+    task_4,
+    "/api/share/tAsk/:resource_id/members",
+    "/api/share/tAsk/:resource_id/members/:member_id"
+);
+member_routes!(
+    Task,
+    task_5,
+    "/api/share/tAsK/:resource_id/members",
+    "/api/share/tAsK/:resource_id/members/:member_id"
+);
+member_routes!(
+    Task,
+    task_6,
+    "/api/share/tASk/:resource_id/members",
+    "/api/share/tASk/:resource_id/members/:member_id"
+);
+member_routes!(
+    Task,
+    task_7,
+    "/api/share/tASK/:resource_id/members",
+    "/api/share/tASK/:resource_id/members/:member_id"
+);
+member_routes!(
+    Task,
+    task_8,
+    "/api/share/Task/:resource_id/members",
+    "/api/share/Task/:resource_id/members/:member_id"
+);
+member_routes!(
+    Task,
+    task_9,
+    "/api/share/TasK/:resource_id/members",
+    "/api/share/TasK/:resource_id/members/:member_id"
+);
+member_routes!(
+    Task,
+    task_10,
+    "/api/share/TaSk/:resource_id/members",
+    "/api/share/TaSk/:resource_id/members/:member_id"
+);
+member_routes!(
+    Task,
+    task_11,
+    "/api/share/TaSK/:resource_id/members",
+    "/api/share/TaSK/:resource_id/members/:member_id"
+);
+member_routes!(
+    Task,
+    task_12,
+    "/api/share/TAsk/:resource_id/members",
+    "/api/share/TAsk/:resource_id/members/:member_id"
+);
+member_routes!(
+    Task,
+    task_13,
+    "/api/share/TAsK/:resource_id/members",
+    "/api/share/TAsK/:resource_id/members/:member_id"
+);
+member_routes!(
+    Task,
+    task_14,
+    "/api/share/TASk/:resource_id/members",
+    "/api/share/TASk/:resource_id/members/:member_id"
+);
+member_routes!(
+    Task,
+    task_15,
+    "/api/share/TASK/:resource_id/members",
+    "/api/share/TASK/:resource_id/members/:member_id"
+);

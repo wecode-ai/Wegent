@@ -132,11 +132,7 @@ jest.mock('@/features/inbox', () => ({
   }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/features/layout/MobileSidebar', () => ({
   __esModule: true,

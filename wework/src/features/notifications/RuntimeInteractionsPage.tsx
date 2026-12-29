@@ -1,12 +1,16 @@
 import { usePortalTarget } from '@/components/topnav/workspaceTabPortalOwnership'
 import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBoundary'
 import { DesktopWorkbenchSplitLayout } from '@/components/layout/DesktopWorkbenchSplitLayout'
+import { WorkspaceSidebarAccount } from '@/components/layout/SidebarTools'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { cn } from '@/lib/utils'
 import { DesktopViewNavigation } from '@/components/layout/DesktopViewNavigation'
 import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimitives'
+import { SidebarSearchButton } from '@/components/layout/SidebarSearchButton'
+import { WorkbenchSearchDialog } from '@/components/layout/WorkbenchSearchDialog'
+import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import {
   WorkbenchMainHeaderPortal,
   WORKBENCH_MAIN_HEADER_PORTAL_ID,
@@ -24,14 +28,17 @@ import {
   CollapsibleRoot,
   CollapsibleTrigger,
 } from '@wegent/collaboration/controls/Collapsible'
-import { SegmentedControl } from '@wegent/collaboration/controls/SegmentedControl'
+import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
 import { ListPagination } from '@wegent/collaboration/controls/ListPagination'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   ArrowLeft,
+  Inbox,
   ArrowUpRight,
   Bot,
+  CircleCheck,
+  CircleMinus,
   Folder,
   MessageCircle,
   MessagesSquare,
@@ -96,6 +103,44 @@ function ReplyDestinationButton() {
   )
 }
 
+function InteractionSource({ row }: { row: PendingWorkRow }) {
+  const { t } = useTranslation('common')
+  const title =
+    row.title && row.title !== row.question ? row.title : t(`interactions.sources.${row.source}`)
+  return (
+    <>
+      <span className="shrink-0 text-text-secondary">{sourceIcons[row.source]}</span>
+      <Tooltip label={title} onlyWhenTruncated="not-full">
+        <span className="min-w-0 truncate">{title}</span>
+      </Tooltip>
+    </>
+  )
+}
+
+function PendingSearchDialog({ onClose }: { onClose: () => void }) {
+  const { searchRuntimeWork } = useWorkbenchPaneContext()
+  return (
+    <WorkbenchSearchDialog
+      open
+      onClose={onClose}
+      onSearchRuntimeWork={searchRuntimeWork}
+      onOpenRuntimeTask={address => {
+        openWeworkScheme(weworkTaskScheme(address))
+      }}
+    />
+  )
+}
+
+function PendingSearchAction() {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <SidebarSearchButton testId="pending-search-button" onClick={() => setOpen(true)} />
+      {open && <PendingSearchDialog onClose={() => setOpen(false)} />}
+    </>
+  )
+}
+
 export function RuntimeInteractionsPage({
   selectedId,
   backdropId,
@@ -108,12 +153,12 @@ export function RuntimeInteractionsPage({
   const interactions = useRuntimeInteractions()
   const projectIssues = interactions?.projectIssues
   const pendingQueue = usePendingWorkRows(interactions)
+  const { archived, unsent, entries: handled } = useHandledWork(interactions, pendingQueue.byId)
   const { t } = useTranslation('common')
   const { originId, returnName, returnToWork, focusedWindow } = usePendingReturn(active, backdropId)
   const discussion = useQuestionDiscussion()
-  const desktop = useIsDesktop()
+  const twoPanes = useIsDesktop()
   const unified = useUnifiedWorkspace() && !focusedWindow
-  const twoPanes = unified || desktop
   const headerTarget = usePortalTarget(unified ? WORKBENCH_MAIN_HEADER_PORTAL_ID : null, false)
   const owner = useId()
   const list = useRef<HTMLElement>(null)
@@ -130,6 +175,7 @@ export function RuntimeInteractionsPage({
     twoPanes,
     interactions,
     queue: pendingQueue,
+    hasHandledWork: handled.length > 0,
     originId,
     onComplete: returnToWork,
   })
@@ -162,7 +208,6 @@ export function RuntimeInteractionsPage({
     selector:
       'button[aria-pressed="true"], :scope:not(:has(button[aria-pressed="true"])) [data-testid="interactions-current"]',
   })
-  const { archived, unsent, entries: handled } = useHandledWork(interactions, pendingQueue.byId)
   const [requestedPage, setRequestedPage] = useState(0)
   const pages = Math.ceil(handled.length / INTERACTION_HISTORY_LIMIT)
   const historyPage = Math.max(0, Math.min(requestedPage, pages - 1))
@@ -262,6 +307,7 @@ export function RuntimeInteractionsPage({
   const overlay = Boolean(
     active &&
     backdropId &&
+    twoPanes &&
     unified &&
     !sidebarCollapsed &&
     row &&
@@ -328,6 +374,8 @@ export function RuntimeInteractionsPage({
         : handledLabel
   const emptyLabel = t(history ? 'interactions.history_empty' : 'interactions.empty')
   const listLoading = !history && loading
+  const canDismissAll = !history && rows.length > 0
+  const dismissDisabled = dismissing || interactions.busy.size > 0
   const refresh = (
     <ControlButton
       variant="ghost"
@@ -336,7 +384,7 @@ export function RuntimeInteractionsPage({
       disabled={loading}
       aria-label={t('notifications.refresh')}
       onClick={() => void interactions.refresh()}
-      className="shrink-0 text-text-secondary"
+      className="size-7 shrink-0 text-text-secondary"
     >
       <RefreshCw aria-hidden="true" className={cn('h-4 w-4', loading && 'animate-spin')} />
     </ControlButton>
@@ -369,7 +417,7 @@ export function RuntimeInteractionsPage({
       item={actionItem}
       target={replyTarget}
       contextButton={contextButton}
-      standalone={overlay || (privateReply && !showContext)}
+      presentation={overlay ? 'popover' : privateReply && !showContext ? 'standalone' : 'inline'}
       discuss={!portalHeader && discuss}
       approval={approval}
       originalUrl={originalUrl(row)}
@@ -380,6 +428,78 @@ export function RuntimeInteractionsPage({
       onDismiss={dismissRow}
     />
   )
+  const filters = (
+    <div
+      className={cn(
+        'flex items-center gap-1 border-b border-border [container-type:inline-size]',
+        unified ? 'ml-2 min-w-0 flex-1' : 'mx-3 my-2 shrink-0'
+      )}
+    >
+      <TabsRoot
+        value={history ? 'history' : 'pending'}
+        onValueChange={value => {
+          if (!value) return
+          setRequestedPage(0)
+          setHistory(value === 'history')
+          setContextRowId(null)
+          setDiscussionId(null)
+        }}
+        render={<div className="contents" />}
+      >
+        <TabsList
+          aria-label={t('interactions.title')}
+          className="min-w-0 flex-1 gap-3 border-0 [@container(width<270px)]:gap-1"
+        >
+          {(
+            [
+              ['pending', Inbox, t('interactions.pending'), pendingQueue.rows.length],
+              ['history', CircleCheck, handledLabel, handled.length],
+            ] as const
+          ).map(([value, Icon, label, count]) => {
+            const current = history === (value === 'history')
+            return (
+              <TabsTab
+                key={value}
+                value={value}
+                data-testid={current ? 'interactions-current' : 'interactions-history'}
+                className={cn(
+                  '-mb-px flex min-w-0 shrink items-center gap-2 px-0 text-base',
+                  unified && 'md:min-h-8'
+                )}
+              >
+                <Icon
+                  className="size-4 shrink-0 [@container(width<270px)]:hidden"
+                  aria-hidden="true"
+                />
+                <span className="truncate">{label}</span>
+                <span
+                  className="text-xs font-normal tabular-nums text-text-secondary"
+                  data-testid={current ? 'interactions-' + value + '-count' : undefined}
+                >
+                  {count}
+                </span>
+              </TabsTab>
+            )
+          })}
+        </TabsList>
+      </TabsRoot>
+      {unified
+        ? refresh
+        : canDismissAll && (
+            <ControlButton
+              variant="ghost"
+              type="button"
+              data-testid="interactions-dismiss-all"
+              disabled={dismissDisabled}
+              size="sm"
+              className="shrink-0 px-1 text-xs font-normal text-text-secondary"
+              onClick={() => void dismissRows(rows)}
+            >
+              {t('interactions.dismiss_all')}
+            </ControlButton>
+          )}
+    </div>
+  )
   return (
     <main
       data-testid="runtime-interactions-page"
@@ -388,6 +508,13 @@ export function RuntimeInteractionsPage({
         twoPanes ? 'bg-transparent' : 'bg-background'
       )}
     >
+      {!overlay && active && unified && history && (
+        <WorkbenchMainHeaderPortal>
+          <h2 className="electron-titlebar-drag-region flex h-full min-w-0 flex-1 items-center px-3 text-base font-medium">
+            {handledLabel}
+          </h2>
+        </WorkbenchMainHeaderPortal>
+      )}
       {portalHeader && row && (
         <WorkbenchMainHeaderPortal>
           <div className="flex h-full min-w-0 flex-auto items-center gap-2 pl-3">
@@ -404,15 +531,10 @@ export function RuntimeInteractionsPage({
           </div>
         </WorkbenchMainHeaderPortal>
       )}
-      {dismissFailed && (
-        <p role="alert" className="shrink-0 px-3 py-2 text-sm text-status-error">
-          {t('interactions.dismiss_failed')}
-        </p>
-      )}
       <DesktopWorkbenchSplitLayout
         overlay={overlay}
         wide={twoPanes}
-        showCollapsedControls={!unified}
+        unified={unified}
         active={active}
         className={cn('flex min-h-0 min-w-0 flex-1', twoPanes && 'relative overflow-hidden')}
         sidebarTestId="interactions-sidebar-frame"
@@ -431,106 +553,58 @@ export function RuntimeInteractionsPage({
           )}
         >
           {unified ? (
-            <>
-              <header className="absolute right-2 top-0 z-10 flex h-8 items-center">
-                <h1 className="sr-only">{t('interactions.title')}</h1>
-                {refresh}
-              </header>
+            <div className="shrink-0 px-1">
+              <h1 className="sr-only">{t('interactions.title')}</h1>
               <DesktopViewNavigation
                 view="pending"
-                action={
-                  returnName && (
-                    <div className="min-w-0 flex-1 pr-10">
-                      <DesktopSidebarNavItem
-                        icon={ArrowLeft}
-                        testId="interactions-return"
-                        label={t('interactions.return_to', { name: returnName })}
-                        onClick={returnToWork}
-                      />
-                    </div>
+                action={filters}
+                searchAction={active && <PendingSearchAction />}
+                menuActions={close =>
+                  canDismissAll && (
+                    <DesktopSidebarNavItem
+                      icon={CircleMinus}
+                      testId="interactions-dismiss-all"
+                      label={t('interactions.dismiss_all')}
+                      disabled={dismissDisabled}
+                      onClick={() => {
+                        close()
+                        void dismissRows(rows)
+                      }}
+                    />
                   )
                 }
               />
-            </>
+            </div>
           ) : (
             <header className="flex shrink-0 items-center justify-between gap-3 pb-2 pl-5 pr-3 pt-3">
               <h1 className="text-heading-sm font-medium">{t('interactions.title')}</h1>
               {refresh}
             </header>
           )}
-          <div className="flex shrink-0 items-center gap-2 px-3 pb-2 [container-type:inline-size]">
-            <SegmentedControl
-              label={t('interactions.title')}
-              className="min-w-0 flex-1 md:w-auto"
-              value={history ? 'history' : 'pending'}
-              options={[
-                {
-                  value: 'pending',
-                  label: (
-                    <>
-                      {t('interactions.pending')}
-                      <span
-                        className="ml-1.5 text-xs tabular-nums text-text-secondary"
-                        data-testid={!history ? 'interactions-pending-count' : undefined}
-                      >
-                        {pendingQueue.rows.length}
-                      </span>
-                    </>
-                  ),
-                  testId: history ? 'interactions-history' : 'interactions-current',
-                },
-                {
-                  value: 'history',
-                  label: (
-                    <>
-                      {handledLabel}
-                      <span
-                        className="ml-1.5 text-xs tabular-nums text-text-secondary"
-                        data-testid={history ? 'interactions-history-count' : undefined}
-                      >
-                        {handled.length}
-                      </span>
-                    </>
-                  ),
-                  testId: history ? 'interactions-current' : 'interactions-history',
-                },
-              ]}
-              onChange={value => {
-                setRequestedPage(0)
-                setHistory(value === 'history')
-                setContextRowId(null)
-                setDiscussionId(null)
-              }}
-            />
-            <ControlButton
-              variant="ghost"
-              type="button"
-              data-testid="interactions-dismiss-all"
-              disabled={history || dismissing || !rows.length || interactions.busy.size > 0}
-              size="sm"
-              className={cn(
-                'shrink-0 px-1 text-xs font-normal text-text-secondary [@container_(max-width:239px)]:px-0',
-                (history || !rows.length) && 'invisible'
-              )}
-              onClick={() => void dismissRows(rows)}
-            >
-              {t('interactions.dismiss_all')}
-            </ControlButton>
-          </div>
+          {!unified && filters}
           <div
             key={history ? historyPage : 'pending'}
-            className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3"
+            className={cn(
+              'min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 pb-3 pt-2',
+              unified && 'md:pt-1'
+            )}
           >
+            {dismissFailed && (
+              <p role="alert" className="px-3 py-2 text-sm text-status-error">
+                {t('interactions.dismiss_failed')}
+              </p>
+            )}
             {rowGroups.map(({ source, entries }) => {
               if (!entries.length) return null
               return (
                 <div
                   role="group"
+                  className="mb-6 last:mb-0"
                   key={source}
                   data-testid={`interaction-source-group-${source}`}
                   aria-label={t(`interactions.sources.${source}`)}
                 >
-                  <h2 className="flex items-center gap-1.5 px-3 pb-1 pt-3 text-xs font-normal text-text-secondary">
+                  <h2 className="sidebar-section-heading gap-2">
                     {sourceIcons[source]}
                     {t(`interactions.sources.${source}`)}
                     <span data-testid={`interaction-source-count-${source}`}>{entries.length}</span>
@@ -562,7 +636,7 @@ export function RuntimeInteractionsPage({
                 </div>
               )
             })}
-            {!rows.length && (!unified || listLoading || selected) && (
+            {!rows.length && (!twoPanes || !unified || listLoading || selected) && (
               <p
                 data-testid={listLoading ? 'interactions-loading' : 'interactions-empty'}
                 className="px-3 py-8 text-sm text-text-secondary"
@@ -617,6 +691,7 @@ export function RuntimeInteractionsPage({
               />
             </div>
           )}
+          {unified && <WorkspaceSidebarAccount />}
         </section>
         <section
           data-interaction-overlay={overlay || undefined}
@@ -655,7 +730,10 @@ export function RuntimeInteractionsPage({
               type="button"
               data-testid="interaction-return-to-workspace"
               aria-label={t('interactions.return_to', { name: returnName })}
-              className="absolute inset-0 cursor-default bg-black/[0.03]"
+              className={cn(
+                'absolute inset-0 cursor-default',
+                closedId !== rowId && 'bg-background/35 backdrop-blur-[1px]'
+              )}
               onClick={returnToWork}
             />
           )}
@@ -664,6 +742,7 @@ export function RuntimeInteractionsPage({
               key={overlay ? row.id : undefined}
               enabled={overlay}
               anchorId={anchorId}
+              heading={<InteractionSource row={row} />}
               label={row.question || row.title}
               closed={closedId === row.id}
               onClose={() => page.closePreview(row.id)}
@@ -680,18 +759,19 @@ export function RuntimeInteractionsPage({
                     key={row.id}
                     data-testid="interaction-history-summary"
                     className={cn(
-                      'interaction-issue-actions min-h-0 overflow-y-auto',
-                      showContext
-                        ? 'max-h-[50%] shrink-0 border-b border-border py-4'
-                        : 'interaction-focus-panel flex-1'
+                      'min-h-0 overflow-y-auto overscroll-contain',
+                      overlay ? 'p-4' : 'interaction-issue-actions',
+                      showContext && 'max-h-[50%] shrink-0 border-b border-border py-4',
+                      !showContext && !overlay && 'interaction-focus-panel flex-1'
                     )}
                   >
                     <div
                       className={cn(
                         'desktop-issue-column w-full',
-                        showContext
-                          ? 'mx-auto'
-                          : 'rounded-2xl border border-border bg-background p-4 shadow-sm'
+                        showContext && 'mx-auto',
+                        !showContext &&
+                          !overlay &&
+                          'rounded-2xl border border-border bg-background p-4 shadow-sm'
                       )}
                     >
                       <h2
@@ -700,7 +780,12 @@ export function RuntimeInteractionsPage({
                         }}
                         tabIndex={0}
                         data-testid="interaction-question-heading"
-                        className="max-h-[22vh] overflow-y-auto overscroll-contain whitespace-pre-wrap text-heading-md font-medium leading-relaxed outline-none [overflow-wrap:anywhere] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+                        className={cn(
+                          'whitespace-pre-wrap outline-none [overflow-wrap:anywhere] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
+                          overlay
+                            ? 'text-lg font-normal leading-relaxed'
+                            : 'max-h-[22vh] overflow-y-auto overscroll-contain text-heading-md font-medium leading-relaxed'
+                        )}
                       >
                         {row.question || row.title}
                       </h2>
@@ -714,16 +799,11 @@ export function RuntimeInteractionsPage({
                           }
                         />
                         <span className="shrink-0 tabular-nums">{detailTime}</span>
-                        <span className="flex min-w-0 flex-1 basis-24 items-center gap-1.5 border-l border-border pl-3">
-                          <span className="shrink-0">{sourceIcons[row.source]}</span>
-                          <Tooltip label={row.title} onlyWhenTruncated="not-full">
-                            <span className="truncate">
-                              {row.title && row.title !== row.question
-                                ? row.title
-                                : t(`interactions.sources.${row.source}`)}
-                            </span>
-                          </Tooltip>
-                        </span>
+                        {!overlay && (
+                          <span className="flex min-w-0 flex-1 basis-24 items-center gap-1.5 border-l border-border pl-3">
+                            <InteractionSource row={row} />
+                          </span>
+                        )}
                         {contextButton}
                         {openOriginal}
                       </div>
@@ -880,9 +960,22 @@ export function RuntimeInteractionsPage({
             </InteractionPopover>
           ) : (
             <div
-              data-testid={unified && !listLoading && !selected ? 'interactions-empty' : undefined}
-              className="flex flex-1 items-center justify-center text-sm text-text-secondary"
+              data-testid={
+                twoPanes && unified && !listLoading && !selected ? 'interactions-empty' : undefined
+              }
+              className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-text-secondary"
             >
+              {!selected &&
+                !listLoading &&
+                (history ? (
+                  <CircleCheck
+                    className="size-8 text-text-muted"
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Inbox className="size-8 text-text-muted" strokeWidth={1.5} aria-hidden="true" />
+                ))}
               {selected
                 ? t('interactions.expired')
                 : listLoading

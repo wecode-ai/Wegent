@@ -1,6 +1,7 @@
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { maintainBundledPluginMarketplace } from '@/desktop/localExecutor'
 import { isElectronRuntime } from '@/lib/runtime-environment'
+import { preloadWorkspaceViews } from '@/features/workspace-tabs/workspaceViewModules'
 import {
   recordIdleTaskUserActivity,
   scheduleIdleTask,
@@ -16,6 +17,7 @@ export function createWorkbenchIdleMaintenance() {
   const owner = ++windowOwner
   let ready: boolean | undefined
   let disposed = false
+  let cancelPreload: (() => void) | undefined
   const cancelBundledMarketplace = scheduleIdleTask(
     'plugins.initialize-bundled-marketplace',
     maintainBundledPluginMarketplace
@@ -29,6 +31,8 @@ export function createWorkbenchIdleMaintenance() {
     if (!disposed && owner === windowOwner && ready) recordIdleTaskUserActivity()
   }
   const stopActivity = () => {
+    cancelPreload?.()
+    cancelPreload = undefined
     for (const event of USER_ACTIVITY_EVENTS)
       window.removeEventListener(event, recordActivity, true)
     if (owner === windowOwner) stopIdleTaskScheduler()
@@ -44,6 +48,7 @@ export function createWorkbenchIdleMaintenance() {
       for (const event of USER_ACTIVITY_EVENTS)
         window.addEventListener(event, recordActivity, { passive: true, capture: true })
       startIdleTaskScheduler()
+      cancelPreload = preloadWorkspaceViews()
     },
     dispose() {
       if (disposed) return

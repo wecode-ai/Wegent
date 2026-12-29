@@ -101,14 +101,19 @@ pub fn with_codex_bundled_catalog(script: &str) -> String {
 
 /// Install a shell fixture that supports the native model catalog command.
 pub fn write_codex_fixture(path: &std::path::Path, script: &str) {
+    install_codex_script(path, script);
+    #[cfg(target_os = "macos")]
+    verify_codex_fixture_catalog(path);
+}
+
+/// Write a Codex test binary without launching it during setup.
+pub fn install_codex_script(path: &std::path::Path, script: &str) {
     std::fs::write(path, with_codex_bundled_catalog(script)).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    #[cfg(target_os = "macos")]
-    verify_codex_fixture_catalog(path);
 }
 
 /// Keep macOS first-launch validation of the generated script outside the RPC deadline.

@@ -1,3 +1,4 @@
+import { standInTab } from './collaboration-sidebar-navigation.mjs'
 import assert from 'node:assert/strict'
 import {
   openDirectProjectCreation,
@@ -375,7 +376,7 @@ async function verifyGroupConfigurationDraft(control, scoped, workspace, agents)
   await revealCollaborationSidebarElement(control, home)
   await control.command('click', home)
   await control.command('waitFor', scoped(testId('personal-home')), { visible: true })
-  await control.command('click', scoped(testId('personal-home-tab-stand-in')))
+  await control.command('click', standInTab)
   await control.command('waitFor', scoped(testId('right-workspace-chat-composer-shell')), {
     visible: true,
   })

@@ -1,3 +1,4 @@
+import { deferred } from '@/test/deferred'
 import { sdkSelectValue } from '../../../../../packages/collaboration/src/test/selectControl'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
@@ -12,16 +13,6 @@ import type {
   WorkspaceAutomationInput,
   WorkspaceAutomationRule,
 } from '@wegent/collaboration'
-
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (reason: Error) => void
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise
-    reject = rejectPromise
-  })
-  return { promise, resolve, reject }
-}
 
 const project = {
   id: 'project-1',

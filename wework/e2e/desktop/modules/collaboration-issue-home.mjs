@@ -16,12 +16,12 @@ export async function verifyCollaborationIssueHome(
       members: [{ kind: 'human', id: String(owner.id) }],
     }),
   })
-  const projectRow = inCollaborationSidebar(
-    `[data-testid="collaboration-workspace-project-${project.id}"]`
+  const projectButton = `[data-testid="collaboration-workspace-project-${project.id}"]`
+  const projectRow = scoped(inCollaborationSidebar(projectButton))
+  const row = scoped(
+    inCollaborationSidebar(`.collaboration-workspace-project-row:has(> ${projectButton})`)
   )
-  const projectMenu = inCollaborationSidebar(
-    `[data-testid="collaboration-project-menu-${project.id}"]`
-  )
+  const projectMenu = `${row} [data-testid="collaboration-project-menu-${project.id}"]`
   const input = scoped(
     '[data-testid="collaboration-issue-workspace"] [data-testid="collaboration-home-issue-content"]'
   )
@@ -63,19 +63,15 @@ export async function verifyCollaborationIssueHome(
     0,
     'Project conversations must not add a trailing sidebar action'
   )
+  const metrics = JSON.parse(await control.command('getElementMetrics', `${row}, ${projectMenu}`))
+  assert.equal(metrics.length, 2, 'Measure the hovered project row and its own trailing action')
+  const [projectBounds, menuBounds] = metrics
+  assert.equal(menuBounds.height, 28, 'Keep the project menu at the compact action size')
+  assert.equal(projectBounds.height, 32, 'Projects must occupy one desktop sidebar row')
   assert.equal(
-    await control.command('getComputedStyleValue', projectMenu, { value: 'height' }),
-    '28px'
-  )
-  const rowHeight = await control.command(
-    'getComputedStyleValue',
-    '.collaboration-workspace-project-row',
-    { value: 'height' }
-  )
-  assert.equal(
-    rowHeight,
-    '30px',
-    'The trailing action must not add a second line to the project row'
+    menuBounds.top - projectBounds.top,
+    projectBounds.bottom - menuBounds.bottom,
+    'Center the trailing action on the same line as the project'
   )
 
   await openComposer()

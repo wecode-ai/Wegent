@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { deferred } from '@/test/deferred'
 import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
@@ -37,14 +38,6 @@ const mockTranslate = (key: string, params?: Record<string, string | number>) =>
     (acc, [name, value]) => acc.replace(`{{${name}}}`, String(value)),
     template
   )
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(resolvePromise => {
-    resolve = resolvePromise
-  })
-  return { promise, resolve }
 }
 
 jest.mock('@/apis/wiki', () => ({

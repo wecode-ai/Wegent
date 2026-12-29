@@ -129,7 +129,7 @@ export function createDesktopScenario({
       await control.command('click', '[data-testid="stand-in-primary-connections-open"]')
       await openConnectionTypePicker(control)
       await control.command('waitFor', '[data-testid="stand-in-time-connections"]', {
-        text: '日历',
+        text: '日程',
       })
       assert.equal(
         await control.command('getElementCount', '[data-testid="stand-in-connections-empty"]'),
