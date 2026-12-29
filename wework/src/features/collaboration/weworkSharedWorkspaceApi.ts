@@ -842,6 +842,9 @@ export function createWeworkWorkspaceRuntimePort(
     unbindTask(issueId, task) {
       return deliveryApi.unbindTask(issueId, toRuntimeTaskAddress(task))
     },
+    verifyCloudSelection(task) {
+      return deliveryApi.verifyCloudSelection(toRuntimeTaskAddress(task))
+    },
     unbindCloudContext(task, issue) {
       const address = toRuntimeTaskAddress(task)
       return issue

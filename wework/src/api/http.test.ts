@@ -10,7 +10,10 @@ import {
   publishProjectSpaceTaskBindingChanged,
   unlinkProjectTaskContext,
 } from '@/features/todo/projectSpaceSelection'
-import { clearTaskProjectSelection } from '@/features/todo/projectTaskSelectionState'
+import {
+  clearTaskProjectSelection,
+  setProjectSelectionOwner,
+} from '@/features/todo/projectTaskSelectionState'
 import { createLocalDeliveryApi } from './local/localDelivery'
 import { createDeliveryApi } from './deliveries'
 import { createProjectAutomationApi } from './projectAutomations'
@@ -232,6 +235,47 @@ describe('createHttpClient', () => {
       }
     }
   )
+
+  test('a credential change during DELETE or verification never replays or consumes another session’s unlink', async () => {
+    const task = { deviceId: 'device', taskId: 'interrupted' }
+    const project = { projectStore: 'backend', projectId: '42' } as const
+    let account = 'first'
+    const api = createDeliveryApi(createHttpClient({ baseUrl: '/api', getToken: () => account }))
+    const deletion = Promise.withResolvers<Response>()
+    const verification = Promise.withResolvers<Response>()
+    fetchMock
+      .mockReturnValueOnce(deletion.promise)
+      .mockReturnValueOnce(verification.promise)
+      .mockResolvedValueOnce(Response.json({ current: null }))
+    setProjectSelectionOwner(account)
+    try {
+      const removal = unlinkProjectTaskContext(api, task, project, 'A')
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+      account = 'second'
+      deletion.resolve(Response.json({ current: { cloud_project_id: 'old' } }))
+      await expect(removal).rejects.toThrow('Missing cloud unlink receipt')
+      setProjectSelectionOwner(account)
+      expect(needsCloudUnlinkVerification(task)).toBe(false)
+      account = 'first'
+      setProjectSelectionOwner(account)
+      expect(needsCloudUnlinkVerification(task)).toBe(true)
+      const first = verifyCloudUnlink(task, api)
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+      setProjectSelectionOwner('second')
+      setProjectSelectionOwner(account)
+      verification.resolve(Response.json({ current: { cloud_project_id: 'old' } }))
+      await first
+      expect(needsCloudUnlinkVerification(task)).toBe(true)
+      expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
+      await verifyCloudUnlink(task, api)
+      expect(needsCloudUnlinkVerification(task)).toBe(false)
+      expect(fetchMock.mock.calls.map(call => call[1].method)).toEqual(['DELETE', 'GET', 'GET'])
+      expect(fetchMock.mock.calls[2][0]).toContain('/runtime-tasks/cloud-selection?')
+    } finally {
+      clearTaskProjectSelection(task)
+      setProjectSelectionOwner(undefined)
+    }
+  })
 
   test('deleting a task discards its uncertain and outstanding receipts', async () => {
     const task = { deviceId: 'device', taskId: 'removed' }

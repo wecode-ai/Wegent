@@ -1,7 +1,6 @@
 import { isUncertainUnlink } from '@/api/cloudTaskUnlink'
 import { track } from '@/telemetry/client'
 import { runtimeTasksShareOwner } from '@/lib/workbench-device'
-import type { ComposerCloudMentionCandidate } from '@/components/chat/composer/composerMentionCandidates'
 import {
   DEFAULT_WORK_ITEM_PROJECT_ID,
   type CloudLoopItem,
@@ -13,8 +12,12 @@ import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/worksp
 import { navigateTo } from '@/lib/navigation'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import { truncateRuntimeTaskTitle } from '@/features/workbench/workbenchRuntimeHelpers'
-import { selectionClearedAt } from '@/features/todo/projectTaskSelectionState'
-import { hydrateLocalWorkItems, type LocalWorkItem } from '@/features/todo/todoModel'
+import {
+  isSelectionCleared,
+  observeSelection,
+  projectSelectionSession,
+} from '@/features/todo/projectTaskSelectionState'
+import { hydrateLocalWorkItems } from '@/features/todo/todoModel'
 import {
   createCloudProjectTaskRuntimeApi,
   projectTaskRuntimeApiForProject,
@@ -56,7 +59,7 @@ import {
   type UseWorkbenchCloudProjectContextOptions,
   type PendingAutoJoinResolution,
   type PendingTodoBinding,
-  type TaskBoardAssociationState,
+  type ContextSnapshot,
   type CloudSubmissionContext,
 } from './workbenchCloudProjectContextModel'
 import type { WorkbenchCloudPendingBindings } from './workbenchCloudProjectPendingBindings'
@@ -74,23 +77,6 @@ export interface CloudProjectContextObservation extends UseWorkbenchCloudProject
   catalogFailuresByStore: Record<RuntimeProjectSpaceRef['projectStore'], object[]>
   t: ReturnType<typeof useTranslation>['t']
   readTabs: (() => WorkspaceTabsContextValue) | null
-}
-interface ContextSnapshot {
-  taskScope: string | null
-  deliveryItem: Omit<LocalWorkItem, 'projectId'> | null
-  boundCloudProject: CloudProject | null
-  boundCloudItem: CloudLoopItem | null
-  replacingIssue: boolean
-  boundRuntimeTaskAddress: RuntimeTaskAddress | null
-  pendingCloudProject: CloudProject | null
-  pendingTodoItem: CloudLoopItem | null
-  deliveryDialogOpen: boolean
-  todoBindingError: string | null
-  contextAvailabilityError: string | null
-  dismissedDefaultCloudProjectKey: string | null
-  cloudActionNotice: string | null
-  taskBoardAssociation: TaskBoardAssociationState | null
-  mentions: { scope: string; candidates: ComposerCloudMentionCandidate[] } | null
 }
 export function defaultWorkbenchCloudProject(
   input: CloudProjectContextObservation,
@@ -249,14 +235,19 @@ export function createWorkbenchCloudProjectContextSource(
     const address = task()
     const scope = contextIdentity(address)
     const revision = ++lookupRevision
-    const valid = () => current(scope) && revision === lookupRevision && input.active
+    const session = projectSelectionSession()
+    const valid = () =>
+      session === projectSelectionSession() &&
+      current(scope) &&
+      revision === lookupRevision &&
+      input.active
     if (!address || !input.active || input.runtimeTaskCreationPending) return
     if (needsCloudUnlinkVerification(address)) {
       const message = contextLoadError()
       if (!retry) return clearBound(message)
       publish({ contextAvailabilityError: null })
       try {
-        await verifyCloudUnlink(address)
+        await verifyCloudUnlink(address, runtimeApi())
         if (!valid()) return
       } catch {
         if (valid()) clearBound(message)
@@ -293,7 +284,7 @@ export function createWorkbenchCloudProjectContextSource(
         } catch (error) {
           if (
             retry ||
-            selectionClearedAt(address) !== undefined ||
+            isSelectionCleared(address) ||
             attempt === 50 ||
             error instanceof ProjectSpaceTaskContextUnavailableError ||
             !valid() ||
@@ -316,6 +307,7 @@ export function createWorkbenchCloudProjectContextSource(
         applied: valid(),
       })
       if (!valid()) return
+      observeSelection(address, context.project.project_store, context.linked_at)
       apply(
         address,
         context.project,

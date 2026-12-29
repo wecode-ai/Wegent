@@ -611,6 +611,7 @@ async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
 async fn cloud_unlink_preserves_newer_explicit_selections_after_a_lost_receipt() {
     exercise_cloud_unlink(Some(true), Some("DEV-10")).await;
     exercise_cloud_unlink(Some(true), Some("")).await;
+    exercise_cloud_unlink(Some(false), Some("DEV-10")).await;
 }
 
 #[tokio::test]
@@ -622,6 +623,7 @@ async fn cloud_unlink_recovers_a_lost_response_without_repeating_a_committed_del
 async fn exercise_cloud_unlink(lost_commit: Option<bool>, replacement_item: Option<&str>) {
     let replaced = replacement_item.is_some();
     use axum::{
+        extract::Query,
         http::StatusCode,
         routing::{get, post},
         Json, Router,
@@ -649,6 +651,7 @@ async fn exercise_cloud_unlink(lost_commit: Option<bool>, replacement_item: Opti
     let deletes = attempts.clone();
     let original = saved.clone();
     let removed = deleted.clone();
+    let reselected = changed.clone();
     let visible = latest.clone();
     let write = linked.clone();
     let row = saved.clone();
@@ -677,13 +680,26 @@ async fn exercise_cloud_unlink(lost_commit: Option<bool>, replacement_item: Opti
         )
         .route(
             "/api/v1/runtime-tasks/cloud-selection",
-            get(move || {
-                let current = if removed.load(Ordering::SeqCst) {
-                    replaced.then(|| latest.clone())
+            get(move |Query(query): Query<BTreeMap<String, String>>| {
+                let retained = !removed.load(Ordering::SeqCst);
+                let has_replacement = reselected.load(Ordering::SeqCst);
+                let expected_original =
+                    query.get("expected_binding_id").map(String::as_str) == original["id"].as_str();
+                let current = if has_replacement {
+                    Some(latest.clone())
                 } else {
-                    Some(original.clone())
+                    retained.then(|| original.clone())
                 };
-                async move { Json(json!({"current":current})) }
+                async move {
+                    // A new selection alone does not prove the previous link was deleted.
+                    if retained && has_replacement && expected_original {
+                        return (
+                            StatusCode::CONFLICT,
+                            Json(json!({"detail":"Task binding changed"})),
+                        );
+                    }
+                    (StatusCode::OK, Json(json!({"current":current})))
+                }
             }),
         )
         .route(
@@ -838,10 +854,20 @@ async fn exercise_cloud_unlink(lost_commit: Option<bool>, replacement_item: Opti
         // Another writer may select a new Issue before the client verifies the delete.
         changed.store(replaced, Ordering::SeqCst);
         receipt.notify_one();
-        assert_eq!(
-            result_value(invoke(task_link::UNLINK, cloud).await)["state"],
-            "unlinked"
-        );
+        let retry = invoke(task_link::UNLINK, cloud).await;
+        if replaced && !committed {
+            // The old link is retained, so the writer cannot confirm its removal.
+            assert_eq!(retry["isError"], true, "{retry}");
+            assert!(retry["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("409"));
+            assert_eq!(attempts.load(Ordering::SeqCst), 1);
+            assert!(events.try_recv().is_err());
+            server.abort();
+            return;
+        }
+        assert_eq!(result_value(retry)["state"], "unlinked");
         assert_eq!(
             attempts.load(Ordering::SeqCst),
             if committed { 1 } else { 2 }

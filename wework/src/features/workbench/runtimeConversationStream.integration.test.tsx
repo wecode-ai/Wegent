@@ -3,11 +3,11 @@ import { afterEach, expect, test, vi } from 'vitest'
 import {
   clearTaskProjectSelection,
   setProjectSelectionOwner,
-  selectionClearedAt,
+  isSelectionCleared,
   clearSessionProjectSelections,
 } from '@/features/todo/projectTaskSelectionState'
 import { createDeliveryApi, type CloudProject } from '@/api/deliveries'
-import type { HttpClient } from '@/api/http'
+import { ApiError, type HttpClient } from '@/api/http'
 import type { LocalExecutorEvent } from '@/desktop/localExecutor'
 import type { RuntimeTaskSummary } from '@/types/api'
 import {
@@ -23,6 +23,7 @@ import {
   projectSpaceForRuntimeTask,
   reconcileProjectSpaceTaskBindings,
   verifyCloudUnlink,
+  needsCloudUnlinkVerification,
   unlinkProjectTaskContext,
 } from '@/features/todo/projectSpaceSelection'
 import { createRuntimeChatStream } from '@/api/runtime/runtimeChatStream'
@@ -184,6 +185,67 @@ test('unlinking an older Issue preserves the store selected by the executor', ()
   }
 })
 
+test('a failed lookup after clearing can retry a newer writer selection despite clock skew', async () => {
+  const task = { deviceId: 'device', taskId: 'retry-clear' }
+  const cloud = { projectStore: 'backend', projectId: 'cloud' } as const
+  const project = { id: 'cloud', project_store: 'backend', name: 'Project' }
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce({ project, issueId: 'A', linkedAt: '2001-01-01T00:00:00' })
+    .mockRejectedValueOnce(new ApiError('read failed', 500))
+    .mockResolvedValueOnce({ project, issueId: 'B', linkedAt: '2001-01-01T00:00:01' })
+  const input = {
+    active: true,
+    paneKey: 'retry',
+    currentRuntimeTask: task,
+    t: (key: string) => key,
+    services: {
+      workspaceRuntimePort: {
+        findCloudContextForTask: read,
+        findIssueForTask: vi
+          .fn()
+          .mockResolvedValueOnce({ id: 'A', cloud_project_id: 'cloud' })
+          .mockResolvedValueOnce({ id: 'B', cloud_project_id: 'cloud' }),
+      },
+    },
+  } as unknown as CloudProjectContextObservation
+  const open = () =>
+    createWorkbenchCloudProjectContextSource(
+      input,
+      workbenchCloudProjectPendingBindings(undefined, input.services)
+    )
+  setProjectSelectionOwner('test-retry')
+  let source = open()
+  let close = source.subscribe(input, vi.fn())
+  try {
+    await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('A'))
+    publishProjectSpaceTaskBindingChanged({ type: 'unbound', task, project: cloud, itemId: 'A' })
+    close()
+    await Promise.resolve()
+    clearSessionProjectSelections()
+    source = open()
+    close = source.subscribe(input, vi.fn())
+    await waitFor(() => expect(source.getSnapshot().contextAvailabilityError).toBeTruthy())
+    expect(source.prepareSubmission('retry').origin).toBeUndefined()
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Full', 'QuotaExceededError')
+    })
+    try {
+      source.retryProjectSpaceContext()
+      await waitFor(() => expect(source.prepareSubmission('new').origin?.loopItemId).toBe('B'))
+      expect(write).toHaveBeenCalled()
+    } finally {
+      write.mockRestore()
+    }
+    expect(source.getSnapshot().contextAvailabilityError).toBeNull()
+    expect(read).toHaveBeenCalledTimes(3)
+  } finally {
+    close()
+    clearTaskProjectSelection(task)
+    setProjectSelectionOwner(undefined)
+  }
+})
+
 test('a committed unlink clears the composer without a fallback and lost receipts only verify the writer', async () => {
   setProjectSelectionOwner('example-owner')
   const task = { deviceId: 'device', taskId: 'unlink' }
@@ -191,11 +253,15 @@ test('a committed unlink clears the composer without a fallback and lost receipt
   const local = { projectStore: 'local', projectId: 'local' } as const
   let cloudItem = 'B'
   const unbindCloudContext = vi.fn().mockResolvedValue(null)
+  const verifyCloudSelection = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('still offline'))
+    .mockResolvedValue(null)
   const readIssue = vi.fn(async () => ({ id: cloudItem, cloud_project_id: 'cloud' }))
   const readCloud = vi.fn(async () => ({
     project: context(cloud).project,
     issueId: cloudItem,
-    linkedAt: '2020-01-01T00:00:00',
+    linkedAt: '2099-01-01T00:00:00.000001',
   }))
   const context = (ref: typeof cloud | typeof local) => ({
     project: { id: ref.projectId, project_store: ref.projectStore, name: 'Project' },
@@ -213,6 +279,7 @@ test('a committed unlink clears the composer without a fallback and lost receipt
         findCloudContextForTask: readCloud,
         findIssueForTask: readIssue,
         unbindCloudContext,
+        verifyCloudSelection,
       },
       projectSpaceApis: {
         local: {
@@ -281,7 +348,7 @@ test('a committed unlink clears the composer without a fallback and lost receipt
     late.resolve({
       project: context(cloud).project,
       issueId: cloudItem,
-      linkedAt: '2020-01-01T00:00:00',
+      linkedAt: '2099-01-01T00:00:00.000001',
     })
     await act(async () => {
       await late.promise
@@ -326,9 +393,22 @@ test('a committed unlink clears the composer without a fallback and lost receipt
     source.removeCloudProjectContext()
     await waitFor(() => expect(source.getSnapshot().contextAvailabilityError).toBeTruthy())
     release()
-    source = createSource()
-    release = source.subscribe(input, vi.fn())
-    source.retryProjectSpaceContext()
+    setProjectSelectionOwner('offline', 'example-owner')
+    setProjectSelectionOwner('another-owner')
+    expect(needsCloudUnlinkVerification(task)).toBe(false)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      setProjectSelectionOwner('example-owner')
+      source = createSource()
+      release = source.subscribe(input, vi.fn())
+      expect(source.getSnapshot().contextAvailabilityError).toBeTruthy()
+      expect(source.prepareSubmission('unverified').origin).toBeUndefined()
+      source.retryProjectSpaceContext()
+      if (!attempt) {
+        await waitFor(() => expect(source.getSnapshot().contextAvailabilityError).toBeTruthy())
+        release()
+        setProjectSelectionOwner('offline', 'example-owner')
+      }
+    }
     await waitFor(() =>
       expect(changes).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'unbound', itemId: 'D' })
@@ -340,7 +420,9 @@ test('a committed unlink clears the composer without a fallback and lost receipt
     expect(readLocal).not.toHaveBeenCalled()
     expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
     expect(remove).toHaveBeenCalledTimes(2)
-    expect(get).toHaveBeenCalledTimes(4)
+    expect(get).toHaveBeenCalledTimes(3)
+    expect(verifyCloudSelection).toHaveBeenCalledTimes(2)
+    expect(needsCloudUnlinkVerification(task)).toBe(false)
 
     // The offline local writer cannot deselect D on the server.
     publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: cloud, itemId: 'D' })
@@ -349,16 +431,16 @@ test('a committed unlink clears the composer without a fallback and lost receipt
     publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: local, itemId: 'A' })
     await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('A'))
     publishProjectSpaceTaskBindingChanged({ type: 'unbound', task, project: local, itemId: 'A' })
-    const offlineClear = selectionClearedAt(task)
-    expect(offlineClear).toBeDefined()
+    const offlineClear = isSelectionCleared(task)
+    expect(offlineClear).toBe(true)
     setProjectSelectionOwner('another-owner')
-    expect(selectionClearedAt(task)).toBeUndefined()
+    expect(isSelectionCleared(task)).toBe(false)
     setProjectSelectionOwner('example-owner')
-    expect(selectionClearedAt(task)).toBe(offlineClear)
+    expect(isSelectionCleared(task)).toBe(offlineClear)
     // Unlinking an unrelated cloud Issue can report D, which predates the clear.
     await act(async () => publishProjectSpaceTaskBindingChanged(change))
     expect(source.prepareSubmission('older cloud receipt').origin).toBeUndefined()
-    expect(selectionClearedAt(task)).toBe(offlineClear)
+    expect(isSelectionCleared(task)).toBe(offlineClear)
     readCloud.mockClear()
     readLocal.mockClear()
     readIssue.mockClear()
@@ -376,10 +458,11 @@ test('a committed unlink clears the composer without a fallback and lost receipt
       expect(source.prepareSubmission('still cleared').origin).toBeUndefined()
       expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
     }
-    expect(readLocal).toHaveBeenCalledTimes(2)
+    // There was no comparable local writer revision. Do not query that store.
+    expect(readLocal).not.toHaveBeenCalled()
     expect(readCloud).toHaveBeenCalledTimes(2)
     // An explicit cloud selection made while the renderer was closed wins
-    // even when the stale local lookup finishes first.
+    // without relying on the renderer clock.
     release()
     await Promise.resolve()
     clearSessionProjectSelections()
@@ -387,7 +470,7 @@ test('a committed unlink clears the composer without a fallback and lost receipt
     readCloud.mockResolvedValueOnce({
       project: context(cloud).project,
       issueId: cloudItem,
-      linkedAt: new Date(Date.now() + 1000).toISOString().slice(0, -1),
+      linkedAt: '2099-01-01T00:00:00.000002',
     })
     source = createSource()
     release = source.subscribe(input, vi.fn())

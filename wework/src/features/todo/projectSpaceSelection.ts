@@ -6,7 +6,6 @@ import {
   type CloudTaskContext,
 } from '@/api/deliveries'
 import { canEditCollaborationIssue } from '@wegent/collaboration'
-import { parseBackendUTCDate } from '@/lib/utc-date'
 import { ApiError } from '@/api/http'
 import { isUncertainUnlink, UncertainCloudUnlink } from '@/api/cloudTaskUnlink'
 import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
@@ -23,7 +22,11 @@ import {
   cancelPendingUnlinks,
   clearedTaskSelections,
   setSelectionCleared,
-  selectionClearedAt,
+  isSelectionCleared,
+  selectionRevision,
+  pendingVerification,
+  stageUnlink,
+  forgetUnlink,
   pendingUnlinks,
   uncertainUnlinks,
   projectSpaceByRuntimeTask,
@@ -170,28 +173,26 @@ function isMissingProjectTaskContext(error: unknown): boolean {
 async function findSelectionAfterClear(
   task: RuntimeTaskAddress,
   apis: ProjectSpaceTaskContextApi[],
-  clearedAt: number
+  local: ProjectSpaceTaskContextApi | undefined
 ) {
-  // An offline clear cannot deselect an older cloud binding. A newer
-  // explicit link may arrive in either store while the pane is closed.
-  if (!Number.isFinite(clearedAt)) return null
   const stale = new Error('Task binding predates the cleared selection')
-  const check: CheckTaskBinding = (projectId, linkedAt) => {
-    if (
-      projectId === DEFAULT_WORK_ITEM_PROJECT_ID ||
-      !linkedAt ||
-      !(parseBackendUTCDate(linkedAt).getTime() > clearedAt)
-    )
-      throw stale
+  const candidates: ProjectSpaceTaskContextApi[] = []
+  for (const api of apis) {
+    const newer = selectionRevision(task, api === local ? 'local' : 'backend')
+    if (!newer) continue
+    const check: CheckTaskBinding = (projectId, linkedAt) => {
+      if (projectId === DEFAULT_WORK_ITEM_PROJECT_ID || !newer(linkedAt)) throw stale
+    }
+    candidates.push({
+      async findCloudContextForTask(address: RuntimeTaskAddress) {
+        // Adapters can reject a stale binding before fetching Issue details.
+        const context = await api.findCloudContextForTask(address, check)
+        check(context.project.id, context.linked_at)
+        return context
+      },
+    })
   }
-  const candidates = apis.map(api => ({
-    async findCloudContextForTask(address: RuntimeTaskAddress) {
-      // Adapters can reject a stale binding before fetching Issue details.
-      const context = await api.findCloudContextForTask(address, check)
-      check(context.project.id, context.linked_at)
-      return context
-    },
-  }))
+  if (!candidates.length) return null
   try {
     return await findProjectSpaceContextForTask(candidates, task, 5_000, {
       waitForLateResult: false,
@@ -202,7 +203,9 @@ async function findSelectionAfterClear(
       error.errors.every(reason => reason === stale || isMissingProjectTaskContext(reason))
     )
       return null
-    throw error
+    throw new ProjectSpaceTaskContextIncompleteError('Could not confirm the cleared selection', {
+      cause: error,
+    })
   }
 }
 
@@ -213,12 +216,11 @@ export async function findProjectSpaceContextForTaskInStores<
   local: TApi | undefined,
   backend: TApi | undefined
 ): Promise<Awaited<ReturnType<ProjectSpaceTaskContextApi['findCloudContextForTask']>> | null> {
-  const clearedAt = selectionClearedAt(task)
-  if (clearedAt !== undefined) {
+  if (isSelectionCleared(task)) {
     return findSelectionAfterClear(
       task,
       projectSpaceTaskContextApisForTask(null, local, backend),
-      clearedAt
+      local
     )
   }
   const expected = task.projectSession ? undefined : rememberedUserProjectSpace(task)
@@ -280,8 +282,8 @@ export function reconcileProjectSpaceTaskBindings(
 
 export function publishProjectSpaceTaskContextChanged(change: ProjectSpaceTaskChange) {
   cancelPendingUnlinks(runtimeTaskKey(change.task))
-  uncertainUnlinks.delete(runtimeTaskKey(change.task))
-  if (!change.manualRetry || selectionClearedAt(change.task) === undefined) {
+  forgetUnlink(runtimeTaskKey(change.task))
+  if (!change.manualRetry || !isSelectionCleared(change.task)) {
     setSelectionCleared(runtimeTaskKey(change.task), false)
     rememberProjectSpaceTaskBinding(change.task, change.project)
   }
@@ -301,16 +303,26 @@ export function subscribeProjectSpaceTaskContextChanged(
 }
 
 export function needsCloudUnlinkVerification(task: RuntimeTaskAddress) {
-  return uncertainUnlinks.has(runtimeTaskKey(task))
+  try {
+    return Boolean(pendingVerification(runtimeTaskKey(task)))
+  } catch (error) {
+    // Keep the pane unbound until the pending target can be verified.
+    console.warn('[Wework] Cannot load pending unlink', error)
+    return true
+  }
 }
 
-export async function verifyCloudUnlink(task: RuntimeTaskAddress) {
+export async function verifyCloudUnlink(task: RuntimeTaskAddress, api?: ProjectTaskRuntimeApi) {
   const key = runtimeTaskKey(task)
-  const pending = uncertainUnlinks.get(key)
+  const pending = pendingVerification(key)
   if (!pending) return
   if (pending.retry) return pending.retry
   const recover = async () => {
-    const surviving = await pending.uncertain.verify()
+    const verification = pending.uncertain
+      ? pending.uncertain.verify()
+      : api?.verifyCloudSelection?.(task)
+    if (!verification) throw new ProjectSpaceTaskContextUnavailableError('backend')
+    const surviving = await verification
     if (uncertainUnlinks.get(key) !== pending) return
     if (surviving) {
       publishProjectSpaceTaskContextChanged({
@@ -340,8 +352,10 @@ export function unlinkProjectTaskContext(
   itemId?: string
 ) {
   const key = runtimeTaskKey(task)
-  const outstanding = uncertainUnlinks.get(key)?.uncertain
-  if (outstanding && project.projectStore === 'backend') return Promise.reject(outstanding)
+  if (project.projectStore === 'backend' && needsCloudUnlinkVerification(task))
+    return Promise.reject(
+      uncertainUnlinks.get(key)?.uncertain ?? new Error('Verify the previous cloud unlink first')
+    )
   const target = JSON.stringify([project.projectStore, project.projectId, itemId])
   let queue = pendingUnlinks.get(key)
   if (!queue) {
@@ -356,6 +370,7 @@ export function unlinkProjectTaskContext(
     if (queue.failure) throw queue.failure
     if (!current()) return
     const issue = itemId ? { itemId, projectId: project.projectId } : undefined
+    if (project.projectStore === 'backend') stageUnlink(key, project.projectId, itemId)
     const surviving = await api.unbindCloudContext(task, issue).catch(error => {
       if (current() && isUncertainUnlink(error)) {
         queue.failure = error
@@ -363,7 +378,7 @@ export function unlinkProjectTaskContext(
           uncertainUnlinks.set(key, { uncertain: error, project, itemId })
         pendingUnlinks.delete(key)
         for (const listener of invalidationListeners) listener(task)
-      }
+      } else if (current() && project.projectStore === 'backend') forgetUnlink(key)
       throw error
     })
     if (!current()) return
@@ -391,12 +406,12 @@ export function publishProjectSpaceTaskBindingChanged(change: ProjectSpaceTaskBi
 
 function applyBindingChange(change: ProjectSpaceTaskBindingChange) {
   const key = runtimeTaskKey(change.task)
-  uncertainUnlinks.delete(key)
+  forgetUnlink(key)
   const selected = change.type === 'bound' ? change.project : change.selectedProject
   if (selected) {
     // A surviving cloud link may predate a local clear. Let the context
     // lookup verify its linked_at before accepting an unlink receipt.
-    if (change.type === 'bound' || selectionClearedAt(change.task) === undefined) {
+    if (change.type === 'bound' || !isSelectionCleared(change.task)) {
       setSelectionCleared(key, false)
       projectSpaceByRuntimeTask.set(key, selected)
     }

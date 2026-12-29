@@ -27,6 +27,7 @@ export interface ProjectTaskRuntimeApi {
     check?: CheckTaskBinding
   ): Promise<ProjectTaskRuntimeContext>
   bindTask(issueId: string, task: RuntimeTaskAddress, taskTitle?: string | null): Promise<void>
+  verifyCloudSelection?(task: RuntimeTaskAddress): Promise<string | null>
   unbindCloudContext(
     task: RuntimeTaskAddress,
     issue?: { projectId: string; itemId: string }
@@ -101,6 +102,9 @@ export function createCloudProjectTaskRuntimeApi(
     },
     async bindTask(issueId, task, taskTitle) {
       await port.bindTask(issueId, toWorkspaceRuntimeTaskAddress(task), taskTitle)
+    },
+    verifyCloudSelection(task) {
+      return port.verifyCloudSelection(toWorkspaceRuntimeTaskAddress(task))
     },
     unbindCloudContext(task, issue) {
       return port.unbindCloudContext(toWorkspaceRuntimeTaskAddress(task), issue)

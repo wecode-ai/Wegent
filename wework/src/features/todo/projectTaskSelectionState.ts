@@ -17,7 +17,7 @@ export const uncertainUnlinks = new Map<
   string,
   {
     retry?: Promise<void>
-    uncertain: UncertainCloudUnlink
+    uncertain?: UncertainCloudUnlink
     project: RuntimeProjectSpaceRef
     itemId?: string
   }
@@ -25,7 +25,7 @@ export const uncertainUnlinks = new Map<
 export const projectSpaceByRuntimeTask = new Map<string, RuntimeProjectSpaceRef>()
 // Board snapshots include retained links. Check cleared tasks by key without
 // walking their history on every board refresh.
-export const clearedTaskSelections = new Map<string, number>()
+export const clearedTaskSelections = new Set<string>()
 
 export function runtimeTaskKey(task: RuntimeTaskAddress): string {
   return `${task.deviceId}\0${task.taskId}`
@@ -39,8 +39,12 @@ export function cancelPendingUnlinks(key: string) {
 export function clearTaskProjectSelection(task: RuntimeTaskAddress) {
   const key = runtimeTaskKey(task)
   cancelPendingUnlinks(key)
-  uncertainUnlinks.delete(key)
+  forgetUnlink(key)
   setSelectionCleared(key, false)
+  if (owner) {
+    for (const store of ['local', 'backend'] as const)
+      localStorage.removeItem(revisionKey(key, store, owner))
+  }
   projectSpaceByRuntimeTask.delete(key)
 }
 
@@ -74,33 +78,113 @@ function storageKey(key: string, scope = owner) {
 }
 
 export function setSelectionCleared(key: string, cleared: boolean) {
-  const clearedAt = Date.now()
-  if (cleared) clearedTaskSelections.set(key, clearedAt)
+  if (cleared) clearedTaskSelections.add(key)
   else clearedTaskSelections.delete(key)
   if (!owner) return
   try {
     if (cleared) {
-      localStorage.setItem(storageKey(key), String(clearedAt))
-      // Mirror only a negative marker to the known reconnecting account.
-      // A signed-out user has no reconnect owner.
-      if (reconnectOwner) localStorage.setItem(storageKey(key, reconnectOwner), String(clearedAt))
+      localStorage.setItem(storageKey(key), '1')
+      if (reconnectOwner) localStorage.setItem(storageKey(key, reconnectOwner), '1')
     } else localStorage.removeItem(storageKey(key))
   } catch (error) {
     console.warn('[Wework] Task selection could only be updated in memory', error)
   }
 }
 
-export function selectionClearedAt(task: RuntimeTaskAddress): number | undefined {
-  if (task.projectSession) return
+export function isSelectionCleared(task: RuntimeTaskAddress): boolean {
+  if (task.projectSession) return false
   const key = runtimeTaskKey(task)
-  const cached = clearedTaskSelections.get(key)
-  if (cached !== undefined || !owner) return cached
-  const stored = localStorage.getItem(storageKey(key))
-  if (stored === null) return
-  // A legacy flag has no ordering information. Require a live binding event.
-  const timestamp = Number(stored)
-  const clearedAt = Number.isSafeInteger(timestamp) && timestamp > 1 ? timestamp : Infinity
-  clearedTaskSelections.set(key, clearedAt)
+  if (clearedTaskSelections.has(key)) return true
+  if (!owner || localStorage.getItem(storageKey(key)) === null) return false
+  clearedTaskSelections.add(key)
   projectSpaceByRuntimeTask.delete(key)
-  return clearedAt
+  return true
+}
+
+type Store = RuntimeProjectSpaceRef['projectStore']
+
+function revisionKey(key: string, store: Store, scope: string) {
+  return 'wework:selection-revision:' + JSON.stringify([scope, key, store])
+}
+
+// Both writers emit UTC. Preserve sub-millisecond precision and compare only
+// revisions from the same store, never a server timestamp with the desktop clock.
+function writerRevision(value?: string | null) {
+  const parts = value?.match(
+    /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(?:Z|\+00:00)?$/
+  )
+  if (!parts || !Number.isFinite(Date.parse(parts[1] + 'Z'))) return
+  return parts[1] + '.' + (parts[2] ?? '').padEnd(9, '0')
+}
+
+export function observeSelection(task: RuntimeTaskAddress, store: Store, linkedAt?: string | null) {
+  const revision = writerRevision(linkedAt)
+  if (!owner || !revision || task.projectSession) return
+  const key = runtimeTaskKey(task)
+  const save = (scope: string) => {
+    const name = revisionKey(key, store, scope)
+    const previous = localStorage.getItem(name)
+    if (previous && writerRevision(previous) === previous && previous >= revision) return
+    try {
+      localStorage.setItem(name, revision)
+    } catch (error) {
+      // An outdated lower bound could make the cleared selection look new.
+      if (previous) localStorage.removeItem(name)
+      throw error
+    }
+  }
+  try {
+    save(owner)
+    if (store === 'local' && reconnectOwner) save(reconnectOwner)
+  } catch (error) {
+    console.warn('[Wework] Could not persist the observed selection revision', error)
+  }
+}
+
+export function selectionRevision(task: RuntimeTaskAddress, store: Store) {
+  const previous = owner && localStorage.getItem(revisionKey(runtimeTaskKey(task), store, owner))
+  if (!previous || writerRevision(previous) !== previous) return
+  return (linkedAt?: string | null) => {
+    const revision = writerRevision(linkedAt)
+    return Boolean(revision && revision > previous)
+  }
+}
+
+function pendingKey(key: string) {
+  return 'wework:verify-unlink:' + JSON.stringify([owner, key])
+}
+
+// Persist only the target before the request can leave the device. After a
+// session change the current owner's client can verify it, never replay DELETE.
+export function stageUnlink(key: string, projectId: string, itemId?: string) {
+  if (owner) localStorage.setItem(pendingKey(key), JSON.stringify({ projectId, itemId }))
+}
+
+export function forgetUnlink(key: string) {
+  uncertainUnlinks.delete(key)
+  if (!owner) return
+  try {
+    localStorage.removeItem(pendingKey(key))
+  } catch (error) {
+    console.warn('[Wework] Could not remove pending unlink', error)
+  }
+}
+
+export function pendingVerification(key: string) {
+  const active = uncertainUnlinks.get(key)
+  if (active || !owner || pendingUnlinks.has(key)) return active
+  const stored = localStorage.getItem(pendingKey(key))
+  if (stored === null) return
+  const value = JSON.parse(stored)
+  if (
+    typeof value?.projectId !== 'string' ||
+    !value.projectId ||
+    (value.itemId !== undefined && typeof value.itemId !== 'string')
+  )
+    throw new Error('Invalid pending unlink target')
+  uncertainUnlinks.set(key, {
+    project: { projectStore: 'backend', projectId: value.projectId },
+    itemId: value.itemId,
+  })
+  return uncertainUnlinks.get(key)
 }
