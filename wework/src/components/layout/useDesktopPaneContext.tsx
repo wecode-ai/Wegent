@@ -598,7 +598,7 @@ export function useDesktopPaneContext({
       if (!currentRuntimeTask) {
         return {
           task: { state: 'new-conversation' },
-          modelSelection: projectChat.modelSelectionDiagnostics,
+          modelSelection: projectChat.getModelSelectionDiagnostics?.(),
           runtime: {
             status: paneSession.status,
             goal: paneSession.goal,
@@ -616,7 +616,7 @@ export function useDesktopPaneContext({
       }
       const { messages } = transcript
       return {
-        modelSelection: projectChat.modelSelectionDiagnostics,
+        modelSelection: projectChat.getModelSelectionDiagnostics?.(),
         task: {
           taskId: currentRuntimeTask.taskId ?? null,
           deviceId: currentRuntimeTask.deviceId ?? null,

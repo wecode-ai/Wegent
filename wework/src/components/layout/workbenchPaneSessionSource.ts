@@ -141,6 +141,7 @@ export function createWorkbenchPaneSessionSource(
   let publishing = false
   let publishAgain = false
   let reconciling = false
+  let publishAfterReconcile = false
 
   const isActive = () => listeners.size > 0
   const currentInputScope = () => external.inputScopeKey
@@ -570,6 +571,12 @@ export function createWorkbenchPaneSessionSource(
       : null
   }
   function publish(streaming = false) {
+    // Search and history can both reset synchronously on a target change.
+    // Expose the new target only once its page and search state agree.
+    if (reconciling) {
+      publishAfterReconcile = true
+      return
+    }
     if (publishing) {
       publishAgain = true
       return
@@ -684,8 +691,10 @@ export function createWorkbenchPaneSessionSource(
     goalReaderController = new AbortController()
     if (runtimeTarget) hydrateRuntimePaneGoal(bind(), goalReaderController.signal)
   }
-  function reconcile() {
-    if (!isActive() || reconciling) return
+  function reconcile(refreshView = false) {
+    if (!isActive()) return
+    publishAfterReconcile ||= refreshView
+    if (reconciling) return
     reconciling = true
     try {
       let current = frame()
@@ -763,11 +772,15 @@ export function createWorkbenchPaneSessionSource(
             )
           : undefined
       }
-      reconcileGoal(current.runtimeTaskLoadTarget, current.paneStatus.isCreatingTask)
-      // Keep live messages subscribed while the new task has no persisted history to read.
+      // A resubscription can also land between removal of the provisional
+      // lifecycle and delivery of its successor. Absence is not acceptance.
+      const loadTarget = current.runtimeTaskLoadTarget
       waitingForCreation = Boolean(
-        current.runtimeTaskLoadTarget && current.paneStatus.isCreatingTask
+        loadTarget &&
+        (current.paneStatus.isCreatingTask ||
+          (waitingForCreation && !current.taskLifecycle && readScope?.[0] === loadTarget.key))
       )
+      reconcileGoal(loadTarget, waitingForCreation)
       const nextReadScope = [
         current.runtimeTaskLoadTarget?.key,
         waitingForCreation,
@@ -809,6 +822,10 @@ export function createWorkbenchPaneSessionSource(
       }
     } finally {
       reconciling = false
+    }
+    if (publishAfterReconcile) {
+      publishAfterReconcile = false
+      publish()
     }
   }
   return {
@@ -881,8 +898,7 @@ export function createWorkbenchPaneSessionSource(
           }
         })
       }
-      reconcile()
-      if (changed || resuming) publish()
+      reconcile(changed || resuming)
       return () => {
         listeners.delete(listener)
         queueMicrotask(() => {

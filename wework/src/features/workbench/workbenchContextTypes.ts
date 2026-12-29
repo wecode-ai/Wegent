@@ -294,7 +294,7 @@ export interface WorkbenchContextValue {
     supportsModelProviderSwitch?: boolean
     selectedModelOptions: ModelOptions
     selectionRevision?: number
-    modelSelectionDiagnostics?: ModelSelectionDiagnostics
+    getModelSelectionDiagnostics?: () => ModelSelectionDiagnostics
     isModelCatalogReady: boolean
     isModelSelectionReady: boolean
     onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
