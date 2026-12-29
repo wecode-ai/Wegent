@@ -18,7 +18,7 @@ export type WorkspaceWorktreeApi = Pick<
 interface WorktreeSnapshot {
   api: WorkspaceWorktreeApi
   branch: string | null
-  key: string
+  key: string | null
   workspaceKey: string
   availability: ProjectWorktreeAvailability
   currentBranch: string | null
@@ -61,12 +61,17 @@ export function useWorkspaceWorktree(
     device?.runtime_features?.worktrees,
   ])
   const loading = preference?.loading === true
-  const sameTarget = snapshot?.api === api && snapshot.key === key
-  const current = sameTarget && !loading && snapshot.branch === branch ? snapshot : null
+  const sameWorkspace = snapshot?.api === api && snapshot.workspaceKey === workspaceKey
+  const current =
+    sameWorkspace && snapshot.key === key && !loading && snapshot.branch === branch
+      ? snapshot
+      : null
   const initial = resolveWorkspaceWorktreeAvailability({ workspace, device })
 
   useEffect(() => {
-    if (!sameTarget) setSnapshot(null)
+    // Keep the displayed branch while refocusing, never its previous eligibility.
+    if (snapshot && !sameWorkspace) setSnapshot(null)
+    else if (snapshot?.key && snapshot.key !== key) setSnapshot({ ...snapshot, key: null })
     // Restoring project preferences can temporarily hide the branch for the
     // same focused workspace. Only reuse a successful, identical probe.
     if (!enabled || !workspace || !device || loading || current?.availability.available) return
@@ -103,10 +108,7 @@ export function useWorkspaceWorktree(
 
   return {
     availability: current?.availability ?? initial,
-    currentBranch:
-      snapshot?.api === api && snapshot.workspaceKey === workspaceKey
-        ? snapshot.currentBranch
-        : null,
+    currentBranch: sameWorkspace ? snapshot.currentBranch : null,
     error: current?.error ?? null,
     retry: () => setRevision(value => value + 1),
   }

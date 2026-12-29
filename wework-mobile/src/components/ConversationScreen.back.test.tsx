@@ -272,9 +272,20 @@ describe('conversation keyboard layout and model navigation', () => {
     expect(handlers.api.preflightWorkspace).toHaveBeenCalledOnce()
     environment.focused = false
     await act(() => renderer.update(<ConversationScreen {...handlers} />))
+    let complete!: (value: ReturnType<typeof worktreePreflight>) => void
+    vi.mocked(handlers.api.preflightWorkspace).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          complete = resolve
+        })
+    )
     environment.focused = true
     await act(() => renderer.update(<ConversationScreen {...handlers} />))
     expect(handlers.api.preflightWorkspace).toHaveBeenCalledTimes(2)
+    const branch = () => renderer.root.findByProps({ testID: 'new-chat-branch' }).props.label
+    expect(branch()).toBe('main')
+    await act(() => complete(worktreePreflight({ currentBranch: 'release' })))
+    expect(branch()).toBe('release')
     await act(() => renderer.update(<ConversationScreen {...handlers} backendSession="another" />))
     expect(handlers.api.preflightWorkspace).toHaveBeenCalledTimes(3)
   })
