@@ -181,6 +181,10 @@ async fn verify_stateless_model_auth(base: &str, session: &str) {
         json!({"sub":"assignment-e2e-7","scope":"model:inference","model_kind_id":1}),
     )
     .unwrap();
+    // A scoped credential must fail before JSON body extraction.
+    let path = "/api/model-runtime/responses";
+    let rejected = request_path(base, "POST", path, Some(&inference), None).await;
+    assert_eq!(rejected.0, 401);
     // An absent private model exercises the real account and Model lookup
     // without dispatching to Chat Shell. Only its owner may reach the lookup.
     for (label, credential, status, detail) in [
@@ -205,14 +209,7 @@ async fn verify_stateless_model_auth(base: &str, session: &str) {
             "model": "missing-private", "input": "test", "stream": false,
             "model_ref": {"name":"missing-private","type":"user","namespace":"default","resource_user_id":7}
         });
-        let result = request_path(
-            base,
-            "POST",
-            "/api/model-runtime/responses",
-            Some(credential),
-            Some(body),
-        )
-        .await;
+        let result = request_path(base, "POST", path, Some(credential), Some(body)).await;
         assert_eq!(result, (status, json!({"detail":detail})), "{label}");
     }
 }

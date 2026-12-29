@@ -5,14 +5,16 @@
 //! `POST /api/model-runtime/responses`
 //! (`app/api/endpoints/adapter/model_runtime.create_stateless_response`).
 //!
-//! The endpoint declares `db: Session = Depends(get_db)` beside
-//! `get_runtime_account`, so the account lookup, the optional Model CRD read, and the
-//! chat-shell call share one request-scoped transaction that rolls back after
-//! the response is released. [`run_until_response`] reproduces that lifetime.
+//! `get_runtime_account` shares the request transaction with the optional
+//! Model CRD read and the chat-shell call. [`run_until_response`] rolls it
+//! back after the response is released.
 
 use crate::permissions::EntityResolvers;
 use crate::permissions::ResourceLookup;
-use brz_http_server::{EphemeralBytesArena, IntoHttpError, Response, ResponseStream, StatusCode};
+use brz_http_server::{
+    AuthFailure, AuthRequest, Authenticator, EphemeralBytesArena, Response, ResponseStream,
+    StatusCode,
+};
 use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use chrono::{DateTime, Utc};
@@ -22,7 +24,7 @@ use wegent_identity::runtime_model_auth::{
     TransactionRuntimeModelUser, runtime_model_user_in_transaction,
 };
 
-use crate::auth::{AuthFailure, session_auth_error};
+use crate::auth::AppAuthenticator;
 use crate::filters::source_cors;
 use crate::http_compat::FastApiError;
 
@@ -33,6 +35,42 @@ use crate::transaction_outcome::{
 use super::chat_shell::{self, Completion};
 use super::request::{self, CreateRequest, ModelReference};
 
+/// Only account credentials can select a model here. Scoped grants require
+/// the proxy's binding checks and must be rejected before reading the body.
+struct StatelessAccount(TransactionRuntimeModelUser);
+
+impl Authenticator<StatelessAccount> for AppAuthenticator {
+    async fn authenticate<'a>(
+        &'a self,
+        request: AuthRequest<'a>,
+    ) -> Result<StatelessAccount, AuthFailure> {
+        let principal =
+            <Self as Authenticator<TransactionRuntimeModelUser>>::authenticate(self, request)
+                .await?;
+        match principal {
+            TransactionRuntimeModelUser::Session(_)
+            | TransactionRuntimeModelUser::PersonalKeyHash(_) => Ok(StatelessAccount(principal)),
+            _ => Err(AuthFailure::invalid_credentials("Bearer")),
+        }
+    }
+
+    fn api_log_id<'a>(
+        &'a self,
+        account: &'a StatelessAccount,
+    ) -> Option<&'a dyn std::fmt::Display> {
+        self.api_log_id(&account.0)
+    }
+
+    fn reject(
+        &self,
+        request: AuthRequest<'_>,
+        failure: AuthFailure,
+        arena: &EphemeralBytesArena,
+    ) -> Response {
+        <Self as Authenticator<TransactionRuntimeModelUser>>::reject(self, request, failure, arena)
+    }
+}
+
 /// `/api/model-runtime/responses`: authenticate, run the request transaction,
 /// and render the JSON completion (or the SSE stream).
 #[brz_http_server::post("/api/model-runtime/responses")]
@@ -41,28 +79,16 @@ async fn create_stateless_response(
     #[inject(redis)] redis: &Option<RedisService>,
     #[inject(resolvers)] resolvers: &EntityResolvers,
     #[header("origin")] origin: Option<&str>,
-    #[auth] principal: TransactionRuntimeModelUser,
+    #[auth] account: StatelessAccount,
     body: Value,
 ) -> Response {
-    // Only account credentials can select an arbitrary model. Scoped grants
-    // require the proxy's binding checks and cannot authorize this endpoint.
-    if !matches!(
-        principal,
-        TransactionRuntimeModelUser::Session(_) | TransactionRuntimeModelUser::PersonalKeyHash(_)
-    ) {
-        return source_cors(
-            session_auth_error(AuthFailure::InvalidCredentials)
-                .into_http_error(&EphemeralBytesArena::new(1024)),
-            origin,
-        );
-    }
     let (result, lease) = run(
         ResourceLookup {
             mysql,
             redis: redis.as_ref(),
             entity_resolvers: resolvers,
         },
-        principal,
+        account,
         body,
     )
     .await;
@@ -96,7 +122,7 @@ enum Outcome {
 /// Run the source endpoint body on the request-scoped transaction.
 async fn run(
     lookup: ResourceLookup<'_>,
-    principal: TransactionRuntimeModelUser,
+    account: StatelessAccount,
     body: Value,
 ) -> (Result<Outcome, FastApiError>, ResponseBodyLease) {
     let mysql = lookup.mysql.clone();
@@ -107,7 +133,7 @@ async fn run(
         move |transaction| {
             Box::pin(async move {
                 let (user, _, _) =
-                    runtime_model_user_in_transaction(transaction, principal).await?;
+                    runtime_model_user_in_transaction(transaction, account.0).await?;
                 let request = request::parse(body)?;
                 let (model, model_config) = resolve_model(
                     transaction,
