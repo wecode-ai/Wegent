@@ -11,8 +11,11 @@
 //! executor/sandbox runtime, close device sessions, mark the subtasks
 //! `DELETE`, and soft-delete the task.
 
+use std::collections::{HashMap, HashSet};
+
 use brz_http_server::StatusCode;
-use brz_mysql::{FromMysqlCol, FromMysqlRow, Json, MysqlRow};
+use brz_mysql::{FromMysqlRow, Json};
+use futures_util::{StreamExt, stream};
 use serde_json::Value;
 
 use tracing::{info, warn};
@@ -20,21 +23,13 @@ use wegent_python_compat::json_compat::python_json_value;
 
 use super::socketio;
 use crate::TaskMutationsState;
+use wegent_execution_runtime::task_run_metrics::{self, SubtaskMetricEvent};
 use wegent_executor_manager::executor_manager::SandboxLookup;
 use wegent_http_compat::FastApiError;
 use wegent_task_store::task_store::task_update_timestamp;
 
 /// `SubtaskRole.ASSISTANT` — the only role the metric hooks queue.
 const ASSISTANT_ROLE: &str = "ASSISTANT";
-
-/// Decode one column of the failed-assistant projection positionally. The
-/// projection aliases every column with the resolved physical table name,
-/// which a caller cannot know, so look the column up by its mapper position.
-fn subtask_column<T: FromMysqlCol>(row: &MysqlRow, column: &str) -> brz_mysql::MysqlResult<T> {
-    let index = wegent_task_store::task_store::subtask_column_index(column)
-        .ok_or_else(|| brz_mysql::MysqlError::ColumnNotFound(column.to_string()))?;
-    row.get_at(index)
-}
 
 /// `_handle_member_leave`'s approved-member probe.
 const APPROVED_MEMBER_QUERY: &str = "SELECT resource_members.id AS resource_members_id \nFROM resource_members \n\
@@ -68,17 +63,6 @@ fn decode_task_row(row: &brz_mysql::MysqlRow) -> brz_mysql::MysqlResult<TaskRow>
 pub(super) struct SubtaskExecutorRow {
     pub(super) executor_namespace: Option<String>,
     pub(super) executor_name: Option<String>,
-    pub(super) executor_deleted_at: i8,
-}
-
-fn decode_subtask_executor(
-    row: &brz_mysql::MysqlRow,
-) -> brz_mysql::MysqlResult<SubtaskExecutorRow> {
-    Ok(SubtaskExecutorRow {
-        executor_namespace: subtask_column(row, "executor_namespace")?,
-        executor_name: subtask_column(row, "executor_name")?,
-        executor_deleted_at: subtask_column::<Option<i8>>(row, "executor_deleted_at")?.unwrap_or(0),
-    })
 }
 
 /// `task_kinds_service.delete_all_archived_tasks`: list every archived task
@@ -147,16 +131,23 @@ pub async fn delete_task(
         close_device_sessions(state, task_id, user_id, &device_ids)
     );
     let deleted = deleted.map_err(|error| internal(&error))?;
-    publish_delete_metrics(state, &deleted).await;
+    publish_delete_metrics(state, deleted).await;
     Ok(())
 }
 
+/// Convert the committed rows before awaiting Redis, releasing the result JSON.
+/// A publish error never changes the committed result.
 pub(super) async fn publish_delete_metrics(
     state: &TaskMutationsState,
-    deleted: &wegent_task_store::task_store::DeletedSubtasks,
+    deleted: wegent_task_store::task_store::DeletedSubtasks,
 ) {
-    let metric_events = queued_metric_events(deleted);
-    publish_queued_metrics(state, &metric_events).await;
+    let Some(redis) = state.views.redis.as_ref() else {
+        return;
+    };
+    let events = queued_metric_events(deleted);
+    if let Err(error) = task_run_metrics::record_events(redis, &events).await {
+        tracing::warn!(%error, "task run metrics publish failed");
+    }
 }
 
 /// `queue_bulk_subtask_status_metrics` (`task_run_metric_hooks.py:199-224`):
@@ -164,82 +155,39 @@ pub(super) async fn publish_delete_metrics(
 /// queue-time clock, published with `status=DELETE` (never FAILED) and
 /// `sync_failure=True`.
 fn queued_metric_events(
-    deleted: &wegent_task_store::task_store::DeletedSubtasks,
-) -> Vec<QueuedMetricEvent> {
+    deleted: wegent_task_store::task_store::DeletedSubtasks,
+) -> Vec<SubtaskMetricEvent> {
     let mut events = Vec::new();
-    for row in &deleted.failed_assistant {
-        let Ok(role) = subtask_column::<String>(row, "role") else {
+    for row in deleted.failed_assistant {
+        let Ok(role) = row.get_required::<String>("role") else {
             continue;
         };
         if role != ASSISTANT_ROLE {
             continue;
         }
-        let Ok(Some(created_at)) =
-            subtask_column::<Option<chrono::NaiveDateTime>>(row, "created_at")
-        else {
+        let Ok(Some(created_at)) = row.get::<chrono::NaiveDateTime>("created_at") else {
             continue;
         };
-        let Ok(subtask_id) = subtask_column::<i64>(row, "id") else {
+        let Ok(subtask_id) = row.get_required::<i64>("id") else {
             continue;
         };
-        let error_message = subtask_column::<Option<String>>(row, "error_message")
-            .ok()
-            .flatten();
-        let result = subtask_column::<Option<Json<Value>>>(row, "result")
+        let error_message = row.get::<String>("error_message").ok().flatten();
+        let result = row
+            .get::<Json<Value>>("result")
             .ok()
             .flatten()
             .map(|json| json.0);
-        events.push(QueuedMetricEvent {
+        events.push(SubtaskMetricEvent {
+            failed: false,
+            record_total: false,
+            sync_failure: true,
             subtask_id,
             created_at,
             state_changed_at: deleted.queued_at,
-            message: wegent_execution_runtime::task_run_metrics::failure_message(
-                error_message.as_deref(),
-                result.as_ref(),
-            ),
+            message: task_run_metrics::failure_message(error_message.as_deref(), result.as_ref()),
         });
     }
     events
-}
-
-/// One queued event awaiting the after-commit publish.
-struct QueuedMetricEvent {
-    subtask_id: i64,
-    created_at: chrono::NaiveDateTime,
-    state_changed_at: chrono::NaiveDateTime,
-    message: Option<String>,
-}
-
-/// `TaskRunMetricHooks._after_commit` on the delete session: hand the queued
-/// events to `TaskRunMetricsStore.record_events` and swallow a store failure,
-/// so a Redis error never changes the committed result.
-async fn publish_queued_metrics(state: &TaskMutationsState, events: &[QueuedMetricEvent]) {
-    if events.is_empty() {
-        return;
-    }
-    let Some(redis) = state.views.redis.as_ref() else {
-        return;
-    };
-    let publishable: Vec<wegent_execution_runtime::task_run_metrics::SubtaskMetricEvent> = events
-        .iter()
-        .map(
-            |event| wegent_execution_runtime::task_run_metrics::SubtaskMetricEvent {
-                subtask_id: event.subtask_id,
-                created_at: event.created_at,
-                // The source publishes a deleted subtask with `status=DELETE`.
-                failed: false,
-                state_changed_at: event.state_changed_at,
-                message: event.message.clone(),
-                record_total: false,
-                sync_failure: true,
-            },
-        )
-        .collect();
-    if let Err(error) =
-        wegent_execution_runtime::task_run_metrics::record_events(redis, &publishable).await
-    {
-        tracing::warn!(%error, "task run metrics publish failed");
-    }
 }
 
 /// `bulk_delete_tasks`: delete every id, swallowing per-id failures.
@@ -249,18 +197,48 @@ pub(crate) async fn bulk_delete_tasks(
     task_ids: &[i64],
     client_origin: &str,
 ) -> Result<i64, FastApiError> {
-    let mut count = 0i64;
-    for &task_id in task_ids {
+    Ok(run_bulk_deletes(task_ids, |task_id| async move {
         match delete_task(state, user_id, task_id, Some(client_origin)).await {
-            Ok(()) => count += 1,
+            Ok(()) => true,
             Err(error) => {
+                // The failed write's transaction already rolled back on its own connection.
                 warn!(%task_id, ?error, "bulk_delete_tasks: failed to delete task");
-                // The source rolls back the failed iteration and continues.
-                let _ = state.views.mysql.execute("ROLLBACK", ()).await;
+                false
             }
         }
+    })
+    .await)
+}
+
+// Bound both executor-manager traffic and database work. Keep duplicate attempts
+// sequential so each sees the result of the previous attempt for that task.
+const DELETE_CONCURRENCY: usize = 4;
+
+pub(super) async fn run_bulk_deletes<F: Future<Output = bool>>(
+    task_ids: &[i64],
+    delete: impl Fn(i64) -> F,
+) -> i64 {
+    let mut attempts = HashMap::new();
+    let mut ids = Vec::new();
+    for &id in task_ids {
+        let count = attempts.entry(id).or_insert(0usize);
+        if *count == 0 {
+            ids.push(id);
+        }
+        *count += 1;
     }
-    Ok(count)
+    let delete = &delete;
+    stream::iter(ids.into_iter().map(|id| (id, attempts[&id])))
+        .map(|(id, attempts)| async move {
+            let mut deleted = 0;
+            for _ in 0..attempts {
+                deleted += i64::from(delete(id).await);
+            }
+            deleted
+        })
+        .buffer_unordered(DELETE_CONCURRENCY)
+        .fold(0, |total, count| async move { total + count })
+        .await
 }
 
 /// `_handle_member_leave`: an approved member leaving a group chat is
@@ -324,23 +302,29 @@ struct MemberId {
 pub(super) fn collect_cleanup_targets(
     subtasks: Vec<SubtaskExecutorRow>,
 ) -> (Vec<(String, String)>, Vec<String>) {
-    let mut executor_keys: Vec<(String, String)> = Vec::new();
-    let mut device_ids: Vec<String> = Vec::new();
-    for subtask in subtasks {
-        let Some(name) = subtask.executor_name.filter(|name| !name.is_empty()) else {
+    let mut seen_executors = HashSet::new();
+    let mut seen_devices = HashSet::new();
+    let mut executor_keys = Vec::new();
+    let mut device_ids = Vec::new();
+    for subtask in &subtasks {
+        let Some(name) = subtask
+            .executor_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+        else {
             continue;
         };
-        if subtask.executor_deleted_at != 0 {
-            continue;
-        }
         if let Some(device_id) = name.strip_prefix("device-") {
-            if !device_ids.iter().any(|existing| existing == device_id) {
+            if seen_devices.insert(device_id) {
                 device_ids.push(device_id.to_owned());
             }
         } else {
-            let key = (subtask.executor_namespace.unwrap_or_default(), name);
-            if !executor_keys.iter().any(|existing| existing == &key) {
-                executor_keys.push(key);
+            let key = (
+                subtask.executor_namespace.as_deref().unwrap_or_default(),
+                name,
+            );
+            if seen_executors.insert(key) {
+                executor_keys.push((key.0.to_owned(), key.1.to_owned()));
             }
         }
     }
@@ -364,8 +348,11 @@ async fn cleanup_executor_runtime(
     .map_err(|error| internal(&error))?;
 
     let mut decoded = Vec::with_capacity(rows.len());
-    for row in &rows {
-        decoded.push(decode_subtask_executor(row).map_err(|error| internal(&error))?);
+    for row in rows {
+        decoded.push(SubtaskExecutorRow {
+            executor_namespace: row.get_at(0).map_err(|error| internal(&error))?,
+            executor_name: row.get_at(1).map_err(|error| internal(&error))?,
+        });
     }
     let (executor_keys, device_ids) = collect_cleanup_targets(decoded);
 
