@@ -1574,6 +1574,19 @@ function ProjectSendProbe({
       >
         add local image attachment
       </button>
+      <button
+        type="button"
+        onClick={() =>
+          workbench.projectChat.addExistingAttachment({
+            ...localImageAttachment,
+            id: localImageAttachment.id - 1,
+            filename: 'second.png',
+            local_path: '/tmp/second.png',
+          })
+        }
+      >
+        add second local image attachment
+      </button>
       <button type="button" onClick={() => void paneSession.send()}>
         send
       </button>
@@ -9667,6 +9680,57 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
   })
 
+  test('creates one task with every attachment after one of several uploads loses connection', async () => {
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      createRuntimeTask: vi.fn(async request => ({
+        accepted: true,
+        deviceId: request.deviceId,
+        taskId: request.taskId,
+        workspacePath: request.workspacePath,
+        runtime: 'claude_code',
+      })),
+    })
+    let online = false
+    const services = createWorkbenchServices({
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+      attachmentApi: {
+        uploadAttachment: vi.fn(),
+        uploadLocalAttachmentToCloud: vi.fn(async (attachment: Attachment) => {
+          if (attachment.filename !== 'second.png') return createImageAttachment({ id: 46 })
+          if (!online) throw new Error('Network error during upload')
+          return createImageAttachment({ id: 47 })
+        }),
+      },
+    })
+
+    renderWorkbench(<ProjectSendProbe />, services)
+
+    await userEvent.click(await screen.findByText('select project'))
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('add local image attachment'))
+    await userEvent.click(screen.getByText('add second local image attachment'))
+    // Every failed attempt starts over from the blank composer without creating a task.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await userEvent.click(screen.getByText('send'))
+      await waitFor(() =>
+        expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+          i18n.t('workbench.project_chat_send_failed')
+        )
+      )
+      expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+      expect(screen.getByTestId('composer-input').textContent).toBe('修复 CI')
+      expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('2')
+      expect(runtimeWorkApi.createRuntimeTask).not.toHaveBeenCalled()
+    }
+
+    online = true
+    await userEvent.click(screen.getByText('send'))
+
+    await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
+    expect(runtimeWorkApi.createRuntimeTask.mock.calls[0][0].attachmentIds).toEqual([46, 47])
+    expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
+  })
+
   test('keeps input added while a failing project attachment upload is pending', async () => {
     const runtimeWorkApi = createRuntimeWorkApiMock()
     let failUpload!: (error: Error) => void
@@ -9729,6 +9793,12 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
     expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
+
+    // The device may have received the first request, so a retry must not create a second task.
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('send'))
+    await waitFor(() => expect(runtimeWorkApi.sendRuntimeMessage).toHaveBeenCalledTimes(1))
+    expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1)
   })
 
   test('uploads local image attachments before creating a cloud runtime task', async () => {
