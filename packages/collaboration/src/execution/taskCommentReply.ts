@@ -2,10 +2,9 @@ import type { ProjectChatMessage, ProjectChatClient } from '../../../chat-core/s
 import type { RuntimeTaskAddress } from '../../../chat-core/src/runtime'
 import type { RuntimePaneQueuedMessage } from '../../../chat-core/src/conversation-queue'
 import { remoteAttachmentIds } from '../../../chat-core/src/runtime-attachments'
+import { sendProjectComment } from './projectComment'
 
-export function isCommentOnly(message: ProjectChatMessage) {
-  return message.metadata?.execution_dispatch === 'comment_only'
-}
+export { isCommentOnly } from './projectComment'
 
 export interface TaskReplyCard {
   root: ProjectChatMessage
@@ -52,38 +51,29 @@ export async function dispatchTaskCommentReply(input: {
     if (!input.reply.content.trim() || !input.client.executeTaskComment)
       throw new Error(input.sendFailedText)
     const attachments = input.reply.attachments ?? []
-    if (!triggerMessageId) {
-      const text = input.prepareComment
+    const text =
+      !triggerMessageId && input.prepareComment
         ? await input.prepareComment(input.reply.content, attachments)
         : input.reply.content
-      const message = await input.client.send({
-        projectId: input.projectId,
-        taskId: input.taskId,
-        clientMessageId: input.reply.id,
-        text,
-        mentions: (input.reply.mentions ?? []).filter(
-          mention =>
-            mention.type === 'user' ||
-            (mention.type === 'agent' && mention.id === input.externalAgentId)
-        ),
-        replyToMessageId: input.rootMessageId,
-        model: null,
-      })
-      if (!message.messageId) throw new Error(input.sendFailedText)
-      triggerMessageId = message.messageId
-      input.onPersisted?.(message)
-      input.onMessages([message])
-      if (isCommentOnly(message)) return { ok: true, persisted: true }
-    }
-    input.onMessages(
-      await input.client.executeTaskComment({
-        ...(input.humanRequestId ? { humanRequestId: input.humanRequestId } : {}),
-        projectId: input.projectId,
-        taskId: input.taskId,
-        triggerMessageId,
-        attachmentIds: remoteAttachmentIds(attachments),
-      })
-    )
+    await sendProjectComment({
+      client: input.client,
+      projectId: input.projectId,
+      taskId: input.taskId,
+      clientMessageId: input.reply.id,
+      persistedMessageId: triggerMessageId,
+      sendFailedText: input.sendFailedText,
+      text,
+      mentions: input.reply.mentions,
+      replyToMessageId: input.rootMessageId,
+      externalAgentId: input.externalAgentId,
+      humanRequestId: input.humanRequestId,
+      attachmentIds: remoteAttachmentIds(attachments),
+      onPersisted(message) {
+        triggerMessageId = message.messageId
+        input.onPersisted?.(message)
+      },
+      onMessages: input.onMessages,
+    })
     return { ok: true, persisted: true }
   } catch (cause) {
     const error = cause instanceof Error ? cause.message : input.sendFailedText

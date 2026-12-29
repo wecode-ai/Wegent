@@ -7,7 +7,7 @@ import {
   type CommentExecutionTask,
   type StartTaskAiRunInput,
 } from "./taskAiExecution";
-
+import { projectReplyTarget } from './projectComment'
 import {
   cardSessionAddress,
   dispatchTaskCommentReply,
@@ -15,23 +15,8 @@ import {
   type TaskReplyCard,
 } from './taskCommentReply'
 export { cardSessionAddress, dispatchTaskCommentReply, type TaskCardDispatchResult, type TaskReplyCard }
-export function commentAgentMentions(
-  text: string,
-  agents: { id: string; name: string }[],
-) {
-  return agents
-    .filter((agent) => {
-      const escaped = agent.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return new RegExp(`(?:^|\\s)@${escaped}(?=$|\\s|[，。！？,!?])`).test(
-        text,
-      );
-    })
-    .map((agent) => ({
-      type: "agent" as const,
-      id: agent.id,
-      label: agent.name,
-    }));
-}
+export { commentAgentMentions } from './projectComment'
+
 export function cardSessionActive(
   card: TaskReplyCard,
   busy: (address: RuntimeTaskAddress) => boolean | undefined,
@@ -88,18 +73,13 @@ export async function dispatchTaskCardReply<
     sendFailedText,
   } = input;
   if (client.executeTaskComment) {
-    const latest = card.replies.at(-1);
-    const last = latest?.sender.type === "agent" ? latest : card.root;
-    const external =
-      last.metadata.externalInvocation === true && last.metadata.a2a
-        ? last
-        : undefined;
+    const target = projectReplyTarget(card.root, card.replies.at(-1))
     return dispatchTaskCommentReply({
       client,
       projectId: project.id,
       taskId: task.id,
-      rootMessageId: external?.messageId ?? card.root.messageId,
-      externalAgentId: external?.sender.id,
+      rootMessageId: target.rootMessageId,
+      externalAgentId: target.externalAgent?.id,
       humanRequestId: input.humanRequestId,
       reply,
       prepareComment: input.prepareComment,

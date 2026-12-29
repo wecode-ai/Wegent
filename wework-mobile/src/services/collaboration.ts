@@ -6,6 +6,7 @@ import { createAsyncResource } from '../../../packages/chat-core/src/async-resou
 import { mapWorkspaceTaskBindingDto } from '../../../packages/collaboration/src/dto-mappers/workspaceDtoMappers'
 import { createSharedWorkspaceHttpApi } from '../../../packages/collaboration/src/http-api/createSharedWorkspaceHttpApi'
 import { createRequestCache } from '../../../packages/chat-core/src/request-cache'
+import { indexCommentAgents } from '../../../packages/collaboration/src/execution/projectComment'
 import {
   indexIssueAttachments,
   resolveIssueAttachment,
@@ -148,6 +149,7 @@ export function createCollaboration(
 ) {
   const personal = client ? createPersonalIssuesApi<Project>(client) : null
   const workspace = client ? createSharedWorkspaceHttpApi(client) : null
+  const mentionIndexes = createRequestCache()
   const sources = [
     ...(client ? [backendSource(client)] : []),
     ...(phone ? [phoneSource(phone)] : []),
@@ -203,6 +205,12 @@ export function createCollaboration(
       return (
         await requireService(workspace).resources.list({ market: true, projectId: project?.id })
       ).agents
+    },
+    async projectAgentMentions(projectId: string, text: string) {
+      const lookup = await mentionIndexes.get(projectId, async () =>
+        indexCommentAgents(await requireService(workspace).agents.list(projectId))
+      )
+      return lookup(text)
     },
     async issues(project: Project, signal: AbortSignal): Promise<CollaborationIssue[]> {
       if (!phoneProject(project))
