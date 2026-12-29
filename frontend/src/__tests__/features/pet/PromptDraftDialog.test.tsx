@@ -32,6 +32,24 @@ jest.mock('@/apis/models', () => ({
   },
 }))
 
+function mockTwoDraftVersions() {
+  return (taskApis.generatePromptDraftStream as jest.Mock)
+    .mockResolvedValueOnce({
+      title: '版本一',
+      prompt: '你是A助手，负责A。',
+      model: 'gpt-5.4',
+      version: 1,
+      created_at: '2026-03-28T00:00:00Z',
+    })
+    .mockResolvedValueOnce({
+      title: '版本二',
+      prompt: '你是B助手，负责B。',
+      model: 'gpt-5.4',
+      version: 2,
+      created_at: '2026-03-28T01:00:00Z',
+    })
+}
+
 describe('PromptDraftDialog', () => {
   const mockClipboard = {
     writeText: jest.fn(),
@@ -159,21 +177,7 @@ describe('PromptDraftDialog', () => {
 
   test('regenerate enters comparison mode and keeps the current version untouched', async () => {
     ;(modelApis.getUnifiedModels as jest.Mock).mockResolvedValue({ data: [] })
-    ;(taskApis.generatePromptDraftStream as jest.Mock)
-      .mockResolvedValueOnce({
-        title: '版本一',
-        prompt: '你是A助手，负责A。',
-        model: 'gpt-5.4',
-        version: 1,
-        created_at: '2026-03-28T00:00:00Z',
-      })
-      .mockResolvedValueOnce({
-        title: '版本二',
-        prompt: '你是B助手，负责B。',
-        model: 'gpt-5.4',
-        version: 2,
-        created_at: '2026-03-28T01:00:00Z',
-      })
+    mockTwoDraftVersions()
 
     render(<PromptDraftDialog open={true} onOpenChange={() => {}} taskId={1} />)
 
@@ -196,21 +200,7 @@ describe('PromptDraftDialog', () => {
 
   test('keep old discards regenerated candidate', async () => {
     ;(modelApis.getUnifiedModels as jest.Mock).mockResolvedValue({ data: [] })
-    ;(taskApis.generatePromptDraftStream as jest.Mock)
-      .mockResolvedValueOnce({
-        title: '版本一',
-        prompt: '你是A助手，负责A。',
-        model: 'gpt-5.4',
-        version: 1,
-        created_at: '2026-03-28T00:00:00Z',
-      })
-      .mockResolvedValueOnce({
-        title: '版本二',
-        prompt: '你是B助手，负责B。',
-        model: 'gpt-5.4',
-        version: 2,
-        created_at: '2026-03-28T01:00:00Z',
-      })
+    mockTwoDraftVersions()
 
     render(<PromptDraftDialog open={true} onOpenChange={() => {}} taskId={1} />)
 
@@ -232,21 +222,7 @@ describe('PromptDraftDialog', () => {
 
   test('use new saves the regenerated candidate as the current version', async () => {
     ;(modelApis.getUnifiedModels as jest.Mock).mockResolvedValue({ data: [] })
-    ;(taskApis.generatePromptDraftStream as jest.Mock)
-      .mockResolvedValueOnce({
-        title: '版本一',
-        prompt: '你是A助手，负责A。',
-        model: 'gpt-5.4',
-        version: 1,
-        created_at: '2026-03-28T00:00:00Z',
-      })
-      .mockResolvedValueOnce({
-        title: '版本二',
-        prompt: '你是B助手，负责B。',
-        model: 'gpt-5.4',
-        version: 2,
-        created_at: '2026-03-28T01:00:00Z',
-      })
+    mockTwoDraftVersions()
 
     render(<PromptDraftDialog open={true} onOpenChange={() => {}} taskId={1} />)
 
@@ -314,21 +290,7 @@ describe('PromptDraftDialog', () => {
 
   test('rollback clones a historical version into a new current version', async () => {
     ;(modelApis.getUnifiedModels as jest.Mock).mockResolvedValue({ data: [] })
-    ;(taskApis.generatePromptDraftStream as jest.Mock)
-      .mockResolvedValueOnce({
-        title: '版本一',
-        prompt: '你是A助手，负责A。',
-        model: 'gpt-5.4',
-        version: 1,
-        created_at: '2026-03-28T00:00:00Z',
-      })
-      .mockResolvedValueOnce({
-        title: '版本二',
-        prompt: '你是B助手，负责B。',
-        model: 'gpt-5.4',
-        version: 2,
-        created_at: '2026-03-28T01:00:00Z',
-      })
+    mockTwoDraftVersions()
 
     render(<PromptDraftDialog open={true} onOpenChange={() => {}} taskId={1} />)
 
@@ -360,21 +322,7 @@ describe('PromptDraftDialog', () => {
 
   test('history compare uses a fresh rollback timestamp when accepting the selected version', async () => {
     ;(modelApis.getUnifiedModels as jest.Mock).mockResolvedValue({ data: [] })
-    ;(taskApis.generatePromptDraftStream as jest.Mock)
-      .mockResolvedValueOnce({
-        title: '版本一',
-        prompt: '你是A助手，负责A。',
-        model: 'gpt-5.4',
-        version: 1,
-        created_at: '2026-03-28T00:00:00Z',
-      })
-      .mockResolvedValueOnce({
-        title: '版本二',
-        prompt: '你是B助手，负责B。',
-        model: 'gpt-5.4',
-        version: 2,
-        created_at: '2026-03-28T01:00:00Z',
-      })
+    mockTwoDraftVersions()
 
     render(<PromptDraftDialog open={true} onOpenChange={() => {}} taskId={1} />)
 
@@ -405,21 +353,7 @@ describe('PromptDraftDialog', () => {
 
   test('keeps only three versions after repeated regenerations', async () => {
     ;(modelApis.getUnifiedModels as jest.Mock).mockResolvedValue({ data: [] })
-    ;(taskApis.generatePromptDraftStream as jest.Mock)
-      .mockResolvedValueOnce({
-        title: '版本一',
-        prompt: '你是A助手，负责A。',
-        model: 'gpt-5.4',
-        version: 1,
-        created_at: '2026-03-28T00:00:00Z',
-      })
-      .mockResolvedValueOnce({
-        title: '版本二',
-        prompt: '你是B助手，负责B。',
-        model: 'gpt-5.4',
-        version: 2,
-        created_at: '2026-03-28T01:00:00Z',
-      })
+    mockTwoDraftVersions()
       .mockResolvedValueOnce({
         title: '版本三',
         prompt: '你是C助手，负责C。',
