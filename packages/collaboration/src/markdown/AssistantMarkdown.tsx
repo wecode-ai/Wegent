@@ -13,7 +13,6 @@ import {
   type BlockProps,
   defaultRehypePlugins,
   defaultRemarkPlugins,
-  parseMarkdownIntoBlocks,
   type ExtraProps,
   type StreamdownProps,
 } from 'streamdown'
@@ -53,7 +52,14 @@ import { getRecognizedLink } from './link-preview'
 import { createTableMarkdownRehypePlugins } from './markdownTableSource'
 import { preprocessCjkEmphasis } from './preprocessCjkEmphasis'
 import { normalizeMathDelimiters, remarkMathDelimiters } from './remarkMathDelimiters'
-import { isPlainLine, isPlainMarkdownProse, remarkPlainProse } from './remarkPlainProse'
+import { isPlainMarkdownProse, remarkPlainProse } from './remarkPlainProse'
+import {
+  CompletedListRows,
+  createStreamingBlockParser,
+  type ListItemProps,
+  type ListTail,
+  useListRows,
+} from './streamingMarkdownList'
 import { useBufferedStreamingText } from './useBufferedStreamingText'
 
 const ASSISTANT_MARKDOWN_LINK_CLASS = [
@@ -80,68 +86,10 @@ const MarkdownStreamingContext = createContext(false)
 const MarkdownSourceLinesContext = createContext(false)
 const completeMarkdownSource = (content: string) => [content]
 
-type ListTarget = { index: number; block: string }
-type ListTail = { source: string; target: ListTarget; block: string; text?: string }
 const StreamingBlocks = createContext<ReturnType<typeof createStreamingBlockParser> | undefined>(
   undefined
 )
 const StreamingListTail = createContext<ListTail | undefined>(undefined)
-
-// Keep Streamdown's block boundaries while an already parsed plain list grows.
-// New rows update just that block. Literal appends update just its last item.
-function createStreamingBlockParser() {
-  let base: { source: string; target: ListTarget; start: number } | undefined
-  let projected: ListTail | undefined
-  let previous: ListTarget | undefined
-  const parse = (source: string) => {
-    const blocks = parseMarkdownIntoBlocks(source)
-    const block = blocks.at(-1)
-    base = undefined
-    projected = undefined
-    if (
-      block?.startsWith('- ') &&
-      !/\s$/.test(block) &&
-      source.endsWith(block) &&
-      isPlainMarkdownProse(block)
-    ) {
-      base = {
-        source,
-        target: { index: blocks.length - 1, block },
-        start: source.length - block.length,
-      }
-    }
-    return blocks
-  }
-
-  function project(source: string, streaming: boolean) {
-    // A rewrite can still share the parsed block even if it replaces a projected row.
-    const tail = projected && source.startsWith(projected.source) ? projected : undefined
-    if (streaming && base && !/\s$/.test(source) && (tail || source.startsWith(base.source))) {
-      const { target, start } = base
-      const block = tail?.block ?? target.block
-      const lastItem = start + block.lastIndexOf('- ')
-      const text = source.slice(lastItem + 2)
-      if (isPlainLine(text)) {
-        projected = { source, target, block, text }
-        return { content: base.source, tail: projected }
-      }
-      if (isPlainMarkdownProse(source.slice(lastItem))) {
-        projected = { source, target, block: source.slice(start) }
-        return { content: base.source, tail: projected }
-      }
-    }
-    // Keep the visible text until Streamdown commits a new block after a
-    // structural append. Rewrites and other blocks must never inherit it.
-    previous = tail?.target
-    return { content: source, tail }
-  }
-
-  function targetFor(index: number, content: string) {
-    if (base?.target.index === index && base.target.block === content) return base.target
-    if (previous?.index === index && previous.block === content) return previous
-  }
-  return { parse, project, targetFor }
-}
 
 const markdownPlugins = { math }
 const plainRemarkPlugins = [remarkPlainProse]
@@ -158,7 +106,9 @@ function StreamingMarkdownBlock(props: BlockProps) {
   const active = tail?.target === target ? tail : undefined
   return (
     <PlainListTail.Provider value={active?.text}>
-      <AssistantMarkdownBlock {...props} content={active?.block ?? props.content} />
+      <CompletedListRows.Provider value={active?.completed}>
+        <AssistantMarkdownBlock {...props} />
+      </CompletedListRows.Provider>
     </PlainListTail.Provider>
   )
 }
@@ -185,8 +135,6 @@ const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props: Block
 })
 // Math nodes can originate in delimiters, raw HTML or a language-math fence.
 const mathSyntax = /[$<\\]|```|~~~/
-
-type ListItemProps = { children?: ReactNode } & ExtraProps
 
 // A loose Markdown list wraps text in a paragraph between two line breaks.
 // Only reuse that exact shape or a tight list's literal text. Inline markup,
@@ -435,14 +383,16 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
           </p>
         )
       },
-      ul: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <ul
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={`${variant === 'process' ? 'mb-1.5 space-y-0.5' : 'mb-3 space-y-1.5'} list-disc pl-5`}
-        >
-          {children}
-        </ul>
-      ),
+      ul: function MarkdownList({ children, node }: ListItemProps) {
+        return (
+          <ul
+            {...sourceLineData(node, sourceLineAnchors)}
+            className={`${variant === 'process' ? 'mb-1.5 space-y-0.5' : 'mb-3 space-y-1.5'} list-disc pl-5`}
+          >
+            {useListRows(children)}
+          </ul>
+        )
+      },
       ol: ({ children, start, node }: OlHTMLAttributes<HTMLOListElement> & ExtraProps) => (
         <ol
           start={start}
