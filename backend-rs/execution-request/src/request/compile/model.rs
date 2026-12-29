@@ -87,6 +87,9 @@ pub(super) async fn flat_config(
             if override_model_name.is_none_or(str::is_empty)
                 && crate::resolution::fixed_cloud_binding(bot_spec).is_some()
             {
+                if bot_spec["model_policy"]["model"]["runtime"] == "codex" {
+                    apply_codex_catalog(&mut config, &spec);
+                }
                 fixed_spec = Some(spec);
             }
             config.insert("model_name".into(), Value::String(model.name.clone()));
@@ -113,4 +116,29 @@ pub(super) async fn flat_config(
         }
     };
     Ok((config, fixed_spec))
+}
+
+// The provider still receives its upstream model ID. Codex selects capabilities
+// by the catalog slug, including when the turn disallows tools.
+fn apply_codex_catalog(config: &mut serde_json::Map<String, Value>, spec: &Value) {
+    if let Some(id) = wegent_execution_preparation::codex_catalog::catalog_model_id_from_spec(spec)
+    {
+        config.insert("codex_catalog_model_id".into(), Value::String(id));
+        config.insert("codex_responses_compat_proxy".into(), Value::Bool(true));
+    }
+}
+
+#[test]
+fn fixed_codex_preserves_upstream_id_and_selects_its_capabilities() {
+    let spec = serde_json::json!({"modelConfig":{"env":{
+        "model":"openai", "model_id":"business-deepseek-v4.1-flash"
+    }}});
+    let mut config = extract_model_config(&spec).unwrap();
+    apply_codex_catalog(&mut config, &spec);
+    assert_eq!(config["model_id"], "business-deepseek-v4.1-flash");
+    assert_eq!(
+        config["codex_catalog_model_id"],
+        "wework-deepseek-v4-1-flash"
+    );
+    assert_eq!(config["codex_responses_compat_proxy"], true);
 }

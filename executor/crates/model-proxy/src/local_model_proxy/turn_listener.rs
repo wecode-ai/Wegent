@@ -116,7 +116,7 @@ enum Wire {
 
 #[derive(Clone)]
 enum Target {
-    Messages(Arc<LocalModelProxyUpstream>),
+    Messages(Arc<LocalModelProxyUpstream>, reqwest::Client),
     Chat(Arc<LocalModelProxyUpstream>, reqwest::Client),
     Gemini(gemini::Client),
 }
@@ -142,7 +142,9 @@ pub struct HarnessTurnRoute {
 
 impl HarnessTurnRoute {
     pub fn messages(upstream: LocalModelProxyUpstream) -> io::Result<Self> {
-        Self::register(Target::Messages(Self::prepare(upstream)))
+        let client = super::upstream_transport::proxy_client(upstream.proxy_url.as_deref())
+            .map_err(|_| io::Error::other("Invalid outbound model proxy"))?;
+        Self::register(Target::Messages(Self::prepare(upstream), client))
     }
 
     pub fn chat(upstream: LocalModelProxyUpstream) -> io::Result<Self> {
@@ -238,7 +240,7 @@ async fn serve(token: String, wire: Wire, request: Request) -> Response {
         Some(turn) => serve_turn(turn, wire, request).await,
         None if matches!(wire, Wire::Messages) => match registered_harness_upstream(&token) {
             Ok(upstream) => match request_bytes(request).await {
-                Ok((headers, body)) => forward_harness_messages(&upstream, headers, body)
+                Ok((headers, body)) => forward_harness_messages(&upstream, None, headers, body)
                     .await
                     .into_response(),
                 Err(rejection) => *rejection,
@@ -263,7 +265,7 @@ async fn request_bytes(request: Request) -> Result<(HeaderMap, Bytes), Box<Respo
 async fn serve_turn(mut turn: Turn, wire: Wire, request: Request) -> Response {
     if !matches!(
         (&turn.target, &wire),
-        (Target::Messages(_), Wire::Messages)
+        (Target::Messages(..), Wire::Messages)
             | (Target::Chat(..), Wire::Chat)
             | (Target::Gemini(_), Wire::Gemini(_))
     ) {
@@ -282,7 +284,7 @@ async fn serve_turn(mut turn: Turn, wire: Wire, request: Request) -> Response {
             };
             match (&turn.target, wire) {
                 (Target::Chat(upstream, client), Wire::Chat) => forward_harness_chat(client, upstream, headers, body).await.into_response(),
-                (Target::Messages(upstream), Wire::Messages) => forward_harness_messages(upstream, headers, body).await.into_response(),
+                (Target::Messages(upstream, client), Wire::Messages) => forward_harness_messages(upstream, Some(client), headers, body).await.into_response(),
                 (Target::Gemini(client), Wire::Gemini(op)) => client.forward(op, body).await,
                 _ => StatusCode::NOT_FOUND.into_response(),
             }

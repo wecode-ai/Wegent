@@ -10,6 +10,7 @@ mod agno;
 pub(crate) mod backend_url;
 use wegent_workspace::cargo_cache;
 mod claude_code;
+pub(crate) mod claude_model_proxy;
 use wegent_claude_harness::claude_options;
 mod codex;
 #[cfg(test)]
@@ -268,11 +269,22 @@ struct PreparedCommand {
 async fn prepare_process(
     planner: &AgentCommandPlanner,
     kind: &AgentKind,
-    request: &ExecutionRequest,
+    request: &mut ExecutionRequest,
     roles: Option<runtime_capabilities::ClaudeCoordinate>,
     mut home: Option<&mut instance_home::ExecutionHome>,
     fields: &[(&str, String)],
-) -> Result<PreparedCommand, String> {
+) -> Result<
+    (
+        PreparedCommand,
+        Option<crate::server::local_model_proxy::HarnessTurnRoute>,
+    ),
+    String,
+> {
+    let route = if *kind == AgentKind::ClaudeCode {
+        claude_model_proxy::prepare_task_route(request)?
+    } else {
+        None
+    };
     let mut spec = planner.command_for(request).inspect_err(|message| {
         let mut failed_fields = fields.to_vec();
         failed_fields.push(("error_len", message.len().to_string()));
@@ -286,10 +298,13 @@ async fn prepare_process(
     }
     log_executor_event("command planned", &command_fields);
     if *kind != AgentKind::ClaudeCode {
-        return Ok(PreparedCommand {
-            spec,
-            control: None,
-        });
+        return Ok((
+            PreparedCommand {
+                spec,
+                control: None,
+            },
+            route,
+        ));
     }
     if let Some(home) = home.as_mut() {
         spec = home.configure(spec)?;
@@ -314,7 +329,7 @@ async fn prepare_process(
     if let Some(home) = home {
         home.activate()?;
     }
-    Ok(command)
+    Ok((command, route))
 }
 
 impl AgentEngine for AgentProcessEngine {
@@ -425,10 +440,10 @@ impl AgentEngine for AgentProcessEngine {
                     {
                         return ExecutionOutcome::Failed { message };
                     }
-                    let command = match prepare_process(
+                    let (command, _model_route) = match prepare_process(
                         &planner,
                         &agent_kind,
-                        &request,
+                        &mut request,
                         roles,
                         execution_home.as_mut(),
                         &fields,
@@ -555,10 +570,10 @@ impl AgentEngine for AgentProcessEngine {
                     {
                         return ExecutionOutcome::Failed { message };
                     }
-                    let command = match prepare_process(
+                    let (command, _model_route) = match prepare_process(
                         &planner,
                         &agent_kind,
-                        &request,
+                        &mut request,
                         roles,
                         execution_home.as_mut(),
                         &fields,

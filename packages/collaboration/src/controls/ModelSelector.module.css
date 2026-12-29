@@ -1,4 +1,6 @@
 .menuWrapper {
+  /* The body portal is outside Radix dialogs that disable pointer events on body. */
+  pointer-events: auto;
   max-width: calc(100vw - 32px);
 }
 

@@ -56,7 +56,7 @@ pub(super) async fn handle_harness_messages(
     body: Bytes,
 ) -> Result<Response, HttpError> {
     let upstream = registered_harness_upstream(&token)?;
-    forward_harness_messages(&upstream, headers, body).await
+    forward_harness_messages(&upstream, None, headers, body).await
 }
 
 pub(super) fn registered_harness_upstream(
@@ -109,6 +109,7 @@ pub(super) async fn forward_harness_chat(
 
 pub(super) async fn forward_harness_messages(
     upstream: &LocalModelProxyUpstream,
+    turn_client: Option<&reqwest::Client>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, HttpError> {
@@ -127,7 +128,10 @@ pub(super) async fn forward_harness_messages(
             ("body_bytes", request_body.len().to_string()),
         ],
     );
-    let client = proxy_client(upstream.proxy_url.as_deref())?;
+    let client = match turn_client {
+        Some(client) => client.clone(),
+        None => proxy_client(upstream.proxy_url.as_deref())?,
+    };
     let upstream_response = send_upstream_request_with_rate_limit_retry(
         &client,
         upstream,

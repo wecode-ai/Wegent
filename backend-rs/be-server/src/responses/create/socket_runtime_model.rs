@@ -12,6 +12,7 @@ use super::request::{BuildExecutionRequestInput, model_resolution_error};
 use super::resolution;
 use super::wework::models as wework_models;
 use crate::http_compat::FastApiError;
+use wegent_execution_preparation::codex_catalog::catalog_for_upstream;
 
 pub(super) async fn resolve(
     lookup: ResourceLookup<'_>,
@@ -220,50 +221,6 @@ fn explicit_catalog_id(options: &Value) -> Option<&str> {
             "codexCatalogModelId",
         ],
     )
-}
-
-pub(super) fn catalog_for_upstream(model: &str) -> Option<&'static str> {
-    use std::sync::LazyLock;
-    static CATALOG: LazyLock<Vec<Value>> = LazyLock::new(|| {
-        [
-            include_str!("../../../../../shared/assets/codex-models/deepseek.json"),
-            include_str!("../../../../../shared/assets/codex-models/kimi.json"),
-            include_str!("../../../../../shared/assets/codex-models/openai.json"),
-            include_str!("../../../../../shared/assets/codex-models/wework.json"),
-        ].into_iter().flat_map(|raw| {
-            serde_json::from_str::<Value>(raw).expect("embedded Codex catalog is valid JSON")["models"]
-                .as_array().cloned().unwrap_or_default()
-        }).collect()
-    });
-    let model = model.trim().to_ascii_lowercase();
-    if model.is_empty() {
-        return None;
-    }
-    CATALOG.iter().find_map(|entry| {
-        let matches = |value: &Value, contains: bool| {
-            let compare = |value: &str| {
-                let value = value.trim().to_ascii_lowercase();
-                !value.is_empty()
-                    && if contains {
-                        model.contains(&value)
-                    } else {
-                        model == value
-                    }
-            };
-            if let Some(value) = value.as_str() {
-                compare(value)
-            } else {
-                value
-                    .as_array()
-                    .is_some_and(|items| items.iter().filter_map(Value::as_str).any(compare))
-            }
-        };
-        (matches(&entry["upstream_model_id"], false)
-            || matches(&entry["upstream_model_ids"], false)
-            || matches(&entry["upstream_model_id_contains"], true))
-        .then_some(entry["slug"].as_str())
-        .flatten()
-    })
 }
 
 #[cfg(test)]

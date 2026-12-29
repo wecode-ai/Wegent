@@ -12,6 +12,7 @@ use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use serde_json::{Map, Value, json};
+pub(super) use wegent_execution_preparation::codex_catalog::catalog_model_id_from_spec;
 
 use crate::background_jobs::project::runtime_rpc;
 use crate::http_compat::FastApiError;
@@ -414,35 +415,6 @@ pub(in crate::responses::create) fn wework_model_config_options(
         }
     }
     Ok(options)
-}
-
-/// `_catalog_model_id_from_model_spec`: an explicit catalog id, else the Codex
-/// catalog slug for the upstream model id.
-pub(super) fn catalog_model_id_from_spec(spec: &Value) -> Option<String> {
-    let env = spec
-        .get("modelConfig")
-        .and_then(|config| config.get("env"))?;
-    for key in [
-        "weworkCloudModelCodexCatalogModelId",
-        "weworkCloudModelCatalogModelId",
-        "codex_catalog_model_id",
-        "codexCatalogModelId",
-    ] {
-        if let Some(value) = env
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            return Some(value.to_string());
-        }
-    }
-    env.get("model_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .or_else(|| env.get("modelId").and_then(Value::as_str))
-        .and_then(crate::responses::create::socket_runtime_model::catalog_for_upstream)
-        .map(str::to_owned)
 }
 
 /// `_build_cloud_gateway_model_config`: the backend LLM gateway config the
