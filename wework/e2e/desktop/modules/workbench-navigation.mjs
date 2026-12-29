@@ -23,6 +23,16 @@ export async function selectDesktopView(control, view, timeoutMs) {
   await control.command('waitFor', `${selector}[aria-selected="true"]`, options)
 }
 
+export function assertSidebarActionRow(create, search, more) {
+  const centerY = item => item.top + item.height / 2
+  for (const item of [create, search, more]) {
+    assert.ok(item.hitTestVisible, `Sidebar action ${item.testId} must be unobstructed`)
+    assert.equal(centerY(item), centerY(create), `Align ${item.testId} with ${create.testId}`)
+  }
+  assert.equal(search.left - create.right, 4, 'Keep search immediately after the create action')
+  assert.equal(more.left - search.right, 4, 'Keep more tools immediately after search')
+}
+
 export async function verifyTaskNavigation(control, timeoutMs) {
   const ids = [
     'workspace-tab-add',
@@ -58,16 +68,12 @@ export async function verifyTaskNavigation(control, timeoutMs) {
   assert.ok(sameRow([launcher, tools, bell]), 'Conversation and window tools share one row')
   assert.ok(tools.right <= launcher.left && launcher.right <= bell.left, 'Header actions must fit')
   assert.ok(sameRow(views), 'All four views must fit on one row')
-  const actions = [create, search, more]
-  assert.ok(sameRow(actions), 'New task, search and more must share one row')
+  assertSidebarActionRow(create, search, more)
   assert.ok(views.every(view => launcher.bottom <= view.top && view.bottom <= create.top))
   assert.ok(
-    [...actions, ...views, launcher, bell].every(item => item.hitTestVisible),
+    [...views, launcher, bell].every(item => item.hitTestVisible),
     'Navigation must be unobstructed'
   )
-  for (const [i, item] of actions.slice(1).entries()) {
-    assert.ok(actions[i].right <= item.left, `Task actions overlap at ${item.testId}`)
-  }
   assert.equal(views[0].attributes['aria-selected'], 'true')
   for (const [index, view] of views.slice(1).entries()) {
     assert.ok(views[index].right <= view.left, `Sidebar buttons overlap at ${view.testId}`)

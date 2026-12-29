@@ -50,7 +50,7 @@ export function StandInSidebar({ assistantBadge }: { assistantBadge?: ReactNode 
             </>
           }
         >
-          {t('standIn.assignment.assistants')}
+          <span className="block truncate">{t('standIn.assignment.assistants')}</span>
         </StandInDirectoryHeading>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-1">

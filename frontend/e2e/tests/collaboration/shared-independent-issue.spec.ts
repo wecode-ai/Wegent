@@ -75,7 +75,7 @@ projectTest(
       ).toHaveAttribute('aria-current', 'page')
       await expect(
         recipientPage.getByTestId('personal-issues-assigned').getByRole('heading', { level: 1 })
-      ).toHaveText(/^(Needs my action|待我处理)$/)
+      ).toHaveText(/^(Assigned to me|分给我的)$/)
       await expect(recipientPage.getByTestId(`independent-issue-${issue.id}`)).toBeVisible()
       const issueTitle = dialog.getByTestId('cloud-todo-detail-title')
       await expect(issueTitle).toBeVisible()

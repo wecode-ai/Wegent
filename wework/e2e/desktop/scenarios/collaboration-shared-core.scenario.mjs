@@ -1,3 +1,4 @@
+import { assertSidebarActionRow } from '../modules/workbench-navigation.mjs'
 import { verifySplitFrame } from '../modules/layout-metrics.mjs'
 import { showAllCollaborationIssues } from '../modules/collaboration-board-flows.mjs'
 import {
@@ -175,14 +176,33 @@ async function verifySharedDesktopLayout(control) {
   const taskHandle = `${taskSidebar} [data-testid="sidebar-resize-handle"]`
   const header = '[data-testid="chrome-titlebar"]'
   const boardCollapse = `${header} [data-testid="collapse-sidebar-button"]`
-  const boardSearch = `${header} [data-testid="collaboration-issue-search-open"]`
+  const navigation = `${boardSidebar} [data-testid="desktop-view-navigation"]`
+  const rowIds = [
+    'desktop-views',
+    'collaboration-primary-create-issue',
+    'collaboration-issue-search-open',
+    'sidebar-more-tools',
+  ]
+  const rowSelectors = rowIds.map(id => `${navigation} [data-testid="${id}"]`)
+  const [, , boardSearch] = rowSelectors
   const verifyBoardAlignment = async () => {
     await control.command('waitFor', boardCollapse, { visible: true, timeoutMs: 3000 })
     await control.command('waitFor', boardSearch, { visible: true, timeoutMs: 3000 })
     const sidebarBounds = await metrics(boardSidebar)
     const mainBounds = await metrics(frame)
     const collapseBounds = await metrics(boardCollapse)
-    const searchBounds = await metrics(boardSearch)
+    const controls = JSON.parse(
+      await control.command('getElementMetrics', rowSelectors.join(', '), {
+        value: 'includeText',
+      })
+    )
+    assert.deepEqual(
+      controls.map(item => item.testId),
+      rowIds,
+      'Expected one ordered Collaboration action row'
+    )
+    const [views, create, search, more] = controls
+    assertSidebarActionRow(create, search, more)
     const homeBounds = await metrics(`${boardSidebar} [data-testid="collaboration-primary-home"]`)
     assert.equal(
       await style(`${ACTIVE_WORKBENCH_SELECTOR} .collaboration-platform-app`, 'display'),
@@ -197,21 +217,28 @@ async function verifySharedDesktopLayout(control) {
       'The collapse button must be inside the sidebar header'
     )
     assert.ok(
-      collapseBounds.right <= searchBounds.left + 1,
-      'The collapse button must appear before the search button'
+      collapseBounds.right <= search.left &&
+        collapseBounds.bottom <= views.top &&
+        views.bottom <= create.top,
+      'Keep the view switcher between the titlebar and the create/search actions'
     )
     assert.ok(
-      searchBounds.left >= sidebarBounds.left && searchBounds.right < sidebarBounds.right,
-      'The search button must be inside the sidebar header'
+      create.left >= sidebarBounds.left && more.right < sidebarBounds.right,
+      'The action row must fit inside the Collaboration sidebar'
     )
     assert.ok(
       homeBounds.right < sidebarBounds.right,
       'The navigation row must retain its right inset'
     )
     assert.equal(
-      Number(await control.command('getElementCount', `${boardCollapse}, ${boardSearch}`)),
+      Number(
+        await control.command(
+          'getElementCount',
+          `${boardCollapse}, :is(${header}, ${ACTIVE_WORKBENCH_SELECTOR}) [data-testid="collaboration-issue-search-open"]`
+        )
+      ),
       2,
-      'The Collaboration header should contain the collapse and search actions'
+      'Collaboration must expose exactly one collapse button and one issue search button'
     )
   }
   const initial = await metrics(boardSidebar)
