@@ -505,7 +505,7 @@ async fn held_delete_releases_the_only_connection_for_delivery_and_later_handler
             listener.local_addr().unwrap()
         ))
         .unwrap()
-        // The SDK's 400 ms read default would end the DELETE before the
+        // The SDK's 400 ms read default would end the termination request before the
         // progress check; keep the real request alive until explicitly released.
         .with_http_client(
             brz_http::Client::builder()
@@ -515,17 +515,6 @@ async fn held_delete_releases_the_only_connection_for_delivery_and_later_handler
         );
         let (delete_started, held) = tokio::sync::oneshot::channel();
         let (release, wait_release) = tokio::sync::oneshot::channel();
-        let sql_at_delete = Arc::clone(&server);
-        let http = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            assert!(http_request(&mut stream).await.starts_with("GET "));
-            http_reply(&mut stream, "{}").await;
-            let (mut stream, _) = listener.accept().await.unwrap();
-            assert!(http_request(&mut stream).await.starts_with("DELETE "));
-            delete_started.send(sql_at_delete.requests()).unwrap();
-            let _ = wait_release.await;
-            http_reply(&mut stream, r#"{"success":true}"#).await;
-        });
         let lease = crate::sql_test_support::redis_lease::RedisLease::start().await;
         let mut app = crate::app_test_support::app(mysql.clone());
         Arc::get_mut(&mut app).unwrap().redis = Some(
@@ -533,6 +522,46 @@ async fn held_delete_releases_the_only_connection_for_delivery_and_later_handler
                 .await
                 .unwrap(),
         );
+        let receiver = app.redis.clone().unwrap();
+        let sql_at_delete = Arc::clone(&server);
+        let http = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let id = execution().task_id;
+            assert!(http_request(&mut stream).await.starts_with(&format!(
+                "GET /executor-manager/sandboxes/{id}/cleanup-state HTTP/"
+            )));
+            use brz_redis::Redis;
+            let key = format!("wegent-sandbox:lock:task-lifecycle:{id}");
+            let owner: String = receiver.get(&key).await.unwrap().unwrap();
+            if subscription_execution {
+                http_reply(&mut stream, r#"{"present":true}"#).await;
+            } else {
+                // An unknown sandbox state must still clean named executors
+                // under the original lease, before the sandbox handoff.
+                http_reply(&mut stream, "{}").await;
+                let (mut executor, _) = listener.accept().await.unwrap();
+                assert!(
+                    http_request(&mut executor)
+                        .await
+                        .starts_with("POST /executor-manager/executor/delete HTTP/")
+                );
+                assert!(receiver.get::<_, String>(&key).await.unwrap() == Some(owner.clone()));
+                http_reply(&mut executor, r#"{"status":"success"}"#).await;
+            }
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = http_request(&mut stream).await;
+            assert!(request.starts_with(&format!(
+                "POST /executor-manager/sandboxes/{id}/terminate-with-lease HTTP/"
+            )));
+            let body: serde_json::Value =
+                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert!(body["owner_token"] == owner);
+            receiver.set(&key, "manager-owner").await.unwrap();
+            delete_started.send(sql_at_delete.requests()).unwrap();
+            let _ = wait_release.await;
+            let response = json!({"status":"terminated","sandbox_id":id.to_string()});
+            http_reply(&mut stream, &response.to_string()).await;
+        });
         let redis = NoRedis::default();
         let execution = execution();
         let event = TaskCompletedEvent {
@@ -564,14 +593,14 @@ async fn held_delete_releases_the_only_connection_for_delivery_and_later_handler
             async {
                 let requests_at_delete = tokio::time::timeout(Duration::from_secs(5), held)
                     .await
-                    .expect("cleanup reaches the real DELETE")
+                    .expect("cleanup reaches the real termination request")
                     .unwrap();
                 let progress = tokio::time::timeout(Duration::from_secs(2), delivered).await;
                 let queries = server.queries();
                 release.send(()).unwrap();
                 assert!(
                     matches!(progress, Ok(Ok(()))),
-                    "held DELETE must not occupy the only DB connection or delay later handlers: {queries:?}"
+                    "held termination request must not occupy the only DB connection or delay later handlers: {queries:?}"
                 );
                 let prepared = requests_at_delete
                     .iter()
@@ -584,7 +613,7 @@ async fn held_delete_releases_the_only_connection_for_delivery_and_later_handler
                     requests_at_delete[prepared + 1..]
                         .iter()
                         .any(|request| { request.sql.eq_ignore_ascii_case("COMMIT") }),
-                    "preparation must commit before DELETE arrives: {requests_at_delete:?}"
+                    "preparation must commit before termination request arrives: {requests_at_delete:?}"
                 );
                 if subscription_execution {
                     assert!(
@@ -627,7 +656,7 @@ async fn held_delete_releases_the_only_connection_for_delivery_and_later_handler
             }
         })
         .await
-        .expect("the owned cleanup commits flags after DELETE completes");
+        .expect("the owned cleanup commits flags after termination request completes");
     }
 }
 

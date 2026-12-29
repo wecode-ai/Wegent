@@ -164,6 +164,8 @@ pub struct SyncResult {
     /// Dispatch-time diagnostics only. Never included in the response or receipt.
     pub executor_version: Option<String>,
     pub(crate) plugin_failure: Option<PluginFailure>,
+    /// A bare versioned rejection is a received reply, but cannot confirm the snapshot.
+    pub(crate) versioned_rejection: bool,
     pub scope: Value,
     /// `plugin_sync`: the acknowledged versioned snapshot metadata.
     pub plugin_sync: Option<Value>,
@@ -201,6 +203,7 @@ impl SyncResult {
                 device_binding: None,
                 executor_version: None,
                 plugin_failure: None,
+                versioned_rejection: false,
                 scope: Value::Null,
                 plugin_sync: None,
                 desired_plugin_snapshot: None,
@@ -239,6 +242,7 @@ impl SyncResult {
             device_binding: None,
             plugin_failure,
             executor_version: None,
+            versioned_rejection: false,
             scope: ack.get("scope").cloned().unwrap_or(Value::Null),
             plugin_sync: ack.get("plugin_sync").cloned(),
             desired_plugin_snapshot: None,
@@ -284,6 +288,7 @@ impl SyncResult {
                 device_binding: None,
                 executor_version: None,
                 plugin_failure: None,
+                versioned_rejection: false,
                 scope: Value::Null,
                 plugin_sync: None,
                 desired_plugin_snapshot: None,

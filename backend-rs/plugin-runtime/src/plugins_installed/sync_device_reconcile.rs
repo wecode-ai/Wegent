@@ -209,7 +209,27 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
             Some(&snapshot.binding),
         )
         .await?;
-        check_reconciliation(&result)?;
+        let failed = result
+            .plugin_failure
+            .as_ref()
+            .map(|failure| &result.plugins[failure.index]);
+        if !result.success || !result.errors.is_empty() || failed.is_some() {
+            let (error, reason) = reconciliation_failure(&result, failed);
+            tracing::warn!(
+                request_id_hash = %crate::plugins_installed::builtin_cloud::request_id_hash(correlation_id.unwrap_or_default()),
+                device_record_id = binding.record_id(),
+                source = source(),
+                versioned,
+                acknowledged = result.acknowledged || result.versioned_rejection,
+                success = result.success,
+                error_count = result.errors.len(),
+                installed_plugin_id = failed.and_then(|item| sync_device_writes::parse_int(&item.id)),
+                retryable = failed.and_then(|item| item.retryable.as_bool()),
+                reason,
+                "plugin_reconcile_failed"
+            );
+            return Err(error);
+        }
         if result.scope.as_str() != Some("plugins") {
             return Err(FastApiError::detail(
                 brz_http_server::StatusCode::CONFLICT,
@@ -516,17 +536,13 @@ async fn refresh_catalog_snapshot(
     outcome
 }
 
-pub(super) fn check_reconciliation(result: &SyncResult) -> Result<(), FastApiError> {
+pub(super) fn reconciliation_failure<'a>(
+    result: &SyncResult,
+    failed: Option<&'a SyncItem>,
+) -> (FastApiError, &'a str) {
     use brz_http_server::StatusCode;
 
-    let first = result
-        .plugin_failure
-        .as_ref()
-        .map(|failure| &result.plugins[failure.index]);
-    if result.success && result.errors.is_empty() && first.is_none() {
-        return Ok(());
-    }
-    let detail = reconciliation_failure_detail(result, first);
+    let detail = reconciliation_failure_detail(result, failed);
     // A failed snapshot must never reach receipt persistence. Mixed failures
     // retain the gateway error even if the first plugin has a local conflict.
     if !result.success
@@ -542,34 +558,15 @@ pub(super) fn check_reconciliation(result: &SyncResult) -> Result<(), FastApiErr
             .as_ref()
             .and_then(|failure| failure.conflict)
     {
-        return Err(FastApiError::detail_with_reason(
-            StatusCode::CONFLICT,
-            format!("{detail} ({explanation})"),
-            Some(reason),
-        ));
+        return (
+            FastApiError::detail(StatusCode::CONFLICT, format!("{detail} ({explanation})")),
+            reason,
+        );
     }
-    let reason = match first.and_then(|item| item.error_code.as_str()) {
-        Some("PLUGIN_DOWNLOAD_FAILED") => "download_failed",
-        Some("PLUGIN_PACKAGE_INTEGRITY_FAILED") => "package_integrity",
-        Some("PLUGIN_RUNTIME_METADATA_FAILED") => "runtime_metadata",
-        _ if first.is_some() => "plugin_failed",
-        _ if result.acknowledged => "device_rejected",
-        _ => match result.error.as_deref() {
-            Some("Device returned a mismatched plugin snapshot acknowledgement") => {
-                "snapshot_mismatch"
-            }
-            Some("Device returned a mismatched plugin package acknowledgement") => {
-                "package_mismatch"
-            }
-            Some("Device returned an obsolete plugin acknowledgement") => "obsolete_generation",
-            _ => "dispatch_or_invalid_ack",
-        },
-    };
-    Err(FastApiError::detail_with_reason(
-        StatusCode::BAD_GATEWAY,
-        detail,
-        Some(reason),
-    ))
+    (
+        FastApiError::detail(StatusCode::BAD_GATEWAY, detail),
+        failure_reason(result, failed),
+    )
 }
 
 /// Source `plugin_snapshot`: signed URLs and expirations are excluded, and
@@ -615,8 +612,64 @@ fn python_text(value: &Value) -> String {
     }
 }
 
+// Device errors, names and even code fields may contain arbitrary private text.
+pub(super) fn failure_reason<'a>(result: &SyncResult, failed: Option<&'a SyncItem>) -> &'a str {
+    if let Some(item) = failed {
+        return match item.error_code.as_str() {
+            Some(
+                code @ ("INVALID_CODEX_CONFIG"
+                | "PLUGIN_RUNTIME_METADATA_FAILED"
+                | "PLUGIN_PACKAGE_BUSY"
+                | "PLUGIN_DOWNLOAD_FAILED"
+                | "PLUGIN_CHECKSUM_MISMATCH"
+                | "PLUGIN_PACKAGE_INTEGRITY_FAILED"
+                | "PLUGIN_PACKAGE_EXTRACT_FAILED"
+                | "PLUGIN_PACKAGE_PREPARE_FAILED"
+                | "PLUGIN_PACKAGE_UNAVAILABLE"),
+            ) => code,
+            _ => "plugin_failed",
+        };
+    }
+    if result.acknowledged || result.versioned_rejection {
+        return if result.success {
+            "device_errors"
+        } else {
+            "device_rejected"
+        };
+    }
+    match result.error.as_deref() {
+        Some("Device returned invalid plugin acknowledgement success") => "invalid_ack_success",
+        Some("Device returned an invalid personal source acknowledgement") => {
+            "invalid_personal_source"
+        }
+        Some("Device returned invalid plugin acknowledgement items") => "invalid_ack_items",
+        Some("Device returned unexpected plugin acknowledgement items") => "unexpected_ack_items",
+        Some("Device returned an invalid plugin acknowledgement status") => "invalid_ack_status",
+        Some("Device returned a mismatched plugin operation") => "operation_mismatch",
+        Some("Device plugin sync capability changed; retry synchronization") => {
+            "capability_changed"
+        }
+        Some("device is offline") => "offline",
+        Some("connection closed") => "connection_closed",
+        Some("device not found or access denied") => "device_unavailable",
+        Some("Device binding changed; retry synchronization") => "binding_changed",
+        Some("Device returned a mismatched plugin snapshot acknowledgement") => "snapshot_mismatch",
+        Some("Device returned a mismatched plugin package acknowledgement") => "package_mismatch",
+        Some("Device returned a mismatched plugin removal acknowledgement") => "removal_mismatch",
+        Some("Device returned an obsolete plugin acknowledgement") => "obsolete_ack",
+        Some("Device did not acknowledge every requested plugin") => "incomplete_ack",
+        Some("Capability sync RPC returned invalid data") => "invalid_rpc_data",
+        Some("Device capability sync acknowledgement timed out") => "ack_timeout",
+        Some("Socket.IO Redis adapter is unavailable") => "adapter_unavailable",
+        _ => "unacknowledged",
+    }
+}
+
 /// Source `reconciliation_failure_detail`.
-fn reconciliation_failure_detail(result: &SyncResult, failed: Option<&SyncItem>) -> String {
+pub(super) fn reconciliation_failure_detail(
+    result: &SyncResult,
+    failed: Option<&SyncItem>,
+) -> String {
     if let Some(failed) = failed {
         let identity = failed
             .name

@@ -586,8 +586,10 @@ pub(super) async fn sync_routed_payload(
     match outcome {
         Ok(args) => {
             let ack = ack_argument(&args);
-            if versioned && let Some(error) = validate_plugin_ack(payload, ack) {
-                return Ok(snapshot_failure(device_id, &snapshot, error).with_binding(binding));
+            if versioned
+                && let Some(failure) = versioned_ack_failure(device_id, &snapshot, payload, ack)
+            {
+                return Ok(failure.with_binding(binding));
             }
             let mut result = SyncResult::from_ack(device_id, ack);
             result.desired_plugin_snapshot = snapshot;
@@ -598,6 +600,18 @@ pub(super) async fn sync_routed_payload(
             Ok(snapshot_failure(device_id, &snapshot, error_text(&error)).with_binding(binding))
         }
     }
+}
+
+fn versioned_ack_failure(
+    device_id: &str,
+    snapshot: &Option<Value>,
+    payload: &Value,
+    ack: &Value,
+) -> Option<SyncResult> {
+    let error = validate_plugin_ack(payload, ack)?;
+    let mut failure = snapshot_failure(device_id, snapshot, error);
+    failure.versioned_rejection = super::plugin_sync_protocol::versioned_rejection(ack).is_some();
+    Some(failure)
 }
 
 /// Source `plugin_device_installation_service.ensure_pending_for_device`.
@@ -728,6 +742,8 @@ use sync_device_ack::{await_acknowledgement, error_text, snapshot_failure};
 #[cfg(test)]
 pub(super) use sync_device_reconcile::load_plugins_payload;
 pub(super) use sync_device_reconcile::reconcile_device_plugins;
+#[cfg(test)]
+use sync_device_reconcile::reconciliation_failure_detail;
 
 #[path = "sync_device_flush.rs"]
 mod sync_device_flush;

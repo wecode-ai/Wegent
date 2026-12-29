@@ -406,11 +406,45 @@ fn expired_deadline_reports_the_acknowledgement_timeout_message() {
     let result = snapshot_failure("app-record-273921", &None, error_text(&RpcError::Timeout));
     assert!(!result.success);
     assert_eq!(
-        sync_device_reconcile::check_reconciliation(&result)
-            .unwrap_err()
-            .detail_message(),
-        Some("Plugin reconciliation failed: Device capability sync acknowledgement timed out")
+        reconciliation_failure_detail(&result, None),
+        "Plugin reconciliation failed: Device capability sync acknowledgement timed out"
     );
+}
+
+#[test]
+fn versioned_rejection_is_distinct_from_dispatch_failure_without_confirming_a_snapshot() {
+    use super::sync_device_reconcile::failure_reason;
+    let payload = json!({"plugin_sync": {"version": 2}, "plugins": []});
+    let capability_error = "Device plugin sync capability changed; retry synchronization";
+    // Even a device message identical to a local error must not determine the category.
+    let ack = json!({"success": false, "error": capability_error});
+    let rejected = versioned_ack_failure("device", &None, &payload, &ack).unwrap();
+    assert!(!rejected.acknowledged);
+    assert_eq!(failure_reason(&rejected, None), "device_rejected");
+    let changed = snapshot_failure("device", &None, capability_error);
+    assert_eq!(failure_reason(&changed, None), "capability_changed");
+}
+
+#[test]
+fn reconciliation_diagnostics_allow_only_known_device_codes() {
+    use super::sync_device_reconcile::failure_reason;
+    let mut result = SyncResult::from_ack(
+        "device",
+        &serde_json::json!({
+            "success": false, "error": "private detail",
+            "plugins": [{"status": "failed", "error_code": "private code"}]
+        }),
+    );
+    assert_eq!(
+        failure_reason(&result, result.plugins.first()),
+        "plugin_failed"
+    );
+    result.plugins[0].error_code = "PLUGIN_DOWNLOAD_FAILED".into();
+    assert_eq!(
+        failure_reason(&result, result.plugins.first()),
+        "PLUGIN_DOWNLOAD_FAILED"
+    );
+    assert_eq!(failure_reason(&result, None), "device_rejected");
 }
 
 #[test]
@@ -823,7 +857,7 @@ async fn busy_installation_retries_release_slots_for_free_installations() {
 #[test]
 fn only_explicit_local_conflicts_on_validated_snapshots_return_conflict() {
     use brz_http_server::StatusCode;
-    use sync_device_reconcile::check_reconciliation;
+    use sync_device_reconcile::reconciliation_failure;
 
     let snapshot = json!({"scope":"plugins","plugin_sync":{"version":2,"generation":5,"complete":true},
         "plugins":[{"installed_plugin_id":7},{"installed_plugin_id":8}]});
@@ -839,15 +873,21 @@ fn only_explicit_local_conflicts_on_validated_snapshots_return_conflict() {
             None => SyncResult::from_ack("device", ack),
         };
         result.desired_plugin_snapshot = Some(snapshot.clone());
-        let error = check_reconciliation(&result).unwrap_err();
-        (error.status(), error.detail_reason().unwrap())
+        let (error, reason) = reconciliation_failure(&result, result.plugins.first());
+        (error.status(), reason.to_owned())
     };
-    assert_eq!(reject(&ack), (StatusCode::CONFLICT, "managed_path_symlink"));
+    assert_eq!(
+        reject(&ack),
+        (StatusCode::CONFLICT, "managed_path_symlink".into())
+    );
     ack["plugins"][1]["error"] = json!("I/O error");
     assert_eq!(reject(&ack).0, StatusCode::BAD_GATEWAY);
     ack["plugins"][1]["error"] = failure["error"].clone();
     ack["plugins"][1]["retryable"] = json!(true);
     assert_eq!(reject(&ack).0, StatusCode::BAD_GATEWAY);
     ack["plugin_sync"]["generation"] = json!(4);
-    assert_eq!(reject(&ack), (StatusCode::BAD_GATEWAY, "snapshot_mismatch"));
+    assert_eq!(
+        reject(&ack),
+        (StatusCode::BAD_GATEWAY, "snapshot_mismatch".into())
+    );
 }

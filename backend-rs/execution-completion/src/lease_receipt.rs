@@ -42,6 +42,9 @@ impl LeaseReceipt {
             token,
         }
     }
+    pub fn into_owner_token(self) -> String {
+        self.token
+    }
     fn accepted(&self) -> String {
         format!("accepted:{}", self.token)
     }
