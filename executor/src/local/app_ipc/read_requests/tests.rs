@@ -650,6 +650,8 @@ fn slow_project_git_discovery_does_not_block_ipc_health() {
     for key in ["PATH", "CODEX_HOME", "WEGENT_EXECUTOR_HOME"] {
         std::env::set_var(key, root.path());
     }
+    // Finish first-use migrations before timing Git discovery and IPC responsiveness.
+    crate::task_runtime::LocalTaskStore::from_env().unwrap();
     let (release, released) = std::sync::mpsc::channel();
     let release_file = root.path().join("release");
     let watchdog = std::thread::spawn(move || {
