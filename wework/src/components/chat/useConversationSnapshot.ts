@@ -4,13 +4,13 @@ import { runtimeTurnTailRevisionKey } from '@wegent/chat-core/runtime-conversati
 import { hasStableAssistantPreview } from '@wegent/collaboration/conversation'
 import type { PaneTranscript } from '@/components/layout/workbenchPaneConversationPresentation'
 
-export type LiveTranscript = Pick<PaneTranscript, 'subscribe' | 'getSnapshot'>
-type Snapshot = ReturnType<LiveTranscript['getSnapshot']>
+export type LiveTranscript = Pick<PaneTranscript, 'subscribe' | 'readDisplaySnapshot'>
+type Snapshot = ReturnType<LiveTranscript['readDisplaySnapshot']>
 
 const noTranscript = () => null
 
 export function useConversationSnapshot(transcript?: LiveTranscript) {
-  const read = transcript?.getSnapshot ?? noTranscript
+  const read = transcript?.readDisplaySnapshot ?? noTranscript
   return useSyncExternalStore(transcript?.subscribe ?? subscribeIdleResource, read, read)
 }
 
@@ -39,17 +39,17 @@ function sameListPresentation(previous: Snapshot, current: Snapshot) {
 // before the deadline. Keep no history alive once a revision leaves the pane.
 function bufferTranscript(source: LiveTranscript, interval: number) {
   const batched = new WeakMap<Snapshot['messages'], Snapshot>()
-  let snapshot = source.getSnapshot()
+  let snapshot = source.readDisplaySnapshot()
   let timer: ReturnType<typeof setTimeout> | undefined
   return {
     batched,
-    getSnapshot: () => (timer === undefined ? source.getSnapshot() : snapshot),
+    readDisplaySnapshot: () => (timer === undefined ? source.readDisplaySnapshot() : snapshot),
     subscribe(listener: () => void) {
-      snapshot = source.getSnapshot()
+      snapshot = source.readDisplaySnapshot()
       const flush = (atDeadline = false) => {
-        const current = source.getSnapshot()
+        const current = source.readDisplaySnapshot(atDeadline)
         const tail = current.messages.at(-1)
-        // The source may already contain a newer append whose notification is queued.
+
         if (
           timer !== undefined &&
           tail?.status === 'streaming' &&
@@ -68,8 +68,10 @@ function bufferTranscript(source: LiveTranscript, interval: number) {
       }
       const unsubscribe = source.subscribe(textOnly => {
         const before = snapshot.messages.at(-1)
-        const current = source.getSnapshot()
+        const current = source.readDisplaySnapshot()
         const { messages } = current
+        // A regular notification may catch up with an append already painted.
+        if (messages === snapshot.messages && current.turns === snapshot.turns) return
         const after = messages.at(-1)
         if (
           textOnly &&

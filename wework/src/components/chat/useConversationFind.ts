@@ -154,7 +154,7 @@ export function useConversationFind(
   const paused = open && active && !shortcutsActive && conversationKey === props.conversationKey
   const snapshot = paused
     ? (pausedSnapshot ?? {
-        messages: props.transcript?.getSnapshot().messages ?? props.messages,
+        messages: props.transcript?.readDisplaySnapshot().messages ?? props.messages,
         searchMessages: props.searchMessages,
         loading: props.loading,
       })

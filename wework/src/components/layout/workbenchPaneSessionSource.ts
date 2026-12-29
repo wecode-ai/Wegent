@@ -502,9 +502,24 @@ export function createWorkbenchPaneSessionSource(
   let lastState = state
   let snapshot = createPaneSessionView(lastFrame, commands, search, attachmentCommands)
   let transcriptSnapshot = { messages: snapshot.messages, turns: snapshot.turns }
+  let displaySnapshot = transcriptSnapshot
   let terminalMessages = snapshot.messages
   const transcript: PaneTranscript = {
     getSnapshot: () => transcriptSnapshot,
+    readDisplaySnapshot(atDeadline) {
+      // Read a queued append for this paint without waking other transcript subscribers.
+      if (
+        atDeadline &&
+        separateTranscript &&
+        isActive() &&
+        presentationActivity() === 'foreground'
+      ) {
+        const next = liveTranscriptCandidate()
+        if (next && isTranscriptOnlyStreamingUpdate(transcriptSnapshot, next))
+          displaySnapshot = next
+      }
+      return displaySnapshot
+    },
     getTerminalMessages: () => terminalMessages,
     subscribe(listener) {
       transcriptListeners.add(listener)
@@ -568,6 +583,7 @@ export function createWorkbenchPaneSessionSource(
           isTranscriptOnlyStreamingUpdate(transcriptSnapshot, streamingTranscript)
         ) {
           transcriptSnapshot = streamingTranscript
+          displaySnapshot = streamingTranscript
           if (isActive()) diagnostics.updateMessages(streamingTranscript.messages)
           for (const listener of transcriptListeners) listener(true)
           streaming = false
@@ -636,6 +652,7 @@ export function createWorkbenchPaneSessionSource(
             })
           }
         }
+        if (transcriptChanged) displaySnapshot = nextTranscript
         transcriptSnapshot = nextTranscript
         const next = createPaneSessionView(
           current,
@@ -749,7 +766,10 @@ export function createWorkbenchPaneSessionSource(
         readerController.abort()
         readerController = new AbortController()
         queryRevision++
-        if (previousTarget !== current.runtimeTaskLoadTarget?.key)
+        if (
+          state.answeredRequestUserInputIds.size &&
+          previousTarget !== current.runtimeTaskLoadTarget?.key
+        )
           state = { ...state, answeredRequestUserInputIds: new Set() }
       }
       unsubscribeSearch ??= search.subscribe(publish)

@@ -541,14 +541,13 @@ export function createComposerAttachmentsModel(
     }
     sourcesByScope.delete(targetScopeKey)
     attachmentSourcesByScope.delete(targetScopeKey)
-    const scopedState = stateByScope[targetScopeKey] ?? emptyAttachmentState()
-    scopedState.attachments.forEach(releaseAttachmentPreview)
-    updateScopeState(targetScopeKey, current => ({
-      ...current,
-      attachments: [],
-      uploadingFiles: new Map(),
-      errors: new Map(),
-    }))
+    // Invalidate pending uploads even when there is no visible state to clear.
+    updateScopeState(targetScopeKey, current => {
+      if (!current.attachments.length && !current.uploadingFiles.size && !current.errors.size)
+        return current
+      current.attachments.forEach(releaseAttachmentPreview)
+      return emptyAttachmentState()
+    })
   }
 
   function createScopeActions(scopeKey: string) {

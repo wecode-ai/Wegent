@@ -268,6 +268,10 @@ describe('useComposerAttachments', () => {
       const firstState = current.state
       expect(current.stateByScope).toEqual({})
 
+      act(() => current.resetAttachments())
+      expect(current.state).toBe(firstState)
+      expect(current.stateByScope).toEqual({})
+
       renderScope('first')
       expect(current.state).toBe(firstState)
       expect(current.attachments).toBe(firstState.attachments)

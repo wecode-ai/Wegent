@@ -27,16 +27,24 @@ test('shows a pending append immediately when find takes over or the turn settle
   })
   const address = { deviceId: 'device', taskId: 'task' }
   const subtaskId = 'turn'
-  const transcript: LiveTranscript = {
-    getSnapshot: () => getRuntimeConversationSnapshot(address),
-    subscribe: listener =>
-      subscribeRuntimeConversation(address, (_, coalesced) => listener(coalesced)),
-  }
   applyRuntimeConversationAction(address, {
     type: 'assistant_started',
     taskId: address.taskId,
     subtaskId,
   })
+  // A pane exposes the last published snapshot, not unpublished executor deltas.
+  let displayed = getRuntimeConversationSnapshot(address)
+  const transcript: LiveTranscript = {
+    readDisplaySnapshot(atDeadline) {
+      if (atDeadline) displayed = getRuntimeConversationSnapshot(address)
+      return displayed
+    },
+    subscribe: listener =>
+      subscribeRuntimeConversation(address, (_, coalesced) => {
+        displayed = getRuntimeConversationSnapshot(address)
+        listener(coalesced)
+      }),
+  }
   const append = (content: string) =>
     act(() => {
       applyRuntimeConversationAction(address, {
@@ -65,7 +73,7 @@ test('shows a pending append immediately when find takes over or the turn settle
   append(' second')
   append(' third')
   expect(paragraph.textContent).toBe('First')
-  expect(transcript.getSnapshot().messages.at(-1)?.content).toBe('First second third')
+  expect(transcript.readDisplaySnapshot().messages.at(-1)?.content).toBe('First second third')
   await advance(25)
   expect(paragraph.textContent).toBe('First second third')
   // The navigation preview stops changing while the same answer is still growing.

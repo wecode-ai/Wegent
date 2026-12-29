@@ -16,6 +16,7 @@ type Conversation = ReturnType<typeof getRuntimeConversationSnapshot>
 
 export interface PaneTranscript {
   getSnapshot: () => Conversation
+  readDisplaySnapshot: (atDeadline?: boolean) => Conversation
   getTerminalMessages: () => Conversation['messages']
   subscribe: (listener: (textOnly?: boolean) => void) => () => void
 }
