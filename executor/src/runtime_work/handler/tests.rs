@@ -1021,13 +1021,8 @@ async fn force_start_returns_not_queued_when_fenced_by_archive() {
 
 #[tokio::test]
 async fn remove_all_queued_turns_front_removal_preserves_remaining_sqlite_positions() {
-    let root = temp_runtime_work_index_path("remove-all-queued-stable-positions")
-        .with_extension("directory");
-    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
-    let queue_path = root.join("runtime-work").join(turn_queue_store::FILE_NAME);
-    handler.turn_queue_path = queue_path.clone().into();
-    handler.queue_restore_failed = false;
+    let (handler, root) = isolated_runtime_work_handler("remove-all-queued-stable-positions");
+    let queue_path = handler.turn_queue_path.as_ref().clone();
     {
         let mut scheduler = handler.turn_scheduler.lock().unwrap();
         scheduler.settings.max_concurrent_tasks = 1;
@@ -1208,17 +1203,10 @@ async fn force_start_restored_turn_waits_for_permit_and_returns_false_when_archi
 
 #[tokio::test]
 async fn remove_all_queued_turns_emits_work_changed_and_updates_subsequent_queue_position() {
-    let root = temp_runtime_work_index_path("remove-all-queued-notifies-sidebar-positions")
-        .with_extension("directory");
+    let (mut handler, root) =
+        isolated_runtime_work_handler("remove-all-queued-notifies-sidebar-positions");
     let (event_tx, mut event_rx) = broadcast::channel(16);
-    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
     handler.event_tx = Some(event_tx);
-    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
-    handler.turn_queue_path = root
-        .join("runtime-work")
-        .join(turn_queue_store::FILE_NAME)
-        .into();
-    handler.queue_restore_failed = false;
     {
         let mut scheduler = handler.turn_scheduler.lock().unwrap();
         scheduler.settings.max_concurrent_tasks = 1;
@@ -1365,13 +1353,8 @@ async fn force_start_with_async_issue_grant_waits_and_returns_false_when_archive
 
 #[tokio::test]
 async fn release_scheduled_turn_uses_delta_persistence_and_preserves_remaining_positions() {
-    let root = temp_runtime_work_index_path("release-scheduled-turn-delta-persistence")
-        .with_extension("directory");
-    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
-    let queue_path = root.join("runtime-work").join(turn_queue_store::FILE_NAME);
-    handler.turn_queue_path = queue_path.clone().into();
-    handler.queue_restore_failed = false;
+    let (handler, root) = isolated_runtime_work_handler("release-scheduled-turn-delta-persistence");
+    let queue_path = handler.turn_queue_path.as_ref().clone();
     handler
         .turn_scheduler
         .lock()
