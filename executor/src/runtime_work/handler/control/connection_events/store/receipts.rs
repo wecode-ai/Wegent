@@ -1,6 +1,57 @@
 //! Keep receipt lifetimes atomic with the operation that acquires or releases a wait.
 use super::*;
 use merge_failure::SECTION;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+// Delay physical expiry through in-flight reads, without caching any receipt or
+// changing eligibility for later readers. An abandoned request drops its guard.
+type Stamp = (i64, uuid::Uuid);
+static RENEWALS: Mutex<BTreeMap<PathBuf, BTreeSet<Stamp>>> = Mutex::new(BTreeMap::new());
+
+pub(in super::super) struct Renewal {
+    path: PathBuf,
+    stamp: Stamp,
+}
+
+impl Renewal {
+    pub(in super::super) fn acquire(
+        path: &Path,
+        key: &str,
+    ) -> Result<Option<(Self, Value)>, AppIpcError> {
+        let stamp = {
+            // Order registration with the maintenance transaction. No lock spans the read or awaits.
+            let _writer = lock_writer();
+            let stamp = (now_ms(), uuid::Uuid::new_v4());
+            RENEWALS
+                .lock()
+                .map_err(storage)?
+                .entry(path.to_owned())
+                .or_default()
+                .insert(stamp);
+            stamp
+        };
+        let guard = Self {
+            path: path.to_owned(),
+            stamp,
+        };
+        let digest = read(path, Scope::MergeReceipt(key, stamp.0), |state| {
+            Ok(state[SECTION].get(key).map(|row| row["digest"].clone()))
+        })?;
+        Ok(digest.map(|digest| (guard, digest)))
+    }
+}
+
+impl Drop for Renewal {
+    fn drop(&mut self) {
+        let mut pending = RENEWALS.lock().expect("merge renewal registry");
+        let stamps = pending.get_mut(&self.path).expect("registered renewal");
+        stamps.remove(&self.stamp);
+        if stamps.is_empty() {
+            pending.remove(&self.path);
+        }
+    }
+}
 
 const IDLE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub(super) const WAITS: &str = "merge_failure_waits";
@@ -34,12 +85,18 @@ pub(super) fn transition(
     // Replacements can be written in either order. Track each holder by operation
     // and use the existing source index to find siblings without reading their payloads.
     if changed && entering {
-        // Maintenance may still be draining an expiry backlog. Never reactivate
-        // an idle receipt that was already ineligible at renewal.
+        // Only a new wait with a server-generated exclusion accepted this
+        // receipt before validation. Never restore a deleted or replaced row.
         let now = now_ms();
+        let accepted = if previous.is_null() {
+            merge_failure::excluded_digest(record)
+        } else {
+            None
+        };
         tx.execute(
-            "DELETE FROM records WHERE section=?1 AND id=?2 AND active=0 AND expires<=?3",
-            params![SECTION, key, now],
+            "DELETE FROM records WHERE section=?1 AND id=?2 AND active=0 AND expires<=?3
+             AND (?4 IS NULL OR json_extract(value,'$.digest') IS NOT ?4)",
+            params![SECTION, key, now, accepted],
         )
         .map_err(storage)?;
         save(
@@ -101,15 +158,22 @@ fn publish(
 
 pub(super) fn expire(
     tx: &Transaction<'_>,
+    path: &Path,
     now: i64,
     tasks: &RuntimeWorkStore,
 ) -> Result<(), AppIpcError> {
+    let cutoff = RENEWALS
+        .lock()
+        .map_err(storage)?
+        .get(path)
+        .and_then(BTreeSet::first)
+        .map_or(now, |(at, _)| now.min(*at));
     tx.execute(
         "DELETE FROM records WHERE rowid IN (
             SELECT rowid FROM records
             WHERE section=?1 AND active=0 AND expires<=?2 ORDER BY expires LIMIT 100
         )",
-        params![SECTION, now],
+        params![SECTION, cutoff],
     )
     .map_err(storage)?;
 

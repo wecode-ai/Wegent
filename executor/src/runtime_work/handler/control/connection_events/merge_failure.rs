@@ -97,9 +97,9 @@ pub(super) fn renew(
     manager: Option<&Value>,
     source: &Value,
     filter: &mut Value,
-) -> Result<(), AppIpcError> {
+) -> Result<Option<event_store::Renewal>, AppIpcError> {
     if source["providerId"] != GITHUB {
-        return Ok(());
+        return Ok(None);
     }
     let previous = {
         let id = key(
@@ -110,14 +110,10 @@ pub(super) fn renew(
             source,
             &filter["/topicId"],
         );
-        event_store::read(
-            &handler.event_subscription_path(),
-            event_store::Scope::MergeReceipt(&id, now_ms()),
-            |state| Ok(state[SECTION].get(&id).map(|row| row["digest"].clone())),
-        )?
+        event_store::Renewal::acquire(&handler.event_subscription_path(), &id)?
     };
-    let Some(digest) = previous else {
-        return Ok(());
+    let Some((renewal, digest)) = previous else {
+        return Ok(None);
     };
     if !valid_digest(&digest) {
         return Err(invalid("Invalid delivered GitHub failure"));
@@ -131,14 +127,31 @@ pub(super) fn renew(
             *branch = json!({"/external/eventType":"tracked.status","$not":{IDENTITY:digest}});
         }
     }
-    Ok(())
+    Ok(Some(renewal))
+}
+
+fn exclusion(branch: &Value) -> Option<&str> {
+    let digest = &branch["$not"][IDENTITY];
+    if branch["/external/eventType"] == "tracked.status" && valid_digest(digest) {
+        digest.as_str()
+    } else {
+        None
+    }
+}
+
+pub(super) fn excluded_digest(record: &Value) -> Option<&str> {
+    record["match"]["$any"]
+        .as_array()?
+        .iter()
+        .find_map(exclusion)
 }
 
 // Compare merge intents independently of the receipt captured at activation.
 pub(super) fn normalize(branches: &mut Vec<Value>) {
-    if let Some(index) = branches.iter().position(|branch| {
-        branch["/external/eventType"] == "tracked.status" && valid_digest(&branch["$not"][IDENTITY])
-    }) {
+    if let Some(index) = branches
+        .iter()
+        .position(|branch| exclusion(branch).is_some())
+    {
         branches.splice(
             index..=index,
             ["FAILURE", "ERROR"]

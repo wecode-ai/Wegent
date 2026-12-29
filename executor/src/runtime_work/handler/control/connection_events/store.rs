@@ -9,6 +9,7 @@ mod receipts;
 pub(super) use dispatch::dispatch_batch;
 #[cfg(test)]
 pub(in crate::runtime_work::handler) use receipts::test_merge_failure;
+pub(super) use receipts::Renewal;
 
 // An executor owns one event database. Queue its writes before acquiring a SQLite lock.
 static WRITER: Mutex<()> = Mutex::new(());
@@ -660,7 +661,7 @@ pub(super) fn update<T>(
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(storage)?;
     if let Scope::Maintenance(at, tasks) = scope {
-        receipts::expire(&transaction, at, tasks)?;
+        receipts::expire(&transaction, path, at, tasks)?;
     }
     let result = edit(&transaction, scope, update)?;
     transaction.commit().map_err(storage)?;

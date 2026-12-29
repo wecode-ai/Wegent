@@ -1391,7 +1391,13 @@ url = git@git.example:other/repo.git
         assert!(input.contains("fresh-status-sample"));
     }
     if personal && !cancel_during_resume {
-        Box::pin(verify_merge_renewal(&handler, &control, request.clone())).await;
+        Box::pin(verify_merge_renewal(
+            &handler,
+            &control,
+            request.clone(),
+            &validated,
+        ))
+        .await;
     }
     if assigned && execution.extra["origin"]["projectStore"] == "local" {
         Box::pin(verify_reassigned_issue_listing(
@@ -1574,6 +1580,7 @@ async fn verify_merge_renewal(
     handler: &RuntimeWorkRpcHandler,
     control: &ControlContext,
     mut request: Value,
+    validated: &tokio::sync::Notify,
 ) {
     let subscribe = "subscribe_connection_events";
     let old = handler
@@ -1582,10 +1589,34 @@ async fn verify_merge_renewal(
         .unwrap();
     assert_eq!(old["subscription"]["status"], "delivered");
     request["subscription_key"] = json!("renewed");
-    let renewal = handler
-        .control_operation(control, subscribe, request.clone())
-        .await
-        .unwrap();
+    // Advance maintenance past the idle deadline between renewal and persistence.
+    let activation = handler.connection_observation_activations.write().await;
+    let mut subscribing = Box::pin(handler.control_operation(control, subscribe, request.clone()));
+    tokio::select! {
+        result = &mut subscribing => panic!("Renewal finished before attachment: {result:?}"),
+        signal = tokio::time::timeout(Duration::from_secs(5), validated.notified()) => {
+            signal.expect("Renewal did not reach provider validation");
+        },
+    }
+    event_store::update(
+        &handler.event_subscription_path(),
+        event_store::Scope::Maintenance(now_ms() + 7 * 86_400_000, &handler.store),
+        |_| Ok(()),
+    )
+    .unwrap();
+    // Ensure maintenance retained the row, then make the local clock see the
+    // deadline too, without sleeping or inserting a synthetic receipt.
+    let sql = rusqlite::Connection::open(handler.event_subscription_path()).unwrap();
+    let expire_idle = || {
+        let count = sql.execute(
+            "UPDATE records SET expires=?1 WHERE section='merge_failures' AND task='caller' AND active=0",
+            [now_ms()],
+        ).unwrap();
+        assert_eq!(count, 1);
+    };
+    expire_idle();
+    drop(activation);
+    let renewal = subscribing.await.unwrap();
     assert_eq!(renewal["subscription"]["status"], "armed");
     assert_eq!(
         handler
@@ -1663,6 +1694,39 @@ async fn verify_merge_renewal(
     assert!(!matches_event(settled, &success));
     success["external"]["payload"]["ciSuccessTransition"] = json!(true);
     assert!(matches_event(settled, &success));
+
+    for (old_key, new_key, expired) in [
+        ("after-success", "after-cancel", false),
+        ("after-cancel", "after-expiry", true),
+    ] {
+        handler
+            .cancel_connection_subscription_from_ui(
+                json!({"taskId":"caller","subscriptionKey":old_key}),
+            )
+            .await
+            .unwrap();
+        if expired {
+            expire_idle();
+        }
+        request["subscription_key"] = json!(new_key);
+        let next = handler
+            .control_operation(control, subscribe, request.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            matches_event(&next["subscription"]["match"], &failed),
+            expired
+        );
+    }
+    assert_eq!(
+        sql.query_row(
+            "SELECT count(*) FROM records WHERE section='merge_failures' AND task='caller'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap(),
+        0
+    );
 }
 
 fn interrupt_delivery_receipt(handler: &RuntimeWorkRpcHandler) {
