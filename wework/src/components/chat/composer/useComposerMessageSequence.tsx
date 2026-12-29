@@ -43,7 +43,7 @@ export interface ComposerMessageSequenceTarget {
   pendingHandoff?: boolean
   normalOnly?: boolean
   queue?: ComposerMessageSequenceQueueState
-  prepare?: (
+  createPreparation?: () => (
     batch: RuntimeMessageSequenceBatch,
     drafts: ComposerMessageStep[],
     deviceId?: string
@@ -289,6 +289,7 @@ export function useComposerMessageSequence({
     }
     let acceptedSteps = next.steps
     let failedTransfer: SequenceTransferError | undefined
+    const prepareBatch = target.createPreparation?.()
     let prepared: RuntimeMessageSequenceBatch | undefined
     let boundDeviceId: string | undefined
     const prepare = async (deviceId?: string) => {
@@ -297,7 +298,7 @@ export function useComposerMessageSequence({
       }
       boundDeviceId = deviceId
       if (prepared) return prepared
-      if (!target.prepare) return batch
+      if (!prepareBatch) return batch
       if (failedTransfer) {
         const { stepId, transfer } = failedTransfer
         const replacement = await pickComposerWorkspacePaths(editorContext.workspaceTarget?.path)
@@ -335,7 +336,7 @@ export function useComposerMessageSequence({
           content: drafts[index].content.trim(),
         })),
       }
-      prepared = await target.prepare(resolvedBatch, drafts, deviceId)
+      prepared = await prepareBatch(resolvedBatch, drafts, deviceId)
       return prepared
     }
     const modelSnapshot: { selection?: ModelSelectionConfig | null } = {}
@@ -374,7 +375,7 @@ export function useComposerMessageSequence({
         steps={visible.steps}
         readStep={readStep}
         getStepEditors={getStepEditors}
-        allowFiles={Boolean(target.prepare)}
+        allowFiles={Boolean(target.createPreparation)}
         normalOnly={target.normalOnly}
         submitDisabledReason={submitDisabledReason}
         disabled={disabled}

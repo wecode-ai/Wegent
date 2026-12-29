@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import { ApiError } from '@/api/http'
 import type {
   RuntimeMessageSequenceRequest,
@@ -215,10 +215,13 @@ export function useRuntimeMessageSequence(
   )
   const read = () => (scope ? (sequences.get(scope)?.snapshot ?? null) : null)
   const snapshot = useSyncExternalStore(subscribe, read, read)
-  return {
-    snapshot,
-    refresh: () => {
-      if (scope) sequences.get(scope)?.refresh()
-    },
-  }
+  return useMemo(
+    () => ({
+      snapshot,
+      refresh: () => {
+        if (scope) sequences.get(scope)?.refresh()
+      },
+    }),
+    [scope, snapshot]
+  )
 }
