@@ -61,18 +61,22 @@ impl Storage {
             return;
         }
         tokio::spawn(async move {
-            use futures_util::{StreamExt, stream};
             let Ok(store) = Self::new() else { return };
-            let remove = stream::iter(keys).for_each_concurrent(4, |key| {
-                let store = &store;
-                async move {
-                    if key.starts_with("plugins/staging/") {
-                        let _ = store.delete(&key).await;
-                    }
-                }
-            });
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(10), remove).await;
+            let staging = keys
+                .into_iter()
+                .filter(|key| key.starts_with("plugins/staging/"));
+            let _ = store.delete_batch(staging).await;
         });
+    }
+
+    /// Try every caller-owned key within a single deadline, even after a failed DELETE.
+    pub async fn delete_batch(&self, keys: impl IntoIterator<Item = String>) -> Result<()> {
+        use futures_util::{StreamExt, stream};
+        let remove = stream::iter(keys)
+            .map(|key| async move { self.delete(&key).await })
+            .buffer_unordered(4)
+            .fold(Ok(()), |result, next| async move { result.and(next) });
+        tokio::time::timeout(std::time::Duration::from_secs(10), remove).await?
     }
 
     pub async fn get(&self, key: &str) -> Result<Vec<u8>> {

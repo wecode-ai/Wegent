@@ -295,11 +295,14 @@ pub(crate) fn document_parts(
         ),
         (
             "word/styles.xml",
-            Cow::Borrowed(include_bytes!("templates/styles.xml")),
+            Cow::Borrowed(include_bytes!(concat!(env!("OUT_DIR"), "/styles.xml"))),
         ),
         (
             "word/stylesWithEffects.xml",
-            Cow::Borrowed(include_bytes!("templates/stylesWithEffects.xml")),
+            Cow::Borrowed(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/stylesWithEffects.xml"
+            ))),
         ),
         (
             "word/settings.xml",
@@ -393,6 +396,36 @@ pub(crate) fn export_filename(input: &ExportInput, now: chrono::NaiveDateTime) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exported_style_parts_match_python_docx_bytes() {
+        use sha2::{Digest, Sha256};
+
+        let input = ExportInput {
+            task: &TaskRow {
+                user_id: 1,
+                json: serde_json::json!({}),
+            },
+            subtasks: &[],
+            attachments: vec![],
+            users: Default::default(),
+        };
+        let parts = document_parts(&input, NaiveDateTime::default());
+        // Digests of the original python-docx template parts, including whitespace.
+        for (name, expected) in [
+            (
+                "word/styles.xml",
+                "fa451536a0ef3aaddc1dce1986d6c6de4cb84d44850b5fe70dd6ae968ebf4a0c",
+            ),
+            (
+                "word/stylesWithEffects.xml",
+                "463ae0928cf0d84775dbf8cf18d6c3029f6707c81bf590f6d6dd8757a5e93f15",
+            ),
+        ] {
+            let (_, bytes) = parts.iter().find(|(path, _)| path == name).expect(name);
+            assert_eq!(format!("{:x}", Sha256::digest(bytes)), expected, "{name}");
+        }
+    }
 
     #[test]
     fn sanitize_filename_replaces_invalid_characters() {
