@@ -2,10 +2,45 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { client, endpoint, waitForReceipt } from './a2a-client.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
+import { modelMessageText } from './response-protocol.mjs'
 import { CLOUD_PUBLIC_MODEL_NAME } from './shared.mjs'
 import { waitForValue } from './wait.mjs'
 
-export const evidenceQuestion = 'A2A_SELECT_PUBLISHED_REVIEW'
+const greeting = '你好，我是评审小组的林青。'
+const greetingReply = '林青你好，很高兴认识你。'
+const followUp = [
+  { text: '请把我刚才的问候翻译成指定语言。' },
+  { data: { language: 'English', history: [], targets: [] } },
+]
+const translation = [
+  { text: 'Hello, I am Lin Qing from the review group.' },
+  { data: { language: 'English' } },
+]
+const evidenceQuestion = 'A2A_SELECT_PUBLISHED_REVIEW'
+
+// Only the upstream model is scripted. Message data cannot change routing or history.
+export function recipientDecision(body, input) {
+  if (![greeting, followUp[0].text, evidenceQuestion].some(text => input.includes(text)))
+    return null
+  assert.equal(body.model, 'desktop-e2e-public-upstream-model')
+  assert.deepEqual(body.tools ?? [], [])
+  assert.equal(body.input.length, 1)
+  const turn = JSON.parse(modelMessageText(body.input[0]))
+  if (turn.message === evidenceQuestion) {
+    assert.ok(input.includes('Published review'))
+    assert.equal(turn.history, undefined)
+    return { selected: [0] }
+  }
+  if (turn.message === greeting) {
+    assert.deepEqual(turn, { message: greeting, history: [] })
+    return { answer: greetingReply }
+  }
+  assert.deepEqual(turn, {
+    message: followUp,
+    history: [{ question: greeting, answer: greetingReply }],
+  })
+  return { answer: translation }
+}
 
 // The group owner can read the member's published work, never their private chat.
 async function prepareGroupOwner(cloud, member) {
@@ -59,19 +94,62 @@ async function prepareGroupOwner(cloud, member) {
   const cards = await sender.request(endpoint + '/cards?groupId=' + groupId)
   const { address, userId } = cards.items.find(item => item.userId === String(member))
   assert.ok(address)
-  const { knowledgeBaseId } = cards.sharedSources.items.find(item => item.name === 'reviews')
+  assert.equal(cards.sharedSources, undefined)
+  return { sender, target: { kind: 'assistant', groupId, userId, address } }
+}
+
+function messageTo(target, parts, contextId) {
   return {
-    sender,
-    target: {
-      kind: 'assistant',
-      groupId,
-      userId,
-      address,
-      source: { knowledgeBaseId },
-      start: new Date(Date.now() - 86400000).toISOString(),
-      end: new Date(Date.now() + 86400000).toISOString(),
+    message: {
+      messageId: randomUUID(),
+      contextId,
+      role: 'ROLE_USER',
+      parts: [...parts, { data: { deviceId: 'group-owner', targets: [target] } }],
     },
   }
+}
+
+async function verifyMemberExchange({ rpc, request }, target) {
+  let contextId
+  for (const [round, parts, answer] of [
+    ['member greeting', [{ text: greeting }], greetingReply],
+    ['structured follow-up', followUp, translation],
+  ]) {
+    const accepted = await rpc('SendMessage', messageTo(target, parts, contextId))
+    const receipt = await waitForReceipt(rpc, accepted, round)
+    assert.equal(receipt.status.state, 'TASK_STATE_COMPLETED', round)
+    assert.ok(receipt.contextId)
+    if (contextId) assert.equal(receipt.contextId, contextId)
+    contextId = receipt.contextId
+    const [result] = receipt.artifacts[0].parts[0].data.results
+    assert.equal(result.address, target.address)
+    assert.deepEqual(result.answer, answer)
+    assert.equal(result.items, undefined)
+  }
+
+  const sources = await request(endpoint + '/cards?sources=true')
+  const { knowledgeBaseId } = sources.items.find(item => item.name === 'reviews')
+  const capability = {
+    kind: 'publishedReferences',
+    source: { knowledgeBaseId },
+    start: new Date(Date.now() - 86400000).toISOString(),
+    end: new Date(Date.now() + 86400000).toISOString(),
+  }
+  const query = id => messageTo({ ...target, capability }, [{ text: evidenceQuestion }], id)
+  await rpc('SendMessage', query(contextId), 404)
+  const accepted = await rpc('SendMessage', query())
+  const receipt = await waitForReceipt(rpc, accepted, 'published references')
+  assert.equal(receipt.status.state, 'TASK_STATE_COMPLETED')
+  assert.notEqual(receipt.contextId, contextId)
+  const [result] = receipt.artifacts[0].parts[0].data.results
+  assert.deepEqual(
+    result.items.map(item => item.title),
+    ['Published review']
+  )
+  assert.equal(result.answer, undefined)
+  console.log(
+    '[desktop-e2e] A2A member greeting, multipart follow-up and reference isolation passed'
+  )
 }
 
 export async function verifyRecipientInference(control, cloud, timeoutMs) {
@@ -109,24 +187,7 @@ export async function verifyRecipientInference(control, cloud, timeoutMs) {
       userId,
       settings: { ...settings, primary: { ...settings.primary, model, modelOptions: {} } },
     })
-    const accepted = await sender.rpc('SendMessage', {
-      message: {
-        messageId: randomUUID(),
-        role: 'ROLE_USER',
-        parts: [
-          { text: evidenceQuestion },
-          { data: { deviceId: 'group-owner', targets: [target] } },
-        ],
-      },
-    })
-    const receipt = await waitForReceipt(sender.rpc, accepted, 'recipient model')
-    assert.equal(receipt.status.state, 'TASK_STATE_COMPLETED')
-    const [result] = receipt.artifacts[0].parts[0].data.results
-    assert.deepEqual(
-      result.items.map(item => item.title),
-      ['Published review']
-    )
-    assert.equal(result.answer, undefined)
+    await verifyMemberExchange(sender, target)
   } finally {
     if (enable)
       await control.command('clickWhenEnabled', toggle + '[aria-checked="true"]', { timeoutMs })
