@@ -23,9 +23,7 @@ jest.mock('@file-viewer/preset-office', () => ({
   default: ['office-renderers'],
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 describe('FlyfishOfficePreview', () => {
   beforeEach(() => {

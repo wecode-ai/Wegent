@@ -769,10 +769,7 @@ fn initial_backend_registration_is_visible_to_app_ipc_plugin_requests() {
     let home = tempfile::tempdir().unwrap();
     let previous_home = env::var_os("WEGENT_EXECUTOR_HOME");
     env::set_var("WEGENT_EXECUTOR_HOME", home.path());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     let (registration, description, plugin_route, rejected_profile, shutdown) =
         runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

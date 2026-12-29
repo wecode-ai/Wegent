@@ -480,6 +480,13 @@ function setCompletedPipelineMessages() {
   ])
 }
 
+function renderChatArea(
+  props: Partial<React.ComponentProps<typeof ChatArea>> &
+    Pick<React.ComponentProps<typeof ChatArea>, 'teams'>
+) {
+  return render(<ChatArea isTeamsLoading={false} taskType="knowledge" {...props} />)
+}
+
 describe('ChatArea pipeline next-step dialog', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -578,15 +585,11 @@ describe('ChatArea pipeline next-step dialog', () => {
       },
     }
     const onConsumed = jest.fn()
-    const { rerender } = render(
-      <ChatArea
-        teams={[mockSelectedTeam]}
-        isTeamsLoading={false}
-        taskType="knowledge"
-        externalPromptRequest={request}
-        onExternalPromptConsumed={onConsumed}
-      />
-    )
+    const { rerender } = renderChatArea({
+      teams: [mockSelectedTeam],
+      externalPromptRequest: request,
+      onExternalPromptConsumed: onConsumed,
+    })
 
     await waitFor(() =>
       expect(mockHandleSendMessage).toHaveBeenCalledWith('解释过滤条件', {
@@ -640,21 +643,17 @@ describe('ChatArea pipeline next-step dialog', () => {
     ])
     const user = userEvent.setup({ pointerEventsCheck: 0 })
 
-    render(
-      <ChatArea
-        teams={[mockSelectedTeam]}
-        isTeamsLoading={false}
-        taskType="knowledge"
-        externalPromptRequest={{
-          requestId: 'request-with-form',
-          message: '解释过滤条件',
-          artifactContext: {
-            artifact_id: 'artifact-1',
-            node_id: 'node-2',
-          },
-        }}
-      />
-    )
+    renderChatArea({
+      teams: [mockSelectedTeam],
+      externalPromptRequest: {
+        requestId: 'request-with-form',
+        message: '解释过滤条件',
+        artifactContext: {
+          artifact_id: 'artifact-1',
+          node_id: 'node-2',
+        },
+      },
+    })
 
     await user.click(await screen.findByText('pending_form_confirm.confirm'))
 
@@ -851,14 +850,11 @@ describe('ChatArea selection while the catalog loads', () => {
     const incompatibleTeam = { ...mockSelectedTeam, id: 9, bind_mode: ['code'] } as Team
     mockRecentTeamIds = [999, incompatibleTeam.id, recentTeam.id]
 
-    render(
-      <ChatArea
-        teams={[defaultTeam, incompatibleTeam, recentTeam]}
-        isTeamsLoading={false}
-        taskType="chat"
-        teamModeFilter="all"
-      />
-    )
+    renderChatArea({
+      teams: [defaultTeam, incompatibleTeam, recentTeam],
+      taskType: 'chat',
+      teamModeFilter: 'all',
+    })
 
     expect(mockNewChatTeam?.id).toBe(recentTeam.id)
   })
@@ -1086,14 +1082,11 @@ describe('ChatArea selection while the catalog loads', () => {
     mockNewChatParams = new URLSearchParams('teamId=65')
     mockUrlTeam = linkedVideoTeam
     const onGenerateModeChange = jest.fn()
-    const view = render(
-      <ChatArea
-        teams={[linkedVideoTeam, imageOnlyTeam]}
-        isTeamsLoading={false}
-        taskType="video"
-        onGenerateModeChange={onGenerateModeChange}
-      />
-    )
+    const view = renderChatArea({
+      teams: [linkedVideoTeam, imageOnlyTeam],
+      taskType: 'video',
+      onGenerateModeChange,
+    })
     expect(mockNewChatTeam?.id).toBe(linkedVideoTeam.id)
 
     fireEvent.click(screen.getByTestId('quick-access-cards'))
@@ -1115,14 +1108,7 @@ describe('ChatArea selection while the catalog loads', () => {
     mockUseStatefulSelection = true
     mockNewChatParams = new URLSearchParams('teamId=65')
     mockUrlTeamFailed = true
-    render(
-      <ChatArea
-        teams={[defaultTeam]}
-        isTeamsLoading={false}
-        taskType="knowledge"
-        inputAlwaysAtBottom
-      />
-    )
+    renderChatArea({ teams: [defaultTeam], inputAlwaysAtBottom: true })
 
     expect(screen.getByTestId('chat-floating-input')).toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('input.linked_agent_unavailable')
@@ -1187,14 +1173,11 @@ describe('ChatArea selection while the catalog loads', () => {
 
   it('keeps an explicitly supplied new-task agent', () => {
     mockRecentTeamIds = [defaultTeam.id]
-    render(
-      <ChatArea
-        teams={[defaultTeam, mockSelectedTeam]}
-        selectedTeamForNewTask={mockSelectedTeam}
-        isTeamsLoading={false}
-        taskType="chat"
-      />
-    )
+    renderChatArea({
+      teams: [defaultTeam, mockSelectedTeam],
+      selectedTeamForNewTask: mockSelectedTeam,
+      taskType: 'chat',
+    })
     expect(mockHandleTeamChange).not.toHaveBeenCalled()
   })
 

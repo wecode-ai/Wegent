@@ -1,3 +1,4 @@
+import { verifySplitFrame } from '../modules/layout-metrics.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import assert from 'node:assert/strict'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
@@ -83,7 +84,31 @@ async function verifyInputLayout(control, page) {
   const verifyAlignment = async () => {
     const side = await bounds(sidebar)
     const detail = await bounds(frame)
-    const refreshBounds = await bounds(refresh)
+    await control.command('waitFor', `${refresh}:enabled`, { visible: true })
+    const ids = ['interactions-current', 'interactions-history', 'interactions-refresh']
+    const row = JSON.parse(
+      await control.command(
+        'getElementMetrics',
+        ids.map(id => `${sidebar} [data-testid="${id}"]`).join(', '),
+        { value: JSON.stringify({ attributeNames: ['data-testid'] }) }
+      )
+    )
+    assert.deepEqual(
+      row.map(item => item.attributes['data-testid']),
+      ids,
+      'Expected both queue tabs and a single refresh action'
+    )
+    const [current, history, refreshBounds] = row
+    assert.ok(
+      row.every(
+        item =>
+          item.hitTestVisible &&
+          Math.abs(item.top + item.bottom - current.top - current.bottom) <= 2
+      ) &&
+        current.right <= history.left &&
+        history.right <= refreshBounds.left,
+      'The queue tabs and refresh must share one unobstructed row'
+    )
     assert.ok(Math.abs(detail.left - side.right) <= 1, 'The detail must follow the list edge')
     assert.ok(
       refreshBounds.width > 0 && refreshBounds.right < side.right,
@@ -91,17 +116,17 @@ async function verifyInputLayout(control, page) {
     )
   }
   await control.command('waitFor', handle, { visible: true, timeoutMs: 3000 })
-  assert.equal(
-    await control.command('getComputedStyleValue', frame, { value: 'border-top-left-radius' }),
-    '16px'
-  )
+  await verifySplitFrame(control, frame)
   assert.equal(await control.command('getAttribute', handle, { value: 'role' }), 'separator')
   assert.equal(
     Number(
-      await control.command('getElementCount', `${sidebar} .interaction-queue > header button`)
+      await control.command(
+        'getElementCount',
+        `${sidebar} :is(.interaction-queue > header, [data-testid="interactions-return"])`
+      )
     ),
-    1,
-    'The pending list header should retain only its refresh action'
+    0,
+    'The unified queue must not add a separate header or return row'
   )
   await verifyAlignment()
   const initial = await width()
@@ -147,7 +172,7 @@ export function createDesktopScenario({
   uiTimeoutMs,
 }) {
   let held
-  const persistentNotice = createPersistentInteractionNoticeCase()
+  const persistentNotice = createPersistentInteractionNoticeCase(uiTimeoutMs)
   let cloud
   let environment
   let issueFixture

@@ -85,11 +85,7 @@ jest.mock('@/features/settings/components/teams/TeamIconDisplay', () => ({
   ),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 describe('TaskListSection', () => {
   beforeEach(() => {

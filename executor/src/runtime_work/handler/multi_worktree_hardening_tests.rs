@@ -92,10 +92,7 @@ fn malformed_metadata_and_unmapped_roots_fail_closed_with_rollback() {
     init_repo(&repo_a, "main", &[("a.txt", "a\n")]);
     init_repo(&repo_b, "main", &[("b.txt", "b\n")]);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("multi-wt-fail-closed");
         handler
@@ -260,10 +257,7 @@ fn forked_task_inherits_managed_worktree_paths_and_protects_secondary_worktree()
     init_repo(&repo_a, "develop", &[("a.txt", "a\n")]);
     init_repo(&repo_b, "main", &[("b.txt", "b\n")]);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("forked-multi-wt");
         handler
@@ -372,10 +366,7 @@ fn same_repo_merged_worktree_pins_planned_commit_against_branch_movement() {
     // Create develop pointing to the exact same commit C1 as main.
     run_git(&mono, &["branch", "develop"]);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("pinned-commit-wt");
         handler
@@ -516,10 +507,7 @@ fn multi_repo_planning_1_8_16_and_shared_project_index_reuse() {
         repos.push(dir.display().to_string());
     }
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("bench-multi-wt");
         handler
@@ -593,10 +581,7 @@ fn create_task_strips_injected_deferred_worktree_metadata() {
     init_repo(&repo_a, "main", &[("a.txt", "a\n")]);
     init_repo(&repo_b, "main", &[("b.txt", "b\n")]);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     let root = runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("strip-injected-deferred");
         handler
@@ -687,10 +672,7 @@ fn deferred_environment_multi_git_repo_plans_and_prepares_both_worktrees() {
     init_repo(&repo_primary, "main", &[("primary.txt", "p\n")]);
     init_repo(&repo_dep, "main", &[("dep.txt", "d\n")]);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("deferred-env-multi-git");
         handler
@@ -909,10 +891,7 @@ fn same_name_repositories_disambiguate_and_validate_both_plan_and_prepare() {
     assert!(!target_dir_name_valid("service-ffffffff", "service", fp));
     assert!(!target_dir_name_valid("../service", "service", fp));
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("same-name-repos");
         handler

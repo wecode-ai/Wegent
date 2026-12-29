@@ -398,7 +398,11 @@ export function createDesktopScenario(options) {
         await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
         await verifyProjectFieldFocus(control, 'stand-in-primary-open', {
           previousButtonId: 'stand-in-create-role',
-          nextButtonPattern: /^settings-button$/,
+          nextButtonPattern: [
+            /^stand-in-teams-open$/,
+            /^stand-in-sidebar-create-team$/,
+            /^settings-button$/,
+          ],
         })
         await verifyStandInProfileNavigation(control, options.captureScreenshot)
         await verifyStandInProfileBackdrop(control)

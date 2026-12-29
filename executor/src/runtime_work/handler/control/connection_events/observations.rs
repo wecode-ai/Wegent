@@ -434,10 +434,7 @@ mod tests {
         let _guard = crate::test_env::lock();
         let root = tempfile::tempdir().unwrap();
         let _env = EnvGuard::home(root.path().to_str().unwrap());
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
+        crate::test_env::runtime()
             .block_on(async {
         let app = axum::Router::new().route(
             "/wework/connections/v1/rpc",

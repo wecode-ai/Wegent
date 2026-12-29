@@ -66,21 +66,27 @@ const models: GroupableModel[] = [
   },
 ]
 
+function renderModelCascadeContent(
+  props: Partial<React.ComponentProps<typeof ModelCascadeContent>> &
+    Pick<React.ComponentProps<typeof ModelCascadeContent>, 'models' | 'labels'>
+) {
+  return render(
+    <ModelCascadeContent
+      searchValue=""
+      onSearchValueChange={jest.fn()}
+      onSelectModel={jest.fn()}
+      {...props}
+    />
+  )
+}
+
 describe('ModelCascadeContent', () => {
   afterEach(() => {
     jest.restoreAllMocks()
   })
 
   it('shows primary and secondary groups before choosing a model', () => {
-    render(
-      <ModelCascadeContent
-        models={models}
-        labels={labels}
-        searchValue=""
-        onSearchValueChange={jest.fn()}
-        onSelectModel={jest.fn()}
-      />
-    )
+    renderModelCascadeContent({ models, labels })
 
     expect(screen.getByText('Primary One')).toBeInTheDocument()
     expect(screen.getByText('Primary Two')).toBeInTheDocument()
@@ -92,15 +98,7 @@ describe('ModelCascadeContent', () => {
   it('switches to flat searchable results including group text', () => {
     const onSearchValueChange = jest.fn()
 
-    const { rerender } = render(
-      <ModelCascadeContent
-        models={models}
-        labels={labels}
-        searchValue=""
-        onSearchValueChange={onSearchValueChange}
-        onSelectModel={jest.fn()}
-      />
-    )
+    const { rerender } = renderModelCascadeContent({ models, labels, onSearchValueChange })
 
     fireEvent.change(screen.getByTestId('model-cascade-search-input'), {
       target: { value: 'Secondary Three' },
@@ -123,16 +121,11 @@ describe('ModelCascadeContent', () => {
   })
 
   it('constrains the cascade columns so long model lists do not push the footer out', () => {
-    render(
-      <ModelCascadeContent
-        models={models}
-        labels={labels}
-        searchValue=""
-        onSearchValueChange={jest.fn()}
-        onSelectModel={jest.fn()}
-        footer={<div data-testid="model-cascade-footer-content">Footer</div>}
-      />
-    )
+    renderModelCascadeContent({
+      models,
+      labels,
+      footer: <div data-testid="model-cascade-footer-content">Footer</div>,
+    })
 
     const grid = screen.getByTestId('model-cascade-grid')
     const footer = screen.getByTestId('model-cascade-footer')
@@ -143,16 +136,12 @@ describe('ModelCascadeContent', () => {
   })
 
   it('constrains search results so they do not push the footer out', () => {
-    render(
-      <ModelCascadeContent
-        models={models}
-        labels={labels}
-        searchValue="Model"
-        onSearchValueChange={jest.fn()}
-        onSelectModel={jest.fn()}
-        footer={<div data-testid="model-cascade-footer-content">Footer</div>}
-      />
-    )
+    renderModelCascadeContent({
+      models,
+      labels,
+      searchValue: 'Model',
+      footer: <div data-testid="model-cascade-footer-content">Footer</div>,
+    })
 
     const results = screen.getByTestId('model-cascade-search-results')
     const footer = screen.getByTestId('model-cascade-footer')
@@ -163,18 +152,13 @@ describe('ModelCascadeContent', () => {
   })
 
   it('exposes model selection state to assistive technology', () => {
-    render(
-      <ModelCascadeContent
-        models={models}
-        selectedModel={models[0]}
-        selectedSpecialKey="default"
-        specialOptions={[{ key: 'default', label: 'Default model' }]}
-        labels={labels}
-        searchValue=""
-        onSearchValueChange={jest.fn()}
-        onSelectModel={jest.fn()}
-      />
-    )
+    renderModelCascadeContent({
+      models,
+      selectedModel: models[0],
+      selectedSpecialKey: 'default',
+      specialOptions: [{ key: 'default', label: 'Default model' }],
+      labels,
+    })
 
     expect(screen.getByTestId('model-special-option-default')).toHaveAttribute(
       'aria-pressed',
@@ -184,17 +168,12 @@ describe('ModelCascadeContent', () => {
   })
 
   it('reserves a 44px mobile column for model actions', () => {
-    render(
-      <ModelCascadeContent
-        models={[models[0]]}
-        labels={labels}
-        searchValue=""
-        onSearchValueChange={jest.fn()}
-        onSelectModel={jest.fn()}
-        renderModelActions={() => <button type="button">Model action</button>}
-        variant="mobile"
-      />
-    )
+    renderModelCascadeContent({
+      models: [models[0]],
+      labels,
+      renderModelActions: () => <button type="button">Model action</button>,
+      variant: 'mobile',
+    })
 
     fireEvent.click(screen.getByTestId('model-mobile-primary-group-Primary-One'))
     fireEvent.click(screen.getByTestId('model-mobile-secondary-group-Secondary-One'))
@@ -205,16 +184,11 @@ describe('ModelCascadeContent', () => {
   })
 
   it('keeps desktop model actions in the third column when model attributes are empty', () => {
-    render(
-      <ModelCascadeContent
-        models={[models[0]]}
-        labels={labels}
-        searchValue=""
-        onSearchValueChange={jest.fn()}
-        onSelectModel={jest.fn()}
-        renderModelActions={() => <button type="button">Model action</button>}
-      />
-    )
+    renderModelCascadeContent({
+      models: [models[0]],
+      labels,
+      renderModelActions: () => <button type="button">Model action</button>,
+    })
 
     expect(screen.getByRole('button', { name: 'Model action' }).parentElement).toHaveClass(
       'col-start-3'
@@ -227,15 +201,7 @@ describe('ModelCascadeContent', () => {
       modelCapabilities: { supportsImage: true, supportsVideo: true },
     }
 
-    render(
-      <ModelCascadeContent
-        models={[capableModel]}
-        labels={labels}
-        searchValue=""
-        onSearchValueChange={jest.fn()}
-        onSelectModel={jest.fn()}
-      />
-    )
+    renderModelCascadeContent({ models: [capableModel], labels })
 
     const imageCapability = screen.getByRole('button', { name: '图片理解' })
     const videoCapability = screen.getByRole('button', { name: '视频理解' })
@@ -253,15 +219,7 @@ describe('ModelCascadeContent', () => {
       },
     } as unknown as GroupableModel
 
-    render(
-      <ModelCascadeContent
-        models={[legacyModel]}
-        labels={labels}
-        searchValue=""
-        onSearchValueChange={jest.fn()}
-        onSelectModel={jest.fn()}
-      />
-    )
+    renderModelCascadeContent({ models: [legacyModel], labels })
 
     expect(screen.getByRole('button', { name: '图片理解' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '视频理解' })).toBeInTheDocument()
@@ -305,16 +263,7 @@ describe('ModelCascadeContent', () => {
     }))
     const selectedModel = longModelList[31]
 
-    render(
-      <ModelCascadeContent
-        models={longModelList}
-        selectedModel={selectedModel}
-        labels={labels}
-        searchValue=""
-        onSearchValueChange={jest.fn()}
-        onSelectModel={jest.fn()}
-      />
-    )
+    renderModelCascadeContent({ models: longModelList, selectedModel, labels })
 
     await waitFor(() => {
       expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
@@ -324,16 +273,7 @@ describe('ModelCascadeContent', () => {
   it('lets mobile users navigate groups before selecting a model', () => {
     const onSelectModel = jest.fn()
 
-    render(
-      <ModelCascadeContent
-        models={models}
-        labels={labels}
-        searchValue=""
-        onSearchValueChange={jest.fn()}
-        onSelectModel={onSelectModel}
-        variant="mobile"
-      />
-    )
+    renderModelCascadeContent({ models, labels, onSelectModel, variant: 'mobile' })
 
     expect(screen.getByTestId('model-mobile-primary-groups')).toBeInTheDocument()
 
@@ -353,17 +293,12 @@ describe('ModelCascadeContent', () => {
       modelCapabilities: { supportsImage: true, supportsVideo: true },
     }
 
-    render(
-      <ModelCascadeContent
-        models={[capableModel]}
-        selectedModel={capableModel}
-        labels={labels}
-        searchValue=""
-        onSearchValueChange={jest.fn()}
-        onSelectModel={jest.fn()}
-        variant="mobile"
-      />
-    )
+    renderModelCascadeContent({
+      models: [capableModel],
+      selectedModel: capableModel,
+      labels,
+      variant: 'mobile',
+    })
 
     fireEvent.click(screen.getByTestId('model-mobile-primary-group-Primary-One'))
     fireEvent.click(screen.getByTestId('model-mobile-secondary-group-Secondary-One'))

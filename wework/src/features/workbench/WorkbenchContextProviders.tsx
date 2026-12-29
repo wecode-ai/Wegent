@@ -24,6 +24,7 @@ import type { WorkbenchSessionOperations } from './workbenchSessionOperations'
 import { memo, useCallback, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 
 interface WorkbenchReminderProps {
+  cloudInventoryReady: boolean
   devices: WorkbenchContextValue['state']['devices']
   userId: number | undefined
   runtimeWork: WorkbenchContextValue['state']['runtimeWork']
@@ -64,6 +65,7 @@ function useReminderSnapshot() {
 }
 
 const WorkbenchReminderProvider = memo(function WorkbenchReminderProvider({
+  cloudInventoryReady,
   runtimeWork,
   devices,
   userId,
@@ -74,6 +76,7 @@ const WorkbenchReminderProvider = memo(function WorkbenchReminderProvider({
 }: WorkbenchReminderProps) {
   const lifecycleSnapshot = useReminderSnapshot()
   const runtimeTaskReminders = useRuntimeTaskReminders({
+    cloudInventoryReady,
     runtimeWork,
     devices,
     userId,
@@ -156,6 +159,10 @@ export function WorkbenchContextProviders({
                     <WorkbenchQueueActionsContext.Provider value={queueActions}>
                       <WorkbenchTaskStatusContext.Provider value={taskStatusActions}>
                         <WorkbenchReminderProvider
+                          cloudInventoryReady={
+                            !paneValue.services.cloudBackgroundApi?.listRuntimeWork ||
+                            value.cloudWorkStatus.checks.runtimeWork === 'available'
+                          }
                           runtimeWork={value.state.runtimeWork}
                           devices={value.state.devices}
                           userId={value.state.user?.id}

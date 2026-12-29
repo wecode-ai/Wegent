@@ -94,6 +94,18 @@ function SocketProbe({ onReady }: { onReady: (api: SocketApi) => void }) {
   return null
 }
 
+function renderSocketProbe(ref: { current?: SocketApi }) {
+  return render(
+    <SocketProvider>
+      <SocketProbe
+        onReady={api => {
+          ref.current = api
+        }}
+      />
+    </SocketProvider>
+  )
+}
+
 describe('SocketProvider reconnect notification', () => {
   let consoleInfoSpy: jest.SpyInstance
   let consoleErrorSpy: jest.SpyInstance
@@ -116,19 +128,11 @@ describe('SocketProvider reconnect notification', () => {
     const socket = createMockSocket()
     mockIo.mockReturnValue(socket)
 
-    let socketApi: SocketApi | undefined
-    render(
-      <SocketProvider>
-        <SocketProbe
-          onReady={api => {
-            socketApi = api
-          }}
-        />
-      </SocketProvider>
-    )
+    const socketApi: { current?: SocketApi } = {}
+    renderSocketProbe(socketApi)
 
     await waitFor(() => expect(socket.connect).toHaveBeenCalledTimes(1))
-    expect(socketApi).toBeDefined()
+    expect(socketApi.current).toBeDefined()
     expect(socket.connect).toHaveBeenCalledTimes(1)
     expect(mockIo.mock.calls[0][1]).toEqual(
       expect.objectContaining({
@@ -138,14 +142,14 @@ describe('SocketProvider reconnect notification', () => {
         tryAllTransports: true,
       })
     )
-    socketApi!.onReconnect(mockReconnectCallback)
+    socketApi.current!.onReconnect(mockReconnectCallback)
 
     await act(async () => {
       socket.triggerSocket('connect')
     })
 
     await act(async () => {
-      await socketApi!.joinTask(2384260)
+      await socketApi.current!.joinTask(2384260)
     })
     expect(socket.emit).toHaveBeenCalledWith(
       'task:join',
@@ -172,20 +176,12 @@ describe('SocketProvider reconnect notification', () => {
     const socket = createMockSocket()
     mockIo.mockReturnValue(socket)
 
-    let socketApi: SocketApi | undefined
-    render(
-      <SocketProvider>
-        <SocketProbe
-          onReady={api => {
-            socketApi = api
-          }}
-        />
-      </SocketProvider>
-    )
+    const socketApi: { current?: SocketApi } = {}
+    renderSocketProbe(socketApi)
 
     await waitFor(() => expect(socket.connect).toHaveBeenCalledTimes(1))
-    expect(socketApi).toBeDefined()
-    socketApi!.onReconnect(mockReconnectCallback)
+    expect(socketApi.current).toBeDefined()
+    socketApi.current!.onReconnect(mockReconnectCallback)
 
     await act(async () => {
       socket.triggerSocket('connect')
@@ -204,20 +200,12 @@ describe('SocketProvider reconnect notification', () => {
     const socket = createMockSocket()
     mockIo.mockReturnValue(socket)
 
-    let socketApi: SocketApi | undefined
-    render(
-      <SocketProvider>
-        <SocketProbe
-          onReady={api => {
-            socketApi = api
-          }}
-        />
-      </SocketProvider>
-    )
+    const socketApi: { current?: SocketApi } = {}
+    renderSocketProbe(socketApi)
 
     await waitFor(() => expect(socket.connect).toHaveBeenCalledTimes(1))
-    expect(socketApi).toBeDefined()
-    socketApi!.onReconnect(mockReconnectCallback)
+    expect(socketApi.current).toBeDefined()
+    socketApi.current!.onReconnect(mockReconnectCallback)
 
     await act(async () => {
       socket.triggerSocket('disconnect', 'transport close')
@@ -232,20 +220,12 @@ describe('SocketProvider reconnect notification', () => {
     const secondSocket = createMockSocket()
     mockIo.mockReturnValueOnce(firstSocket).mockReturnValueOnce(secondSocket)
 
-    let socketApi: SocketApi | undefined
-    render(
-      <SocketProvider>
-        <SocketProbe
-          onReady={api => {
-            socketApi = api
-          }}
-        />
-      </SocketProvider>
-    )
+    const socketApi: { current?: SocketApi } = {}
+    renderSocketProbe(socketApi)
 
     await waitFor(() => expect(firstSocket.connect).toHaveBeenCalledTimes(1))
-    expect(socketApi).toBeDefined()
-    socketApi!.onReconnect(mockReconnectCallback)
+    expect(socketApi.current).toBeDefined()
+    socketApi.current!.onReconnect(mockReconnectCallback)
 
     await act(async () => {
       firstSocket.triggerSocket('connect')
@@ -253,7 +233,7 @@ describe('SocketProvider reconnect notification', () => {
     })
 
     await act(async () => {
-      socketApi!.ensureConnected()
+      socketApi.current!.ensureConnected()
     })
 
     await waitFor(() => expect(mockIo).toHaveBeenCalledTimes(2))
@@ -327,27 +307,19 @@ describe('SocketProvider reconnect notification', () => {
     )
     mockIo.mockReturnValue(socket)
 
-    let socketApi: SocketApi | undefined
+    const socketApi: { current?: SocketApi } = {}
     const statusHandler = jest.fn()
-    render(
-      <SocketProvider>
-        <SocketProbe
-          onReady={api => {
-            socketApi = api
-          }}
-        />
-      </SocketProvider>
-    )
+    renderSocketProbe(socketApi)
 
     await waitFor(() => expect(socket.connect).toHaveBeenCalledTimes(1))
-    expect(socketApi).toBeDefined()
+    expect(socketApi.current).toBeDefined()
 
     await act(async () => {
       socket.triggerSocket('connect')
-      await socketApi!.joinTask(2384260)
+      await socketApi.current!.joinTask(2384260)
     })
 
-    const cleanup = socketApi!.registerChatHandlers({
+    const cleanup = socketApi.current!.registerChatHandlers({
       onChatStatusUpdated: statusHandler,
     })
 
@@ -370,21 +342,11 @@ describe('SocketProvider reconnect notification', () => {
     const secondSocket = createMockSocket()
     mockIo.mockReturnValueOnce(firstSocket).mockReturnValueOnce(secondSocket)
 
-    let socketApi: SocketApi | undefined
-    const { unmount } = await act(async () =>
-      render(
-        <SocketProvider>
-          <SocketProbe
-            onReady={api => {
-              socketApi = api
-            }}
-          />
-        </SocketProvider>
-      )
-    )
+    const socketApi: { current?: SocketApi } = {}
+    const { unmount } = await act(async () => renderSocketProbe(socketApi))
     try {
       expect(firstSocket.connect).toHaveBeenCalledTimes(1)
-      expect(socketApi).toBeDefined()
+      expect(socketApi.current).toBeDefined()
 
       await act(async () => {
         firstSocket.triggerSocket('connect')
@@ -402,9 +364,9 @@ describe('SocketProvider reconnect notification', () => {
         })
       )
       expect(mockIo.mock.calls[0][1]).not.toHaveProperty('query')
-      expect(socketApi?.connectionError?.message).toBe('timeout')
-      expect(socketApi?.socket?.connected).toBe(false)
-      expect(socketApi?.reconnectAttempts).toBe(1)
+      expect(socketApi.current?.connectionError?.message).toBe('timeout')
+      expect(socketApi.current?.socket?.connected).toBe(false)
+      expect(socketApi.current?.reconnectAttempts).toBe(1)
 
       await act(async () => {
         await jest.advanceTimersByTimeAsync(999)
@@ -438,19 +400,11 @@ describe('SocketProvider reconnect notification', () => {
     const reconnectedSocket = createMockSocket()
     mockIo.mockReturnValueOnce(socket).mockReturnValue(reconnectedSocket)
 
-    let socketApi: SocketApi | undefined
-    render(
-      <SocketProvider>
-        <SocketProbe
-          onReady={api => {
-            socketApi = api
-          }}
-        />
-      </SocketProvider>
-    )
+    const socketApi: { current?: SocketApi } = {}
+    renderSocketProbe(socketApi)
 
     await waitFor(() => expect(socket.connect).toHaveBeenCalledTimes(1))
-    expect(socketApi).toBeDefined()
+    expect(socketApi.current).toBeDefined()
 
     await act(async () => {
       socket.triggerSocket('connect')
@@ -460,7 +414,7 @@ describe('SocketProvider reconnect notification', () => {
 
     let cancelResult: { success: boolean; error?: string } | undefined
     const cancellation = act(async () => {
-      cancelResult = await socketApi!.cancelChatStream(77, 'partial', 'Chat')
+      cancelResult = await socketApi.current!.cancelChatStream(77, 'partial', 'Chat')
     })
 
     expect(socket.emit).toHaveBeenCalledTimes(1)
@@ -480,8 +434,8 @@ describe('SocketProvider reconnect notification', () => {
     expect(cancelResult).toEqual({ success: true })
 
     let interruptedResult: { success: boolean; error?: string } | undefined
-    const interruptedCancellation = socketApi!
-      .cancelChatStream(78, 'partial', 'Chat')
+    const interruptedCancellation = socketApi
+      .current!.cancelChatStream(78, 'partial', 'Chat')
       .then(result => {
         interruptedResult = result
       })
@@ -499,7 +453,7 @@ describe('SocketProvider reconnect notification', () => {
     await interruptedCancellation
 
     await act(async () => {
-      socketApi!.connect('token')
+      socketApi.current!.connect('token')
     })
     await waitFor(() => expect(reconnectedSocket.connect).toHaveBeenCalledTimes(1))
     await act(async () => {
@@ -514,9 +468,11 @@ describe('SocketProvider reconnect notification', () => {
     jest.useFakeTimers()
     try {
       let timeoutResult: { success: boolean; error?: string } | undefined
-      const timedCancellation = socketApi!.cancelChatStream(79, 'partial', 'Chat').then(result => {
-        timeoutResult = result
-      })
+      const timedCancellation = socketApi
+        .current!.cancelChatStream(79, 'partial', 'Chat')
+        .then(result => {
+          timeoutResult = result
+        })
       const lateAck = reconnectedSocket.emit.mock.calls.at(-1)?.[2]
       if (!lateAck) throw new Error('Timed cancellation acknowledgement is missing')
       await act(async () => {

@@ -100,11 +100,7 @@ jest.mock('@/features/tasks/hooks/useTeamEditExtension', () => ({
   useTeamEditExtension: () => ({}),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/features/tasks/components/remote-workspace', () => ({
   RemoteWorkspaceEntry: ({ taskId }: { taskId?: number | null }) => (

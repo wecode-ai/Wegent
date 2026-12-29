@@ -134,10 +134,7 @@ mod tests {
     #[test]
     fn tool_authority_comes_from_native_manifests_instead_of_host_registration() {
         let _lock = crate::test_env::lock();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
+        crate::test_env::runtime()
             .block_on(async {
         let manifest = json!({"name":"@installed/connection","wework":{"connections":{"apiVersion":1,"dependencies":{"business":{"kind":"codexPlugin","source":{"marketplaceId":"private","pluginId":"business@private"}}},"providers":[{"id":"inbox","uses":["business"],"mcpReadTools":{"business":[{"server":"business","tool":"lookup"}]},"cliReadTools":{"business":{"toolId":"business","operations":{"read":{"command":["list"]}}}}}]}}});
         let captured = Capture::default();
@@ -207,10 +204,7 @@ mod tests {
     #[test]
     fn cli_action_fails_closed_without_valid_in_process_action_token() {
         let _lock = crate::test_env::lock();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
+        crate::test_env::runtime()
             .block_on(async {
         let manifest = json!({
             "name": "@installed/mail",

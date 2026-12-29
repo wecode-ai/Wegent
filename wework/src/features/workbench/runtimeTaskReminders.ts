@@ -121,6 +121,7 @@ export function collectRuntimeTaskReminderItems(
 }
 
 export function useRuntimeTaskReminders({
+  cloudInventoryReady = true,
   runtimeWork,
   devices,
   userId,
@@ -129,6 +130,7 @@ export function useRuntimeTaskReminders({
   services,
   publish,
 }: {
+  cloudInventoryReady?: boolean
   runtimeWork: RuntimeWorkListResponse | null | undefined
   devices?: DeviceInfo[]
   userId?: number
@@ -152,12 +154,11 @@ export function useRuntimeTaskReminders({
       listedIssues: getListedIssueIndex(runtimeWork, rows),
     }
   }, [runtimeWork])
-  const { rows: listedItems, loaded } = useUnlistedStandInTasks(
-    sidebarItems,
-    lifecycleSnapshot,
-    lifecycleStore,
-    services?.standInApi
-  )
+  const {
+    rows: listedItems,
+    loaded,
+    pendingIdentityKeys,
+  } = useUnlistedStandInTasks(sidebarItems, lifecycleSnapshot, lifecycleStore, services?.standInApi)
   const interactions = useSyncExternalStore(
     lifecycleStore.subscribe,
     lifecycleStore.getPendingInteractions
@@ -196,7 +197,10 @@ export function useRuntimeTaskReminders({
     notificationPreferences,
     devices,
     userId,
-    services
+    services,
+    runtimeWork != null,
+    pendingIdentityKeys,
+    cloudInventoryReady
   )
   const source = useMemo(() => createRuntimeTaskReminderSource(lifecycleStore), [lifecycleStore])
   const subscribe = useCallback(

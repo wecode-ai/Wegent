@@ -27,7 +27,7 @@ export function InteractionActionSummary({
   item,
   target,
   contextButton,
-  standalone,
+  presentation,
   discuss,
   approval,
   originalUrl,
@@ -38,7 +38,7 @@ export function InteractionActionSummary({
   item: RuntimeInteraction
   target: ReturnType<typeof interactionReplyTarget>
   contextButton: ReactNode
-  standalone: boolean
+  presentation: 'inline' | 'standalone' | 'popover'
   discuss: ReactNode
   approval: boolean
   originalUrl: string
@@ -52,28 +52,30 @@ export function InteractionActionSummary({
   const Icon = approval ? ShieldCheck : target === 'owner' ? LockKeyhole : Bot
   const prompt = t(`interactions.${actionPrompt(item, approval, target)}`)
   const Surface = target === 'owner' ? 'footer' : 'header'
+  const popover = presentation === 'popover'
+  const standalone = presentation === 'standalone'
   return (
     <Surface
       data-testid="interaction-action-summary"
       className={cn(
         'flex min-h-0 flex-col overflow-y-auto overscroll-contain',
-        item.project ? 'interaction-issue-actions' : 'px-5 md:px-8',
-        standalone
-          ? 'interaction-focus-panel flex-1'
-          : target === 'task'
-            ? 'flex-1 py-6 md:pb-[18vh]'
-            : 'max-h-[50%] shrink-0',
-        !standalone && target === 'owner' && 'pb-4 pt-2',
-        !quickReply && 'border-b border-border py-3'
+        popover ? 'px-4 pb-2 pt-3' : item.project ? 'interaction-issue-actions' : 'px-5 md:px-8',
+        standalone && 'interaction-focus-panel flex-1',
+        presentation === 'inline' &&
+          (target === 'task' ? 'flex-1 py-6 md:pb-[18vh]' : 'max-h-[50%] shrink-0'),
+        presentation === 'inline' && target === 'owner' && 'pb-4 pt-2',
+        !popover && !quickReply && 'border-b border-border py-3'
       )}
     >
       <div
         className={cn(
-          'flex w-full flex-col gap-2',
-          !standalone && 'mx-auto',
-          item.project ? 'desktop-issue-column' : 'max-w-2xl',
-          target === 'task' && 'my-auto',
-          target === 'owner' &&
+          'flex w-full flex-col',
+          popover ? 'gap-3' : 'gap-2',
+          presentation === 'inline' && 'mx-auto',
+          !popover && (item.project ? 'desktop-issue-column' : 'max-w-2xl'),
+          !popover && target === 'task' && 'my-auto',
+          !popover &&
+            target === 'owner' &&
             'rounded-2xl border border-border bg-background px-4 pb-2 pt-3 shadow-sm'
         )}
       >
@@ -90,26 +92,30 @@ export function InteractionActionSummary({
             <Icon aria-hidden="true" className="size-4 shrink-0" />
             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{prompt}</span>
             <InteractionTime timestamp={item.createdAt} testId="interaction-detail-time" />
-            {!standalone && contextButton}
+            {presentation === 'inline' && contextButton}
           </div>
           <h2
             ref={headingRef}
             tabIndex={0}
             data-testid="interaction-question-heading"
-            className="whitespace-pre-wrap text-heading-md font-medium leading-snug outline-none [overflow-wrap:anywhere] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+            className={cn(
+              'whitespace-pre-wrap outline-none [overflow-wrap:anywhere] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
+              popover || standalone
+                ? 'text-lg font-normal leading-relaxed'
+                : 'text-heading-md font-medium leading-snug'
+            )}
           >
             {item.question}
           </h2>
-          {quickReply && (
-            <>
-              {item.payload.questions?.[0]?.options?.length ? (
-                <p className="text-xs text-text-secondary">{t('interactions.quick_reply_hint')}</p>
-              ) : null}
-              <RuntimeInteractionReply item={item} detail />
-            </>
-          )}
+          {quickReply && <RuntimeInteractionReply item={item} detail />}
         </div>
-        <div className="-mx-2 flex shrink-0 flex-wrap items-center gap-1">
+        <div
+          className={cn(
+            '-mx-2 flex shrink-0 flex-wrap items-center gap-1',
+            popover && 'border-t border-border pt-2'
+          )}
+        >
+          {popover && contextButton}
           <Button
             type="button"
             variant={target ? 'ghost' : 'primary'}

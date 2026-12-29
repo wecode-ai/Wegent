@@ -72,6 +72,10 @@ async fn asynchronous_startup_error_survives_restart_without_credentials() {
 #[tokio::test]
 async fn failed_issue_start_retries_in_place_after_restart_without_replaying_the_assignment() {
     let (root, mut handler, payload) = fixture();
+    let repositories = super::super::control::connection_events::ci::REPOSITORIES;
+    handler.store.update_task("failed-issue", |link| {
+        link.runtime_handle[repositories] = json!({"original":true});
+    });
     let saved: Value =
         serde_json::from_slice(&std::fs::read(root.path().join("runtime.json")).unwrap()).unwrap();
     assert_eq!(
@@ -102,6 +106,7 @@ async fn failed_issue_start_retries_in_place_after_restart_without_replaying_the
     assert_eq!(result["accepted"], true);
     let retry = handler.local_task_link("failed-issue").unwrap();
     assert_eq!(retry.created_at, 123);
+    assert_eq!(retry.runtime_handle[repositories], json!({"original":true}));
     assert_eq!(retry.title, "Original Issue");
     assert_eq!(retry.runtime_handle["startupFailure"], failure);
     assert_eq!(

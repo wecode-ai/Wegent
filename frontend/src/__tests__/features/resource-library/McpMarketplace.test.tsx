@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { deferred } from '@/test/deferred'
 import '@testing-library/jest-dom'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -34,14 +35,6 @@ jest.mock('@/features/resource-library/components/McpTargetSelectorDialog', () =
 }))
 
 const mockedApis = mcpProviderApis as jest.Mocked<typeof mcpProviderApis>
-
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(promiseResolve => {
-    resolve = promiseResolve
-  })
-  return { promise, resolve }
-}
 
 describe('McpMarketplace', () => {
   beforeEach(() => {

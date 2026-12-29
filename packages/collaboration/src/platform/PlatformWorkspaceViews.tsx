@@ -556,7 +556,7 @@ export function WorkItemsPage({
         <div className="collaboration-home-work-groups">
           <section data-testid="collaboration-work-group-assigned">
             <h2 className="collaboration-home-work-group-title">
-              {locale === 'zh-CN' ? '待我处理' : 'Assigned to me'}
+              {messages.assignedIssues}
             </h2>
             <div className="collaboration-home-work-list">
               {items.map(item => (

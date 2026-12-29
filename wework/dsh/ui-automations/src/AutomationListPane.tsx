@@ -7,6 +7,7 @@ import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   Bell,
+  CalendarDays,
   ChevronDown,
   CircleAlert,
   ClipboardList,
@@ -38,11 +39,13 @@ export function AutomationListPane({
   mobileDetailOpen,
   onQueryChange,
   onFilterChange,
+  ownerLabel,
   onSelect,
   onCreate,
   onClearError,
   onReviewTemplate,
   calendar = false,
+  suggestSchedules = false,
 }: {
   automations: Automation[]
   allAutomations: Automation[]
@@ -58,6 +61,7 @@ export function AutomationListPane({
   mobileDetailOpen: boolean
   onQueryChange: (query: string) => void
   onFilterChange: (filter: StatusFilter) => void
+  ownerLabel?: (item: Automation) => string
   onSelect: (automation: Automation) => void
   onCreate: (
     template?: Pick<AutomationDraft, 'name' | 'prompt' | 'cronExpression' | 'cronTime'>
@@ -65,6 +69,7 @@ export function AutomationListPane({
   onClearError: () => void
   onReviewTemplate?: () => void
   calendar?: boolean
+  suggestSchedules?: boolean
 }) {
   const { t } = useTranslation('common')
   return (
@@ -138,6 +143,7 @@ export function AutomationListPane({
             {automations.map(automation => (
               <AutomationRow
                 key={automation.id}
+                ownerLabel={ownerLabel?.(automation)}
                 automation={automation}
                 locale={locale}
                 selected={selectedAutomationId === automation.id}
@@ -167,7 +173,9 @@ export function AutomationListPane({
             {t('standIn.onboarding.review_add')}
           </Button>
         ) : null}
-        {!calendar && statusFilter === 'all' && !query && allAutomations.length > 0 ? (
+        {statusFilter === 'all' &&
+        !query &&
+        (suggestSchedules ? !loading && !error : !calendar && allAutomations.length > 0) ? (
           <>
             <div className="my-4 border-t border-border" />
             <AutomationSuggestions onSelect={onCreate} compact />
@@ -187,6 +195,7 @@ export function AutomationEmptyState({
   onClearError,
   onReviewTemplate,
   calendar = false,
+  assistantSchedule = false,
 }: {
   loading: boolean
   error: string | null
@@ -198,17 +207,31 @@ export function AutomationEmptyState({
   onClearError: () => void
   onReviewTemplate?: () => void
   calendar?: boolean
+  assistantSchedule?: boolean
 }) {
   const { t } = useTranslation('common')
   if (calendar)
     return (
-      <div className="min-w-0 flex-1 overflow-y-auto py-3" data-testid="stand-in-calendar-empty">
+      <div
+        className={cn(
+          'min-w-0 flex-1 overflow-y-auto py-3',
+          assistantSchedule &&
+            'flex flex-col items-center gap-2 px-4 text-center [&>:first-child]:mt-auto [&>:last-child]:mb-auto'
+        )}
+        data-testid="stand-in-calendar-empty"
+      >
+        {assistantSchedule && !loading && !error && (
+          <div className="mb-3 max-w-sm text-sm leading-6 text-text-secondary">
+            <CalendarDays aria-hidden className="mx-auto mb-3 h-7 w-7 text-text-secondary" />
+            <p>{t('standIn.workspace.calendar_empty')}</p>
+          </div>
+        )}
         <Button
-          size="sm"
+          size={assistantSchedule ? 'default' : 'sm'}
           type="button"
           data-testid="create-automation-button"
           onClick={() => onCreate()}
-          className="h-8"
+          className={assistantSchedule ? 'shrink-0' : 'h-8'}
         >
           <Plus aria-hidden="true" className="h-4 w-4" />
           {t('standIn.workspace.calendar_create')}
@@ -227,7 +250,7 @@ export function AutomationEmptyState({
           <p role="status" className="py-5 text-sm text-text-muted">
             {t('standIn.loading')}
           </p>
-        ) : !error ? (
+        ) : !error && !assistantSchedule ? (
           <p className="py-5 text-sm text-text-muted">{t('standIn.workspace.calendar_empty')}</p>
         ) : null}
       </div>
@@ -389,12 +412,14 @@ function AutomationSuggestions({
 }
 
 function AutomationRow({
+  ownerLabel,
   automation,
   locale,
   selected,
   focusRequest,
   onOpen,
 }: {
+  ownerLabel?: string
   automation: Automation
   locale: string
   selected: boolean
@@ -441,6 +466,7 @@ function AutomationRow({
             onlyWhenTruncated="not-full"
           >
             <span className="mt-1 block text-sm text-text-secondary">
+              {ownerLabel && <span className="font-medium">{ownerLabel} · </span>}
               {formatScheduleSummary(automation.schedule, locale, t)}
             </span>
           </Tooltip>

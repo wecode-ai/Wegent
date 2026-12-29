@@ -1,4 +1,5 @@
 import { openSidebarTools, withSidebarTools } from './sidebar-tools.mjs'
+import { ACTIVE_WORKSPACE, selectDesktopView } from './workbench-navigation.mjs'
 import { waitForSnapshot as waitForProcessExplorer } from './process-explorer-observation.mjs'
 import { fetchLocalRuntime } from './runtime-request.mjs'
 import { withNativePluginDecision } from './native-plugin-approval.mjs'
@@ -109,7 +110,7 @@ const UI_PLUGINS = [
     directory: 'wework-ui-automations',
     slot: 'wework.route',
     contributions: ['automations.root'],
-    navigation: { id: 'automations.navigation', testId: 'automation-button' },
+    navigation: { id: 'automations.navigation', testId: 'automation-button', view: 'assistant' },
     route: '/automations',
     testId: 'create-automation-button',
   },
@@ -801,31 +802,35 @@ async function checkSidebarEntry(control, plugin, installed) {
   const options = { visible: true, timeoutMs: WORKBENCH_READY_TIMEOUT_MS }
   // The empty profile also lacks the app that supplies the sidebar.
   const slots = await readSlots(control)
-  if (slots['wework.app']?.includes('wework')) {
+  const hasSidebar = slots['wework.app']?.includes('wework')
+  if (hasSidebar) {
     await control.command('navigate', 'body', { value: '/' })
-    await control.command(
-      'waitFor',
-      '[data-workspace-tab-content][aria-hidden="false"] [data-testid="new-chat-button"]',
-      options
-    )
+    await control.command('waitFor', `${ACTIVE_WORKSPACE} [data-testid="new-chat-button"]`, options)
+    if (navigation.view) await selectDesktopView(control, navigation.view, options.timeoutMs)
   }
   const selector = `[data-testid="${navigation.testId}"]`
-  const check = async () => {
-    if (installed) return control.command('waitFor', selector, options)
+  const check = async (target = selector) => {
+    if (installed) return control.command('waitFor', target, options)
     assert.equal(
-      Number(await control.command('getElementCount', selector)),
+      Number(await control.command('getElementCount', target)),
       0,
       `${plugin.name} sidebar navigation was visible without the plugin`
     )
   }
   if (navigation.overflow) {
     const hasOverflow = UI_PLUGINS.some(
-      entry => entry.navigation?.overflow &&
+      entry =>
+        entry.navigation?.overflow &&
         slots['wework.sidebar.navigation']?.includes(entry.navigation.id)
     )
     return withSidebarTools(control, check, hasOverflow)
   }
   await check()
+  if (navigation.view) {
+    const checkMenu = () => check(`[data-testid="sidebar-more-${navigation.testId}"]`)
+    if (hasSidebar) await withSidebarTools(control, checkMenu, true)
+    else await checkMenu()
+  }
 }
 
 async function assertFeatureAbsent(control, plugin) {
@@ -854,15 +859,24 @@ async function verifyAnimatedAvatarImport(control, resultDir) {
   const clip = { row: 0, frames: 2, fps: 4 }
   await createZipFixture(archive, {
     'manifest.json': JSON.stringify({
-      version: 2, name, spritesheet: 'test.png', columns: 2, rows: 1,
+      version: 2,
+      name,
+      spritesheet: 'test.png',
+      columns: 2,
+      rows: 1,
       animations: { idle: clip, working: clip },
     }),
     // Two opaque pixels, one orange and one blue.
-    'test.png': Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAARSURBVAiZY/g/k+G/krHLfwAT0wQwHoqrgwAAAABJRU5ErkJggg==', 'base64'),
+    'test.png': Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAARSURBVAiZY/g/k+G/krHLfwAT0wQwHoqrgwAAAABJRU5ErkJggg==',
+      'base64'
+    ),
   })
   const id = key => `[data-testid="${key}"]`
-  const click = key => control.command('clickWhenEnabled', id(key), { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
-  const wait = selector => control.command('waitFor', selector, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  const click = key =>
+    control.command('clickWhenEnabled', id(key), { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  const wait = selector =>
+    control.command('waitFor', selector, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
   const select = 'appearance-subagent-avatar-select'
   await wait(id('avatar-theme-zip-input'))
   await control.command('selectFile', id('avatar-theme-zip-input'), {
