@@ -968,13 +968,7 @@ export function createDesktopScenario({
         (await request('/v1/me/issue-assignment-count', { token: colleagueToken })).count,
         0
       )
-      // Unified navigation hides zero assignments, while fixed tabs display an explicit zero.
-      const navigationTab = `${selector('desktop-view-navigation')} ${boardTab}`
-      if (Number(await control.command('getElementCount', navigationTab)) > 0) {
-        await wait(control, badge, { visible: false })
-      } else {
-        await wait(control, badge, { text: '0', visible: true })
-      }
+      await wait(control, badge, { text: '0', visible: true })
       const userId = colleague.id
       const catalog = await requestExecutor(control, 'runtime.runner.catalog', {}, uiTimeoutMs)
       const model = catalog.models.find(item => item.runtime === 'codex' && item.is_default)

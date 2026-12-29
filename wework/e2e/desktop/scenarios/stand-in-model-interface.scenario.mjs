@@ -9,7 +9,8 @@ import { MODEL_API_KEY } from '../modules/shared.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { nativeApprovalModelResponse } from '../modules/native-approval-model.mjs'
 import { streamingEvents, textDeltaEvents } from '../modules/streaming-text-fixture.mjs'
-import { reloadMainWindow } from '../modules/workspace-flows.mjs'
+import { reloadMainWindow, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import {
   assistantMessage,
   codexRequestKind,
@@ -265,7 +266,13 @@ export function createDesktopScenario(options) {
         control,
         'Model-interface settings did not reload after fixture cleanup'
       )
-      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      // The window is ready before it finishes restoring the previous task.
+      await waitForWorkbenchDebugState(
+        control,
+        snapshot => snapshot.workbench?.isBootstrapping === false,
+        'Task workspace did not finish restoring before assistant model selection'
+      )
+      await selectDesktopView(control, 'assistant', options.uiTimeoutMs)
       await control.command('waitFor', `${selector('stand-in-primary-open')}[aria-current="page"]`)
       const rpc = (method, params) => requestExecutor(control, method, params, options.uiTimeoutMs)
       const initial = await rpc('runtime.stand_in.personal.get', { userId })
