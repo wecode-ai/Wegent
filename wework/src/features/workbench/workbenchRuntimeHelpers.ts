@@ -159,7 +159,7 @@ export function workspaceOnDevice(
   return owner != null && aliases.get(deviceId) === owner ? workspace : null
 }
 
-function runtimeTaskAddressFromWorkspace(
+export function runtimeTaskAddressFromWorkspace(
   workspace: RuntimeDeviceWorkspace,
   task: RuntimeTaskSummary
 ): RuntimeTaskAddress {
@@ -168,7 +168,6 @@ function runtimeTaskAddressFromWorkspace(
     taskId: task.taskId,
     ...taskAddressRuntimeField(task.runtime),
     workspacePath: getRuntimeTaskWorkspacePath(workspace, task),
-    ...(task.taskId ? { taskId: task.taskId } : {}),
     ...(task.threadId ? { threadId: task.threadId } : {}),
     ...(task.runtimeHandle ? { runtimeHandle: task.runtimeHandle } : {}),
   }

@@ -22,6 +22,7 @@ import {
 import {
   findProjectMetadataDeviceWorkspace,
   resolveComposerProjectPluginNames,
+  runtimeTaskAddressFromWorkspace,
 } from './workbenchRuntimeHelpers'
 import {
   getProjectWorkPreferenceKey,
@@ -175,15 +176,18 @@ export function createWorkbenchSessionState(
         projectWorktreeBranch: preference.worktreeBranch,
       }
     }
-    // A local create only owns its new task. Replaying the list here can overwrite
-    // fresher facts from other sessions. Inactive owners reconcile on activation.
+    // Explicit creation owns its task even after navigation, just like sendRequested.
+    // Only the active owner can register workspace aliases or publish an inventory.
     if (action.type === 'runtime_task_optimistic_upserted') {
       if (lifecycleEnabled) {
         lifecycleStore.syncRuntimeWorkspaces([{ ...action.workspace, tasks: [action.task] }])
       } else {
-        // A partial update cannot certify the inactive owner's inventory as current.
         inactiveTasks = undefined
         pendingInventory = true
+        sharedLifecycleStore.syncRuntimeTask(
+          runtimeTaskAddressFromWorkspace(action.workspace, action.task),
+          action.task
+        )
       }
     } else if (action.type !== 'runtime_task_optimistic_removed') {
       syncLifecycle(previous, receivedRuntimeWork, inventoryOnly || projectionOnly)
