@@ -139,6 +139,110 @@ impl ShellRuntimeEventSink {
         self
     }
 
+    #[cfg(test)]
+    pub(in crate::runtime_work::handler) fn snapshot_blocks(&self) -> Vec<Value> {
+        self.transcript.lock().unwrap().blocks()
+    }
+
+    pub(in crate::runtime_work::handler) fn send_terminal_block_event(&self, event: EventEnvelope) {
+        let active = self
+            .handler
+            .active_local_executions
+            .lock()
+            .expect("active local execution map lock should not be poisoned");
+        if !active
+            .get(&self.local_task_id)
+            .is_some_and(|control| control.execution_id == self.execution_id)
+        {
+            return;
+        }
+        drop(active);
+        if let Ok(mut transcript) = self.transcript.lock() {
+            if transcript.closed {
+                return;
+            }
+            transcript.record(&event);
+        }
+        self.emit(event.event_type.as_str(), event.data);
+    }
+
+    /// Settle any subagent blocks or nested child tool blocks still left in a
+    /// non-terminal state (for example after `stop_requested` drops late stream
+    /// updates, a turn future is dropped on lease revocation, or an observer
+    /// shutdown times out).
+    pub(in crate::runtime_work::handler) fn settle_unsettled_subagent_blocks(
+        &self,
+        outcome: &ExecutionOutcome,
+    ) {
+        let active = self
+            .handler
+            .active_local_executions
+            .lock()
+            .expect("active local execution map lock should not be poisoned");
+        if !active
+            .get(&self.local_task_id)
+            .is_some_and(|control| control.execution_id == self.execution_id)
+        {
+            return;
+        }
+        drop(active);
+        let (subagent_status, agent_status, child_tool_status) = match outcome {
+            ExecutionOutcome::Completed { .. } => ("done", "done", "done"),
+            ExecutionOutcome::Cancelled { .. } => ("error", "interrupted", "error"),
+            _ => ("error", "done", "error"),
+        };
+        let mut updates_to_emit = Vec::new();
+        {
+            let Ok(mut transcript) = self.transcript.lock() else {
+                return;
+            };
+            if transcript.closed {
+                return;
+            }
+            for block in transcript.blocks.values_mut() {
+                let status = block["status"].as_str().unwrap_or_default();
+                let is_terminal = matches!(status, "done" | "completed" | "error" | "failed");
+                if is_terminal {
+                    continue;
+                }
+                let Some(block_id) = block["id"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                if block["type"] == "subagent" {
+                    block["status"] = json!(subagent_status);
+                    block["agent_status"] = json!(agent_status);
+                    updates_to_emit.push(json!({
+                        "type": "response.block.updated",
+                        "block_id": block_id,
+                        "updates": {
+                            "status": subagent_status,
+                            "agent_status": agent_status,
+                        }
+                    }));
+                } else if block["type"] == "tool"
+                    && block
+                        .get("parent_tool_use_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|parent| !parent.is_empty())
+                {
+                    let parent = block["parent_tool_use_id"].clone();
+                    block["status"] = json!(child_tool_status);
+                    updates_to_emit.push(json!({
+                        "type": "response.block.updated",
+                        "block_id": block_id,
+                        "updates": {
+                            "status": child_tool_status,
+                            "parent_tool_use_id": parent,
+                        }
+                    }));
+                }
+            }
+        }
+        for data in updates_to_emit {
+            self.emit("response.block.updated", data);
+        }
+    }
+
     fn emit(&self, event_type: &str, data: Value) {
         super::super::events::emit_shell_response_event(
             &self.handler.event_tx,
