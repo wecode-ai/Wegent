@@ -8,6 +8,7 @@ export type MessageBlockStatus =
   | "streaming"
   | "invoking"
   | "done"
+  | "completed"
   | "error"
   | "queued"
   | "sending"

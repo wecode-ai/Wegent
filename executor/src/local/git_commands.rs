@@ -21,7 +21,7 @@ use tokio::{process::Command, time};
 
 use crate::{
     local::command::{build_env, CommandResult, GIT_CURRENT_BRANCH_ARGV},
-    local::native_git::{run_git_capture, run_git_capture_with_input},
+    local::native_git::{run_git_capture, run_git_capture_with_input, GitEnvironment},
     process::hide_windows_console,
 };
 
@@ -229,12 +229,15 @@ async fn append_untracked_diffs(
         .iter()
         .map(|arg| (*arg).to_owned())
         .collect::<Vec<_>>();
-    let Ok((stdout, _, _)) = run_git(&args, cwd, env, timeout, max_output_bytes).await else {
+    let Ok(git) = GitEnvironment::new(env) else {
+        return Vec::new();
+    };
+    let Ok(files) = git.capture(&args, cwd, timeout, max_output_bytes).await else {
         return Vec::new();
     };
 
     let mut combined = Vec::new();
-    for entry in stdout.split(|byte| *byte == 0) {
+    for entry in files.stdout.split(|byte| *byte == 0) {
         if entry.is_empty() {
             continue;
         }
@@ -247,10 +250,11 @@ async fn append_untracked_diffs(
             .map(|arg| (*arg).to_owned())
             .collect::<Vec<_>>();
         // Untracked file diffs are best-effort in the original scripts too.
-        if let Ok((diff_stdout, _, _)) =
-            run_git(&diff_args, cwd, env, timeout, max_output_bytes).await
+        if let Ok(diff) = git
+            .capture(&diff_args, cwd, timeout, max_output_bytes)
+            .await
         {
-            combined.extend_from_slice(&diff_stdout);
+            combined.extend_from_slice(&diff.stdout);
             if combined.len() >= max_output_bytes {
                 combined.truncate(max_output_bytes);
                 break;

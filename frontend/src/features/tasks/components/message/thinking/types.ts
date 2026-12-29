@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import type { CardBlock as SharedCardBlock } from '@wegent/chat-core'
+import type { CardBlock as SharedCardBlock, MessageBlockStatus } from '@wegent/chat-core'
 
 /**
  * Thinking step structure from backend
@@ -102,18 +102,7 @@ export type ToolStatus =
 interface BaseBlock {
   id: string // Unique block identifier
   parent_tool_use_id?: string // Parent subagent tool use ID
-  status?:
-    | 'pending'
-    | 'generating_arguments'
-    | 'streaming'
-    | 'invoking'
-    | 'done'
-    | 'error'
-    | 'queued'
-    | 'sending'
-    | 'failed'
-    | 'applied'
-    | 'expired' // Block status
+  status?: MessageBlockStatus
   timestamp?: number // Block creation timestamp
 }
 

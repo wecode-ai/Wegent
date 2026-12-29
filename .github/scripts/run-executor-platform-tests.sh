@@ -13,7 +13,7 @@ files=(
   line_reader::tests
   workspace_files::tests
 )
-worktrees=(pipe_lifetime_tests)
+worktrees=(pipe_lifetime_tests native_git::git_environment_tests)
 
 run_platform_tests() {
   cargo test --locked --all-features --lib --no-fail-fast "${packages[@]}" -- "$@"
