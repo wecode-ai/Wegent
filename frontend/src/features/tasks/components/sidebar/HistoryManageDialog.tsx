@@ -219,8 +219,10 @@ export default function HistoryManageDialog({
 
   const deleteAllPersonalTasksInBatches = useCallback(async () => {
     let deletedCount: number
+    let afterId: string | undefined
     do {
-      const result = await taskApis.deleteAllPersonalTasks()
+      const result = await taskApis.deleteAllPersonalTasks(afterId)
+      afterId = result.next_after_id ?? afterId
       deletedCount = result.count
     } while (deletedCount > 0)
   }, [])

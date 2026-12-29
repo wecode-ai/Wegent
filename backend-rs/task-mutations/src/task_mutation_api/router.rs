@@ -10,8 +10,8 @@ use brz_http_server::StatusCode;
 use super::cancel_task;
 use super::delete_task;
 use super::models::{
-    TaskArchiveBatchResponse, TaskBulkDeleteRequest, TaskCancelResponse, TaskDeleted,
-    TaskInDbResponse, TaskUpdateBody,
+    PersonalDeleteBatch, TaskArchiveBatchResponse, TaskBulkDeleteRequest, TaskCancelResponse,
+    TaskDeleted, TaskInDbResponse, TaskUpdateBody,
 };
 use super::update_task;
 use crate::TaskMutationsState;
@@ -55,16 +55,17 @@ async fn bulk_delete_tasks_route(
 async fn delete_all_personal_tasks_route(
     #[inject(state)] state: &TaskMutationsState,
     client_origin: Option<String>,
+    after_id: Option<String>,
     #[auth] current_user: SessionUser,
-) -> Result<TaskArchiveBatchResponse, FastApiError> {
+) -> Result<PersonalDeleteBatch, FastApiError> {
     let origin = validated_origin(client_origin.as_deref())?;
-    let count =
-        delete_task::delete_all_personal_tasks(state, i64::from(current_user.id), &origin).await?;
-    Ok(TaskArchiveBatchResponse {
-        message: "All personal tasks deleted successfully",
-        count,
-        project: None,
-    })
+    delete_task::delete_all_personal_tasks(
+        state,
+        i64::from(current_user.id),
+        &origin,
+        after_id.as_deref(),
+    )
+    .await
 }
 
 /// `DELETE /api/tasks/archived`: soft delete every archived chat owned by the

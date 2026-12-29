@@ -396,8 +396,11 @@ export const taskApis = {
     }
   },
 
-  deleteAllPersonalTasks: async (): Promise<{ message: string; count: number }> => {
-    return apiClient.delete('/tasks/all')
+  deleteAllPersonalTasks: async (
+    afterId?: string
+  ): Promise<{ message: string; count: number; next_after_id?: string }> => {
+    const query = afterId ? `?after_id=${encodeURIComponent(afterId)}` : ''
+    return apiClient.delete(`/tasks/all${query}`)
   },
 
   // Cancel a running task

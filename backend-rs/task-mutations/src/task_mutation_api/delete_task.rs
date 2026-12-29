@@ -18,7 +18,10 @@ use serde_json::Value;
 use tracing::{info, warn};
 use wegent_python_compat::json_compat::python_json_value;
 
-use super::{models::MAX_TASK_DELETE_BATCH_SIZE, socketio};
+use super::{
+    models::{MAX_TASK_DELETE_BATCH_SIZE, PersonalDeleteBatch},
+    socketio,
+};
 use crate::TaskMutationsState;
 use wegent_executor_manager::executor_manager::SandboxLookup;
 use wegent_http_compat::FastApiError;
@@ -83,51 +86,125 @@ fn decode_subtask_executor(
     })
 }
 
+/// The client treats the cursor as opaque. A source ordinal lets deployments
+/// with disjoint task stores finish one source before scanning the next.
+pub(super) fn personal_cursor(
+    after_id: Option<&str>,
+    sources: usize,
+) -> Result<(usize, i64), FastApiError> {
+    let Some(cursor) = after_id else {
+        return Ok((0, 0));
+    };
+    let (source, id) = cursor.split_once(':').unwrap_or(("0", cursor));
+    let invalid = || FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid after_id");
+    let source = source.parse::<usize>().map_err(|_| invalid())?;
+    let id = id.parse::<i64>().map_err(|_| invalid())?;
+    if source >= sources || id <= 0 {
+        return Err(invalid());
+    }
+    Ok((source, id))
+}
+
 /// Apply both group flags before limiting, including on older task documents.
 /// The store's visibility filters exclude superseded copies across sources.
-/// Only the count is returned, so avoid sorting all matching tasks on each page.
 fn personal_task_ids_query(
-    sources: &[ProjectDeletionSource],
+    source: &ProjectDeletionSource,
     user_id: i64,
     client_origin: &str,
+    after_id: i64,
+    limit: usize,
 ) -> String {
     let origin = quote_sql_literal(client_origin);
-    let limit = MAX_TASK_DELETE_BATCH_SIZE;
-    let pages = sources
-        .iter()
-        .map(|source| {
-            let table = &source.table;
-            let visible = source.filter.as_deref().unwrap_or("TRUE");
-            format!(
-                "(SELECT id FROM {table} WHERE user_id = {user_id} \
-                 AND client_origin = {origin} AND is_active = 1 AND kind = 'Task' \
-                 AND namespace != 'system' AND ({visible}) AND is_group_chat IS NOT TRUE \
-                 AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.is_group_chat')), 'false') \
-                 IN ('false', '0', 'null') LIMIT {limit})"
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" UNION ALL ");
-    format!("SELECT id FROM ({pages}) AS personal LIMIT {limit}")
+    let table = &source.table;
+    let visible = source.filter.as_deref().unwrap_or("TRUE");
+    format!(
+        "SELECT id FROM {table} WHERE user_id = {user_id} AND id > {after_id} \
+         AND client_origin = {origin} AND is_active = 1 AND kind = 'Task' \
+         AND namespace != 'system' AND ({visible}) AND is_group_chat IS NOT TRUE \
+         AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.is_group_chat')), 'false') \
+         IN ('false', '0', 'null') ORDER BY id LIMIT {limit}"
+    )
 }
 
 pub(super) async fn delete_all_personal_tasks(
     state: &TaskMutationsState,
     user_id: i64,
     client_origin: &str,
-) -> Result<i64, FastApiError> {
+    after_id: Option<&str>,
+) -> Result<PersonalDeleteBatch, FastApiError> {
     let sources = state.views.task_store.project_deletion_sources(user_id);
-    let sql = personal_task_ids_query(&sources, user_id, client_origin);
-    // Each request must see the previous batch's committed deletes. Release
-    // the writer connection before starting any external runtime cleanup.
-    let rows: Vec<(i64,)> = state
+    let (start, last_id) = personal_cursor(after_id, sources.len())?;
+    // Read each source on the same writer snapshot, skipping completed ranges.
+    // Release the connection before starting any external runtime cleanup.
+    let (rows, last_source) = state
         .views
         .mysql
-        .with_transaction(async move |tx| tx.fetch_all(sql, ()).await)
+        .with_transaction(async move |tx| {
+            let mut ids = Vec::with_capacity(MAX_TASK_DELETE_BATCH_SIZE);
+            let mut last_source = start;
+            for (index, source) in sources.iter().enumerate().skip(start) {
+                let after = if index == start { last_id } else { 0 };
+                let remaining = MAX_TASK_DELETE_BATCH_SIZE - ids.len();
+                let sql = personal_task_ids_query(source, user_id, client_origin, after, remaining);
+                let page: Vec<(i64,)> = tx.fetch_all(sql, ()).await?;
+                if !page.is_empty() {
+                    last_source = index;
+                    ids.extend(page);
+                }
+                if ids.len() == MAX_TASK_DELETE_BATCH_SIZE {
+                    break;
+                }
+            }
+            Ok((ids, last_source))
+        })
         .await
         .map_err(|error| internal(&error))?;
-    let ids: Vec<_> = rows.into_iter().map(|(id,)| id).collect();
-    bulk_delete_tasks(state, user_id, &ids, client_origin).await
+    // Keep external cleanup and database transactions bounded. Each task
+    // commits or rolls back independently, including on partial failure.
+    let rows = rows.as_slice();
+    let worker = |offset: usize| async move {
+        let mut count = 0;
+        for &(id,) in rows.iter().skip(offset).step_by(4) {
+            if delete_task(state, user_id, id, Some(client_origin))
+                .await
+                .is_ok()
+            {
+                count += 1;
+            }
+        }
+        count
+    };
+    let (a, b, c, d) = tokio::join!(worker(0), worker(1), worker(2), worker(3));
+    personal_delete_result(rows, last_source, a + b + c + d)
+}
+
+pub(super) fn personal_delete_result(
+    rows: &[(i64,)],
+    last_source: usize,
+    count: usize,
+) -> Result<PersonalDeleteBatch, FastApiError> {
+    // A zero count terminates the history dialog's loop. Never signal that
+    // the history is empty if all attempted deletes actually failed.
+    if count == 0 && !rows.is_empty() {
+        return Err(FastApiError::detail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to delete personal tasks",
+        ));
+    }
+    // Advance only past a fully successful page. On partial failure the
+    // caller continues from its previous cursor to revisit failed ids.
+    let next_after_id = rows.last().filter(|_| count == rows.len()).map(|(id,)| {
+        if last_source == 0 {
+            id.to_string()
+        } else {
+            format!("{last_source}:{id}")
+        }
+    });
+    Ok(PersonalDeleteBatch {
+        message: "All personal tasks deleted successfully",
+        count,
+        next_after_id,
+    })
 }
 
 /// `task_kinds_service.delete_all_archived_tasks`: list every archived task
