@@ -63,7 +63,7 @@ export function DesktopWorkbenchSplitLayout({
           </div>
         </div>
       </DesktopSidebarFrame>
-      <DesktopWorkbenchFrame frameless={!wide || overlay} testId={frameTestId}>
+      <DesktopWorkbenchFrame frameless={!wide} transparent={overlay} testId={frameTestId}>
         {showCollapsedControls && wide && sidebarCollapsed && (
           <div className="flex h-[38px] shrink-0 items-center px-2">
             <DesktopWindowControls

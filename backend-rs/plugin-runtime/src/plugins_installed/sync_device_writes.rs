@@ -219,7 +219,7 @@ struct SyncInstallationId {
     id: i64,
 }
 
-fn parse_int(value: &Value) -> Option<i64> {
+pub(super) fn parse_int(value: &Value) -> Option<i64> {
     value
         .as_i64()
         .or_else(|| value.as_str().and_then(|raw| raw.trim().parse().ok()))

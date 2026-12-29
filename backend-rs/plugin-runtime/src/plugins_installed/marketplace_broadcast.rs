@@ -6,7 +6,7 @@
 pub(super) mod routes;
 use super::{
     desired_capabilities::capability_snapshot,
-    online_route::{OnlineRouteResolution, resolve_persisted_route},
+    online_route::{Destination, OnlineRouteResolution},
     plugin_sync_protocol::{
         VersionedSnapshotKind, WRITE_BUDGET, load_versioned_payload, supports_plugin_sync_v2,
     },
@@ -209,10 +209,21 @@ pub(super) async fn sync_one_plugin(
     sync_destination(state, user, id, device, Destination::Current).await
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Destination {
-    Current,
-    Persisted,
+pub(super) async fn deliver_bound(
+    state: &PluginState,
+    user: i64,
+    id: i64,
+    binding: &device_identity::DeviceBinding,
+) -> Result<(), FastApiError> {
+    sync_destination(
+        state,
+        user,
+        id,
+        binding.canonical_id(),
+        Destination::Bound(binding),
+    )
+    .await
+    .map(|_| ())
 }
 
 fn merge_payload(plugins: Vec<Value>) -> Value {
@@ -228,17 +239,12 @@ async fn sync_destination(
     user: i64,
     id: i64,
     device: &str,
-    destination: Destination,
+    destination: Destination<'_>,
 ) -> Result<Option<super::record_sync_result::SyncResult>, FastApiError> {
-    let resolution = match destination {
-        Destination::Current => {
-            super::online_route::resolve_online_route(state, user, device).await?
-        }
-        Destination::Persisted => resolve_persisted_route(state, user, device).await?,
-    };
+    let resolution = destination.resolve(state, user, device).await?;
     let route = match resolution {
         OnlineRouteResolution::Ready(route) => Some(route),
-        OnlineRouteResolution::Unavailable(_) if destination == Destination::Persisted => {
+        OnlineRouteResolution::Unavailable(_) if destination != Destination::Current => {
             return Ok(None);
         }
         OnlineRouteResolution::Unavailable(_) => None,
@@ -272,7 +278,7 @@ async fn sync_destination(
             )
             .await?
         } else {
-            sync_device::sync_latest_on_route(state, user, device, true).await?
+            sync_device::sync_latest_on_route(state, user, device, destination).await?
         }
     } else {
         let load = |dispatch: bool| async move {
@@ -284,7 +290,11 @@ async fn sync_destination(
                 device,
                 VersionedSnapshotKind::Delta { id, dispatch },
                 false,
-                None,
+                if matches!(destination, Destination::Bound(_)) {
+                    binding
+                } else {
+                    None
+                },
             )
             .await
             .map_err(|err| {
@@ -303,7 +313,7 @@ async fn sync_destination(
                 None,
                 SYNC_TIMEOUT_SECONDS,
                 binding,
-                destination == Destination::Persisted,
+                destination,
             )
             .await?;
             if !reply.acknowledged
@@ -319,7 +329,7 @@ async fn sync_destination(
         }
         result.ok_or_else(FastApiError::unhandled)?
     };
-    if destination == Destination::Persisted
+    if destination != Destination::Current
         && result
             .desired_plugin_snapshot
             .as_ref()

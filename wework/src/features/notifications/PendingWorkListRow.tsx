@@ -1,4 +1,4 @@
-import { memo } from 'react'
+import { memo, type Ref } from 'react'
 import { CircleCheck, CircleMinus, X } from 'lucide-react'
 import {
   CollapsiblePanel,
@@ -85,6 +85,7 @@ export function HistoryStatus({ dismissed, label }: { dismissed?: boolean; label
 }
 
 export const PendingWorkListRow = memo(function PendingWorkListRow({
+  ref,
   id,
   source,
   timestamp,
@@ -113,6 +114,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   | 'projectItem'
   | 'dismissed'
 > & {
+  ref?: Ref<HTMLButtonElement>
   historyLabel: string | null
   draftLabel?: string
   selected: boolean
@@ -131,6 +133,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   return (
     <div className="group relative">
       <ControlButton
+        ref={ref}
         variant="unstyled"
         type="button"
         data-testid="interaction-list-item"
