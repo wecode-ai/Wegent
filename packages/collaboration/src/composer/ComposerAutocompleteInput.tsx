@@ -870,8 +870,8 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       mentionMenuRows[
         Math.min(autocompleteState.getSnapshot().selectedIndex, Math.max(activeOptionCount - 1, 0))
       ]
-    return row ? selectMentionMenuRow(row) : cloudLoading
-  }, [mentionMenuRows, selectMentionMenuRow, activeOptionCount, autocompleteState, cloudLoading])
+    return row ? selectMentionMenuRow(row) : false
+  }, [mentionMenuRows, selectMentionMenuRow, activeOptionCount, autocompleteState])
 
   const handleMentionRowClick = useCallback(
     (index: number) => {

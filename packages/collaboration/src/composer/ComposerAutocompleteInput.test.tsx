@@ -237,7 +237,7 @@ describe('shared autocomplete controller in a browser host', () => {
     })
     const previous = createAsyncResource('previous', () => pending)
     const onSubmit = vi.fn()
-    await mount({ cloudMentionSource: previous, onSubmit })
+    await mount({ cloudMentionSource: previous, canSend: true, onSubmit })
     await type('Draft')
     await type('@')
     expect(previous.getSnapshot().status).toBe('idle')
@@ -246,7 +246,8 @@ describe('shared autocomplete controller in a browser host', () => {
     await act(async () => {
       element('editor').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     })
-    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(onSubmit.mock.calls[0][0]).toBe('@release')
 
     await mount({ cloudMentionSource: createAsyncResource('current', async () => [current]) })
     await act(async () => finish([candidate('previous')]))
