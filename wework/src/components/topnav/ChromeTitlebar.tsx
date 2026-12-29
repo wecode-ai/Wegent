@@ -361,7 +361,7 @@ function WorkspaceTitle({ multiple }: { multiple: boolean }) {
         id={id}
         data-testid="workbench-main-header"
         className={cn(
-          'peer col-span-full flex h-full min-w-0 items-center empty:hidden',
+          'workspace-pane-header peer col-span-full flex h-full min-w-0 items-center empty:hidden',
           multiple ? 'flex-initial' : 'flex-1'
         )}
       />
@@ -380,7 +380,7 @@ function WorkspaceTitle({ multiple }: { multiple: boolean }) {
         ref={sideHeaderRef}
         id={sideId}
         data-testid="workbench-side-header"
-        className="electron-titlebar-drag-region col-span-full flex h-full min-w-0 shrink-0 items-center overflow-hidden border-l border-border empty:hidden"
+        className="workspace-pane-header electron-titlebar-drag-region col-span-full flex h-full min-w-0 shrink-0 items-center overflow-hidden border-l border-border empty:hidden"
         style={{ width: rightPanelTitlebarWidth('var(--titlebar-side-panel-width, 0px)') }}
       />
     </>

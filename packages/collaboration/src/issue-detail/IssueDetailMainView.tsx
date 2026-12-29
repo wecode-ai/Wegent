@@ -298,7 +298,6 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
               )}
             </span>
           </IssueHeaderContext>
-          {workspacePanel && <span className="flex-1" />}
           {item?.cloud_project_id && item.can_view_detail !== false && !item.invited_only && (
             <IssueWorkbenchLinks issueId={item.id} projectId={String(item.cloud_project_id)} />
           )}

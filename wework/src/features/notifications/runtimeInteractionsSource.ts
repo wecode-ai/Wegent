@@ -97,7 +97,8 @@ export function createRuntimeInteractionsSource(
   const deliver = createInteractionDelivery()
   const successfulReads = new Map<string, { signature: string; readAt: number }>()
   let successfulReadApi = context.source?.services?.runtimeWorkApi
-  let fetching = false
+  let fetching: Promise<void> | undefined
+  let refreshQueued = false
   let inventoryDiscovered = false
   let reportedOfflineDevices = new Set<string>()
   let loading = false
@@ -143,9 +144,8 @@ export function createRuntimeInteractionsSource(
     busy = next
     publish()
   }
-  const setLoading = (value: SetStateAction<typeof loading>) => {
-    const next = update(value, loading)
-    loading = next
+  const setLoading = (value: boolean) => {
+    loading = value
     publish()
   }
   const setReplyNotice = (value: SetStateAction<typeof replyNotice>) => {
@@ -211,11 +211,23 @@ export function createRuntimeInteractionsSource(
       : Promise.resolve()
   }
 
-  const refresh = async (force = true) => {
+  const refresh = (force = true) => {
+    // Polls can share a read. Explicit refreshes need one fresh read after it.
+    if (fetching && (!force || refreshQueued)) return fetching
+    const start = () => {
+      refreshQueued = false
+      return read(force).finally(() => {
+        if (!refreshQueued) fetching = undefined
+      })
+    }
+    refreshQueued = Boolean(fetching)
+    fetching = fetching ? fetching.then(start, start) : start()
+    return fetching
+  }
+  const read = async (force: boolean) => {
     if (!active()) return
     const current = context.source
     const api = current?.services?.runtimeWorkApi
-    if (fetching) return
     if (!api) {
       if (force) {
         await issueDiscovery.refresh()
@@ -228,10 +240,7 @@ export function createRuntimeInteractionsSource(
       successfulReadApi = api
       inventoryDiscovered = false
     }
-    fetching = true
-    // Keep the visible loading state for initial discovery and explicit refresh.
-    const showLoading = force || !inventoryDiscovered
-    if (showLoading) setLoading(true)
+    if (force || !inventoryDiscovered) setLoading(true)
     let stage = 'inventory'
     const diagnosticTimer =
       import.meta.env.VITE_WEWORK_E2E === 'true'
@@ -438,7 +447,6 @@ export function createRuntimeInteractionsSource(
       )
     } finally {
       window.clearTimeout(diagnosticTimer)
-      fetching = false
       if (loading && active()) setLoading(false)
     }
   }

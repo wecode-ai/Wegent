@@ -198,6 +198,10 @@
   .task-detail-tag-editor:not(:focus-within):has(> [data-tag-edit-item])
   input {
   width: 1ch;
+
+  &::placeholder {
+    opacity: 0;
+  }
 }
 
 .desktop-issue-property-chip[data-empty] .desktop-issue-tag-field:not(:focus-within) input {

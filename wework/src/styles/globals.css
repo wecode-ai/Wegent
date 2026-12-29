@@ -2547,8 +2547,14 @@ button.plugin-market-card-menu:active {
 }
 
 @media (width < 560px) {
-  .workspace-window-actions,
+  /* The tab strip and plain title fit beside the global actions. Only a
+     populated pane toolbar needs a full row of its own. */
   [data-unified-header] {
+    grid-column: 1;
+  }
+
+  .workspace-window-actions,
+  [data-unified-header]:has(> .workspace-pane-header:not(:empty)) {
     display: contents;
   }
 

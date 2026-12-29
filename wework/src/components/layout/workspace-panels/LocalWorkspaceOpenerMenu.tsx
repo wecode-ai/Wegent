@@ -80,12 +80,15 @@ export function WorkspaceOpenerPicker({
         aria-label={ariaLabel}
         className={cn(
           PANE_HEADER_BUTTON_CLASS,
-          'w-auto min-w-7 gap-1 px-1.5 text-sm font-medium text-text-primary outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:w-auto [&>svg:last-child]:size-3.5 [&>svg:last-child]:text-text-secondary'
+          'min-w-7 gap-1 px-1 text-sm font-medium text-text-primary outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:w-auto md:px-1.5 [&>svg:last-child]:size-3.5 [&>svg:last-child]:text-text-secondary'
         )}
         onClick={event => event.stopPropagation()}
       >
         {showFolder && <FolderOpen aria-hidden="true" />}
-        <span data-testid="open-workspace-location-label" className="whitespace-nowrap">
+        <span
+          data-testid="open-workspace-location-label"
+          className="whitespace-nowrap max-md:sr-only"
+        >
           {t('workbench.open_workspace_location')}
         </span>
         <ChevronDown aria-hidden="true" />

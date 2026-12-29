@@ -531,6 +531,11 @@ function ConversationTurnNavigation({
   const navigationHeight = getNavigationHeight(markers.length)
   const hoveredMarkerIndex =
     hoveredMarkerId === null ? -1 : markers.findIndex(marker => marker.id === hoveredMarkerId)
+  const jumpLabel = (turnIndex: number) =>
+    t('conversation.message_navigation.jump_to_message', undefined, {
+      index: turnIndex + 1,
+      defaultValue: `跳转到第 ${turnIndex + 1} 条发言`,
+    })
 
   const navigation = (
     <nav
@@ -584,12 +589,10 @@ function ConversationTurnNavigation({
                 onMouseEnter={() => setHoveredMarkerId(marker.id)}
                 onMouseLeave={() => setHoveredMarkerId(null)}
               >
-                <ControlButton variant="unstyled"
+                <ControlButton
+                  variant="unstyled"
                   type="button"
-                  aria-label={t('conversation.message_navigation.jump_to_message', undefined, {
-                    index: marker.turnIndex + 1,
-                    defaultValue: `跳转到第 ${marker.turnIndex + 1} 条发言`,
-                  })}
+                  aria-label={jumpLabel(marker.turnIndex)}
                   showTooltip={false}
                   aria-busy={isLoading}
                   className={cn(
@@ -637,7 +640,7 @@ function ConversationTurnNavigation({
               else previewNodesRef.current.delete(marker.id)
             }}
             className={cn(
-              'pointer-events-none absolute left-8 z-30 w-[300px] max-w-[calc(100vw-56px)] -translate-y-1/2 rounded-md border border-border bg-background px-2.5 py-2 text-left shadow-[0_10px_24px_rgba(15,23,42,0.12)] transition-opacity duration-150',
+              'pointer-events-none absolute left-8 z-30 w-[300px] max-w-[calc(100vw-56px)] -translate-y-1/2 rounded-md border border-border bg-background px-2.5 pt-2 pb-7 text-left shadow-[0_10px_24px_rgba(15,23,42,0.12)] transition-opacity duration-150',
               hoveredMarkerId === marker.id ? 'opacity-100' : 'opacity-0'
             )}
             data-testid="message-turn-navigation-preview"
@@ -654,6 +657,15 @@ function ConversationTurnNavigation({
             {marker.responsePreview && (
               <p className="mt-1 break-words text-xs leading-4 text-text-muted">
                 {marker.responsePreview}
+              </p>
+            )}
+            {/* Keep the preview height stable through fade-out. */}
+            {hoveredMarkerId === marker.id && (
+              <p
+                aria-hidden="true"
+                className="absolute inset-x-2.5 bottom-2 truncate text-xs leading-4 text-text-secondary"
+              >
+                {jumpLabel(marker.turnIndex)}
               </p>
             )}
           </div>

@@ -1,11 +1,74 @@
 import { memo } from 'react'
 import { CircleCheck, CircleMinus, X } from 'lucide-react'
+import {
+  CollapsiblePanel,
+  CollapsibleRoot,
+  CollapsibleTrigger,
+} from '@wegent/collaboration/controls/Collapsible'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Tooltip } from '@/components/ui/tooltip'
+import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { InteractionTime } from './InteractionTime'
 import { IssueWaitingTime } from './IssueWaitingTime'
 import type { PendingWorkRow } from './pendingWorkRows'
+
+const projectStores = ['local', 'backend'] as const
+
+export function PendingWorkErrors({
+  errors,
+  projectErrors,
+  hasRow,
+}: {
+  errors: Record<string, string>
+  projectErrors?: Record<string, string>
+  hasRow: (key: string) => boolean
+}) {
+  const { t } = useTranslation('common')
+  return (
+    <>
+      {Object.entries(errors).map(([key, error]) =>
+        hasRow(key) || projectStores.some(store => key === `issue:${store}`) ? null : (
+          <p key={key} role="alert" className="px-3 py-2 text-sm text-status-error">
+            {error}
+          </p>
+        )
+      )}
+      {projectStores.map(store => {
+        // Inbox, project list and live updates share one recovery action per source.
+        const inbox = errors[`issue:${store}`]
+        const list = projectErrors?.[store]
+        const live = projectErrors?.[`live:${store}`]
+        if (!inbox && !list && !live) return null
+        const details = new Set([inbox, list, live].filter(Boolean))
+        return (
+          <CollapsibleRoot key={store} className="px-3 py-2 text-sm text-status-error">
+            <CollapsibleTrigger
+              data-testid={`project-work-error-${store}`}
+              className="cursor-pointer"
+            >
+              <span
+                role="alert"
+                data-testid={live ? `project-work-error-live:${store}` : undefined}
+              >
+                {t(
+                  store === 'local'
+                    ? 'issueParticipation.local_load_failed'
+                    : 'issueParticipation.cloud_load_failed'
+                )}
+              </span>
+            </CollapsibleTrigger>
+            <CollapsiblePanel>
+              <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                {Array.from(details).join('\n')}
+              </p>
+            </CollapsiblePanel>
+          </CollapsibleRoot>
+        )
+      })}
+    </>
+  )
+}
 
 export function HistoryStatus({ dismissed, label }: { dismissed?: boolean; label: string }) {
   const Icon = dismissed ? CircleMinus : CircleCheck

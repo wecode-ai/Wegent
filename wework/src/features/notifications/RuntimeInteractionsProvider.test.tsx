@@ -661,10 +661,18 @@ describe('unified human response', () => {
     expect(context!.history[0]).toMatchObject({ id: item.id, source: 'stand_in' })
   })
 
-  it('retires only earlier async questions when an Issue closes during a long-lived assistant session', async () => {
+  it('retires only earlier async questions when an Issue closes during a poll', async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    onTestFinished(() => vi.useRealTimers())
     const before = '2026-10-30T11:00:00Z'
     const at = '2026-10-30T12:00:00Z'
     const { item, list, transcript } = await openStandInQuestion(before)
+    const poll = Promise.withResolvers<RuntimeWorkListResponse>()
+    harness.list.mockClear().mockReturnValueOnce(poll.promise)
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+    expect(harness.list).toHaveBeenCalledOnce()
     const blocks = transcript.messages[0].blocks!
     const initial = blocks[0]
     for (const [id, createdAt, changes] of [
@@ -700,7 +708,15 @@ describe('unified human response', () => {
     list.mockClear().mockResolvedValue({ items: shared, issue })
     act(() => context!.setDraft(item.id, 'keep'))
     harness.commitStorage.mockClear()
-    await act(() => context!.refresh())
+    const done = vi.fn()
+    const refreshes = [context!.refresh().then(done), context!.refresh().then(done)]
+    await act(() => vi.advanceTimersByTimeAsync(0))
+    expect(done).not.toHaveBeenCalled()
+    await act(async () => {
+      poll.resolve({ projects: [], chats: [], totalTasks: 0 })
+      await Promise.all(refreshes)
+    })
+    expect(harness.list).toHaveBeenCalledTimes(2)
     expect(list).toHaveBeenCalledTimes(1)
     expect(
       harness.commitStorage.mock.calls.filter(([key]) => key.endsWith(':history'))
