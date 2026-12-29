@@ -63,6 +63,7 @@ import {
 } from '@wegent/collaboration/execution/runtimeConversationQueue'
 import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
+  findMessageIndex,
   getAssistantContentPresentation,
   TemporaryConversationLayout,
 } from '@wegent/collaboration/conversation'
@@ -232,7 +233,7 @@ export function TemporaryChatPanel({
   historySource,
   historySourceUnavailableText,
   onHistorySourceAvailabilityChange,
-  focusRequestKey,
+  focusRequestKey: requestedFocusKey,
   active = true,
   searchActive = false,
   requireFindFocus,
@@ -729,6 +730,11 @@ export function TemporaryChatPanel({
   const conversationQueue = runtimePaneQueue(lifecycleStore, opening ? null : address, instanceId)
   const messageViewId = useId()
   const [chatSession] = useState(createTemporaryChatSession)
+  const [releasedFocusKey, setReleasedFocusKey] = useState<string>()
+  const focusRequestKey = requestedFocusKey === releasedFocusKey ? undefined : requestedFocusKey
+  const releaseFocus = useCallback(() => {
+    if (focusRequestKey) setReleasedFocusKey(focusRequestKey)
+  }, [focusRequestKey])
   const storedDraft = useScopedDraft(projectChat.draftStore, `pane:${instanceId}`)
   const progressKey =
     isDefaultAssistant &&
@@ -1148,8 +1154,10 @@ export function TemporaryChatPanel({
         setGoalDraftActive,
         setAcceptedSourceMessageIds,
         takeExternalApproval: externalDelivery.take,
-        onValidatedSubmit:
-          isAssistantView && address ? () => remindOnUse?.(address.deviceId) : undefined,
+        onValidatedSubmit: () => {
+          releaseFocus()
+          if (isAssistantView && address) remindOnUse?.(address.deviceId)
+        },
         onValidSubmit,
         onComposerMessageAdmitted: isAssistantView ? animateAdmittedMessage : undefined,
         sessionCommands,
@@ -1363,16 +1371,19 @@ export function TemporaryChatPanel({
     }
   }
 
-  const sourceMessageId = sourceMessageIds?.find(id =>
-    presentation.messages.some(message => message.id === id)
-  )
-  const messageTarget = useMemo(
-    () =>
-      sourceMessageId && focusRequestKey
-        ? { messageId: sourceMessageId, requestKey: focusRequestKey }
-        : undefined,
-    [sourceMessageId, focusRequestKey]
-  )
+  const sourceMessageId = focusRequestKey
+    ? sourceMessageIds?.find(id => findMessageIndex(presentation.messages, id) >= 0)
+    : undefined
+  const messageTarget = useMemo(() => {
+    if (!requestedFocusKey) return undefined
+    if (!focusRequestKey) return 'latest'
+    if (!sourceMessageId) return undefined
+    return {
+      messageId: sourceMessageId,
+      requestKey: focusRequestKey,
+      onJumpToLatest: releaseFocus,
+    }
+  }, [sourceMessageId, focusRequestKey, requestedFocusKey, releaseFocus])
 
   const imageEditScope = JSON.stringify([instanceId, address?.deviceId, address?.taskId])
   const imageEditSubmission = useImageEditSubmission({

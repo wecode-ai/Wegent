@@ -3042,7 +3042,7 @@ function trayMenuStateParam(params: Record<string, unknown>): TrayMenuState {
     hasRunningTasks: requiredBooleanParam(state, 'hasRunningTasks'),
     showRunningStatus: requiredBooleanParam(state, 'showRunningStatus'),
     runningCount: requiredIntegerParam(state, 'runningCount'),
-    activeTaskIds: nullableStringArrayParam(state, 'activeTaskIds') ?? null,
+    runningRevision: requiredIntegerParam(state, 'runningRevision'),
     unreadCount: requiredIntegerParam(state, 'unreadCount'),
   }
 }
