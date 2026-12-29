@@ -78,6 +78,7 @@ export function IndependentIssueEditor({
   delegation,
   locale = 'en',
   closeButton,
+  embedded,
   resumedDraft,
   draftAction,
   onStash,
@@ -99,6 +100,7 @@ export function IndependentIssueEditor({
   onProjectChange?(): void
   ShareFiles?: IssueShareFiles
   closeButton?: ReactNode
+  embedded?: boolean
   resumedDraft?: IssueCreationStash
   draftAction?: ReactNode
   onStash?(stash: IssueCreationStash): void
@@ -529,7 +531,13 @@ export function IndependentIssueEditor({
       </span>
       <ControlTextarea
         data-testid="independent-issue-description"
-        placeholder={delegation ? messages.outline : t('taskIssueShare.descriptionPlaceholder')}
+        placeholder={
+          embedded
+            ? t('issue_creation.description_placeholder')
+            : delegation
+              ? messages.outline
+              : t('taskIssueShare.descriptionPlaceholder')
+        }
         value={draft.description}
         onChange={event => set('description', event.target.value)}
         rows={delegation ? 5 : 2}
@@ -580,6 +588,7 @@ export function IndependentIssueEditor({
         )}
         projectPicker={audience}
         closeButton={closeButton}
+        embedded={embedded}
         draftAction={draftAction}
         onStash={onStash ? () => onStash({ model, files: shareFiles }) : undefined}
         attachments={renderShareContent?.()}

@@ -30,6 +30,7 @@ type AutomationProjectTarget = RuntimeTaskWorkspaceBinding &
   Pick<RuntimeTaskCreateRequest, 'workspacePath'>
 
 export interface AutomationDraft {
+  scheduleExecutor?: string
   originalSchedule?: { schedule: AutomationSchedule; fields: string }
   calendarTemplate?: NonNullable<RuntimeTaskCreateRequest['standInCalendar']>['template']
   name: string

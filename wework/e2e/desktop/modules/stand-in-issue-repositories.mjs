@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
 import { accountCommandResult } from './account-auth-command.mjs'
 import { shellCommandPollResponse, shellCommandResponse } from './shell-command-response.mjs'
 import { prepareMultiRepoFixtures } from './stand-in-role-multi-repo.mjs'
+import { assertCiSnapshot, configureCiRemotes } from './stand-in-ci-remotes.mjs'
 import { createIssueHandoff } from './stand-in-issue-handoff.mjs'
 
 const run = promisify(execFile)
@@ -188,6 +189,7 @@ export function createIssueRepositoryStory(site, testRoleId) {
       repos = await prepareMultiRepoFixtures(join(workspacePath, 'issue-batches'), {
         includeOutside: false,
       })
+      await configureCiRemotes(repos.primaryRepo)
       projectKey = `issue-repositories-${project.id}`
       await control.command('seedLocalProject', 'body', {
         value: JSON.stringify({
@@ -245,6 +247,7 @@ export function createIssueRepositoryStory(site, testRoleId) {
       const getTask = async taskId => (await rpc('runtime.tasks.get', { taskId })).task
       const coordinator = await getTask(parent)
       assert.equal(await realpath(coordinator.workspacePath), repos.primaryRepo)
+      assertCiSnapshot(options.executorHome, site.taskId)
       await sendOwner(REQUEST, 'integration')
       await until(
         async () => Boolean(adminReady && adminId),

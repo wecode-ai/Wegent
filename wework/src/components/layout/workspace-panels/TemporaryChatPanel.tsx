@@ -212,6 +212,7 @@ export function TemporaryChatPanel({
   projectWorkBarMiddleContext,
   projectWorkBarTrailingContext,
   composerHeader,
+  assistantEditorRef,
   renderComposerToolbarLeading,
   renderStarter,
   starterOpen,
@@ -1074,7 +1075,8 @@ export function TemporaryChatPanel({
     )
   }
 
-  const assistantEditor = useRef<ChatInputHandle>(null)
+  const localEditor = useRef<ChatInputHandle>(null)
+  const assistantEditor = assistantEditorRef ?? localEditor
   const [admittedMotion, setAdmittedMotion] = useState<AssistantMessageMotion>()
   const assistantMotion = admittedMotion ?? initialAssistantMessageMotion
   const animatedUserMessage = useMemo(() => {

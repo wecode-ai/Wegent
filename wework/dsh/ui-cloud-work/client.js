@@ -48,6 +48,8 @@ window.__ModuleLoader__.load({
           ctx.wework.contributions.register(ctx, 'wework.sidebar.navigation', {
             id: 'cloud-work.navigation',
             activeItem: 'cloud-work',
+            placement: 'account',
+            accountOrder: 10,
             labelKey: 'workbench.cloud_work_entry',
             label: '云端工作',
             module: 'plugins/wework-ui-cloud-work-sidebar.js',

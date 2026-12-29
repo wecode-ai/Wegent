@@ -1,3 +1,4 @@
+import { CompositedSpinner } from '../issue-detail/CompositedSpinner'
 import type { CollaborationIssue, CollaborationProject } from '../types'
 import type {
   SharedWorkspaceApi,
@@ -5,15 +6,21 @@ import type {
   WorkspaceRuntimeTaskAddress,
   WorkspaceTaskBinding,
 } from '../ports/SharedWorkspaceApi'
-import { Checkbox } from '../controls/Checkbox'
-import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../controls/SelectParts'
-import { normalizeSelectValue } from '../controls/selectValue'
-import { CompositedSpinner } from '../issue-detail/CompositedSpinner'
 import { Button as ControlButton } from '../markdown/Button'
 import type { ComponentProps, ReactNode, UIEvent } from 'react'
-import { useMemo, useRef, useState } from 'react'
+import { useContext, useMemo, useRef, useState } from 'react'
+import { Inbox } from 'lucide-react'
 import { IssueDetailDraftProvider } from '../issue-detail/IssueDetailDraft'
 import { PersonalHome } from './PersonalHome'
+import {
+  MyWorkScopes,
+  MyWorkFilters,
+  MyWorkRouteContext,
+  type MyWorkStatus,
+} from './MyWorkControls'
+import { navigationMessages } from './navigationMessages'
+import { CollaborationSectionHeader } from './CollaborationSectionHeader'
+import toolbar from './PersonalHomeToolbar.module.css'
 import type { CollaborationPlatformHostAdapter } from './types'
 import { PersonalIssueErrors } from './PersonalIssueErrors'
 import { PersonalIssueList } from './PersonalIssueList'
@@ -21,7 +28,7 @@ import { CollaborationCollapsedSidebarControl } from './CollaborationSidebarCont
 import { usePersonalIssueSources, type UnassignedIssueSource } from './usePersonalIssueSources'
 import { usePersonalHomeIssues, type PersonalHomeIssueOrder } from './usePersonalHomeIssues'
 import type { SubscribePersonalIssueChanges } from './personalHomeIssuesSource'
-import type { IndependentIssue } from './personalIssuesApi'
+import type { IndependentIssue, PersonalIssueScope } from './personalIssuesApi'
 
 export interface PersonalHomeIssueDetailContext {
   presentation?: 'drawer'
@@ -55,6 +62,7 @@ type IndependentIssueDrawerProps = {
 export function PersonalIssuesView({
   scope,
   home,
+  workbenchHeaderSlot: HeaderSlot,
   sources,
   projects,
   userId,
@@ -74,6 +82,7 @@ export function PersonalIssuesView({
 }: {
   scope: 'home' | 'assigned' | 'created' | 'participating'
   home?: Parameters<NonNullable<CollaborationPlatformHostAdapter['renderPersonalHome']>>[0]
+  workbenchHeaderSlot?: ComponentProps<typeof PersonalHome>['workbenchHeaderSlot']
   sources: SharedWorkspaceApi[]
   projects: CollaborationProject[]
   userId: number
@@ -92,10 +101,15 @@ export function PersonalIssuesView({
   subscribeChanges?: SubscribePersonalIssueChanges
 }) {
   const composerRegion = useRef<HTMLDivElement>(null)
-  const [homeAssignedOnly, setHomeAssignedOnly] = useState(true)
-  const assignedOnly = scope === 'home' ? homeAssignedOnly : scope === 'assigned'
-  const [archived, setArchived] = useState(false)
-  const [showCompleted, setShowCompleted] = useState(false)
+  const navigateScope = useContext(MyWorkRouteContext)
+  const [homeScope, setHomeScope] = useState<PersonalIssueScope>('assigned')
+  const activeScope = scope === 'home' ? homeScope : scope
+  const assignedOnly = activeScope === 'assigned'
+  const [status, setStatus] = useState<MyWorkStatus>('open')
+  const [excludeAssigned, setExcludeAssigned] = useState(false)
+  const archived = status === 'archived'
+  const showCompleted = status !== 'open'
+  const heading = navigationMessages[language.startsWith('zh') ? 'zh-CN' : 'en'].myWork
   const [order, setOrder] = useState<PersonalHomeIssueOrder>('attention')
   const [expanded, setExpanded] = useState(false)
   const [detailExpanded, setDetailExpanded] = useState(false)
@@ -120,12 +134,12 @@ export function PersonalIssuesView({
   const [recentCreation, setRecentCreation] = useState<{
     key: string
     issue: WorkspaceMyWorkItem
-    assignedOnly: boolean
+    scope: PersonalIssueScope
     order: PersonalHomeIssueOrder
   }>()
   const created = home?.createdIssue
   if (created && renderIssueDetail && recentCreation?.key !== created.key) {
-    setRecentCreation({ key: created.key, issue: created.issue, assignedOnly, order })
+    setRecentCreation({ key: created.key, issue: created.issue, scope: activeScope, order })
     setSelected({
       issue: created.issue,
       taskRequest: created.task ? { key: created.key, address: created.task } : undefined,
@@ -139,7 +153,7 @@ export function PersonalIssuesView({
     showCompleted,
     localUserIds ?? [userId],
     order,
-    scope === 'home' ? undefined : scope,
+    activeScope,
     home?.createdIssue
       ? { key: home.createdIssue.key, onHandled: home.onCreatedIssueHandled }
       : undefined,
@@ -177,7 +191,7 @@ export function PersonalIssuesView({
     },
     selectedIssue: independentId ? { id: independentId, cloud_project_id: '' } : selected?.issue,
     recentIssue:
-      recentCreation?.assignedOnly === assignedOnly && recentCreation.order === order
+      recentCreation?.scope === activeScope && recentCreation.order === order && status === 'open'
         ? recentCreation.issue
         : undefined,
     onOpenProject,
@@ -200,6 +214,18 @@ export function PersonalIssuesView({
       void state.loadMore({ retryFailed: false })
     }
   }
+  const createAction = independent?.create && (
+    <ControlButton
+      variant="primary"
+      size="sm"
+      type="button"
+      data-testid="personal-issues-create"
+      onClick={independent.create}
+      className="min-h-11 rounded-md bg-text-primary px-3 text-sm text-background md:min-h-8"
+    >
+      {t('independentIssues.create')}
+    </ControlButton>
+  )
   return (
     <IssueDetailDraftProvider scope={sources[0]}>
       <div
@@ -222,8 +248,11 @@ export function PersonalIssuesView({
             actions={home.actions}
             hideOnMobile={detailOpen}
             scrollOnMobile
-            setAssignedOnly={setHomeAssignedOnly}
-            setShowCompleted={setShowCompleted}
+            scope={activeScope}
+            setScope={setHomeScope}
+            status={status}
+            setStatus={setStatus}
+            allowArchived={Boolean(independent?.api)}
             setOrder={setOrder}
           />
         ) : (
@@ -233,93 +262,52 @@ export function PersonalIssuesView({
             data-testid={`personal-issues-${scope}`}
           >
             <div className="mx-auto w-full max-w-6xl">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex min-w-0 items-center gap-2">
-                  <CollaborationCollapsedSidebarControl />
-                  <h1 className="truncate text-heading-md font-medium">
-                    {t(`personalIssues.${scope}`)}
-                  </h1>
+              {HeaderSlot ? (
+                <HeaderSlot>
+                  <CollaborationSectionHeader
+                    className={`${toolbar.header} ${toolbar.docked} electron-titlebar-drag-region`}
+                    icon={Inbox}
+                    title={heading}
+                    actions={createAction}
+                  />
+                </HeaderSlot>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <CollaborationCollapsedSidebarControl />
+                    <h1 className="truncate text-heading-md font-medium">{heading}</h1>
+                  </div>
+                  {createAction}
                 </div>
-                {independent?.create ? (
-                  <ControlButton
-                    variant="primary"
-                    size="sm"
-                    type="button"
-                    data-testid="personal-issues-create"
-                    onClick={independent.create}
-                    className="min-h-11 rounded-md bg-text-primary px-3 text-sm text-background md:min-h-8"
-                  >
-                    {t('independentIssues.create')}
-                  </ControlButton>
-                ) : null}
-              </div>
-              <p className="mt-2 text-base text-text-secondary">
-                {t(`personalIssues.${scope}Hint`)}
-              </p>
+              )}
               <div
-                className="my-5 flex flex-wrap items-center justify-end gap-2"
+                className="my-4 flex flex-wrap items-center justify-between gap-2 border-b border-border"
                 data-testid="personal-issues-toolbar"
               >
-                {independent ? (
-                  <label className="mr-auto flex min-h-11 items-center gap-2 text-sm md:min-h-8">
-                    <Checkbox
-                      data-testid="personal-issues-archived"
-                      checked={archived}
-                      onCheckedChange={checked => setArchived(checked === true)}
-                    />
-                    {t('independentIssues.showArchived')}
-                  </label>
-                ) : null}
-                <CompositedSpinner
-                  role="img"
-                  aria-label={t('personalHome.loading')}
-                  aria-hidden={!state.loading}
-                  className={`size-3 text-text-secondary ${state.loading ? '' : 'invisible'}`}
-                />
-                <SelectRoot
-                  value={normalizeSelectValue(order)}
-                  onValueChange={selectedValue => {
-                    if (selectedValue !== null)
-                      return setOrder(selectedValue as PersonalHomeIssueOrder)
-                  }}
-                >
-                  <SelectTrigger
-                    density="compact"
-                    appearance="plain"
-                    aria-label={t('personalHome.sort')}
-                    data-testid="personal-issues-sort"
-                    className="wework-native-select"
+                {navigateScope && (
+                  <MyWorkScopes scope={activeScope} onSelect={navigateScope} translate={t} routed />
+                )}
+                <div className={toolbar.order}>
+                  <MyWorkFilters
+                    prefix="personal-issues"
+                    translate={t}
+                    scope={activeScope}
+                    status={status}
+                    setStatus={setStatus}
+                    order={order}
+                    setOrder={setOrder}
+                    loading={state.loading}
+                    allowArchived={Boolean(independent?.api)}
+                    excludeAssigned={excludeAssigned}
+                    setExcludeAssigned={setExcludeAssigned}
                   />
-                  <SelectContent>
-                    {(['attention', 'assignment', 'activity', 'priority'] as const).map(value => (
-                      <SelectItem key={value} value={String(value)}>
-                        {t(`personalHome.sort_${value}`)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </SelectRoot>
-                <SelectRoot
-                  value={normalizeSelectValue(showCompleted ? 'all' : 'open')}
-                  onValueChange={selectedValue => {
-                    if (selectedValue !== null) return setShowCompleted(selectedValue === 'all')
-                  }}
-                >
-                  <SelectTrigger
-                    density="compact"
-                    appearance="plain"
-                    aria-label={t('personalHome.filter')}
-                    data-testid="personal-issues-filter"
-                    className="wework-native-select"
-                  />
-                  <SelectContent>
-                    <SelectItem value="open">{t('personalHome.open')}</SelectItem>
-                    <SelectItem value="all">{t('personalHome.all')}</SelectItem>
-                  </SelectContent>
-                </SelectRoot>
+                </div>
               </div>
               <PersonalIssueErrors state={state} translate={t} />
               <PersonalIssueList
                 {...list}
+                status={status}
+                excludeAssigned={activeScope === 'participating' ? excludeAssigned : undefined}
                 hideEmpty={archived && !independent?.api}
                 showUnassignedEmpty={archived && Boolean(independent?.api)}
               />

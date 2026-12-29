@@ -1,4 +1,4 @@
-import { isMainWorkspaceTab } from './workspaceDisplayTabs'
+import { isMainWorkspaceTab, workspaceTabForId, primaryWorkspaceTab } from './workspaceDisplayTabs'
 import type { ReactNode } from 'react'
 import { isSettingsRoute, navigateTo, parseRuntimeTaskRoute } from '@/lib/navigation'
 import { isRetiredWorkspaceTabRoute } from '../../../electron/src/host/fixed-workspace-window-restore'
@@ -32,6 +32,7 @@ interface PersistedWorkspaceTabs {
 interface WorkspaceTabsState extends PersistedWorkspaceTabs {
   closedTabs: WorkspaceTab[]
   lastMainTabId?: string
+  previousTaskView?: WorkspaceTab
 }
 
 const EMPTY_FIXED_TABS: WorkspaceTab[] = []
@@ -189,6 +190,23 @@ function workspaceTabsReducer(
   action: WorkspaceTabsAction
 ): WorkspaceTabsState {
   let next = reduceTabs(state, action)
+  // The task canvas and its retained assistant share one host. Remember only
+  // the other route of this host, without persisting an interaction history.
+  if (next.tabs !== state.tabs) {
+    const from = primaryWorkspaceTab(state.tabs, 'task')
+    const to = primaryWorkspaceTab(next.tabs, 'task')
+    if (from?.id !== to?.id) {
+      if (next.previousTaskView) next = { ...next, previousTaskView: undefined }
+    } else if (
+      from &&
+      to &&
+      from.contentRoute !== to.contentRoute &&
+      (from.contentRoute.split('?', 1)[0] === '/stand-in') !==
+        (to.contentRoute.split('?', 1)[0] === '/stand-in')
+    ) {
+      next = { ...next, previousTaskView: from }
+    }
+  }
   const lastMainTabId =
     state.activeTabId !== next.activeTabId && isMainWorkspaceTab(state.tabs, state.activeTabId)
       ? state.activeTabId
@@ -212,9 +230,7 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
       if (isSettingsRoute(action.pathname)) return state
       const location = parseWorkspaceLocation(action.pathname, action.search)
       const kind = inferWorkspaceTabKind(action.pathname)
-      const requested = location.tabId
-        ? state.tabs.find(tab => tab.id === location.tabId)
-        : undefined
+      const requested = location.tabId ? workspaceTabForId(state.tabs, location.tabId) : undefined
       if (requested) {
         const title =
           location.tabTitle ?? workspaceTabTitle(kind, location.contentRoute, action.labels)
@@ -239,7 +255,7 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
         }
       }
       if (!location.tabId) {
-        const activeTab = state.tabs.find(tab => tab.id === state.activeTabId)
+        const activeTab = workspaceTabForId(state.tabs, state.activeTabId)
         if (activeTab) {
           const title =
             state.focused && activeTab.contentRoute === location.contentRoute
@@ -272,7 +288,8 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
       return { ...state, tabs: [...state.tabs, next], activeTabId: next.id }
     }
     case 'select':
-      return state.tabs.some(tab => tab.id === action.tabId)
+      if (action.tabId === state.activeTabId && !action.updates) return state
+      return workspaceTabForId(state.tabs, action.tabId)
         ? {
             ...state,
             activeTabId: action.tabId,
@@ -437,13 +454,13 @@ function projectSession(
     next = workspaceTabsReducer(next, { type: 'routeChanged', pathname, search, labels })
   }
   const activeTab =
-    next.tabs.find(tab => tab.id === next.activeTabId) ??
+    workspaceTabForId(next.tabs, next.activeTabId) ??
     next.tabs[0] ??
     createWorkspaceTab('task', labels)
   if (activeTab.id !== next.activeTabId) {
     next = workspaceTabsReducer(
       next,
-      next.tabs.some(tab => tab.id === activeTab.id)
+      workspaceTabForId(next.tabs, activeTab.id)
         ? { type: 'select', tabId: activeTab.id }
         : { type: 'open', tab: activeTab }
     )
@@ -575,7 +592,7 @@ export function createWorkspaceTabsSession(initial: SessionOptions) {
               const next = read().state
               if (next === current) return
               store.replaceState(next)
-              const selected = next.tabs.find(tab => tab.id === next.activeTabId)
+              const selected = workspaceTabForId(next.tabs, next.activeTabId)
               if (selected) navigateTo(workspaceTabRoute(selected))
             })
           }
@@ -634,7 +651,7 @@ export function createWorkspaceTabsSession(initial: SessionOptions) {
             previous &&
             !isSettingsRoute(previous.pathname)
           ) {
-            const active = before.tabs.find(tab => tab.id === before.activeTabId)
+            const active = workspaceTabForId(before.tabs, before.activeTabId)
             if (active) writeSettingsReturnPath(active.contentRoute)
           }
           if (before === projected.state) persistSession(projected.state, requested)

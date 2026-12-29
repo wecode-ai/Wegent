@@ -467,13 +467,17 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
       const { device_id: deviceId, ...slotState } = action.payload
       return {
         ...state,
-        devices: mapWorkbenchDeviceMetadata(state.devices, device => {
-          if (!workbenchDeviceMatchesId(device, deviceId)) return device
-          return {
-            ...device,
-            ...slotState,
-          }
-        }),
+        devices: mapWorkbenchDeviceMetadata(
+          state.devices,
+          device => {
+            if (!workbenchDeviceMatchesId(device, deviceId)) return device
+            return {
+              ...device,
+              ...slotState,
+            }
+          },
+          'slots'
+        ),
       }
     }
     case 'bootstrap_failed':
