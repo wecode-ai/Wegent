@@ -86,7 +86,7 @@ function readSubagentConversationBlocks(blocks: WorkbenchMessage['blocks']): Con
   return result
 }
 
-type BranchChild = { thread: string; path: string; anchor: string; block: SubagentBlock }
+type BranchChild = { thread: string; path?: string; anchor: string; block: SubagentBlock }
 const loadedChildren = new WeakMap<WorkbenchMessage[], Map<string, BranchChild[]>>()
 
 // Index a transcript once, at load time. The graph only reads the direct
@@ -94,19 +94,22 @@ const loadedChildren = new WeakMap<WorkbenchMessage[], Map<string, BranchChild[]
 function transcriptChildren(messages: WorkbenchMessage[]) {
   const cached = loadedChildren.get(messages)
   if (cached) return cached
-  const latest = new Map<string, { path: string; block: SubagentBlock }>()
+  const latest = new Map<string, { path?: string; block: SubagentBlock }>()
   for (const message of messages) {
     if (message.role !== 'assistant') continue
     for (const block of message.blocks ?? []) {
       if (block.type !== 'subagent' || !block.agentThreadId) continue
       const path =
         nativePath(block) ?? (!block.agentPath ? latest.get(block.agentThreadId)?.path : undefined)
-      if (path) latest.set(block.agentThreadId, { path, block })
+      // Thread-only history verifies the selected thread. Its direct spawns
+      // can contain just a receiver ID, without an absolute path.
+      if (path || (!block.agentPath && !block.parentToolUseId && block.toolName === 'spawnAgent'))
+        latest.set(block.agentThreadId, { path, block })
     }
   }
   const branches = new Map<string, BranchChild[]>()
   for (const [thread, { path, block }] of latest) {
-    const parent = parentPath(path)
+    const parent = path ? parentPath(path) : ''
     const siblings = branches.get(parent) ?? []
     const anchor = getProcessingAnchor(block)
     const assigned = {
@@ -120,6 +123,13 @@ function transcriptChildren(messages: WorkbenchMessage[]) {
   }
   loadedChildren.set(messages, branches)
   return branches
+}
+
+function directChildren(messages: WorkbenchMessage[], path?: string) {
+  const branches = transcriptChildren(messages)
+  const direct = branches.get('')
+  const named = path ? branches.get(path) : undefined
+  return named && direct ? [...named, ...direct] : named ?? direct
 }
 
 const branchAdditions = new WeakMap<
@@ -203,8 +213,8 @@ function appendBranch(
   live: Map<string, SubagentBlock>
 ): Hierarchy | undefined {
   const parent = previous.members.get(thread)
-  if (!parent?.path) return
-  const children = transcriptChildren(transcripts[thread].messages).get(parent.path)
+  if (!parent) return
+  const children = directChildren(transcripts[thread].messages, parent.path)
   if (!children) return
   const members = previous.members.fork()
   const activities = previous.activities.fork()
@@ -425,7 +435,7 @@ function collectSubagentConversations(
   const owners = new Map<string, Member | null>()
   let aliases: Map<string, Member | null> | undefined
   let pendingParents: Member[] | undefined
-  const loaded: { member: Member; path: string; messages: WorkbenchMessage[] }[] = []
+  const loaded: { member: Member; path?: string; messages: WorkbenchMessage[] }[] = []
   const counts = stateCounts()
   const revision = Symbol()
   let activeGroups = 0
@@ -458,8 +468,8 @@ function collectSubagentConversations(
     index.set(key, known === undefined || known === member ? member : null)
   }
 
-  function indexPath(member: Member, path: string) {
-    indexOwner(owners, path, member)
+  function indexPath(member: Member, path?: string) {
+    if (path) indexOwner(owners, path, member)
     if (childTranscripts && Object.hasOwn(childTranscripts, member.thread)) {
       const { messages } = childTranscripts[member.thread]
       if (messages.length) loaded.push({ member, path, messages })
@@ -470,6 +480,7 @@ function collectSubagentConversations(
     let member = members.get(thread)
     if (!member) {
       member = { thread, id, number: userNumber, position: members.size }
+      if (!path && childTranscripts) indexPath(member)
       if (includeTurns && !turnOrder.has(id)) turnOrder.set(id, userNumber)
       members.set(thread, member)
     }
@@ -643,8 +654,9 @@ function collectSubagentConversations(
       // Only a thread's own, already loaded history can supplement its direct
       // children. A live update supplies state even if it lacks a path.
       for (const { member, path, messages } of loaded) {
-        for (const child of transcriptChildren(messages).get(path) ?? []) {
+        for (const child of directChildren(messages, path) ?? []) {
           const { thread, anchor, block } = child
+          if (thread === member.thread) continue
           const live = members.get(thread)
           if (live) {
             if (
@@ -658,7 +670,7 @@ function collectSubagentConversations(
               (!live.parent || live.parent === member)
             ) {
               live.historyParent = member
-              indexPath(live, child.path)
+              if (child.path) indexPath(live, child.path)
             }
             continue
           }

@@ -27,6 +27,35 @@ describe('native subagent hierarchy', () => {
   const first = message('first', [worker('one', '/root/one'), worker('two', '/root/two')])
   const child = worker('child', '/root/one/worker')
 
+  it('recovers pathless dispatches from the selected thread without inferring unrelated edges', () => {
+    const collect = createSubagentCollector()
+    const spawn = { ...worker('leaf'), toolName: 'spawnAgent' }
+    const messages = projectRuntimeConversationTurns([
+      {
+        id: 'dispatch',
+        status: 'done',
+        items: [
+          spawn,
+          worker('status'),
+          {
+            ...spawn,
+            id: 'invalid',
+            agentThreadId: 'invalid',
+            agentPath: '../bad',
+          },
+        ].map(block => ({ type: 'block' as const, block, id: block.id })),
+      },
+    ])
+    const histories = updateSubagentBranches(undefined, 'one', { messages })
+    for (const root of [message('root', [worker('one')]), first]) {
+      const result = collect([root], true, undefined, 'pane', histories)
+      expect(result.getActivity('leaf')?.agentThreadId).toBe('leaf')
+      expect(result.getActivity('status')).toBeUndefined()
+      expect(result.getActivity('invalid')).toBeUndefined()
+      expect(result.turns[0].parents?.get(root.blocks!.length)).toBe(0)
+    }
+  })
+
   it('resolves late paths and preserves the latest state and original turn across resumes', () => {
     const collect = createSubagentCollector()
     const updates = message('later', [
