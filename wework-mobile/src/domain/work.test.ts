@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { RuntimeWorkListResponse } from '@/types/runtime'
+import { assistantConversationItem } from './mobileAssistant'
 import { runtimeTaskKey } from './runtimeTaskLifecycle'
 import {
   flattenConversations,
@@ -10,6 +11,7 @@ import {
   runtimeWorkContainsTask,
   runtimeWorkForDevices,
   taskAddress,
+  withInboxWorkspace,
   withRuntimeTaskModelSelection,
 } from './work'
 
@@ -141,12 +143,14 @@ describe('flattenConversations', () => {
     }
     const { tasks } = indexConversations(work)
     const identity = { ownerId: 7, roleId: 'assistant' }
-    const item = {
-      ...flattenConversations({ ...work, projects: [], chats: [workspace] })[0],
-      address: { deviceId: 'desktop', taskId: 'task' },
-      sourceWorkspacePath: '',
-      unlistedInboxTask: identity,
-    }
+    const row = assistantConversationItem(
+      { deviceId: 'desktop', taskId: 'task' },
+      'Task',
+      'Desktop'
+    )
+    const item = withInboxWorkspace(row, undefined, identity.ownerId, identity.roleId)!
+    expect(withInboxWorkspace(row, tasks, 8, identity.roleId)).toBeNull()
+    expect(withInboxWorkspace(row, tasks, identity.ownerId, 'other')).toBeNull()
     expect(resolveWorkspaceSelection({ conversation: item }, tasks)?.project).toBe(
       work.projects[0].project
     )
@@ -157,7 +161,12 @@ describe('flattenConversations', () => {
       { ...item, projectKey: 'other' },
       { ...item, projectStateDeviceId: 'other' },
       { ...item, sourceWorkspacePath: '/other' },
-      { ...item, unlistedInboxTask: undefined, sourceWorkspacePath: workspace.workspacePath },
+      withInboxWorkspace(
+        row,
+        indexConversations({ ...work, projects: [], chats: [workspace] }).tasks,
+        identity.ownerId,
+        identity.roleId
+      )!,
     ]) {
       expect(resolveWorkspaceSelection({ conversation }, tasks)).toBeNull()
     }

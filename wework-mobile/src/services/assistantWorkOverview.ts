@@ -4,7 +4,8 @@ import {
   type AssistantConfigurationProposal,
   type MobileAssistant,
 } from '@/domain/mobileAssistant'
-import { allWorkspaces, flattenConversations } from '@/domain/work'
+import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
+import { allWorkspaces, indexConversations, withInboxWorkspace } from '@/domain/work'
 import type { ConversationItem, DeviceInfo, RuntimeTaskSummary } from '@/types/runtime'
 import type { RuntimeApi } from './runtimeApi'
 
@@ -56,11 +57,7 @@ export function projectAssistantWork(
   const roles = new Map(assistants.map(assistant => [assistant.id, assistant]))
   const inbox = new Map(source.inbox?.items.map(row => [row.taskId, row]))
   const visible = new Map<string, AssistantWorkRow>()
-  const items = new Map(
-    (source.work ? flattenConversations(source.work) : [])
-      .filter(item => item.address.deviceId === deviceId)
-      .map(item => [item.address.taskId, item])
-  )
+  const tasks = source.work ? indexConversations(source.work).tasks : undefined
 
   for (const workspace of source.work ? allWorkspaces(source.work) : []) {
     if (workspace.deviceId !== deviceId) continue
@@ -79,9 +76,9 @@ export function projectAssistantWork(
       const assistant = roles.get(
         typeof origin.standInId === 'string' ? origin.standInId : '@primary'
       )
-      const item = items.get(task.taskId)
+      const key = runtimeTaskKey({ deviceId, taskId: task.taskId })
+      const item = tasks?.get(key)?.item
       if (!assistant || !item) continue
-      const key = JSON.stringify([deviceId, task.taskId])
       visible.set(task.taskId, {
         key,
         assistant,
@@ -95,14 +92,7 @@ export function projectAssistantWork(
     if (!(row.messageCount > 0) && !row.task) continue
     const assistant = roles.get(row.roleId)
     const task = row.task ?? undefined
-    const origin = task?.runtimeHandle?.origin as Record<string, unknown> | undefined
-    if (
-      !assistant ||
-      (task && task.taskId !== row.taskId) ||
-      (origin?.userId != null && origin.userId !== ownerId) ||
-      (origin?.deviceId != null && origin.deviceId !== deviceId)
-    )
-      continue
+    if (!assistant || (task && task.taskId !== row.taskId)) continue
     const existing = visible.get(row.taskId)
     const address = {
       deviceId,
@@ -113,24 +103,23 @@ export function projectAssistantWork(
       workspaceKind: task?.workspaceKind,
       runtimeHandle: task?.runtimeHandle,
     }
-    const item = assistantConversationItem(
-      task ? address : (existing?.item.address ?? address),
-      row.title,
-      deviceName
+    const item = withInboxWorkspace(
+      assistantConversationItem(
+        task ? address : (existing?.item.address ?? address),
+        row.title,
+        deviceName
+      ),
+      tasks,
+      ownerId,
+      row.roleId
     )
+    if (!item) continue
     visible.set(row.taskId, {
-      key: JSON.stringify([deviceId, row.taskId]),
+      key: runtimeTaskKey(address),
       assistant,
       state: workState(task, row),
       item: {
         ...item,
-        ...(existing
-          ? {
-              projectKey: existing.item.projectKey,
-              projectStateDeviceId: existing.item.projectStateDeviceId,
-              sourceWorkspacePath: existing.item.sourceWorkspacePath,
-            }
-          : { unlistedInboxTask: { ownerId, roleId: row.roleId } }),
         projectName: row.source?.name ?? existing?.item.projectName ?? null,
         updatedAt: new Date(task?.updatedAt ?? row.updatedAt).getTime() || 0,
       },

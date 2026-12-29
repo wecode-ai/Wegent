@@ -70,6 +70,34 @@ export type WorkspaceSelection =
   | IndexedConversation['selection']
   | { conversation: ConversationItem }
 
+function matchesInboxOwner(address: RuntimeTaskAddress, ownerId: number, roleId: string) {
+  const origin = address.runtimeHandle?.origin as Record<string, unknown> | undefined
+  return (
+    (origin?.userId == null || origin.userId === ownerId) &&
+    (origin?.standInId == null || origin.standInId === roleId) &&
+    (origin?.deviceId == null || origin.deviceId === address.deviceId)
+  )
+}
+
+// The assistant's filtered chat list can omit a known project or standalone task.
+export function withInboxWorkspace(
+  item: ConversationItem,
+  tasks: ReadonlyMap<string, IndexedConversation> | undefined,
+  ownerId: number,
+  roleId: string
+): ConversationItem | null {
+  if (!matchesInboxOwner(item.address, ownerId, roleId)) return null
+  const listed = tasks?.get(runtimeTaskKey(item.address))?.item
+  if (!listed) return { ...item, unlistedInboxTask: { ownerId, roleId } }
+  if (!matchesInboxOwner(listed.address, ownerId, roleId)) return null
+  return {
+    ...item,
+    projectKey: listed.projectKey,
+    projectStateDeviceId: listed.projectStateDeviceId,
+    sourceWorkspacePath: listed.sourceWorkspacePath,
+  }
+}
+
 export function resolveWorkspaceSelection(
   selection: WorkspaceSelection | null,
   tasks: ReadonlyMap<string, IndexedConversation>
@@ -80,12 +108,10 @@ export function resolveWorkspaceSelection(
   if (!entry) return null
   if (item.unlistedInboxTask) {
     // The inbox knows the execution path, not necessarily the project's source root.
-    const origin = entry.task.runtimeHandle?.origin as Record<string, unknown> | undefined
+    const { ownerId, roleId } = item.unlistedInboxTask
     const path = item.sourceWorkspacePath
     if (
-      (origin?.userId != null && origin.userId !== item.unlistedInboxTask.ownerId) ||
-      (origin?.standInId != null && origin.standInId !== item.unlistedInboxTask.roleId) ||
-      (origin?.deviceId != null && origin.deviceId !== item.address.deviceId) ||
+      !matchesInboxOwner(entry.item.address, ownerId, roleId) ||
       (path &&
         path !== entry.item.address.workspacePath &&
         path !== entry.item.sourceWorkspacePath) ||

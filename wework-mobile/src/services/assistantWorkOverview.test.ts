@@ -74,14 +74,36 @@ it('uses the owned inbox projection once and excludes other owners and unauthori
   })
 })
 
-it.each(['missing task', 'failed list'])(
+it.each(['missing task', 'failed list', 'listed standalone'])(
   'keeps the inbox task address without inferring project metadata (%s)',
   scenario => {
     const assistant = { id: '@primary', ownerId: 7, deviceId: 'desktop', name: '助理' }
+    const task = {
+      taskId: 'inbox-task',
+      title: 'Task',
+      runtime: 'codex' as const,
+      workspacePath: '/checkout',
+    }
+    const chats: RuntimeDeviceWorkspace[] =
+      scenario === 'listed standalone'
+        ? [
+            {
+              deviceId: 'desktop',
+              deviceName: 'Desktop',
+              deviceStatus: 'online',
+              available: true,
+              workspacePath: '/repo',
+              tasks: [task],
+            },
+          ]
+        : []
     const [row] = projectAssistantWork(
       [assistant],
       {
-        work: scenario === 'missing task' ? { projects: [], chats: [], totalTasks: 0 } : undefined,
+        work:
+          scenario === 'failed list'
+            ? undefined
+            : { projects: [], chats, totalTasks: chats.length },
         inbox: {
           items: [
             {
@@ -92,12 +114,7 @@ it.each(['missing task', 'failed list'])(
               updatedAt: '2026-12-01T00:00:00Z',
               messageCount: 1,
               source: { name: 'Source label' },
-              task: {
-                taskId: 'inbox-task',
-                title: 'Task',
-                runtime: 'codex',
-                workspacePath: '/checkout',
-              },
+              task,
             },
           ],
           sourceErrors: [],
@@ -112,7 +129,12 @@ it.each(['missing task', 'failed list'])(
     })
     expect(row!.item.projectKey).toBeUndefined()
     expect(row!.item.projectStateDeviceId).toBeUndefined()
-    expect(row!.item.unlistedInboxTask).toEqual({ ownerId: 7, roleId: assistant.id })
+    if (scenario === 'listed standalone') {
+      expect(row!.item.sourceWorkspacePath).toBe('/repo')
+      expect(row!.item.unlistedInboxTask).toBeUndefined()
+    } else {
+      expect(row!.item.unlistedInboxTask).toEqual({ ownerId: 7, roleId: assistant.id })
+    }
   }
 )
 

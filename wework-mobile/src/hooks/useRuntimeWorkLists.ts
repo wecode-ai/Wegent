@@ -52,7 +52,7 @@ export function useRuntimeWorkLists({
   clearFailure,
   emptyWork: EMPTY_WORK,
 }: RuntimeWorkListOptions) {
-  const pendingLookups = useRef(new Map<string, { taskId: string; revision: number }>())
+  const pendingReads = useRef(new Map<string, { taskId?: string; revision: number }>())
   const nextWorkRevision = useCallback((deviceId: string) => {
     const next = (workRequestRevisionRef.current.get(deviceId) ?? 0) + 1
     workRequestRevisionRef.current.set(deviceId, next)
@@ -91,7 +91,7 @@ export function useRuntimeWorkLists({
       const deviceId = requestedDeviceId ?? selectedDeviceIdRef.current
       if (!deviceId) return EMPTY_WORK
       const revision = nextWorkRevision(deviceId)
-      if (missingTaskId) pendingLookups.current.set(deviceId, { taskId: missingTaskId, revision })
+      pendingReads.current.set(deviceId, { taskId: missingTaskId, revision })
       const diagnostic = beginMobileDiagnostic(
         'work-publish',
         local?.ownsDevice(deviceId) ? 'phone' : 'cloud'
@@ -129,8 +129,8 @@ export function useRuntimeWorkLists({
         }
         throw cause
       } finally {
-        if (missingTaskId && pendingLookups.current.get(deviceId)?.revision === revision)
-          pendingLookups.current.delete(deviceId)
+        if (pendingReads.current.get(deviceId)?.revision === revision)
+          pendingReads.current.delete(deviceId)
         if (
           workRequestRevisionRef.current.get(deviceId) === revision &&
           selectedDeviceIdRef.current === deviceId
@@ -161,17 +161,20 @@ export function useRuntimeWorkLists({
   )
 
   const loadMissingWork = useCallback(
-    (deviceId: string, taskId: string) => {
-      // A refresh started before the overview observed this task can predate it.
-      const pending = pendingLookups.current.get(deviceId)
+    (deviceId: string, taskId?: string) => {
+      // An inbox address alone needs only the device's initial sidebar load.
+      if (!taskId && workByDeviceRef.current[deviceId]) return
+      // Only a confirmed project task can require a fresher list than an ongoing read.
+      const pending = pendingReads.current.get(deviceId)
       if (
-        pending?.taskId === taskId &&
+        pending &&
+        (!taskId || pending.taskId === taskId) &&
         pending.revision === workRequestRevisionRef.current.get(deviceId)
       )
         return
       return reloadWork(deviceId, taskId)
     },
-    [reloadWork, workRequestRevisionRef]
+    [reloadWork, workByDeviceRef, workRequestRevisionRef]
   )
 
   return { commitDeviceWork, reloadWork, reloadAllWork, loadMissingWork }

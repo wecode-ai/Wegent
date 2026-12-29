@@ -12,7 +12,7 @@ import {
   type PersonalAssistantAccount,
   type PersonalStandInSettings,
 } from '@/domain/mobileAssistant'
-import { flattenConversations } from '@/domain/work'
+import { indexConversations, withInboxWorkspace } from '@/domain/work'
 import type { RuntimeApi } from './runtimeApi'
 import { isPhoneLocalDeviceId } from './localRuntime'
 import type { ConversationItem, DeviceInfo } from '@/types/runtime'
@@ -115,7 +115,9 @@ export async function loadAssistants(
       const device = findAssistantDevice(devices, deviceId)!
       const { work, inbox } = await api.assistantWork(ownerId, deviceId, device.name ?? deviceId)
       const items = new Map<string, { roleId: string; item: ConversationItem }>()
-      for (const item of flattenConversations(work)) {
+      const inventory = indexConversations(work)
+      for (const item of inventory.items) {
+        if (item.address.deviceId !== deviceId) continue
         const roleId = assistantConversationRole(item.address, ownerId)
         if (roleId) items.set(item.address.taskId, { item, roleId })
       }
@@ -143,11 +145,17 @@ export async function loadAssistants(
             origin.type === 'issue_dispatch')
         )
           continue
+        const item = withInboxWorkspace(
+          assistantConversationItem(address, row.title, device.name ?? deviceId),
+          inventory.tasks,
+          ownerId,
+          row.roleId
+        )
+        if (!item) continue
         items.set(row.taskId, {
           roleId: row.roleId,
           item: {
-            ...assistantConversationItem(address, row.title, device.name ?? deviceId),
-            unlistedInboxTask: { ownerId, roleId: row.roleId },
+            ...item,
             updatedAt: Date.parse(row.updatedAt) || 0,
           },
         })

@@ -1736,30 +1736,31 @@ describe('creating a conversation on the only computer', () => {
       mocks.listWork.mockImplementation((id: string) =>
         id === deviceId ? pending.promise : Promise.resolve(workFor(id))
       )
-      const item =
+      const inbox =
         scenario === 'inbox-only'
           ? projectAssistantWork(
               [{ id: '@primary', ownerId: 7, deviceId, name: 'Assistant' }],
               {
                 inbox: {
-                  items: [
-                    {
-                      taskId: task.taskId,
-                      roleId: '@primary',
-                      title: 'Inbox task',
-                      status: 'sending',
-                      updatedAt: '2026-12-01T00:00:00Z',
-                      messageCount: 1,
-                      task,
-                    },
-                  ],
+                  items: [task, { ...task, taskId: 'other-inbox-task' }].map(entry => ({
+                    taskId: entry.taskId,
+                    roleId: '@primary',
+                    title: 'Inbox task',
+                    status: 'sending' as const,
+                    updatedAt: '2026-12-01T00:00:00Z',
+                    messageCount: 1,
+                    task: entry,
+                  })),
                   sourceErrors: [],
                 },
               },
               'Cloud'
-            )[0]!.item
-          : flattenConversations(work)[0]!
-      for (let i = 0; i < 3; i++) await act(() => state.openConversation(item))
+            )
+          : undefined
+      const item = inbox ? inbox[0]!.item : flattenConversations(work)[0]!
+      const other = inbox ? inbox[1]!.item : item
+      for (const row of [item, other, item, other, item])
+        await act(() => state.openConversation(row))
       expect(mocks.listWork).toHaveBeenCalledTimes(1)
       expect(state.selectedProject).toBeNull()
       if (scenario === 'interrupted') await act(() => state.startNewConversation())
@@ -1768,6 +1769,11 @@ describe('creating a conversation on the only computer', () => {
       if (scenario === 'refreshing') {
         await act(async () => earlier.resolve(workFor(deviceId)))
         expect(state.selectedProject).toEqual(project)
+      }
+      if (inbox) {
+        await act(() => state.openConversation(other))
+        expect(state.selectedProject).toBeNull()
+        expect(state.listSnapshotReady).toBe(true)
       }
       await act(() => state.openConversation(item))
       expect(state.selectedProject).toEqual(project)
