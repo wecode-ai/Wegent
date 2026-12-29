@@ -90,7 +90,9 @@ Click **Cancel automatic recovery** beside the composer countdown to stop recove
 
 ### Sidebar task management
 
-Click a conversation to view it in the current window. Double-click to open a separate window with just the conversation and composer. The conversation stays open in the original window. For tabs, the sidebar, and workspace tools, click **Full workspace** in the new window’s title bar. Your task and unsent draft stay in the same window.
+On desktop, click a task conversation in the left sidebar to view it in the current window. To keep your current page open, right-click another conversation and choose **Open in new window**. This option is disabled when the workspace is unavailable.
+
+The new window shows just the task title, conversation, and composer. Double-clicking a conversation also opens a focused window. For tabs, the sidebar, and workspace tools, click **Full workspace** in the new window’s title bar. Your task and unsent draft stay in the same window.
 
 On desktop, hover over a task in the left sidebar, then move to the row you want in the preview and click its copy icon. You get the full value even when the text is truncated or a path starts with `~`. To copy just part of a value, select the text and press `Command+C` on macOS or `Ctrl+C` on Windows.
 

@@ -406,9 +406,45 @@ fn expired_deadline_reports_the_acknowledgement_timeout_message() {
     let result = snapshot_failure("app-record-273921", &None, error_text(&RpcError::Timeout));
     assert!(!result.success);
     assert_eq!(
-        reconciliation_failure_detail(&result),
+        reconciliation_failure_detail(&result, None),
         "Plugin reconciliation failed: Device capability sync acknowledgement timed out"
     );
+}
+
+#[test]
+fn versioned_rejection_is_distinct_from_dispatch_failure_without_confirming_a_snapshot() {
+    use super::sync_device_reconcile::failure_reason;
+    let payload = json!({"plugin_sync": {"version": 2}, "plugins": []});
+    let capability_error = "Device plugin sync capability changed; retry synchronization";
+    // Even a device message identical to a local error must not determine the category.
+    let ack = json!({"success": false, "error": capability_error});
+    let rejected = versioned_ack_failure("device", &None, &payload, &ack).unwrap();
+    assert!(!rejected.acknowledged);
+    assert_eq!(failure_reason(&rejected, None), "device_rejected");
+    let changed = snapshot_failure("device", &None, capability_error);
+    assert_eq!(failure_reason(&changed, None), "capability_changed");
+}
+
+#[test]
+fn reconciliation_diagnostics_allow_only_known_device_codes() {
+    use super::sync_device_reconcile::failure_reason;
+    let mut result = SyncResult::from_ack(
+        "device",
+        &serde_json::json!({
+            "success": false, "error": "private detail",
+            "plugins": [{"status": "failed", "error_code": "private code"}]
+        }),
+    );
+    assert_eq!(
+        failure_reason(&result, result.plugins.first()),
+        "plugin_failed"
+    );
+    result.plugins[0].error_code = "PLUGIN_DOWNLOAD_FAILED".into();
+    assert_eq!(
+        failure_reason(&result, result.plugins.first()),
+        "PLUGIN_DOWNLOAD_FAILED"
+    );
+    assert_eq!(failure_reason(&result, None), "device_rejected");
 }
 
 #[test]
@@ -815,5 +851,43 @@ async fn busy_installation_retries_release_slots_for_free_installations() {
     assert!(
         blocked_attempts.load(Ordering::Acquire) >= MAX_CONCURRENT_INSTALLATION_WRITES * 2,
         "busy installations must release their slots and retry after the free one finishes"
+    );
+}
+
+#[test]
+fn only_explicit_local_conflicts_on_validated_snapshots_return_conflict() {
+    use brz_http_server::StatusCode;
+    use sync_device_reconcile::reconciliation_failure;
+
+    let snapshot = json!({"scope":"plugins","plugin_sync":{"version":2,"generation":5,"complete":true},
+        "plugins":[{"installed_plugin_id":7},{"installed_plugin_id":8}]});
+    let failure = json!({"id":7,"name":"demo","operation":"upsert","generation":5,
+        "status":"failed","stage":"runtime_metadata","error_code":"PLUGIN_RUNTIME_METADATA_FAILED",
+        "retryable":false,"error":"Refusing to traverse a managed plugin path symlink"});
+    let mut ack = json!({"success":false,"scope":"plugins","plugin_sync":snapshot["plugin_sync"],
+        "plugins":[failure, failure]});
+    ack["plugins"][1]["id"] = json!(8);
+    let reject = |ack: &Value| {
+        let mut result = match validate_plugin_ack(&snapshot, ack) {
+            Some(reason) => snapshot_failure("device", &None, reason),
+            None => SyncResult::from_ack("device", ack),
+        };
+        result.desired_plugin_snapshot = Some(snapshot.clone());
+        let (error, reason) = reconciliation_failure(&result, result.plugins.first());
+        (error.status(), reason.to_owned())
+    };
+    assert_eq!(
+        reject(&ack),
+        (StatusCode::CONFLICT, "managed_path_symlink".into())
+    );
+    ack["plugins"][1]["error"] = json!("I/O error");
+    assert_eq!(reject(&ack).0, StatusCode::BAD_GATEWAY);
+    ack["plugins"][1]["error"] = failure["error"].clone();
+    ack["plugins"][1]["retryable"] = json!(true);
+    assert_eq!(reject(&ack).0, StatusCode::BAD_GATEWAY);
+    ack["plugin_sync"]["generation"] = json!(4);
+    assert_eq!(
+        reject(&ack),
+        (StatusCode::BAD_GATEWAY, "snapshot_mismatch".into())
     );
 }

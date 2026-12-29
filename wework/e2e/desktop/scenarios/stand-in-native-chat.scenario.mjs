@@ -4,6 +4,7 @@ import { createDesktopScenario as createSessions } from './stand-in-sessions.sce
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { isCollaborationSubagentRequest } from '../modules/subagent-request.mjs'
 import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
+import { holdDatabaseLock } from '../modules/database-lock.mjs'
 import {
   assistantMessage,
   createSse,
@@ -90,13 +91,14 @@ export function createNativeChatStory(options, sessions) {
   }
   const start = streamingTextEvents('native-chat-start', START)
   const firstVisible = Promise.withResolvers()
-  async function verifyFirstReply(control, chat) {
+  async function verifyFirstReply(control, chat, captureScreenshot) {
     try {
       await control.command('waitFor', chat + ' [data-testid="assistant-message-content"]', {
         text: START,
         visible: true,
         timeoutMs: options.uiTimeoutMs,
       })
+      await captureScreenshot?.(control, 'remote-assistant-first.png', chat)
     } finally {
       firstVisible.resolve()
     }
@@ -230,19 +232,27 @@ export function createNativeChatStory(options, sessions) {
     async verifyConcurrentReply(control, chat, send, verifyTurn) {
       active = true
       try {
-        await send(FIRST)
-        await storyUntil(
-          () => Promise.resolve(Boolean(childResponse)),
-          Boolean,
-          options.modelResponseTimeoutMs,
-          'The remote native child must reach the model'
-        )
-        await verifyFirstReply(control, chat)
-        await control.command('waitFor', chat, {
-          text: ACKNOWLEDGEMENT,
-          timeoutMs: options.modelResponseTimeoutMs,
-        })
-        await verifyLiveReplies(control, chat)
+        // Slow project activity writes must not stall the owner's live conversation.
+        const { cloud, captureScreenshot } = options
+        const lock = await holdDatabaseLock(cloud, 'LOCK TABLES project_chat_messages WRITE')
+        try {
+          await send(FIRST)
+          await storyUntil(
+            () => Promise.resolve(Boolean(childResponse)),
+            Boolean,
+            options.modelResponseTimeoutMs,
+            'The remote native child must reach the model'
+          )
+          await verifyFirstReply(control, chat, captureScreenshot)
+          await control.command('waitFor', chat, {
+            text: ACKNOWLEDGEMENT,
+            timeoutMs: options.modelResponseTimeoutMs,
+          })
+          await verifyLiveReplies(control, chat)
+          await captureScreenshot(control, 'remote-assistant-second.png', chat)
+        } finally {
+          await lock.release()
+        }
         await send(NEXT)
         await control.command('waitFor', chat, {
           text: '第二句话已收到',

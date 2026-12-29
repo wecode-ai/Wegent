@@ -229,6 +229,14 @@ pub(crate) async fn reconcile_state_bound(
     .await
 }
 
+pub(super) fn request_id_hash(request_id: &str) -> String {
+    if request_id.is_empty() {
+        String::new()
+    } else {
+        format!("{:x}", Sha256::digest(request_id.as_bytes()))
+    }
+}
+
 async fn reconcile_owned(
     mysql: brz_mysql::MysqlService,
     redis: Option<brz_redis::RedisService>,
@@ -237,11 +245,7 @@ async fn reconcile_owned(
     body: ReconcileRequest,
     request_id: String,
 ) -> MysqlResult<ReconcileResponse> {
-    let request_id_hash = if request_id.is_empty() {
-        String::new()
-    } else {
-        format!("{:x}", Sha256::digest(request_id.as_bytes()))
-    };
+    let request_id_hash = request_id_hash(&request_id);
     super::write_coordination::complete_plugin_write(&write_tracker, async move {
         let started = Instant::now();
         tracing::info!(

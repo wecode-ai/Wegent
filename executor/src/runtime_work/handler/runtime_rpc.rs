@@ -354,6 +354,7 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
     }
 
     fn backend_connection_changed(&self) {
+        self.invalidate_stale_owner();
         self.quota_wake.notify_one();
         super::super::connection_host::clear_account_manifests();
         self.trigger_managed_connection_packages_sync(false);

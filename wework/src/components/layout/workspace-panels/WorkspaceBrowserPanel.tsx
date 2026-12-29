@@ -786,7 +786,9 @@ function WorkspaceBrowserSession({
                       zoomPercentToScaleFactor(zoomPercent)
                     : zoomPercentToScaleFactor(zoomPercent)
                 }
-                interactionBlocked={embeddedBrowserOccluded || Boolean(navigationError)}
+                inputMode={
+                  embeddedBrowserOccluded || navigationError ? 'pointer-blocked' : 'interactive'
+                }
                 label={label}
                 transferFromLabel={transferFromLabel}
                 visualRect={deviceVisualRect}
