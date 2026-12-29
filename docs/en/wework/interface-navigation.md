@@ -34,8 +34,8 @@ Mobile project and conversation management: **Wework ▾ → New project / Archi
 | Top tabs | + (Open new tab) and page tabs above the content pane | [Open tools, switch pages and close extra tabs](./workbench.md#workspace-top-tabs) |
 | Conversation        | Center of a task page                  | Read replies, inspect tool activity and answer confirmation requests                                          |
 | Composer            | Below the conversation                 | Enter tasks, attach files, select models, permissions, plugins or Skills                                      |
-| Right workspace     | Right of tasks and assistant conversations; collapsible | Files, review, built-in browser and other workspace tabs                                                      |
-| Bottom panel        | Below the conversation; collapsible    | Terminal and other auxiliary sessions                                                                         |
+| Right workspace     | Right of task and assistant conversations | Files, review and the built-in browser. [Switch or close panel tabs](./workbench.md#panel-tabs) |
+| Bottom panel        | Below the conversation | Terminal and other auxiliary sessions. [Close terminal tabs](./workbench.md#panel-tabs) |
 | Settings navigation | Left side after opening settings       | Select pages grouped under Personal, Integrations, Coding and Archived                                        |
 
 On macOS, the default shortcuts are `Command+B` for the left sidebar, `Option+Command+B` for the right workspace and `Command+J` for the bottom panel. For other systems or customized toggle shortcuts, check **Settings → Shortcuts**. To [close tabs one at a time, return to New chat or close the window](./workbench.md#workspace-top-tabs), press `Command+W` on macOS or `Ctrl+W` on Windows.

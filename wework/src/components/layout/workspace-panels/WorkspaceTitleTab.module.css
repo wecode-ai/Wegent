@@ -1,0 +1,47 @@
+.closable {
+  min-width: 0;
+}
+
+.closable .select {
+  padding-right: 3rem;
+}
+
+.close {
+  right: 0.25rem;
+}
+
+/* A hover action shares the icon slot so it never changes the tab's width. */
+@media (min-width: 768px) and (pointer: fine) and (hover: hover) {
+  .closable {
+    min-width: min(4rem, 100%);
+  }
+
+  .closable .select {
+    padding-right: 0.5rem;
+  }
+
+  .close {
+    right: auto;
+    left: 0.25rem;
+    pointer-events: none;
+    opacity: 0;
+  }
+
+  .closable:is(:hover, :focus-visible, :has(:focus-visible)) {
+    .icon {
+      opacity: 0;
+    }
+
+    .close {
+      pointer-events: auto;
+      opacity: 1;
+
+      /* Keep a quick click on the icon from closing a session during the fade. */
+      @media (prefers-reduced-motion: no-preference) {
+        transition:
+          opacity 150ms,
+          pointer-events 0s 150ms allow-discrete;
+      }
+    }
+  }
+}
