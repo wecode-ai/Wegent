@@ -20,15 +20,15 @@ interface CreateAttachmentApiOptions {
   getToken?: () => string | null
 }
 
-const uploadErrorCodes: Record<string, string> = {
-  legacy_doc: 'attachment_legacy_format',
-  legacy_xls: 'attachment_legacy_format',
-  legacy_ppt: 'attachment_legacy_format',
-  unsupported_type: 'attachment_unsupported',
-  unrecognized_type: 'attachment_unsupported',
-  encrypted_pdf: 'attachment_encrypted',
-  parse_failed: 'attachment_unreadable',
-}
+const uploadErrorCodes = new Map([
+  ['legacy_doc', 'attachment_legacy_format'],
+  ['legacy_xls', 'attachment_legacy_format'],
+  ['legacy_ppt', 'attachment_legacy_format'],
+  ['unsupported_type', 'attachment_unsupported'],
+  ['unrecognized_type', 'attachment_unsupported'],
+  ['encrypted_pdf', 'attachment_encrypted'],
+  ['parse_failed', 'attachment_unreadable'],
+])
 
 export function attachmentUploadError(
   filename: string,
@@ -63,7 +63,7 @@ function rejectedUploadError(file: File, status: number, responseText: string) {
   if (detail && typeof detail === 'object') {
     const { message, error_code: code } = detail as { message?: unknown; error_code?: unknown }
     const text = typeof message === 'string' ? message : 'Upload failed'
-    const knownCode = typeof code === 'string' ? uploadErrorCodes[code] : undefined
+    const knownCode = typeof code === 'string' ? uploadErrorCodes.get(code) : undefined
     return attachmentUploadError(
       file.name,
       text,
