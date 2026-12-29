@@ -87,6 +87,9 @@ export interface WorkbenchSelectionOptions {
   navigate?: boolean
 }
 
+// A sidebar can belong to a different tab from the composer it opens.
+export type ProjectInventory = Pick<WorkbenchState, 'projects' | 'runtimeWork'>
+
 export type ArchiveRuntimeTaskOptions = {
   force?: boolean
 }
@@ -410,7 +413,7 @@ export interface WorkbenchContextValue {
     options?: { allowLocalSkills?: boolean; initialText?: string }
   ) => Promise<boolean>
   startStandaloneChat: (deviceId?: string) => void
-  startNewProjectChat: (projectId: number) => void
+  startNewProjectChat: (projectId: number, inventory?: ProjectInventory) => void
   openRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
   cancelRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
   forceStartRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>

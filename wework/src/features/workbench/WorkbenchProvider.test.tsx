@@ -15,7 +15,11 @@ import {
   singleTaskWork,
 } from './runtimeWork.fixtures'
 import { useScopedDraft, type ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
-import { WorkbenchOwnerLeaseContext } from './workbenchContexts'
+import {
+  ActiveTaskNavigationContext,
+  type TaskNavigation,
+  WorkbenchOwnerLeaseContext,
+} from './workbenchContexts'
 import { WorkspaceTabSurface } from '@/AppWorkspaceRoutes'
 import { renderRuntimeTaskLifecycle } from './runtimeTaskLifecycle/RuntimeTaskLifecycleStreamCoordinator.fixtures'
 import { listWegentInstalledConnectorApps } from '@/api/cloud/connectorApps'
@@ -7240,6 +7244,33 @@ describe('WorkbenchProvider runtime tasks', () => {
     await waitFor(() =>
       expect(screen.getByTestId('current-project-name')).toHaveTextContent('Wegent')
     )
+  })
+
+  test('keeps the project chosen in another sidebar while the task tab loads its inventory', async () => {
+    const pending = deferred<RuntimeWorkListResponse>()
+    const api = createRuntimeWorkApiMock({ listRuntimeWork: vi.fn(() => pending.promise) })
+    const destination = createRef<TaskNavigation>()
+    const runtimeWork = createRuntimeWork() as RuntimeWorkListResponse
+    render(
+      <CloudConnectionContext.Provider value={disconnectedCloud()}>
+        <ActiveTaskNavigationContext value={destination}>
+          <WorkbenchProvider
+            taskRouteActive
+            user={{ id: 1, user_name: 'alice', email: 'a@b.c' }}
+            services={runtimeServices(api)}
+          >
+            <WorkbenchProbeSessionProvider>
+              <ProjectSendProbe />
+            </WorkbenchProbeSessionProvider>
+          </WorkbenchProvider>
+        </ActiveTaskNavigationContext>
+      </CloudConnectionContext.Provider>
+    )
+
+    act(() => destination.current!.startNewProjectChat(7, { projects: [], runtimeWork }))
+    expect(screen.getByTestId('current-project-name')).toHaveTextContent('Wegent')
+    await act(async () => pending.resolve(runtimeWork))
+    expect(screen.getByTestId('current-project-name')).toHaveTextContent('Wegent')
   })
 
   test('starts a new task in the project of the last opened task', async () => {

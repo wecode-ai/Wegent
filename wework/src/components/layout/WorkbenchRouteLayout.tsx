@@ -7,6 +7,12 @@ import { WorkbenchSearchDialog } from '@/components/layout/WorkbenchSearchDialog
 import { ConnectionsSettingsPage } from '@/components/settings/ConnectionsSettingsPage'
 import { MobileSettingsPage } from '@/components/settings/MobileSettingsPage'
 import { useAuth } from '@/features/auth/useAuth'
+import { openPrimaryWorkspaceView } from '@/features/workspace-tabs/workspaceDisplayTabs'
+import { useWorkspaceTabsReader } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import {
+  ActiveTaskNavigationContext,
+  type TaskNavigation,
+} from '@/features/workbench/workbenchContexts'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import { Menu } from 'lucide-react'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
@@ -15,22 +21,13 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { useState, type ComponentProps, type ReactNode } from 'react'
+import { useContext, useState, type ComponentProps, type ReactNode } from 'react'
 
-export function WorkbenchRouteLayout({
-  activeItem,
-  mobileMenuTestId = 'open-mobile-drawer-button',
-  showSidebarToggle = true,
-  children,
-  onOpenStandIn,
-  onOpenSettings,
-  projectActions,
-  onOpenRuntimeTask,
-}: {
-  activeItem: ComponentProps<typeof MobileDrawer>['activeItem']
+interface WorkbenchRouteLayoutProps {
+  activeItem?: ComponentProps<typeof MobileDrawer>['activeItem']
   mobileMenuTestId?: string
   showSidebarToggle?: boolean
-  children:
+  children?:
     | ReactNode
     | ((chrome: { sidebarCollapsed: boolean; topBarLeftActions?: ReactNode }) => ReactNode)
   onOpenStandIn?(): void
@@ -40,26 +37,67 @@ export function WorkbenchRouteLayout({
     'onCreatePermanentWorktree' | 'onSetRuntimeProjectPinned' | 'onSetRuntimeProjectAppearance'
   >
   onOpenRuntimeTask(address: RuntimeTaskAddress): Promise<void>
-}) {
+}
+
+export function WorkbenchRouteLayout(props: WorkbenchRouteLayoutProps) {
+  const sidebar = useDesktopSidebarCollapsed()
+  return <RouteLayout {...props} {...sidebar} />
+}
+
+export function WorkspaceAppSidebarContent({ onCollapse }: { onCollapse: () => void }) {
+  const readTabs = useWorkspaceTabsReader()
+  const navigation = useContext(ActiveTaskNavigationContext)
+  const openTask = () => {
+    if (!readTabs || !navigation) throw new Error('Missing workspace navigation')
+    openPrimaryWorkspaceView(readTabs(), 'task')
+    if (!navigation.current) throw new Error('Task view did not mount')
+    return navigation.current
+  }
+  return (
+    <RouteLayout
+      sidebarCollapsed={false}
+      setSidebarCollapsed={onCollapse}
+      onResizeCollapse={onCollapse}
+      openTask={openTask}
+      onOpenSettings={options =>
+        navigateTo(options?.settingsPage ? `/settings/${options.settingsPage}` : '/settings')
+      }
+      onOpenRuntimeTask={address => openTask().openRuntimeTask(address)}
+    />
+  )
+}
+
+function RouteLayout({
+  activeItem,
+  mobileMenuTestId = 'open-mobile-drawer-button',
+  showSidebarToggle = true,
+  children,
+  onOpenStandIn,
+  onOpenSettings,
+  projectActions,
+  onOpenRuntimeTask,
+  sidebarCollapsed,
+  setSidebarCollapsed,
+  onResizeCollapse,
+  openTask,
+}: WorkbenchRouteLayoutProps &
+  ReturnType<typeof useDesktopSidebarCollapsed> & {
+    onResizeCollapse?(): void
+    openTask?(): TaskNavigation
+  }) {
   const { t } = useTranslation('common')
   const { logout } = useAuth()
   const isMobile = useIsMobile()
   const isDesktop = isElectronRuntime()
-  const { sidebarCollapsed, setSidebarCollapsed } = useDesktopSidebarCollapsed()
+  const workbench = useWorkbench()
   const {
     state,
     cloudWorkStatus,
-    selectProject,
-    startNewChat,
-    startStandaloneChat,
-    startNewProjectChat,
     renameRuntimeTask,
     archiveRuntimeTask,
     archiveProjectConversations,
     archiveProjectsConversations,
     archiveChatConversations,
-    selectStandaloneDevice,
-    openStandaloneWorkspace,
     refreshDevices,
     createProject,
     createGitWorkspaceProject,
@@ -76,22 +114,22 @@ export function WorkbenchRouteLayout({
     listDeviceDirectories,
     createDeviceDirectory,
     cloneGitRepository,
-  } = useWorkbench()
+  } = workbench
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
+  const enterTask =
+    openTask ??
+    (() => {
+      navigateTo('/')
+      return workbench
+    })
   const handleSelectProject = (projectId: number) => {
     navigateTo('/')
-    selectProject(projectId)
+    workbench.selectProject(projectId)
   }
-  const handleNewChat = () => {
-    navigateTo('/')
-    startNewChat()
-  }
-  const handleStandaloneChat = (deviceId?: string) => {
-    navigateTo('/')
-    startStandaloneChat(deviceId)
-  }
+  const handleNewChat = () => enterTask().startNewChat()
+  const handleStandaloneChat = (deviceId?: string) => enterTask().startStandaloneChat(deviceId)
 
   const openSettings: ComponentProps<typeof DesktopSidebar>['onOpenSettings'] =
     onOpenSettings ??
@@ -122,8 +160,9 @@ export function WorkbenchRouteLayout({
           preferredDeviceId={
             state.standaloneDeviceId ?? state.user?.preferences?.default_execution_target
           }
-          activeItem={activeItem}
+          activeItem={activeItem ?? 'app'}
           collapsed={sidebarCollapsed}
+          onResizeCollapse={onResizeCollapse}
           onToggleSidebar={
             showSidebarToggle ? () => setSidebarCollapsed(!sidebarCollapsed) : undefined
           }
@@ -131,19 +170,19 @@ export function WorkbenchRouteLayout({
           onOpenStandIn={onOpenStandIn}
           onStartStandaloneChat={handleStandaloneChat}
           onOpenSearch={() => setSearchOpen(true)}
-          onSelectProject={handleSelectProject}
-          onStartNewProjectChat={projectId => {
-            navigateTo('/')
-            startNewProjectChat(projectId)
-          }}
+          onStartNewProjectChat={projectId => enterTask().startNewProjectChat(projectId, state)}
           onOpenRuntimeTask={onOpenRuntimeTask}
           onRenameRuntimeTask={renameRuntimeTask}
           onArchiveRuntimeTask={archiveRuntimeTask}
           onArchiveProjectConversations={archiveProjectConversations}
           onArchiveProjectsConversations={archiveProjectsConversations}
           onArchiveChatConversations={archiveChatConversations}
-          onOpenStandaloneWorkspace={openStandaloneWorkspace}
-          onSelectStandaloneDevice={selectStandaloneDevice}
+          onOpenStandaloneWorkspace={(...args) =>
+            (openTask?.() ?? workbench).openStandaloneWorkspace(...args)
+          }
+          onSelectStandaloneDevice={deviceId =>
+            (openTask?.() ?? workbench).selectStandaloneDevice(deviceId)
+          }
           onRefreshDevices={refreshDevices}
           onUpdateProjectName={updateProjectName}
           onRemoveProject={removeProject}
@@ -199,27 +238,29 @@ export function WorkbenchRouteLayout({
         </>
       )}
 
-      <div className="relative flex min-w-0 flex-1 overflow-hidden">
-        {showSidebarToggle && !isMobile && isDesktop && (
-          <DesktopCollapsedSidebarToggle
-            collapsed={sidebarCollapsed}
-            onToggle={() => setSidebarCollapsed(false)}
-          />
-        )}
-        {typeof children === 'function'
-          ? children({
-              sidebarCollapsed: sidebarCollapsed && !isMobile,
-              topBarLeftActions:
-                !isMobile && !isDesktop ? (
-                  <DesktopWindowControls
-                    sidebarCollapsed={sidebarCollapsed}
-                    onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)}
-                    onNewChat={sidebarCollapsed ? handleNewChat : undefined}
-                  />
-                ) : undefined,
-            })
-          : children}
-      </div>
+      {children != null && (
+        <div className="relative flex min-w-0 flex-1 overflow-hidden">
+          {showSidebarToggle && !isMobile && isDesktop && (
+            <DesktopCollapsedSidebarToggle
+              collapsed={sidebarCollapsed}
+              onToggle={() => setSidebarCollapsed(false)}
+            />
+          )}
+          {typeof children === 'function'
+            ? children({
+                sidebarCollapsed: sidebarCollapsed && !isMobile,
+                topBarLeftActions:
+                  !isMobile && !isDesktop ? (
+                    <DesktopWindowControls
+                      sidebarCollapsed={sidebarCollapsed}
+                      onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)}
+                      onNewChat={sidebarCollapsed ? handleNewChat : undefined}
+                    />
+                  ) : undefined,
+              })
+            : children}
+        </div>
+      )}
       <WorkbenchSearchDialog
         open={searchOpen}
         onClose={() => setSearchOpen(false)}

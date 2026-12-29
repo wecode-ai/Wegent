@@ -91,6 +91,8 @@ On macOS, after switching to another app, clicking the Wework icon in the Dock r
 
 In a separate window, right-click a tab and choose **Move to main window** to return it with its current page and unsent draft. Fixed tabs remain fixed and restore in the main window after restarting. Moving the last tab closes the separate window; a window with other tabs stays open. If the main window cannot accept the tab, it remains in the separate window.
 
+New Smart app tabs in the main window start with the sidebar collapsed. Click **Expand sidebar** in the upper left to see tasks on the left and the app on the right. Each open app tab remembers this choice when you switch tabs. The main workspace keeps its own sidebar setting.
+
 The Task page and auxiliary product pages such as Plugins and Cloud Work share the same full-bleed desktop content container below the title bar. Switching pages within a tab therefore keeps the left sidebar's position and chrome stable instead of shifting with the page type. Pages may still render their own internal chrome inside this container.
 
 If a cloud address is configured, select **Sign in to Wegent** at the bottom of the left sidebar to open the authorization dialog. The adjacent gear opens the account menu for settings, updates, and usage. After signing in, select your account name to open the menu.

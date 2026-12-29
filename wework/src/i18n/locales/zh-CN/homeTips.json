@@ -1316,6 +1316,11 @@
       "id": "openPendingPreview",
       "module": "workbench",
       "text": "点侧栏「待处理」查看等你回答的问题和项目事项。点左上角侧栏开关旁的待办摘要，能直接打开对应的会话或事项。"
+    },
+    {
+      "id": "expandSmartAppSidebar",
+      "module": "workbench",
+      "text": "智能工作台默认收起左侧栏。点左上角的侧栏开关，就能在左边查看任务，工作台会自动缩到右边。"
     }
   ]
 }

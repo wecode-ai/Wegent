@@ -37,3 +37,5 @@ function workspaceView<P extends object>(
 export const PersonalStandInWorkspace = workspaceView(workspaceViewModules.assistant)
 export const WeworkCollaborationPlatform = workspaceView(workspaceViewModules.board)
 export const RuntimeInteractionsPage = workspaceView(workspaceViewModules.pending)
+
+export const WorkspaceAppSidebarContent = workspaceView(workspaceViewModules.appSidebar)

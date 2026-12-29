@@ -1316,6 +1316,11 @@
       "id": "openPendingPreview",
       "module": "workbench",
       "text": "Select Pending in the sidebar to see questions and issues waiting for you. Click the preview beside the sidebar toggle to open the conversation or issue."
+    },
+    {
+      "id": "expandSmartAppSidebar",
+      "module": "workbench",
+      "text": "Smart apps open with the sidebar collapsed. Click the toggle in the upper left to see your tasks on the left and the app on the right."
     }
   ]
 }

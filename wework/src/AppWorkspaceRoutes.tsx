@@ -9,7 +9,17 @@ import { createWorkspaceTabSurfaceBinding } from '@/features/workspace-tabs/work
 import { isPopoutWindowRuntime } from './appWindowIdentity'
 
 import { LOCAL_USER } from '@/api/local/localSession'
-import { RuntimeInteractionsPage } from '@/features/workspace-tabs/WorkspaceViews'
+import {
+  RuntimeInteractionsPage,
+  WorkspaceAppSidebarContent,
+} from '@/features/workspace-tabs/WorkspaceViews'
+import { useSidebarWidth } from '@/components/layout/useResizableSidebar'
+import {
+  usePortalTargetRef,
+  useWorkspaceTabPortalTargetId,
+} from '@/components/topnav/workspaceTabPortalOwnership'
+import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
+import { useDesktopSidebarToggleRequest } from '@/components/layout/useDesktopSidebarCollapsed'
 import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
 import { useAvailableDshRoutes } from '@/features/dsh-runtime/useAvailableDshRoutes'
 import {
@@ -19,6 +29,7 @@ import {
   useCallback,
   memo,
   useMemo,
+  useRef,
   useState,
   useContext,
   useSyncExternalStore,
@@ -27,6 +38,10 @@ import { IssueDetailDraftProvider } from '@wegent/collaboration'
 import { PlugZap } from 'lucide-react'
 import { useAuth } from '@/features/auth/useAuth'
 import { WorkbenchProvider } from '@/features/workbench/WorkbenchProvider'
+import {
+  ActiveTaskNavigationContext,
+  type TaskNavigation,
+} from '@/features/workbench/workbenchContexts'
 import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
 import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -92,7 +107,13 @@ function workspaceTabIframe(
   tab: WorkspaceTab,
   wegentUrl: string | null | undefined,
   harnessApp: HarnessAppInstallation | null
-): { appKey: string; embeddedBrowserLabel?: string; src: string; title: string } | null {
+): {
+  appKey: string
+  embeddedBrowserLabel?: string
+  embeddedWorkbench?: boolean
+  src: string
+  title: string
+} | null {
   const tabUrl = new URL(tab.contentRoute, window.location.origin)
   const tabPath = stripAppBasePath(tabUrl.pathname)
   const appId = tabPath.match(/^\/app\/([^/]+)/)?.[1]
@@ -104,12 +125,14 @@ function workspaceTabIframe(
     const cloudPath = requestedCloudPath || app.cloudPath || ''
     const destination = `${cloudPath}${tabUrl.search}`
     let src = app.urlSource === 'cloud-web' ? resolveCloudAppUrl(wegentUrl, destination) : app.url
-    if (src && app.id === 'wegent') {
+    if (src && app.embeddedWorkbench) {
       const embedded = new URL(src)
       embedded.searchParams.set(WEWORK_EMBEDDED_PARAM, '1')
       src = embedded.toString()
     }
-    return src ? { appKey: app.id, src, title: app.label } : null
+    return src
+      ? { appKey: app.id, embeddedWorkbench: app.embeddedWorkbench, src, title: app.label }
+      : null
   }
   return harnessApp?.webUrl
     ? {
@@ -194,6 +217,7 @@ function WorkspacePanel({
   active,
   backdrop = false,
   keepAlive = false,
+  appLayout = false,
   panelRef,
   children,
 }: {
@@ -201,6 +225,7 @@ function WorkspacePanel({
   active: boolean
   backdrop?: boolean
   keepAlive?: boolean
+  appLayout?: boolean
   panelRef?: Ref<HTMLDivElement>
   children: ReactNode
 }) {
@@ -211,6 +236,7 @@ function WorkspacePanel({
       className={cn(
         'h-full min-h-0 min-w-0 overflow-hidden',
         backdrop ? 'pointer-events-none absolute inset-0 isolate' : 'relative',
+        appLayout && 'flex',
         !active && !backdrop && 'hidden',
         active && tab.contentRoute.startsWith(INTERACTIONS_PATH) && 'z-10'
       )}
@@ -224,6 +250,41 @@ function WorkspacePanel({
       aria-hidden={!active}
     >
       <Activity mode={active || keepAlive ? 'visible' : 'hidden'}>{children}</Activity>
+    </div>
+  )
+}
+
+// Reserve the same width as the title bar while loading the task list on first expansion.
+function AppSidebarPanel({ children }: { children: ReactNode }) {
+  const width = useSidebarWidth()
+  return (
+    <div
+      className="h-full shrink-0 bg-[rgb(var(--color-sidebar))] max-md:max-w-[calc(100dvw-3rem)]"
+      style={{ width }}
+    >
+      {children}
+    </div>
+  )
+}
+
+function WorkspaceAppContent({
+  collapsed,
+  hidden = false,
+  children,
+}: {
+  collapsed: boolean
+  hidden?: boolean
+  children: ReactNode
+}) {
+  const collapsedRef = usePortalTargetRef(
+    useWorkspaceTabPortalTargetId('collapsed-workspace-sidebar')
+  )
+  return (
+    <div
+      ref={collapsed && !hidden ? collapsedRef : undefined}
+      className={cn('relative h-full min-w-0 flex-1 overflow-hidden', hidden && 'hidden')}
+    >
+      {children}
     </div>
   )
 }
@@ -279,6 +340,17 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   const auxiliaryActive = Boolean(auxiliaryRoute || surfaceDshApp) || dshWorkspaceTabActive
   const harnessAppLaunchActive = Boolean(harnessAppLaunch)
   const harnessAppRouteActive = smartAppsEnabled && Boolean(harnessAppInstallationId)
+  const embeddedApp = Boolean(iframe || harnessAppRouteActive || harnessAppLaunchActive)
+  // Pages with their own workbench already provide navigation.
+  const appLayout =
+    useUnifiedWorkspace() &&
+    ((embeddedApp && !iframe?.embeddedWorkbench) || Boolean(surfaceDshApp) || dshWorkspaceTabActive)
+  // Each app tab starts closed. Retain the task inventory after the first explicit expansion.
+  const [appSidebarExpanded, setAppSidebarExpanded] = useState<boolean>()
+  const appSidebarMounted = appLayout && appSidebarExpanded !== undefined
+  const appSidebarVisible = appLayout && active && appSidebarExpanded === true
+  const appSidebarCollapsed = appLayout && active && !appSidebarExpanded
+  useDesktopSidebarToggleRequest(() => setAppSidebarExpanded(open => !open), active && appLayout)
   const nativeWorkbenchActive =
     nativeWorkbenchRoute && !iframe && !auxiliaryActive && !harnessAppLaunchActive
   // Only the destination composer can own both the draft and its in-memory trial guide.
@@ -315,7 +387,10 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   }
 
   const renderedIframe = iframe ?? surfaceHistory.iframe
-  const renderProvider = projectRequested || nextSurfaceHistory.hasMountedProvider
+  // A sidebar alone needs the task list, but does not own remote project synchronization.
+  const workbenchRequested = projectRequested || nextSurfaceHistory.hasMountedProvider
+  const providerActive = workbenchRequested || appSidebarVisible
+  const renderProvider = providerActive || appSidebarMounted
   const renderWorkbench = surfaceHistory.hasMountedWorkbench || nativeWorkbenchActive
   // Fixed native tabs behave like desktop tabs: mount once, preserve their
   // effects and in-memory UI state, and remove them from layout and paint while inactive.
@@ -370,6 +445,13 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
 
   const workbenchContent = (
     <>
+      {appSidebarMounted && (
+        <Activity mode={appSidebarVisible ? 'visible' : 'hidden'}>
+          <AppSidebarPanel>
+            <WorkspaceAppSidebarContent onCollapse={() => setAppSidebarExpanded(false)} />
+          </AppSidebarPanel>
+        </Activity>
+      )}
       {renderWorkbench ? (
         <div
           data-testid="desktop-workbench-surface"
@@ -392,9 +474,13 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
           />
         </div>
       ) : null}
-      {surfaceDshApp ? <DshAppSurface active={active} app={surfaceDshApp} tab={tab} /> : null}
-      {dshWorkspaceTabActive ? (
-        <DshWorkspaceTabSurface active={active} path={tabPath} tab={tab} />
+      {surfaceDshApp || dshWorkspaceTabActive ? (
+        <WorkspaceAppContent collapsed={appSidebarCollapsed}>
+          {surfaceDshApp ? <DshAppSurface active={active} app={surfaceDshApp} tab={tab} /> : null}
+          {dshWorkspaceTabActive ? (
+            <DshWorkspaceTabSurface active={active} path={tabPath} tab={tab} />
+          ) : null}
+        </WorkspaceAppContent>
       ) : null}
       {unavailableRouteActive ? <UnavailableWorkspaceRoute path={tabPath} /> : null}
     </>
@@ -406,69 +492,77 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
         active={active}
         backdrop={backdrop && nativeWorkbenchActive}
         keepAlive={keepSurfaceActive}
+        appLayout={appLayout}
         panelRef={bindSurface}
       >
-        {renderProvider ? (
-          <WorkbenchProvider
-            lifecycleStore={lifecycleStore}
-            appshotReceiver={
-              active && onOpenWeworkForAppshot
-                ? { onOpenWework: onOpenWeworkForAppshot }
-                : undefined
-            }
-            taskRouteActive={taskRouteActive}
-            services={services}
-            user={user}
-            onStartupReadyChange={active && !iframe ? onWorkbenchStartupReadyChange : undefined}
-            harnessAppLaunch={
-              harnessAppInstallationId && smartAppsEnabled
-                ? {
-                    installationId: harnessAppInstallationId,
-                  }
-                : undefined
-            }
-            workspaceTabId={tab.id}
-            composerAppsSourceActive={active && !iframe}
-            debugSnapshotEnabled={active && nativeWorkbenchActive}
-            consumePluginTrials={taskRouteActive}
-            temporaryProjectSession={!nextSurfaceHistory.hasMountedProvider}
-            loadTaskComposerCatalogs={nextSurfaceHistory.hasMountedProvider}
-            publishDebugSnapshots={active && !iframe}
-            syncCoreDshModels={
-              tab.fixed &&
-              tab.kind === 'task' &&
-              isElectronRuntime() &&
-              getDesktopWindowLabel() === 'main'
-            }
-            syncRemoteProjects={active}
-            syncRuntimeTaskLifecycle={active}
-          >
-            {workbenchContent}
-          </WorkbenchProvider>
-        ) : null}
-        {harnessAppInstallationId && (harnessAppLaunch || (harnessAppRouteActive && !iframe)) ? (
-          <HarnessAppLaunchSurface
-            installationId={harnessAppInstallationId}
-            title={tab.title}
-            launch={harnessAppLaunch}
-          />
-        ) : null}
-        {renderedIframe ? (
-          <div
-            className={cn('absolute inset-0', (!iframe || harnessAppLaunchActive) && 'hidden')}
-            aria-hidden={!iframe || harnessAppLaunchActive}
-          >
-            <AppIframe
-              active={active && Boolean(iframe) && !harnessAppLaunchActive}
-              appKey={renderedIframe.appKey}
-              edgeToEdge={Boolean(harnessAppInstallationId) || renderedIframe.appKey === 'wegent'}
-              embeddedBrowserLabel={renderedIframe.embeddedBrowserLabel}
-              src={renderedIframe.src}
-              title={renderedIframe.title}
-              waitForContent={Boolean(harnessAppInstallationId)}
+        {renderProvider && (
+          <Activity mode={providerActive ? 'visible' : 'hidden'}>
+            <WorkbenchProvider
+              lifecycleStore={lifecycleStore}
+              appshotReceiver={
+                active && onOpenWeworkForAppshot
+                  ? { onOpenWework: onOpenWeworkForAppshot }
+                  : undefined
+              }
+              taskRouteActive={taskRouteActive}
+              services={services}
+              user={user}
+              onStartupReadyChange={active && !iframe ? onWorkbenchStartupReadyChange : undefined}
+              harnessAppLaunch={
+                harnessAppInstallationId && smartAppsEnabled
+                  ? {
+                      installationId: harnessAppInstallationId,
+                    }
+                  : undefined
+              }
               workspaceTabId={tab.id}
-            />
-          </div>
+              composerAppsSourceActive={active && !iframe}
+              debugSnapshotEnabled={active && nativeWorkbenchActive}
+              consumePluginTrials={taskRouteActive}
+              temporaryProjectSession={!nextSurfaceHistory.hasMountedProvider && !appSidebarMounted}
+              loadTaskComposerCatalogs={nextSurfaceHistory.hasMountedProvider}
+              publishDebugSnapshots={active && !iframe}
+              syncCoreDshModels={
+                tab.fixed &&
+                tab.kind === 'task' &&
+                isElectronRuntime() &&
+                getDesktopWindowLabel() === 'main'
+              }
+              syncRemoteProjects={active && workbenchRequested}
+              syncRuntimeTaskLifecycle={active}
+            >
+              {workbenchContent}
+            </WorkbenchProvider>
+          </Activity>
+        )}
+        {renderedIframe || embeddedApp ? (
+          <WorkspaceAppContent collapsed={appSidebarCollapsed} hidden={!embeddedApp}>
+            {harnessAppInstallationId &&
+            (harnessAppLaunch || (harnessAppRouteActive && !iframe)) ? (
+              <HarnessAppLaunchSurface
+                installationId={harnessAppInstallationId}
+                title={tab.title}
+                launch={harnessAppLaunch}
+              />
+            ) : null}
+            {renderedIframe ? (
+              <div
+                className={cn('absolute inset-0', (!iframe || harnessAppLaunchActive) && 'hidden')}
+                aria-hidden={!iframe || harnessAppLaunchActive}
+              >
+                <AppIframe
+                  active={active && Boolean(iframe) && !harnessAppLaunchActive}
+                  appKey={renderedIframe.appKey}
+                  edgeToEdge={Boolean(harnessAppInstallationId || renderedIframe.embeddedWorkbench)}
+                  embeddedBrowserLabel={renderedIframe.embeddedBrowserLabel}
+                  src={renderedIframe.src}
+                  title={renderedIframe.title}
+                  waitForContent={Boolean(harnessAppInstallationId)}
+                  workspaceTabId={tab.id}
+                />
+              </div>
+            ) : null}
+          </WorkspaceAppContent>
         ) : null}
       </WorkspacePanel>
     </WorkspaceTabPortalOwner>
@@ -490,9 +584,10 @@ function WorkspaceDirectory({
   children: ReactNode
 }) {
   const directory = useWindowStandInDirectory(lifecycleStore.messageReceipts, userId, services)
+  const navigation = useRef<TaskNavigation>(null)
   return (
     <StandInDirectoryContext.Provider value={directory}>
-      {children}
+      <ActiveTaskNavigationContext value={navigation}>{children}</ActiveTaskNavigationContext>
     </StandInDirectoryContext.Provider>
   )
 }

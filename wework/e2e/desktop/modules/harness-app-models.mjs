@@ -9,6 +9,7 @@ import {
   setExperimentalFeatures,
 } from './harness-app-fixture.mjs'
 import { LOCAL_MODEL_CASES } from './shared.mjs'
+import { verifySplitFrame, waitForElementWidth } from './layout-metrics.mjs'
 import { runtimeTransportGates } from './runtime-transport-gates.mjs'
 import { fetchLocalRuntime } from './runtime-request.mjs'
 import {
@@ -70,6 +71,7 @@ export async function verifyHarnessAppModels(
   assert.ok(ownedTabId, 'The owned Smart apps page did not own a workspace tab')
   const gates = runtimeTransportGates(control)
   await startWithCatalogRefresh(control, { gates, ownedTabId, uiTimeoutMs, resultDir })
+  await verifySmartAppSidebar(control)
   await captureScreenshot(control, 'harness-apps-12-multi-model-started.png', 'body')
 
   const installation = await waitForRunningInstallation(
@@ -280,6 +282,58 @@ async function startWithCatalogRefresh(control, { gates, ownedTabId, uiTimeoutMs
     await gates.save(resultDir, 'harness-model-catalog-refresh.json', [id, webviewId])
     await gates.reset()
   }
+}
+
+async function verifySmartAppSidebar(control) {
+  const panel = '[data-workspace-tab-content][aria-hidden="false"]'
+  const toggle = '[data-testid="workspace-rail-header"] [data-sidebar-toggle]'
+  const guest = `[data-wework-browser-webview="smart-app:${INSTALLED_APP_ID}"]:not([aria-hidden="true"])`
+  const [bounds] = JSON.parse(await control.command('getElementMetrics', panel))
+  const fullWidth = width => Math.abs(width - bounds.width) <= 1
+  await control.command('waitFor', `${toggle}[aria-expanded="false"]`)
+  await waitForElementWidth(
+    control,
+    guest,
+    fullWidth,
+    'Smart app with the sidebar initially closed'
+  )
+
+  await control.command('click', toggle)
+  await control.command('waitFor', `${panel} [data-testid="desktop-view-navigation"]`, {
+    visible: true,
+  })
+  const [sidebar] = JSON.parse(
+    await control.command('getElementMetrics', `${panel} [data-testid="desktop-sidebar"]`)
+  )
+  const app = await waitForElementWidth(
+    control,
+    guest,
+    width => Math.abs(width + sidebar.width - bounds.width) <= 1,
+    'Smart app resized beside the open sidebar'
+  )
+  assert.ok(Math.abs(app.left - sidebar.right) <= 1, 'The Smart app must start at the sidebar edge')
+  await verifySplitFrame(control, guest)
+
+  const appTabId = await harnessAppTabId(control, INSTALLED_APP_ID)
+  await control.command('click', `${panel} [data-testid="new-chat-button"]`)
+  await control.command(
+    'waitFor',
+    `${panel} [data-testid="desktop-workbench-surface"][aria-hidden="false"]`,
+    {
+      visible: true,
+    }
+  )
+  await control.command('click', `[data-testid="workspace-tab-select-${appTabId}"]`)
+  await control.command('waitFor', `${toggle}[aria-expanded="true"]`)
+  await waitForElementWidth(
+    control,
+    guest,
+    width => Math.abs(width - app.width) <= 1,
+    'Smart app with its sidebar still open after starting a task'
+  )
+  await control.command('toggleSidebar', 'body')
+  await control.command('waitFor', `${toggle}[aria-expanded="false"]`)
+  await waitForElementWidth(control, guest, fullWidth, 'Smart app after collapsing the sidebar')
 }
 
 async function verifySmartAppLoadingHandoff(
