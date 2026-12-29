@@ -191,9 +191,8 @@ export function RuntimeInteractionsPage({
   const { t } = useTranslation('common')
   const { originId, returnName, returnToWork, focusedWindow } = usePendingReturn(active)
   const discussion = useQuestionDiscussion()
-  const desktop = useIsDesktop()
+  const twoPanes = useIsDesktop()
   const unified = useUnifiedWorkspace() && !focusedWindow
-  const twoPanes = unified || desktop
   const headerTarget = usePortalTarget(unified ? WORKBENCH_MAIN_HEADER_PORTAL_ID : null, false)
   const owner = useId()
   const list = useRef<HTMLElement>(null)
@@ -564,7 +563,7 @@ export function RuntimeInteractionsPage({
                 </div>
               )
             })}
-            {!rows.length && (!unified || listLoading || selected) && (
+            {!rows.length && (!twoPanes || !unified || listLoading || selected) && (
               <p
                 data-testid={listLoading ? 'interactions-loading' : 'interactions-empty'}
                 className="px-3 py-8 text-sm text-text-secondary"
@@ -820,7 +819,9 @@ export function RuntimeInteractionsPage({
             </div>
           ) : (
             <div
-              data-testid={unified && !listLoading && !selected ? 'interactions-empty' : undefined}
+              data-testid={
+                twoPanes && unified && !listLoading && !selected ? 'interactions-empty' : undefined
+              }
               className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-text-secondary"
             >
               {!selected &&

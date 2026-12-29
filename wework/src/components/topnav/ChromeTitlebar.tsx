@@ -335,7 +335,7 @@ function WorkspaceTitle({ multiple }: { multiple: boolean }) {
         )}
       />
       {!multiple && (
-        <div className="electron-titlebar-drag-region hidden min-w-0 flex-1 items-center self-stretch px-3 text-base font-medium peer-empty:flex">
+        <div className="electron-titlebar-drag-region hidden min-w-0 flex-1 items-center self-stretch px-1 text-base font-medium peer-empty:flex sm:px-3">
           <span className="truncate">
             {activeTab.contentRoute.split('?')[0] === '/stand-in'
               ? t('workbench.assistant_view')

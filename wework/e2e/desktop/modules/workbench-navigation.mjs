@@ -24,8 +24,8 @@ export async function verifyTaskNavigation(control, timeoutMs) {
     'wework-notifications-button',
     'new-chat-button',
     'workspace-tab-select-fixed-task',
-    'workspace-tab-select-fixed-board',
     'personal-stand-in-button',
+    'workspace-tab-select-fixed-board',
     'workspace-tab-select-pending-interactions',
   ]
   const selector = ids.map(id => `[data-testid="${id}"]`).join(', ')

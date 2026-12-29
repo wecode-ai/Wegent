@@ -1,3 +1,4 @@
+import { verifySplitFrame } from '../modules/layout-metrics.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import assert from 'node:assert/strict'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
@@ -91,10 +92,7 @@ async function verifyInputLayout(control, page) {
     )
   }
   await control.command('waitFor', handle, { visible: true, timeoutMs: 3000 })
-  assert.equal(
-    await control.command('getComputedStyleValue', frame, { value: 'border-top-left-radius' }),
-    '16px'
-  )
+  await verifySplitFrame(control, frame)
   assert.equal(await control.command('getAttribute', handle, { value: 'role' }), 'separator')
   assert.equal(
     Number(

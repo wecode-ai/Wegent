@@ -126,7 +126,7 @@ export function DesktopViewNavigation({ view, action, headerActions, assistantBa
           render={<div />}
           data-testid="desktop-views"
           aria-label={t('workbench.workspace_tabs')}
-          className="grid grid-cols-[repeat(3,minmax(0,1fr))_minmax(min-content,1.5fr)] items-center gap-0"
+          className="grid grid-cols-[repeat(2,minmax(0,1fr))_minmax(min-content,1.2fr)_minmax(min-content,1.5fr)] items-center gap-0"
         >
           {destinations.map(({ value, label, id }) => (
             <TabsTab

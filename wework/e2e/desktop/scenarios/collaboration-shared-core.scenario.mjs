@@ -1,3 +1,4 @@
+import { verifySplitFrame } from '../modules/layout-metrics.mjs'
 import { showAllCollaborationIssues } from '../modules/collaboration-board-flows.mjs'
 import {
   clickControlWithMouse,
@@ -224,7 +225,7 @@ async function verifySharedDesktopLayout(control) {
   await control.command('nativePress', boardHandle, { key: 'ArrowLeft' })
   await waitForWidth(boardSidebar, boardWidth)
   await verifyBoardAlignment()
-  assert.equal(await style(frame, 'border-top-left-radius'), '16px')
+  await verifySplitFrame(control, frame)
   assert.equal(
     await style(
       `${boardSidebar} [data-testid="collaboration-platform-sidebar"]`,
@@ -238,7 +239,7 @@ async function verifySharedDesktopLayout(control) {
   await control.command('waitFor', taskSidebar, { visible: true, timeoutMs: 3000 })
   await waitForWidth(taskSidebar, boardWidth)
   await control.command('waitFor', frame, { visible: true, timeoutMs: 3000 })
-  assert.equal(await style(frame, 'border-top-left-radius'), '16px')
+  await verifySplitFrame(control, frame)
   assert.equal(await style(frame, 'box-shadow'), boardShadow)
   const maximum = Number(
     await control.command('getAttribute', taskHandle, { value: 'aria-valuemax' })
