@@ -2,6 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "support/codex_state.rs"]
+mod codex_state;
+use codex_state::{write_codex_state_db_thread, CodexStateDbThread};
+
 use std::{
     fs,
     io::Read,
@@ -16,7 +20,6 @@ use std::os::unix::fs::PermissionsExt;
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use flate2::read::GzDecoder;
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, MutexGuard};
 use wegent_executor::{
@@ -496,7 +499,7 @@ async fn app_runtime_persists_local_task_thread_mapping() {
     let legacy_state = fs::read(&legacy_path).unwrap();
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-store-sqlite");
-    write_default_codex_state_db_thread(&sqlite_home, false);
+    write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
     let fake_codex = write_fake_codex(&temp_path("wegent-app-runtime-store-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
@@ -606,7 +609,7 @@ async fn app_runtime_archives_and_unarchives_codex_threads_through_app_server() 
     let _codex_home = set_temp_codex_home("wegent-app-runtime-archive-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-archive-sqlite");
-    write_default_codex_state_db_thread(&sqlite_home, false);
+    write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
     let log_path = temp_path("wegent-app-runtime-archive-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(64);
@@ -1083,7 +1086,7 @@ async fn app_runtime_renames_codex_threads_through_app_server() {
     let _codex_home = set_temp_codex_home("wegent-app-runtime-rename-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-rename-sqlite");
-    write_default_codex_state_db_thread(&sqlite_home, false);
+    write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
     let log_path = temp_path("wegent-app-runtime-rename-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(64);
@@ -1161,7 +1164,7 @@ async fn app_runtime_searches_codex_titles_and_transcripts() {
     .unwrap();
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-search-sqlite");
-    write_default_codex_state_db_thread(&sqlite_home, false);
+    write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
     let fake_codex = write_fake_codex(&temp_path("wegent-app-runtime-search-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
@@ -1232,7 +1235,7 @@ async fn app_runtime_search_excludes_archived_threads_by_default() {
     let _codex_home = set_temp_codex_home("wegent-app-runtime-search-archive-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-search-archive-sqlite");
-    write_default_codex_state_db_thread(&sqlite_home, false);
+    write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
     let fake_codex = write_fake_codex(&temp_path("wegent-app-runtime-search-archive-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
@@ -1769,98 +1772,6 @@ fn temp_path(prefix: &str, extension: &str) -> PathBuf {
 
 fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
-}
-
-struct CodexStateDbThread<'a> {
-    id: &'a str,
-    cwd: &'a str,
-    title: &'a str,
-    preview: &'a str,
-    rollout_path: &'a str,
-    created_at_ms: i64,
-    updated_at_ms: i64,
-    archived: bool,
-}
-
-fn write_codex_state_db_thread(sqlite_home: &Path, thread: CodexStateDbThread<'_>) {
-    fs::create_dir_all(sqlite_home).unwrap();
-    let connection = Connection::open(sqlite_home.join("state_5.sqlite")).unwrap();
-    connection
-        .execute_batch(
-            r#"
-            CREATE TABLE IF NOT EXISTS threads (
-                id TEXT PRIMARY KEY,
-                rollout_path TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL,
-                source TEXT NOT NULL,
-                model_provider TEXT NOT NULL,
-                cwd TEXT NOT NULL,
-                title TEXT NOT NULL,
-                sandbox_policy TEXT NOT NULL DEFAULT '',
-                approval_mode TEXT NOT NULL DEFAULT '',
-                tokens_used INTEGER NOT NULL DEFAULT 0,
-                has_user_event INTEGER NOT NULL DEFAULT 0,
-                archived INTEGER NOT NULL DEFAULT 0,
-                archived_at INTEGER,
-                git_sha TEXT,
-                git_branch TEXT,
-                git_origin_url TEXT,
-                cli_version TEXT NOT NULL DEFAULT '',
-                first_user_message TEXT NOT NULL DEFAULT '',
-                agent_nickname TEXT,
-                agent_role TEXT,
-                memory_mode TEXT NOT NULL DEFAULT 'enabled',
-                model TEXT,
-                reasoning_effort TEXT,
-                agent_path TEXT,
-                created_at_ms INTEGER,
-                updated_at_ms INTEGER,
-                thread_source TEXT,
-                preview TEXT NOT NULL DEFAULT ''
-            );
-            "#,
-        )
-        .unwrap();
-    connection
-        .execute(
-            r#"
-            INSERT INTO threads (
-                id, rollout_path, created_at, updated_at, source, model_provider,
-                cwd, title, archived, cli_version, created_at_ms, updated_at_ms, preview
-            )
-            VALUES (?1, ?2, ?3, ?4, 'vscode', 'openai', ?5, ?6, ?7, 'test', ?8, ?9, ?10)
-            "#,
-            (
-                thread.id,
-                thread.rollout_path,
-                thread.created_at_ms / 1000,
-                thread.updated_at_ms / 1000,
-                thread.cwd,
-                thread.title,
-                if thread.archived { 1_i64 } else { 0_i64 },
-                thread.created_at_ms,
-                thread.updated_at_ms,
-                thread.preview,
-            ),
-        )
-        .unwrap();
-}
-
-fn write_default_codex_state_db_thread(sqlite_home: &Path, archived: bool) {
-    write_codex_state_db_thread(
-        sqlite_home,
-        CodexStateDbThread {
-            id: "thread-1",
-            cwd: "/tmp/project",
-            title: "Fix CI",
-            preview: "fix ci",
-            rollout_path: "/tmp/codex/thread-1.jsonl",
-            created_at_ms: 1780000000000,
-            updated_at_ms: 1780000060000,
-            archived,
-        },
-    );
 }
 
 fn read_json_lines(path: &Path) -> Vec<Value> {
