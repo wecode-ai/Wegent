@@ -116,7 +116,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     messageRuntimeAddress,
     newCommentDraft,
     notificationComposer,
-    privateQuestion,
+    openDiscussion,
     onOpenRuntimeTask,
     onOpenTask,
     onStartHumanTaskFromReply,
@@ -451,7 +451,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                 label: cardReplyLabel(target, humanDispatch),
                 active: replyTarget?.root.messageId === rootId,
                 onClick: () => {
-                  privateQuestion?.onShowDiscussion?.(privateQuestion.id)
+                  openDiscussion?.()
                   beginReply(target)
                 },
               }
@@ -789,7 +789,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
           ) : null
         }
         composer={
-          privateQuestion ? null : issueTimeline && (linear || client?.executeTaskComment) ? (
+          openDiscussion ? null : issueTimeline && (linear || client?.executeTaskComment) ? (
             <div
               ref={replyComposerRef}
               {...(replyTarget

@@ -1,7 +1,7 @@
 import { useCallback, useMemo, type ContextType, type ReactNode } from 'react'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { ProjectIssueContextPanel } from '@/features/todo/ProjectIssueContextPanel'
-import { NotificationEntityContext } from './NotificationEntityContext'
+import { NotificationEntityContext, ShowDiscussionContext } from './NotificationEntityContext'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { parseWeworkScheme, weworkIssueScheme, weworkTaskScheme } from './scheme'
@@ -58,10 +58,9 @@ export function NotificationEntitySurface({
             address,
             sourceMessageIds,
             onFocusedMessage,
-            onShowDiscussion,
           }
         : null,
-    [interactionId, destination, address, sourceMessageIds, onFocusedMessage, onShowDiscussion]
+    [interactionId, destination, address, sourceMessageIds, onFocusedMessage]
   )
   const openTask = (task: RuntimeTaskAddress) => {
     openWeworkScheme(weworkTaskScheme(task))
@@ -102,17 +101,19 @@ export function NotificationEntitySurface({
   if (destination?.kind === 'board' && destination.itemId && state.user) {
     return (
       <NotificationEntityContext.Provider value={issueContext}>
-        <ProjectIssueContextPanel
-          key={url}
-          projectId={destination.projectId}
-          issueId={destination.itemId}
-          store={destination.projectStore ?? 'backend'}
-          commentId={destination.commentId}
-          url={url}
-          address={address}
-          active={active}
-          headerActions={issueHeaderActions}
-        />
+        <ShowDiscussionContext.Provider value={onShowDiscussion}>
+          <ProjectIssueContextPanel
+            key={url}
+            projectId={destination.projectId}
+            issueId={destination.itemId}
+            store={destination.projectStore ?? 'backend'}
+            commentId={destination.commentId}
+            url={url}
+            address={address}
+            active={active}
+            headerActions={issueHeaderActions}
+          />
+        </ShowDiscussionContext.Provider>
       </NotificationEntityContext.Provider>
     )
   }

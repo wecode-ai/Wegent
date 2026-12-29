@@ -9,9 +9,13 @@ export const NotificationEntityContext = createContext<{
   rootCommentId?: string
   address?: RuntimeTaskAddress
   sourceMessageIds?: string[]
-  onShowDiscussion?: (interactionId: string) => void
   onFocusedMessage?: (messageId: string) => void
 } | null>(null)
+
+// Switching composers must not invalidate the Issue activity subscription.
+export const ShowDiscussionContext = createContext<((interactionId: string) => void) | undefined>(
+  undefined
+)
 
 export function useNotificationEntity() {
   return useContext(NotificationEntityContext)
