@@ -44,6 +44,7 @@ for (const language of ['en', 'zh-CN']) {
           (!/^assistant_schedule_native_(profile|locale)_/.test(key) || reviewLabels.has(key))) ||
         key.startsWith('core_dsh_plugins_') ||
         key.startsWith('feedback_submit_native_') ||
+        key.startsWith('cloud_identity_') ||
         key.startsWith('component_cache_') ||
         key === 'close_dialog' ||
         key === 'feedback_submit' ||

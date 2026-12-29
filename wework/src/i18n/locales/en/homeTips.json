@@ -425,7 +425,7 @@
     {
       "id": "scheduleTask",
       "module": "scheduled",
-      "text": "Click Scheduled beside + in the Personal assistants heading to see independent tasks and your assistants’ events together. Your chat draft stays in place."
+      "text": "Click Scheduled in the Personal assistants heading to see independent tasks and assistant schedules. After a device change, open the schedule labeled with the previous device to pause it."
     },
     {
       "id": "full",
@@ -1315,12 +1315,17 @@
     {
       "id": "openPendingPreview",
       "module": "workbench",
-      "text": "Select Pending in the sidebar to see questions and issues waiting for you. Click the preview beside the sidebar toggle to open the conversation or issue."
+      "text": "Select Pending in the sidebar to see questions and issues waiting for you. Click the preview in the upper left to open the conversation or issue."
     },
     {
       "id": "openCustomWorkbench",
       "module": "workbench",
       "text": "Select Workbenches next to WeWork at the upper left of the main window. Choose a local workbench or select Manage workbenches at the bottom to open the marketplace."
+    },
+    {
+      "id": "expandSmartAppSidebar",
+      "module": "workbench",
+      "text": "New Smart app tabs open with the sidebar collapsed. Select Expand sidebar in the upper left to see your tasks on the left and the app on the right."
     },
     {
       "id": "manageBrowserPasswords",

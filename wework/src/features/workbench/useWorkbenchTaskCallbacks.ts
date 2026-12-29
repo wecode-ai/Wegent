@@ -17,6 +17,7 @@ import type { WorkbenchState } from '@/types/workbench'
 import type { ActionDispatch, RefObject } from 'react'
 import { useCallback } from 'react'
 import type { WorkbenchAction } from './workbenchReducer'
+import type { ProjectInventory } from './workbenchContextTypes'
 import {
   findSelectableProject,
   getDefaultProjectDeviceWorkspaceId,
@@ -193,10 +194,11 @@ export function useStartNewProjectChat({
   dispatch: ActionDispatch<[action: WorkbenchAction]>
   workspaceTabId: string | undefined
 }) {
+  const { projects, runtimeWork } = state
   return useCallback(
-    (projectId: number) => {
-      const deviceWorkspaceId = getDefaultProjectDeviceWorkspaceId(state.runtimeWork, projectId)
-      const project = findSelectableProject(state.projects, state.runtimeWork, projectId)
+    (projectId: number, inventory: ProjectInventory = { projects, runtimeWork }) => {
+      const deviceWorkspaceId = getDefaultProjectDeviceWorkspaceId(inventory.runtimeWork, projectId)
+      const project = findSelectableProject(inventory.projects, inventory.runtimeWork, projectId)
       if (!project) return
       projectSelectionStartedRef.current = true
       writeLastProjectId(ownershipKey, project.id)
@@ -213,8 +215,8 @@ export function useStartNewProjectChat({
       requestNewChatComposerFocus(workspaceTabId)
     },
     [
-      state.runtimeWork,
-      state.projects,
+      runtimeWork,
+      projects,
       state.standaloneChatKey,
       state.currentRuntimeTask,
       attachmentSelection.model,

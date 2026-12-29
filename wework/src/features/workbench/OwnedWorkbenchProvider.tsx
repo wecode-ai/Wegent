@@ -4,6 +4,7 @@ import { recoverPrograms } from '@/features/todo/programRecovery'
 import { useHarnessAppLaunchInput } from '@/features/harness-apps/useHarnessAppLaunchInput'
 import { NotificationTaskRegistryContext } from '@/features/notifications/NotificationTaskSourceContext'
 import { WorkbenchContextProviders } from './WorkbenchContextProviders'
+import { ActiveTaskNavigationContext } from './workbenchContexts'
 import {
   useWorkbenchServiceGraph,
   useWorkbenchPluginApis,
@@ -46,7 +47,14 @@ import { workspaceTargetDeviceId } from '@/lib/workspace-target'
 import { WORKBENCH_NEW_CHAT_REQUEST_EVENT } from '@/lib/workbenchComposerFocus'
 import { normalizeAiModelId } from '@/telemetry/modelCatalog'
 import type { LocalDeviceApp, PluginPathComponent, RuntimeTaskAddress, User } from '@/types/api'
-import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useContext,
+  useImperativeHandle,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import {
   getProjectWorkPreferenceKey,
   resolveProjectWorkPreferenceScope,
@@ -988,6 +996,8 @@ export function OwnedWorkbenchProvider({
     () => createWorkbenchPaneActions(session.operations),
     [session.operations]
   )
+  const taskNavigation = useContext(ActiveTaskNavigationContext)
+  useImperativeHandle(taskRouteActive ? taskNavigation : null, () => paneActions, [paneActions])
   const paneValue: WorkbenchPaneContextValue = useWorkbenchPaneValue({
     ...paneActions,
     workspaceTabId,
