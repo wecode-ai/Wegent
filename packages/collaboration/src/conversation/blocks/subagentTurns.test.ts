@@ -243,13 +243,22 @@ describe('native subagent hierarchy', () => {
       expect(current.focusTarget('child')?.turnId).toBe(open ? 'first' : undefined)
     }
     const live = message('later', [{ ...worker('child'), id: 'live', status: 'streaming' }])
-    const next = collect([first, live], true, undefined, 'pane', histories)
+    const next = collect([first, live], true, [], 'pane', histories)
     expect(next.total).toBe(3)
     expect(next.turns[0].counts.working).toBe(1)
     expect(next.getActivity('child')).toBeUndefined()
     expect(next.turns[0].parents?.get(2)).toBe(0)
     expect(next.focusTarget('live')?.turnId).toBe('first')
+    const look = { assignmentGroup: 'child', assignmentIndex: 0 }
+    expect(replay.getActivity('child')).toMatchObject(look)
+    expect(next.getActivity('live')).toMatchObject(look)
+    expect(next.resumed?.get('live')).toMatchObject(look)
+    const done = message('later', [{ ...worker('child'), id: 'live' }])
+    const settled = collect([first, done], true, [], 'pane', histories)
+    expect(settled.getActivity('live')).toMatchObject({ ...look, status: 'done' })
     expect(collect([first], true, undefined, 'other').total).toBe(2)
+    const other = collect([first, live], true, [], 'other')
+    expect(other.getActivity('live')?.assignmentGroup).toBe('live')
   })
 
   it('recovers deeper branches when a pathless middle thread resumes before its parent', () => {

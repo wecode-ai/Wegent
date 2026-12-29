@@ -368,8 +368,8 @@ export function createSubagentCollector() {
       last = undefined
       previousTurns = undefined
     }
-    if (includeTurns && items !== navigation) {
-      if (history) history.hierarchy = undefined
+    const navigationChanged = includeTurns && items !== navigation
+    if (navigationChanged) {
       prior = undefined
       navigation = items
       turnNumbers.clear()
@@ -396,6 +396,7 @@ export function createSubagentCollector() {
       current,
       history,
       turnNumbers,
+      navigationChanged,
       last,
       previousTurns,
       childTranscripts,
@@ -415,6 +416,7 @@ function collectSubagentConversations(
   current: AssignmentSnapshot,
   history: AssignmentSnapshot | undefined,
   turnNumbers: ReadonlyMap<string, number>,
+  navigationChanged: boolean,
   last?: ResumedAssignments,
   previousTurns?: ReadonlyMap<string, SubagentTurn>,
   childTranscripts?: ChildTranscripts,
@@ -428,6 +430,7 @@ function collectSubagentConversations(
   const cached = history?.hierarchy
   const addition = childTranscripts && branchAdditions.get(childTranscripts)
   let compatible =
+    !navigationChanged &&
     !!cached &&
     (cached.transcripts === childTranscripts || addition?.previous.deref() === cached.transcripts)
   const turnOrder = new Map<string, number>()
@@ -454,8 +457,13 @@ function collectSubagentConversations(
       slots.seen = revision
       activeGroups++
     }
-    const prior = history?.conversations.get(thread) ?? history?.byActivity.get(anchor)
-    if (prior?.assignmentGroup === slots.group) {
+    // Navigation invalidates turn layout, but a resumed thread keeps its
+    // original artwork even when its first live dispatch has another anchor.
+    const prior =
+      history?.conversations.get(thread) ??
+      cached?.members.get(thread)?.historical ??
+      history?.byActivity.get(anchor)
+    if (prior && (prior.assignmentGroup === slots.group || prior.agentThreadId === thread)) {
       if (prior.assignmentIndex !== undefined && prior.assignmentIndex >= slots.next)
         slots.next = prior.assignmentIndex + 1
       return prior
