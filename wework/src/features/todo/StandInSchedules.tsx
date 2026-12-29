@@ -79,8 +79,10 @@ export function StandInSchedulePane({
   const catalog = useMemo(() => {
     if (!personal || !roles || userId == null) return
     const members = new Map<string, ScheduleOwner>()
+    const byRole = new Map<string, ScheduleOwner>()
     function add(member: ScheduleOwner) {
       members.set(ownerKey(member), member)
+      byRole.set(member.roleId, member)
     }
     if (primaryDeviceId && !retired?.has('@primary'))
       add({
@@ -101,6 +103,7 @@ export function StandInSchedulePane({
     return {
       userId,
       members,
+      byRole,
       preferred:
         owner && owner.userId === userId && members.has(ownerKey(owner))
           ? ownerKey(owner)
@@ -115,7 +118,7 @@ export function StandInSchedulePane({
     (catalog &&
       selected &&
       catalog.userId === selected.userId &&
-      catalog.members.has(ownerKey(selected)))
+      catalog.byRole.has(selected.roleId))
   const initial = schedules.initialSchedule
   const matchingDraft =
     !personal &&

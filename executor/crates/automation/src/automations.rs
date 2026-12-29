@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+mod dispatch;
 mod index;
 mod stand_in_memory;
 mod stand_in_review;
@@ -561,30 +562,6 @@ impl AutomationStore {
             run.status = AutomationRunStatus::Failed;
             run.error = Some(error);
         })
-    }
-
-    pub fn allow_dispatch(
-        &self,
-        automation: &Automation,
-        run: &AutomationRun,
-        now: DateTime<Utc>,
-    ) -> Result<bool, String> {
-        if run.trigger == "manual" {
-            return Ok(true);
-        }
-        match scheduled_dispatch_allowed(&automation.schedule, now) {
-            Ok(true) => Ok(true),
-            result => {
-                let error = result
-                    .err()
-                    .unwrap_or_else(|| "scheduled execution skipped on a China non-workday".into());
-                self.update_run(&run.id, |run| {
-                    run.status = AutomationRunStatus::Skipped;
-                    run.error = Some(error);
-                })?;
-                Ok(false)
-            }
-        }
     }
 
     pub fn mark_needs_attention(&self, run_id: &str, error: String) -> Result<(), String> {

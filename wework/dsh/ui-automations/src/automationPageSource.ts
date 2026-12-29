@@ -1,8 +1,88 @@
 import type { SetStateAction } from 'react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import {
+  getWorkbenchDeviceAliasIndex,
+  getWorkbenchDeviceDisplayName,
+  isLocalWorkbenchDeviceAlias,
+  workbenchDevicesShareRuntimeIdentity,
+} from '@/lib/workbench-device'
+import type { DeviceInfo } from '@/types/api'
 import type { Automation, AutomationRun } from '@/types/automation'
 import { automationDraftFromAutomation, type AutomationDraft } from './automationDraft'
+import type { AutomationPageProps, ScheduleOwner } from './contract'
+
+type ScheduleDirectory = NonNullable<AutomationPageProps['scheduleDirectory']>
+const schedules = new WeakMap<ScheduleDirectory, ReturnType<typeof indexSchedules>>()
+
+// Device status, slot and name changes preserve the identity index and row positions.
+export function getScheduleCatalog(
+  directory: ScheduleDirectory,
+  items: Automation[],
+  devices: DeviceInfo[]
+) {
+  const aliases = getWorkbenchDeviceAliasIndex(devices)
+  const previous = schedules.get(directory)
+  if (previous?.items === items && previous.aliases === aliases) return previous
+  const next = indexSchedules(directory, items, devices, aliases)
+  schedules.set(directory, next)
+  return next
+}
+
+function indexSchedules(
+  directory: ScheduleDirectory,
+  items: Automation[],
+  devices: DeviceInfo[],
+  aliases: ReturnType<typeof getWorkbenchDeviceAliasIndex>
+) {
+  const local = devices.findIndex(device => device.device_type === 'local')
+  const position = (id: string) =>
+    isLocalWorkbenchDeviceAlias(id) ? local : aliases.get(id.trim())
+  const targets = new Map<Automation, { owner: ScheduleOwner; position?: number }>()
+  const visible = items.filter(item => {
+    const { taskRequest, sourceDeviceId } = item
+    if (!taskRequest?.standInCalendar) return true
+    const identity = taskRequest.standInOwner
+    if (identity?.userId !== directory.userId) return false
+    const member = directory.byRole.get(identity.roleId)
+    if (!member || !taskRequest.deviceId || !sourceDeviceId) return false
+    const source = position(sourceDeviceId)
+    if (source == null || source < 0) return false
+    const matches = (id: string) => {
+      const other = position(id)
+      return (
+        other != null &&
+        other >= 0 &&
+        workbenchDevicesShareRuntimeIdentity(devices[source], devices[other])
+      )
+    }
+    if (!matches(taskRequest.deviceId)) return false
+    // A change of assistant binding does not move a schedule to the new executor.
+    targets.set(
+      item,
+      matches(member.deviceId)
+        ? { owner: member }
+        : { owner: { ...member, deviceId: sourceDeviceId }, position: source }
+    )
+    return true
+  })
+  return {
+    items,
+    aliases,
+    visible,
+    target(item: Automation, current: DeviceInfo[], currentDeviceLabel: string) {
+      const target = targets.get(item)
+      if (target?.position == null) return target?.owner
+      const { owner, position } = target
+      const name = getWorkbenchDeviceDisplayName(
+        current[position],
+        owner.deviceId,
+        currentDeviceLabel
+      )
+      return { ...owner, name: `${owner.name} · ${name}` }
+    },
+  }
+}
 
 interface PageState {
   selectedAutomationId: string | null
@@ -125,7 +205,7 @@ export function createAutomationPageSource(owner: Owner) {
         if (!refreshers.size || !observers.size)
           throw new DOMException('Automation run view is inactive', 'AbortError')
         if (!owner.api) throw new Error('Automation API is unavailable')
-        return (await owner.api.listAutomationRuns(id)).items
+        return (await owner.api.listAutomationRuns(id, owner.deviceId)).items
       },
       {
         failure() {

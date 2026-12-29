@@ -425,7 +425,7 @@
     {
       "id": "scheduleTask",
       "module": "scheduled",
-      "text": "Click Scheduled beside + in the Personal assistants heading to see independent tasks and your assistants’ events together. Your chat draft stays in place."
+      "text": "Click Scheduled in the Personal assistants heading to see independent tasks and assistant schedules. After a device change, open the schedule labeled with the previous device to pause it."
     },
     {
       "id": "full",
