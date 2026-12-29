@@ -1,4 +1,4 @@
-import { useCallback, useEffect, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, type RefObject } from 'react'
 import { mergeRuntimeWorkForDevices } from '@/domain/work'
 import type { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
 import type { LocalRuntime } from '@/services/localRuntime'
@@ -52,6 +52,7 @@ export function useRuntimeWorkLists({
   clearFailure,
   emptyWork: EMPTY_WORK,
 }: RuntimeWorkListOptions) {
+  const pendingReads = useRef(new Map<string, number>())
   const nextWorkRevision = useCallback((deviceId: string) => {
     const next = (workRequestRevisionRef.current.get(deviceId) ?? 0) + 1
     workRequestRevisionRef.current.set(deviceId, next)
@@ -87,6 +88,7 @@ export function useRuntimeWorkLists({
       const deviceId = requestedDeviceId ?? selectedDeviceIdRef.current
       if (!deviceId) return EMPTY_WORK
       const revision = nextWorkRevision(deviceId)
+      pendingReads.current.set(deviceId, revision)
       const diagnostic = beginMobileDiagnostic(
         'work-publish',
         local?.ownsDevice(deviceId) ? 'phone' : 'cloud'
@@ -124,6 +126,7 @@ export function useRuntimeWorkLists({
         }
         throw cause
       } finally {
+        if (pendingReads.current.get(deviceId) === revision) pendingReads.current.delete(deviceId)
         if (
           workRequestRevisionRef.current.get(deviceId) === revision &&
           selectedDeviceIdRef.current === deviceId
@@ -153,7 +156,16 @@ export function useRuntimeWorkLists({
     [reloadWork, local]
   )
 
-  return { commitDeviceWork, reloadWork, reloadAllWork }
+  const loadMissingWork = useCallback(
+    (deviceId: string) => {
+      const pending = pendingReads.current.get(deviceId)
+      if (pending != null && pending === workRequestRevisionRef.current.get(deviceId)) return
+      return reloadWork(deviceId)
+    },
+    [reloadWork, workRequestRevisionRef]
+  )
+
+  return { commitDeviceWork, reloadWork, reloadAllWork, loadMissingWork }
 }
 
 export function useListDiagnostics(state: {

@@ -51,9 +51,19 @@ export interface IndexedConversation {
   selection: { workspace: RuntimeDeviceWorkspace; project?: RuntimeProjectRef }
 }
 
+// Published inventories are immutable and can be revisited when switching devices.
+const conversationIndexes = new WeakMap<
+  RuntimeWorkListResponse,
+  { tasks: ReadonlyMap<string, IndexedConversation>; items: ConversationItem[] }
+>()
+
 export function indexConversations(work: RuntimeWorkListResponse) {
+  const existing = conversationIndexes.get(work)
+  if (existing) return existing
   const tasks = new Map<string, IndexedConversation>()
-  return { tasks, items: collectConversations(work, tasks) }
+  const index = { tasks, items: collectConversations(work, tasks) }
+  conversationIndexes.set(work, index)
+  return index
 }
 
 export type WorkspaceSelection =

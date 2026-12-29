@@ -1708,11 +1708,15 @@ describe('creating a conversation on the only computer', () => {
     expect(state.selectedWorkspace).toBeNull()
   })
 
-  it.each([false, true])(
-    'loads an uncached overview project (interrupted=%s)',
-    async interrupted => {
+  it.each(['uncached', 'stale', 'interrupted'])(
+    'loads a missing overview project once (%s)',
+    async scenario => {
       const deviceId = socketDevice.device_id
-      const workspace = workFor(deviceId).chats[0]!
+      const base = workFor(deviceId).chats[0]!
+      const workspace = {
+        ...base,
+        tasks: [{ ...base.tasks[0]!, taskId: 'new-overview-task' }],
+      }
       const project = { key: 'source', name: 'Source', stateDeviceId: deviceId }
       const work = {
         projects: [{ project, deviceWorkspaces: [workspace] }],
@@ -1720,19 +1724,24 @@ describe('creating a conversation on the only computer', () => {
         totalTasks: 1,
       }
       mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
+      mocks.listWork.mockImplementation(async (id: string) => workFor(id))
+      await mount()
+      if (scenario === 'stale') await act(() => state.selectDevice(deviceId))
       const pending = deferred<RuntimeWorkListResponse>()
+      mocks.listWork.mockClear()
       mocks.listWork.mockImplementation((id: string) =>
         id === deviceId ? pending.promise : Promise.resolve(workFor(id))
       )
-      await mount()
       const item = flattenConversations(work)[0]!
-      await act(() => state.openConversation(item))
+      for (let i = 0; i < 3; i++) await act(() => state.openConversation(item))
+      expect(mocks.listWork).toHaveBeenCalledTimes(1)
       expect(state.selectedProject).toBeNull()
-      if (interrupted) await act(() => state.startNewConversation())
+      if (scenario === 'interrupted') await act(() => state.startNewConversation())
       await act(async () => pending.resolve(work))
-      expect(state.selectedProject).toEqual(interrupted ? null : project)
+      expect(state.selectedProject).toEqual(scenario === 'interrupted' ? null : project)
       await act(() => state.openConversation(item))
       expect(state.selectedProject).toEqual(project)
+      expect(mocks.listWork).toHaveBeenCalledTimes(1)
     }
   )
 

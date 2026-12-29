@@ -116,7 +116,7 @@ export function useMobileRuntime(
   const [devices, setDevices] = useState<DeviceInfo[]>([])
   const [currentAddress, setCurrentAddress] = useState<RuntimeTaskAddress | null>(null)
   const [currentTitle, setCurrentTitle] = useState('新会话')
-  const { tasks, items } = useMemo(() => indexConversations(work), [work])
+  const { tasks, items } = indexConversations(work)
   const [workspaceSource, setWorkspaceSelection] = useState<WorkspaceSelection | null>(null)
   const workspaceSelection = useMemo(
     () => resolveWorkspaceSelection(workspaceSource, tasks),
@@ -428,7 +428,7 @@ export function useMobileRuntime(
     return nextWork
   }, [persistCache])
 
-  const { commitDeviceWork, reloadWork, reloadAllWork } = useRuntimeWorkLists({
+  const { commitDeviceWork, reloadWork, reloadAllWork, loadMissingWork } = useRuntimeWorkLists({
     local,
     stream,
     workByDeviceRef,
@@ -759,19 +759,25 @@ export function useMobileRuntime(
         publishSelectedDevice(item.address.deviceId)
       // Resolve the row against the target inventory on render, after a device switch.
       setWorkspaceSelection({ conversation: item })
-      const reading = subscribeAndRead(item.address)
-      const { deviceId } = item.address
-      if (
-        item.projectKey &&
-        !workByDeviceRef.current[deviceId] &&
-        (cloudConnectedRef.current || local?.ownsDevice(deviceId)) &&
-        devicesRef.current.some(device => device.device_id === deviceId)
-      )
-        void reloadWork(deviceId).catch(readFailureRecorded)
-      await reading
+      await subscribeAndRead(item.address)
     },
-    [activateTranscript, local, publishSelectedDevice, reloadWork, subscribeAndRead]
+    [activateTranscript, local, publishSelectedDevice, subscribeAndRead]
   )
+
+  // Work Overview can see a new task before the device list. Check once per open,
+  // after the target device's index is visible, without delaying the subscription.
+  useEffect(() => {
+    if (!workspaceSource || !('conversation' in workspaceSource)) return
+    const { projectKey, address } = workspaceSource.conversation
+    if (!projectKey || tasksRef.current.has(runtimeTaskKey(address))) return
+    const { deviceId } = address
+    if (
+      sameRuntimeAddress(currentAddressRef.current, address) &&
+      (cloudConnectedRef.current || local?.ownsDevice(deviceId)) &&
+      devicesRef.current.some(device => device.device_id === deviceId)
+    )
+      void loadMissingWork(deviceId)?.catch(readFailureRecorded)
+  }, [workspaceSource, loadMissingWork, local])
 
   const startNewConversation = useCallback(
     (workspace?: RuntimeDeviceWorkspace, project?: RuntimeProjectRef) => {
