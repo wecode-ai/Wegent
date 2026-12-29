@@ -2584,7 +2584,7 @@ impl RuntimeWorkRpcHandler {
         if let Some(comment_id) = request
             .extra
             .get("origin")
-            .filter(|origin| origin["type"] == "board_comment")
+            .filter(|origin| manager_callback.is_none() && origin["type"] == "board_comment")
             .and_then(|origin| origin["comment_trigger_message_id"].as_str())
             .map(str::to_owned)
         {

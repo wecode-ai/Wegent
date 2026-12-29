@@ -591,6 +591,9 @@ export function createDesktopPaneWorkspaceSession(
         if (base !== snapshot) {
           base = snapshot
           projected = projectDesktopPanePanels(snapshot, committedPanels, next)
+          // A pane can switch tasks before its subscription reconciles.
+          if (!subagents.matchesScope(next) && Object.keys(snapshot.subagentTranscripts).length)
+            projected = { ...projected, subagentTranscripts: {}, subagentBranches: undefined }
         }
         return projected
       }

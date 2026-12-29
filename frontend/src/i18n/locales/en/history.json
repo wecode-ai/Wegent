@@ -46,6 +46,8 @@
   "status": {
     "loading": "Loading history...",
     "error": "Failed to load history",
+    "clear_failed": "Could not clear all history.",
+    "delete_selected_failed": "Could not delete all selected items. Select the remaining items and try again.",
     "deleted": "Item deleted",
     "restored": "Item restored",
     "cleared": "History cleared"

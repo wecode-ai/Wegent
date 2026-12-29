@@ -773,6 +773,7 @@ impl CodexNotificationEventMapper {
                     local_task_id,
                     request,
                     notification.params,
+                    self.subagent_parent_block_id(notification.params),
                 );
             }
             "thread/started" => {
@@ -2576,6 +2577,7 @@ fn emit_subagent_activity(
             request,
             SubagentBlockCreated {
                 agent_id: &agent_id,
+                parent_tool_use_id: None,
                 agent_path: Some(&agent_path),
                 agent_name: agent_name.as_deref(),
                 tool: &kind,
@@ -2602,6 +2604,7 @@ fn emit_collab_agent_activity(
     local_task_id: &str,
     request: &ExecutionRequest,
     params: &Value,
+    parent_tool_use_id: Option<String>,
 ) {
     let item = params.get("item").unwrap_or(params);
     if item_type_name(item) != "collabagenttoolcall" {
@@ -2662,6 +2665,7 @@ fn emit_collab_agent_activity(
                 request,
                 SubagentBlockCreated {
                     agent_id: &agent_thread_id,
+                    parent_tool_use_id: parent_tool_use_id.as_deref(),
                     agent_path: None,
                     agent_name: None,
                     tool: &tool,
@@ -2685,6 +2689,7 @@ fn emit_collab_agent_activity(
 
 struct SubagentBlockCreated<'a> {
     agent_id: &'a str,
+    parent_tool_use_id: Option<&'a str>,
     agent_path: Option<&'a str>,
     agent_name: Option<&'a str>,
     tool: &'a str,
@@ -2711,6 +2716,7 @@ fn emit_subagent_block_created(
                 "id": subagent_block_id(block.agent_id),
                 "type": "subagent",
                 "tool_use_id": subagent_block_id(block.agent_id),
+                "parent_tool_use_id": block.parent_tool_use_id,
                 "tool_name": block.tool,
                 "agent_id": block.agent_id,
                 "agent_thread_id": block.agent_id,

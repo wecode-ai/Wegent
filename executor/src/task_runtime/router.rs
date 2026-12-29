@@ -839,32 +839,48 @@ impl TaskRuntime {
         input: RuntimeTaskAddress,
         dispatch: Option<&Value>,
     ) -> Result<TaskBinding, TaskRuntimeError> {
+        self.bind_task_if_current(project_id, item_id, input, dispatch, None)
+            .await
+    }
+
+    pub(crate) async fn bind_task_if_current(
+        &self,
+        project_id: &str,
+        item_id: Option<&str>,
+        input: RuntimeTaskAddress,
+        dispatch: Option<&Value>,
+        expected_binding_id: Option<&str>,
+    ) -> Result<TaskBinding, TaskRuntimeError> {
         let project = self.local_store.get_project(project_id)?;
+        let bind = |item, external| {
+            self.local_store.bind_task_if_current(
+                project_id,
+                item,
+                external,
+                input,
+                dispatch,
+                expected_binding_id,
+            )
+        };
         match (task_provider(&project)?, item_id) {
-            (TaskProviderKind::Local, item_id) => self
-                .local_store
-                .bind_task(project_id, item_id, None, input, dispatch),
+            (TaskProviderKind::Local, item_id) => bind(item_id, None),
             (provider @ (TaskProviderKind::Github | TaskProviderKind::Gitlab), Some(item_id)) => {
                 self.issue_provider()
                     .await?
                     .get(&project, provider, item_id)
                     .await?;
-                self.local_store
-                    .bind_task(project_id, None, Some(item_id), input, dispatch)
+                bind(None, Some(item_id))
             }
             (TaskProviderKind::DingtalkAitable, Some(item_id)) => {
                 self.aitable_provider.get_board(&project, item_id).await?;
-                self.local_store
-                    .bind_task(project_id, None, Some(item_id), input, dispatch)
+                bind(None, Some(item_id))
             }
             (
                 TaskProviderKind::Github
                 | TaskProviderKind::Gitlab
                 | TaskProviderKind::DingtalkAitable,
                 None,
-            ) => self
-                .local_store
-                .bind_task(project_id, None, None, input, dispatch),
+            ) => bind(None, None),
             (provider, _) => Err(TaskRuntimeError::UnsupportedProvider(format!(
                 "{provider:?} bindings"
             ))),
@@ -1252,7 +1268,7 @@ impl TaskRuntime {
         device_id: &str,
         task_id: &str,
         item_id: Option<&str>,
-    ) -> Result<(), TaskRuntimeError> {
+    ) -> Result<Option<String>, TaskRuntimeError> {
         self.local_store.unbind_task(device_id, task_id, item_id)
     }
 

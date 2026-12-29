@@ -41,6 +41,16 @@ const reasonByCode = new Map([
   ['EACCES', 'file_permission'],
   ['EPERM', 'file_permission'],
   ['ETIMEDOUT', 'timeout'],
+  ['attachment_legacy_format', 'attachment_legacy_format'],
+  ['attachment_unsupported', 'attachment_unsupported'],
+  ['attachment_too_large', 'attachment_too_large'],
+  ['attachment_encrypted', 'attachment_encrypted'],
+  ['attachment_unreadable', 'attachment_unreadable'],
+  ['attachment_over_limit', 'attachment_over_limit'],
+  ['attachment_empty', 'attachment_empty'],
+  ['attachment_local_file', 'attachment_local_file'],
+  ['attachment_connection', 'attachment_connection'],
+  ['attachment_server', 'attachment_server'],
 ])
 
 const reasonByStatus = new Map([
@@ -58,17 +68,21 @@ const reasonByStatus = new Map([
 export function formatOperationError(
   error: unknown,
   fallback: string,
-  translate: (key: string) => string = key => i18n.t(key)
+  translate: (key: string, values?: Record<string, string>) => string = (key, values) =>
+    i18n.t(key, values)
 ): string {
-  const { code, errorCode, status } = (error && typeof error === 'object' ? error : {}) as {
+  const { code, errorCode, status, messageValues } = (
+    error && typeof error === 'object' ? error : {}
+  ) as {
     code?: unknown
     errorCode?: unknown
     status?: unknown
+    messageValues?: Record<string, string>
   }
   const reason =
     (typeof errorCode === 'string' ? reasonByCode.get(errorCode) : undefined) ??
     (typeof code === 'string' ? reasonByCode.get(code) : undefined) ??
     (typeof status === 'number' ? reasonByStatus.get(status) : undefined) ??
     reasonByCode.get(getErrorMessage(error, '').slice(0, 64).split(':', 1)[0])
-  return reason ? translate(`common:operation_errors.${reason}`) : fallback
+  return reason ? translate(`common:operation_errors.${reason}`, messageValues) : fallback
 }

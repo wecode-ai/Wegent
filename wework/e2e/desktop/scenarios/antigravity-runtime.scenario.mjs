@@ -29,6 +29,10 @@ import {
   createAntigravityScopedEventFixture,
   verifyAntigravityScopedEvents,
 } from '../modules/antigravity-scoped-events.mjs'
+import {
+  createAntigravitySubagentsFixture,
+  verifyAntigravitySubagents,
+} from '../modules/antigravity-subagents.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { testId, until } from '../modules/plugin-regression-fixture.mjs'
@@ -291,8 +295,8 @@ export function createDesktopScenario({
   captureScreenshot,
   executorHome,
   modelResponseTimeoutMs,
-  resultDir,
   restartDesktopApp,
+  resultDir,
   uiTimeoutMs,
   workspacePath,
 }) {
@@ -348,10 +352,12 @@ export function createDesktopScenario({
   ]
   const scopedEvents = createAntigravityScopedEventFixture(externalPath)
   const managedTasks = {}
+  const subagentsFixture = createAntigravitySubagentsFixture(workspacePath, token.slice(0, 10))
   const modelFixture = createAntigravityModelFixture(
     workspacePath,
     [devices, diagnostics, ...desktopToolChecks, ...externalFiles],
-    scopedEvents
+    scopedEvents,
+    subagentsFixture
   )
   let modelProxy
   let cloud
@@ -389,6 +395,7 @@ export function createDesktopScenario({
       modelProxy = await new TransportFaultProxy(control.url).start()
     },
     async cleanup() {
+      subagentsFixture.releaseAll()
       await modelProxy?.stop()
     },
     async verify(control) {
@@ -1435,6 +1442,16 @@ export function createDesktopScenario({
         modelFixture.receivedModel(recoveryReply, model.model_id),
         'Post-recovery Antigravity turn must reach the upstream with the restored native model'
       )
+
+      await verifyAntigravitySubagents({
+        control,
+        executorHome,
+        resultDir,
+        subagentsFixture,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        capture,
+      })
 
       // Verify real Antigravity binary quota isolation and account-menu behavior:
       // 1) Gateway-only profile hides account quota in UI and rejects usage RPC with quota_unavailable.

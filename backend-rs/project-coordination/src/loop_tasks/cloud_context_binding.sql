@@ -8,5 +8,6 @@ WHERE loop_items.task_user_id = ?
   AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN
        ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))
   AND loop_items.resource_type IN ('execution')
-ORDER BY loop_items.linked_at DESC, loop_items.id DESC
+  AND {project_access}
+ORDER BY loop_items.sort_order DESC, loop_items.linked_at DESC, loop_items.id DESC
 LIMIT 1

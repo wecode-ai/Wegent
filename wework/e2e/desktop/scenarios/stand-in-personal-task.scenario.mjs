@@ -22,6 +22,7 @@ import {
 } from '../modules/response-protocol.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { selectE2EModel } from '../modules/shared.mjs'
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
@@ -271,14 +272,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
         user.id
       )
-      await control.command(
-        'clickWhenEnabled',
-        '[data-testid="workspace-tab-select-fixed-board"]',
-        {
-          visible: true,
-          timeoutMs: uiTimeoutMs,
-        }
-      )
+      await selectDesktopView(control, 'board', uiTimeoutMs)
       await selectCollaborationDomain(control, CONTENT, 'cloud')
       await revealCollaborationSidebarElement(
         control,

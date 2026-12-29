@@ -1,9 +1,11 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import type { Attachment } from '@/types/api'
 import { renderHook } from '@testing-library/react'
 import * as runtimeMode from '@/lib/runtime-mode'
 import { readRegisteredDeviceNames } from '@/lib/workbench-device'
 import { DISCONNECTED_STATE } from '@/features/cloud-connection/CloudConnectionContext'
 import { useResolvedWorkbenchServices } from '@/features/workbench/useWorkbenchServiceGraph'
+import { formatOperationError } from '@/lib/operation-error'
 import { createHybridWorkbenchServices } from './hybridServices'
 import {
   createRemoteDeviceCatalogRegistry,
@@ -742,4 +744,16 @@ test('shares merged model arrays across panes until an underlying source changes
   const second = await modelApi.listModels()
   expect(first.data).toEqual([localModel, cloudModel])
   expect(second.data).toBe(first.data)
+})
+
+test('names the local file that can no longer be read for a cloud upload', async () => {
+  const services = createServices()
+
+  const error = await services.attachmentApi!.uploadLocalAttachmentToCloud!({
+    id: -1,
+    filename: '报表.xlsx',
+    local_path: 'C:/moved/报表.xlsx',
+  } as Attachment).catch(cause => cause)
+
+  expect(formatOperationError(error, 'fallback')).toContain('报表.xlsx')
 })
