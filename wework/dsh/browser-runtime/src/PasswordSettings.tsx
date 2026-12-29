@@ -1,6 +1,6 @@
-import { useState, useSyncExternalStore } from 'react'
+import { useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowLeft, KeyRound } from 'lucide-react'
-import { useWindowEvent } from '@wegent/collaboration/dom-events'
+import { useDocumentEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { TextField } from '@wegent/collaboration/controls/TextField'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import {
@@ -247,9 +247,18 @@ function PasswordEditor({ account, close }: { account: SavedAccount; close: () =
   const [failure, setFailure] = useState('')
   const { id, revision } = account
   const dirty = !!password || username !== account.username || origin !== account.origin
-  useWindowEvent('blur', () => setRevealed(''))
+  const revealRevision = useRef(0)
+  function hidePassword() {
+    revealRevision.current++
+    setRevealed('')
+  }
+  useWindowEvent('blur', hidePassword)
+  useDocumentEvent('visibilitychange', () => {
+    if (document.hidden) hidePassword()
+  })
   async function act(request: PasswordRequest) {
     if (busy) return
+    const revisionAtRequest = revealRevision.current
     setBusy(true)
     setFailure('')
     setFeedback('')
@@ -259,8 +268,11 @@ function PasswordEditor({ account, close }: { account: SavedAccount; close: () =
       setFailure(reply.error)
       return
     }
-    if (request.action === 'reveal') setRevealed(reply.password ?? '')
-    else if (request.action === 'copy') setFeedback('copied')
+    if (request.action === 'reveal') {
+      // A focus change invalidates the request even if the tab is back by now.
+      if (revisionAtRequest === revealRevision.current && !document.hidden && document.hasFocus())
+        setRevealed(reply.password ?? '')
+    } else if (request.action === 'copy') setFeedback('copied')
     else close()
   }
   function dismiss() {
@@ -366,7 +378,7 @@ function PasswordEditor({ account, close }: { account: SavedAccount; close: () =
                 disabled={busy}
                 data-testid="browser-password-reveal"
                 onClick={() =>
-                  revealed ? setRevealed('') : void act({ action: 'reveal', id, revision })
+                  revealed ? hidePassword() : void act({ action: 'reveal', id, revision })
                 }
               >
                 {copy(revealed ? 'hide' : 'reveal')}
