@@ -728,12 +728,7 @@ impl RuntimeWorkRpcHandler {
             run.scheduled_for,
         );
         payload["executionRequest"]["standInSchedule"] = json!({"id":automation.id,"version":automation.version,"runId":run.id,"scheduledFor":run.scheduled_for,"userId":binding.user_id,"roleId":binding.role_id,"settingsVersion":settings["version"],"manual":run.trigger=="manual","claimedOneTime":matches!(automation.schedule, crate::runtime_work::automations::AutomationSchedule::OneTime { .. }),"continuation":matches!(automation.conversation_mode,ConversationMode::ContinueThread),"askBeforeAct":ask_before_act});
-        let handler = self.clone();
-        let response = super::dispatch::isolated_admission(move || async move {
-            handler.admit_arrangement(automation, payload).await
-        })
-        .await
-        .map_err(DispatchFailure::Unconfirmed)?;
+        let response = self.admit_arrangement(automation, payload).await?;
         if response["accepted"] == false || response["success"] == false {
             return Err(arrangement_error("The scheduled command was rejected").into());
         }
@@ -744,49 +739,55 @@ impl RuntimeWorkRpcHandler {
         &self,
         automation: Automation,
         mut payload: Value,
-    ) -> Result<Value, AppIpcError> {
-        match automation.conversation_mode {
-            ConversationMode::Independent
-                if payload["runtime"].as_str().is_some_and(is_claude_runtime) =>
-            {
-                use super::stand_in_task_permissions::InitialStandInPermissions;
-                use crate::protocol::{StandInCommandApproval, StandInTaskPermissions};
-                let account = self
-                    .verified_schedule_account(&automation)
-                    .await?
-                    .ok_or_else(|| {
-                        arrangement_error("Create a new arrangement using this signed-in account")
-                    })?;
-                let connection = self
-                    .verified_grant_connection()
-                    .await?
-                    .filter(|connection| {
-                        super::turns::ControlAccountScope::from_connection(connection).as_ref()
-                            == Some(&account)
-                    })
-                    .ok_or_else(|| arrangement_error("The arrangement model account changed"))?;
-                super::providers::bind_scheduled_model(&mut payload, &connection)
-                    .map_err(arrangement_error)?;
-                let grant = InitialStandInPermissions {
-                    permissions: StandInTaskPermissions {
-                        command_approval: Some(StandInCommandApproval::Manual),
-                        ..Default::default()
-                    },
-                    account: Some(account),
-                    source: None,
-                };
-                Box::pin(self.create_task_with_initial_permissions(
-                    payload,
-                    super::tasks::TaskStartInput::Other,
-                    Some(grant),
-                    None,
-                ))
-                .await
+    ) -> Result<Value, DispatchFailure> {
+        // Account and model validation cannot have submitted a command.
+        let independent = matches!(automation.conversation_mode, ConversationMode::Independent);
+        let grant = if independent && payload["runtime"].as_str().is_some_and(is_claude_runtime) {
+            use super::stand_in_task_permissions::InitialStandInPermissions;
+            use crate::protocol::{StandInCommandApproval, StandInTaskPermissions};
+            let account = self
+                .verified_schedule_account(&automation)
+                .await?
+                .ok_or_else(|| {
+                    arrangement_error("Create a new arrangement using this signed-in account")
+                })?;
+            let connection = self
+                .verified_grant_connection()
+                .await?
+                .filter(|connection| {
+                    super::turns::ControlAccountScope::from_connection(connection).as_ref()
+                        == Some(&account)
+                })
+                .ok_or_else(|| arrangement_error("The arrangement model account changed"))?;
+            super::providers::bind_scheduled_model(&mut payload, &connection)
+                .map_err(arrangement_error)?;
+            Some(InitialStandInPermissions {
+                permissions: StandInTaskPermissions {
+                    command_approval: Some(StandInCommandApproval::Manual),
+                    ..Default::default()
+                },
+                account: Some(account),
+                source: None,
+            })
+        } else {
+            None
+        };
+        let handler = self.clone();
+        super::dispatch::isolated_admission(move || async move {
+            if independent {
+                handler
+                    .create_task_with_initial_permissions(
+                        payload,
+                        super::tasks::TaskStartInput::Other,
+                        grant,
+                        None,
+                    )
+                    .await
+            } else {
+                handler.send_message_from_event(payload).await
             }
-            ConversationMode::Independent => Box::pin(self.create_task(payload)).await,
-            ConversationMode::ContinueThread => {
-                Box::pin(self.send_message_from_event(payload)).await
-            }
-        }
+        })
+        .await
+        .map_err(DispatchFailure::Unconfirmed)
     }
 }

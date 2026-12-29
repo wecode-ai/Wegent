@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { assertCiSnapshot, configureCiRemotes } from './stand-in-ci-remotes.mjs'
 import { currentExecutorPid, waitForRestartedExecutor } from './executor-restart-readiness.mjs'
 import { waitForLogPattern } from './shared.mjs'
+
+const git = promisify(execFile)
 
 /** Fail a real native startup, retain its diagnosis, then retry the same Issue. */
 export async function verifyStandInStartupRecovery({
@@ -13,6 +18,7 @@ export async function verifyStandInStartupRecovery({
   settings,
   until,
   control,
+  executorHome,
   resultDir,
   timeoutMs,
 }) {
@@ -43,6 +49,9 @@ export async function verifyStandInStartupRecovery({
     })
     const workspacePath = join(resultDir, `stand-in-startup-workspace-${restart}`)
     await mkdir(workspacePath)
+    const runGit = (...args) => git('git', args, { cwd: workspacePath, timeout: 10_000 })
+    await runGit('init', '-q')
+    await configureCiRemotes(workspacePath)
     const origin = {
       type: 'issue_dispatch',
       initiatedBy: 'stand_in',
@@ -91,6 +100,14 @@ export async function verifyStandInStartupRecovery({
       executorLogPath,
       new RegExp(`required Skill deployment failed: ${requiredSkill}`)
     )
+    assertCiSnapshot(executorHome, taskId)
+    // A workspace edit between attempts must neither add nor revoke grants.
+    await runGit(
+      'config',
+      '--replace-all',
+      'remote.upstream.url',
+      'https://github.com/example/new.git'
+    )
     const failure = failed.task.runtimeHandle.startupFailure
     if (restart) {
       assert.equal(failure.code, 'runtime_start_failed')
@@ -134,6 +151,7 @@ export async function verifyStandInStartupRecovery({
       'Explicit retry must start the original failed Issue conversation'
     )
     assert.ok(completed.task.threadId)
+    assertCiSnapshot(executorHome, taskId, completed.task.threadId)
     // Starting the native retry clears the preparation diagnostic while the
     // diagnostic itself remains covered by the restart assertions above.
     assert.equal(completed.task.runtimeHandle.startupFailure ?? null, null)

@@ -358,6 +358,7 @@ export function createDesktopScenario({
         timeoutMs: modelResponseTimeoutMs,
       })
       await verifyStandInStartupRecovery({
+        executorHome,
         request,
         rpc,
         project,

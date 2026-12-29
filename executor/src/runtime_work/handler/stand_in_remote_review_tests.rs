@@ -468,6 +468,31 @@ async fn rejected_calendar_dispatch_without_a_receipt_settles_the_run() {
     assert!(handler.calendar_claim_released(&settled, 7));
 }
 
+#[tokio::test]
+async fn rejected_calendar_account_releases_the_claim_without_a_command() {
+    let root = tempfile::tempdir().unwrap();
+    let handler = handler(root.path());
+    let run = due(&handler);
+    let mut entry = handler.automation_store.get("once").unwrap();
+    entry.conversation_mode = ConversationMode::Independent;
+    entry.task_request["standInOwner"]["accountScope"] = json!({});
+    let result = handler
+        .admit_arrangement(entry, json!({"runtime":"claude_code"}))
+        .await;
+    let error = handler
+        .finish_arrangement_dispatch(
+            &run,
+            result.map(|_| ()),
+            handler.arrangement_receipt(&run).await,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "permission_denied");
+    assert!(handler.command_journal.lock().unwrap().is_empty());
+    let stored = handler.automation_store.get_run(&run.id).unwrap();
+    assert!(stored.task_id.is_none());
+    assert!(handler.calendar_claim_released(&stored, 7));
+}
+
 #[test]
 fn unconfirmed_calendar_dispatch_keeps_the_claim_and_original_error() {
     let root = tempfile::tempdir().unwrap();
