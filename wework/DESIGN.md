@@ -416,8 +416,8 @@ window controls and the sidebar toggle accessible at every width. Place +
 Use secondary text for resting toolbar icons. Preserve hover, selection and
 focus feedback.
 
-In the 48px window bar, show one keyboard-accessible pending preview beside
-the sidebar toggle. Use only a small source icon and a gray summary on a
+In the upper left of the 48px window bar, show one keyboard-accessible
+pending preview. Use only a small source icon and a gray summary on a
 lightly tinted background. Omit arrows and extra labels. Show the source
 on hover. Keep the icon and short summaries still. When the text overflows,
 pause briefly at the start, scroll horizontally to the end, pause again and
@@ -426,8 +426,14 @@ scrolling. With reduced motion enabled, allow only manual scrolling.
 Support trackpad swipes, Shift + mouse wheel, dragging
 and the left and right arrow keys when focused. Scrolling preserves the
 same item and its unread status. Clicking opens that item in Pending.
-When the queue is empty or Pending is open, leave this space clear for
-dragging the window. Hide the preview when the sidebar is collapsed.
+With multiple tabs, keep the tab strip aligned to the expanded sidebar edge
+even when the sidebar is collapsed. Size tabs to their content and preserve
+their width across selection changes. When the sidebar is collapsed, give
+the pending preview priority to the right of Workbenches. Show Search
+conversations and New task there only when the queue is empty. Keep an open
+search and its query intact when a new item arrives. Leave the preview area
+clear for dragging in Pending. With a single tab and a collapsed sidebar,
+keep Workbenches visible and hide the preview and shortcuts.
 
 All four views share one row below the window bar. Place Workbenches beside
 WeWork on the left and the magnifying glass followed by More tools (…) on
