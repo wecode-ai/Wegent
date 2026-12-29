@@ -28,6 +28,7 @@ on:
       - ".github/scripts/download-actions-artifact.sh"
       - ".github/scripts/publish-wework-core-e2e-build-oci.sh"
       - ".github/scripts/resolve-wework-core-e2e-build-ref.sh"
+      - ".github/scripts/resolve-wework-macos-e2e-build-ref.sh"
       - ".github/scripts/resolve-executor-e2e-runtime.sh"
       - ".github/scripts/restore-oci-runtime-binary.sh"
       - ".github/scripts/restore-wework-core-e2e-build-oci.sh"
@@ -65,12 +66,21 @@ on:
       - "pnpm-workspace.yaml"
       - "shared/assets/**"
       - "shared/data/collaboration-templates*.json"
+      - "shared/data/builtin-connector-apps.json"
+      - "shared/data/collaboration-team.sql"
       - "shared/protocol/**"
       - "shared/rust/**"
       - "LICENSES/Apache-2.0.txt"
       - "shared/uv.lock"
       - "wegent-cli/requirements.txt"
       - "wework/**"
+      - "docs/en/wework/**"
+      - "docs/zh/wework/**"
+      - "wework-mobile/package.json"
+      - "wework-mobile/src/**"
+      - "!wework-mobile/src/**/*.test.*"
+      - "!wework-mobile/src/**/*.spec.*"
+      - "!wework-mobile/src/**/__tests__/**"
   workflow_dispatch:
     inputs:
       prebuild:
@@ -129,8 +139,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-            # A superseding push cancels the entire warmup. Include inputs
-            # from cancelled runs until a main push successfully warms them.
+            # GitHub can replace queued pushes. Cover all inputs since the
+            # last successful main warmup, including failed or cancelled runs.
             BEFORE_SHA="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci-cache-warmup.yml/runs" \
               -f branch=main -f event=push -f status=success -F per_page=1 \
               --jq '.workflow_runs[0].head_sha // empty')"

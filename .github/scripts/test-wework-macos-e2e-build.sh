@@ -159,6 +159,15 @@ printf '{"name":"changed template"}\n' >"$repo/shared/data/collaboration-templat
 (cd "$repo" && git add shared/data/collaboration-templates.json)
 test "$reference_after_template_data" != "$(resolve_reference)"
 
+for language in en zh; do
+  manual="docs/$language/wework"
+  mkdir -p "$repo/$manual"
+  before="$(resolve_reference)"
+  printf 'packaged help\n' >"$repo/$manual/guide.md"
+  (cd "$repo" && git add "$manual")
+  test "$before" != "$(resolve_reference)"
+done
+
 (
   cd "$repo"
   GITHUB_OUTPUT=/dev/stdout \

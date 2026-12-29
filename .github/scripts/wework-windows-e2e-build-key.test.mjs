@@ -85,11 +85,15 @@ test('Windows package reuse follows build inputs and toolchain, independently of
     write('wework/src/main.ts', 'renderer')
     let before = await key()
     write('wework/e2e/scenarios.mjs', 'changed test assertions')
+    write('wework-mobile/src/components/ChatComposer.test.tsx', 'mobile tests')
     assert.deepEqual(await key(), before)
 
     for (const input of [
       'wework/src/main.ts',
       'wework/electron/src/main.ts',
+      'docs/en/wework/guide.md',
+      'docs/zh/wework/guide.md',
+      'LICENSES/Apache-2.0.txt',
       'wework/harness-runtime/plugin.ts',
       'wework/codex-binaries.lock.json',
       'executor/src/main.rs',

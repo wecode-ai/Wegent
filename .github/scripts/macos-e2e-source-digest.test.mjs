@@ -83,6 +83,7 @@ for (const component of Object.keys(incompleteDigests)) {
                 '{"type":"object"}\n',
             }
           : {
+              "backend-rs/task-export-docx/build.rs": "fn main() {}\n",
               "shared/assets/codex-models/openai.json": "Embedded models",
               "packages/smart-app-sdk/wegent.js": "Embedded project SDK",
               "shared/data/builtin-connector-apps.json": "Embedded connectors",

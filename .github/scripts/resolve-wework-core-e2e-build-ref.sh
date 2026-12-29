@@ -24,6 +24,8 @@ git -c "safe.directory=$PWD" ls-files -s -- \
   .github/scripts/restore-actions-runtime.sh \
   .github/scripts/runtime-artifact.mjs \
   .github/scripts/restore-oci-runtime-binary.sh \
+  docs/en/wework \
+  docs/zh/wework \
   package.json \
   packages/chat-core \
   packages/collaboration \
@@ -38,10 +40,18 @@ git -c "safe.directory=$PWD" ls-files -s -- \
   LICENSES \
   pnpm-lock.yaml \
   pnpm-workspace.yaml \
+  wework-mobile/package.json \
+  wework-mobile/src \
+  ':(exclude,glob)wework-mobile/src/**/*.test.*' \
+  ':(exclude,glob)wework-mobile/src/**/*.spec.*' \
+  ':(exclude,glob)wework-mobile/src/**/__tests__/**' \
   wework \
   ':(exclude)wework/e2e/**' \
   ':(exclude)wework/test-results/**' \
   >"$manifest"
+# The bundled mobile client imports this config from the excluded E2E tree.
+git -c "safe.directory=$PWD" ls-files -s -- \
+  wework/e2e/desktop/modules/mobile-local-payload-builders.mjs >>"$manifest"
 
 {
   printf 'desktop-image=%s\n' "$desktop_image"

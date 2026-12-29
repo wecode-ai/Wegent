@@ -30,6 +30,7 @@ const groups = [
       ]
     : [
         ":(glob)backend-rs/*/Cargo.toml",
+        ":(glob)backend-rs/*/build.rs",
         ":(glob)backend-rs/*/src/**",
         "backend-rs/src/task_export_docx/templates/thumbnail.jpeg",
         "backend-rs/migrations",

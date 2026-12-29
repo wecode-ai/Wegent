@@ -159,6 +159,11 @@ printf 'transport deduplication\n' >"$repo/.github/scripts/wework-core-e2e-trans
 test "$reference_before_transport" != "$(resolve_reference)"
 
 source_inputs=(
+  docs/en/wework/guide.md
+  docs/zh/wework/guide.md
+  wework-mobile/src/domain/chatReducer.ts
+  wework-mobile/src/services/projectWorkPreferences.ts
+  wework/e2e/desktop/modules/mobile-local-payload-builders.mjs
   packages/process-explorer/src/contract.ts
   patches/@xterm__xterm@6.0.0.patch
   shared/assets/codex-models/kimi.json

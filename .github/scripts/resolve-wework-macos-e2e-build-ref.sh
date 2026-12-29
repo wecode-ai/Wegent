@@ -24,6 +24,8 @@ git -c "safe.directory=$PWD" ls-files -s -- \
   .github/scripts/restore-wework-macos-e2e-build.sh \
   .github/scripts/resolve-wework-macos-e2e-build-ref.sh \
   .npmrc \
+  docs/en/wework \
+  docs/zh/wework \
   package.json \
   packages \
   patches \
