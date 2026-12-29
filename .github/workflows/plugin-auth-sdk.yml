@@ -29,6 +29,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Classify changed paths
         id: classify
+        shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -37,7 +38,8 @@ jobs:
           if [[ "$FORCE_ALL" == "true" ]]; then
             .github/scripts/classify-plugin-auth-sdk.sh --all
           else
-            git diff --name-only "$BASE_SHA...$HEAD_SHA" |
+            # Avoid lazy blob fetches and check both sides of moves across SDK boundaries.
+            git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA" |
               .github/scripts/classify-plugin-auth-sdk.sh
           fi
 
