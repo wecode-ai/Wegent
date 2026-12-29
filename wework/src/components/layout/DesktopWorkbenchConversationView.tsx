@@ -592,7 +592,7 @@ function DesktopWorkbenchConversationSurface({
             }
             key={`${currentRuntimeTask.deviceId}:${currentRuntimeTask.taskId}`}
             title={workbenchTitle ?? ''}
-            readTranscript={transcript.getSnapshot}
+            readTranscript={transcript.readDisplaySnapshot}
             address={{
               ...currentRuntimeTask,
               workspacePath: currentRuntimeTask.workspacePath || runtimeTaskWorkspacePath,
