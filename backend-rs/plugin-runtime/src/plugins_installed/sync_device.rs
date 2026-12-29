@@ -39,7 +39,7 @@ use super::EPOCH;
 use super::auth;
 use super::catalog_reconcile::reconcile_installed_catalog_refs;
 use super::desired_capabilities::{BuildError, capability_snapshot};
-use super::online_route::{OnlineRoute, OnlineRouteResolution, resolve_online_route};
+use super::online_route::{Destination, OnlineRoute, OnlineRouteResolution};
 use super::plugin_sync_protocol::{
     WRITE_BUDGET, load_versioned_registration_payload, register_plugin_snapshot_intent,
     supports_plugin_sync_v2, validate_plugin_ack,
@@ -282,28 +282,25 @@ pub(super) async fn sync_latest_device_capabilities(
     user_id: i64,
     device_id: &str,
 ) -> Result<SyncResult, FastApiError> {
-    sync_latest_on_route(state, user_id, device_id, false).await
+    sync_latest_on_route(state, user_id, device_id, Destination::Current).await
 }
 
 pub(super) async fn sync_latest_on_route(
     state: &PluginState,
     user_id: i64,
     device_id: &str,
-    persisted: bool,
+    destination: Destination<'_>,
 ) -> Result<SyncResult, FastApiError> {
     // Reuse the protocol route read to pin the snapshot to its owned Device.
     // Runtime aliases can differ from the canonical name before the first receipt.
-    let (versioned, binding) = match if persisted {
-        super::online_route::resolve_persisted_route(state, user_id, device_id).await?
-    } else {
-        resolve_online_route(state, user_id, device_id).await?
-    } {
+    let (versioned, binding) = match destination.resolve(state, user_id, device_id).await? {
         OnlineRouteResolution::Ready(route) => (
             supports_plugin_sync_v2(route.online.get("runtime_features")),
             Some(route.binding),
         ),
         OnlineRouteResolution::Unavailable(_) => (false, None),
     };
+    let persisted = destination != Destination::Current;
     let snapshot_device_id = binding
         .as_ref()
         .map_or(device_id, |binding| binding.canonical_id());
@@ -338,7 +335,7 @@ pub(super) async fn sync_latest_on_route(
             None,
             SYNC_TIMEOUT_SECONDS,
             binding.as_ref(),
-            persisted,
+            destination,
         )
         .await?;
         if !result.acknowledged {
@@ -448,7 +445,11 @@ pub(crate) async fn sync_device_payload(
         live_socket_id,
         timeout,
         expected_binding,
-        payload["scope"] == "plugin_delta",
+        if payload["scope"] == "plugin_delta" {
+            Destination::Persisted
+        } else {
+            Destination::Current
+        },
     )
     .await
 }
@@ -462,16 +463,12 @@ pub(super) async fn sync_routed_payload(
     live_socket_id: Option<&str>,
     timeout: std::time::Duration,
     expected_binding: Option<&crate::device_identity::DeviceBinding>,
-    persisted: bool,
+    destination: Destination<'_>,
 ) -> Result<SyncResult, FastApiError> {
     // `snapshot = payload if "plugins" in payload else None`: the versioned
     // recorder needs the dispatched desired state for every outcome.
     let snapshot = payload.get("plugins").is_some().then(|| payload.clone());
-    let resolution = if persisted {
-        super::online_route::resolve_persisted_route(state, user_id, device_id).await?
-    } else {
-        resolve_online_route(state, user_id, device_id).await?
-    };
+    let resolution = destination.resolve(state, user_id, device_id).await?;
     let route = match resolution {
         OnlineRouteResolution::Ready(route) => route,
         OnlineRouteResolution::Unavailable(reason) => {

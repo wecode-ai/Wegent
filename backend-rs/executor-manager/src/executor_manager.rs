@@ -20,6 +20,7 @@
 //! default `http://localhost:8001`) and retained for the process lifetime.
 
 use std::time::Duration;
+pub mod validation;
 
 use anyhow::{Context as _, Result};
 use brz_http::{Client, Endpoint, reqwest};
@@ -669,7 +670,7 @@ mod archive_request_tests {
     use std::sync::mpsc;
 
     /// Read one HTTP/1.1 request, capturing its head and body bytes.
-    fn read_request(stream: &mut std::net::TcpStream) -> String {
+    pub(super) fn read_request(stream: &mut std::net::TcpStream) -> String {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 1024];
         let header_end = loop {
