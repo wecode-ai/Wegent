@@ -130,6 +130,7 @@ import {
   clearDesktopE2EResultActive,
   compactDesktopE2EResult,
   markDesktopE2EResultActive,
+  removeResultPath,
 } from '../result-retention.mjs'
 
 import {
@@ -5289,12 +5290,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     await runTeardownStep('desktop scenario', async () => desktopScenario?.cleanup?.())
     await runTeardownStep('default upgrade Home', async () => {
       if (upgradeHome?.external && teardownFailures.length === 0) {
-        await rm(upgradeHome.homePath, {
-          recursive: true,
-          force: true,
-          maxRetries: 20,
-          retryDelay: 100,
-        })
+        await removeResultPath(upgradeHome.homePath)
       }
     })
     await runTeardownStep('desktop controller', async () => {
