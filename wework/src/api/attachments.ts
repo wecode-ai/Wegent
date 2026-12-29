@@ -62,10 +62,12 @@ function rejectedUploadError(file: File, status: number, responseText: string) {
   }
   if (detail && typeof detail === 'object') {
     const { message, error_code: code } = detail as { message?: unknown; error_code?: unknown }
+    const text = typeof message === 'string' ? message : 'Upload failed'
+    const knownCode = typeof code === 'string' ? uploadErrorCodes[code] : undefined
     return attachmentUploadError(
       file.name,
-      typeof message === 'string' ? message : 'Upload failed',
-      typeof code === 'string' ? uploadErrorCodes[code] : undefined,
+      text,
+      knownCode ?? uploadErrorCode(text, status),
       status
     )
   }

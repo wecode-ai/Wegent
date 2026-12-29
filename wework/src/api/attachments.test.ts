@@ -139,6 +139,7 @@ describe('attachment API', () => {
     ],
     ['空白.txt', 400, { detail: 'File is empty' }, ['空白.txt']],
     ['图.png', 500, { detail: 'Failed to upload attachment' }, ['图.png']],
+    ['图纸.pdf', 413, { detail: { message: 'Too large', error_code: 'new_code' } }, ['图纸.pdf']],
     ['断网.txt', 0, '', ['断网.txt']],
   ])('explains why the server rejected %s', async (name, status, body, expected) => {
     class XMLHttpRequestMock extends EventTarget {
