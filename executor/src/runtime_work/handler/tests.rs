@@ -4104,6 +4104,32 @@ fn archived_cleanup_failure_preserves_task_and_snapshot_for_retry() {
             );
             link.status = "archived".to_owned();
             handler.upsert_local_task(link.clone());
+            use super::control::connection_events::store as events;
+            let journal = handler
+                .store
+                .index_path()
+                .with_file_name("conversation-event-subscriptions.sqlite");
+            events::transact(&journal, |state| {
+                for task in ["task-1", "other"] {
+                    let mut operation = events::test_merge_failure(task);
+                    state["operations"][task] = operation.clone();
+                    operation["status"] = json!("armed");
+                    state["operations"][format!("{task}-wait")] = operation;
+                }
+                Ok(())
+            })
+            .unwrap();
+            let check_receipts = |expected: usize| {
+                events::transact(&journal, |state| {
+                    for section in ["merge_failures", "merge_failure_waits"] {
+                        let rows = state[section].as_object().unwrap();
+                        assert_eq!(rows.len(), expected);
+                        assert!(rows.values().any(|row| row["task_id"] == "other"));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            };
             handler.mark_archived_link_deleted(&link).unwrap();
             event_tx
                 .send(json!({"event": "runtime.work.changed", "payload": {"taskId": "unrelated"}}))
@@ -4114,6 +4140,7 @@ fn archived_cleanup_failure_preserves_task_and_snapshot_for_retry() {
                 .await;
 
             assert!(path.exists());
+            check_receipts(2);
             assert!(handler.local_task_link("task-1").is_some());
             assert!(!handler.archived_link_is_deleted(&link));
             assert!(handler.worktrees.snapshot_source_for(path).is_some());
@@ -4128,6 +4155,7 @@ fn archived_cleanup_failure_preserves_task_and_snapshot_for_retry() {
             fs::write(path.join(".git"), marker).unwrap();
             handler.delete_archived_link_background(link, false).await;
             assert!(!path.exists());
+            check_receipts(1);
             assert!(handler.local_task_link("task-1").is_none());
             assert!(handler.worktrees.snapshot_source_for(path).is_none());
             let event = cleanup_event(&mut event_rx).await;
