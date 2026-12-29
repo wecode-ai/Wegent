@@ -36,7 +36,9 @@ import {
   prepareReleaseProcess,
   preparationPhaseProgress,
 } from '../../../electron/src/runtime/release-preparation-progress.mjs'
+import { readConnectedApplicationPid } from '../modules/inspect-before-start.mjs'
 import {
+  captureWindowsProcessTree,
   stopProcessGroup,
   stopRecoveryProcess,
   waitForOwnedProcessExit,
@@ -1118,13 +1120,21 @@ export async function createDesktopScenario(options) {
         // sources do not all support snapshots.
         let shutdownSnapshot
         try {
-          if (
-            control &&
-            process.platform === 'win32' &&
-            (checkpoint === 'app-rollback-recovery' ||
-              (passed && (await installedVersion()) === pair.to.version))
-          ) {
-            shutdownSnapshot = JSON.parse(await control.command('getOwnedProcessSnapshot', 'body'))
+          if (control && process.platform === 'win32') {
+            if (checkpoint === 'app-rollback-recovery') {
+              shutdownSnapshot = JSON.parse(
+                await control.command('getOwnedProcessSnapshot', 'body')
+              )
+            } else if (passed && (await installedVersion()) === pair.to.version) {
+              const pid = await readConnectedApplicationPid(control)
+              const tree = await captureWindowsProcessTree(pid)
+              assert.equal(
+                await readConnectedApplicationPid(control),
+                pid,
+                'Release host changed during shutdown'
+              )
+              shutdownSnapshot = tree
+            }
           }
         } catch (error) {
           errors.push(error)
@@ -1149,8 +1159,16 @@ export async function createDesktopScenario(options) {
               2
             )
           ).catch(error => errors.push(error))
-        if (control) await control.command('quitApp', 'body').catch(() => undefined)
-        if (shutdownSnapshot) await waitForOwnedProcessExit(shutdownSnapshot)
+        if (shutdownSnapshot) {
+          await waitForOwnedProcessExit(shutdownSnapshot, {
+            requestQuit: () =>
+              control
+                .command('quitApp', 'body', { exitProcessId: shutdownSnapshot.applicationPid })
+                .catch(error => errors.push(error)),
+          })
+        } else if (control) {
+          await control.command('quitApp', 'body').catch(() => undefined)
+        }
         const fs = await import('node:fs/promises')
         // Default-layout runs keep product log locations. Retain diagnostics before
         // the shared result compactor removes the isolated Home and its databases.
