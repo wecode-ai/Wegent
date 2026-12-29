@@ -251,13 +251,21 @@ export function removeRuntimeProjectFromCloudState(
   })
 }
 
-export function mergeRuntimeTaskAddresses(
-  current: RuntimeTaskAddress[],
-  incoming: RuntimeTaskAddress[]
-): RuntimeTaskAddress[] {
-  const addresses = new Map(current.map(address => [getRuntimeTaskRouteKey(address), address]))
-  incoming.forEach(address => addresses.set(getRuntimeTaskRouteKey(address), address))
-  return [...addresses.values()]
+export function createArchivedTaskIndex() {
+  const addresses = new Map<string, RuntimeTaskAddress>()
+  let snapshot: RuntimeTaskAddress[] | undefined
+  return {
+    get items() {
+      return (snapshot ??= [...addresses.values()])
+    },
+    add(incoming: RuntimeTaskAddress[]) {
+      for (const address of incoming) addresses.set(getRuntimeTaskRouteKey(address), address)
+      snapshot = undefined
+    },
+    release(address: RuntimeTaskAddress) {
+      if (addresses.delete(getRuntimeTaskRouteKey(address))) snapshot = undefined
+    },
+  }
 }
 
 function matchesRemovalIdentity(candidateKey: () => string, removedKey: string | null): boolean {

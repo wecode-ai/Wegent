@@ -105,6 +105,8 @@ export function createWorkbenchSessionState(
       )
     )
   }
+  // Only a new inventory can supersede live facts in the shared lifecycle store.
+  let pendingInventoryVersion: number | undefined
   const syncLifecycle = (
     previous: typeof snapshot.state | null,
     receivedRuntimeWork = false,
@@ -117,8 +119,11 @@ export function createWorkbenchSessionState(
     }
     if (
       receivedRuntimeWork ||
-      (!inventoryOnly && (!previous || previous.runtimeWork !== state.runtimeWork))
-    ) {
+      (!inventoryOnly && previous && previous.runtimeWork !== state.runtimeWork)
+    )
+      pendingInventoryVersion ??= sharedLifecycleStore.getSnapshot().version
+    if (pendingInventoryVersion !== undefined && alive && lifecycleEnabled) {
+      pendingInventoryVersion = undefined
       lifecycleStore.syncRuntimeWork(state.runtimeWork)
     }
     if (!previous || previous.currentRuntimeTask !== state.currentRuntimeTask)
@@ -266,9 +271,16 @@ export function createWorkbenchSessionState(
     isAlive: () => alive,
     canSyncLifecycle: () => alive && lifecycleEnabled,
     setLifecycleEnabled(enabled: boolean) {
-      if (lifecycleEnabled === enabled) return
+      if (lifecycleEnabled === enabled) return false
       lifecycleEnabled = enabled
-      if (enabled) syncLifecycle(null)
+      if (!enabled) return false
+      // An inactive owner cannot replay a list over newer facts from another tab.
+      const stale =
+        pendingInventoryVersion !== undefined &&
+        pendingInventoryVersion !== sharedLifecycleStore.getSnapshot().version
+      if (stale) pendingInventoryVersion = undefined
+      syncLifecycle(null)
+      return stale
     },
     setContextUsageByRuntimeTask(value: SetStateAction<Record<string, RuntimeContextUsage>>) {
       if (!alive) return
