@@ -1,123 +1,42 @@
-import type { SetStateAction } from 'react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
-import {
-  getWorkbenchDeviceAliasIndex,
-  getWorkbenchDeviceDisplayName,
-  isLocalWorkbenchDeviceAlias,
-  workbenchDevicesShareRuntimeIdentity,
-} from '@/lib/workbench-device'
-import type { DeviceInfo } from '@/types/api'
-import type { Automation, AutomationRun } from '@/types/automation'
+import { sameSchedule } from './scheduleDirectory'
+import type {
+  Automation,
+  AutomationAddress,
+  AutomationListResponse,
+  AutomationRun,
+} from '@/types/automation'
 import { automationDraftFromAutomation, type AutomationDraft } from './automationDraft'
-import type { AutomationPageProps, ScheduleOwner } from './contract'
-
-type ScheduleDirectory = NonNullable<AutomationPageProps['scheduleDirectory']>
-const schedules = new WeakMap<ScheduleDirectory, ReturnType<typeof indexSchedules>>()
-
-// Device status, slot and name changes preserve the identity index and row positions.
-export function getScheduleCatalog(
-  directory: ScheduleDirectory,
-  items: Automation[],
-  devices: DeviceInfo[]
-) {
-  const aliases = getWorkbenchDeviceAliasIndex(devices)
-  const previous = schedules.get(directory)
-  if (previous?.items === items && previous.aliases === aliases) return previous
-  const next = indexSchedules(directory, items, devices, aliases)
-  schedules.set(directory, next)
-  return next
-}
-
-function indexSchedules(
-  directory: ScheduleDirectory,
-  items: Automation[],
-  devices: DeviceInfo[],
-  aliases: ReturnType<typeof getWorkbenchDeviceAliasIndex>
-) {
-  const local = devices.findIndex(device => device.device_type === 'local')
-  const position = (id: string) =>
-    isLocalWorkbenchDeviceAlias(id) ? local : aliases.get(id.trim())
-  const targets = new Map<Automation, { owner: ScheduleOwner; position?: number }>()
-  const visible = items.filter(item => {
-    const { taskRequest, sourceDeviceId } = item
-    if (!taskRequest?.standInCalendar) return true
-    const identity = taskRequest.standInOwner
-    if (identity?.userId !== directory.userId) return false
-    const member = directory.byRole.get(identity.roleId)
-    if (!member || !taskRequest.deviceId || !sourceDeviceId) return false
-    const source = position(sourceDeviceId)
-    if (source == null || source < 0) return false
-    const matches = (id: string) => {
-      const other = position(id)
-      return (
-        other != null &&
-        other >= 0 &&
-        workbenchDevicesShareRuntimeIdentity(devices[source], devices[other])
-      )
-    }
-    if (!matches(taskRequest.deviceId)) return false
-    // A change of assistant binding does not move a schedule to the new executor.
-    targets.set(
-      item,
-      matches(member.deviceId)
-        ? { owner: member }
-        : { owner: { ...member, deviceId: sourceDeviceId }, position: source }
-    )
-    return true
-  })
-  return {
-    items,
-    aliases,
-    visible,
-    target(item: Automation, current: DeviceInfo[], currentDeviceLabel: string) {
-      const target = targets.get(item)
-      if (target?.position == null) return target?.owner
-      const { owner, position } = target
-      const name = getWorkbenchDeviceDisplayName(
-        current[position],
-        owner.deviceId,
-        currentDeviceLabel
-      )
-      return { ...owner, name: `${owner.name} · ${name}` }
-    },
-  }
-}
 
 interface PageState {
-  selectedAutomationId: string | null
   editing: Automation | null
   draft: AutomationDraft | null
   saving: boolean
   dirty: boolean
   pendingNavigation: (() => void) | null
-  runningId: string | null
+  running: AutomationAddress | null
   error: string | null
   draftError: string | null
-  dismissedReadErrors: unknown[]
 }
 interface Owner {
   api: WorkbenchServices['automationApi']
-  userId?: number
-  roleId?: string
+  standInOwner?: { userId: number; roleId: string }
   deviceId?: string
-  initialAutomationId?: string
-  directoryUserId?: number
+  directory: boolean
 }
 
 /** The calendar's reads and draft share an owner while keeping independent request state. */
 export function createAutomationPageSource(owner: Owner) {
   let state: PageState = {
-    selectedAutomationId: null,
     editing: null,
     draft: null,
     saving: false,
     dirty: false,
     pendingNavigation: null,
-    runningId: null,
+    running: null,
     error: null,
     draftError: null,
-    dismissedReadErrors: [],
   }
   const observers = new Set<{
     notify(): void
@@ -129,23 +48,28 @@ export function createAutomationPageSource(owner: Owner) {
   const patch = (change: Partial<PageState>) => {
     const previous = state
     state = { ...state, ...change }
-    if (previous.selectedAutomationId !== state.selectedAutomationId) navigationVersion++
     for (const observer of observers) {
       if (previous.dirty !== state.dirty || Boolean(previous.draft) !== Boolean(state.draft))
         observer.onEditorChange?.(Boolean(state.draft), state.dirty)
       observer.notify()
     }
   }
-  const set = <K extends keyof PageState>(key: K, value: SetStateAction<PageState[K]>) => {
-    const next =
-      typeof value === 'function'
-        ? (value as (previous: PageState[K]) => PageState[K])(state[key])
-        : value
-    patch({ ...state, [key]: next })
+  function select(
+    editing: Automation | null,
+    draft = editing ? automationDraftFromAutomation(editing) : null,
+    dirty = false
+  ) {
+    initialResolved = true
+    navigationVersion++
+    patch({ editing, draft, dirty, draftError: null, pendingNavigation: null })
   }
-  const catalog = createAsyncResource<Automation[]>(
+  let assistantDeviceIds: readonly string[] | undefined
+  let readCached = false
+  const catalog = createAsyncResource<AutomationListResponse>(
     'automation-calendar',
     async signal => {
+      const cached = readCached
+      readCached = false
       await Promise.resolve()
       signal.throwIfAborted()
       if (!observers.size) throw new DOMException('Automation page is inactive', 'AbortError')
@@ -153,65 +77,53 @@ export function createAutomationPageSource(owner: Owner) {
         throw Object.assign(new Error('Automation API is unavailable'), {
           code: 'automation_api_unavailable',
         })
-      const response = await owner.api.listAutomations(owner.deviceId)
-      return response.items.filter(item => {
-        const calendar = Boolean(item.taskRequest?.standInCalendar)
-        const identity = item.taskRequest?.standInOwner
-        if (owner.userId === undefined)
-          return (
-            !calendar ||
-            (owner.directoryUserId !== undefined && identity?.userId === owner.directoryUserId)
-          )
+      const response = await owner.api.listAutomations({
+        deviceId: owner.deviceId,
+        assistantDeviceIds,
+        cached,
+      })
+      if (owner.directory) return response
+      const assistant = owner.standInOwner
+      const items = response.items.filter(({ taskRequest }) => {
+        if (!assistant) return !taskRequest?.standInCalendar
+        const identity = taskRequest?.standInOwner
         return (
-          calendar &&
-          Boolean(identity && identity.userId === owner.userId && identity.roleId === owner.roleId)
+          !!taskRequest?.standInCalendar &&
+          identity?.userId === assistant.userId &&
+          identity.roleId === assistant.roleId
         )
       })
+      return { ...response, items }
     },
     {
-      failure() {
-        if (observers.size) patch({ dismissedReadErrors: [] })
-      },
       refreshIntervalMs: 30_000,
+      refreshIntervalMode: 'after-settle',
       refreshOnSubscribe: true,
-      success(items) {
+      success({ items }) {
         if (initialResolved || !observers.size) return
         initialResolved = true
-        const initial = owner.initialAutomationId
-          ? items.find(item => item.id === owner.initialAutomationId)
-          : owner.userId === undefined && owner.directoryUserId === undefined
-            ? items[0]
-            : undefined
-        if (initial)
-          patch({
-            selectedAutomationId: initial.id,
-            editing: initial,
-            draft: automationDraftFromAutomation(initial),
-            dirty: false,
-          })
+        if (!owner.standInOwner && !owner.directory && items.length) select(items[0])
       },
     }
   )
-  const runReads = new Map<string, ReturnType<typeof createRunRead>>()
-  function createRunRead(id: string) {
+  let currentRun: ReturnType<typeof createRunRead> | undefined
+  function createRunRead(address: AutomationAddress) {
     const refreshers = new Set<() => Promise<void> | void>()
     let signature = ''
     let pendingRefresh = Promise.resolve()
     const resource = createAsyncResource<AutomationRun[]>(
-      id,
+      address.id,
       async signal => {
         await Promise.resolve()
         signal.throwIfAborted()
         if (!refreshers.size || !observers.size)
           throw new DOMException('Automation run view is inactive', 'AbortError')
         if (!owner.api) throw new Error('Automation API is unavailable')
-        return (await owner.api.listAutomationRuns(id, owner.deviceId)).items
+        return (await owner.api.listAutomationRuns(address)).items
       },
       {
-        failure() {
-          if (observers.size) patch({ dismissedReadErrors: [] })
-        },
         refreshIntervalMs: 2_000,
+        refreshIntervalMode: 'after-settle',
         refreshOnSubscribe: true,
         success(items) {
           const next = items.map(run => `${run.id}:${run.status}:${run.updatedAt}`).join('|')
@@ -229,6 +141,7 @@ export function createAutomationPageSource(owner: Owner) {
       }
     )
     return {
+      address,
       getSnapshot: resource.getSnapshot,
       async reload(forceRefresh?: () => Promise<void> | void) {
         const previous = pendingRefresh
@@ -257,18 +170,16 @@ export function createAutomationPageSource(owner: Owner) {
       },
     }
   }
-  const runsFor = (id: string | null) => {
-    if (!id) return undefined
-    let read = runReads.get(id)
-    if (!read) {
-      read = createRunRead(id)
-      runReads.set(id, read)
-    }
-    return read
+  const runsFor = (address: AutomationAddress | null) => {
+    if (!address) return undefined
+    if (!currentRun || !sameSchedule(currentRun.address, address))
+      currentRun = createRunRead(address)
+    return currentRun
   }
   return {
     catalog,
     runsFor,
+    select,
     getSnapshot: () => state,
     subscribe(notify: () => void, onEditorChange?: (open: boolean, dirty: boolean) => void) {
       const observer = { notify, onEditorChange }
@@ -282,11 +193,21 @@ export function createAutomationPageSource(owner: Owner) {
         })
       }
     },
-    subscribeCatalog(notify: () => void) {
+    subscribeCatalog(notify: () => void, devices?: readonly string[]) {
       let active = true
+      // Discovery can publish new role objects for every device response. Only
+      // new device sets need a snapshot, and only uncached devices need IPC.
+      if (
+        devices &&
+        (assistantDeviceIds?.length !== devices.length ||
+          devices.some((id, index) => id !== assistantDeviceIds?.[index]))
+      ) {
+        assistantDeviceIds = devices
+        readCached = catalog.hasSubscribers()
+      }
       const stop = catalog.subscribe(() => {
         if (active) notify()
-      })
+      }, assistantDeviceIds)
       return () => {
         active = false
         queueMicrotask(stop)
@@ -300,43 +221,33 @@ export function createAutomationPageSource(owner: Owner) {
         current === generation &&
         (!selection || navigation === navigationVersion)
     },
-    resolveInitialSelection() {
-      initialResolved = true
-      navigationVersion++
-    },
     requestLeave(action: () => void) {
       if (state.saving) return
       if (state.dirty) patch({ pendingNavigation: action })
       else action()
     },
-    async loadAutomations() {
-      if (observers.size) await catalog.reload()
+    async readSnapshot() {
+      if (!observers.size || !catalog.hasSubscribers()) return
+      readCached = true
+      await catalog.reload()
     },
-    async loadRuns(id: string, refreshWorkLists?: () => Promise<void> | void) {
-      if (observers.size) await runsFor(id)?.reload(refreshWorkLists)
+    async loadRuns(item: AutomationAddress, refreshWorkLists?: () => Promise<void> | void) {
+      if (observers.size) await runsFor(item)?.reload(refreshWorkLists)
     },
-    setSelectedAutomationId: (value: SetStateAction<string | null>) =>
-      set('selectedAutomationId', value),
-    setEditing: (value: SetStateAction<Automation | null>) => set('editing', value),
-    setDraft: (value: SetStateAction<AutomationDraft | null>) => set('draft', value),
-    setSaving: (value: SetStateAction<boolean>) => set('saving', value),
-    setDirty: (value: SetStateAction<boolean>) => set('dirty', value),
-    setPendingNavigation: (value: SetStateAction<(() => void) | null>) =>
-      set('pendingNavigation', value),
-    setRunningId: (value: SetStateAction<string | null>) => set('runningId', value),
-    setDraftError: (value: SetStateAction<string | null>) => set('draftError', value),
-    setError(value: string | null) {
-      patch({
-        error: value,
-        ...(value === null
-          ? {
-              dismissedReadErrors: [
-                catalog.getSnapshot().error,
-                ...Array.from(runReads.values(), read => read.getSnapshot().error),
-              ].filter(error => error !== undefined),
-            }
-          : {}),
-      })
+    updateDraft(change: Partial<AutomationDraft>) {
+      if (state.draft)
+        patch({ draft: { ...state.draft, ...change }, dirty: true, draftError: null })
     },
+    discardChanges() {
+      const action = state.pendingNavigation
+      select(state.editing)
+      action?.()
+    },
+    cancelNavigation: () => patch({ pendingNavigation: null }),
+    setEditing: (editing: Automation) => patch({ editing }),
+    setSaving: (saving: boolean) => patch({ saving }),
+    setRunning: (running: AutomationAddress | null) => patch({ running }),
+    setDraftError: (draftError: string | null) => patch({ draftError }),
+    setError: (error: string | null) => patch({ error }),
   }
 }

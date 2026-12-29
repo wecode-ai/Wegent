@@ -6,6 +6,7 @@ import type {
   RuntimeAttachmentInput,
   RuntimeCreateRequest,
   RuntimeCreateResponse,
+  RuntimeInputDelivery,
   RuntimeSendOptions,
   RuntimeSendResponse,
   RuntimeTaskAddress,
@@ -166,7 +167,8 @@ export class LocalRuntimeApi {
 
   respondToUserInput(
     address: RuntimeTaskAddress,
-    response: RequestUserInputResponse
+    response: RequestUserInputResponse,
+    delivery?: RuntimeInputDelivery
   ): Promise<RuntimeSendResponse> {
     this.assertDevice(address.deviceId)
     return this.runtime.requestUserWork(address.taskId, 'Wework 正在执行', 'runtime.tasks.send', {
@@ -174,6 +176,7 @@ export class LocalRuntimeApi {
       taskId: address.taskId,
       message: requestUserInputResponseText(response),
       requestUserInputResponse: response,
+      ...delivery,
     })
   }
 

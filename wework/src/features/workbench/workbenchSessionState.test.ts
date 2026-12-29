@@ -31,7 +31,7 @@ test('restores and persists the active blank chat scope', () => {
   expect(onStandaloneChatKeyChange).toHaveBeenCalledWith(5)
 })
 
-test('isolates point snapshot and supervisor updates from unrelated task lifecycle state', () => {
+test('isolates single-task changes from unrelated task lifecycle state', () => {
   const store = new RuntimeTaskLifecycleStore('workbench-point-update')
   const session = createWorkbenchSessionState(LOCAL_USER, store, true)
   const address = { deviceId: 'local-installation', taskId: 'selected-task' }
@@ -98,7 +98,13 @@ test('isolates point snapshot and supervisor updates from unrelated task lifecyc
 
   expect(session.getSnapshot().state.runtimeWork?.chats[0].tasks[0].supervisor).toBeNull()
   expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
-  const creating = { ...pointTask, taskId: 'new-task', status: 'creating', optimistic: true }
+  const creating = {
+    ...pointTask,
+    taskId: 'new-task',
+    status: 'creating',
+    title: 'New task',
+    optimistic: true,
+  }
   session.dispatch({
     type: 'runtime_task_optimistic_upserted',
     project: null,
@@ -106,7 +112,10 @@ test('isolates point snapshot and supervisor updates from unrelated task lifecyc
     task: creating,
   })
   const creatingAddress = { ...remoteAddress, taskId: creating.taskId }
-  expect(store.getTask(creatingAddress)?.task?.status).toBe('creating')
+  expect(store.getTask(creatingAddress)?.task).toMatchObject({
+    status: 'creating',
+    title: 'New task',
+  })
   expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
   session.dispatch({
     type: 'runtime_task_optimistic_removed',

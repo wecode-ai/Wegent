@@ -1,4 +1,4 @@
-import { taskAddressRuntimeField } from '@/providers'
+import { getDefaultRuntimeProvider, taskAddressRuntimeField } from '@/providers'
 import type {
   DeviceInfo,
   RuntimeDeviceWorkspace,
@@ -268,11 +268,10 @@ export class RuntimeTaskLifecycleStore {
   }
 
   syncRuntimeWork(runtimeWork: RuntimeWorkListResponse | null | undefined): void {
-    if (!runtimeWork) return
-    this.syncRuntimeWorkspaces(collectRuntimeWorkspaces(runtimeWork))
+    if (runtimeWork) this.syncRuntimeWorkspaces(collectRuntimeWorkspaces(runtimeWork))
   }
 
-  syncRuntimeWorkspaces(workspaces: RuntimeDeviceWorkspace[]): void {
+  syncRuntimeWorkspaces(workspaces: readonly RuntimeDeviceWorkspace[]): void {
     let changed = this.registerRuntimeWorkAliases(workspaces)
     for (const workspace of workspaces) {
       for (const task of workspace.tasks) {
@@ -879,7 +878,7 @@ export class RuntimeTaskLifecycleStore {
     return current
   }
 
-  private registerRuntimeWorkAliases(workspaces: RuntimeDeviceWorkspace[]): boolean {
+  private registerRuntimeWorkAliases(workspaces: readonly RuntimeDeviceWorkspace[]): boolean {
     let changed = false
     for (const workspace of workspaces) {
       const alias = workspace.remoteHostId?.trim()
@@ -942,7 +941,12 @@ export class RuntimeTaskLifecycleStore {
       nextMachine.dispatch({
         type: 'executor_snapshot_received',
         address: nextAddress,
-        task: previousTask ?? emptyRuntimeTaskSummary(nextAddress),
+        task:
+          previousTask ??
+          emptyRuntimeTaskSummary(
+            nextAddress,
+            nextAddress.runtime ?? getDefaultRuntimeProvider().id
+          ),
       })
     }
     if (preferPreviousTask || !previousTask) {

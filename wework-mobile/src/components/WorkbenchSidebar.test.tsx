@@ -103,8 +103,12 @@ describe('sidebar connection retry', () => {
   it('switches the selected workspace, closes the drawer and hides a cleared count', async () => {
     const select = vi.fn()
     const onDismiss = vi.fn()
-    const drawer = (collaboration: boolean, count: string) => (
-      <WorkspaceContext.Provider value={{ collaboration, count, select, setCount: vi.fn() }}>
+    const drawer = (
+      active: 'home' | 'collaboration' | 'pending',
+      count: string,
+      pendingCount = ''
+    ) => (
+      <WorkspaceContext.Provider value={{ active, pendingCount, count, select, setCount: vi.fn() }}>
         <WorkbenchSidebar
           visible
           userLabel="Me"
@@ -116,7 +120,7 @@ describe('sidebar connection retry', () => {
       </WorkspaceContext.Provider>
     )
     await act(() => {
-      renderer = create(drawer(false, '3+'))
+      renderer = create(drawer('home', '3+', '5'))
     })
     const item = (id: string) =>
       renderer.root.findByProps({ testID: 'workbench-sidebar-' + id }).props
@@ -124,13 +128,20 @@ describe('sidebar connection retry', () => {
     expect(item('home').accessibilityState.selected).toBe(true)
     await act(() => item('collaboration').onPress())
     expect(onDismiss).toHaveBeenCalledOnce()
-    expect(select).toHaveBeenCalledWith(true)
-    await act(() => renderer.update(drawer(true, '')))
+    expect(select).toHaveBeenCalledWith('collaboration')
+    expect(item('pending').accessibilityLabel).toContain('5')
+    await act(() => item('pending').onPress())
+    expect(select).toHaveBeenLastCalledWith('pending')
+    await act(() => renderer.update(drawer('pending', '3+')))
+    expect(item('pending').accessibilityLabel).toBe('待办')
+    expect(item('pending').accessibilityState.selected).toBe(true)
+    expect(item('collaboration').accessibilityLabel).toContain('3+')
+    await act(() => renderer.update(drawer('collaboration', '')))
     expect(item('home').accessibilityState.selected).toBe(false)
     expect(item('collaboration').accessibilityState.selected).toBe(true)
     expect(item('collaboration').accessibilityLabel).toBe('协作')
     await act(() => item('home').onPress())
-    expect(select).toHaveBeenLastCalledWith(false)
+    expect(select).toHaveBeenLastCalledWith('home')
   })
   it('shows failures only as an alert badge, retries once per tap, and retains access to settings', async () => {
     const props = {

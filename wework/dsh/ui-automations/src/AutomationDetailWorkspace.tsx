@@ -63,7 +63,7 @@ interface AutomationDetailWorkspaceProps {
   scheduleError?: string | null
   saveUnavailable?: boolean
   compact?: boolean
-  dialogMode?: boolean
+  inDirectory?: boolean
   automation: Automation | null
   runs: AutomationRun[]
   locale: string
@@ -98,7 +98,7 @@ export function AutomationDetailWorkspace({
   scheduleError,
   saveUnavailable = false,
   compact = false,
-  dialogMode = false,
+  inDirectory = false,
   automation,
   runs,
   locale,
@@ -222,7 +222,7 @@ export function AutomationDetailWorkspace({
   return (
     <section
       data-testid="automation-detail-panel"
-      className={`relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background ${newSchedule && compact ? 'mx-auto max-w-2xl px-4 pt-5' : ''}`}
+      className={`relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background ${inDirectory && compact ? 'mx-auto w-full max-w-3xl px-5 py-4' : inDirectory ? 'mx-auto w-full max-w-4xl' : newSchedule && compact ? 'mx-auto max-w-2xl px-4 pt-5' : ''}`}
     >
       <header
         className={`flex shrink-0 items-start justify-between gap-3 ${compact ? 'pb-3' : 'min-h-16 px-6 pt-4'}`}
@@ -260,11 +260,21 @@ export function AutomationDetailWorkspace({
                 )}
               </span>
             ) : automation ? (
-              t(
-                automation.enabled
-                  ? 'todo.automation_status_active'
-                  : 'todo.automation_status_paused'
-              )
+              <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                {scheduleOwnerName && (
+                  <span
+                    data-testid="automation-schedule-owner"
+                    className="min-w-0 break-words text-base text-text-primary"
+                  >
+                    {t('standIn.workspace.schedule_run_by', { name: scheduleOwnerName })}
+                  </span>
+                )}
+                {t(
+                  automation.enabled
+                    ? 'todo.automation_status_active'
+                    : 'todo.automation_status_paused'
+                )}
+              </span>
             ) : (
               t('todo.automation_status_new', '新建')
             )}
@@ -286,63 +296,61 @@ export function AutomationDetailWorkspace({
             autoFocus={!automation}
           />
         </div>
-        {!dialogMode && (
-          <div className="relative flex shrink-0 items-center gap-1">
-            {automation ? (
-              <>
-                <ActionMenu
-                  ariaLabel={t('todo.automation_actions', '自动化操作')}
-                  testId={`automation-detail-actions-${automation.id}`}
-                  placement="bottom-end"
-                  items={[
-                    {
-                      testId: 'automation-run-now-button',
-                      label: t('todo.automation_run_now', '立即运行'),
-                      icon: running ? RunningAutomationIcon : Play,
-                      disabled: running,
-                      onSelect: onRun,
-                    },
-                    {
-                      testId: 'automation-detail-delete',
-                      label: t('workbench.delete', '删除'),
-                      icon: Trash2,
-                      danger: true,
-                      onSelect: onDelete,
-                    },
-                  ]}
-                />
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid={`automation-detail-toggle-${automation.id}`}
-                  onClick={onToggle}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary hover:bg-surface"
-                  aria-label={
-                    automation.enabled
-                      ? t('todo.automation_pause', '暂停')
-                      : t('todo.automation_resume', '恢复')
-                  }
-                >
-                  {automation.enabled ? (
-                    <CirclePause className="h-4 w-4" />
-                  ) : (
-                    <CirclePlay className="h-4 w-4" />
-                  )}
-                </ControlButton>
-              </>
-            ) : null}
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid="automation-detail-close"
-              onClick={onClose}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary hover:bg-surface"
-              aria-label={t('workbench.close', '关闭')}
-            >
-              <X className="h-4 w-4" />
-            </ControlButton>
-          </div>
-        )}
+        <div className="relative flex shrink-0 items-center gap-1">
+          {automation ? (
+            <>
+              <ActionMenu
+                ariaLabel={t('todo.automation_actions', '自动化操作')}
+                testId={`automation-detail-actions-${automation.id}`}
+                placement="bottom-end"
+                items={[
+                  {
+                    testId: 'automation-run-now-button',
+                    label: t('todo.automation_run_now', '立即运行'),
+                    icon: running ? RunningAutomationIcon : Play,
+                    disabled: running,
+                    onSelect: onRun,
+                  },
+                  {
+                    testId: 'automation-detail-delete',
+                    label: t('workbench.delete', '删除'),
+                    icon: Trash2,
+                    danger: true,
+                    onSelect: onDelete,
+                  },
+                ]}
+              />
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid={`automation-detail-toggle-${automation.id}`}
+                onClick={onToggle}
+                className="flex h-11 w-11 items-center justify-center rounded-lg text-text-secondary hover:bg-surface md:h-8 md:w-8"
+                aria-label={
+                  automation.enabled
+                    ? t('todo.automation_pause', '暂停')
+                    : t('todo.automation_resume', '恢复')
+                }
+              >
+                {automation.enabled ? (
+                  <CirclePause className="h-4 w-4" />
+                ) : (
+                  <CirclePlay className="h-4 w-4" />
+                )}
+              </ControlButton>
+            </>
+          ) : null}
+          <ControlButton
+            variant="unstyled"
+            type="button"
+            data-testid="automation-detail-close"
+            onClick={onClose}
+            className="flex h-11 w-11 items-center justify-center rounded-lg text-text-secondary hover:bg-surface md:h-8 md:w-8"
+            aria-label={t('workbench.close', '关闭')}
+          >
+            <X className="h-4 w-4" />
+          </ControlButton>
+        </div>
       </header>
 
       <div className={`min-h-0 flex-1 overflow-y-auto ${compact ? 'pb-4' : 'px-6 pb-28 pt-3'}`}>
@@ -563,31 +571,18 @@ export function AutomationDetailWorkspace({
           </p>
         )}
 
-        {automation && !dialogMode ? (
-          <RunHistory runs={runs} locale={locale} onOpenRun={onOpenRun} />
-        ) : null}
+        {automation ? <RunHistory runs={runs} locale={locale} onOpenRun={onOpenRun} /> : null}
       </div>
 
-      {dialogMode || !automation || dirty ? (
+      {!automation || dirty ? (
         <footer
           className={`flex w-full min-w-0 justify-end gap-2 border-t border-border py-3 ${compact ? 'shrink-0 bg-background' : 'absolute bottom-0 right-0 bg-background/95 px-6 backdrop-blur'}`}
         >
-          {dialogMode && automation && (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid={`automation-detail-toggle-${automation.id}`}
-              disabled={saving}
-              onClick={onToggle}
-              className="h-8 rounded-lg px-3 text-sm hover:bg-surface"
-            >
-              {t(automation.enabled ? 'todo.automation_pause' : 'todo.automation_resume')}
-            </ControlButton>
-          )}
           {!automation ? (
             <ControlButton
               variant="unstyled"
               type="button"
+              data-testid="automation-detail-cancel"
               onClick={onClose}
               className="h-8 rounded-lg px-3 text-sm hover:bg-surface"
             >
@@ -600,7 +595,7 @@ export function AutomationDetailWorkspace({
             type="button"
             data-testid="automation-save-button"
             onClick={onSave}
-            disabled={saving || saveUnavailable || (dialogMode && !dirty)}
+            disabled={saving || saveUnavailable}
             className="inline-flex h-8 items-center gap-2 rounded-lg bg-text-primary px-3.5 text-sm font-medium text-background disabled:opacity-50"
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}

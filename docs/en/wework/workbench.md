@@ -51,7 +51,7 @@ In **Task** or **Collaboration**, click **New task** or **New issue** below the 
 
 In **Task**, the button next to **New task** has two parts. Click the icon on the left to run the current action or the arrow on the right to open **Task views**. The three-line filter icon indicates **Filter by priority**. In any main view, use **More tools** to open **Plugins**, **Applications** or **Cloud work**.
 
-In **Assistants**, click **Scheduled** just before **+** in the **Personal assistants** heading. One list shows independent tasks and schedules for the personal assistants you can access. When connected, your current personal assistant runs new schedules by default, including those created from templates. To configure a task yourself, select **Custom task** at the bottom of **Run by**. Existing schedules keep their original assignments and stay enabled or paused as before.
+In **Assistants**, click **Scheduled** just before **+** in the **Personal assistants** heading. The list groups schedules by assistant and shows independent tasks under **Independent schedules**. New schedules use the selection in the filter. When viewing all schedules, new schedules and templates default to your current connected personal assistant. To configure a task yourself, select **Custom task** at the bottom of **Run by**. Existing schedules keep their original assignments and stay enabled or paused as before.
 
 Select a personal assistant and click **Schedule** in the right pane header to manage its events. To create one, click **Schedule** beside the composer. Your draft stays in the chat when you return. Team chats do not have these two actions.
 

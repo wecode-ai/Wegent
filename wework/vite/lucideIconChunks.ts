@@ -31,6 +31,13 @@ export function lucideIconChunks(): Plugin {
     name: 'wework-lucide-icon-chunks',
     apply: 'build',
     enforce: 'pre',
+    config() {
+      // The lazy catalog is one consumer. Group icons shared by at least two other entries.
+      const groups = [
+        { name: 'shared-icons', test: /\/lucide-react\/dist\/esm\/icons\//, minShareCount: 3 },
+      ]
+      return { build: { rolldownOptions: { output: { codeSplitting: { groups } } } } }
+    },
     async resolveId(source, importer) {
       const catalog = catalogs.find(item => item.catalogImport === source)
       if (catalog) return catalog.catalogId

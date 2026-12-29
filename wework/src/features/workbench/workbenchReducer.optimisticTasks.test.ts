@@ -114,6 +114,7 @@ describe('optimistic sidebar task identity', () => {
       task: task(worktree),
     })
 
+    expect(accepted).toBe(refreshed)
     expect(accepted.runtimeWork).toBe(refreshed.runtimeWork)
     expect(accepted.runtimeWork?.totalTasks).toBe(1)
   })

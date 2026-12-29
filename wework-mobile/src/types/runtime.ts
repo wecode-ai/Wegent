@@ -56,7 +56,7 @@ export type RuntimeTaskAddress =
 
 export type TranscriptPageOptions = Pick<
   import('../../../packages/chat-core/src/runtime').RuntimeTranscriptRequest,
-  'beforeCursor' | 'refresh'
+  'beforeCursor' | 'refresh' | 'limit'
 >
 
 export interface RuntimeTaskPinRequest {
@@ -87,7 +87,15 @@ export interface RuntimeTaskArchiveResponse {
 
 export interface RuntimeTaskSummary extends Pick<
   import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeTaskSummary,
-  'executionState' | 'interactionStatus' | 'goalStatus'
+  | 'executionState'
+  | 'interactionStatus'
+  | 'goalStatus'
+  | 'completedAt'
+  | 'goalExecutionStatus'
+  | 'error'
+  | 'continuable'
+  | 'threadStatus'
+  | 'turnStatus'
 > {
   taskId: string
   runtimeHandle?: Record<string, unknown> | null
@@ -137,10 +145,16 @@ export interface RuntimeProjectWork {
 }
 
 export interface RuntimeWorkListResponse {
+  localIssueQuestionsPending?: boolean
   projects: RuntimeProjectWork[]
   chats: RuntimeDeviceWorkspace[]
   totalTasks: number
 }
+
+export type RuntimeInputDelivery = Pick<
+  import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeSendRequest,
+  'clientUserMessageId' | 'queueIfBusy' | 'conversationContext'
+>
 
 type RuntimeAssistantMetadata = Pick<
   WorkbenchMessage,
@@ -153,6 +167,8 @@ type RuntimeAssistantMetadata = Pick<
 >
 
 export interface RuntimeTranscriptMessage extends RuntimeAssistantMetadata {
+  contentTruncated?: boolean
+  content_truncated?: boolean
   runtimeGuidance?: boolean | null
   id: string
   runtimeItemId?: string

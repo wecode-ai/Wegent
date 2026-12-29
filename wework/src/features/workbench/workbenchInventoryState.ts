@@ -380,33 +380,31 @@ function optimisticWorkspaceOnly(
 
 function upsertRuntimeWorkspace(
   workspaces: RuntimeDeviceWorkspace[],
-  workspace: RuntimeDeviceWorkspace
+  workspace: RuntimeDeviceWorkspace,
+  task: RuntimeTaskSummary
 ): RuntimeDeviceWorkspace[] {
-  const task = workspace.tasks[0]
-  if (!task) return workspaces
-  // A task can move to a prepared worktree. Keep unrelated sidebar inventories intact.
+  // A task may move to a prepared worktree. Keep all other workspaces intact.
+  const next = workspaces.slice()
   let placed = false
-  let superseded = false
-  const updated = mapChanged(workspaces, item => {
-    if (item.deviceId !== workspace.deviceId || superseded) return item
-    let remove = false
+  for (const [index, item] of workspaces.entries()) {
+    if (item.deviceId !== workspace.deviceId) continue
+    let found = false
     for (const current of item.tasks) {
       if (current.taskId !== task.taskId) continue
-      // Executor snapshots own task state and grouping, even if creation finishes later.
-      if (!shouldReplaceRuntimeTaskProjection(current, task)) {
-        superseded = true
-        return item
-      }
-      remove = true
+      // A newer executor snapshot owns both task state and grouping.
+      if (!shouldReplaceRuntimeTaskProjection(current, task)) return workspaces
+      found = true
     }
-    const tasks = remove ? item.tasks.filter(current => current.taskId !== task.taskId) : item.tasks
-    if (placed || !runtimeWorkspaceMatches(item, workspace))
-      return remove ? { ...item, tasks } : item
-    placed = true
-    return { ...item, ...workspace, tasks: [task, ...tasks] }
-  })
-  if (superseded) return workspaces
-  return placed ? updated : [workspace, ...updated]
+    const tasks = found ? item.tasks.filter(row => row.taskId !== task.taskId) : item.tasks
+    if (!placed && runtimeWorkspaceMatches(item, workspace)) {
+      next[index] = { ...item, ...workspace, tasks: [task, ...tasks] }
+      placed = true
+    } else if (found) {
+      next[index] = { ...item, tasks }
+    }
+  }
+  if (!placed) next.unshift({ ...workspace, tasks: [task] })
+  return next
 }
 
 function countRuntimeTasks(workspaces: RuntimeDeviceWorkspace[]): number {
@@ -433,13 +431,8 @@ export function upsertOptimisticRuntimeTask(
     chats: [],
     totalTasks: 0,
   }
-  const workspaceWithTask = {
-    ...workspace,
-    tasks: [task],
-  }
-
   if (!project) {
-    const chats = upsertRuntimeWorkspace(currentRuntimeWork.chats, workspaceWithTask)
+    const chats = upsertRuntimeWorkspace(currentRuntimeWork.chats, workspace, task)
     if (chats === currentRuntimeWork.chats) return currentRuntimeWork
     const nextRuntimeWork = { ...currentRuntimeWork, chats }
     return {
@@ -448,36 +441,34 @@ export function upsertOptimisticRuntimeTask(
     }
   }
 
-  const projectId = project.id
   let matchedProject = false
-  let projects = mapChanged(currentRuntimeWork.projects, projectWork => {
-    if (runtimeProjectUiId(projectWork.project) !== projectId) return projectWork
+  let projects = currentRuntimeWork.projects
+  for (const [index, projectWork] of currentRuntimeWork.projects.entries()) {
+    if (runtimeProjectUiId(projectWork.project) !== project.id) continue
     matchedProject = true
-    const deviceWorkspaces = upsertRuntimeWorkspace(projectWork.deviceWorkspaces, workspaceWithTask)
-    if (deviceWorkspaces === projectWork.deviceWorkspaces) return projectWork
-    return {
+    const deviceWorkspaces = upsertRuntimeWorkspace(projectWork.deviceWorkspaces, workspace, task)
+    if (deviceWorkspaces === projectWork.deviceWorkspaces) continue
+    if (projects === currentRuntimeWork.projects) projects = projects.slice()
+    projects[index] = {
       ...projectWork,
       deviceWorkspaces,
       totalTasks: countRuntimeTasks(deviceWorkspaces),
     }
-  })
-
+  }
   if (matchedProject && projects === currentRuntimeWork.projects) return currentRuntimeWork
   if (!matchedProject) {
-    projects = [
-      {
-        project: {
-          key: `project:${project.id}`,
-          id: project.id,
-          name: project.name,
-          description: project.description,
-          color: project.color,
-        },
-        deviceWorkspaces: [workspaceWithTask],
-        totalTasks: 1,
+    projects = projects.slice()
+    projects.unshift({
+      project: {
+        key: `project:${project.id}`,
+        id: project.id,
+        name: project.name,
+        description: project.description,
+        color: project.color,
       },
-      ...projects,
-    ]
+      deviceWorkspaces: [{ ...workspace, tasks: [task] }],
+      totalTasks: 1,
+    })
   }
 
   const nextRuntimeWork = {
