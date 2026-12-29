@@ -524,9 +524,19 @@ export async function verifyAntigravitySubagents({
     )
     await assertSubagentStatusUi(control, 'Beta Subagent', 'Done', '已完成', uiTimeoutMs)
     assert.equal(
-      Number(await control.command('getElementCount', overviewItemSelector('Alpha Subagent'))),
+      Number(await control.command('getElementCount', overviewItemSelector('Beta Subagent'))),
       1,
-      'Alpha Subagent from Turn 1 must not be duplicated in the Subagents overview panel'
+      'Turn 2 overview graph must display Beta Subagent'
+    )
+    assert.equal(
+      Number(await control.command('getElementCount', overviewItemSelector('Alpha Subagent'))),
+      0,
+      'Turn 2 overview graph must not duplicate Alpha Subagent from Turn 1'
+    )
+    assert.equal(
+      Number(await control.command('getElementCount', chipSelector('Alpha Subagent'))),
+      1,
+      'Turn 1 inline chip for Alpha Subagent must appear exactly once'
     )
 
     // 3) Cancellation terminal state: stopping while Gamma Cancel is streaming settles it to interrupted.
