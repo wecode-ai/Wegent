@@ -776,7 +776,11 @@ test('reports early CPU hotspots and cross-thread activity before trace truncati
     [
       task,
       callback,
-      { ...task, ts: 3000, tid: 3, dur: 4 },
+      { ...task, ts: 3000, tid: 3, dur: 4, tdur: 1 },
+      { ...task, ts: 4000, dur: 80000, tdur: 500 },
+      { ...task, ts: 4001, dur: 79999, tdur: 600 },
+      { ...task, ts: 5000, dur: 90000, tdur: undefined },
+      { ...task, ts: 6000, pid: 9, dur: 99000, tdur: 1 },
       { ...task, ts: 102214, pid: 9, dur: 1, name: 'private' },
     ]
   )
@@ -787,6 +791,11 @@ test('reports early CPU hotspots and cross-thread activity before trace truncati
     longestAfter: { offsetUs: 103000, wallUs: 120000, threadCpuUs: 2700 },
     longestGc: { offsetUs: 6000, wallUs: 41000, threadCpuUs: 2200 },
     threadCpuUs: 1759,
+    largestSliceGaps: {
+      main: { offsetUs: 1622, wallUs: 80000, threadCpuUs: 500, gapUs: 79500 },
+      otherRendererThreads: { offsetUs: 622, gapUs: 3 },
+      otherProcesses: null,
+    },
     bundle: 'early.js',
     line: 9,
     column: 12,

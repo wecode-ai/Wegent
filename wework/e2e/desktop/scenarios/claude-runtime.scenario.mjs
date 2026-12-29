@@ -10,6 +10,10 @@ import {
   localHarnessCliPath,
   localHarnessCliVersion,
 } from '../modules/local-harness-cli.mjs'
+import { reloadMainWindow } from '../modules/workspace-flows.mjs'
+import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { verifyHandoffArchive } from '../modules/handoff-archive.mjs'
+import { createDeepSupervisorReview } from '../modules/supervisor-deep-runtime.mjs'
 import { createSharedSkillRuntime } from '../modules/shared-skill-runtime.mjs'
 import {
   CLOUD_DEVICE_ID,
@@ -22,6 +26,8 @@ import { createRemoteIssueDispatch } from '../modules/remote-issue-dispatch.mjs'
 import { createRemoteOpenCodeIssue } from './remote-opencode-issue.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
+  codexRequestKind,
+  handleModelMaintenanceRequest,
   responseCompleted,
   responseCreated,
   streamingTextEvents,
@@ -46,6 +52,15 @@ const LOCAL_INITIAL_COMPLETION = 'WEWORK_CLAUDE_LOCAL_INITIAL_COMPLETE'
 const LOCAL_FOLLOW_UP_PROMPT =
   'WEWORK_CLAUDE_LOCAL_FOLLOW_UP: confirm the previous local operation remains in context.'
 const LOCAL_FOLLOW_UP_COMPLETION = 'WEWORK_CLAUDE_LOCAL_FOLLOW_UP_COMPLETE'
+const LOCAL_HANDOFF_TO_CODEX_PROMPT =
+  'WEWORK_HANDOFF_TO_CODEX: continue reviewing the prior Claude Code task in Codex.'
+const LOCAL_HANDOFF_TO_CODEX_COMPLETION = 'WEWORK_HANDOFF_TO_CODEX_COMPLETE'
+const RETURN_TO_CLAUDE_PROMPT = 'Resume the same review in Claude Code after the tool change.'
+const RETURN_TO_CLAUDE_REPLY = 'CLAUDE_RETURN_COMPLETE'
+const RETURN_FOLLOW_UP_PROMPT = 'Confirm the previous review after returning to Claude Code.'
+const RETURN_FOLLOW_UP_REPLY = 'CLAUDE_RETURN_FOLLOW_UP_COMPLETE'
+const REVISED_FOLLOW_UP = 'Revisit the conclusions from the prior agent and summarize them.'
+const REVISED_FOLLOW_UP_REPLY = 'CLAUDE_REVISED_FOLLOW_UP_COMPLETE'
 const LOCAL_CANCELLATION_PROMPT =
   'WEWORK_CLAUDE_LOCAL_CANCELLATION: wait until this response is stopped.'
 const LOCAL_CANCELLATION_COMPLETION = 'WEWORK_CLAUDE_LOCAL_CANCELLATION_LATE_COMPLETE'
@@ -61,6 +76,36 @@ const LOCAL_ARTIFACT = 'claude-local-e2e.txt'
 const LOCAL_ARTIFACT_CONTENT = 'WEWORK_CLAUDE_LOCAL_ARTIFACT'
 const REMOTE_ARTIFACT = 'claude-remote-e2e.txt'
 const REMOTE_ARTIFACT_CONTENT = 'WEWORK_CLAUDE_REMOTE_ARTIFACT'
+
+function assertNativeHandoffGoal(body, objective) {
+  // Claude Code consumes /goal locally before the model sees the request.
+  const texts = body.input
+    .filter(item => item.role === 'user')
+    .flatMap(item => item.content)
+    .filter(block => block.type === 'input_text')
+    .map(block => block.text.trim())
+  const command = texts.find(text => text.startsWith('<command-name>/goal</command-name>'))
+  assert.ok(
+    command?.endsWith(`<command-args>${objective}</command-args>`),
+    'Incorrect Goal arguments'
+  )
+  assert.ok(texts.includes(`<local-command-stdout>Goal set: ${objective}</local-command-stdout>`))
+  assert.ok(
+    texts.some(text =>
+      text.startsWith(`A session-scoped Stop hook is now active with condition: "${objective}".`)
+    ),
+    'Claude must activate the native Stop hook for the original Goal'
+  )
+  const history = texts.filter(text => text.includes('<wework_portable_handoff from="codex"'))
+  assert.equal(history.length, 1, 'Claude must receive the handoff history exactly once')
+  assert.ok(history[0].includes(LOCAL_HANDOFF_TO_CODEX_COMPLETION))
+
+  // The Stop evaluation replays the transcript, including the original command.
+  const marker = `\n\nCondition: ${objective}\n\nARGUMENTS: `
+  const evaluation = texts.find(text => text.includes(marker))
+  return evaluation && JSON.parse(evaluation.slice(evaluation.indexOf(marker) + marker.length))
+}
+
 function sse(response, events) {
   response.writeHead(200, {
     'cache-control': 'no-cache',
@@ -133,7 +178,8 @@ async function waitFor(condition, message, timeoutMs) {
   let lastError = null
   while (Date.now() - startedAt < timeoutMs) {
     try {
-      if (await condition()) return
+      const result = await condition()
+      if (result) return result
     } catch (error) {
       lastError = error
     }
@@ -166,7 +212,9 @@ async function waitForTaskIdle(control, taskRowTestId, timeoutMs) {
   let lastError = null
   while (Date.now() - startedAt < timeoutMs) {
     try {
-      const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+      const snapshot = JSON.parse(
+        await control.command('getWorkbenchDebugSnapshot', 'body', { value: 'state-only' })
+      )
       lastStatus = snapshot.pane?.status ?? null
       const ready =
         snapshot.workbench?.currentRuntimeTask?.taskId === taskId &&
@@ -261,34 +309,14 @@ async function createRemoteProject(control, workspacePath, timeoutMs, captureScr
     timeoutMs,
     visible: true,
   })
-  let remoteProjectRow = null
-  await waitFor(
-    async () => {
-      const snapshot = JSON.parse(await control.command('snapshot', 'body'))
-      for (const testId of snapshot.testIds.filter(testId => testId.startsWith('project-row-'))) {
-        const selector = `[data-testid="${testId}"]`
-        const text = await control.command('getText', selector)
-        const remoteStatusCount = Number(
-          await control.command(
-            'getElementCount',
-            `${selector} [data-testid^="project-device-status-"]`
-          )
-        )
-        if (text.includes('claude-remote-workspace') && remoteStatusCount > 0) {
-          remoteProjectRow = testId
-          return true
-        }
-      }
-      return false
-    },
-    'The remote Claude project did not stabilize on its cloud device',
-    timeoutMs
-  )
-  assert.ok(remoteProjectRow, 'The remote Claude project identity was unavailable')
   await control.command(
-    'clickWhenEnabled',
-    `[data-testid="${remoteProjectRow}"] [data-testid="project-new-conversation-button"]`,
-    { timeoutMs }
+    'clickDescendantInElementWithText',
+    '[data-testid^="project-row-"]:has([data-testid^="project-device-status-"])',
+    {
+      text: 'claude-remote-workspace',
+      target: '[data-testid="project-new-conversation-button"]',
+      timeoutMs,
+    }
   )
   await control.command('waitFor', ACTIVE_PROJECT_WORK_BUTTON, {
     text: 'claude-remote-workspace',
@@ -304,23 +332,102 @@ async function createRemoteProject(control, workspacePath, timeoutMs, captureScr
   await captureScreenshot(control, 'claude-runtime-remote-project-selected.png')
 }
 
+const TASK_MODEL_BUTTON = `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} :is([data-testid="model-selector-button"], [data-testid="workbench-harness-model-selector"])`
+const TASK_TOOL_TABS =
+  '[data-testid="model-selector-menu"] [data-testid="workbench-harness-selector"]'
+const CLAUDE_TAB = '[data-testid="workbench-harness-option-claude_code"]'
+const CODEX_TAB = '[data-testid="workbench-harness-option-codex"]'
+
+async function openTaskModelMenu(control, tool, timeoutMs) {
+  await control.command('clickWhenEnabled', TASK_MODEL_BUTTON, { visible: true, timeoutMs })
+  await control.command('waitFor', `${TASK_TOOL_TABS} [data-checked]`, {
+    text: tool,
+    visible: true,
+    timeoutMs,
+  })
+  const triggerText = await control.command('getText', TASK_MODEL_BUTTON)
+  assert.ok(triggerText.trim())
+  assert.notEqual(triggerText.split('·', 1)[0].trim(), tool, 'Only the model belongs in the footer')
+}
+
+async function dragToClaude(control, timeoutMs) {
+  const pickerBounds = async () => {
+    const metrics = JSON.parse(
+      await control.command(
+        'getElementMetrics',
+        '[data-testid="model-selector-menu"], [data-testid="workbench-agent-tabs"]'
+      )
+    )
+    assert.equal(metrics.length, 2)
+    return metrics.map(({ clientHeight, top, left, height }) => ({
+      clientHeight,
+      top,
+      left,
+      height,
+    }))
+  }
+  // The opening animation scales the panel, so measure once the scale reaches one.
+  const originalBounds = await waitFor(
+    async () => {
+      const bounds = await pickerBounds()
+      const tabs = bounds[1]
+      return Math.abs(tabs.height - tabs.clientHeight) < 0.01 && bounds
+    },
+    'Agent tabs did not settle after opening the model picker',
+    timeoutMs
+  )
+  await control.command('drag', CODEX_TAB, { target: CLAUDE_TAB, timeoutMs })
+  await control.command('waitFor', `${CLAUDE_TAB}[data-checked]`, { visible: true, timeoutMs })
+  const currentBounds = await pickerBounds()
+  for (const [i, bounds] of currentBounds.entries()) {
+    assert.equal(bounds.clientHeight, originalBounds[i].clientHeight)
+    assert.ok(
+      Math.abs(bounds.top - originalBounds[i].top) < 1 &&
+        Math.abs(bounds.left - originalBounds[i].left) < 1,
+      'Agent switch moved the picker or its tabs'
+    )
+  }
+}
+
 async function selectClaudeRuntime(control, modelLabel, timeoutMs) {
   await control.command(
     'click',
     `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="workbench-harness-selector"]`
   )
-  await control.command(
-    'clickWhenEnabled',
-    '[data-testid="workbench-harness-option-claude_code"]',
-    {
-      timeoutMs,
-    }
-  )
+  await control.command('clickWhenEnabled', CLAUDE_TAB, { timeoutMs })
   await control.command(
     'clickWhenEnabled',
     `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="workbench-harness-model-selector"]`,
     { timeoutMs, visible: true }
   )
+  await selectClaudeModel(control, modelLabel, timeoutMs)
+}
+
+async function selectClaudeHandoff(control, timeoutMs, cancelWith) {
+  await openTaskModelMenu(control, 'Codex', timeoutMs)
+  await dragToClaude(control, timeoutMs)
+  // Exercise each cancellation path once, keeping the drag geometry check at both widths.
+  if (cancelWith === 'wheel') {
+    await control.command('wheel', CLAUDE_TAB, {
+      value: JSON.stringify({ deltaX: -80 }),
+      timeoutMs,
+    })
+  } else {
+    await control.command('clickWhenEnabled', CODEX_TAB, { timeoutMs })
+  }
+  await control.command('waitFor', `${CODEX_TAB}[data-checked]`, { visible: true, timeoutMs })
+  await control.command('waitFor', '[data-testid="pending-handoff-banner"]', {
+    visible: false,
+    timeoutMs,
+  })
+  await control.command('clickWhenEnabled', CLAUDE_TAB, { timeoutMs })
+  await control.command('waitFor', `${CLAUDE_TAB}[data-checked]`, { visible: true, timeoutMs })
+  await selectClaudeModel(control, MODEL_LABEL, timeoutMs)
+  await control.command('waitFor', TASK_TOOL_TABS, { visible: false, timeoutMs })
+}
+
+async function selectClaudeModel(control, modelLabel, timeoutMs) {
+  // Grouped model options can start below the viewport. Scroll the option into view before clicking.
   await control.command(
     'clickElementWithText',
     '[data-testid^="workbench-harness-model-option-claude_code-"]',
@@ -333,6 +440,21 @@ async function selectClaudeRuntime(control, modelLabel, timeoutMs) {
   await control.command('waitFor', COMPOSER_SELECTOR, { timeoutMs, visible: true })
 }
 
+async function sendHandoffMessage(control, message, timeoutMs) {
+  await control.command('fill', COMPOSER_SELECTOR, { value: message })
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
+    { timeoutMs, visible: true, enabled: true }
+  )
+  await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
+}
+
+async function waitForCompletedReply(control, taskRow, text, timeoutMs) {
+  await control.command('waitFor', '[data-testid="message-assistant"]', { text, timeoutMs })
+  await waitForTaskIdle(control, taskRow, timeoutMs)
+}
+
 async function sendNewClaudeTask(control, prompt, completion, runtimeTimeoutMs) {
   const knownRows = new Set(
     JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
@@ -342,15 +464,68 @@ async function sendNewClaudeTask(control, prompt, completion, runtimeTimeoutMs) 
   await control.command('fill', COMPOSER_SELECTOR, { value: prompt })
   await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
   const taskRow = await waitForNewTaskRow(control, knownRows, runtimeTimeoutMs)
-  await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: completion,
-    timeoutMs: runtimeTimeoutMs,
-  })
+  await waitForCompletedReply(control, taskRow, completion, runtimeTimeoutMs)
   return taskRow
 }
 
+async function verifyHandoffEdit(control, row, timeoutMs, runtimeTimeoutMs) {
+  const taskId = row.slice('runtime-local-task-row-'.length)
+  const activeSegment = async () => {
+    const { segments } = await requestExecutor(
+      control,
+      'runtime.tasks.handoff.segments',
+      { taskId, activeOnly: true },
+      timeoutMs
+    )
+    assert.equal(segments.length, 1)
+    assert.equal(segments[0].runtime, 'claude_code')
+    assert.ok(segments[0].nativeSessionId)
+    return segments[0]
+  }
+  const before = await activeSegment()
+  const user = ACTIVE_WORKSPACE_WORKBENCH_SELECTOR + ' [data-testid="message-user"]'
+  await control.command('markElementWithText', user, {
+    text: RETURN_FOLLOW_UP_PROMPT,
+    value: 'handoff-follow-up',
+  })
+  await control.command(
+    'hover',
+    user + '[data-e2e-anchor-id="handoff-follow-up"] [data-testid="message-hover-region"]'
+  )
+  await control.command(
+    'clickWhenEnabled',
+    ACTIVE_WORKSPACE_WORKBENCH_SELECTOR + ' [data-testid="edit-message-button"]',
+    { timeoutMs }
+  )
+  const editor = '[data-testid="edit-user-message-textarea"]'
+  await control.command('waitFor', editor, { text: RETURN_FOLLOW_UP_PROMPT, timeoutMs })
+  await control.command('fill', editor, { value: REVISED_FOLLOW_UP })
+  await control.command('clickWhenEnabled', '[data-testid="submit-edit-user-message-button"]', {
+    timeoutMs,
+  })
+  await waitForCompletedReply(control, row, REVISED_FOLLOW_UP_REPLY, runtimeTimeoutMs)
+  await control.command('waitFor', user, { text: REVISED_FOLLOW_UP, timeoutMs })
+  const after = await activeSegment()
+  assert.equal(after.segmentId, before.segmentId)
+  assert.equal(after.firstTurnId, before.firstTurnId)
+  assert.notEqual(after.nativeSessionId, before.nativeSessionId)
+  const button = '[data-testid="environment-info-button"]'
+  const opened =
+    Number(await control.command('getElementCount', '[data-testid="environment-info-popover"]')) ===
+    0
+  if (opened) await control.command('click', button, { visible: true })
+  try {
+    await control.command('waitFor', '[data-testid="handoff-segments-list"]', {
+      text: after.nativeSessionId,
+      timeoutMs,
+    })
+  } finally {
+    if (opened) await control.command('click', button, { visible: true })
+  }
+}
+
 export async function createDesktopScenario(
-  { captureScreenshot, resultDir, uiTimeoutMs, workspacePath },
+  { captureScreenshot, codexSqliteHome, resultDir, uiTimeoutMs, workspacePath },
   { includeCodexComparison = true } = {}
 ) {
   await access(CLAUDE_BINARY, constants.X_OK)
@@ -361,6 +536,18 @@ export async function createDesktopScenario(
   await writeFile(join(remoteWorkspacePath, 'README.md'), '# Claude remote E2E\n', 'utf8')
 
   const requests = []
+  const deepReview = createDeepSupervisorReview({
+    workspacePath,
+    useCodex: includeCodexComparison,
+    sse,
+    writeText,
+    writeToolCall,
+  })
+  let localReviewModel
+  let handoffCompaction
+  let returnAttempts = 0
+  let retryRequested = false
+  let goalEvaluated = false
   const claudeRemoteIssue = createRemoteIssueDispatch({
     label: 'Claude Code',
     runtime: 'claude_code',
@@ -479,12 +666,31 @@ export async function createDesktopScenario(
       if (!['/v1/responses', '/responses'].includes(url.pathname)) return false
 
       const body = await readJson(request)
+      const serialized = JSON.stringify(body)
+      if (await deepReview.handleModel(body, response, serialized)) return true
       if (concurrentHomes.handleModel(body, response)) return true
       if (sharedSkills.handleModel(body, response)) return true
       if (codexSkills?.handleModel(body, response)) return true
       if (!includeCodexComparison && claudeRemoteIssue.handleModel(body, response)) return true
-      const serialized = JSON.stringify(body)
+      if (includeCodexComparison && codexRequestKind(body) === 'compaction') {
+        handoffCompaction = body
+        return handleModelMaintenanceRequest(body, response)
+      }
+      if (serialized.includes(REVISED_FOLLOW_UP)) {
+        assert.ok(serialized.includes(RETURN_TO_CLAUDE_REPLY), 'Claude edit lost the previous turn')
+        assert.ok(
+          !serialized.includes(RETURN_FOLLOW_UP_REPLY),
+          'Claude edit kept the replaced reply'
+        )
+        writeText(response, 'claude-revised-follow-up', REVISED_FOLLOW_UP_REPLY)
+        return true
+      }
+      // Match LOCAL_HANDOFF_TO_CODEX_PROMPT before LOCAL_CANCELLATION_PROMPT so
+      // portable handoff context referencing the cancelled turn never shadows handoff.
       const prompt = [
+        RETURN_FOLLOW_UP_PROMPT,
+        RETURN_TO_CLAUDE_PROMPT,
+        LOCAL_HANDOFF_TO_CODEX_PROMPT,
         LOCAL_CANCELLATION_PROMPT,
         REMOTE_CANCELLATION_PROMPT,
         LOCAL_FOLLOW_UP_PROMPT,
@@ -497,6 +703,16 @@ export async function createDesktopScenario(
         return true
       }
       requests.push({ body, prompt })
+      if (prompt === LOCAL_INITIAL_PROMPT && !localReviewModel) {
+        localReviewModel = {
+          runtime: 'claude_code',
+          wework_model_kind: 'model-interface',
+          upstream_api_format: 'openai-responses',
+          base_url: 'http://127.0.0.1:' + request.socket.localPort + '/v1',
+          model_id: body.model,
+          api_key: 'local-review-test',
+        }
+      }
 
       const cancellation = cancellations.get(prompt)
       if (cancellation) {
@@ -565,6 +781,76 @@ export async function createDesktopScenario(
         return true
       }
 
+      if (prompt === RETURN_TO_CLAUDE_PROMPT || prompt === RETURN_FOLLOW_UP_PROMPT) {
+        const initial = requests.find(item => item.prompt === LOCAL_INITIAL_PROMPT)
+        assert.ok(initial?.body.model, 'The initial Claude request must identify the model')
+        assert.equal(body.model, initial.body.model, 'Claude must keep the selected model')
+        const first = prompt === RETURN_TO_CLAUDE_PROMPT
+        assert.ok(
+          serialized.includes(first ? LOCAL_HANDOFF_TO_CODEX_COMPLETION : RETURN_TO_CLAUDE_REPLY)
+        )
+        if (first) {
+          const evaluation = assertNativeHandoffGoal(body, prompt)
+          if (evaluation) {
+            assert.equal(returnAttempts, 2, 'Only the successful retry can evaluate the Goal')
+            assert.equal(goalEvaluated, false, 'Claude evaluated the same Goal twice')
+            assert.equal(evaluation.hook_event_name, 'Stop')
+            assert.equal(evaluation.last_assistant_message, RETURN_TO_CLAUDE_REPLY)
+            goalEvaluated = true
+            writeText(
+              response,
+              'claude-return-goal-check',
+              JSON.stringify({ ok: true, reason: 'Claude resumed the review.' })
+            )
+            return true
+          }
+          returnAttempts++
+          if (returnAttempts === 1) {
+            // Use 403 permission_error rather than 400 invalid_request_error so
+            // Claude Code CLI fails the turn immediately instead of issuing an
+            // internal beta-header fallback retry before the user clicks retry.
+            response.writeHead(403, { 'content-type': 'application/json' })
+            response.end(
+              JSON.stringify({
+                error: {
+                  type: 'permission_error',
+                  message: 'The first handoff request was rejected',
+                },
+              })
+            )
+            return true
+          }
+          assert.ok(retryRequested, 'A failed handoff must wait for an explicit retry')
+          assert.equal(returnAttempts, 2)
+        }
+        writeText(
+          response,
+          first ? 'claude-return' : 'claude-return-next',
+          first ? RETURN_TO_CLAUDE_REPLY : RETURN_FOLLOW_UP_REPLY
+        )
+        return true
+      }
+
+      if (prompt === LOCAL_HANDOFF_TO_CODEX_PROMPT) {
+        const collectStrings = value => {
+          if (typeof value === 'string') return [value]
+          if (Array.isArray(value)) return value.flatMap(collectStrings)
+          if (value && typeof value === 'object') {
+            return Object.values(value).flatMap(collectStrings)
+          }
+          return []
+        }
+        const decodedText = collectStrings(body).join('\n')
+        assert.ok(
+          decodedText.includes('<wework_portable_handoff') &&
+            decodedText.includes('from="claude_code"') &&
+            decodedText.includes(LOCAL_INITIAL_PROMPT),
+          'Portable handoff to Codex did not carry the bounded handoff context from Claude Code'
+        )
+        writeText(response, 'codex-handoff-reply', LOCAL_HANDOFF_TO_CODEX_COMPLETION)
+        return true
+      }
+
       assert.ok(
         serialized.includes(
           prompt === LOCAL_FOLLOW_UP_PROMPT ? LOCAL_INITIAL_PROMPT : REMOTE_INITIAL_PROMPT
@@ -613,7 +899,6 @@ export async function createDesktopScenario(
         LOCAL_INITIAL_COMPLETION,
         runtimeTimeoutMs
       )
-      await waitForTaskIdle(control, localTaskRow, runtimeTimeoutMs)
       assert.equal(
         (await readFile(join(workspacePath, LOCAL_ARTIFACT), 'utf8')).trim(),
         LOCAL_ARTIFACT_CONTENT,
@@ -621,11 +906,12 @@ export async function createDesktopScenario(
       )
       await control.command('fill', COMPOSER_SELECTOR, { value: LOCAL_FOLLOW_UP_PROMPT })
       await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
-      await control.command('waitFor', '[data-testid="message-assistant"]', {
-        text: LOCAL_FOLLOW_UP_COMPLETION,
-        timeoutMs: runtimeTimeoutMs,
-      })
-      await waitForTaskIdle(control, localTaskRow, runtimeTimeoutMs)
+      await waitForCompletedReply(
+        control,
+        localTaskRow,
+        LOCAL_FOLLOW_UP_COMPLETION,
+        runtimeTimeoutMs
+      )
       await control.command('click', '[data-testid="new-chat-button"]')
       await control.command('click', `[data-testid="${localTaskRow}"]`)
       await control.command('waitFor', '[data-testid="message-assistant"]', {
@@ -635,6 +921,204 @@ export async function createDesktopScenario(
 
       await verifyCancellation(control, LOCAL_CANCELLATION_PROMPT, runtimeTimeoutMs)
 
+      if (includeCodexComparison) {
+        await waitForTaskIdle(control, localTaskRow, runtimeTimeoutMs)
+        await openTaskModelMenu(control, 'Claude Code', uiTimeoutMs)
+        await control.command('clickWhenEnabled', CODEX_TAB, { timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', `${CODEX_TAB}[data-checked]`, {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('click', TASK_MODEL_BUTTON)
+        await control.command('waitFor', TASK_TOOL_TABS, { visible: false, timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', '[data-testid="pending-handoff-banner"]', {
+          timeoutMs: uiTimeoutMs,
+          visible: true,
+        })
+        await sendHandoffMessage(control, LOCAL_HANDOFF_TO_CODEX_PROMPT, uiTimeoutMs)
+        await control.command('waitFor', '[data-testid="message-assistant"]', {
+          text: LOCAL_HANDOFF_TO_CODEX_COMPLETION,
+          timeoutMs: runtimeTimeoutMs,
+        })
+        await control.command('waitFor', '[data-testid="handoff-segment-divider"]', {
+          timeoutMs: uiTimeoutMs,
+          visible: true,
+        })
+        await waitForTaskIdle(control, localTaskRow, runtimeTimeoutMs)
+        // Reload the handed-off conversation and verify frozen Claude history, divider,
+        // active Codex reply, and live runtime selector all survive reload.
+        await control.command('click', '[data-testid="new-chat-button"]')
+        await control.command('click', `[data-testid="${localTaskRow}"]`)
+        await control.command('waitFor', '[data-testid="message-assistant"]', {
+          text: LOCAL_HANDOFF_TO_CODEX_COMPLETION,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', '[data-testid="message-assistant"]', {
+          text: LOCAL_FOLLOW_UP_COMPLETION,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', '[data-testid="handoff-segment-divider"]', {
+          timeoutMs: uiTimeoutMs,
+          visible: true,
+        })
+        // The same Claude model must be selectable in a handoff without changing the bound task.
+        const boundModel = await control.command('getText', TASK_MODEL_BUTTON)
+        const originalSize = await control.command('setMainWindowSize', 'body', {
+          value: JSON.stringify({ width: 760, height: 680 }),
+        })
+        try {
+          await selectClaudeHandoff(control, uiTimeoutMs, 'wheel')
+        } finally {
+          await control.command('setMainWindowSize', 'body', { value: originalSize })
+        }
+        await control.command('waitFor', '[data-testid="pending-handoff-banner"]', {
+          text: MODEL_LABEL,
+          timeoutMs: uiTimeoutMs,
+          visible: true,
+        })
+        const goalDraft = `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="goal-draft-pill"]`
+        await control.command(
+          'clickWhenEnabled',
+          `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`
+        )
+        await control.command('clickWhenEnabled', '[data-testid="set-goal-button"]')
+        await control.command('waitFor', goalDraft, { visible: true })
+        // A typed command uses the composer submission path, unlike the usage-ring shortcut.
+        await control.command('fill', COMPOSER_SELECTOR, { value: '  /compact  ' })
+        await control.command(
+          'clickWhenEnabled',
+          `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
+          { timeoutMs: uiTimeoutMs }
+        )
+        await control.command('waitFor', '[data-testid="context-compaction-indicator"]', {
+          text: '上下文已压缩',
+          timeoutMs: runtimeTimeoutMs,
+        })
+        await waitForTaskIdle(control, localTaskRow, runtimeTimeoutMs)
+        const codex = requests.find(item => item.prompt === LOCAL_HANDOFF_TO_CODEX_PROMPT)?.body
+        assert.ok(codex?.client_metadata?.thread_id, 'Missing the original Codex thread')
+        assert.ok(handoffCompaction, 'Compaction must reach the Codex model')
+        assert.equal(handoffCompaction.client_metadata.thread_id, codex.client_metadata.thread_id)
+        assert.equal(handoffCompaction.model, codex.model)
+        await control.command('waitFor', goalDraft, { visible: true })
+        await control.command('waitFor', '[data-testid="pending-handoff-banner"]', {
+          text: MODEL_LABEL,
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('click', '[data-testid="pending-handoff-restore-button"]')
+        await control.command('waitFor', '[data-testid="pending-handoff-banner"]', {
+          timeoutMs: uiTimeoutMs,
+          visible: false,
+        })
+        assert.equal(await control.command('getText', TASK_MODEL_BUTTON), boundModel)
+        await selectClaudeHandoff(control, uiTimeoutMs, 'click')
+        await control.command('waitFor', goalDraft, { visible: true })
+        const markers = '[data-testid="message-turn-navigation-marker"]'
+        const errors = `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="assistant-error-card"]`
+        const count = async selector => Number(await control.command('getElementCount', selector))
+        const initialErrors = await count(errors)
+        const initialMarkers = await count(markers)
+        assert.ok(initialMarkers > 0, 'Missing navigation before the return handoff')
+        for (const [message, reply] of [
+          [RETURN_TO_CLAUDE_PROMPT, RETURN_TO_CLAUDE_REPLY],
+          [RETURN_FOLLOW_UP_PROMPT, RETURN_FOLLOW_UP_REPLY],
+        ]) {
+          await sendHandoffMessage(control, message, uiTimeoutMs)
+          if (message === RETURN_TO_CLAUDE_PROMPT) {
+            const retry = '[data-testid="handoff-recovery-retry-button"]'
+            await control.command('waitFor', retry, {
+              visible: true,
+              enabled: true,
+              timeoutMs: runtimeTimeoutMs,
+            })
+            await control.command('waitFor', errors, { visible: true, timeoutMs: uiTimeoutMs })
+            assert.equal(await count(errors), initialErrors + 1, 'Missing handoff failure card')
+            assert.equal(returnAttempts, 1)
+            retryRequested = true
+            await control.command('click', retry)
+          }
+          await waitForCompletedReply(control, localTaskRow, reply, runtimeTimeoutMs)
+          if (message === RETURN_TO_CLAUDE_PROMPT) {
+            assert.ok(goalEvaluated, 'Claude must evaluate the retried Goal before completing')
+            const { goal } = await requestExecutor(
+              control,
+              'runtime.tasks.goal.get',
+              { taskId: localTaskRow.slice('runtime-local-task-row-'.length) },
+              uiTimeoutMs
+            )
+            assert.equal(goal?.objective, message)
+            assert.equal(goal.status, 'complete', 'The retried handoff must finish in Goal mode')
+            const checkRetry = async () => {
+              // Claude's native /goal echoes the objective in the assistant's "Goal set" output.
+              const history = `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="desktop-chat-scroll"]`
+              const occurrences = async (role, value) => {
+                const text = await control.command(
+                  'getText',
+                  `${history} [data-testid="message-${role}"]`
+                )
+                return text.split(value).length - 1
+              }
+              assert.equal(
+                await occurrences('user', message),
+                1,
+                'Retry duplicated the handoff input'
+              )
+              assert.equal(
+                await occurrences('assistant', reply),
+                1,
+                'Retry duplicated the handoff reply'
+              )
+              assert.equal(await count(errors), initialErrors, 'Retry left a stale failure')
+              assert.equal(await count(markers), initialMarkers + 1, 'Incorrect retry navigation')
+            }
+            await checkRetry()
+            await reloadMainWindow(control, 'The workbench did not reload after handoff retry')
+            await control.command('waitFor', `[data-testid="${localTaskRow}"]`, {
+              visible: true,
+              timeoutMs: uiTimeoutMs,
+            })
+            await control.command('click', `[data-testid="${localTaskRow}"]`)
+            await control.command('waitFor', '[data-testid="message-assistant"]', {
+              text: reply,
+              timeoutMs: uiTimeoutMs,
+            })
+            await checkRetry()
+
+            const environment = '[data-testid="environment-info-button"]'
+            const opened = (await count('[data-testid="environment-info-popover"]')) === 0
+            if (opened) await control.command('click', environment, { visible: true })
+            await control.command('waitFor', '[data-testid="handoff-segments-list"]', {
+              text: codex.client_metadata.thread_id,
+              timeoutMs: uiTimeoutMs,
+            })
+            await control.command('waitFor', '[data-testid="handoff-segment-copy-2"]', {
+              timeoutMs: uiTimeoutMs,
+            })
+            if (opened) await control.command('click', environment, { visible: true })
+          }
+          await openTaskModelMenu(control, 'Claude Code', uiTimeoutMs)
+          await control.command('click', TASK_MODEL_BUTTON)
+          await control.command('waitFor', TASK_TOOL_TABS, {
+            visible: false,
+            timeoutMs: uiTimeoutMs,
+          })
+        }
+        assert.equal(returnAttempts, 2)
+        await control.command('waitFor', '[data-testid="handoff-recovery-banner"]', {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
+        await verifyHandoffEdit(control, localTaskRow, uiTimeoutMs, runtimeTimeoutMs)
+      }
+
+      await deepReview.verify(
+        control,
+        localTaskRow.slice('runtime-local-task-row-'.length),
+        localReviewModel,
+        runtimeTimeoutMs
+      )
+      await waitForTaskIdle(control, localTaskRow, runtimeTimeoutMs)
       await createRemoteProject(control, remoteWorkspacePath, uiTimeoutMs, captureScreenshot)
       if (!includeCodexComparison) {
         const catalog = await withCloudRuntimeRequest(cloudEnvironment, request =>
@@ -671,7 +1155,6 @@ export async function createDesktopScenario(
         REMOTE_INITIAL_COMPLETION,
         runtimeTimeoutMs
       )
-      await waitForTaskIdle(control, remoteTaskRow, runtimeTimeoutMs)
       await captureScreenshot(control, 'claude-runtime-remote-completed.png')
       assert.equal(
         (await readFile(join(remoteWorkspacePath, REMOTE_ARTIFACT), 'utf8')).trim(),
@@ -701,11 +1184,12 @@ export async function createDesktopScenario(
       )
       await control.command('fill', COMPOSER_SELECTOR, { value: REMOTE_FOLLOW_UP_PROMPT })
       await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
-      await control.command('waitFor', '[data-testid="message-assistant"]', {
-        text: REMOTE_FOLLOW_UP_COMPLETION,
-        timeoutMs: runtimeTimeoutMs,
-      })
-      await waitForTaskIdle(control, remoteTaskRow, runtimeTimeoutMs)
+      await waitForCompletedReply(
+        control,
+        remoteTaskRow,
+        REMOTE_FOLLOW_UP_COMPLETION,
+        runtimeTimeoutMs
+      )
       await control.command('click', '[data-testid="new-chat-button"]')
       await control.command('click', `[data-testid="${remoteTaskRow}"]`)
       await control.command('waitFor', '[data-testid="message-assistant"]', {
@@ -719,6 +1203,7 @@ export async function createDesktopScenario(
         LOCAL_INITIAL_PROMPT,
         LOCAL_FOLLOW_UP_PROMPT,
         LOCAL_CANCELLATION_PROMPT,
+        ...(includeCodexComparison ? [LOCAL_HANDOFF_TO_CODEX_PROMPT] : []),
         REMOTE_CANCELLATION_PROMPT,
         REMOTE_INITIAL_PROMPT,
         REMOTE_FOLLOW_UP_PROMPT,
@@ -732,6 +1217,15 @@ export async function createDesktopScenario(
       await codexSkills?.verify(cloudEnvironment)
       await concurrentHomes.verify(cloudEnvironment)
       await verifyRemoteIssues(control)
+      if (includeCodexComparison) {
+        const original = requests.find(item => item.prompt === LOCAL_HANDOFF_TO_CODEX_PROMPT)
+        await verifyHandoffArchive(control, {
+          taskId: localTaskRow.slice('runtime-local-task-row-'.length),
+          threadId: original.body.client_metadata.thread_id,
+          codexSqliteHome,
+          timeoutMs: uiTimeoutMs,
+        })
+      }
     },
 
     async cleanup() {

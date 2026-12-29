@@ -9,11 +9,13 @@ import {
   storedConversationContains,
   submitAcpMessageSequence,
   verifyAcpMessageSequence,
+  verifyPausedAcpSequence,
 } from '../modules/acp-message-sequence.mjs'
 import { ACP_ISSUE_PROMPT, ACP_ISSUE_RESULT } from '../modules/local-issue-dispatch.mjs'
 import { verifyAntigravityAccountMenuQuota } from '../modules/antigravity-quota-menu.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { localHarnessCliPath } from '../modules/local-harness-cli.mjs'
+import { createModelResponseGates } from '../modules/model-response-gates.mjs'
 import {
   ensureExperimentalFeaturesDisabled,
   ensureExperimentalFeaturesEnabled,
@@ -24,6 +26,7 @@ import { testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { readRequestBody } from '../modules/response-protocol.mjs'
 import {
   findRuntimeWorkTask,
+  readPersistedRuntimeWorkTask,
   waitForArchivedRuntimeTasks,
 } from '../modules/runtime-task-evidence.mjs'
 import { ACTIVE_COMPOSER_SELECTOR } from '../modules/shared.mjs'
@@ -38,6 +41,7 @@ import {
   reloadMainWindow,
   reopenRuntimeConversation,
   stopRuntimeResponse,
+  waitForWorkbenchDebugState,
 } from '../modules/workspace-flows.mjs'
 
 const CLI_DIR = fileURLToPath(
@@ -49,6 +53,8 @@ const PROJECT = 'ACP conversation'
 const MODEL = 'acp-test/e2e'
 const MODEL_LABEL = 'ACP E2E Model'
 const MODEL_PATH = '/acp-conversation/v1/chat/completions'
+const SOURCE = 'Start a conversation with the custom ACP instance.'
+const SOURCE_REPLY = 'Custom ACP recorded the source turn.'
 const INITIAL = 'Check that this conversation runs through the OpenCode ACP instance.'
 const INITIAL_REPLY = 'OpenCode delivered the first ACP reply.'
 const RESUME = 'Verify that OpenCode resumed the same ACP session.'
@@ -302,6 +308,70 @@ async function send(control, prompt) {
   await control.command('clickWhenEnabled', testId('send-message-button'))
 }
 
+async function prepareAcpHandoff(control, customProviderId, executorHome, modelResponseTimeoutMs) {
+  // Both instances expose the same native model. The tool ID must select the session.
+  const custom = testId(`workbench-conversation-tool-acp:${customProviderId}`)
+  const preset = testId(`workbench-conversation-tool-acp:${OPENCODE_PRESET}`)
+  const trigger = testId('model-selector-button')
+  await control.command('setLocalHarnessExecutablePaths', 'body', {
+    value: JSON.stringify({ claude_code: localHarnessCliPath(CLI_DIR, 'claude') }),
+  })
+  await control.command('clickWhenEnabled', testId('workbench-harness-selector'))
+  await control.command('clickWhenEnabled', custom)
+  await control.command('waitFor', `${trigger}[data-model-provider-id="${customProviderId}"]`, {
+    text: MODEL_LABEL,
+  })
+  await send(control, SOURCE)
+  await control.command('waitFor', ASSISTANT, {
+    text: SOURCE_REPLY,
+    timeoutMs: modelResponseTimeoutMs,
+  })
+  const snapshot = await waitForWorkbenchDebugState(
+    control,
+    value => value.pane?.status?.canSendQueuedMessage === true,
+    'Custom ACP must finish before switching execution tools'
+  )
+  const { taskId } = currentRuntimeTaskFromDebugSnapshot(snapshot)
+  const readHandle = () => readPersistedRuntimeWorkTask(executorHome, taskId).runtime_handle
+  const source = readHandle()
+  assert.equal(source.providerInstanceId, customProviderId)
+  const sessionId = source.executorSession?.sessionId
+  assert.ok(sessionId, 'The custom ACP turn must have its own session')
+
+  await control.command('clickWhenEnabled', trigger)
+  await control.command('waitFor', `${custom}[data-checked]`)
+  const claude = testId('workbench-harness-option-claude_code')
+  const goalDraft = 'Keep this objective as a Goal.'
+  const picker = `:is(${trigger},${testId('workbench-harness-model-selector')})`
+  await control.command('clickWhenEnabled', claude)
+  await control.command('waitFor', `${claude}[data-checked]`)
+  await control.command('setExpanded', picker, { value: 'false', visible: true })
+  await control.command('waitFor', testId('model-selector-menu'), { visible: false })
+  await control.command('clickWhenEnabled', testId('add-context-button'))
+  await control.command('clickWhenEnabled', testId('set-goal-button'))
+  await control.command('waitFor', testId('goal-draft-pill'))
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: goalDraft })
+  await control.command('clickWhenEnabled', picker, { visible: true })
+  await control.command('clickWhenEnabled', preset)
+  await control.command('waitFor', `${preset}[data-checked]`)
+  await control.command('setExpanded', trigger, { value: 'false', visible: true })
+  await control.command('waitFor', testId('model-selector-menu'), { visible: false })
+  await control.command('waitFor', testId('pending-handoff-banner'), { text: MODEL_LABEL })
+  await control.command('clickWhenEnabled', testId('send-message-button'))
+  await control.command('waitFor', testId('chat-input-error'))
+  assert.match(
+    await control.command('getText', testId('chat-input-error')),
+    /does not support continuing a goal|暂不支持持续完成目标/
+  )
+  assert.equal(await control.command('getValueWhenReady', ACTIVE_COMPOSER_SELECTOR), goalDraft)
+  await control.command('waitFor', testId('goal-draft-pill'))
+  await control.command('waitFor', testId('pending-handoff-banner'), { text: MODEL_LABEL })
+  assert.equal(readHandle().executorSession?.sessionId, sessionId)
+  await control.command('clickWhenEnabled', testId('cancel-goal-draft-button'))
+  await control.command('waitFor', testId('goal-draft-pill'), { visible: false })
+  return { taskId, sessionId, readHandle }
+}
+
 async function replyToApproval(control, allow) {
   const option = `${ACTIVE_APPROVAL} ${testId(`request-user-input-option-__mcp_approval-${allow ? 0 : 1}`)}`
   await control.command('waitFor', option)
@@ -366,7 +436,7 @@ export async function prepareOpenCodeModel({ appEnvironment, control }, resultDi
   )
 }
 
-export async function verifyOpenCodeAssistant(control, timeoutMs, capture) {
+export async function registerOpenCodeProvider(control) {
   const provider = await requestExecutor(
     control,
     'runtime.runner.acp_provider.save',
@@ -380,6 +450,11 @@ export async function verifyOpenCodeAssistant(control, timeoutMs, capture) {
   )
   assert.equal(provider.available, true, 'The assistant fixture needs a running OpenCode instance')
   await control.command('dispatchLocalModelSettingsChangedThenMacrotask', 'body')
+  return provider
+}
+
+export async function verifyOpenCodeAssistant(control, timeoutMs, capture) {
+  const provider = await registerOpenCodeProvider(control)
   await openStoryPrimary(control, timeoutMs)
   const { conversationTaskId } = await requestExecutor(
     control,
@@ -434,6 +509,11 @@ export async function createDesktopScenario({
   const deniedArtifact = join(workspacePath, 'acp-denied.txt')
   let stoppedStream = null
   let afterApprovalRequests = 0
+  const handoffGates = createModelResponseGates()
+  const sequenceGates = createModelResponseGates()
+  const pauseGroup = 'Stop this queued ACP message.'
+  const groupStarted = 'The queued ACP message is streaming.'
+  let handoffPrompt
   const projectMigration =
     process.env.WEWORK_E2E_WITHOUT_CODEX === '1'
       ? createProjectStateMigration(executorHome, resultDir)
@@ -469,6 +549,25 @@ export async function createDesktopScenario({
       const lastUser = body.messages.findLast(message => message.role === 'user')
       const prompt = JSON.stringify(lastUser?.content ?? '')
       beginModelStream(response)
+      if (prompt.includes(pauseGroup)) {
+        const gate = sequenceGates.pause()
+        response.once('close', gate.resolve)
+        chunk(response, { content: groupStarted })
+        await gate.promise
+        if (!response.destroyed) finishModelStream(response, 'stop')
+        return true
+      }
+      if (prompt.includes(INITIAL)) {
+        const gate = handoffGates.pause()
+        handoffPrompt = prompt
+        response.once('close', gate.resolve)
+        await gate.promise
+        if (response.destroyed) return true
+      } else if (prompt.includes(SOURCE)) {
+        chunk(response, { content: SOURCE_REPLY })
+        finishModelStream(response, 'stop')
+        return true
+      }
       if (prompt.includes(STOP)) {
         const state = { closed: false }
         stoppedStream = state
@@ -505,6 +604,15 @@ export async function createDesktopScenario({
           JSON.stringify(body.messages).includes(INITIAL),
           'ACP continuation lost its native history after Executor restart'
         )
+        assert.ok(
+          body.messages.some(
+            message =>
+              message.role === 'assistant' &&
+              JSON.stringify(message.content ?? '').includes(INITIAL_REPLY)
+          ),
+          'The resumed ACP session must contain its own first reply'
+        )
+        assert.ok(!prompt.includes('<wework_portable_handoff'), 'Continuation replayed the handoff')
       }
       if (prompt.includes(ASSISTANT_FOLLOW_UP)) {
         assert.ok(
@@ -629,7 +737,49 @@ export async function createDesktopScenario({
       await selectOpenCodeModel(control, providerId, uiTimeoutMs, capture)
       await allowLocalExecution(control)
 
-      await send(control, INITIAL)
+      const source = await prepareAcpHandoff(
+        control,
+        customProviderId,
+        executorHome,
+        modelResponseTimeoutMs
+      )
+      const readSegments = async () => {
+        const { segments } = await requestExecutor(
+          control,
+          'runtime.tasks.handoff.segments',
+          { taskId: source.taskId, segmentSeqs: [0, 1] },
+          uiTimeoutMs
+        )
+        return segments
+      }
+      try {
+        await send(control, INITIAL)
+        await until(
+          () => handoffPrompt,
+          Boolean,
+          'The ACP handoff did not reach OpenCode',
+          modelResponseTimeoutMs
+        )
+        assert.ok(handoffPrompt.includes('<wework_portable_handoff'))
+        assert.ok(
+          handoffPrompt.includes(SOURCE) && handoffPrompt.includes(SOURCE_REPLY),
+          'The new ACP provider must receive both sides of the source turn'
+        )
+        const [previous, pending] = await readSegments()
+        assert.equal(previous.providerInstanceId, customProviderId)
+        assert.equal(previous.nativeSessionId, source.sessionId)
+        assert.equal(pending.providerInstanceId, providerId)
+        assert.equal(pending.nativeSessionId, undefined, 'A pending ACP turn is not resumable')
+        const handle = source.readHandle()
+        assert.equal(handle.providerInstanceId, providerId)
+        assert.equal(
+          handle.executorSession?.sessionId,
+          undefined,
+          'The task bound ACP before its first reply'
+        )
+      } finally {
+        handoffGates.cleanup()
+      }
       await control.command('waitFor', ASSISTANT, {
         text: INITIAL_REPLY,
         timeoutMs: modelResponseTimeoutMs,
@@ -638,6 +788,7 @@ export async function createDesktopScenario({
         JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       )
       assert.ok(task?.taskId, 'ACP conversation did not create a standard runtime task')
+      assert.equal(task.taskId, source.taskId, 'Switching ACP instances must preserve the task')
       await control.command('waitFor', toolPicker, { visible: false, timeoutMs: uiTimeoutMs })
       const row = testId(`runtime-local-task-row-${task.taskId}`)
 
@@ -647,10 +798,25 @@ export async function createDesktopScenario({
           await requestExecutor(control, 'runtime.tasks.list', {}, uiTimeoutMs),
           task.taskId
         )
+      const segments = await until(
+        readSegments,
+        records => records[1]?.executionState === 'completed',
+        'The first ACP reply did not commit its handoff session',
+        uiTimeoutMs
+      )
       const initialTask = await getTask()
       const sessionId = initialTask.runtimeHandle?.executorSession?.sessionId
       assert.ok(sessionId, 'The executor must persist a native ACP session ID')
+      assert.notEqual(sessionId, source.sessionId, 'The new instance reused the outgoing session')
       assert.equal(initialTask.runtimeHandle?.providerInstanceId, providerId)
+      assert.equal(source.readHandle().executorSession?.sessionId, sessionId)
+      assert.equal(segments.length, 2)
+      const active = segments[1]
+      assert.equal(active.runtime, 'acp')
+      assert.equal(active.providerInstanceId, providerId)
+      assert.equal(active.nativeSessionId, sessionId)
+      const divider = `${testId('handoff-segment-divider')}[data-segment-id="${active.segmentId}"]`
+      await control.command('waitFor', divider, { text: MODEL_LABEL })
       const storedMessages = () => readStoredConversation(executorHome, task.taskId)
       const firstTurn = await until(
         storedMessages,
@@ -658,11 +824,23 @@ export async function createDesktopScenario({
         'SQLite must store both ACP messages for the first native turn under the task ID',
         uiTimeoutMs
       )
+      assert.ok(storedConversationContains(firstTurn, SOURCE, SOURCE_REPLY))
+      assert.equal(
+        firstTurn.find(message => message.content === INITIAL)?.turnId,
+        active.firstTurnId
+      )
       await restartDesktopApp()
       await control.command('clickWhenEnabled', testId('new-chat-button'))
       await projectMigration?.verifyRestart(control, migratedProjectId, capture)
       await reopenRuntimeConversation(control, { taskId: task.taskId, row, timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', ASSISTANT, { text: SOURCE_REPLY })
+      await control.command('waitFor', divider, { text: MODEL_LABEL })
       await control.command('waitFor', ASSISTANT, { text: INITIAL_REPLY })
+      await control.command(
+        'waitFor',
+        `${testId('model-selector-button')}[data-model-provider-id="${providerId}"]`,
+        { text: MODEL_LABEL }
+      )
       assert.deepEqual(
         storedMessages(),
         firstTurn,
@@ -676,6 +854,11 @@ export async function createDesktopScenario({
       const resumedTask = await getTask()
       assert.equal(resumedTask.runtimeHandle?.providerInstanceId, providerId)
       assert.equal(resumedTask.runtimeHandle?.executorSession?.sessionId, sessionId)
+      assert.deepEqual(
+        await readSegments(),
+        segments,
+        'Continuation must not create another handoff'
+      )
       await until(
         storedMessages,
         messages => storedConversationContains(messages, RESUME, RESUME_REPLY),
@@ -684,7 +867,15 @@ export async function createDesktopScenario({
       )
       await capture('acp-conversation-04-resumed-history.png')
 
-      await submitAcpMessageSequence(control, ALLOW, AFTER_APPROVAL, { verifyModes: true })
+      await waitForWorkbenchDebugState(
+        control,
+        value => value.pane?.status?.canSendQueuedMessage === true,
+        'The resumed ACP turn must finish before testing a pending switch with a message group'
+      )
+      await submitAcpMessageSequence(control, ALLOW, AFTER_APPROVAL, {
+        verifyModes: true,
+        handoffProviderId: customProviderId,
+      })
       await control.command('waitFor', ACTIVE_APPROVAL, { timeoutMs: modelResponseTimeoutMs })
       assert.equal(
         Number(
@@ -738,6 +929,9 @@ export async function createDesktopScenario({
         executorHome,
         task.taskId,
         [
+          [SOURCE, SOURCE_REPLY],
+          [INITIAL, INITIAL_REPLY],
+          [RESUME, RESUME_REPLY],
           [ALLOW, ALLOW_REPLY],
           [AFTER_APPROVAL, AFTER_APPROVAL_REPLY],
         ],
@@ -771,6 +965,16 @@ export async function createDesktopScenario({
         timeoutMs: modelResponseTimeoutMs,
       })
       await capture('acp-conversation-06-recovered.png')
+
+      try {
+        await verifyPausedAcpSequence(control, task.taskId, pauseGroup, groupStarted, {
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+        })
+      } finally {
+        sequenceGates.cleanup()
+      }
+      assert.equal((await getTask()).runtimeHandle?.executorSession?.sessionId, sessionId)
 
       await control.command('hover', row)
       await control.command('clickWhenEnabled', testId(`runtime-local-task-archive-${task.taskId}`))

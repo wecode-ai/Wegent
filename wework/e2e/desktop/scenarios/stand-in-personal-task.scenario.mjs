@@ -271,7 +271,14 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
         user.id
       )
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="workspace-tab-select-fixed-board"]',
+        {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
       await selectCollaborationDomain(control, CONTENT, 'cloud')
       await revealCollaborationSidebarElement(
         control,

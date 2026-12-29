@@ -129,6 +129,9 @@ export function summarizeTurnStalls(turns, sanitizedEvents, events) {
       otherRendererThreads: 0,
       otherProcesses: 0,
     }))
+    // Compare fully contained slices only. Summing nested slices double-counts waits.
+    // A missing slice says nothing about whether a thread was runnable.
+    const largestSliceGaps = { main: null, otherRendererThreads: null, otherProcesses: null }
     for (const event of events) {
       const offset = event.ts - callback.ts
       if (
@@ -141,10 +144,29 @@ export function summarizeTurnStalls(turns, sanitizedEvents, events) {
           event.dur === callback.dur)
       )
         continue
-      const bin = bins[Math.min(9, Math.floor((10 * offset) / callback.dur))]
-      if (event.pid !== task.pid) bin.otherProcesses++
-      else if (event.tid !== task.tid) bin.otherRendererThreads++
-      else bin.main++
+      const group =
+        event.pid !== task.pid
+          ? 'otherProcesses'
+          : event.tid !== task.tid
+            ? 'otherRendererThreads'
+            : 'main'
+      bins[Math.min(9, Math.floor((10 * offset) / callback.dur))][group]++
+      if (
+        !Number.isFinite(event.tdur) ||
+        event.tdur < 0 ||
+        !Number.isFinite(event.dur) ||
+        offset + event.dur > callback.dur
+      )
+        continue
+      const gap = event.dur - event.tdur
+      if (gap > (largestSliceGaps[group]?.gapUs ?? 0)) {
+        largestSliceGaps[group] = {
+          offsetUs: offset,
+          wallUs: event.dur,
+          threadCpuUs: event.tdur,
+          gapUs: gap,
+        }
+      }
     }
     // Preserve the adjacent tasks before the trace is truncated. Missing thread
     // clocks must stay distinct from a measured zero CPU duration.
@@ -167,6 +189,7 @@ export function summarizeTurnStalls(turns, sanitizedEvents, events) {
       }),
       gapUs,
       sliceStartsByDecile: bins,
+      largestSliceGaps,
     })
   }
   return stalls

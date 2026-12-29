@@ -22,6 +22,7 @@ import {
   shellCommandRequestDiagnostic,
 } from '../modules/shell-command-response.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { until } from '../modules/plugin-regression-fixture.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { waitForSnapshot } from '../modules/conversation-layout.mjs'
 import { fetchJson } from '../modules/shared.mjs'
@@ -142,6 +143,17 @@ export function createDesktopScenario(options) {
     // Importing the project also reloads the window to pick up the approval role.
     await selectDesktopView(control, 'board', uiTimeoutMs)
     projectId = await prepareStandInIssueProject(control, userId, uiTimeoutMs)
+    // The control bridge returns before the reloaded renderer replaces the runtime connection.
+    // Let registration finish before task creation checks the assistant's account and device.
+    await until(
+      async () =>
+        JSON.parse(
+          await control.command('getPluginSyncDiagnostics', 'body', { value: local.deviceId })
+        ),
+      state => state.rendererConnected && state.backend.configured && state.backend.connected,
+      'The local assistant did not reconnect to the backend after reload',
+      uiTimeoutMs
+    )
   }
   async function openList(control, roleId, taskId) {
     await selectDesktopView(control, 'board', uiTimeoutMs)

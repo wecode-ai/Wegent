@@ -1,6 +1,6 @@
 import { desktopToolChecks } from '../modules/desktop-tool-checks.mjs'
 import assert from 'node:assert/strict'
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { access, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { delimiter, isAbsolute, join } from 'node:path'
@@ -8,6 +8,11 @@ import {
   submitAcpMessageSequence,
   verifyAcpMessageSequence,
 } from '../modules/acp-message-sequence.mjs'
+import {
+  handleOpenCodeHandoff,
+  managedProfileDir,
+  verifyManagedHandoffArchive,
+} from '../modules/antigravity-handoff.mjs'
 import {
   ANTIGRAVITY_MODEL,
   ANTIGRAVITY_MODELS,
@@ -53,6 +58,7 @@ import {
   reopenRuntimeConversation,
   stopRuntimeResponse,
 } from '../modules/workspace-flows.mjs'
+import { prepareOpenCodeModel } from './acp-conversation.scenario.mjs'
 
 const PROVIDER = 'antigravity'
 const MODEL_MENU = testId('model-selector-menu')
@@ -224,20 +230,8 @@ async function saveCloudCatalogModel(cloud) {
 }
 
 async function verifySharedModelPort(rpc, executorHome, taskId, modelProxy) {
-  const profile = createHash('sha256').update(taskId).digest('hex')
   const config = JSON.parse(
-    await readFile(
-      join(
-        executorHome,
-        'runtime-work',
-        'antigravity-profiles',
-        'wework',
-        profile,
-        'config',
-        'config.json'
-      ),
-      'utf8'
-    )
+    await readFile(join(managedProfileDir(executorHome, taskId), 'config', 'config.json'), 'utf8')
   )
   const registration = await rpc('runtime.harness_proxy.register', {
     scope: 'antigravity-shared-port-e2e',
@@ -297,6 +291,7 @@ export function createDesktopScenario({
   captureScreenshot,
   executorHome,
   modelResponseTimeoutMs,
+  resultDir,
   restartDesktopApp,
   uiTimeoutMs,
   workspacePath,
@@ -352,6 +347,7 @@ export function createDesktopScenario({
     },
   ]
   const scopedEvents = createAntigravityScopedEventFixture(externalPath)
+  const managedTasks = {}
   const modelFixture = createAntigravityModelFixture(
     workspacePath,
     [devices, diagnostics, ...desktopToolChecks, ...externalFiles],
@@ -372,10 +368,16 @@ export function createDesktopScenario({
     setCloudEnvironment(environment) {
       cloud = environment
     },
-    handleHttp: modelFixture.handleHttp,
+    async handleHttp(request, response, url) {
+      return (
+        (await modelFixture.handleHttp(request, response, url)) ||
+        handleOpenCodeHandoff(request, response, url, managedTasks.local?.marker)
+      )
+    },
     diagnostics: () => ({ modelRequests: modelFixture.requests }),
     async prepareApp({ appEnvironment, control }) {
       await access(executable, constants.X_OK)
+      await prepareOpenCodeModel({ appEnvironment, control }, resultDir)
       const bin = join(executorHome, 'antigravity-bin')
       await mkdir(bin, { recursive: true })
       await symlink(executable, join(bin, 'agy'))
@@ -465,6 +467,7 @@ export function createDesktopScenario({
             modelFixture.receivedModel(marker, managed.alias),
             source + ' model must use its saved interface'
           )
+          return marker
         }
         await turn()
         const { taskId } =
@@ -482,12 +485,13 @@ export function createDesktopScenario({
           row: testId('runtime-local-task-open-' + taskId),
           timeoutMs: uiTimeoutMs,
         })
-        await turn()
+        const marker = await turn()
         assert.equal(
           readPersistedRuntimeWorkTask(executorHome, taskId)?.runtime_handle?.executorSession
             ?.sessionId,
           session
         )
+        managedTasks[source] = { taskId, session, marker }
       }
       await assert.rejects(access(join(directory, 'config.json')), { code: 'ENOENT' })
       const defaultProfileDir = join(
@@ -1516,6 +1520,16 @@ export function createDesktopScenario({
       await control.command('press', settingsMenuItem, { key: 'Escape' })
       await control.command('waitFor', settingsMenuItem, { visible: false, timeoutMs: uiTimeoutMs })
       await writeFile(join(directory, 'config.json'), gatewayConfigJson, { mode: 0o600 })
+      await verifyManagedHandoffArchive({
+        control,
+        deviceId,
+        executorHome,
+        managedTasks,
+        rpc,
+        sendTask,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+      })
     },
   }
 }

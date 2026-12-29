@@ -574,7 +574,7 @@ jobs:
           test "$(uname -m)" = x86_64
 
       - name: Prepare local harness CLIs
-        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'collaboration-agent-automation-chain') || contains(matrix.segments, 'acp-conversation') || contains(matrix.segments, 'stand-in-acp-provider')
+        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'collaboration-agent-automation-chain') || contains(matrix.segments, 'acp-conversation') || contains(matrix.segments, 'transcript-sync') || contains(matrix.segments, 'stand-in-acp-provider')
         uses: ./.github/actions/setup-wework-linux-harness-clis
 
       - name: Restore Antigravity CLI
@@ -917,7 +917,7 @@ jobs:
           echo "WEWORK_E2E_LEGACY_ROOT=$(cygpath -w "$PWD")" >> "$GITHUB_ENV"
 
       - name: Restore local harness CLIs
-        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation')
+        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation') || contains(matrix.segments, 'transcript-sync')
         id: windows-local-harness-clis-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
@@ -925,11 +925,11 @@ jobs:
           key: ${{ runner.os }}-node-24-local-harness-clis-v2-${{ hashFiles('.github/claude-code-cli/package.json', '.github/claude-code-cli/package-lock.json') }}
 
       - name: Install local harness CLIs
-        if: (contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation')) && steps.windows-local-harness-clis-cache.outputs.cache-hit != 'true'
+        if: (contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation') || contains(matrix.segments, 'transcript-sync')) && steps.windows-local-harness-clis-cache.outputs.cache-hit != 'true'
         run: npm ci --prefix .github/claude-code-cli --strict-allow-scripts
 
       - name: Verify local harness CLIs
-        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation')
+        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation') || contains(matrix.segments, 'transcript-sync')
         run: .github/scripts/verify-local-harness-clis.sh
 
       - name: Download Windows Wework desktop Core E2E build

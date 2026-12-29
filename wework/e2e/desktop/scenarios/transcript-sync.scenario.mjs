@@ -7,12 +7,20 @@ import {
   PORTABLE_TURN_FORMAT,
   readPortableSegment,
 } from '../../../dsh/transcript-sync/portable-segment.js'
+import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { verifyFeedbackRecovery } from '../modules/feedback-recovery.mjs'
 import { nativeCloudAuthorizationFixture } from '../modules/native-cloud-authorization-client.mjs'
 import { prepareNativeKeychainPreferences } from '../modules/native-keychain-preferences.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { startRealObjectStorage } from '../modules/real-object-storage.mjs'
-import { createSse, readRequestBody, streamingTextEvents } from '../modules/response-protocol.mjs'
+import {
+  createSse,
+  localProtocolCase,
+  modelMessageText,
+  readRequestBody,
+  responseCompleted,
+  streamingTextEvents,
+} from '../modules/response-protocol.mjs'
 import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
@@ -21,11 +29,33 @@ import {
 } from '../modules/shared.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import { waitForValue } from '../modules/wait.mjs'
+import {
+  currentRuntimeTaskFromDebugSnapshot,
+  waitForWorkbenchDebugState,
+} from '../modules/workspace-flows.mjs'
+import {
+  OPEN_CODE_MODEL_LABEL,
+  OPEN_CODE_MODEL_PATH,
+  prepareOpenCodeModel,
+  registerOpenCodeProvider,
+  writeOpenCodeText,
+} from './acp-conversation.scenario.mjs'
 
 const turns = [
   { prompt: 'WEWORK_E2E_HISTORY_FIRST', reply: 'WEWORK_E2E_HISTORY_FIRST_RECORDED' },
   { prompt: 'WEWORK_E2E_HISTORY_SECOND', reply: 'WEWORK_E2E_HISTORY_SECOND_RECORDED' },
+  { prompt: 'HISTORY_THIRD_REQUEST', reply: 'HISTORY_THIRD_RECORDED' },
+  { prompt: 'HISTORY_FOURTH_REQUEST', reply: 'HISTORY_FOURTH_RECORDED' },
+  { prompt: 'HISTORY_ACCEPTED_SUGGESTION', reply: 'HISTORY_SUGGESTION_RECORDED' },
+  { prompt: 'HISTORY_AUTO_CORRECTION', reply: 'HISTORY_CORRECTION_RECORDED' },
+  { prompt: 'HISTORY_USER_FOLLOWUP', reply: 'HISTORY_FOLLOWUP_RECORDED' },
 ]
+const reviewTurns = [
+  [4, 'suggest'],
+  [5, 'auto'],
+]
+const reviewInstruction = 'Verify the last handoff in the history sync test'
+const reviewModel = 'desktop-e2e-responses-model'
 const SYNC_DEADLINE_MS = 25_000
 const selector = id => `[data-testid="${id}"]`
 
@@ -35,6 +65,74 @@ async function sendTurn(control, turn, timeoutMs) {
   await control.command('waitFor', selector('send-message-button'), { enabled: true, timeoutMs })
   await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
   await control.command('waitFor', selector('message-assistant'), { text: turn.reply, timeoutMs })
+}
+
+function hasHandoffContext(text, from, previous) {
+  if (text && typeof text === 'object') {
+    return Object.values(text).some(value => hasHandoffContext(value, from, previous))
+  }
+  if (typeof text !== 'string') return false
+  const start = text.indexOf(`<wework_portable_handoff from="${from}"`)
+  const end = text.indexOf('</wework_portable_handoff>', start)
+  if (start < 0 || end < 0) return false
+  // The original reply includes its prompt as a prefix. Require both messages.
+  const lines = text.slice(start, end).split('\n')
+  return lines.includes(previous.prompt) && lines.includes(previous.reply)
+}
+
+async function settledWriterTask(control, executorHome, taskId) {
+  await waitForWorkbenchDebugState(
+    control,
+    state =>
+      currentRuntimeTaskFromDebugSnapshot(state)?.taskId === taskId &&
+      state.pane?.status?.canSendQueuedMessage === true,
+    'The original writer task did not settle after its reply'
+  )
+  const task = readPersistedRuntimeWorkTask(executorHome, taskId)
+  assert.equal(task?.local_task_id, taskId)
+  return task
+}
+
+async function verifySegments(control, task, expected, timeoutMs) {
+  const { segments } = await requestExecutor(
+    control,
+    'runtime.tasks.handoff.segments',
+    { taskId: task.local_task_id },
+    timeoutMs
+  )
+  assert.deepEqual(
+    segments.map(segment => [segment.runtime, segment.providerInstanceId, segment.nativeSessionId]),
+    expected
+  )
+  const active = segments.at(-1)
+  assert.equal(active.executionState, 'completed')
+  assert.equal(active.segmentId, task.active_segment_id)
+  assert.equal(active.providerRevision, task.runtime_handle.providerRevision)
+}
+
+async function selectLocalHistoryModel(control) {
+  const model = localProtocolCase(reviewModel)
+  await selectE2EModel(control, model.optionIds, model.labels)
+}
+
+async function selectHandoffTool(control, providerId) {
+  const trigger = selector('model-selector-button')
+  const tool = selector(
+    providerId ? `workbench-conversation-tool-acp:${providerId}` : 'workbench-harness-option-codex'
+  )
+  await control.command('clickWhenEnabled', trigger)
+  await control.command('clickWhenEnabled', tool)
+  await control.command('waitFor', `${tool}[data-checked]`, { visible: true })
+  await control.command('setExpanded', trigger, { value: 'false', visible: true })
+  await control.command('waitFor', selector('model-selector-menu'), { visible: false })
+  if (providerId) {
+    await control.command('waitFor', `${trigger}[data-model-provider-id="${providerId}"]`, {
+      text: OPEN_CODE_MODEL_LABEL,
+    })
+  } else {
+    await selectLocalHistoryModel(control)
+  }
+  await control.command('waitFor', selector('pending-handoff-banner'), { visible: true })
 }
 
 async function openSyncSettings(control, timeoutMs) {
@@ -117,6 +215,9 @@ async function openReaderDevice(control, restartDesktopApp, resultDir, cloud, ti
     },
     appEnvironmentOverrides: {
       HOME: home,
+      XDG_CONFIG_HOME: join(home, 'xdg-config'),
+      XDG_DATA_HOME: join(home, 'xdg-data'),
+      XDG_CACHE_HOME: join(home, 'xdg-cache'),
       CODEX_SQLITE_HOME: codexSqliteHome,
       WORKSPACE_ROOT: join(home, '.wegent', 'workspace'),
       WEGENT_STANDALONE_WORKSPACE_ROOT: join(home, 'Documents', 'Codex'),
@@ -142,6 +243,7 @@ async function openReaderDevice(control, restartDesktopApp, resultDir, cloud, ti
 export async function createDesktopScenario({
   captureScreenshot,
   electronUserDataDirectory,
+  executorHome,
   resultDir,
   restartDesktopApp,
   uiTimeoutMs,
@@ -151,6 +253,7 @@ export async function createDesktopScenario({
 }) {
   const storage = await startRealObjectStorage(resultDir, workbenchReadyTimeoutMs)
   const modelCalls = []
+  let reviews = 0
   const appEnvironment = {}
   const storageProxy = await new TransportFaultProxy(storage.backendEnv.ATTACHMENT_S3_ENDPOINT, {
     preserveHost: true,
@@ -159,6 +262,144 @@ export async function createDesktopScenario({
   let cloud
   let reader
   let transcriptId
+
+  async function verifyHandoffs(control, api) {
+    const source = await settledWriterTask(control, executorHome, transcriptId)
+    assert.equal(source.runtime, 'codex')
+    assert.ok(source.thread_id)
+    for (const { prompt } of turns.slice(0, 2)) {
+      assert.ok(
+        modelCalls.some(call => call.prompt === prompt && call.threadId === source.thread_id),
+        'Restart must keep both original turns in the same native Codex thread'
+      )
+    }
+    const { id: providerId } = await registerOpenCodeProvider(control)
+    assert.ok(providerId)
+    const expected = [['codex', undefined, source.thread_id]]
+    for (const [index, runtime, provider] of [
+      [2, 'acp', providerId],
+      [3, 'codex', undefined],
+    ]) {
+      const turn = turns[index]
+      await selectHandoffTool(control, provider)
+      await sendTurn(control, turn, modelResponseTimeoutMs)
+      const task = await settledWriterTask(control, executorHome, transcriptId)
+      assert.equal(task.runtime, runtime)
+      assert.equal(task.workspace_path, source.workspace_path)
+      assert.equal(task.runtime_handle.providerInstanceId, provider)
+      const session = provider ? task.runtime_handle.executorSession?.sessionId : task.thread_id
+      assert.ok(session, `Missing the native ${runtime} session`)
+      if (runtime === 'acp') assert.ok(task.runtime_handle.providerRevision)
+      else assert.notEqual(session, source.thread_id, 'Returning to Codex reused its old thread')
+      assert.ok(
+        modelCalls.some(
+          call =>
+            call.prompt === turn.prompt &&
+            call.runtime === runtime &&
+            call.hasHandoff &&
+            (runtime === 'acp' || call.threadId === session)
+        ),
+        `The ${runtime} model did not receive both sides of the preceding turn`
+      )
+      expected.push([runtime, provider, session])
+      await verifySegments(control, task, expected, uiTimeoutMs)
+      const sequence = index + 1
+      const entries = await waitForValue(
+        api.list,
+        items => items.length === 1 && items[0].currentSequence === sequence,
+        `The ${runtime} handoff did not append exactly turn ${sequence} to the original history`,
+        SYNC_DEADLINE_MS
+      )
+      assert.equal(entries[0].transcriptId, transcriptId)
+      await api.verifyTurn(transcriptId, sequence, turn)
+    }
+    await verifySupervisorTurns(control, api, expected)
+  }
+
+  async function runReview(control, rpc, mode) {
+    const { supervisor } = await rpc('set', {
+      instructions: reviewInstruction,
+      mode,
+      triggerMode: 'manual',
+      reviewMode: 'fast',
+      modelSelection: { modelType: 'runtime', modelName: 'local-model:desktop-e2e-responses' },
+      modelConfig: {
+        wework_model_kind: 'model-interface',
+        upstream_api_format: 'openai-responses',
+        model_id: reviewModel,
+        base_url: control.url + '/v1',
+      },
+    })
+    assert.equal(supervisor.mode, mode)
+    assert.equal(supervisor.triggerMode, 'manual')
+    assert.equal(supervisor.reviewMode, 'fast')
+    assert.equal((await rpc('run_now')).accepted, true)
+  }
+
+  async function verifyCodexContinuation(control, api, expectedSegments, index) {
+    const turn = turns[index]
+    const sequence = index + 1
+    const task = await settledWriterTask(control, executorHome, transcriptId)
+    await verifySegments(control, task, expectedSegments, uiTimeoutMs)
+    assert.deepEqual(
+      modelCalls.filter(call => call.prompt === turn.prompt).map(call => call.threadId),
+      [expectedSegments.at(-1)[2]],
+      `Turn ${sequence} must reach the active Codex thread exactly once`
+    )
+    const entries = await waitForValue(
+      api.list,
+      items => items.length === 1 && items[0].currentSequence === sequence,
+      `Turn ${sequence} did not append to the encrypted conversation after handoff`,
+      SYNC_DEADLINE_MS
+    )
+    assert.equal(entries[0].transcriptId, transcriptId)
+    await api.verifyTurn(transcriptId, sequence, turn)
+  }
+
+  async function verifySupervisorTurns(control, api, expectedSegments) {
+    const rpc = (action, params = {}) =>
+      requestExecutor(
+        control,
+        'runtime.tasks.supervisor.' + action,
+        { taskId: transcriptId, ...params },
+        uiTimeoutMs
+      )
+    const accepted = []
+    for (const [index, mode] of reviewTurns) {
+      const turn = turns[index]
+      await runReview(control, rpc, mode)
+      if (mode === 'suggest') {
+        await control.command('waitFor', selector('task-supervisor-suggestion'), {
+          visible: true,
+          text: turn.prompt,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        assert.equal(reviews, 1)
+        await control.command('clickWhenEnabled', selector('task-supervisor-accept-suggestion'), {
+          timeoutMs: uiTimeoutMs,
+        })
+      }
+      await control.command('waitFor', selector('message-assistant'), {
+        text: turn.reply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await verifyCodexContinuation(control, api, expectedSegments, index)
+      const { supervisor } = await rpc('get')
+      accepted.push([turn.prompt, 'accepted'])
+      assert.deepEqual(
+        supervisor.suggestions.map(item => [item.message, item.status]),
+        accepted
+      )
+      assert.equal(supervisor.consecutiveAutoCorrections, mode === 'auto' ? 1 : 0)
+    }
+    await sendTurn(control, turns[6], modelResponseTimeoutMs)
+    await verifyCodexContinuation(control, api, expectedSegments, 6)
+    const { supervisor } = await rpc('get')
+    assert.equal(supervisor.mode, 'auto')
+    assert.equal(supervisor.consecutiveAutoCorrections, 0)
+    assert.equal(reviews, 2)
+  }
+
   return {
     requiresCloudEnvironment: true,
     requiresNativeCloudAuthorization: true,
@@ -169,6 +410,7 @@ export async function createDesktopScenario({
       WEWORK_FEEDBACK_PROJECT_ID: '900001',
     },
     appEnvironment,
+    prepareApp: context => prepareOpenCodeModel(context, resultDir),
     async prepareCloud({ backendUrl }) {
       apiProxy = await new TransportFaultProxy(backendUrl).start()
       appEnvironment.WEWORK_E2E_CLOUD_BACKEND_URL = apiProxy.url
@@ -178,13 +420,65 @@ export async function createDesktopScenario({
       cloud = value
     },
     async handleHttp(request, response, url) {
+      if (request.method === 'POST' && url.pathname === OPEN_CODE_MODEL_PATH) {
+        const body = await readRequestBody(request)
+        assert.equal(body.model, 'e2e')
+        assert.equal(body.stream, true)
+        const title = body.messages.some(
+          message =>
+            message.role === 'system' &&
+            modelMessageText(message).includes('You are a title generator.')
+        )
+        const text = modelMessageText(body.messages.findLast(message => message.role === 'user'))
+        const turn = !title && text.includes(turns[2].prompt) ? turns[2] : null
+        modelCalls.push({
+          runtime: 'acp',
+          prompt: turn?.prompt ?? null,
+          hasHandoff: hasHandoffContext(text, 'codex', turns[1]),
+        })
+        writeOpenCodeText(response, 'history', title ? 'Conversation history' : (turn?.reply ?? ''))
+        return true
+      }
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
-      const body = JSON.stringify(await readRequestBody(request))
+      const payload = await readRequestBody(request)
+      const body = JSON.stringify(payload)
+      if (body.includes(reviewInstruction)) {
+        assert.equal(payload.model, reviewModel)
+        assert.equal(payload.stream, true)
+        assert.deepEqual(payload.tools, [])
+        assert.ok(reviews < reviewTurns.length, 'Unexpected extra supervisor evaluation')
+        const [index, mode] = reviewTurns[reviews]
+        const prompt = modelMessageText(payload.input.at(-1))
+        assert.ok(prompt.includes('Inspection Depth: fast'))
+        assert.ok(prompt.includes(`Mode: ${mode}`))
+        const { latestAiContent } = JSON.parse(prompt.split('\n').at(-1))
+        assert.equal(JSON.parse(latestAiContent).content, turns[index - 1].reply)
+        reviews++
+        const delta = JSON.stringify({
+          correction: turns[index].prompt,
+          rationale: 'Confirm the reply',
+        })
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([
+            { type: 'response.output_text.delta', delta },
+            responseCompleted(`history-supervisor-${reviews}`),
+          ])
+        )
+        return true
+      }
       const turn = turns.findLast(({ prompt }) => body.includes(prompt))
+      if (turn === turns[0] || turn === turns[3] || turn === turns[6])
+        assert.equal(payload.model, reviewModel)
       modelCalls.push({
+        runtime: 'codex',
+        threadId: payload.client_metadata?.thread_id,
         prompt: turn?.prompt ?? null,
         includesFirstReply: body.includes(turns[0].reply),
+        hasHandoff:
+          turn === turns[3] &&
+          hasHandoffContext([payload.instructions, payload.input], 'acp', turns[2]),
       })
       const { start, finish } = streamingTextEvents(
         `transcript-sync-${modelCalls.length}`,
@@ -236,7 +530,7 @@ export async function createDesktopScenario({
       )
       await control.command('clickWhenEnabled', selector('settings-back-button'))
       await createSingleRootLocalProject(control, workspacePath, 'transcript-sync')
-      await selectE2EModel(control)
+      await selectLocalHistoryModel(control)
       await sendTurn(control, turns[0], modelResponseTimeoutMs)
       const entries = await waitForValue(
         api.list,
@@ -304,6 +598,7 @@ export async function createDesktopScenario({
       assert.equal(continued[0].transcriptId, transcriptId)
       assert.ok(modelCalls.some(call => call.prompt === turns[1].prompt && call.includesFirstReply))
       await api.verifyTurn(transcriptId, 2, turns[1])
+      await verifyHandoffs(control, api)
 
       reader = await openReaderDevice(
         control,
@@ -333,7 +628,7 @@ export async function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         })
         await captureScreenshot(control, `transcript-sync-reader-turn-${index + 1}.png`, 'body')
-        if (index === 0) {
+        if (index + 1 < turns.length) {
           await control.command('clickWhenEnabled', selector('portable-history-next-turn'))
         }
       }
@@ -346,7 +641,7 @@ export async function createDesktopScenario({
       const readBack = await api.list()
       assert.equal(readBack.length, 1)
       assert.equal(readBack[0].transcriptId, transcriptId)
-      assert.equal(readBack[0].currentSequence, 2)
+      assert.equal(readBack[0].currentSequence, turns.length)
     },
     diagnostics: () => ({ transcriptId, modelCalls, apiRequests: apiProxy?.requests }),
     async cleanup() {
