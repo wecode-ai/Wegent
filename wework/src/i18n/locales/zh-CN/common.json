@@ -7838,6 +7838,7 @@
     "answer_pending": "回复已提交，正在等待确认",
     "open_conversation": "查看原会话",
     "open_issue": "查看原讨论",
+    "join_discussion": "参与讨论",
     "move_to_handled": "移至已处理",
     "move_to_handled_hint": "仅在本机收起这条提醒，不会发送回复或批准操作",
     "issue_completed": "事项已完成，自动归档",

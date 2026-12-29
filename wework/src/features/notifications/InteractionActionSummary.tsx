@@ -1,10 +1,11 @@
 import type { ReactNode, Ref } from 'react'
-import { ArrowUpRight, Bot, CircleCheck, ShieldCheck } from 'lucide-react'
+import { ArrowUpRight, Bot, CircleCheck, LockKeyhole, ShieldCheck } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
+import { cn } from '@/lib/utils'
 import { InteractionTime } from './InteractionTime'
 import { RuntimeInteractionReply } from './RuntimeInteractionReply'
-import { interactionReplyTarget, type RuntimeInteraction } from './runtimeInteractions'
+import type { interactionReplyTarget, RuntimeInteraction } from './runtimeInteractions'
 import { openWeworkScheme } from './schemeEvents'
 import { weworkTaskScheme } from './scheme'
 
@@ -21,9 +22,10 @@ function actionPrompt(
   return target === 'thread' || target === 'shared' ? 'reply_in_issue' : 'reply_to_assistant'
 }
 
-/** Keep the requested action visible above its supporting conversation or Issue. */
+/** Only the active destination owns an input. Threads and approvals use their native controls. */
 export function InteractionActionSummary({
   item,
+  target,
   discuss,
   approval,
   originalUrl,
@@ -33,6 +35,7 @@ export function InteractionActionSummary({
   onDismiss,
 }: {
   item: RuntimeInteraction
+  target: ReturnType<typeof interactionReplyTarget>
   discuss: ReactNode
   approval: boolean
   originalUrl: string
@@ -43,16 +46,31 @@ export function InteractionActionSummary({
 }) {
   const { t } = useTranslation('common')
   const thread = Boolean(item.sharedRequest || item.project?.rootCommentId) && !approval
-  const quickReply = interactionReplyTarget(item)
-  const Icon = approval ? ShieldCheck : Bot
-  const prompt = t(`interactions.${actionPrompt(item, approval, quickReply)}`)
+  const quickReply = target === 'owner' || target === 'task'
+  const Icon = approval ? ShieldCheck : target === 'owner' ? LockKeyhole : Bot
+  const prompt = t(`interactions.${actionPrompt(item, approval, target)}`)
+  const Surface = target === 'owner' ? 'footer' : 'header'
   return (
-    <header
+    <Surface
       data-testid="interaction-action-summary"
-      className="flex max-h-[45%] shrink-0 flex-col overflow-y-auto overscroll-contain border-b border-border px-5 py-3 md:px-6"
+      className={cn(
+        'flex min-h-0 flex-col overflow-y-auto overscroll-contain',
+        item.project ? 'interaction-issue-actions' : 'px-5 md:px-8',
+        target === 'task' ? 'flex-1 py-6 md:pb-[18vh]' : 'max-h-[50%] shrink-0',
+        target === 'owner' && 'pb-4 pt-2',
+        !quickReply && 'border-b border-border py-3'
+      )}
     >
-      <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-col gap-2">
-        <div className="flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain p-1">
+      <div
+        className={cn(
+          'mx-auto flex w-full flex-col gap-2',
+          item.project ? 'desktop-issue-column' : 'max-w-2xl',
+          target === 'task' && 'my-auto',
+          target === 'owner' &&
+            'rounded-2xl border border-border bg-background px-4 pb-2 pt-3 shadow-sm'
+        )}
+      >
+        <div className="flex min-w-0 flex-col gap-2">
           <div className="flex items-center gap-2 text-sm text-text-secondary">
             <Icon aria-hidden="true" className="size-4 shrink-0" />
             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{prompt}</span>
@@ -62,7 +80,7 @@ export function InteractionActionSummary({
             ref={headingRef}
             tabIndex={0}
             data-testid="interaction-question-heading"
-            className="whitespace-pre-wrap text-heading-md font-medium leading-relaxed outline-none [overflow-wrap:anywhere] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+            className="whitespace-pre-wrap text-heading-md font-medium leading-snug outline-none [overflow-wrap:anywhere] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
           >
             {item.question}
           </h2>
@@ -75,10 +93,11 @@ export function InteractionActionSummary({
             </>
           )}
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div className="-mx-2 flex shrink-0 flex-wrap items-center gap-1">
           <Button
             type="button"
-            variant={quickReply ? 'ghost' : 'primary'}
+            variant={target ? 'ghost' : 'primary'}
+            className={target ? 'gap-1 px-2 font-normal text-text-secondary' : undefined}
             size="sm"
             data-testid="interaction-open-original"
             onClick={() =>
@@ -94,6 +113,7 @@ export function InteractionActionSummary({
             variant="ghost"
             size="sm"
             data-testid="interaction-move-to-handled"
+            className="ml-auto gap-1.5 px-2 font-normal text-text-secondary"
             tooltip={t('interactions.move_to_handled_hint')}
             disabled={disabled}
             onClick={() => onDismiss(item.id)}
@@ -108,6 +128,6 @@ export function InteractionActionSummary({
           </p>
         )}
       </div>
-    </header>
+    </Surface>
   )
 }

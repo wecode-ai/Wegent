@@ -19,6 +19,7 @@ export function NotificationEntitySurface({
   onOriginalUrlChange,
   focusedRequest,
   issueHeaderActions,
+  onShowDiscussion,
 }: {
   url: string
   address?: RuntimeTaskAddress
@@ -28,6 +29,7 @@ export function NotificationEntitySurface({
   onOriginalUrlChange?: (interactionId: string, url: string) => void
   focusedRequest?: RequestUserInputPayload | null
   issueHeaderActions?: ReactNode
+  onShowDiscussion?: (interactionId: string) => void
 }) {
   const { state } = useWorkbench()
   const { t } = useTranslation('common')
@@ -56,9 +58,10 @@ export function NotificationEntitySurface({
             address,
             sourceMessageIds,
             onFocusedMessage,
+            onShowDiscussion,
           }
         : null,
-    [interactionId, destination, address, sourceMessageIds, onFocusedMessage]
+    [interactionId, destination, address, sourceMessageIds, onFocusedMessage, onShowDiscussion]
   )
   const openTask = (task: RuntimeTaskAddress) => {
     openWeworkScheme(weworkTaskScheme(task))

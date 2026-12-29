@@ -43,7 +43,7 @@ import { InteractionActionSummary } from './InteractionActionSummary'
 import { IssueWaitingTime } from './IssueWaitingTime'
 import { NotificationEntitySurface } from './NotificationEntitySurface'
 import { canDiscussQuestion, useQuestionDiscussion } from './questionDiscussion'
-import { canReplyToInteraction, interactionSource } from './runtimeInteractions'
+import { interactionReplyTarget, interactionSource } from './runtimeInteractions'
 import { useRuntimeInteractions } from './RuntimeInteractionsContext'
 import { createRuntimeInteractionsPageState } from './runtimeInteractionsPageState'
 import { weworkTaskScheme } from './scheme'
@@ -305,15 +305,22 @@ export function RuntimeInteractionsPage({
   const row = selected ? byId.get(selected) : rows[0]
   const pendingQuestion = row?.request
   const liveQuestion = pendingQuestion?.cached ? undefined : pendingQuestion
-  const quickReply = liveQuestion && canReplyToInteraction(liveQuestion) ? liveQuestion : null
+  const replyTarget = pendingQuestion ? interactionReplyTarget(pendingQuestion) : null
+  const quickReply = replyTarget ? liveQuestion : null
   const approval =
     (liveQuestion?.payload.interactionKind ?? liveQuestion?.payload.interaction_kind) === 'approval'
   const actionItem =
     row?.source === 'stand_in' || pendingQuestion?.project ? pendingQuestion : undefined
+  // The owning conversation and public discussion must never share a composer.
+  const rowId = row?.id
+  const privateReply = replyTarget === 'owner'
+  const showPrivateReply = privateReply && contextRowId !== rowId
   const showProcessing = Boolean(
     !originId && pendingQuestion && !actionItem && !pendingQuestion.project && !approval
   )
-  const showContext = Boolean(row && (contextRowId === row.id || !showProcessing))
+  const showContext = Boolean(
+    row && !(actionItem && replyTarget === 'task') && (contextRowId === row.id || !showProcessing)
+  )
   const portalHeader = active && unified && originId && !history && headerTarget
   const projectPreview = Boolean(row?.projectItem && showContext)
   const compareContext = showProcessing && showContext
@@ -349,14 +356,43 @@ export function RuntimeInteractionsPage({
   )
   const issueHeaderActions = useMemo(
     () =>
-      !portalHeader &&
-      projectPreview && (
-        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2">
-          {detailTime}
-          {openOriginal}
-        </div>
+      privateReply && rowId ? (
+        <ControlButton
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-testid={
+            showPrivateReply ? 'interaction-show-discussion' : 'interaction-show-pending'
+          }
+          className="shrink-0 gap-1.5 px-2 font-normal text-text-secondary"
+          onClick={() => setContextRowId(showPrivateReply ? rowId : null)}
+        >
+          {showPrivateReply ? (
+            <MessageCircle aria-hidden="true" />
+          ) : (
+            <ArrowLeft aria-hidden="true" />
+          )}
+          {t(showPrivateReply ? 'interactions.join_discussion' : 'interactions.back_to_question')}
+        </ControlButton>
+      ) : (
+        !portalHeader &&
+        projectPreview && (
+          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2">
+            {detailTime}
+            {openOriginal}
+          </div>
+        )
       ),
-    [portalHeader, projectPreview, detailTime, openOriginal]
+    [
+      privateReply,
+      rowId,
+      showPrivateReply,
+      t,
+      portalHeader,
+      projectPreview,
+      detailTime,
+      openOriginal,
+    ]
   )
   if (!interactions) return null
   const { errors } = interactions
@@ -397,6 +433,22 @@ export function RuntimeInteractionsPage({
       <MessageCircle aria-hidden="true" />
       <span className={portalHeader ? 'sr-only' : undefined}>{t('question_discussion.open')}</span>
     </ControlButton>
+  )
+  const actionSummary = row && actionItem && (!privateReply || showPrivateReply) && (
+    <InteractionActionSummary
+      key={actionItem.id}
+      item={actionItem}
+      target={replyTarget}
+      discuss={!portalHeader && discuss}
+      approval={approval}
+      originalUrl={originalUrl(row)}
+      headingRef={element => {
+        detailFocus.current = element
+      }}
+      disabled={dismissing || interactions.busy.has(actionItem.id)}
+      dismissFailed={dismissFailed}
+      onDismiss={dismissRow}
+    />
   )
   return (
     <main
@@ -644,6 +696,7 @@ export function RuntimeInteractionsPage({
             <div
               className={cn(
                 'flex min-h-0 flex-1',
+                (privateReply || actionItem?.project || history) && 'interaction-issue-layout',
                 compareContext ? 'interaction-comparison-layout' : 'flex-col'
               )}
             >
@@ -651,9 +704,9 @@ export function RuntimeInteractionsPage({
                 <header
                   key={row.id}
                   data-testid="interaction-history-summary"
-                  className="shrink-0 border-b border-border px-5 py-4 md:px-6"
+                  className="interaction-issue-actions shrink-0 overflow-y-auto border-b border-border py-4"
                 >
-                  <div className="mx-auto max-w-3xl">
+                  <div className="desktop-issue-column mx-auto">
                     <h2
                       ref={element => {
                         detailFocus.current = element
@@ -797,21 +850,7 @@ export function RuntimeInteractionsPage({
                   </div>
                 </div>
               )}
-              {actionItem && (
-                <InteractionActionSummary
-                  key={actionItem.id}
-                  item={actionItem}
-                  discuss={!portalHeader && discuss}
-                  approval={approval}
-                  originalUrl={originalUrl(row)}
-                  headingRef={element => {
-                    detailFocus.current = element
-                  }}
-                  disabled={dismissing || interactions.busy.has(actionItem.id)}
-                  dismissFailed={dismissFailed}
-                  onDismiss={dismissRow}
-                />
-              )}
+              {!privateReply && actionSummary}
               {showContext && (
                 <div
                   className={cn(
@@ -830,10 +869,12 @@ export function RuntimeInteractionsPage({
                       address={row.address}
                       active={active && showContext}
                       issueHeaderActions={issueHeaderActions}
+                      onShowDiscussion={showPrivateReply ? setContextRowId : undefined}
                     />
                   </WorkbenchErrorBoundary>
                 </div>
               )}
+              {privateReply && actionSummary}
             </div>
           ) : (
             <div

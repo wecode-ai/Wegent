@@ -7855,6 +7855,7 @@
     "answer_pending": "Reply submitted. Waiting for confirmation.",
     "open_conversation": "View conversation",
     "open_issue": "View discussion",
+    "join_discussion": "Join discussion",
     "move_to_handled": "Move to Handled",
     "move_to_handled_hint": "Dismiss this reminder on this device without replying or approving anything",
     "issue_completed": "Auto-handled · Issue completed",

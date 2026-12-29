@@ -26,7 +26,36 @@ const DRAFT = '先发给试用负责人'
 const PAGE =
   '[data-workspace-tab-content][aria-hidden="false"] [data-testid="runtime-interactions-page"]'
 const ROW = `${PAGE} [data-testid="interaction-source-group-stand_in"] [data-testid="interaction-list-item"]`
-const HEADER = `${PAGE} [data-testid="interaction-action-summary"]`
+const ACTION = `${PAGE} [data-testid="interaction-action-summary"]`
+const PRIVATE_INPUT = `${ACTION} [data-testid="interaction-reply-input"]`
+const DISCUSSION = `${PAGE} [data-testid="cloud-task-activity-composer"]`
+
+async function verifyReplyLayout(control, timeoutMs) {
+  const column = `${PAGE} .desktop-issue-detail .task-detail-left-inner`
+  const viewport = `${PAGE} [data-testid="cloud-todo-detail-scroll"]`
+  const question = `${ACTION} [data-testid="interaction-question-heading"]`
+  const send = `${ACTION} [data-testid="interaction-reply-send"]`
+  await control.command('waitFor', column, { visible: true, timeoutMs })
+  const bounds = async selector => {
+    const rows = JSON.parse(await control.command('getElementMetrics', selector))
+    assert.equal(rows.length, 1, `Expected one element for ${selector}`)
+    return rows[0]
+  }
+  const body = await bounds(column)
+  const scroller = await bounds(viewport)
+  const panel = await bounds(`${ACTION} > div`)
+  const title = await bounds(question)
+  const input = await bounds(PRIVATE_INPUT)
+  const submit = await bounds(send)
+  assert.ok(scroller.bottom <= panel.top + 1, 'The question must sit below the scrollable Issue')
+  assert.ok(
+    Math.abs(panel.right - body.right) <= 1 && Math.abs(panel.left - body.left) <= 1,
+    `Expected the same reading column, Issue [${body.left}, ${body.right}], reply [${panel.left}, ${panel.right}]`
+  )
+  assert.ok(Math.abs(title.left - input.left) <= 1 && Math.abs(title.right - submit.right) <= 1)
+  assert.ok(submit.bottom <= submit.viewportHeight && panel.scrollWidth <= panel.clientWidth + 1)
+  assert.equal(Number(await control.command('getElementCount', DISCUSSION)), 0)
+}
 
 /** Ask one question at a time, with distinct receipts for both independent follow-ups. */
 export function issueQuestionEvents(body) {
@@ -110,12 +139,12 @@ async function verifyOwnerQuestions(
       visible: true,
       timeoutMs: uiTimeoutMs,
     })
-    await control.command('waitFor', `${HEADER} [data-testid="interaction-question-heading"]`, {
+    await control.command('waitFor', `${ACTION} [data-testid="interaction-question-heading"]`, {
       text,
       visible: true,
       timeoutMs: uiTimeoutMs,
     })
-    await control.command('waitFor', `${HEADER} [data-testid="interaction-reply-input"]:enabled`, {
+    await control.command('waitFor', `${PRIVATE_INPUT}:enabled`, {
       visible: true,
       timeoutMs: uiTimeoutMs,
     })
@@ -150,31 +179,53 @@ async function verifyOwnerQuestions(
   await waitForLocalStandInTask(rpc, issue, modelResponseTimeoutMs)
   await openInteractionInbox(control, { showPending: true })
   const first = await select(QUESTION)
-  await control.command('waitFor', HEADER, {
+  await control.command('waitFor', ACTION, {
     text: '不会自动同步到事项讨论',
     timeoutMs: uiTimeoutMs,
   })
-  await control.command('waitFor', `${HEADER} [data-testid="interaction-open-original"]`, {
+  await control.command('waitFor', `${ACTION} [data-testid="interaction-open-original"]`, {
     text: '查看原会话',
   })
-  await captureScreenshot(control, 'stand-in-issue-question.png', PAGE)
+  await verifyReplyLayout(control, uiTimeoutMs)
   const initial = await userMessages()
-  await control.command('fill', `${HEADER} [data-testid="interaction-reply-input"]`, {
-    value: ANSWER,
+  await control.command('fill', PRIVATE_INPUT, { value: ANSWER })
+  await captureScreenshot(control, 'stand-in-issue-question.png', PAGE)
+  const previousSize = await control.command('setMainWindowSize', 'body', {
+    value: JSON.stringify({ width: 480, height: 760 }),
   })
-  await click(`${HEADER} [data-testid="interaction-reply-send"]`)
+  try {
+    await control.command('waitFor', `${PAGE} [data-testid="interactions-back-to-list"]`, {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
+    await verifyReplyLayout(control, uiTimeoutMs)
+    await captureScreenshot(control, 'stand-in-issue-narrow.png', PAGE)
+  } finally {
+    await control.command('setMainWindowSize', 'body', { value: previousSize })
+  }
+  await click(`${PAGE} [data-testid="interaction-show-discussion"]`)
+  const ready = { visible: true, timeoutMs: uiTimeoutMs }
+  await control.command('waitFor', DISCUSSION, ready)
+  assert.equal(Number(await control.command('getElementCount', PRIVATE_INPUT)), 0)
+  assert.equal(
+    await control.command('getValue', DISCUSSION),
+    '',
+    'A private draft must stay private'
+  )
+  await captureScreenshot(control, 'stand-in-issue-discussion.png', PAGE)
+  await click(`${PAGE} [data-testid="interaction-show-pending"]`)
+  assert.equal(await control.command('getValueWhenReady', PRIVATE_INPUT, ready), ANSWER)
+  await click(`${ACTION} [data-testid="interaction-reply-send"]`)
   await waitForRemoval(first)
   const manual = await select(DISMISS)
   await waitForLocalStandInTask(rpc, issue, modelResponseTimeoutMs)
   await control.command('waitFor', ROW, { text: CLOSE, timeoutMs: uiTimeoutMs })
   const answered = await userMessages()
   assert.equal(answered.length, initial.length + 1, 'The answer must resume its original task once')
-  await click(`${HEADER} [data-testid="interaction-move-to-handled"]`)
+  await click(`${ACTION} [data-testid="interaction-move-to-handled"]`)
   await waitForRemoval(manual)
   const automatic = await select(CLOSE)
-  await control.command('fill', `${HEADER} [data-testid="interaction-reply-input"]`, {
-    value: DRAFT,
-  })
+  await control.command('fill', PRIVATE_INPUT, { value: DRAFT })
 
   // Another participant can finish the Issue while the owner is drafting a reply.
   const current = await rpc('todos.get', ref)

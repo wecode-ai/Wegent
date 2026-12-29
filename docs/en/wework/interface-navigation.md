@@ -210,7 +210,7 @@ If the page error or startup error screen appears, select **Copy debug info** ne
 
 When update preparation or local startup data fails, Wework shows the failed stage or affected file and offers diagnostic details. See [Settings and data](./settings.md) for when **Repair startup** is available.
 
-Open **Pending → Stand-in** in the sidebar and select a question. At the top of the details, reply, select **View conversation** or **Move to Handled**. Threaded requests offer **View discussion**. See [Handle AI questions](./workbench.md#ai-questions).
+Open **Pending → Stand-in** in the sidebar and select an issue question. If private replies are available, reply below the issue, select **Join discussion** to comment publicly, or select **Back to question** to resume your private draft. See [Handle AI questions](./workbench.md#ai-questions).
 
 Pending business questions offer **Talk it through** on the task question card or in **Needs your input** question details. It opens a discussion tab alongside browser and files in the original task's right sidebar. See [Handle AI questions](./workbench.md#ai-questions) for its purpose and restrictions.
 

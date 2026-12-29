@@ -9,6 +9,7 @@ export const NotificationEntityContext = createContext<{
   rootCommentId?: string
   address?: RuntimeTaskAddress
   sourceMessageIds?: string[]
+  onShowDiscussion?: (interactionId: string) => void
   onFocusedMessage?: (messageId: string) => void
 } | null>(null)
 

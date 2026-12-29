@@ -285,7 +285,7 @@
     {
       "id": "inbox",
       "module": "workbench",
-      "text": "In Pending, select a stand-in project question to read it above the issue. Choose an option to reply immediately or select Move to Handled if no reply is needed."
+      "text": "In Pending → Stand-in, the private reply field appears below the issue. Select Join discussion to comment publicly or Back to question to resume your private draft."
     },
     {
       "id": "browserLogin",

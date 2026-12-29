@@ -540,6 +540,8 @@ export function useTaskActivityController({
     notificationEntity?.projectId === project.id &&
     notificationEntity?.issueId === task.id &&
     notificationEntity?.store === project.project_store
+  const privateQuestion =
+    ownsNotification && notificationEntity?.onShowDiscussion ? notificationEntity : null
   const filterScope = ownsNotification ? (notificationEntity?.id ?? null) : focusedCommentRequestKey
   const [filters, setFilters] = useState<{
     scope: typeof filterScope
@@ -1295,6 +1297,7 @@ export function useTaskActivityController({
     activityTranslate,
     approveTaskRun,
     assignedAgent,
+    privateQuestion,
     beginReply,
     canApproveCurrentRun,
     checkVisibleRead,
