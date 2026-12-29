@@ -1,11 +1,13 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { once } from 'node:events'
+import { finished } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 
-const hash = value => createHash('sha256').update(value).digest('hex')
-
-export function windowsBuildKey({ cwd = process.cwd(), toolchain }) {
-  const manifest = execFileSync(
+export async function windowsBuildKey({ cwd = process.cwd(), toolchain }) {
+  const toolchainDigest = createHash('sha256').update(toolchain).digest('hex')
+  const digest = createHash('sha256').update(`${toolchainDigest}\n`)
+  const manifest = spawn(
     'git',
     [
       'ls-files',
@@ -36,17 +38,20 @@ export function windowsBuildKey({ cwd = process.cwd(), toolchain }) {
       ':(exclude)wework/e2e/**',
       ':(exclude)wework/test-results/**',
     ],
-    { cwd, encoding: 'utf8' }
+    { cwd, stdio: ['ignore', 'pipe', 'inherit'] }
   )
-  const toolchainDigest = hash(toolchain)
+  // The index exceeds execFileSync's buffer. Never emit a key for partial output.
+  manifest.stdout.setEncoding('utf8').on('data', chunk => digest.update(chunk))
+  const [[code, signal]] = await Promise.all([once(manifest, 'close'), finished(manifest.stdout)])
+  if (code !== 0) throw new Error(`git ls-files failed (${signal ?? code})`)
   return {
-    key: `Windows-wework-desktop-e2e-v1-${hash(`${toolchainDigest}\n${manifest}`)}`,
+    key: `Windows-wework-desktop-e2e-v1-${digest.digest('hex')}`,
     toolchain: toolchainDigest,
   }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const result = windowsBuildKey({
+  const result = await windowsBuildKey({
     toolchain: JSON.stringify({
       platform: process.platform,
       arch: process.arch,
