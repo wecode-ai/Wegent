@@ -649,7 +649,9 @@ export function RuntimeInteractionsPage({
             </ControlButton>
           )}
           {overlay && (
-            <button
+            <ControlButton
+              variant="unstyled"
+              showTooltip={false}
               type="button"
               data-testid="interaction-return-to-workspace"
               aria-label={t('interactions.return_to', { name: returnName })}
