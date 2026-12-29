@@ -573,12 +573,12 @@ mod tests {
     fn sequence_maps_only_explicit_remote_control_denials_to_forbidden() {
         let address = NormalizedAddress::new("device-1".into(), None, "task-1", None);
         let rpc_failure = |code: &str| {
-            Err(CallFailure::Rpc(crate::RuntimeRpcError {
+            CallFailure::Rpc(crate::RuntimeRpcError {
                 code: code.into(),
                 message: "RPC failed".into(),
                 retryable: Some(false),
                 details: None,
-            }))
+            })
         };
         for operation in [
             SequenceOperation::Get,
@@ -591,7 +591,7 @@ mod tests {
             let (method, _) = operation.into_rpc(&address);
             let control = |result| task_control_result(method, None, result);
             for denial in [
-                rpc_failure("remote_control_disabled"),
+                Err(rpc_failure("remote_control_disabled")),
                 Ok(json!({"success":false, "code":"remote_control_disabled"})),
             ] {
                 let error = control(denial).unwrap_err();
@@ -601,7 +601,7 @@ mod tests {
                     Some(REMOTE_CONTROL_DISABLED_MESSAGE)
                 );
             }
-            let error = control(rpc_failure("runtime_rpc_timeout")).unwrap_err();
+            let error = control(Err(rpc_failure("runtime_rpc_timeout"))).unwrap_err();
             assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
             assert_eq!(
                 error.body_json(),
@@ -615,8 +615,9 @@ mod tests {
             }
         }
         for method in ["runtime.tasks.goal.get", "runtime.tasks.cancel"] {
-            let error = task_control_result(method, None, rpc_failure("remote_control_disabled"))
-                .unwrap_err();
+            let error =
+                task_control_result(method, None, Err(rpc_failure("remote_control_disabled")))
+                    .unwrap_err();
             assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
         }
     }
