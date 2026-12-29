@@ -1148,7 +1148,7 @@ export async function createDesktopScenario(options) {
               ],
               2
             )
-          )
+          ).catch(error => errors.push(error))
         if (control) await control.command('quitApp', 'body').catch(() => undefined)
         if (shutdownSnapshot) await waitForOwnedProcessExit(shutdownSnapshot)
         const fs = await import('node:fs/promises')
