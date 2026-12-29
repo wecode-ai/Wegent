@@ -24,7 +24,7 @@
 use std::collections::BTreeMap;
 
 use brz_http_server::StatusCode;
-use brz_mysql::FromMysqlRow;
+use brz_mysql::{FromMysqlRow, MysqlTransaction, MysqlTransactionService};
 use serde::{Deserialize, Serialize};
 
 use crate::ResourceLibraryState;
@@ -53,7 +53,7 @@ const VALIDATION_FAILED: &str = "Request parameter validation failed";
 /// One `kinds` row of the public-model query (only the columns the response
 /// reads).
 #[derive(Debug, FromMysqlRow)]
-struct KindRow {
+pub(super) struct KindRow {
     #[mysql(rename = "kinds_id")]
     id: i64,
     #[mysql(rename = "kinds_name")]
@@ -432,12 +432,16 @@ fn internal(error: brz_mysql::MysqlError) -> FastApiError {
     FastApiError::unhandled()
 }
 
-pub(super) async fn refresh(
-    state: &ResourceLibraryState,
+/// Read the saved row on the writer before the write transaction commits.
+pub(super) async fn refresh_in_transaction(
+    tx: &mut MysqlTransactionService,
     id: i64,
-) -> Result<serde_json::Value, FastApiError> {
-    let raw = crate::admin_public_writes::refresh_row(state, id).await?;
-    let row = (|| -> brz_mysql::MysqlResult<KindRow> {
+) -> Result<KindRow, FastApiError> {
+    let raw: brz_mysql::MysqlRow = tx
+        .fetch_one(crate::admin_public_writes::refresh_statement(id), ())
+        .await
+        .map_err(|_| FastApiError::internal())?;
+    (|| -> brz_mysql::MysqlResult<KindRow> {
         Ok(KindRow {
             id: raw.get_required("id")?,
             name: raw.get_required("name")?,
@@ -448,7 +452,10 @@ pub(super) async fn refresh(
             updated_at: raw.get_required("updated_at")?,
         })
     })()
-    .map_err(|_| FastApiError::internal())?;
+    .map_err(|_| FastApiError::internal())
+}
+
+pub(super) fn saved_model_response(row: KindRow) -> Result<serde_json::Value, FastApiError> {
     serde_json::to_value(item(model_view(&row), row)).map_err(|_| FastApiError::internal())
 }
 
