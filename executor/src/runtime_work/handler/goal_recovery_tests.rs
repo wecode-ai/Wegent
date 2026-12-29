@@ -16,11 +16,7 @@ fn run_goal_test(test: impl std::future::Future<Output = ()>) {
     .into_iter()
     .map(|key| ScalarEnv::set(key, home.path().to_str().unwrap()))
     .collect();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(test);
+    crate::test_env::runtime().block_on(test);
 }
 
 fn block_goal_admission(handler: &RuntimeWorkRpcHandler) {

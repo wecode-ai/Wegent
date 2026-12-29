@@ -131,10 +131,7 @@ fn core_ssh_command_is_used_by_standalone_and_task_clones() {
     let root = tempfile::tempdir().unwrap();
     let _environment = RestoreEnvironment::isolate(root.path());
     let config = configure_transport(root.path());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let url = "git@native-ssh.invalid:fixture.git";
         let standalone = root.path().join("standalone");

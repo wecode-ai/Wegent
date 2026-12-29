@@ -11,9 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 const mockResetSearch = jest.fn()
 
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 jest.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: jest.fn() }) }))
 jest.mock('@/features/layout/hooks/useMediaQuery', () => ({ useIsMobile: () => false }))
 jest.mock('@/features/tasks/session/TaskSession', () => ({

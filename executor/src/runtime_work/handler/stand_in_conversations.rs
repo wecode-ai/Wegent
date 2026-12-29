@@ -1262,13 +1262,9 @@ mod model_selection_tests {
         let (handler, root) =
             super::super::tests::isolated_runtime_work_handler("account-conversation");
         // Drop the runtime before removing directories that background tasks can write.
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(verify_account_conversation_instruction_scopes(
-                handler, &root,
-            ));
+        crate::test_env::runtime().block_on(verify_account_conversation_instruction_scopes(
+            handler, &root,
+        ));
         fs::remove_dir_all(root).unwrap();
     }
 

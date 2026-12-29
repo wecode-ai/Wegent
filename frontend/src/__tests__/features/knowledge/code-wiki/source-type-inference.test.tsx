@@ -21,9 +21,7 @@ import {
   type CodeWikiSourceDraft,
 } from '@/features/knowledge/code-wiki/CodeWikiSourceFields'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 jest.mock('@/apis/code-wiki', () => ({
   codeWikiApi: {
     resolve: jest.fn().mockResolvedValue(null),

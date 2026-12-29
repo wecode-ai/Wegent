@@ -14,9 +14,7 @@ jest.mock('@/apis/knowledge', () => ({
   createTextKnowledgeDocument: jest.fn(),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/hooks/use-toast', () => ({
   useToast: () => ({ toast: mockToast }),

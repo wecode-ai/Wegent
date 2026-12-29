@@ -2710,10 +2710,7 @@ mod tests {
             "CODEX_HOME",
         ]
         .map(|key| crate::test_env::ScalarEnv::set(key, home.path().to_str().unwrap()));
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
+        crate::test_env::runtime()
             .block_on(async {
                 use axum::{routing::post, Json, Router};
 

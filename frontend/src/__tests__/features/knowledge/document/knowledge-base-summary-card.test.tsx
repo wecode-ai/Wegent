@@ -8,11 +8,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { KnowledgeBaseSummaryCard } from '@/features/knowledge/document/components/KnowledgeBaseSummaryCard'
 import type { KnowledgeBase } from '@/types/knowledge'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/hooks/use-toast', () => ({
   toast: jest.fn(),

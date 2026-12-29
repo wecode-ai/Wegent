@@ -9,11 +9,7 @@ import userEvent from '@testing-library/user-event'
 import { DocumentItem } from '@/features/knowledge/document/components/DocumentItem'
 import type { KnowledgeDocument } from '@/types/knowledge'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/features/knowledge/multimodal/hooks/useMultimodalDocActions', () => ({
   useMultimodalDocActions: () => ({

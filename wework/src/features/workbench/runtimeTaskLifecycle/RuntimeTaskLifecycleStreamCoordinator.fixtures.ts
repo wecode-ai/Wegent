@@ -1,3 +1,4 @@
+import { captureStream } from '../chatStream.fixtures'
 import { afterEach } from 'vitest'
 import { createRuntimeTaskLifecycleStream } from './runtimeTaskLifecycleStream'
 import type { WorkbenchServices } from '../workbenchServices'
@@ -103,4 +104,15 @@ export function renderRuntimeTaskLifecycle(input: {
       owner.observe(next.services)
     },
   }
+}
+
+export function captureLifecycleStream(
+  runtime: Partial<NonNullable<WorkbenchServices['executorClient']>['runtime']>
+) {
+  const stream = captureStream()
+  const services = {
+    chatStream: { subscribe: stream.subscribe },
+    executorClient: { runtime },
+  } as unknown as WorkbenchServices
+  return { stream, services }
 }

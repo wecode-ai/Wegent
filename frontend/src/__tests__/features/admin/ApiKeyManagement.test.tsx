@@ -7,9 +7,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 
 import ApiKeyManagement from '@/features/admin/components/ApiKeyManagement'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/features/admin/components/ServiceKeyList', () => ({
   __esModule: true,

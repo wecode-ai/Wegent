@@ -13,9 +13,7 @@ jest.mock('@/apis/admin', () => ({
   },
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('sonner', () => ({
   toast: { error: jest.fn() },

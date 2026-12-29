@@ -1,11 +1,7 @@
 import { fireEvent, render } from '@testing-library/react'
 import AttachmentButton from '@/features/tasks/components/AttachmentButton'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 describe('AttachmentButton', () => {
   it('keeps model file type filtering on the native input', () => {

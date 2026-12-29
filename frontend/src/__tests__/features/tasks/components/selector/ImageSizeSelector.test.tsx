@@ -5,9 +5,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { ImageSizeSelector } from '@/features/tasks/components/selector/ImageSizeSelector'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 describe('ImageSizeSelector', () => {
   it('shows ratio, resolution, and size in the trigger', () => {
