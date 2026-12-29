@@ -330,7 +330,7 @@ async fn proxy_llm_responses<'a>(
         ),
     )
     .await
-    .map_err(|_| httpx_request_error("model lookup exceeded the request deadline"))?;
+    .map_err(|_| headers.gateway_error("model lookup exceeded the request deadline", None))?;
     let ProxyRequestContext {
         usage,
         user,
@@ -420,6 +420,7 @@ async fn proxy_llm_responses<'a>(
     forward_upstream(
         http,
         UpstreamRequest {
+            inbound: headers,
             usage: usage.map(|ids| usage::Recorder::new(state.mysql.clone(), ids)),
             url: &upstream_url,
             headers: &provider_headers,
@@ -889,6 +890,7 @@ pub async fn resolve_model_spec_in_transaction(
 
 /// The prepared upstream request shared by both physical routes.
 struct UpstreamRequest<'a> {
+    inbound: &'a InboundHeaders<'a>,
     usage: Option<usage::Recorder>,
     url: &'a str,
     headers: &'a [(String, String)],
@@ -913,13 +915,13 @@ async fn forward_upstream(
 ) -> Result<HttpResponse<ProxyStream>, FastApiError> {
     let remaining = request.deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
-        return Err(httpx_request_error(
-            "request deadline exceeded before upstream dispatch",
-        ));
+        return Err(request
+            .inbound
+            .gateway_error("request deadline exceeded before upstream dispatch", None));
     }
     let mut builder = http
         .post(request.url)
-        .map_err(|error| httpx_request_error(&error.to_string()))?;
+        .map_err(|error| request.inbound.transport_error("build", error, None))?;
     for (name, value) in request.headers {
         builder = builder.header(name.as_str(), value.as_str());
     }
@@ -927,13 +929,12 @@ async fn forward_upstream(
     let mut response = match timeout_at(request.deadline, builder.send()).await {
         Ok(Ok(response)) => response,
         Ok(Err(error)) => {
-            tracing::error!(%error, "LLM proxy upstream request failed");
-            return Err(httpx_request_error(&error.to_string()));
+            return Err(request.inbound.transport_error("send", error, None));
         }
         Err(_) => {
-            return Err(httpx_request_error(
-                "upstream response exceeded the request deadline",
-            ));
+            return Err(request
+                .inbound
+                .gateway_error("upstream response exceeded the request deadline", None));
         }
     };
     let status = response.status();
@@ -946,7 +947,16 @@ async fn forward_upstream(
     // `text/event-stream` default and Starlette's `text/*` charset rendering.
     let media_type = upstream_content_type.unwrap_or_else(|| "text/event-stream".to_string());
     if status.as_u16() >= 400 {
-        let error_body = read_upstream_error_body(&mut response, request.deadline).await?;
+        let error_body =
+            read_upstream_error_body(&mut response, request.deadline, request.inbound).await?;
+        if status == StatusCode::BAD_GATEWAY {
+            tracing::warn!(
+                request_id = request.inbound.log_request_id(),
+                upstream_status = status.as_u16(),
+                body_bytes = error_body.len(),
+                "LLM proxy received upstream 502"
+            );
+        }
         if request.is_messages
             && let Some(normalized) = normalize_context_overflow(
                 status,
@@ -995,31 +1005,38 @@ async fn forward_upstream(
 async fn read_upstream_error_body(
     response: &mut brz_http::Response,
     deadline: Instant,
+    inbound: &InboundHeaders<'_>,
 ) -> Result<Vec<u8>, FastApiError> {
     let mut body = Vec::new();
     loop {
         if Instant::now() >= deadline {
-            return Err(httpx_request_error(
+            return Err(inbound.gateway_error(
                 "upstream error body exceeded the request deadline",
+                Some(response.status().as_u16()),
             ));
         }
         match timeout_at(deadline, response.chunk()).await {
             Ok(Ok(Some(chunk))) => {
                 if body.len().saturating_add(chunk.len()) > MAX_UPSTREAM_ERROR_BODY_BYTES {
-                    return Err(httpx_request_error(
+                    return Err(inbound.gateway_error(
                         "upstream error body exceeded the read limit",
+                        Some(response.status().as_u16()),
                     ));
                 }
                 body.extend_from_slice(&chunk);
             }
             Ok(Ok(None)) => return Ok(body),
             Ok(Err(error)) => {
-                tracing::error!(%error, "LLM proxy upstream error body failed");
-                return Err(httpx_request_error(&error.to_string()));
+                return Err(inbound.transport_error(
+                    "read_error_body",
+                    error,
+                    Some(response.status().as_u16()),
+                ));
             }
             Err(_) => {
-                return Err(httpx_request_error(
+                return Err(inbound.gateway_error(
                     "upstream error body exceeded the request deadline",
+                    Some(response.status().as_u16()),
                 ));
             }
         }
@@ -1222,6 +1239,39 @@ fn merge_headers_case_insensitive<const N: usize>(
         }
     }
     merged
+}
+
+impl InboundHeaders<'_> {
+    fn gateway_error(&self, reason: &'static str, upstream_status: Option<u16>) -> FastApiError {
+        tracing::warn!(
+            request_id = self.log_request_id(),
+            upstream_status,
+            reason,
+            "LLM proxy generated 502"
+        );
+        httpx_request_error(reason)
+    }
+
+    fn transport_error(
+        &self,
+        stage: &'static str,
+        error: brz_http::Error,
+        upstream_status: Option<u16>,
+    ) -> FastApiError {
+        // Transport errors may contain a provider URL with credentials.
+        tracing::error!(
+            request_id = self.log_request_id(),
+            upstream_status,
+            stage,
+            timeout = error.is_timeout(),
+            connect = error.is_connect(),
+            builder = error.is_builder(),
+            body = error.is_body(),
+            decode = error.is_decode(),
+            "LLM proxy transport failure generated 502"
+        );
+        httpx_request_error(&error.to_string())
+    }
 }
 
 /// `httpx.RequestError` mapping of the source's 502

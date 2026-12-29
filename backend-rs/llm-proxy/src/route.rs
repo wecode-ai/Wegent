@@ -84,6 +84,16 @@ pub(super) struct InboundHeaders<'a> {
 }
 
 impl<'a> InboundHeaders<'a> {
+    pub(super) fn log_request_id(&self) -> Option<&str> {
+        let header = self
+            .headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case("x-request-id"))?;
+        <wegent_http_compat::LogRequestId as brz_http_server::FromHeader>::from_header(header.value)
+            .ok()?
+            .0
+    }
+
     /// `headers.get(name)`; Starlette returns the first matching entry.
     pub(super) fn first(&self, name: &str) -> Option<String> {
         self.headers
@@ -255,7 +265,8 @@ async fn proxy(
             Ok(Err(response)) => return source_cors(response, origin.as_deref()),
             Err(_) => {
                 return source_cors(
-                    super::httpx_request_error("authentication exceeded the request deadline")
+                    headers
+                        .gateway_error("authentication exceeded the request deadline", None)
                         .into_http_error(request.response_arena()),
                     origin.as_deref(),
                 );
