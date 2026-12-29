@@ -1,3 +1,4 @@
+import { openSidebarTools, closeSidebarTools } from './sidebar-tools.mjs'
 import { verifyDeviceManagementScope } from './device-management.mjs'
 import {
   openProjectConversation,
@@ -1357,6 +1358,7 @@ export async function verifyCloudWorkDeviceRenames(control, cloudEnvironment, re
 }
 
 async function verifyFailedCloudConnectionCanDisconnect(control) {
+  await openSidebarTools(control)
   await control.command('waitFor', '[data-testid="sidebar-cloud-connection-button"]', {
     text: '云端工作',
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
@@ -1517,11 +1519,13 @@ async function verifyCloudProjectFlow(
   await control.command('waitFor', '[data-testid="plugins-workspace"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  await openSidebarTools(control)
   await control.command('waitFor', '[data-testid="sidebar-cloud-connection-button"]', {
     text: '云端工作',
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await captureVerificationScreenshot(control, 'cloud-work-01-plugin-entry.png')
+  await closeSidebarTools(control)
   await control.command('navigate', 'body', { value: '/cloud-work' })
   await control.command('waitFor', '[data-testid="cloud-work-page"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,

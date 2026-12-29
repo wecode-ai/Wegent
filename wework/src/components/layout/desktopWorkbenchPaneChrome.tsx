@@ -84,7 +84,7 @@ export function createDesktopWorkbenchPaneChrome(
     devices,
     rightPanelOpen,
     rightPanelExpanded,
-    subagentConversations,
+    subagentOverview,
     setForkDialogOpen,
     isDesktop,
     environmentInfoPanelElement,
@@ -165,10 +165,11 @@ export function createDesktopWorkbenchPaneChrome(
       open={environmentInfoOpen || environmentInfoPanelVisible}
       onOpenChange={setEnvironmentInfoOpen}
       footer={
-        subagentConversations.length > 0 || runningBackgroundTerminals.length > 0 ? (
+        subagentOverview.total > 0 || runningBackgroundTerminals.length > 0 ? (
           <div className="flex flex-col gap-3">
             <SubagentEnvironmentSummary
-              blocks={subagentConversations}
+              counts={subagentOverview.counts}
+              total={subagentOverview.total}
               onOpen={openSubagentOverview}
             />
             <BackgroundTerminalsSummary

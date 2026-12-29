@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::config::AuthConfig;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -25,7 +28,6 @@ use crate::socketio::device_runtime_event::{
     PROJECT_CHAT_CREATED_EVENT, RUNTIME_NAMESPACE, project_chat_room,
 };
 use crate::socketio::project_chat_messages::{self as messages, InsertMessage, MessageRow};
-use crate::state::AppState;
 
 pub(crate) async fn enqueue(
     tx: &mut impl MysqlTransaction,
@@ -93,19 +95,19 @@ pub(super) async fn enqueue_with_context(
 }
 
 pub(super) async fn scope_active(
-    state: &AppState,
+    mysql: &MysqlService,
     invocation: &store::Node,
     config: &store::Node,
 ) -> bool {
     if config.cloud_project_id != invocation.cloud_project_id
         || config.loop_item_id != invocation.loop_item_id
-        || active_agent(state, config, invocation.created_by_user_id)
+        || active_agent(mysql, config, invocation.created_by_user_id)
             .await
             .is_none()
     {
         return false;
     }
-    let mut query = &state.mysql;
+    let mut query = mysql;
     let Ok(access) = authority::execution_access_on(
         &mut query,
         &invocation.cloud_project_id,
@@ -115,7 +117,7 @@ pub(super) async fn scope_active(
     else {
         return false;
     };
-    let Ok(Some(issue)) = store::get(&state.mysql, "task", &invocation.task_id).await else {
+    let Ok(Some(issue)) = store::get(mysql, "task", &invocation.task_id).await else {
         return false;
     };
     authority::require_issue_with_priority_on(
@@ -131,10 +133,11 @@ pub(super) async fn scope_active(
 }
 
 pub(super) async fn claim_worker(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
     config: &store::Node,
 ) -> Result<Option<Value>, FastApiError> {
-    let claimed = state.mysql.with_transaction(async |tx| {
+    let claimed = mysql.with_transaction(async |tx| {
         let pending: Option<(String,)> = tx.fetch_optional(
             format!("SELECT id FROM loop_items WHERE loop_item_id=? AND resource_type='external_invocation'
              AND (status='external_worker_pending' OR (status='external_worker_leased' AND due_at < ({DATABASE_NOW_SQL})))
@@ -147,9 +150,10 @@ pub(super) async fn claim_worker(
     let Some((invocation, delivery)) = claimed else {
         return Ok(None);
     };
-    if !scope_active(state, &invocation, config).await {
+    if !scope_active(mysql, &invocation, config).await {
         fail(
-            state,
+            mysql,
+            redis,
             &invocation.id,
             &delivery,
             "The project or issue grant has changed",
@@ -206,13 +210,12 @@ fn task(invocation: &store::Node, delivery: &str) -> Value {
 }
 
 pub(super) async fn renew(
-    state: &AppState,
+    mysql: &MysqlService,
     config: &store::Node,
     id: &str,
     delivery: &str,
 ) -> Result<bool, FastApiError> {
-    let execution = state
-        .mysql
+    let execution = mysql
         .execute(
             format!("UPDATE loop_items SET due_at=({DATABASE_NOW_SQL})+INTERVAL 60 SECOND
          WHERE id=? AND resource_type='external_invocation' AND loop_item_id=?
@@ -226,31 +229,28 @@ pub(super) async fn renew(
 }
 
 pub(super) async fn reply(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
     worker: Option<&store::Node>,
     event: ReplyEvent,
 ) -> Result<Value, FastApiError> {
     let id = &event.invocation_id;
-    let invocation = store::get(&state.mysql, INVOCATION_KIND, id)
+    let invocation = store::get(mysql, INVOCATION_KIND, id)
         .await
         .map_err(database)?
         .ok_or_else(stale)?;
-    let config = store::get(
-        &state.mysql,
-        AGENT_KIND,
-        &config_id(&invocation.loop_item_id),
-    )
-    .await
-    .map_err(database)?
-    .ok_or_else(stale)?;
+    let config = store::get(mysql, AGENT_KIND, &config_id(&invocation.loop_item_id))
+        .await
+        .map_err(database)?
+        .ok_or_else(stale)?;
     if !match worker {
         Some(worker) => worker.id == config.id,
         None => config.metadata.0["hook"].is_string(),
-    } || !scope_active(state, &invocation, &config).await
+    } || !scope_active(mysql, &invocation, &config).await
     {
         return Err(stale());
     }
-    let outcome = state.mysql.with_transaction(async |tx| {
+    let outcome = mysql.with_transaction(async |tx| {
         let Some(invocation) = store::locked(tx, INVOCATION_KIND, id).await? else { return Ok(Err(stale())) };
         if invocation.metadata.0["deliveryId"] != event.delivery_id {
             return Ok(Err(stale()));
@@ -282,7 +282,7 @@ pub(super) async fn reply(
         Ok(Ok(Some(message.id)))
     }).await.map_err(database)??;
     if let Some(row_id) = outcome {
-        publish(state, row_id).await;
+        publish(mysql, redis, row_id).await;
     }
     Ok(json!({"ok":true,"sequence":event.seq}))
 }
@@ -309,8 +309,8 @@ pub(super) async fn lock_message(
     .await
 }
 
-pub(crate) async fn publish(state: &AppState, row_id: i64) {
-    if let Ok(Some(row)) = messages::load_message_by_id(state, row_id).await {
+pub(crate) async fn publish(mysql: &MysqlService, redis: Option<&RedisService>, row_id: i64) {
+    if let Ok(Some(row)) = messages::load_message_by_id(mysql, row_id).await {
         let view = messages::shared_message_payload(&messages::message_view(&row));
         let room = project_chat_room(&row.project_id, Some(&row.task_id));
         crate::socketio::runtime::deliver_local_emit(
@@ -322,7 +322,7 @@ pub(crate) async fn publish(state: &AppState, row_id: i64) {
         )
         .await;
         publish_room_event(
-            state,
+            redis,
             PROJECT_CHAT_CREATED_EVENT,
             &view,
             RUNTIME_NAMESPACE,
@@ -333,12 +333,13 @@ pub(crate) async fn publish(state: &AppState, row_id: i64) {
 }
 
 pub(super) async fn fail(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
     id: &str,
     delivery: &str,
     reason: &str,
 ) -> MysqlResult<()> {
-    let row_id = state.mysql.with_transaction(async |tx| {
+    let row_id = mysql.with_transaction(async |tx| {
         let Some(invocation) = store::locked(tx, INVOCATION_KIND, id).await? else { return Ok(None) };
         if invocation.status == "external_finished"
             || invocation.metadata.0["deliveryId"].as_str().unwrap_or_default() != delivery
@@ -357,31 +358,28 @@ pub(super) async fn fail(
         Ok(Some(message.id))
     }).await?;
     if let Some(row_id) = row_id {
-        publish(state, row_id).await;
+        publish(mysql, redis, row_id).await;
     }
     Ok(())
 }
 
 async fn send_hook(
-    state: &AppState,
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
     invocation: &store::Node,
     delivery: &str,
 ) -> anyhow::Result<()> {
     use anyhow::{Context, anyhow};
-    let config = store::get(
-        &state.mysql,
-        AGENT_KIND,
-        &config_id(&invocation.loop_item_id),
-    )
-    .await?
-    .context("External agent configuration was removed")?;
-    if !scope_active(state, invocation, &config).await {
+    let config = store::get(mysql, AGENT_KIND, &config_id(&invocation.loop_item_id))
+        .await?
+        .context("External agent configuration was removed")?;
+    if !scope_active(mysql, invocation, &config).await {
         anyhow::bail!("The project or issue grant has changed");
     }
     let encrypted = config.metadata.0["hook"]
         .as_str()
         .context("Hook configuration is missing")?;
-    let secret = super::hook::unprotect(&state.auth.jwt_key, &invocation.loop_item_id, encrypted)
+    let secret = super::hook::unprotect(&auth_config.jwt_key, &invocation.loop_item_id, encrypted)
         .context("Cannot decrypt Hook configuration")?;
     let hook: Hook = serde_json::from_slice(&secret)?;
     let url = hook
@@ -392,7 +390,7 @@ async fn send_hook(
         .join("/api/v1/external-agent-replies")?;
     let mut data = task(invocation, delivery);
     let token = mac(
-        &state.auth.jwt_key,
+        &auth_config.jwt_key,
         "external-hook-callback",
         &[&invocation.id, delivery],
     );
@@ -444,11 +442,11 @@ impl Cursor {
 
     pub(super) async fn ready<const LIMIT: usize>(
         &self,
-        state: &AppState,
+        mysql: &MysqlService,
         status: &str,
     ) -> MysqlResult<Vec<String>> {
         Ok(self
-            .page::<LIMIT>(state, status)
+            .page::<LIMIT>(mysql, status)
             .await?
             .into_iter()
             .filter_map(|(id, ready)| ready.then_some(id))
@@ -457,18 +455,18 @@ impl Cursor {
 
     async fn page<const LIMIT: usize>(
         &self,
-        state: &AppState,
+        mysql: &MysqlService,
         status: &str,
     ) -> MysqlResult<Vec<(String, bool)>> {
         let (_, last) = self.position();
-        let page: Vec<(String, Option<i64>)> = state.mysql.fetch_all(
+        let page: Vec<(String, Option<i64>)> = mysql.fetch_all(
             format!("SELECT id, CASE WHEN resource_type='external_invocation' THEN
                 CASE status
                    WHEN 'external_hook_pending' THEN created_at > ({DATABASE_NOW_SQL})-INTERVAL 1 DAY
                    WHEN 'external_finished' THEN created_at <= ({DATABASE_NOW_SQL})-INTERVAL 2 DAY
                    WHEN 'external_a2a' THEN due_at IS NULL OR due_at<=({DATABASE_NOW_SQL})
                  END END
-              FROM loop_items FORCE INDEX (idx_loop_items_status)
+              FROM loop_items
               WHERE status=? AND id>? ORDER BY id LIMIT {LIMIT}"),
             (status, last)
         ).await?;
@@ -482,7 +480,9 @@ impl Cursor {
 
 pub(crate) fn register_jobs(
     registry: &mut BackgroundJobRegistry,
-    state: Arc<AppState>,
+    mysql: MysqlService,
+    redis: Option<RedisService>,
+    auth: AuthConfig,
 ) -> anyhow::Result<()> {
     // Each interval skips overlapping executions. Slow HTTP hooks must not
     // delay polling A2A tasks or expiring worker leases.
@@ -491,6 +491,7 @@ pub(crate) fn register_jobs(
         A2a(Cursor),
         Expiry { active: Cursor, history: Cursor },
     }
+    let auth = Arc::new(auth);
     for (job, queue) in [
         (DELIVERY_JOB, Queue::Hooks(Cursor::default())),
         ("external_agent_a2a", Queue::A2a(Cursor::default())),
@@ -502,18 +503,28 @@ pub(crate) fn register_jobs(
             },
         ),
     ] {
-        let state = state.clone();
+        let mysql = mysql.clone();
+        let redis = redis.clone();
+        let auth = auth.clone();
         let queue = Arc::new(queue);
         registry.register(job, move |_, _| {
             let queue = queue.clone();
-            let state = state.clone();
+            let mysql = mysql.clone();
+            let redis = redis.clone();
+            let auth = auth.clone();
             async move {
                 match queue.as_ref() {
-                    Queue::Hooks(cursor) => dispatch_hooks(&state, cursor).await?,
-                    Queue::A2a(cursor) => super::a2a::dispatch(&state, cursor).await?,
+                    Queue::Hooks(cursor) => {
+                        dispatch_hooks(&mysql, redis.as_ref(), &auth, cursor).await?
+                    }
+                    Queue::A2a(cursor) => {
+                        super::a2a::dispatch(&mysql, redis.as_ref(), &auth, cursor).await?
+                    }
                     Queue::Expiry { active, history } => {
-                        let (expired, cleaned) =
-                            tokio::join!(expire(&state, active), cleanup(&state, history));
+                        let (expired, cleaned) = tokio::join!(
+                            expire(&mysql, redis.as_ref(), active),
+                            cleanup(&mysql, history)
+                        );
                         expired?;
                         cleaned?;
                     }
@@ -526,23 +537,30 @@ pub(crate) fn register_jobs(
     Ok(())
 }
 
-async fn dispatch_hooks(state: &AppState, cursor: &Cursor) -> anyhow::Result<()> {
-    let ids = cursor.page::<8>(state, "external_hook_pending").await?;
+async fn dispatch_hooks(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    auth_config: &AuthConfig,
+    cursor: &Cursor,
+) -> anyhow::Result<()> {
+    let ids = cursor.page::<8>(mysql, "external_hook_pending").await?;
     // Finish every claimed delivery even when another transaction fails.
     let deliveries = ids.into_iter().map(|(id, ready)| async move {
         if !ready {
-            return fail(state, &id, "", EXPIRED).await;
+            return fail(mysql, redis, &id, "", EXPIRED).await;
         }
-        let claim = state
-            .mysql
+        let claim = mysql
             .with_transaction(async |tx| claim_on(tx, &id, true).await)
             .await?;
         if let Some((invocation, delivery)) = claim
-            && send_hook(state, &invocation, &delivery).await.is_err()
+            && send_hook(mysql, auth_config, &invocation, &delivery)
+                .await
+                .is_err()
         {
             tracing::warn!(invocation_id = id, "External Hook delivery failed");
             fail(
-                state,
+                mysql,
+                redis,
                 &id,
                 &delivery,
                 "Hook delivery failed. Check the endpoint configuration.",
@@ -557,16 +575,19 @@ async fn dispatch_hooks(state: &AppState, cursor: &Cursor) -> anyhow::Result<()>
     Ok(())
 }
 
-async fn expire(state: &AppState, cursor: &Cursor) -> MysqlResult<()> {
+async fn expire(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    cursor: &Cursor,
+) -> MysqlResult<()> {
     let (status, last) = cursor.position();
-    let page: Vec<(String, String, Option<String>)> = state
-        .mysql
+    let page: Vec<(String, String, Option<String>)> = mysql
         .fetch_all(
             format!(
                 "SELECT status,id,CASE WHEN resource_type='external_invocation'
             AND created_at <= ({DATABASE_NOW_SQL})-INTERVAL 1 DAY
             THEN COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.deliveryId')),'') END
-          FROM loop_items FORCE INDEX (idx_loop_items_status)
+          FROM loop_items
           WHERE status IN ('external_worker_pending','external_worker_leased',
               'external_hook_pending','external_hook_sent')
             AND (status>? OR (status=? AND id>?))
@@ -581,14 +602,14 @@ async fn expire(state: &AppState, cursor: &Cursor) -> MysqlResult<()> {
     );
     for (_, id, delivery) in page {
         let Some(delivery) = delivery else { continue };
-        fail(state, &id, &delivery, EXPIRED).await?;
+        fail(mysql, redis, &id, &delivery, EXPIRED).await?;
     }
     Ok(())
 }
 
 // Historical volume must not delay expiry of active invocations.
-async fn cleanup(state: &AppState, cursor: &Cursor) -> MysqlResult<()> {
-    let finished = cursor.ready::<32>(state, "external_finished").await?;
+async fn cleanup(mysql: &MysqlService, cursor: &Cursor) -> MysqlResult<()> {
+    let finished = cursor.ready::<32>(mysql, "external_finished").await?;
     if finished.is_empty() {
         return Ok(());
     }
@@ -597,7 +618,7 @@ async fn cleanup(state: &AppState, cursor: &Cursor) -> MysqlResult<()> {
         .into_iter()
         .map(crate::sql_support::StatementArg::Str)
         .collect();
-    state.mysql.execute(
+    mysql.execute(
         format!("DELETE FROM loop_items WHERE id IN ({placeholders}) AND resource_type='external_invocation'
          AND status='external_finished' AND created_at <= ({DATABASE_NOW_SQL})-INTERVAL 2 DAY"),
         ids,

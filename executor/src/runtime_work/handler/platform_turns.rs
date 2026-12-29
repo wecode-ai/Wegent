@@ -443,12 +443,7 @@ impl RuntimeWorkRpcHandler {
                                     handler.publish_native_execution(local, &request, link);
                                 }
                                 if let Some(message) = user_message {
-                                    handler.store.update_task_without_snapshot(local, |link| {
-                                        append_runtime_handle_message(
-                                            &mut link.runtime_handle,
-                                            message,
-                                        );
-                                    });
+                                    handler.store.append_runtime_message(local, message);
                                 }
                             }
                             crate::runner::run_bound_shell(
@@ -469,26 +464,63 @@ impl RuntimeWorkRpcHandler {
                                 .lock()
                                 .expect("turn transcript poisoned")
                                 .blocks();
-                            let updated = handler.store.append_completed_codex_messages(
-                                &control,
-                                |link| {
-                                    super::execution_control::settle_local_execution_link(
-                                        link,
-                                        None,
-                                        settlement.status,
-                                    );
-                                    if matches!(
-                                        outcome,
-                                        crate::runner::ExecutionOutcome::WaitingForUserInput { .. }
-                                    ) {
-                                        link.interaction_status =
-                                            Some(INTERACTION_AWAITING_USER_REPLY.into());
-                                    }
-                                    settlement.project_assistant_message(link, &request, blocks)
-                                },
-                                |_, _| {},
-                                Clone::clone,
+                            let waiting_for_user_input = matches!(
+                                outcome,
+                                crate::runner::ExecutionOutcome::WaitingForUserInput { .. }
                             );
+                            let is_shell_history = handler
+                                .store
+                                .read_task(&control, |link| {
+                                    matches!(link.runtime.as_str(), "claude_code" | "acp")
+                                })
+                                .unwrap_or(false);
+                            let updated = if is_shell_history {
+                                let timestamp = now_ms();
+                                let message = settlement
+                                    .assistant_message(&control, &request, blocks, timestamp);
+                                handler
+                                    .store
+                                    .record_shell_settlement(
+                                        &control,
+                                        &request.subtask_id,
+                                        message,
+                                        |link| {
+                                            let clear = super::execution_control::apply_terminal_execution_state(
+                                                link,
+                                                None,
+                                                settlement.status,
+                                            );
+                                            if waiting_for_user_input {
+                                                link.interaction_status =
+                                                    Some(INTERACTION_AWAITING_USER_REPLY.into());
+                                            }
+                                            link.updated_at = timestamp;
+                                            clear
+                                        },
+                                    )
+                                    .and_then(|()| handler.store.get_task_summary(&control))
+                            } else {
+                                handler.store.append_completed_codex_messages(
+                                    &control,
+                                    |link| {
+                                        let clear =
+                                            super::execution_control::apply_terminal_execution_state(
+                                                link,
+                                                None,
+                                                settlement.status,
+                                            );
+                                        if waiting_for_user_input {
+                                            link.interaction_status =
+                                                Some(INTERACTION_AWAITING_USER_REPLY.into());
+                                        }
+                                        let (appended, completed) = settlement
+                                            .plan_assistant_message(link, &request, blocks);
+                                        (clear, appended, completed)
+                                    },
+                                    |_, _| {},
+                                    Clone::clone,
+                                )
+                            };
                             if let Some(link) = updated {
                                 if link.runtime != "codex"
                                     && matches!(&outcome, crate::runner::ExecutionOutcome::Completed {content} if !content.trim().is_empty())

@@ -2,6 +2,7 @@ import Ionicons from '@expo/vector-icons/Ionicons'
 import { useEffect, useMemo, useState } from 'react'
 import { FlatList, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native'
 import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
+import { mobileTokens } from '@/mobileTokens'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import {
   WorkspaceDiffReads,
@@ -312,12 +313,17 @@ function ChangedFileCard({
   const hunkStart = lines.findIndex(line => line.startsWith('@@'))
   const binary = lines.some(line => line.startsWith('Binary files ') || line === 'GIT binary patch')
   const deferred = lines.length > INLINE_FILE_LINE_BUDGET || (patch?.length ?? 0) > 64000
+  const tokens = mobileTokens(theme.dark)
   return (
-    <View style={styles.card} testID={`files-change-${file.path}`}>
+    <View
+      style={[styles.card, { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder }]}
+      testID={`files-change-${file.path}`}
+    >
       <View
         style={[
           styles.cardHeader,
-          { backgroundColor: theme.dark ? theme.colors.surfaceVariant : '#e9e9e9' },
+          { backgroundColor: tokens.cardSurface, borderBottomColor: tokens.separator },
+          expanded && { borderBottomWidth: StyleSheet.hairlineWidth },
         ]}
       >
         <Pressable
@@ -442,7 +448,12 @@ const styles = StyleSheet.create({
   },
   loading: { paddingVertical: 12 },
   cards: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 24 },
-  card: { marginBottom: 16, overflow: 'hidden', borderTopLeftRadius: 8, borderTopRightRadius: 8 },
+  card: {
+    marginBottom: 14,
+    overflow: 'hidden',
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   toggle: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 48 },
   open: { height: 48, width: 48, alignItems: 'center', justifyContent: 'center' },
   cardHeader: {

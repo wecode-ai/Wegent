@@ -11,6 +11,7 @@ use std::{
     sync::OnceLock,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use wegent_executor::hooks::pre_execute::{
     get_pre_execute_hook, PreExecuteContext, PreExecuteHook,
@@ -175,29 +176,6 @@ fn get_pre_execute_hook_returns_singleton_instance() {
     let hook2 = get_pre_execute_hook();
 
     assert!(std::ptr::eq(hook1, hook2));
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
 }
 
 fn context(task_dir: &str, task_id: Option<String>, git_url: Option<&str>) -> PreExecuteContext {

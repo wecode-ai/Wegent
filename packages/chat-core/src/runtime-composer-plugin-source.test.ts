@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   composerAppsFromRuntimeSnapshot,
+  installedPluginsFromRuntimeSnapshot,
   createRuntimeComposerPluginSource,
 } from './runtime-composer-plugin-source'
 import { decodeRuntimeComposerSnapshot } from './runtime-composer-snapshot'
@@ -41,6 +42,48 @@ const snapshot = () =>
   })
 
 describe('runtime composer plugin source', () => {
+  it('isolates missing managed packages and preserves the author runtime instead of the retained release', () => {
+    const broken = {
+      name: 'broken',
+      marketplace: 'wegent',
+      packageId: 'broken',
+      pluginPath: '',
+      runtimeRecoveryError: 'missing',
+    }
+    const authored = {
+      name: 'author',
+      marketplace: 'wegent',
+      packageId: 'author',
+      pluginPath: '/artifact',
+      version: '1',
+      materialization: 'author_source',
+      authorSource: {
+        source_path: '/source',
+        runtime_path: '/native',
+        installed: true,
+        enabled: false,
+        version: '2',
+      },
+    }
+    const decode = () =>
+      decodeRuntimeComposerSnapshot(address, {
+        ...wire,
+        store: { ...wire.store, plugins: [broken, authored] },
+      })
+    expect(installedPluginsFromRuntimeSnapshot(decode(), translate)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          status: expect.objectContaining({ state: 'recovery_required' }),
+        }),
+        expect.objectContaining({
+          spec: expect.objectContaining({ version: '2', enabled: false }),
+        }),
+      ])
+    )
+    broken.runtimeRecoveryError = ''
+    expect(decode).toThrow()
+  })
+
   it('retains the binding of an uninstalled author source without treating it as a local copy', () => {
     const row = () => toInstalledPlugin({ name: 'tools', plugins: [] }, plugin, null, translate)
     const cloud = row()

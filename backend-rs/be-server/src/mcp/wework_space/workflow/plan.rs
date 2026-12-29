@@ -4,10 +4,13 @@
 //! Admit one manager-selected round. The caller holds the Issue lock and
 //! commits the activity receipt, assignments, queue entries and notices together.
 use super::*;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
 use crate::{
     background_jobs::project::{assignments, authority, queue},
     issue_assignment,
 };
+use std::sync::Arc;
 use wegent_project_coordination::{
     loop_tasks::human_task_binding::collaboration_human_assignment_id,
     project_group_access::resolve_agent_on,
@@ -57,7 +60,8 @@ pub(super) fn normalize(plan: &Value) -> Result<Value, Error> {
 }
 
 struct Round<'a> {
-    state: &'a AppState,
+    lookup: ResourceLookup<'a>,
+    erp: &'a Arc<dyn ErpProvider + Send + Sync>,
     actor: i32,
     issue: &'a store::Node,
     manager: &'a Manager,
@@ -195,7 +199,8 @@ impl Round<'_> {
             context["collaboration_dispatch_execution_id"] = Value::Null;
         }
         let mut plan = match Box::pin(assignments::admit_agent(
-            self.state,
+            self.lookup,
+            self.erp,
             self.issue,
             agent,
             self.actor.into(),
@@ -214,7 +219,7 @@ impl Round<'_> {
                     && error.is::<crate::background_jobs::project::routing::DeferredChoice>() =>
             {
                 return Err(
-                    issue_assignment::routing_error(tx, self.state, self.actor, error)
+                    issue_assignment::routing_error(tx, self.lookup, self.actor, error)
                         .await
                         .map_err(internal)?,
                 );
@@ -282,7 +287,7 @@ impl Round<'_> {
         if existing.is_some() {
             return Ok((activity, None));
         }
-        let mut payload = notifications::target(&self.state.mysql, project, issue, 0)
+        let mut payload = notifications::target(self.lookup.mysql, project, issue, 0)
             .await
             .map_err(internal)?;
         let values = json!({
@@ -380,9 +385,11 @@ pub(super) async fn project_owner(
     Ok(())
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn submit(
     tx: &mut Tx,
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     user: &UserRow,
     issue: &store::Node,
     manager: &Manager,
@@ -396,7 +403,8 @@ pub(super) async fn submit(
         .as_array()
         .ok_or_else(|| invalid("Missing items"))?;
     let batch = Round {
-        state,
+        lookup,
+        erp,
         actor: user.id,
         issue,
         manager,

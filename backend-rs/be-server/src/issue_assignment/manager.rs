@@ -7,8 +7,12 @@ use crate::background_jobs::{
     project::agents,
     robot::{authority, projection},
 };
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
+use brz_mysql::MysqlService;
 use brz_mysql::{MysqlTransaction, MysqlTransactionService as Tx};
 use serde_json::json;
+use std::sync::Arc;
 use wegent_project_coordination::{
     loop_item_executions::TransactionView,
     project_chat_message::Message,
@@ -84,7 +88,7 @@ fn choices(intent: &Value, id: &str, config: &Value) -> Option<Value> {
 /// Resolve device aliases once for both the resumed session and the signed reply.
 pub(crate) async fn require_dispatch_devices(
     tx: &mut Tx,
-    state: &AppState,
+    mysql: &MysqlService,
     dispatch: &Execution,
     devices: &[&str],
 ) -> Result<(), FastApiError> {
@@ -92,7 +96,7 @@ pub(crate) async fn require_dispatch_devices(
         return Ok(());
     }
     let aliases = wegent_device_identity::owned_device_identity_ids(
-        &TransactionView::new(tx, &state.mysql),
+        &TransactionView::new(tx, mysql),
         dispatch.executor_owner_user_id,
         &dispatch.runtime_device_id,
     )
@@ -108,10 +112,12 @@ pub(crate) async fn require_dispatch_devices(
 }
 
 impl Manager {
+    #[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
     pub(super) async fn prepare(
         &self,
         tx: &mut Tx,
-        state: &AppState,
+        lookup: ResourceLookup<'_>,
+        erp: &Arc<dyn ErpProvider + Send + Sync>,
         user: i32,
         project: Option<i64>,
         issue: &str,
@@ -151,7 +157,7 @@ impl Manager {
         }
         if dispatch.selection()["executor_kind"] != "collaboration_group_dispatch"
             || !current_dispatch(&item.metadata.0, &origin)
-            || !authority::authorized_on(state, &mut &mut *tx, &dispatch, Some(&item))
+            || !authority::authorized_on(lookup, tx, &dispatch, &item)
                 .await
                 .map_err(|_| FastApiError::internal())?
         {
@@ -189,7 +195,7 @@ impl Manager {
         } else {
             Box::pin(self.require_reply(
                 tx,
-                state,
+                lookup,
                 &dispatch,
                 &item,
                 root.as_ref().ok_or_else(denied)?,
@@ -216,7 +222,7 @@ impl Manager {
                     })
                 })
         {
-            let config = agents::compile(state, &agent, i64::from(user))
+            let config = agents::compile(lookup, erp.as_ref(), &agent, i64::from(user))
                 .await
                 .map_err(|_| FastApiError::internal())?;
             input.runner_selection = choices(&dispatch.intent(), &agent.id, &config);
@@ -232,7 +238,7 @@ impl Manager {
     async fn authorized_reply(
         &self,
         tx: &mut Tx,
-        state: &AppState,
+        lookup: ResourceLookup<'_>,
         dispatch: &Execution,
         issue: &store::Node,
         user: i64,
@@ -249,7 +255,7 @@ impl Manager {
             )
             .await
             .map_err(assignment_write_error)?.ok_or_else(denied)?;
-        let reply = queued.execution();
+        let reply = queued.execution;
         let parent = dispatch.context();
         let origin = reply.context();
         let trigger = origin["comment_trigger_message_id"]
@@ -271,18 +277,25 @@ impl Manager {
             || reply.runtime_task_id.is_empty()
             || origin["comment_continue_task_id"] != reply.runtime_task_id
             || queued.execution_scope != format!("comment:{trigger}")
-            || !authority::authorized_on(state, &mut &mut *tx, &reply, Some(issue))
+            || !authority::authorized_on(lookup, tx, &reply, issue)
                 .await
                 .map_err(|_| FastApiError::internal())?
         {
             return Err(denied());
         }
-        require_dispatch_devices(tx, state, dispatch, &[device, &reply.runtime_device_id]).await?;
+        require_dispatch_devices(
+            tx,
+            lookup.mysql,
+            dispatch,
+            &[device, &reply.runtime_device_id],
+        )
+        .await?;
         Ok((reply, trigger.to_owned()))
     }
 
     /// A signed comment continuation runs as the commenter, on the original
-    /// manager's device. Only its own active queue turn can decide the Issue.
+    /// manager's device. After completion only a separately signed event can
+    /// reach the locked wait check in workflow admission.
     pub(crate) async fn decision_trigger(
         &self,
         tx: &mut Tx,
@@ -290,7 +303,7 @@ impl Manager {
         dispatch: &Execution,
         issue: &store::Node,
         session: (&str, &str),
-        turn: &str,
+        decision: (&str, bool),
     ) -> Result<i64, FastApiError> {
         if self.batch != Some(0) {
             return Err(denied());
@@ -298,14 +311,14 @@ impl Manager {
         let (device, runtime) = session;
         let user = i64::from(board.actor.id);
         let (reply, trigger) = self
-            .authorized_reply(tx, board.state, dispatch, issue, user, device)
+            .authorized_reply(tx, board.lookup, dispatch, issue, user, device)
             .await?;
-        if !active_reply_turn(
+        if !valid_reply_turn(
             &reply.status,
             &reply.runtime_task_id,
             reply.id,
             runtime,
-            turn,
+            decision,
         ) {
             return Err(denied());
         }
@@ -319,7 +332,7 @@ impl Manager {
     async fn require_reply(
         &self,
         tx: &mut Tx,
-        state: &AppState,
+        lookup: ResourceLookup<'_>,
         dispatch: &Execution,
         issue: &store::Node,
         root: &Message,
@@ -328,7 +341,7 @@ impl Manager {
         let (reply, trigger) = self
             .authorized_reply(
                 tx,
-                state,
+                lookup,
                 dispatch,
                 issue,
                 user,
@@ -430,8 +443,27 @@ pub(crate) async fn require_review_followup(
     allowed.map(|_| ()).ok_or_else(denied)
 }
 
-fn active_reply_turn(status: &str, task: &str, execution: i64, runtime: &str, turn: &str) -> bool {
-    matches!(status, "running" | "claimed")
+/// A wait is valid for exactly one discussion and the batch it observed.
+pub(crate) fn current_comment_wait(root: &Value, execution: i64) -> bool {
+    let wait = &root["comment_wait"];
+    wait["execution"] == execution
+        && execution > 0
+        && wait["batch"] == root["last_batch"]
+        && root["pending_reply"].is_null()
+        && root["manager_answer"].is_null()
+        && (root["manager_reply_execution_id"].is_null()
+            || root["manager_reply_execution_id"] == execution)
+}
+
+fn valid_reply_turn(
+    status: &str,
+    task: &str,
+    execution: i64,
+    runtime: &str,
+    decision: (&str, bool),
+) -> bool {
+    let (turn, signed_event) = decision;
+    (matches!(status, "running" | "claimed") || (signed_event && status == "completed"))
         && task == runtime
         && turn == format!("{task}-execution-{execution}")
 }
@@ -444,7 +476,7 @@ impl Handoff {
     pub(super) async fn complete(
         self,
         tx: &mut Tx,
-        state: &AppState,
+        mysql: &MysqlService,
     ) -> MysqlResult<Option<projection::Effects>> {
         if let Some(id) = self.root {
             tx.execute(
@@ -453,7 +485,7 @@ impl Handoff {
             )
             .await?;
         }
-        complete_manager_dispatch(tx, state, &self.dispatch, None)
+        complete_manager_dispatch(tx, mysql, &self.dispatch, None)
             .await
             .map(Some)
     }
@@ -463,7 +495,7 @@ impl Handoff {
 /// a separate execution and must finish through its normal Runtime events.
 pub(crate) async fn complete_manager_dispatch(
     tx: &mut Tx,
-    state: &AppState,
+    mysql: &MysqlService,
     row: &Execution,
     decision: Option<&str>,
 ) -> MysqlResult<projection::Effects> {
@@ -491,7 +523,7 @@ pub(crate) async fn complete_manager_dispatch(
     }
     projection::terminal_on(
         tx,
-        state,
+        mysql,
         row,
         "completed",
         "",
@@ -505,12 +537,12 @@ pub(crate) async fn complete_manager_dispatch(
 #[test]
 fn manager_decision_requires_the_active_reply_execution_and_its_session() {
     for status in ["running", "claimed"] {
-        assert!(active_reply_turn(
+        assert!(valid_reply_turn(
             status,
             "manager",
             4,
             "manager",
-            "manager-execution-4"
+            ("manager-execution-4", false)
         ));
     }
     for (status, runtime, turn) in [
@@ -520,7 +552,17 @@ fn manager_decision_requires_the_active_reply_execution_and_its_session() {
         ("running", "manager", "manager-execution-1"),
         ("running", "manager", "another-execution-4"),
     ] {
-        assert!(!active_reply_turn(status, "manager", 4, runtime, turn));
+        assert!(!valid_reply_turn(
+            status,
+            "manager",
+            4,
+            runtime,
+            (turn, false)
+        ));
+        assert_eq!(
+            valid_reply_turn(status, "manager", 4, runtime, (turn, true)),
+            status == "completed"
+        );
     }
 }
 

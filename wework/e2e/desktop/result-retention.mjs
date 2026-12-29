@@ -5,8 +5,8 @@ import { basename, join, resolve } from 'node:path'
 import { processGroupIsAlive, processIsAlive } from './process-lifecycle.mjs'
 
 const ACTIVE_MARKER = '.active'
-const POSIX_REMOVE_ATTEMPTS = 20
-const POSIX_REMOVE_RETRY_DELAY_MS = 100
+const REMOVE_ATTEMPTS = 20
+const REMOVE_RETRY_DELAY_MS = 100
 const CACHE_DIRECTORY_NAMES = new Set([
   'Cache',
   'Code Cache',
@@ -28,15 +28,6 @@ const TRANSIENT_TOP_LEVEL_ARCHIVE_PATTERN = /\.(?:tar(?:\.(?:gz|zst))?|tgz|zip)$
 const REBUILDABLE_USER_DATA_DIRECTORY_NAMES = new Set(['managed-components', 'managed-runtimes'])
 const RESULT_DIRECTORY_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-(\d+)$/
 
-function removeOptions() {
-  return {
-    force: true,
-    maxRetries: 20,
-    recursive: true,
-    retryDelay: 100,
-  }
-}
-
 async function directoryEntries(path) {
   try {
     return await readdir(path, { withFileTypes: true })
@@ -46,15 +37,16 @@ async function directoryEntries(path) {
   }
 }
 
-async function removePath(path) {
-  if (process.platform === 'win32') {
-    await rm(path, removeOptions())
-    return
-  }
-
+export async function removeResultPath(path) {
+  // Node applies maxRetries at every depth. Keep a single budget for the tree
+  // so a locked descendant reports its path before the checkpoint watchdog.
   let lastError
-  for (let attempt = 1; attempt <= POSIX_REMOVE_ATTEMPTS; attempt += 1) {
+  for (let attempt = 1; attempt <= REMOVE_ATTEMPTS; attempt += 1) {
     try {
+      if (process.platform === 'win32') {
+        await rm(path, { recursive: true, force: true })
+        return
+      }
       await new Promise((resolvePromise, reject) => {
         const child = spawn('/bin/rm', ['-rf', path], {
           stdio: ['ignore', 'ignore', 'pipe'],
@@ -77,9 +69,19 @@ async function removePath(path) {
       })
       return
     } catch (error) {
+      if (
+        process.platform === 'win32' &&
+        !['EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM'].includes(error.code)
+      )
+        throw error
       lastError = error
-      if (attempt < POSIX_REMOVE_ATTEMPTS) {
-        await new Promise(resolvePromise => setTimeout(resolvePromise, POSIX_REMOVE_RETRY_DELAY_MS))
+      if (attempt < REMOVE_ATTEMPTS) {
+        await new Promise(resolvePromise =>
+          setTimeout(
+            resolvePromise,
+            REMOVE_RETRY_DELAY_MS * (process.platform === 'win32' ? attempt : 1)
+          )
+        )
       }
     }
   }
@@ -151,7 +153,7 @@ async function removeNamedDirectories(root, names) {
     if (!entry.isDirectory()) continue
     const path = join(root, entry.name)
     if (names.has(entry.name)) {
-      await removePath(path)
+      await removeResultPath(path)
       removed += 1
       continue
     }
@@ -175,7 +177,7 @@ async function removeRebuildableUserDataDirectories(root, ancestors = []) {
       entry.name === 'profiles' &&
       (['dsh-core', 'Harness'].includes(basename(root)) || isHarnessAppInstance(ancestors))
     if (REBUILDABLE_USER_DATA_DIRECTORY_NAMES.has(entry.name) || removeProfiles) {
-      await removePath(path)
+      await removeResultPath(path)
       removed += 1
       continue
     }
@@ -221,7 +223,7 @@ export async function compactDesktopE2EResult(resultDirectory) {
       (TRANSIENT_TOP_LEVEL_FILES.has(entry.name) ||
         TRANSIENT_TOP_LEVEL_ARCHIVE_PATTERN.test(entry.name))
     if (!removeDirectory && !removeFile) continue
-    await removePath(join(resultDirectory, entry.name))
+    await removeResultPath(join(resultDirectory, entry.name))
     removed += 1
   }
   removed += await compactElectronUserData(join(resultDirectory, 'electron-user-data'))

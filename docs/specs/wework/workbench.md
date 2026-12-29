@@ -69,17 +69,18 @@ The title bar and sidebar form one continuous base beneath the work. Preserve th
   handles and transient menus above the frame. Collapsed sidebar previews use
   their own floating layer. Mobile layouts and popout windows keep their
   existing surface composition.
-- Preserve the traffic-light safe area and Wework's four-item global top
-  navigation. Keep the sidebar toggle first, followed by the
-  Wework current-app entry, TODO/work-items entry, and application-list entry.
-  Style those controls with Codex sizing and neutral states. Never replace,
-  reorder, or remove them merely to imitate Codex's Back and Forward controls.
-- Keep the sidebar in this order. Start with the product title and Search,
-  followed by primary destinations, pinned projects, projects, expandable
-  tasks and the account footer. Do not replace this with an app-switcher or a generic SaaS workspace
-  navigation.
-- The icon beside the product title is the only sidebar entry for Search. Do
-  not duplicate Search as a primary-navigation list row.
+- 桌面主窗口左上角保留系统窗口按钮的安全区，放置侧栏开关、工作台入口和当前视图工具。右侧标题或标签与操作按钮共用一行。
+- Leave native window controls clear. Group the sidebar toggle, workspace
+  launcher and view tools at the upper left. Use a single row on the right
+  for the title or open tabs, current actions, notifications and feedback.
+  Opening an extra page exposes tabs. Returning to the main workspace alone
+  restores the title. Keep the launcher available with the sidebar collapsed.
+- 任务、协作、助理和待处理在左侧切换。新建任务、新建事项和交办工作随视图切换，在右侧填写。待处理入口旁的数字只统计仍需处理的工作。
+- Keep the action for the current view above the sidebar switcher. Show
+  one pending item below it when available outside the pending list. Hover
+  can expose a quick response. Activation opens the selected item in the
+  pending view with its source context. Keep pending counts independent
+  from notification read state. Preserve the lists and account actions below.
 - Secondary row actions can appear on hover/focus but must not steal the row's
   primary click and must have a keyboard path. While task actions are visible,
   hide the trailing status and metadata in place. Restore them when the pointer
@@ -139,11 +140,11 @@ Use the supplied Codex capture as the composition target for home.
   Keep native window controls available. Moving an existing tab to a window
   retains its full workspace.
 - 会话标题栏遵循[侧栏图文对齐规则](../../../wework/DESIGN.md#55-active-conversation-baseline)。项目详情和重命名保留独立的点击区与键盘焦点。
-  桌面侧栏品牌名默认 16px，会话标题默认 14px。文件夹与工具栏常态图标使用次级文字色。
+  会话标题默认 14px。文件夹与工具栏常态图标使用次级文字色。
   两端图标框距边缘各 12px。展开侧栏和文件夹按钮与右侧面板按钮采用相同的 32px 中心距，28px 点击区之间留 4px。
 - Follow the [conversation title alignment rules](../../../wework/DESIGN.md#55-active-conversation-baseline).
   Keep separate pointer targets and keyboard focus for project details and rename.
-  Use 16px for the brand and 14px for the title at default desktop scale.
+  Use 14px for the title at default desktop scale.
   Use secondary text for resting toolbar and folder icons. Inset outer icon
   boxes by 12px. The expand and folder buttons match the right panel toggles
   with 28px targets, 4px gaps and 32px between centers.

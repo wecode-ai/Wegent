@@ -1,12 +1,11 @@
 //! Project-owned milestones use the existing unified node store.
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{
-    cloud_projects, http_compat::FastApiError, loop_tasks::auth::FlexibleUser, state::AppState,
-};
+use crate::{cloud_projects, http_compat::FastApiError, loop_tasks::auth::FlexibleUser};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -177,12 +176,12 @@ async fn written_milestone(
 
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id/milestones")]
 async fn list_milestones(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     project_id: &str,
     #[auth] user: FlexibleUser,
 ) -> Result<Vec<Milestone>, FastApiError> {
-    let access = authorize(&state.mysql, project_id, user.id, false).await?;
-    list(&state.mysql, &access.project_id, &access.visibility).await
+    let access = authorize(mysql, project_id, user.id, false).await?;
+    list(mysql, &access.project_id, &access.visibility).await
 }
 
 fn milestone_insert_sql(required: &std::collections::HashSet<String>) -> String {
@@ -227,14 +226,14 @@ fn milestone_insert_sql(required: &std::collections::HashSet<String>) -> String 
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/milestones")]
 async fn create_milestone(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     project_id: &str,
     #[auth] user: FlexibleUser,
     body: Value,
 ) -> Result<Milestone, FastApiError> {
     let input: MilestoneInput = decode(body)?;
     input.validate()?;
-    let access = authorize(&state.mysql, project_id, user.id, true).await?;
+    let access = authorize(mysql, project_id, user.id, true).await?;
     let project_id = access.project_id.as_str();
     let id = format!(
         "ms-{}",
@@ -243,8 +242,7 @@ async fn create_milestone(
             "Cannot create milestone ID"
         ))?
     );
-    state
-        .mysql
+    mysql
         .with_transaction(async |tx| {
             let required = crate::loop_node_storage::required_columns(tx).await?;
             let sql = milestone_insert_sql(&required);
@@ -269,7 +267,7 @@ async fn create_milestone(
 
 #[brz_http_server::patch("/api/v1/cloud-projects/:project_id/milestones/:milestone_id")]
 async fn update_milestone(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     project_id: &str,
     milestone_id: &str,
     #[auth] user: FlexibleUser,
@@ -277,12 +275,12 @@ async fn update_milestone(
 ) -> Result<Milestone, FastApiError> {
     let input: MilestoneInput = decode(body)?;
     input.validate()?;
-    let access = authorize(&state.mysql, project_id, user.id, true).await?;
+    let access = authorize(mysql, project_id, user.id, true).await?;
     let project_id = access.project_id.as_str();
     let version = input.version.ok_or_else(|| {
         FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "version is required")
     })?;
-    state.mysql.with_transaction(async |tx| {
+    mysql.with_transaction(async |tx| {
         let result = tx.execute("UPDATE loop_items SET title=?,description=?,status=?,metadata=?,version=version+1,updated_at=UTC_TIMESTAMP() WHERE id=? AND cloud_project_id=? AND resource_type='milestone' AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) AND version=?",
             (input.title.trim(), input.description.as_str(), input.state.as_str(), Json(json!({"due_on":input.due_on})), milestone_id, project_id, version)).await?;
         if result.rows_affected != 1 {
@@ -302,7 +300,7 @@ struct DeleteInput {
 
 #[brz_http_server::delete("/api/v1/cloud-projects/:project_id/milestones/:milestone_id")]
 async fn delete_milestone(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     project_id: &str,
     milestone_id: &str,
     #[auth] user: FlexibleUser,
@@ -315,9 +313,9 @@ async fn delete_milestone(
             "Invalid milestone version",
         ));
     }
-    let access = authorize(&state.mysql, project_id, user.id, true).await?;
+    let access = authorize(mysql, project_id, user.id, true).await?;
     let project_id = access.project_id.as_str();
-    let changed = state.mysql.with_transaction(async |tx| {
+    let changed = mysql.with_transaction(async |tx| {
         let result = tx.execute("UPDATE loop_items SET deleted_at=UTC_TIMESTAMP(),version=version+1 WHERE id=? AND cloud_project_id=? AND resource_type='milestone' AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) AND version=?", (milestone_id, project_id, input.version)).await?;
         if result.rows_affected != 1 { return Ok(false); }
         tx.execute("UPDATE loop_items SET metadata=JSON_REMOVE(metadata,'$.milestone_id'),version=version+1,updated_at=CURRENT_TIMESTAMP() WHERE cloud_project_id=? AND resource_type='task' AND JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.milestone_id'))=?", (project_id, milestone_id)).await?;

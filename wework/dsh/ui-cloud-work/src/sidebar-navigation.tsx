@@ -8,6 +8,7 @@ export default function CloudWorkSidebarNavigation({
   item,
   onAddRemoteDevice,
   onNavigate,
+  onOpenDialog,
   onOpenSettings,
   onSelectStandaloneDevice,
   selected,
@@ -19,6 +20,7 @@ export default function CloudWorkSidebarNavigation({
       cloudWorkStatus={cloudWorkStatus}
       selected={selected}
       onOpenCloudWork={() => onNavigate(item.path)}
+      onOpenDialog={onOpenDialog}
       onOpenSettings={() => onOpenSettings('connections')}
       onSelectCloudDevice={deviceId => onSelectStandaloneDevice?.(deviceId)}
       onAddDevice={onAddRemoteDevice}

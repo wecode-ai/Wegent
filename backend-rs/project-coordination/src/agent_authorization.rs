@@ -63,7 +63,7 @@ pub fn agent_access(user: i32, require_maintainer: bool) -> String {
          OR EXISTS (SELECT 1 FROM resource_members g
             WHERE g.resource_id=k.id AND {EVERYONE_RECIPIENT} AND {grant}
             FOR SHARE)
-         OR EXISTS (SELECT /*+ INDEX(g uniq_resource_members_entity) */ 1 FROM resource_members g
+         OR EXISTS (SELECT 1 FROM resource_members g
             WHERE g.resource_id=k.id AND {grant} AND {group}
             FOR SHARE))"
     )
@@ -72,7 +72,7 @@ pub fn agent_access(user: i32, require_maintainer: bool) -> String {
 // CollaborationGroup invitations still depend on a collaboration workspace.
 pub fn workspace_group_access(user: i32) -> String {
     format!(
-        "EXISTS (SELECT /*+ INDEX(g uniq_resource_members_entity) */ 1 FROM resource_members g
+        "EXISTS (SELECT 1 FROM resource_members g
             JOIN kinds w ON w.id=CAST(g.entity_id AS SIGNED) AND w.id>0
                 AND CAST(g.entity_id AS BINARY)=CAST(w.id AS BINARY)
                 AND w.kind='CollaborationWorkspace' AND w.is_active=true

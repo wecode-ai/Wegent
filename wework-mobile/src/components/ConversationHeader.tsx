@@ -227,9 +227,21 @@ const styles = StyleSheet.create({
   },
   glassButtonContent: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   titleBlock: { flex: 1, minWidth: 0, justifyContent: 'center' },
-  title: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
+  title: {
+    fontSize: 16,
+    lineHeight: 21,
+    fontWeight: '600',
+    letterSpacing: -0.3,
+    includeFontPadding: false,
+  },
   subtitleRow: { flexDirection: 'row', alignItems: 'center', minWidth: 0 },
-  subtitle: { fontSize: 12, lineHeight: 17, fontWeight: '400' },
+  subtitle: {
+    fontSize: 12.5,
+    lineHeight: 17,
+    fontWeight: '400',
+    letterSpacing: -0.1,
+    includeFontPadding: false,
+  },
   deviceName: { flexShrink: 1 },
   projectName: { maxWidth: '50%' },
   actionCapsule: {

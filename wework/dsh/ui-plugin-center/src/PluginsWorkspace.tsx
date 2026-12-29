@@ -1,3 +1,4 @@
+import { PluginDeviceProvider } from '@/features/device-management/PluginDeviceView'
 import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
 import { pluginMarketplaceCacheKey } from '@/features/plugins/pluginMarketplaceCache'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
@@ -12,7 +13,11 @@ export function PluginsWorkspace(props: Parameters<typeof usePluginsWorkspaceCon
     pluginMarketplaceCacheKey(props.cloudApiBaseUrl, props.cloudToken),
     isDesktopRuntime() ? getKnownLocalExecutorDeviceId() : '',
   ])
-  return <PluginsWorkspaceContent key={key} {...props} />
+  return (
+    <PluginDeviceProvider key={key}>
+      <PluginsWorkspaceContent {...props} />
+    </PluginDeviceProvider>
+  )
 }
 function PluginsWorkspaceContent(props: Parameters<typeof usePluginsWorkspaceController>[0]) {
   const state = usePluginsWorkspaceController(props)

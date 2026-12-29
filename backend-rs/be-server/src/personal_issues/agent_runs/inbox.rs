@@ -300,11 +300,11 @@ fn continuations_are_bounded_and_do_not_cross_a_resource_or_identity_change() {
 }
 
 #[cfg(test)]
-pub(super) async fn verify(state: &AppState, issue: &str, user: fn(i32) -> SessionUser) {
+pub(super) async fn verify(state: &crate::AppState, issue: &str, user: fn(i32) -> SessionUser) {
     use crate::collaboration_agent_access::instance;
     let linked = || ReceiptQuery { history: true };
     let latest_for_actor = async || {
-        latest(state, user(7), issue, 3102, Query(linked()))
+        latest(&state.mysql, user(7), issue, 3102, Query(linked()))
             .await
             .unwrap()
     };
@@ -335,7 +335,10 @@ pub(super) async fn verify(state: &AppState, issue: &str, user: fn(i32) -> Sessi
     let mut first = test_turn(issue, &address, "first");
     assert!(matches!(submit(&mut first).await, Admission::Accepted));
     assert!(matches!(submit(&mut first).await, Admission::Replay));
-    first.save(state, "completed", "need logs").await.unwrap();
+    first
+        .save(&state.mysql, "completed", "need logs")
+        .await
+        .unwrap();
     receipts::verify(state, issue, &first.id, &address, user).await;
     let mut second = test_turn(issue, &address, "logs");
     assert!(matches!(submit(&mut second).await, Admission::Accepted));
@@ -344,7 +347,7 @@ pub(super) async fn verify(state: &AppState, issue: &str, user: fn(i32) -> Sessi
         "need logs"
     );
     assert_eq!(
-        receipt(state, 7, issue, 3102, &second.id, linked())
+        receipt(&state.mysql, 7, issue, 3102, &second.id, linked())
             .await
             .unwrap()["previous_run_id"],
         first.id
@@ -365,10 +368,10 @@ pub(super) async fn verify(state: &AppState, issue: &str, user: fn(i32) -> Sessi
             .is_err()
     );
     second
-        .save(state, "completed", "late output")
+        .save(&state.mysql, "completed", "late output")
         .await
         .unwrap();
-    let late = receipt(state, 7, issue, 3102, &second.id, linked())
+    let late = receipt(&state.mysql, 7, issue, 3102, &second.id, linked())
         .await
         .unwrap();
     assert_eq!(late["status"], "failed");
@@ -377,13 +380,16 @@ pub(super) async fn verify(state: &AppState, issue: &str, user: fn(i32) -> Sessi
     let mut fresh = test_turn(issue, &new, "first");
     assert!(matches!(submit(&mut fresh).await, Admission::Accepted));
     assert!(fresh.context.as_ref().unwrap().history.is_empty());
-    fresh.save(state, "completed", "fresh").await.unwrap();
+    fresh
+        .save(&state.mysql, "completed", "fresh")
+        .await
+        .unwrap();
     let renewed = latest_for_actor().await;
     assert!(renewed["previous_run_id"].is_null());
     assert_eq!(renewed["previous_receipt_id"], second.id);
     assert_eq!(late["previous_receipt_id"], first.id);
     assert!(
-        receipt(state, 8, issue, 3102, &first.id, linked())
+        receipt(&state.mysql, 8, issue, 3102, &first.id, linked())
             .await
             .is_err()
     );
@@ -395,14 +401,14 @@ pub(super) async fn verify(state: &AppState, issue: &str, user: fn(i32) -> Sessi
     once.context = None;
     once.id = once.scope.run_id(None).unwrap();
     assert!(matches!(submit(&mut once).await, Admission::Accepted));
-    once.save(state, "completed", "private one-off")
+    once.save(&state.mysql, "completed", "private one-off")
         .await
         .unwrap();
     let single = latest_for_actor().await;
     assert_eq!(single["previous_receipt_id"], fresh.id);
     assert!(single.get("instance_id").is_none());
     let legacy = read(
-        state,
+        &state.mysql,
         user(7),
         issue,
         3102,
@@ -422,7 +428,7 @@ pub(super) async fn verify(state: &AppState, issue: &str, user: fn(i32) -> Sessi
     assert_eq!(history.len(), 1);
     assert_eq!(history[0]["reply"], "fresh");
     follow
-        .save(state, "completed", "followed up")
+        .save(&state.mysql, "completed", "followed up")
         .await
         .unwrap();
     let last = latest_for_actor().await;

@@ -249,11 +249,38 @@ function sumFileChangeValues(
 }
 
 export function summarizeToolBlocks(blocks: ToolBlock[]): string {
-  if (isWebSearchActivityGroup(blocks)) {
-    return "已搜索网页";
-  }
+  if (isWebSearchActivityGroup(blocks)) return "已搜索网页";
+  return activityLabel(getActivityStats(blocks), blocks.length);
+}
 
-  const stats = getActivityStats(blocks);
+interface ActivitySummary {
+  count: number;
+  stats: ActivityStats;
+  web: boolean;
+}
+
+/** A command settling out of order can join two completed activity groups. */
+export function toolActivitySummary(
+  blocks: ToolBlock[],
+  before?: ActivitySummary,
+  after?: ActivitySummary,
+) {
+  const count = (before?.count ?? 0) + blocks.length + (after?.count ?? 0);
+  const stats = getActivityStats(blocks, before?.stats);
+  if (after) {
+    for (const key of Object.keys(stats) as (keyof ActivityStats)[])
+      stats[key] += after.stats[key];
+  }
+  const web = before?.web !== false && after?.web !== false && isWebSearchActivityGroup(blocks);
+  return {
+    count,
+    stats,
+    web,
+    label: web ? "已搜索网页" : activityLabel(stats, count),
+  };
+}
+
+function activityLabel(stats: ActivityStats, count: number): string {
   const parts: string[] = [];
 
   if (stats.files > 0)
@@ -276,10 +303,10 @@ export function summarizeToolBlocks(blocks: ToolBlock[]): string {
 
   return parts.length > 0
     ? parts.join(" ")
-    : `已调用 ${formatCount(blocks.length, "个工具")}`;
+    : `已调用 ${formatCount(count, "个工具")}`;
 }
 
-function getActivityStats(blocks: ToolBlock[]): ActivityStats {
+function getActivityStats(blocks: ToolBlock[], previous?: ActivityStats): ActivityStats {
   return blocks.reduce<ActivityStats>(
     (stats, block) => {
       const kind = getToolActivityKind(block);
@@ -301,7 +328,7 @@ function getActivityStats(blocks: ToolBlock[]): ActivityStats {
       if (kind === "tool") stats.tools += 1;
       return stats;
     },
-    {
+    previous ? { ...previous } : {
       files: 0,
       searches: 0,
       commands: 0,
@@ -873,7 +900,8 @@ export function hasProcessingDisplayRows(blocks: ProcessingBlock[]): boolean {
 }
 
 export function isWebSearchToolName(name: string): boolean {
-  return name.toLowerCase() === "web_search";
+  const normalized = name.trim().toLowerCase();
+  return normalized === "web_search" || normalized === "search_web";
 }
 
 export function isWebSearchActivityGroup(blocks: ToolBlock[]): boolean {

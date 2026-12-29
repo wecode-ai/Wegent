@@ -1,10 +1,13 @@
 //! Execution outcomes and their existing run/activity projections commit together.
 
 use anyhow::Result;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
+use brz_redis::RedisService;
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use wegent_project_notifications::IssueImRecipientResolver;
 
 use super::{
     super::project::{
@@ -14,8 +17,6 @@ use super::{
     },
     model::{Execution, terminal},
 };
-
-use crate::AppState;
 
 #[derive(FromMysqlRow)]
 struct Run {
@@ -151,7 +152,7 @@ pub(super) async fn ensure_managed_activity(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn terminal_on(
     tx: &mut impl MysqlTransaction,
-    app: &AppState,
+    mysql: &MysqlService,
     row: &Execution,
     status: &str,
     detail: &str,
@@ -242,9 +243,20 @@ pub(crate) async fn terminal_on(
             (run_status,description.as_str(),at,row.automation_run_id.as_str(),row.id,run_status,description.as_str(),at)).await?;
     }
     let mut effects = Effects::from(output);
+    let stop_note = if row.status == "cancel_requested" {
+        &row.execution_note
+    } else {
+        note
+    };
+    // A managed task's partial result is not the reason it stopped.
+    let notice_detail = if status == "cancelled" {
+        wegent_project_notifications::notification_detail(status, stop_note, "")
+    } else {
+        detail
+    };
     if notify
         && !revoked
-        && let Some(notice) = notify_on(tx, app, row, status, detail).await?
+        && let Some(notice) = notify_on(tx, mysql, row, status, notice_detail).await?
     {
         effects.notices.push(notice);
     }
@@ -303,9 +315,14 @@ fn message_key(id: &str, deleted: bool) -> String {
         .collect()
 }
 
-pub(crate) async fn publish(state: &AppState, effects: Effects) -> Result<()> {
+pub(crate) async fn publish(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+    effects: Effects,
+) -> Result<()> {
     for message in effects.messages {
-        match state.redis.as_ref() {
+        match redis {
             Some(redis) => {
                 if completion::publish(redis, &message).await.is_err() {
                     tracing::warn!(message_id=%message.message_id,"Committed Robot activity push failed");
@@ -317,14 +334,14 @@ pub(crate) async fn publish(state: &AppState, effects: Effects) -> Result<()> {
         }
     }
     for notice in effects.notices {
-        notifications::deliver(state, notice).await;
+        notifications::deliver(mysql, redis, issue_im_recipient, notice).await;
     }
     Ok(())
 }
 
 pub(crate) async fn notify_on(
     tx: &mut impl MysqlTransaction,
-    app: &AppState,
+    mysql: &MysqlService,
     row: &Execution,
     status: &str,
     detail: &str,
@@ -354,7 +371,7 @@ pub(crate) async fn notify_on(
         .await?;
     let result = notifications::execution_on(
         tx,
-        &app.mysql,
+        mysql,
         &project,
         &issue,
         row.id,
@@ -412,14 +429,18 @@ pub(super) fn terminal_runs() -> String {
     )
 }
 
-pub(crate) async fn repair_terminal(state: &AppState, runs: Vec<(String,)>) -> Result<usize> {
+pub(crate) async fn repair_terminal(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+    runs: Vec<(String,)>,
+) -> Result<usize> {
     use wegent_project_coordination::loop_item_executions::{
         ExecutionRow, queue_targets::execution_columns,
     };
     let mut repaired = 0;
     for (run,) in runs {
-        let messages = state
-            .mysql
+        let messages = mysql
             .with_transaction(async |tx| {
                 let live: Option<(String,)> = tx.fetch_optional(
                     "SELECT id FROM loop_items WHERE id=? AND resource_type='automation_run' AND status NOT IN ('succeeded','failed','cancelled','skipped') FOR UPDATE",
@@ -453,7 +474,7 @@ pub(crate) async fn repair_terminal(state: &AppState, runs: Vec<(String,)>) -> R
                 };
                 terminal_on(
                     tx,
-                    state,
+                    mysql,
                     &current,
                     &current.status,
                     detail,
@@ -465,7 +486,7 @@ pub(crate) async fn repair_terminal(state: &AppState, runs: Vec<(String,)>) -> R
             })
             .await?;
         if let Some(messages) = messages {
-            publish(state, messages).await?;
+            publish(mysql, redis, issue_im_recipient, messages).await?;
             repaired += 1;
         }
     }

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{AppState, FastApiError};
+use super::FastApiError;
 use brz_mysql::MysqlService;
 use chrono::NaiveDateTime;
 use serde_json::{Value, json};
@@ -79,11 +79,10 @@ fn queue(row: &KindRow, total: i64, unread: i64) -> Value {
 
 #[brz_http_server::get("/api/work-queues")]
 async fn list_queues(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: ExecutorUser,
 ) -> Result<Value, FastApiError> {
     let uid = user.id;
-    let mysql = &state.mysql;
     let query = format!(
         "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = {uid} AND kinds.kind = 'WorkQueue' \
         AND kinds.namespace = 'default' AND kinds.is_active = true ORDER BY kinds.created_at DESC"

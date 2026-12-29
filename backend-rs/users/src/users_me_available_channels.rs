@@ -14,6 +14,7 @@
 //! `list[NotificationChannelInfo]` in the pydantic model's field order:
 //! `id`, `name`, `channel_type`, `is_bound`. A channel whose `spec.isEnabled`
 //! is false is skipped.
+use brz_mysql::MysqlService;
 use std::collections::HashSet;
 
 use brz_mysql::{FromMysqlRow, Json};
@@ -22,7 +23,6 @@ use serde_json::Value;
 
 use crate::auth::{SessionUser, UserRow};
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 use crate::user_reader::USER_BY_ID_QUERY;
 use brz_json::JsonProjection;
 
@@ -184,34 +184,31 @@ fn render_channels(
     result
 }
 
-/// GET /api/users/me/available-channels: the available-channels free function,
-/// injecting the process-lifetime application state.
+/// GET /api/users/me/available-channels.
 #[brz_http_server::get("/api/users/me/available-channels")]
 async fn get_user_available_channels(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] current_user: SessionUser,
 ) -> Result<Vec<NotificationChannelInfo>, FastApiError> {
-    available_channels(state, current_user.0).await
+    available_channels(mysql, current_user.0).await
 }
 
 /// Handler body for `GET /api/users/me/available-channels`.
 async fn available_channels(
-    state: &AppState,
+    mysql: &MysqlService,
     current_user: UserRow,
 ) -> Result<Vec<NotificationChannelInfo>, FastApiError> {
-    let channels: Vec<MessagerKindRow> = state
-        .mysql
+    let channels: Vec<MessagerKindRow> = mysql
         .fetch_all(MESSAGER_CHANNELS_QUERY, ())
         .await
         .map_err(|error| {
-        tracing::error!(%error, "available-channels kinds database dependency failure");
-        FastApiError::unhandled()
-    })?;
+            tracing::error!(%error, "available-channels kinds database dependency failure");
+            FastApiError::unhandled()
+        })?;
 
     // `get_user_im_bindings`: a missing user or an unparsable preference yields
     // no bindings.
-    let user: Option<UserRow> = state
-        .mysql
+    let user: Option<UserRow> = mysql
         .fetch_optional(USER_BY_ID_QUERY, (i64::from(current_user.id),))
         .await
         .map_err(|error| {

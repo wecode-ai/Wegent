@@ -1,17 +1,3 @@
-const delayedWrite = vi.hoisted(() => vi.fn<() => Promise<void>>())
-const storedPins = vi.hoisted(() => new Map<string, string>())
-vi.mock('expo-crypto', () => ({
-  CryptoDigestAlgorithm: { SHA256: 'sha256' },
-  digestStringAsync: async (_: string, scope: string) => scope,
-}))
-vi.mock('expo-secure-store', () => ({
-  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'local',
-  getItemAsync: async (key: string) => storedPins.get(key) ?? null,
-  setItemAsync: async (key: string, value: string) => {
-    await delayedWrite()
-    storedPins.set(key, value)
-  },
-}))
 vi.mock('./ConversationMenu', () => ({
   ConversationMenu: (props: {
     renderRow?: (input: object) => React.ReactNode
@@ -36,8 +22,10 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ConversationItem, DeviceInfo, RuntimeDeviceWorkspace } from '@/types/runtime'
+import { flattenConversations } from '@/domain/work'
 import { ConversationListScreen } from './ConversationListScreen'
 import { WorkbenchDrawer } from './WorkbenchDrawer'
+import { WorkbenchSidebar } from './WorkbenchSidebar'
 import { WorkspaceContext } from './workspaceContext'
 import { CollaborationViewport } from './collaboration/CollaborationViewport'
 import { setDiagnosticRecording } from '@/services/mobileDiagnostics'
@@ -58,11 +46,51 @@ vi.mock('expo-glass-effect', () => ({
   isLiquidGlassAvailable: () => false,
   isGlassEffectAPIAvailable: () => false,
 }))
+vi.mock('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }))
+vi.mock('react-native-reanimated', () => ({
+  default: { View: 'ReanimatedView' },
+  Easing: { out: (value: unknown) => value, cubic: 'cubic' },
+  LinearTransition: {
+    duration: () => ({ easing: () => ({}) }),
+  },
+}))
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: environment.safeAreaBottom, left: 0, right: 0 }),
 }))
 vi.mock('react-native', () => ({
-  ActivityIndicator: 'NativeActivityIndicator',
+  AccessibilityInfo: {
+    addEventListener: () => ({ remove: vi.fn() }),
+    isReduceMotionEnabled: async () => false,
+  },
+  Animated: {
+    Value: class {
+      value = 0
+      setValue(value: number) {
+        this.value = value
+      }
+      stopAnimation() {}
+      interpolate() {
+        return this
+      }
+    },
+    timing: () => ({ start: () => {}, stop: () => {} }),
+    spring: (value: { value: number }, { toValue }: { toValue: number }) => ({
+      start: (cb?: (result: { finished: boolean }) => void) => {
+        value.value = toValue
+        cb?.({ finished: true })
+      },
+      stop: () => {},
+    }),
+    sequence: () => ({ start: () => {}, stop: () => {} }),
+    parallel: () => ({ start: () => {}, stop: () => {} }),
+    View: 'AnimatedView',
+  },
+  Easing: { out: (value: unknown) => value, cubic: 'cubic', quad: 'quad' },
+  LayoutAnimation: {
+    configureNext: vi.fn(),
+    Types: { easeInEaseOut: 'easeInEaseOut' },
+    Properties: { opacity: 'opacity' },
+  },
   Platform: {
     get OS() {
       return environment.platform
@@ -74,28 +102,11 @@ vi.mock('react-native', () => ({
       return { remove: () => environment.backHandlers.delete(handler) }
     },
   },
+  Image: 'Image',
+  ActivityIndicator: 'ActivityIndicator',
   Keyboard: { dismiss: vi.fn() },
-  useWindowDimensions: () => ({ width: 390 }),
-  PanResponder: { create: (panHandlers: object) => ({ panHandlers }) },
-  Animated: {
-    View: 'AnimatedView',
-    Value: class {
-      value = 0
-      setValue(value: number) {
-        this.value = value
-      }
-      interpolate() {
-        return this
-      }
-    },
-    spring: (value: { value: number }, { toValue }: { toValue: number }) => ({
-      start: (end: (result: { finished: boolean }) => void) => {
-        value.value = toValue
-        end({ finished: true })
-      },
-      stop: vi.fn(),
-    }),
-  },
+  PanResponder: { create: (config: unknown) => ({ panHandlers: config }) },
+  useWindowDimensions: () => ({ width: 390, height: 852 }),
   StyleSheet: {
     create: (styles: unknown) => styles,
     absoluteFillObject: {},
@@ -103,6 +114,8 @@ vi.mock('react-native', () => ({
       Array.isArray(style) ? Object.assign({}, ...style.flat(Infinity).filter(Boolean)) : style,
   },
   processColor: () => null,
+  Modal: ({ visible, children }: { visible?: boolean; children?: React.ReactNode }) =>
+    visible ? React.createElement('Modal', null, children) : null,
   View: 'View',
   TextInput: 'TextInput',
   Pressable: 'Pressable',
@@ -155,7 +168,10 @@ vi.mock('react-native-paper', () => ({
   }),
 }))
 vi.mock('./collaboration/controls', () => ({ styles: { page: {} } }))
-vi.mock('./WorkbenchSidebar', () => ({ WorkbenchSidebar: 'WorkbenchSidebar' }))
+vi.mock('@/services/devicePins', () => ({
+  devicePinStore: async () => ({ pins: new Set<string>(), save: vi.fn() }),
+}))
+vi.mock('./ConversationMenuNative', () => ({ ConversationMenuNative: 'NativeMenu' }))
 vi.mock('react-native-keyboard-controller', () => ({
   KeyboardAvoidingView: 'KeyboardAvoidingView',
   useKeyboardState: (selector: (state: { isVisible: boolean }) => unknown) =>
@@ -181,7 +197,6 @@ describe('new conversation controls', () => {
   afterEach(async () => {
     if (renderer) await act(() => renderer.unmount())
     setDiagnosticRecording(false)
-    storedPins.clear()
     environment.platform = 'ios'
     environment.keyboardVisible = false
     vi.clearAllMocks()
@@ -198,12 +213,13 @@ describe('new conversation controls', () => {
     const onSearch = vi.fn()
     const onSettings = vi.fn()
     const onSelectDevice = vi.fn()
+    const onSelectAllDevices = vi.fn()
     const onRefresh = vi.fn(async () => {})
     const onRefreshDevices = vi.fn(async () => {})
     const element = (
       <ConversationListScreen
-        failures={[]}
         devicePinScope="user-a"
+        failures={[]}
         devices={devices}
         conversations={conversations}
         workspaces={workspaces}
@@ -215,9 +231,6 @@ describe('new conversation controls', () => {
         refreshing={false}
         onSearch={onSearch}
         onRefresh={onRefresh}
-        onRefreshDevices={onRefreshDevices}
-        onSelectDevice={onSelectDevice}
-        onSelectAllDevices={vi.fn()}
         onSelectConversation={vi.fn()}
         onNewConversation={onNewConversation}
         onNewProject={vi.fn()}
@@ -225,17 +238,29 @@ describe('new conversation controls', () => {
         {...overrides}
       />
     )
-    const page = (patch: Partial<React.ComponentProps<typeof ConversationListScreen>> = {}) => (
-      <WorkbenchDrawer
-        accountScope="user-a"
-        userLabel="Me"
-        onSettings={onSettings}
-        failures={[]}
-        onRetryFailure={vi.fn()}
-      >
-        {React.cloneElement(element, patch)}
-      </WorkbenchDrawer>
-    )
+    const page = (patch: Partial<React.ComponentProps<typeof ConversationListScreen>> = {}) => {
+      const list = React.cloneElement(element, patch)
+      const { devicePinScope, allDevicesSelected, selectedDeviceId, showDeviceFilters, devices } =
+        list.props
+      return (
+        <WorkbenchDrawer
+          accountScope={devicePinScope}
+          devicePinScope={devicePinScope}
+          allDevicesSelected={allDevicesSelected}
+          selectedDeviceId={selectedDeviceId}
+          devices={showDeviceFilters === false ? undefined : devices}
+          onRefreshDevices={onRefreshDevices}
+          onSelectDevice={onSelectDevice}
+          onSelectAllDevices={onSelectAllDevices}
+          userLabel="Me"
+          onSettings={onSettings}
+          failures={[]}
+          onRetryFailure={vi.fn()}
+        >
+          {list}
+        </WorkbenchDrawer>
+      )
+    }
     await act(() => {
       renderer = create(page())
     })
@@ -250,6 +275,7 @@ describe('new conversation controls', () => {
       onSearch,
       onSettings,
       onSelectDevice,
+      onSelectAllDevices,
       onRefresh,
       onRefreshDevices,
       pressable,
@@ -282,6 +308,24 @@ describe('new conversation controls', () => {
     expect(renderer.root.findAllByType(VirtualizedList).every(list => !list.props.onLayout)).toBe(
       true
     )
+  })
+
+  it('separates the all-device task scope from offline-device visibility', async () => {
+    const offline = { ...computer, id: 12, device_id: 'other', status: 'offline' as const }
+    const { pressable, onSelectAllDevices, onSelectDevice } = await render([computer, offline])
+    const sidebar = () => renderer.root.findByType(WorkbenchSidebar).props
+    expect(sidebar().onSelectAllDevices).toBe(onSelectAllDevices)
+    for (const visible of [false, true, false, true]) {
+      expect(sidebar().devices).toEqual(visible ? [computer, offline] : [computer])
+      await act(() => pressable('drawer-actions').props.onPress())
+      const toggle = pressable('drawer-toggle-offline-devices')
+      expect(toggle.props.accessibilityLabel).toBe(visible ? '仅显示在线设备' : '显示全部设备')
+      await act(() => toggle.props.onPress())
+      expect(sidebar().selectedDeviceId).toBe(computer.device_id)
+      expect(sidebar().allDevicesSelected).toBe(false)
+    }
+    expect(onSelectAllDevices).not.toHaveBeenCalled()
+    expect(onSelectDevice).not.toHaveBeenCalled()
   })
 
   it('refreshes the device inventory independently without refreshing conversations', async () => {
@@ -335,8 +379,9 @@ describe('new conversation controls', () => {
     const { pressable } = await render([device])
     const button = pressable('drawer-new-conversation')
     expect(button.props.disabled).toBe(true)
-    const icon = button.findByType('Icon' as never)
-    expect(icon.props.color).toBe('gray')
+    const icons = button.findAllByType('Icon' as never)
+    expect(icons.length).toBeGreaterThanOrEqual(1)
+    expect(icons.every(icon => icon.props.color === 'gray')).toBe(true)
   })
 
   it('allows both project creation and new chat on the opted-in computer', async () => {
@@ -360,7 +405,7 @@ describe('new conversation controls', () => {
     expect(pressable('drawer-new-project').props.disabled).toBe(false)
   })
 
-  it('restores the quick chat prompt when header search is dismissed', async () => {
+  it('moves search into the header and restores the new-chat dock when dismissed', async () => {
     const { onSearch, onNewConversation, pressable } = await render([computer])
     expect(renderer.root.findAllByProps({ testID: 'conversation-search' })).toHaveLength(0)
     await act(() => pressable('drawer-search-toggle').props.onPress())
@@ -378,168 +423,73 @@ describe('new conversation controls', () => {
     expect(Keyboard.dismiss).toHaveBeenCalledOnce()
   })
 
-  it('allows device filtering through its horizontal list while the search keyboard is open', async () => {
+  it('passes active device filtering state to the sidebar without dismissing the search keyboard', async () => {
     environment.keyboardVisible = true
     const otherDevice = { ...computer, id: 12, device_id: 'app-record-12' }
     const { onSelectDevice, pressable } = await render([computer, otherDevice])
     await act(() => pressable('drawer-search-toggle').props.onPress())
-    const deviceStrip = renderer.root.findByType(ScrollView)
-    expect(deviceStrip.props.horizontal).toBe(true)
-    expect(deviceStrip.props.keyboardShouldPersistTaps).toBe('handled')
-    await act(() => pressable('device-option-app-record-12').props.onPress())
+    const sidebar = renderer.root.findByType(WorkbenchSidebar)
+    expect(sidebar.props.devices).toEqual([computer, otherDevice])
+    expect(sidebar.props.devicePinScope).toBe('user-a')
+    await act(() => sidebar.props.onSelectDevice('app-record-12'))
     expect(onSelectDevice).toHaveBeenCalledExactlyOnceWith('app-record-12')
     expect(Keyboard.dismiss).not.toHaveBeenCalled()
     expect(renderer.root.findByType('TextInput' as never).props.testID).toBe('conversation-search')
   })
 
-  it('switches by full name without refreshing devices and keeps offline entries disabled', async () => {
+  it('switches by full name from the sidebar without refreshing and keeps offline devices disabled', async () => {
     environment.platform = 'android'
     const name = 'Studio MacBook Pro with a long name'
-    const onSelectAllDevices = vi.fn()
-    const { pressable, onSelectDevice, onRefreshDevices, onRefresh, rerender } = await render(
-      [
+    const { pressable, onSelectDevice, onSelectAllDevices, onRefreshDevices, onRefresh } =
+      await render([
         computer,
         { ...computer, device_id: 'laptop', name },
         { ...computer, device_id: 'offline', status: 'offline' },
-      ],
-      [],
-      [],
-      { onSelectAllDevices }
-    )
-    const expand = () => act(() => pressable('device-picker-toggle').props.onPress())
+      ])
+    const tap = (id: string) => act(() => pressable(id).props.onPress())
+    await tap('drawer-close')
     expect(pressable('device-pin-laptop')).toBeUndefined()
-    await expand()
+    await tap('device-picker-trigger')
     await act(() => {
       expect([...environment.backHandlers].at(-1)?.()).toBe(true)
     })
-    expect(pressable('device-picker-option-laptop')).toBeUndefined()
+    expect(pressable('device-option-laptop')).toBeUndefined()
     expect(onSelectDevice).not.toHaveBeenCalled()
-    await expand()
-    expect(pressable('device-picker-option-offline')).toBeUndefined()
-    await act(() => pressable('device-option-all').props.onPress())
-    expect(onSelectAllDevices).toHaveBeenCalledExactlyOnceWith()
-    expect(pressable('device-picker-option-laptop')).toBeUndefined()
+    await tap('device-picker-trigger')
     expect(pressable('device-option-offline')).toBeUndefined()
-    await expand()
-    expect(pressable('device-picker-option-laptop').props.accessibilityLabel).toBe(name)
-    await act(() => pressable('device-picker-option-laptop').props.onPress())
+    await tap('device-option-all')
+    expect(onSelectAllDevices).toHaveBeenCalledExactlyOnceWith()
+    expect(sidebarOpen()).toBe(false)
+    await tap('drawer-close')
+    expect(pressable('device-option-laptop')).toBeUndefined()
+    await tap('device-picker-trigger')
+    expect(pressable('device-option-laptop').props.accessibilityLabel).toBe(name)
+    await tap('device-option-laptop')
     expect(onSelectDevice).toHaveBeenCalledExactlyOnceWith('laptop')
-    expect(pressable('device-picker-option-laptop')).toBeUndefined()
-    await act(() => pressable('drawer-actions').props.onPress())
-    await act(() => pressable('drawer-toggle-offline-devices').props.onPress())
-    await expand()
-    expect(pressable('device-picker-option-offline').props.disabled).toBe(true)
+    expect(sidebarOpen()).toBe(false)
+    await tap('drawer-actions')
+    await tap('drawer-toggle-offline-devices')
+    await tap('drawer-close')
+    await tap('device-picker-trigger')
     expect(pressable('device-option-offline').props.disabled).toBe(true)
     expect(onSelectAllDevices).toHaveBeenCalledOnce()
-    await rerender({ active: false })
-    await rerender({ active: true })
-    expect(pressable('device-picker-option-laptop')).toBeUndefined()
     expect(onRefreshDevices).not.toHaveBeenCalled()
     expect(onRefresh).not.toHaveBeenCalled()
   })
 
-  it('retains pending pins across a disconnect and serializes the next selection', async () => {
-    const gate = Promise.withResolvers<void>()
-    delayedWrite.mockReturnValueOnce(gate.promise)
-    const { pressable, rerender } = await render([computer, { ...computer, device_id: 'b' }])
-    await act(() => pressable('device-picker-toggle').props.onPress())
-    await act(async () => {
-      pressable('device-pin-b').props.onPress()
-    })
-    await rerender({ showDeviceFilters: false })
-    await rerender()
-    await act(() => pressable('device-picker-toggle').props.onPress())
-    expect(pressable('device-pin-b').props.accessibilityState.selected).toBe(true)
-    await act(async () => {
-      pressable('device-pin-app-record-11').props.onPress()
-    })
-    await act(async () => gate.resolve())
-    await rerender({ showDeviceFilters: false })
-    await rerender()
-    expect([...storedPins.values()]).toEqual([JSON.stringify(['b', 'app-record-11'])])
-  })
-
-  it('pins multiple devices in order without changing selection, restores them and isolates accounts', async () => {
-    const devices = [computer, { ...computer, device_id: 'b' }, { ...computer, device_id: 'c' }]
-    const { pressable, onSelectDevice, rerender } = await render(devices)
-    const order = () =>
-      renderer.root
-        .findAllByType('Pressable' as never)
-        .map(row => row.props.testID)
-        .filter(id => id?.startsWith('device-option-'))
-    const pin = (id: string) =>
-      act(async () => {
-        await pressable('device-pin-' + id).props.onPress()
-      })
-    await act(() => pressable('device-picker-toggle').props.onPress())
-    await act(async () => {
-      pressable('device-pin-c').props.onPress()
-      pressable('device-pin-b').props.onPress()
-    })
-    const initial = [
-      'device-option-all',
-      'device-option-app-record-11',
-      'device-option-b',
-      'device-option-c',
-    ]
-    const pinned = [
-      'device-option-all',
-      'device-option-c',
-      'device-option-b',
-      'device-option-app-record-11',
-    ]
-    expect(order()).toEqual(pinned)
-    expect(onSelectDevice).not.toHaveBeenCalled()
-    expect(pressable('device-option-app-record-11').props.accessibilityState.selected).toBe(true)
-    await rerender({ devicePinScope: 'user-b' })
-    expect(order()).toEqual(initial)
-    expect(pressable('device-pin-c')).toBeUndefined()
-    await rerender()
-    expect(order()).toEqual(pinned)
-    await act(() => pressable('device-picker-toggle').props.onPress())
-    await pin('c')
-    expect(order()).toEqual([
-      'device-option-all',
-      'device-option-b',
-      'device-option-app-record-11',
-      'device-option-c',
-    ])
-  })
-
-  it('reveals the restored device and leaves deliberate horizontal browsing alone', async () => {
+  it('keeps active device selection synchronized with the sidebar across scope switches', async () => {
     const localDevice = { ...computer, id: 12, device_id: 'app-record-12', name: 'local-device' }
-    const { pressable, rerender } = await render([computer, localDevice], [], [], {
+    const { rerender } = await render([computer, localDevice], [], [], {
       selectedDeviceId: localDevice.device_id,
     })
-    const strip = () => renderer.root.findByType(ScrollView)
-    const scroll = (x: number) => strip().props.onScroll({ nativeEvent: { contentOffset: { x } } })
-    const layout = (x: number, width: number) => ({ nativeEvent: { layout: { x, width } } })
-    await act(() => {
-      strip().props.onLayout(layout(0, 320))
-      renderer.root
-        .findByProps({ testID: 'device-pill-app-record-11' })
-        .props.onLayout(layout(84, 260))
-      renderer.root
-        .findByProps({ testID: 'device-pill-app-record-12' })
-        .props.onLayout(layout(352, 144))
-    })
-    expect(environment.scrollDeviceStrip).not.toHaveBeenCalled()
-    await act(() => strip().props.onContentSizeChange(520, 60))
-    expect(environment.scrollDeviceStrip).toHaveBeenCalledExactlyOnceWith({
-      x: 176,
-      animated: false,
-    })
+    expect(renderer.root.findByType(WorkbenchSidebar).props.selectedDeviceId).toBe('app-record-12')
 
-    await act(() => scroll(0))
-    expect(environment.scrollDeviceStrip).toHaveBeenCalledOnce()
     await rerender({ active: false })
     await rerender({ active: true })
-    expect(environment.scrollDeviceStrip).toHaveBeenLastCalledWith({ x: 176, animated: false })
-
-    expect(strip().findAllByProps({ testID: 'device-option-all' })).toHaveLength(0)
     await rerender({ allDevicesSelected: true })
-    expect(environment.scrollDeviceStrip).toHaveBeenCalledTimes(2)
-    expect(pressable('device-option-all').props.accessibilityState.selected).toBe(true)
+    const sidebar = renderer.root.findByType(WorkbenchSidebar)
+    expect(sidebar.props.allDevicesSelected).toBe(true)
+    expect(sidebar.props.selectedDeviceId).toBeNull()
   })
 
   it.each(['ios', 'android'])(
@@ -563,14 +513,25 @@ describe('new conversation controls', () => {
       expect(results.props.keyboardShouldPersistTaps).toBe('handled')
       expect(renderer.root.findAllByType('KeyboardAvoidingView' as never)).toHaveLength(1)
 
-      await act(() => pressable('drawer-search-toggle').props.onPress())
       const reservedBottom = () => StyleSheet.flatten(viewport.props.style).paddingBottom
       expect(reservedBottom()).toBe(8)
+      await act(() => pressable('drawer-search-toggle').props.onPress())
+      const dockBottom = () =>
+        StyleSheet.flatten(
+          renderer.root.find(
+            node =>
+              node.type === ('View' as never) &&
+              StyleSheet.flatten(node.props.style)?.bottom !== undefined
+          ).props.style
+        ).bottom
+      expect(dockBottom()).toBe(8)
       environment.keyboardVisible = false
       await rerender()
+      expect(dockBottom()).toBe(environment.safeAreaBottom)
       expect(reservedBottom()).toBe(environment.safeAreaBottom)
       const tabInset = platform === 'ios' ? 91 : 0
       await rerender({ bottomDockOffset: tabInset })
+      expect(dockBottom()).toBe(tabInset)
       expect(reservedBottom()).toBe(tabInset)
       await act(() => pressable('drawer-search-toggle').props.onPress())
       expect(reservedBottom()).toBe(tabInset)
@@ -580,17 +541,17 @@ describe('new conversation controls', () => {
   it('opens the Wework sidebar even before a conversation is selected', async () => {
     const { onSettings, pressable } = await render([computer])
     await act(() => pressable('drawer-close').props.onPress())
-    const sidebar = renderer.root.findByType('WorkbenchSidebar' as never)
-    await act(() => {
-      sidebar.props.onDismiss()
-      sidebar.props.onSettings()
-    })
-    expect(renderer.root.findAllByType('WorkbenchSidebar' as never)).toHaveLength(0)
+    expect(sidebarOpen()).toBe(true)
+    expect(renderer.root.findByType(WorkbenchSidebar).props.visible).toBe(true)
+    await act(() => pressable('workbench-sidebar-settings').props.onPress())
+    expect(renderer.root.findByType(WorkbenchSidebar).props.visible).toBe(false)
+    expect(renderer.root.findAllByProps({ testID: 'workbench-sidebar' })).toHaveLength(0)
     expect(onSettings).toHaveBeenCalledOnce()
   })
 
   const edge = () => renderer.root.findByType('KeyboardAvoidingView' as never).props
-  const sidebarOpen = () => renderer.root.findAllByType('WorkbenchSidebar' as never).length === 1
+  const sidebarOpen = () =>
+    renderer.root.findAllByProps({ testID: 'workbench-sidebar' }).length === 1
   const touch = (pageX: number) => ({ nativeEvent: { pageX, touches: [{}] } })
   async function dragFromEdge() {
     const pan = edge()
@@ -614,6 +575,11 @@ describe('new conversation controls', () => {
     const interrupted = await dragFromEdge()
     await act(() => interrupted.onPanResponderTerminate())
     expect(sidebarOpen()).toBe(false)
+    const oldAccount = await dragFromEdge()
+    await rerender({ devicePinScope: 'user-b' })
+    await act(() => oldAccount.onPanResponderRelease(touch(180), { vx: 0.7 }))
+    expect(sidebarOpen()).toBe(false)
+    await rerender()
     const short = await dragFromEdge()
     await act(() => short.onPanResponderRelease(touch(60), { vx: 0 }))
     expect(sidebarOpen()).toBe(false)
@@ -732,6 +698,8 @@ describe('new conversation controls', () => {
     expect(readTitle.mock.calls.length).toBeLessThan(100)
 
     await rerender({ search: '', conversationActions: actions })
+    expect(pressable('conversation-1')).toBeUndefined()
+    await toggle('project-Repo')
     const projectKey = JSON.stringify([computer.device_id, workspace.workspacePath])
     const more = 'project-show-more-' + projectKey
     const less = 'project-show-less-' + projectKey
@@ -740,6 +708,12 @@ describe('new conversation controls', () => {
     expect(pressable('conversation-6')).toBeUndefined()
     expect(pressable(less)).toBeUndefined()
     readTitle.mockClear()
+    await rerender({ search: '', currentAddress: conversations[9999]!.address })
+    expect(pressable('conversation-9999').props.accessibilityState.selected).toBe(true)
+    expect(count()).toBe(12)
+    await rerender({ search: '', currentAddress: null })
+    expect(pressable('conversation-9999')).toBeUndefined()
+    expect(count()).toBe(11)
     await toggle(more)
     expect(count()).toBe(21)
     expect(pressable('conversation-15')).toBeDefined()
@@ -763,6 +737,81 @@ describe('new conversation controls', () => {
     await rerender({ search: 'unmatched' })
     expect(count()).toBe(4)
     expect(pressable('conversation-0')).toBeUndefined()
+  })
+
+  it('keeps pinned and ordinary projects closed until opened and restores choices after search', async () => {
+    const snapshot = (pinned: boolean) => {
+      const projects = ['First', 'Second'].map(name => {
+        const workspacePath = '/repo/' + name
+        const workspace: RuntimeDeviceWorkspace = {
+          deviceId: computer.device_id,
+          deviceName: computer.name,
+          deviceStatus: 'online',
+          available: true,
+          workspacePath,
+          tasks: [{ taskId: name, title: name, runtime: 'codex', workspacePath }],
+        }
+        if (name === 'First') {
+          workspace.tasks.push({
+            taskId: 'direct',
+            title: 'Direct',
+            runtime: 'codex',
+            workspacePath,
+            pinned: true,
+          })
+        }
+        return {
+          project: { key: name, name, pinned: name === 'First' || pinned },
+          deviceWorkspaces: [workspace],
+        }
+      })
+      return {
+        workspaces: projects.map(projectWork => ({
+          projectName: projectWork.project.name,
+          projectWork,
+          workspace: projectWork.deviceWorkspaces[0]!,
+        })),
+        conversations: flattenConversations({ projects, chats: [], totalTasks: 3 }),
+      }
+    }
+    const { pressable, rerender } = await render([computer], [], [], snapshot(false))
+    const toggle = (id: string) => act(() => pressable(id).props.onPress())
+    const section = 'section-pinned-toggle'
+    expect(pressable('project-Second')).toBeDefined()
+    expect(pressable('conversation-Second')).toBeUndefined()
+    await toggle('project-Second')
+    expect(pressable('conversation-Second')).toBeDefined()
+    await toggle(section)
+    expect(pressable('project-First')).toBeDefined()
+    expect(pressable('conversation-direct')).toBeDefined()
+    expect(pressable('conversation-First')).toBeUndefined()
+    await rerender(snapshot(true))
+    expect(pressable('project-Second')).toBeDefined()
+    expect(pressable('conversation-Second')).toBeDefined()
+    await toggle('project-Second')
+    for (const expanded of [true, false]) {
+      await toggle('project-First')
+      await toggle(section)
+      expect(pressable('project-First')).toBeUndefined()
+      await rerender({ ...snapshot(true), search: 'Second' })
+      await toggle(section)
+      expect(pressable('project-First')).toBeUndefined()
+      expect(pressable('conversation-Second')).toBeDefined()
+      await toggle('project-Second')
+      await rerender({ ...snapshot(true), search: 'Second' })
+      expect(pressable('conversation-Second')).toBeUndefined()
+      await rerender(snapshot(true))
+      expect(Boolean(pressable('conversation-First'))).toBe(expanded)
+      expect(pressable('conversation-Second')).toBeUndefined()
+      expect(renderer.root.findAllByProps({ testID: 'conversation-direct' })).toHaveLength(1)
+    }
+    await rerender(snapshot(false))
+    expect(pressable('project-Second')).toBeDefined()
+    expect(pressable('conversation-Second')).toBeUndefined()
+    await toggle('project-Second')
+    expect(pressable('project-Second').props.accessibilityState.expanded).toBe(true)
+    await rerender({ devicePinScope: 'another-account' })
+    expect(pressable('conversation-Second')).toBeUndefined()
   })
 
   it('shows pinned conversations after expansion and clears their running status on completion', async () => {
@@ -805,7 +854,7 @@ describe('new conversation controls', () => {
     expect(environment.backHandlers.size).toBe(0)
   })
 
-  it('scrolls the device strip with the conversation list instead of pinning it above the list', async () => {
+  it('keeps the main list uncluttered by hosting device selection inside the sidebar', async () => {
     await render([computer])
     const list = renderer.root.findAll(
       node => node.type === ('View' as never) && node.props.testID === 'conversation-list'
@@ -814,7 +863,8 @@ describe('new conversation controls', () => {
       list.findAll(
         node => node.type === ('View' as never) && node.props.testID === 'device-carousel'
       )
-    ).toHaveLength(1)
+    ).toHaveLength(0)
+    expect(renderer.root.findByType(WorkbenchSidebar).props.devices).toEqual([computer])
   })
   it('allows one revealed archive row and closes it on native scrolling or a scope change', async () => {
     const conversations: ConversationItem[] = ['first', 'second'].map(taskId => ({
@@ -853,5 +903,17 @@ describe('new conversation controls', () => {
     await state.rerender({ search: 'first' })
     expect(rows().every(row => !row.props.open)).toBe(true)
     expect(renderer.root.findAllByProps({ name: 'ellipsis-horizontal' })).toHaveLength(0)
+  })
+
+  it('exposes the quick new-project button on the Projects section header and gates it on creatable devices', async () => {
+    const onNewProject = vi.fn()
+    const { pressable, rerender } = await render([computer], [], [], { onNewProject })
+    const quickNew = pressable('section-projects-new-project')
+    expect(quickNew.props.disabled).toBe(false)
+    await act(() => quickNew.props.onPress())
+    expect(onNewProject).toHaveBeenCalledOnce()
+
+    await rerender({ devices: [{ ...computer, status: 'offline' }] })
+    expect(pressable('section-projects-new-project').props.disabled).toBe(true)
   })
 })

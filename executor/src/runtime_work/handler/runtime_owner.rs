@@ -20,6 +20,7 @@ type OwnerCheck = BoxFuture<'static, Result<(), AppIpcError>>;
 
 #[derive(Default)]
 pub(super) struct OwnerVerification {
+    gateway: crate::server::local_model_proxy::GatewayOwnerCache,
     pending: Mutex<Option<(OwnerKey, WeakShared<OwnerCheck>)>>,
 }
 
@@ -76,6 +77,20 @@ pub(super) fn connection_owner_key(connection: &ConnectionConfig) -> OwnerKey {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn gateway_verification(&self) -> crate::agents::model_gateway::GatewayVerification {
+        crate::agents::model_gateway::GatewayVerification {
+            connection: self.cached_gateway_connection(),
+            cache: self.connection_owner_verification.gateway.clone(),
+        }
+    }
+
+    fn cached_gateway_connection(&self) -> Option<ConnectionConfig> {
+        let guard = self.backend_connection.lock().ok()?;
+        let connection = guard.as_ref()?;
+        let verified = cached_connection_owner(&self.verified_connection_owner, connection)??;
+        (connection.authenticated_user_id == Some(verified)).then(|| connection.clone())
+    }
+
     pub(super) fn managed_connection_scope(&self) -> Option<Value> {
         let connection = self.backend_connection_snapshot().ok()??;
         let scope = crate::local::plugin_import::PluginAccountScope::new(

@@ -477,10 +477,10 @@ function WorkspaceMarkdownPreview({
   )
   useScrollRequest(scrollTarget, null, request, {
     enabled: Boolean(location),
+    container: 'nearest',
     block: 'center',
     behavior: 'smooth',
   })
-
   return (
     <section
       ref={bindMarkdownPreview}

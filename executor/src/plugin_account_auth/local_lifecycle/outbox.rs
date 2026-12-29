@@ -68,8 +68,11 @@ impl Intent {
                 cleanup::stage(&tx, &item, generation)?;
             }
             tx.commit().map_err(|_| STORAGE)?;
-            if let (Some(_), Some((logins, _))) = (profile, epoch) {
-                logins.cleanup_ready.notify_one();
+            if let Some((logins, revision)) = epoch {
+                logins.delivery_changed(revision, item.id, &item.slug);
+                if profile.is_some() {
+                    logins.cleanup_ready.notify_one();
+                }
             }
             Ok(())
         }).await
@@ -140,7 +143,11 @@ impl Intent {
                 .map_err(|_| STORAGE)?;
             Ok(())
         })
-        .await
+        .await?;
+        if let Some((logins, epoch)) = &scope.epoch {
+            logins.delivery_changed(*epoch, self.id, &self.slug);
+        }
+        Ok(())
     }
 
     pub async fn current(&self, scope: &AuthorizationScope) -> Result<bool, AuthError> {

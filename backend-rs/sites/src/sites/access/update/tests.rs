@@ -9,6 +9,10 @@ use tokio::{
     net::TcpListener,
 };
 
+fn department(id: &str) -> Value {
+    json!({"entity_type":"namespace","entity_id":id,"display_name":"Engineering"})
+}
+
 const KEY: Option<&str> = Some("site-access-12345678");
 
 #[test]
@@ -28,12 +32,16 @@ fn access_put_and_get_are_both_registered() {
 fn legacy_grants_and_explicit_department_removal_are_distinct() {
     let payload = |input| prepare(KEY, input, "owner").unwrap().1;
     assert_eq!(
-        payload(json!({"audience":"custom","subjects":[" z+1 ","A.b_-"],"department_ids":null})),
+        payload(
+            json!({"audience":"custom","subjects":[" z+1 ","A.b_-"],"department_targets":null})
+        ),
         json!({"username":"owner","target":"inner","audience":"custom","subjects":"A.b_-,z+1"})
     );
     assert_eq!(
-        payload(json!({"audience":"owner","department_ids":[],"expected_revision_number":"2.0"})),
-        json!({"username":"owner","target":"inner","audience":"owner","department_ids":[],"expected_revision_number":2})
+        payload(
+            json!({"audience":"owner","department_targets":[],"expected_revision_number":"2.0"})
+        ),
+        json!({"username":"owner","target":"inner","audience":"owner","department_targets":[],"expected_revision_number":2})
     );
     assert_eq!(
         payload(json!({"audience":"login","subjects":[]})),
@@ -42,17 +50,31 @@ fn legacy_grants_and_explicit_department_removal_are_distinct() {
 }
 
 #[test]
+fn typed_targets_keep_matching_ids_distinct() {
+    let org = json!({"entity_type":"org_department","entity_id":"7","display_name":"Team"});
+    let input = json!({"audience":"custom","department_targets":[org,department("7")],"expected_revision_number":1});
+    let (_, payload) = prepare(KEY, input, "owner").unwrap();
+    assert_eq!(payload["department_targets"], json!([department("7"), org]));
+}
+
+#[test]
 fn mixed_grants_accept_both_limits() {
     let accounts: Vec<_> = (0..1000).rev().map(|i| format!(" member{i:03} ")).collect();
-    let departments: Vec<_> = (1..=100).rev().map(|i| i.to_string()).collect();
-    let input = json!({"audience":"custom","subjects":accounts,"department_ids":departments,"expected_revision_number":1});
+    let departments: Vec<_> = (1..=100)
+        .rev()
+        .map(|i| department(&i.to_string()))
+        .collect();
+    let input = json!({"audience":"custom","subjects":accounts,"department_targets":departments,"expected_revision_number":1});
     let (_, payload) = prepare(KEY, input, "owner").unwrap();
     let subjects = payload["subjects"].as_str().unwrap();
     assert!(subjects.starts_with("member000,member001,"));
     assert_eq!(subjects.split(',').count(), 1000);
-    let ids = payload["department_ids"].as_array().unwrap();
+    let ids = payload["department_targets"].as_array().unwrap();
     assert_eq!(ids.len(), 100);
-    assert_eq!(&ids[..3], &[json!("1"), json!("10"), json!("100")]);
+    assert_eq!(
+        &ids[..3],
+        &[department("1"), department("10"), department("100")]
+    );
 }
 
 #[test]
@@ -61,7 +83,7 @@ fn revisions_above_i64_max_are_accepted() {
     for revision in [json!(large), json!("9223372036854775808")] {
         let (_, payload) = prepare(
             KEY,
-            json!({"audience":"custom","department_ids":["7"],"expected_revision_number":revision}),
+            json!({"audience":"custom","department_targets":[department("7")],"expected_revision_number":revision}),
             "owner",
         )
         .unwrap();
@@ -118,12 +140,12 @@ fn invalid_grants_report_the_original_input_and_location() {
             "value_error",
         ),
         (
-            json!({"audience":"owner","department_ids":[]}),
+            json!({"audience":"owner","department_targets":[]}),
             json!(["body"]),
             "value_error",
         ),
         (
-            json!({"audience":"custom","department_ids":["7"]}),
+            json!({"audience":"custom","department_targets":[department("7")]}),
             json!(["body"]),
             "value_error",
         ),
@@ -138,23 +160,28 @@ fn invalid_grants_report_the_original_input_and_location() {
             "value_error",
         ),
         (
-            json!({"audience":"custom","department_ids":["01"]}),
-            json!(["body", "department_ids"]),
+            json!({"audience":"custom","department_targets":[department("01")]}),
+            json!(["body", "department_targets"]),
             "value_error",
         ),
         (
-            json!({"audience":"custom","department_ids":["7","7"]}),
-            json!(["body", "department_ids"]),
+            json!({"audience":"custom","department_targets":[department("7"),department("7")]}),
+            json!(["body", "department_targets"]),
             "value_error",
         ),
         (
-            json!({"audience":"custom","department_ids":[7]}),
-            json!(["body", "department_ids", 0]),
-            "string_type",
+            json!({"audience":"custom","department_targets":[{"entity_type":"unknown","entity_id":"7","display_name":"Group"}],"expected_revision_number":1}),
+            json!(["body", "department_targets", 0]),
+            "value_error",
         ),
         (
-            json!({"audience":"custom","department_ids":vec!["1";101]}),
-            json!(["body", "department_ids"]),
+            json!({"audience":"custom","department_targets":[7]}),
+            json!(["body", "department_targets", 0]),
+            "value_error",
+        ),
+        (
+            json!({"audience":"custom","department_targets":vec![department("1");101]}),
+            json!(["body", "department_targets"]),
             "too_long",
         ),
         (
@@ -233,7 +260,7 @@ async fn serve(listener: TcpListener, status: &str, response: Value) -> (String,
 #[tokio::test]
 async fn department_only_write_and_conflict_preserve_the_sites_contract() {
     let policy = json!({"id":"policy","project_id":"project","target":"inner","audience":"custom",
-        "subjects":[],"department_ids":["10","7"],"department_names":{"7":"Engineering"},
+        "subjects":[],"department_targets":[department("10"),department("7")],
         "department_sharing":true,"revision_number":3,"created_by":"owner","created_at":"2025-02-03T04:05:06Z"});
     let mut coerced = policy.clone();
     coerced["department_sharing"] = json!("true");
@@ -253,12 +280,12 @@ async fn department_only_write_and_conflict_preserve_the_sites_contract() {
             Duration::from_secs(2),
         )
         .unwrap();
-        let input =
-            json!({"audience":"custom","department_ids":["7","10"],"expected_revision_number":2});
+        let input = json!({"audience":"custom","department_targets":[department("7"),department("10")],"expected_revision_number":2});
+        let (key, input) = prepare(KEY, input, "owner").unwrap();
         let ((head, body), result) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(
                 serve(listener, status, response.clone()),
-                replace(&client, "a/b", "owner", KEY, Some("req-site-access"), input)
+                replace(&client, "a/b", "owner", key, Some("req-site-access"), input)
             )
         })
         .await
@@ -266,7 +293,7 @@ async fn department_only_write_and_conflict_preserve_the_sites_contract() {
         assert!(head.starts_with("put /api/v1/projects/a%2fb/access http/1.1"));
         for header in [
             "x-wegent-username: owner",
-            "x-site-access-policy-version: 2",
+            "x-site-access-policy-version: 3",
             "idempotency-key: site-access-12345678",
             "x-request-id: req-site-access",
         ] {
@@ -274,7 +301,7 @@ async fn department_only_write_and_conflict_preserve_the_sites_contract() {
         }
         assert_eq!(
             body,
-            json!({"username":"owner","target":"inner","audience":"custom","department_ids":["10","7"],"expected_revision_number":2})
+            json!({"username":"owner","target":"inner","audience":"custom","department_targets":[department("10"),department("7")],"expected_revision_number":2})
         );
         if status == "200 OK" {
             assert_eq!(serde_json::to_value(result.unwrap()).unwrap(), policy);

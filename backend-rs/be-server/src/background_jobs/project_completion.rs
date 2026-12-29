@@ -3,6 +3,7 @@
 
 //! Project one managed Task's outcome onto its automation run and timeline.
 
+use crate::task_view_state::CompletionHooks;
 use anyhow::Result;
 use brz_mysql::{
     FromMysqlCol, FromMysqlRow, Json, Mysql, MysqlError, MysqlResult, MysqlRow, MysqlTransaction,
@@ -240,17 +241,29 @@ pub(crate) async fn complete_with_event<M: Mysql, R: Redis>(
     status: &str,
     failure: Option<&str>,
     event: Option<(
-        &crate::AppState,
+        &CompletionHooks,
         &crate::internal_callback::completion::TaskCompletedEvent<'_>,
     )>,
 ) -> Result<bool> {
     let routed = mysql.route(crate::task_routing::ByTaskId(task_id as u64));
     // Indirectly routed ids require the same resolved
     // pair for both the managed-activity read and its assistant.
-    let resolved = if let Some((app, _)) = event
-        && app.task_store.task_lookup(task_id).is_some()
+    let resolved = if let Some((hooks, _)) = event
+        && hooks
+            .mutations
+            .views
+            .task_store
+            .task_lookup(task_id)
+            .is_some()
     {
-        Some(app.task_store.message_edit_tables(task_id).await?)
+        Some(
+            hooks
+                .mutations
+                .views
+                .task_store
+                .message_edit_tables(task_id)
+                .await?,
+        )
     } else {
         None
     };
@@ -269,10 +282,10 @@ pub(crate) async fn complete_with_event<M: Mysql, R: Redis>(
         return Ok(false);
     }
     let task_json: Json<Value> = task_column(&task, "json")?;
-    if let Some((app, event)) = event
+    if let Some((hooks, event)) = event
         && task_column::<String>(&task, "kind")? == "Task"
         && Box::pin(super::super::robot::managed::complete(
-            app,
+            hooks,
             event,
             &task_json.0,
         ))

@@ -109,7 +109,7 @@ fn with_policy_version(
     profile: &str,
 ) -> brz_http::RequestBuilder {
     if profile == super::access::ACCESS {
-        request.header("x-site-access-policy-version", "2")
+        request.header("x-site-access-policy-version", "3")
     } else {
         request
     }

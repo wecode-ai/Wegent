@@ -7,6 +7,7 @@ use crate::sql_support::{
     StatementArg::{Int, Str},
     placeholders,
 };
+use brz_mysql::MysqlService;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -41,13 +42,13 @@ impl Binding {
     api_log = false
 )]
 async fn read_binding(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     issue_id: &str,
     team_id: i64,
 ) -> Result<Value, FastApiError> {
     let actor = user.id;
-    state.mysql.with_transaction(async |tx| {
+    mysql.with_transaction(async |tx| {
         if !participates(tx,actor,issue_id,&[team_id],false).await? {return Ok(None);}
         let Some(mut data)=crate::collaboration_agent_access::routing::issue_offers(tx,team_id,actor).await? else {return Ok(None)};
         let path=format!(r#"$."{team_id}""#);
@@ -91,7 +92,7 @@ pub(super) async fn participates(
 
 #[brz_http_server::patch("/api/v1/personal-issues/:issue_id/agent-bindings", api_log = false)]
 async fn save_bindings(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     issue_id: &str,
     body: std::collections::BTreeMap<i64, Binding>,
@@ -111,7 +112,7 @@ async fn save_bindings(
     let paths = vec!["?, CAST(? AS JSON)"; teams.len()].join(",");
     let sql = format!("UPDATE loop_items SET metadata=JSON_SET(metadata,{paths})
          WHERE id=? AND resource_type='issue_agent_bindings' AND created_by_user_id=? AND loop_item_id=?");
-    let saved = state.mysql.with_transaction(async |tx| {
+    let saved = mysql.with_transaction(async |tx| {
         if !participates(tx,actor,issue_id,&teams,false).await?
             || !participants::agents_allowed(tx,actor,teams.iter().copied()).await? {
             return Ok(false);
@@ -173,7 +174,7 @@ pub(in crate::personal_issues) async fn remove_departed(
 pub(in crate::personal_issues) mod tests {
     use super::*;
     pub(in crate::personal_issues) async fn verify(
-        state: &AppState,
+        state: &crate::AppState,
         issue: &str,
         user: fn(i32) -> SessionUser,
     ) {
@@ -182,19 +183,30 @@ pub(in crate::personal_issues) mod tests {
             serde_json::from_value(json!({"3101":choice,(second.to_string()):choice})).unwrap()
         };
         assert!(
-            save_bindings(state, user(7), issue, input(3103))
+            save_bindings(&state.mysql, user(7), issue, input(3103))
                 .await
                 .is_err()
         );
-        assert!(read_binding(state, user(7), issue, 3101).await.unwrap()["binding"].is_null());
-        save_bindings(state, user(7), issue, input(3102))
+        assert!(
+            read_binding(&state.mysql, user(7), issue, 3101)
+                .await
+                .unwrap()["binding"]
+                .is_null()
+        );
+        save_bindings(&state.mysql, user(7), issue, input(3102))
             .await
             .unwrap();
         assert_eq!(
-            read_binding(state, user(7), issue, 3101).await.unwrap()["binding"],
+            read_binding(&state.mysql, user(7), issue, 3101)
+                .await
+                .unwrap()["binding"],
             choice
         );
-        assert!(read_binding(state, user(8), issue, 3101).await.is_err());
+        assert!(
+            read_binding(&state.mysql, user(8), issue, 3101)
+                .await
+                .is_err()
+        );
     }
     #[test]
     fn preferences_cannot_carry_credentials_or_authority() {

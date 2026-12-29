@@ -453,6 +453,97 @@ test('PR waits observe a failure already present at activation and on later poll
   )
 })
 
+test('merge waits compare complete failures across pages and review summary outages', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const f = fixture('github')
+  const providerId = '@wegent/dsh-connection-git/github'
+  const source = { ...(await f.discover([pr(1)])), providerId, observeCurrentStatus: true }
+  const provider = bindGitProvider(providerId, createProvider('github'), (_method, input) =>
+    f.ctx.git.read(input)
+  )
+  const context = { providerId, signal: new AbortController().signal }
+  let checkpoint = {}
+  const read = async (nodes, more = false, extra = {}) => {
+    f.state.nativeStatus = {
+      statusCheckRollup: {
+        id: 'rollup',
+        state: 'FAILURE',
+        contexts: {
+          nodes,
+          totalCount: more || checkpoint.failureScan?.cursor ? 101 : nodes.length,
+          pageInfo: { hasNextPage: more, endCursor: more ? 'next' : null },
+        },
+      },
+      ...extra,
+    }
+    const page = await provider.collect(context, {
+      source,
+      checkpoint,
+      force: true,
+      includeReviewFeedback: true,
+    })
+    checkpoint = page.nextCheckpoint
+    assert.equal(f.calls.at(-1).includeCheckContexts, true)
+    return page.events
+  }
+  const failure = async (...args) => {
+    const events = await read(...args)
+    const rollup = events[0].external.payload.statusCheckRollup
+    assert.equal(rollup.contexts, undefined)
+    const identity = events[0].external.payload.ciFailureIdentity
+    assert.match(identity, /^[a-f0-9]{64}$/)
+    return identity
+  }
+  const blocked = { id: 'approval', conclusion: 'ACTION_REQUIRED' }
+  const build = { id: 'build', conclusion: null }
+  const baseline = await failure([blocked, build], false, { reviewDecision: 'REVIEW_REQUIRED' })
+  assert.equal(
+    await failure([{ ...build, conclusion: 'SUCCESS' }, blocked], false, {
+      reviewFeedbackSummaryUnavailable: true,
+    }),
+    baseline
+  )
+  assert.equal(await failure([blocked, build]), baseline)
+  assert.equal(f.calls.at(-1).includeReviewFeedback, undefined)
+  for (const change of [
+    [{ ...blocked, id: 'retry' }],
+    [{ ...blocked, conclusion: 'TIMED_OUT' }],
+    [blocked, { id: 'legacy', state: 'ERROR' }],
+  ])
+    assert.notEqual(await failure(change), baseline)
+  assert.notEqual(await failure([blocked], false, { headRefOid: 'b'.repeat(40) }), baseline)
+  const first = [
+    blocked,
+    ...Array.from({ length: 99 }, (_, i) => ({ id: String(i), conclusion: 'SUCCESS' })),
+  ]
+  assert.deepEqual(await read(first, true), [])
+  assert.equal(await failure([build]), baseline)
+  assert.equal(f.calls.at(-1).cursor, 'next')
+  assert.deepEqual(await read(first, true), [])
+  f.state.statusError = Object.assign(new Error('timeout'), { code: 'request_timeout' })
+  const partial = (await read([]))[0].external.payload
+  assert.equal(partial.statusCheckRollup.state, 'FAILURE')
+  assert.equal(Object.hasOwn(partial, 'ciFailureIdentity'), false)
+  assert.deepEqual(await read([]), [])
+  delete f.state.statusError
+  assert.equal(await failure([build]), baseline)
+  assert.equal(f.calls.at(-1).cursor, 'next')
+  assert.deepEqual(await read(first, true), [])
+  assert.deepEqual(await read([build], false, { headRefOid: 'b'.repeat(40) }), [])
+  assert.equal(await failure([blocked]), baseline)
+  assert.equal(f.calls.at(-1).cursor, undefined)
+  assert.deepEqual(await read(first, true), [])
+  assert.notEqual(await failure([{ ...build, conclusion: 'FAILURE' }]), baseline)
+  assert.equal(f.calls.at(-1).cursor, 'next')
+  assert.equal(
+    (await read(first, true, { mergeable: 'CONFLICTING' }))[0].external.payload.mergeable,
+    'CONFLICTING'
+  )
+  assert.equal(f.calls.at(-1).cursor, undefined)
+  const approved = await read([], false, { statusCheckRollup: { state: 'PENDING' } })
+  assert.equal(approved[0].external.payload.ciFailureIdentity, null)
+})
+
 test('a pending PR refreshes its aggregate after 15 seconds and emits the terminal status', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const f = fixture('github')

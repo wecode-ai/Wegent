@@ -127,7 +127,7 @@
         background: #e6f3ed;
         color: #125447;
       }
-      #revoke {
+      #logout button, #revoke {
         color: #875130;
         background: transparent;
         font-size: 14px;
@@ -207,6 +207,9 @@
             </form>
             <button id="generate" data-testid="capsule-draft" hidden>用 DeepSeek 生成</button>
             <button id="simulate" data-testid="capsule-simulate" hidden>免费模拟</button>
+            <form method="post" action="/logout" id="logout" hidden>
+              <button data-testid="capsule-logout">退出登录</button>
+            </form>
             <button id="revoke" data-testid="capsule-revoke" hidden>撤销本次授权</button>
           </div>
           <p role="status" id="status"></p>
@@ -233,6 +236,7 @@
       function show(name, message) {
         el('account').textContent = name ? '已登录 · ' + name : '未连接 Wegent'
         el('login').hidden = !!name
+        el('logout').hidden = !name
         el('generate').hidden = el('simulate').hidden = el('revoke').hidden = !name
         el('result').hidden = true
         status.textContent = message

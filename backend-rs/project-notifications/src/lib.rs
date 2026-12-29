@@ -466,21 +466,11 @@ pub async fn execution_on(
         &issue.title
     };
     let tail = execution_tail(status);
-    // Execution results stay on the task. All notification channels share
-    // the same bounded preview, even for reports larger than a MySQL TEXT.
     let detail = detail.trim();
-    let body = if detail.is_empty() {
-        match status {
-            "pending_approval" => "机器人任务已进入队列，需要你确认后才会开始执行。".into(),
-            "waiting_runtime" => "任务已就绪，选择设备和模型后即可开始执行。".into(),
-            "queued" | "claimed" | "running" => format!("{item} 已进入执行，完成后会再次通知你。"),
-            "completed" => "任务已完成，请打开任务查看结果。".into(),
-            "failed" => "任务执行失败，请打开 Wework 查看原因。".into(),
-            _ => "任务已取消。".into(),
-        }
-    } else {
-        detail_preview(detail)
-    };
+    if matches!(status, "failed" | "cancelled") {
+        payload["hasReason"] = json!(!detail.is_empty());
+    }
+    let body = execution_body(status, item, detail);
     Ok(Some(
         create_on(
             tx,
@@ -495,12 +485,48 @@ pub async fn execution_on(
     ))
 }
 
+pub fn notification_detail<'a>(status: &str, note: &str, detail: &'a str) -> &'a str {
+    use wegent_project_coordination::project_execution::{STALL_NOTE, stop_reason};
+    if status != "cancelled" {
+        return detail;
+    }
+    // Execution notes can contain private diagnostics. Only publish known reasons.
+    match note {
+        STALL_NOTE => "AI 已超过 20 分钟没有输出，系统自动停止了本次执行。",
+        stop_reason::ARCHIVED => "任务已归档，系统停止了本次执行。",
+        stop_reason::REASSIGNED => "任务负责人已变更，系统停止了原负责人的 AI 执行。",
+        stop_reason::RECONFIGURED => "任务的执行配置已变更，系统停止了按原配置运行的 AI。",
+        stop_reason::STOPPED => "有人在自动化队列中手动停止了本次执行。",
+        stop_reason::RUN_CANCELLED => "用户取消了本次自动化运行。",
+        stop_reason::PROJECT_ARCHIVED => "项目已归档，系统停止了本次执行。",
+        _ => detail,
+    }
+}
+
+fn execution_body(status: &str, item: &str, detail: &str) -> String {
+    // Execution results stay on the task. All notification channels share
+    // the same bounded preview, even for reports larger than a MySQL TEXT.
+    match (status, detail) {
+        ("pending_approval", "") => "机器人任务已进入队列，需要你确认后才会开始执行。".into(),
+        ("waiting_runtime", "") => "任务已就绪，选择设备和模型后即可开始执行。".into(),
+        ("queued" | "claimed" | "running", "") => {
+            format!("{item} 已进入执行，完成后会再次通知你。")
+        }
+        ("completed", "") => "任务已完成，请打开任务查看结果。".into(),
+        ("failed", "") => "暂时无法确认失败原因。请打开任务查看执行记录，确认进度后再重试。".into(),
+        ("cancelled", "") => {
+            "暂时无法确认取消原因。请打开任务查看执行记录，确认是否需要重试。".into()
+        }
+        _ => detail_preview(detail),
+    }
+}
+
 fn execution_tail(status: &str) -> &str {
     match status {
         "pending_approval" => "等待你审批",
         "waiting_runtime" => "需要选择运行设备",
-        "failed" | "FAILED" => "执行未成功",
-        "cancelled" | "CANCELLED" => "已取消",
+        "failed" | "FAILED" => "本次 AI 执行失败",
+        "cancelled" | "CANCELLED" => "本次 AI 执行已取消",
         "completed" => "已完成",
         "queued" | "claimed" | "running" => "已开始执行",
         _ => "有新的 AI 回复",

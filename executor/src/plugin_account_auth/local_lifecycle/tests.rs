@@ -641,6 +641,12 @@ async fn registration_reuses_installation_but_reads_the_new_account_binding() {
         .unwrap();
     assert_eq!(explicit["account_id"], "explicit");
     assert_eq!(explicit["connection_id"], "other");
+    let first_login = selected
+        .payload("login", &json!({"accountId":"explicit"}), None)
+        .await
+        .unwrap();
+    assert_eq!(first_login["account_id"], "explicit");
+    assert!(first_login.get("connection_id").is_none());
 }
 
 #[tokio::test]

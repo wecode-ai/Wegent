@@ -20,6 +20,7 @@ const CollaborationWorkspace = memo(lazy(() => import('./collaboration/Collabora
 export function WorkbenchWorkspace({
   children,
   accountScope,
+  devicePinScope,
   runtime,
   userId,
   userLabel,
@@ -29,8 +30,19 @@ export function WorkbenchWorkspace({
   openTask,
 }: CollaborationProps & {
   accountScope: string
+  devicePinScope: string
   children: ReactNode
-  runtime: Pick<MobileRuntimeState, 'failures' | 'retryFailure'>
+  runtime: Pick<
+    MobileRuntimeState,
+    | 'failures'
+    | 'retryFailure'
+    | 'cloudConnected'
+    | 'selectDevice'
+    | 'selectAllDevices'
+    | 'selectedDeviceId'
+    | 'allDevicesSelected'
+    | 'refreshDevices'
+  >
   onSettings: () => void
 }) {
   const [active, setActive] = useState(false)
@@ -79,6 +91,13 @@ export function WorkbenchWorkspace({
     <WorkspaceContext.Provider value={context}>
       <WorkbenchDrawer
         accountScope={accountScope}
+        devicePinScope={devicePinScope}
+        devices={runtime.cloudConnected ? devices : undefined}
+        allDevicesSelected={runtime.allDevicesSelected}
+        selectedDeviceId={runtime.selectedDeviceId}
+        onRefreshDevices={runtime.refreshDevices}
+        onSelectDevice={runtime.selectDevice}
+        onSelectAllDevices={runtime.selectAllDevices}
         userLabel={userLabel}
         failures={failures}
         onRetryFailure={retryFailure}

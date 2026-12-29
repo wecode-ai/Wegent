@@ -47,7 +47,7 @@ pub(super) fn settle_local_execution_link(
     }
 }
 
-fn apply_terminal_execution_state(
+pub(super) fn apply_terminal_execution_state(
     link: &mut RuntimeTaskLink,
     thread_id: Option<String>,
     status: &str,
@@ -208,6 +208,7 @@ impl RuntimeWorkRpcHandler {
             command_id,
             reservation_owner,
         ));
+        let auth = crate::plugin_account_auth::broker::chat::bind(&session);
         let run = prepare(generation, cancel_rx, guard.clone());
         move || {
             // SQLite projection runs after admission releases its locks. Its
@@ -218,6 +219,7 @@ impl RuntimeWorkRpcHandler {
             tokio::spawn(async move {
                 let _stopped = StoppedTurnGuard::new(stopped_tx);
                 run.await;
+                drop(auth);
                 drop(guard);
             });
         }
@@ -279,6 +281,9 @@ impl RuntimeWorkRpcHandler {
             let _ = previous.cancel.send(());
         }
         let link = self.store.update_task(&local_task_id, |link| {
+            if link.runtime != "codex" {
+                super::lifecycle::clear_preparation_failure(link);
+            }
             crate::runtime_work::lifecycle::begin_native_request(link);
             apply_local_execution_state(link, true, None);
             // The ordering timestamp can be ahead of the wall clock on rapid

@@ -1,8 +1,10 @@
+import { SidebarTaskRenameProvider } from './SidebarTaskRename'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useMemo, useState } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import * as workspaceWindow from '@/features/workspace-tabs/workspaceWindow'
+import * as clipboard from '@/lib/clipboard'
 import { RuntimeTaskLifecycleProvider } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskLifecycleProvider'
 import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskLifecycleStore'
 import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
@@ -93,7 +95,6 @@ function Harness({
   initialTask = null,
   splitGroupMemberships = {},
   onSetRuntimeTaskPinned,
-  onRenameRuntimeTask,
   onArchiveRuntimeTask,
 }: {
   items: RuntimeSidebarTaskItem[]
@@ -101,7 +102,6 @@ function Harness({
   initialTask?: RuntimeTaskAddress | null
   splitGroupMemberships?: Readonly<Record<string, WorkbenchSplitGroupMembership>>
   onSetRuntimeTaskPinned?: (data: RuntimeTaskPinRequest) => Promise<void>
-  onRenameRuntimeTask?: (address: RuntimeTaskAddress, title: string) => Promise<void> | void
   onArchiveRuntimeTask?: (
     address: RuntimeTaskAddress,
     options?: ArchiveRuntimeTaskOptions
@@ -134,7 +134,6 @@ function Harness({
           plainRowIndentClassName="pl-8"
           onOpenRuntimeTask={address => setSelected(address)}
           onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
-          onRenameRuntimeTask={onRenameRuntimeTask}
           onArchiveRuntimeTask={onArchiveRuntimeTask}
         />
       ))}
@@ -154,6 +153,52 @@ describe('SidebarDelegatedTaskGroup', () => {
     }
   })
 
+  test('a late clipboard failure cannot replace feedback for a refreshed workspace path', async () => {
+    const store = new RuntimeTaskLifecycleStore('test')
+    const sidebar = (workspacePath: string) => {
+      const item = makeItem('sample')
+      item.task.workspacePath = workspacePath
+      item.task.gitInfo = { branch: 'topic' }
+      return (
+        <RuntimeTaskLifecycleProvider store={store}>
+          <Harness items={[item]} />
+        </RuntimeTaskLifecycleProvider>
+      )
+    }
+    let rejectFirst!: (error: Error) => void
+    const pending = new Promise<void>((_, reject) => {
+      rejectFirst = reject
+    })
+    const write = vi
+      .spyOn(clipboard, 'copyTextToClipboard')
+      .mockReturnValueOnce(pending)
+      .mockRejectedValueOnce(new Error('Clipboard unavailable'))
+      .mockResolvedValueOnce(undefined)
+    try {
+      const { rerender } = render(sidebar('/Users/example/first'))
+      await userEvent.hover(screen.getByTestId('runtime-local-task-open-sample'))
+      const button = () => screen.getByTestId('runtime-local-task-copy-path-sample')
+      await screen.findByText('~/first')
+      expect(screen.queryByTestId('runtime-local-task-copy-project-sample')).toBeNull()
+      expect(screen.getByText('topic')).toBeVisible()
+
+      fireEvent.click(button())
+      expect(write).toHaveBeenLastCalledWith('/Users/example/first')
+      rerender(sidebar('/Users/example/second'))
+      expect(screen.getByText('~/second')).toBeVisible()
+      await act(async () => rejectFirst(new Error('Late failure')))
+      expect(button()).toHaveAccessibleName('复制完整路径')
+      fireEvent.click(button())
+      await screen.findByLabelText('复制失败，请重试')
+      fireEvent.click(button())
+      await screen.findByLabelText('已复制')
+      expect(write).toHaveBeenLastCalledWith('/Users/example/second')
+      expect(button()).toHaveAccessibleName('已复制')
+    } finally {
+      write.mockRestore()
+    }
+  })
+
   test('renders non-interactive collapsed summary, unmounts children while collapsed, accordion-switches, and separates conversation actions from delegation controls', async () => {
     const openWindow = vi.spyOn(workspaceWindow, 'openWorkspaceRouteWindow').mockResolvedValue(true)
     const store = new RuntimeTaskLifecycleStore('test')
@@ -167,7 +212,9 @@ describe('SidebarDelegatedTaskGroup', () => {
 
     render(
       <RuntimeTaskLifecycleProvider store={store}>
-        <Harness items={items} onRenameRuntimeTask={onRename} />
+        <SidebarTaskRenameProvider scope="test" onRename={onRename}>
+          <Harness items={items} />
+        </SidebarTaskRenameProvider>
       </RuntimeTaskLifecycleProvider>
     )
 
@@ -222,6 +269,28 @@ describe('SidebarDelegatedTaskGroup', () => {
     const childDragEl = screen.getByTestId('runtime-local-task-drag-activator-child-a1')
     expect(isSidebarDragActivatorTarget(parentDragEl)).toBe(true)
     expect(isSidebarDragActivatorTarget(childDragEl)).toBe(false)
+  })
+
+  test('keeps a rename draft and its original address when discovery remounts the list', async () => {
+    const store = new RuntimeTaskLifecycleStore('rename')
+    const onRename = vi.fn()
+    const item = makeItem('parent', { title: 'Before' })
+    const sidebar = (deviceKey: string) => (
+      <RuntimeTaskLifecycleProvider store={store}>
+        <SidebarTaskRenameProvider scope="test" onRename={onRename}>
+          <Harness key={deviceKey} items={[item]} />
+        </SidebarTaskRenameProvider>
+      </RuntimeTaskLifecycleProvider>
+    )
+    const { rerender } = render(sidebar('local-device'))
+    await userEvent.click(screen.getByTestId('runtime-local-task-rename-parent'))
+    const input = screen.getByTestId('rename-runtime-local-task-input-parent')
+    await userEvent.clear(input)
+    await userEvent.type(input, 'After')
+    rerender(sidebar('registered-device'))
+    expect(screen.getByTestId('rename-runtime-local-task-input-parent')).toHaveValue('After')
+    await userEvent.click(screen.getByTestId('confirm-rename-runtime-local-task-parent'))
+    expect(onRename).toHaveBeenCalledWith(getRuntimeTaskAddress(item.workspace, item.task), 'After')
   })
 
   test('auto-expands on live lifecycle turn start, honors settled store over stale running flag, preserves flow pause across re-renders, and handles parent/child archive parity', async () => {

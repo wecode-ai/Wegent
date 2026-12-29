@@ -11,14 +11,17 @@ import {
   schedulePendingRuntimeTaskArchive,
   undoPendingRuntimeTaskArchive,
 } from './pendingRuntimeTaskArchives'
+import { standaloneTaskTargets, mapWorkbenchDeviceMetadata } from '@/lib/workbench-device'
 import { qualifyLocalRuntimeSource } from '@/lib/local-runtime-sidebar-identity'
 import { createSidebarProjectArchives } from './sidebarProjectArchives'
 import { runtimeProjectToProject } from '@/lib/runtime-project'
 import {
   getSidebarDeviceIndex,
   groupSidebarProjects,
-  labelSidebarProjectGroups,
-} from './sidebarProjectGroups'
+  indexSidebarTasks,
+  orderSidebarGroups,
+  labelSidebarDeviceGroups,
+} from './sidebarDeviceGroups'
 import { createRuntimeSidebarProjectStatusSource } from './runtimeSidebarProjectStatus'
 import {
   buildRuntimeSidebarDelegationGroups,
@@ -46,6 +49,23 @@ function makeDevice(deviceId: string, remoteHostId?: string): DeviceInfo {
     ...(remoteHostId ? { remote_host_id: remoteHostId } : {}),
   } as DeviceInfo
 }
+
+test('offers an empty cloud device for its first task without duplicating occupied groups', () => {
+  const local = { ...makeDevice('local'), executor_version: '1.8.5' }
+  const cloud = { ...local, device_id: 'cloud', device_type: 'cloud' as const }
+  const devices = [local, cloud, { ...cloud, device_id: 'offline', status: 'offline' as const }]
+  const resolve = getSidebarDeviceIndex(devices)
+  const targets = standaloneTaskTargets(devices)
+  const disconnected = mapWorkbenchDeviceMetadata(devices, device =>
+    device === cloud ? { ...device, status: 'offline' } : device
+  )
+  expect(standaloneTaskTargets(disconnected).has('cloud')).toBe(false)
+  expect(
+    orderSidebarGroups(indexSidebarTasks([], resolve, true), targets, resolve).map(
+      group => group.deviceId
+    )
+  ).toEqual(['local', 'cloud'])
+})
 
 function makeItem(
   taskId: string,
@@ -150,9 +170,9 @@ test('partitions saved project order by owner across route, status and discovery
   expect(interleaved[1].after).toBe(projects[0])
   expect(interleaved[2].after).toBeNull()
   const kinds = { local: 'Local', other: 'Other', unknown: 'Unknown' }
-  const labels = labelSidebarProjectGroups(groups, devices, undefined, kinds)
+  const labels = labelSidebarDeviceGroups(groups, devices, undefined, kinds)
   expect(labels[1].suffix).not.toBe(labels[2].suffix)
-  const unresolved = labelSidebarProjectGroups(groups, [], undefined, kinds)
+  const unresolved = labelSidebarDeviceGroups(groups, [], undefined, kinds)
   expect(unresolved.map(label => label.name)).toEqual(['Local', 'Cached studio', 'Unknown'])
   const localWork = projects[2].runtimeProjectWork
   const address = 'z-host'
@@ -292,6 +312,19 @@ describe('buildRuntimeSidebarDelegationGroups', () => {
 
     expect(groups.map(group => group.parent.task.taskId)).toEqual(['shared-id', 'other-child'])
     expect(groups[0]?.children.map(child => child.task.taskId)).toEqual(['worker-child'])
+
+    const resolve = getSidebarDeviceIndex([
+      { ...makeDevice('dispatcher', 'remote'), socket_device_id: 'dispatcher-dev' },
+      makeDevice('other-dev', 'other'),
+    ])
+    const partitions = orderSidebarGroups(indexSidebarTasks(groups, resolve, true))
+    expect(partitions.map(group => group.deviceId)).toEqual([
+      'local-device',
+      'dispatcher',
+      'other-dev',
+    ])
+    expect(partitions[1].items[0].children).toEqual([remoteChild])
+    expect(orderSidebarGroups(indexSidebarTasks(groups.slice(1), resolve, false))).toHaveLength(1)
 
     // When dispatcher-dev's parent is absent, an unrelated task with the same ID on worker-dev
     // must NOT capture remoteChild.

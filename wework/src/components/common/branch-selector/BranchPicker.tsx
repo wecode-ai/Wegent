@@ -132,7 +132,7 @@ export function BranchPicker({
       }
       appearance={composer ? 'composer' : 'plain'}
       className={
-        composer ? 'w-full' : cn(panelActionRowLayout, 'h-9 gap-3 rounded-md hover:bg-muted')
+        composer ? 'max-w-full' : cn(panelActionRowLayout, 'h-9 gap-3 rounded-md hover:bg-muted')
       }
       open={open}
       onOpenChange={changeOpen}

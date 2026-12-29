@@ -1132,13 +1132,19 @@ fn acp_update_confirms_prompt_started(update: &Value) -> bool {
     value.as_str().is_some_and(|value| !value.is_empty())
 }
 
+#[derive(Default)]
+struct AcpToolCallState {
+    input: Value,
+    output: Option<String>,
+}
+
 fn project_update(
     update: &Value,
     builder: &ResponsesEventBuilder,
     sink: &ShellRuntimeEventSink,
     output: &mut String,
     output_offset: &mut usize,
-    tool_calls: &mut BTreeMap<String, Value>,
+    tool_calls: &mut BTreeMap<String, AcpToolCallState>,
 ) {
     match update["sessionUpdate"].as_str() {
         Some("agent_message_chunk") => {
@@ -1158,33 +1164,41 @@ fn project_update(
             let Some(id) = update["toolCallId"].as_str() else {
                 return;
             };
-            let raw_input = update.get("rawInput").filter(|value| !value.is_null());
-            let (created, input) = match tool_calls.entry(id.to_owned()) {
-                Entry::Vacant(tool) => {
-                    (true, tool.insert(raw_input.cloned().unwrap_or(Value::Null)))
-                }
-                Entry::Occupied(mut tool) => {
+            let raw_input = acp_tool_input(update);
+            let extracted_output = acp_tool_output(update);
+            let (created, state) = match tool_calls.entry(id.to_owned()) {
+                Entry::Vacant(tool) => (
+                    true,
+                    tool.insert(AcpToolCallState {
+                        input: raw_input.cloned().unwrap_or(Value::Null),
+                        output: extracted_output,
+                    }),
+                ),
+                Entry::Occupied(tool) => {
+                    let state = tool.into_mut();
                     if let Some(raw_input) = raw_input {
-                        tool.insert(raw_input.clone());
+                        state.input = raw_input.clone();
                     }
-                    (false, tool.into_mut())
+                    if let Some(extracted_output) = extracted_output {
+                        state.output = Some(extracted_output);
+                    }
+                    (false, state)
                 }
             };
             if created {
-                let title = update["title"]
-                    .as_str()
-                    .or_else(|| update["kind"].as_str())
-                    .unwrap_or("Tool");
-                drop(sink.send(builder.response_tool_block_created(id, title, input, None)));
+                let tool_name = acp_tool_name(update);
+                drop(sink.send(builder.response_tool_block_created(
+                    id,
+                    tool_name,
+                    &state.input,
+                    None,
+                )));
             }
             if matches!(update["status"].as_str(), Some("completed" | "failed")) {
-                let result = update["rawOutput"]
-                    .as_str()
-                    .or_else(|| update["content"][0]["content"]["text"].as_str());
                 drop(sink.send(builder.response_tool_block_updated(
                     id,
-                    input,
-                    result,
+                    &state.input,
+                    state.output.as_deref(),
                     update["status"] == "failed",
                     None,
                 )));
@@ -1192,6 +1206,79 @@ fn project_update(
         }
         _ => {}
     }
+}
+
+fn is_acp_web_search_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("web_search")
+        || name.eq_ignore_ascii_case("search_web")
+        || name.eq_ignore_ascii_case("websearch")
+}
+
+fn acp_tool_name(update: &Value) -> &str {
+    if update["name"].as_str().is_some_and(is_acp_web_search_name)
+        || update["title"].as_str().is_some_and(is_acp_web_search_name)
+    {
+        return "web_search";
+    }
+    update["title"]
+        .as_str()
+        .or_else(|| update["name"].as_str())
+        .or_else(|| update["kind"].as_str())
+        .unwrap_or("Tool")
+}
+
+fn acp_tool_input(update: &Value) -> Option<&Value> {
+    update
+        .get("rawInput")
+        .filter(|value| !value.is_null())
+        .or_else(|| update.get("args").filter(|value| !value.is_null()))
+}
+
+fn acp_tool_output(update: &Value) -> Option<String> {
+    if let Some(raw_output) = update.get("rawOutput").filter(|value| !value.is_null()) {
+        if let Some(text) = raw_output.as_str() {
+            if !text.is_empty() {
+                return Some(text.to_owned());
+            }
+        } else if !is_empty_json_container(raw_output) {
+            if let Ok(serialized) = serde_json::to_string_pretty(raw_output) {
+                return Some(serialized);
+            }
+        }
+    }
+    acp_content_text(update.get("content")?)
+}
+
+fn is_empty_json_container(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        _ => false,
+    }
+}
+
+fn acp_content_text(content: &Value) -> Option<String> {
+    if let Some(text) = content.as_str() {
+        return (!text.is_empty()).then(|| text.to_owned());
+    }
+    if let Some(text) = content_item_text(content) {
+        return Some(text.to_owned());
+    }
+    let items = content.as_array()?;
+    let mut parts = Vec::new();
+    for item in items {
+        if let Some(text) = content_item_text(item) {
+            parts.push(text);
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+fn content_item_text(item: &Value) -> Option<&str> {
+    item["content"]["text"]
+        .as_str()
+        .or_else(|| item["text"].as_str())
+        .filter(|text| !text.is_empty())
 }
 
 #[cfg(test)]

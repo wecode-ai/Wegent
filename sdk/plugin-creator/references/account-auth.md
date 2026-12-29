@@ -77,8 +77,12 @@ manifest 就算完成适配，必须验证实际业务路径通过平台代理�
 
 ## 使用期授权与对话恢复
 
-选择插件和发送消息不会预先检查登录。业务工具实际发现未登录或凭据失效时，应返回
-`connector_auth_required`，并包含准确的插件 key 和连接器 slug，例如：
+选择插件和发送消息不会预先检查登录。托管命令确认当前凭据需要交互式重新登录时，
+在 Python SDK 0.9.0 及以上的 `execute` 中调用 `wegent_plugin_auth.require_login()`，
+或在 Go SDK 0.4.0 及以上的 `Provider.Run` 中返回 `pluginauth.ErrLoginRequired`。
+保持非零退出码，宿主从执行记录获取身份。原有协议 v1 插件可继续运行。
+
+绕过 Broker 的独立业务工具需要同时返回授权标记和准确的插件及连接器身份。
 
 ```json
 {

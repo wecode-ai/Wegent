@@ -1,7 +1,7 @@
 //! Compile versioned composer intent on its owning device, independently of the UI.
 use super::*;
 
-mod cloud_options;
+pub(super) mod cloud_options;
 mod models;
 pub(super) use models::{codex_runtime_model_config, CreationModelProfiles};
 #[cfg(test)]

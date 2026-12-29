@@ -15,9 +15,8 @@ import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
 import { useStandInExternalDelivery } from '@/features/todo/useStandInExternalDelivery'
 import { approvalQueueView, readApprovalAttachment } from '@/features/todo/standInExternalApproval'
 import { sendTemporaryConversationMessage } from './temporaryChatConversationSend'
-import { sendTemporaryChatMessage } from './temporaryChatSend'
+import { sendTemporaryChatMessage, temporaryChatRequiresText } from './temporaryChatSend'
 import { ImageEditProvider } from '@/components/chat/image-preview/ImageEditContext'
-import { hasImageMarkupComments } from '@/components/chat/image-preview/imageEdit'
 import { useImageEditSubmission } from '../useImageEditSubmission'
 import type { RuntimePaneSendOptions } from '../workbenchPaneSessionTypes'
 import type { TemporaryChatPanelProps } from './temporaryChatPanelTypes'
@@ -39,6 +38,7 @@ import { conversationOutcomePresentation } from './conversationOutcomePresentati
 import { selectPrivateHistory } from '@/lib/privateConversationHistory'
 import { useRuntimeInteractionInputHost } from '@/features/notifications/useRuntimeInteractionInputHost'
 
+import { RUNTIME_COMMAND_APPROVAL_OPTION } from '@wegent/chat-core/runtime-permission'
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
 import { resolveConversationActiveModelState } from './conversationModelControls'
 import { useStandInActiveModelProvider } from './useStandInActiveModelProvider'
@@ -444,16 +444,22 @@ export function TemporaryChatPanel({
     ? draftOptions
     : withoutPersistentMode(draftOptions)
   const selectDraftModel = useCallback(
-    (model: UnifiedModel | null) =>
+    (model: UnifiedModel | null) => {
+      const nextOptions =
+        model &&
+        draftSelectedModel &&
+        inferModelFamily(model) === inferModelFamily(draftSelectedModel)
+          ? normalizeModelOptions(model, draftSelectedOptions)
+          : getDefaultModelOptions(model)
+      const commandApproval = draftSelectedOptions[RUNTIME_COMMAND_APPROVAL_OPTION]
+      if (model && commandApproval !== undefined) {
+        nextOptions[RUNTIME_COMMAND_APPROVAL_OPTION] ??= commandApproval
+      }
       setDraftModel({
         model,
-        options:
-          model &&
-          draftSelectedModel &&
-          inferModelFamily(model) === inferModelFamily(draftSelectedModel)
-            ? normalizeModelOptions(model, draftSelectedOptions)
-            : getDefaultModelOptions(model),
-      }),
+        options: nextOptions,
+      })
+    },
     [draftSelectedModel, draftSelectedOptions, setDraftModel]
   )
   const cloudConnection = useOptionalCloudConnection()
@@ -605,8 +611,14 @@ export function TemporaryChatPanel({
             selectedModel: draftSelectedModel,
             selectedModelOptions: draftSelectedOptions,
             setSelectedModel: selectDraftModel,
-            setSelectedModelAndOptions: (model: UnifiedModel, options: ModelOptions) =>
-              setDraftModel({ model, options }),
+            setSelectedModelAndOptions: (model: UnifiedModel, options: ModelOptions) => {
+              const nextOptions = normalizeModelOptions(model, options)
+              const commandApproval = draftSelectedOptions[RUNTIME_COMMAND_APPROVAL_OPTION]
+              if (commandApproval !== undefined) {
+                nextOptions[RUNTIME_COMMAND_APPROVAL_OPTION] ??= commandApproval
+              }
+              setDraftModel({ model, options: nextOptions })
+            },
             setSelectedModelOption: (optionId: string, value: string) =>
               setDraftModel(current => ({
                 model: current ? current.model : draftSelectedModel,
@@ -1667,9 +1679,10 @@ export function TemporaryChatPanel({
                       ) : undefined
                     }
                     pluginPickerIconOnly
-                    requireText={
-                      goalDraftActive || !hasImageMarkupComments(sideChatProjectChat.attachments)
-                    }
+                    requireText={temporaryChatRequiresText(
+                      goalDraftActive,
+                      sideChatProjectChat.attachments
+                    )}
                     error={modelError ?? error}
                     placeholder={placeholder}
                     variant="desktop"
@@ -1763,6 +1776,8 @@ export function TemporaryChatPanel({
             <TemporaryConnectionApprovals
               api={services.temporaryConnectionApprovalApi}
               address={active && !readOnly ? address : null}
+              creating={opening || paneStatus.isCreatingTask}
+              task={taskLifecycle?.task}
               waiting={isWaitingForAssistant}
               latestMessage={presentation.messages.at(-1)}
             />

@@ -134,6 +134,7 @@ import { materializeBundledRuntimes } from './runtime/bundled-runtime-materializ
 import { waitForRendererSelector } from './host/renderer-readiness.js'
 import { captureProcessExplorerWindowSnapshot } from './host/process-explorer-window-snapshot.js'
 import { setE2EWindowSize } from './host/e2e-window-size.js'
+import { recoverExternallyRevealedWindow } from './host/window-external-reveal.js'
 import { desktopWindowFrameOptions, startupWindowLayout } from './host/window-layout.js'
 import { MainWindowStateController } from './host/main-window-state.js'
 import { prepareStartupMainWindow } from './host/startup-window-handoff.js'
@@ -1128,6 +1129,7 @@ function embeddedBrowserRoutePartition(partition: string | null): string | null 
 function registerDshWindowLabel(contents: WebContents, label: string): void {
   dshWindowLabels.set(contents.id, label)
   const clearWindowBrowserState = () => {
+    embeddedBrowser?.openTargets.clearWindow(label)
     embeddedBrowser?.clearViewportObserversForWindow(label)
     embeddedBrowser?.clearRightPanelShortcutForWindow(label)
   }
@@ -1317,11 +1319,16 @@ function disposeSystemDragWindow(): void {
   systemDragWindowCreationPromise = null
 }
 
-function disposeCoreDshViews(): void {
-  for (const workspaceWindow of workspaceWindows.values()) {
+function disposeWorkspaceWindows(): void {
+  const windows = [...workspaceWindows.values()]
+  workspaceWindows.clear()
+  for (const workspaceWindow of windows) {
     if (!workspaceWindow.isDestroyed()) workspaceWindow.destroy()
   }
-  workspaceWindows.clear()
+}
+
+function disposeCoreDshViews(): void {
+  disposeWorkspaceWindows()
   disposeSystemDragWindow()
   popoutWindow?.destroy()
   popoutWindow = null
@@ -1373,6 +1380,7 @@ function workbenchWindowActivity(window: BrowserWindow) {
 }
 
 function observeWorkbenchWindowActivity(window: BrowserWindow) {
+  recoverExternallyRevealedWindow(window, process.platform)
   const notify = () => {
     if (!window.webContents.isDestroyed())
       window.webContents.send('window:workbench-activity', workbenchWindowActivity(window))
@@ -1427,8 +1435,16 @@ async function openWorkspaceWindow(input: {
   secureDshContents(workspaceWindow.webContents, dshUrl)
   registerDshWindowLabel(workspaceWindow.webContents, input.label)
   observeWorkbenchWindowActivity(workspaceWindow)
+  // Only a user close returns pinned tabs. Windows destroyed by shutdown or a
+  // runtime restart keep them, even after an earlier close was cancelled: they
+  // leave `workspaceWindows` before they are destroyed.
+  let closedByUser = false
+  workspaceWindow.on('close', () => {
+    closedByUser = !isShuttingDown()
+  })
   workspaceWindow.on('closed', () => {
     if (workspaceWindows.get(input.label) === workspaceWindow) {
+      if (closedByUser) void returnWindowTabsToMain(input.label)
       workspaceWindows.delete(input.label)
     }
     menuCapabilities.delete(input.label)
@@ -1444,6 +1460,24 @@ async function openWorkspaceWindow(input: {
     workspaceWindow.destroy()
     throw error
   }
+}
+
+async function returnWindowTabsToMain(windowLabel: string): Promise<void> {
+  try {
+    const updated = await requiredPreferences().returnWindowTabs(windowLabel)
+    if (updated) desktopHostEvents.publish('preferences.changed', updated)
+  } catch (error) {
+    console.error(`[workspace-window] failed to return pinned tabs from ${windowLabel}`, error)
+  }
+}
+
+/** Resolves the native window behind a renderer's desktop window label. */
+function labeledWindow(label: string): BrowserWindow | null {
+  if (label === 'main') return mainWindow
+  if (label === 'popout-window') return popoutWindow
+  if (label === 'system-drag-panel') return systemDragWindow
+  if (label === 'process-explorer') return processExplorerWindow
+  return workspaceWindows.get(label) ?? null
 }
 
 async function restoreFixedWorkspaceWindows(): Promise<void> {
@@ -2524,6 +2558,32 @@ function installIpc(): void {
       throw error
     }
   })
+  ipcMain.on('window:browser-open-target', (event, id, target) => {
+    const label = dshWindowLabels.get(event.sender.id)
+    if (
+      !label ||
+      event.senderFrame !== event.sender.mainFrame ||
+      !desktopRuntime ||
+      typeof id !== 'string' ||
+      !id ||
+      (target !== null &&
+        (typeof target?.surfaceId !== 'string' ||
+          !target.surfaceId ||
+          typeof target.baseLabel !== 'string' ||
+          !target.baseLabel.startsWith('workspace-browser-') ||
+          typeof target.active !== 'boolean' ||
+          typeof target.visible !== 'boolean'))
+    )
+      return
+    try {
+      if (new URL(event.senderFrame.url).origin !== new URL(desktopRuntime.coreDshOrigin()).origin)
+        return
+    } catch {
+      // The runtime can already be stopped while its renderer is releasing panes.
+      return
+    }
+    embeddedBrowser?.openTargets.update(label, id, target)
+  })
   ipcMain.handle('window:get-workbench-activity', event => {
     if (!dshWindowLabels.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame)
       throw new Error('Workbench activity requires a Wework main frame')
@@ -2787,10 +2847,7 @@ async function shutdown(): Promise<void> {
   trayNativeStatus = null
   // Keep the tray alive until process exit. Explicit destruction removes the
   // macOS status item's saved position, undoing menu bar manager placement.
-  for (const workspaceWindow of workspaceWindows.values()) {
-    if (!workspaceWindow.isDestroyed()) workspaceWindow.destroy()
-  }
-  workspaceWindows.clear()
+  disposeWorkspaceWindows()
   disposeSystemDragWindow()
   popoutWindow?.destroy()
   popoutWindow = null
@@ -3534,16 +3591,8 @@ async function configureDesktopRuntime(): Promise<void> {
         },
         {
           disconnectMcpAppSession: sessionId => mcpAppRuntime?.dispose(sessionId),
-          captureTarget: windowLabel =>
-            windowLabel === 'main'
-              ? (mainWindow?.webContents ?? null)
-              : windowLabel === 'popout-window'
-                ? (popoutWindow?.webContents ?? null)
-                : windowLabel === 'system-drag-panel'
-                  ? (systemDragWindow?.webContents ?? null)
-                  : windowLabel === 'process-explorer'
-                    ? (processExplorerWindow?.webContents ?? null)
-                    : (workspaceWindows.get(windowLabel)?.webContents ?? null),
+          captureTarget: windowLabel => labeledWindow(windowLabel)?.webContents ?? null,
+          labeledWindow,
           cancelCloseToTray: cancelMainWindowClose,
           closeToTray: closeMainWindowToTray,
           focusMainWindow: reactivateMainWindow,
@@ -4575,7 +4624,11 @@ app.on('window-all-closed', () => {
 })
 
 app.on('browser-window-focus', (_event, window) => {
-  if (window === mainWindow || [...workspaceWindows.values()].includes(window)) {
+  const label = dshWindowLabels.get(window.webContents.id)
+  const workbench = window === mainWindow || (label && workspaceWindows.get(label) === window)
+  if (embeddedBrowser && label && (workbench || window === popoutWindow))
+    embeddedBrowser.openTargets.focusedWindow = label
+  if (workbench) {
     lastFocusedWorkbenchWindow = window
     syncApplicationMenuCapabilities()
   }

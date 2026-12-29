@@ -385,7 +385,7 @@ flowchart TD
 - `wework/src/features/workbench/WorkbenchProvider.tsx`
 - Workbench context、偏好 helper 和对应测试
 - `wework/src/components/chat/composer/ProjectWorkBar.tsx`
-- `wework/src/components/chat/composer/project-work-bar-utils.ts`
+- `packages/collaboration/src/controls/project-work-bar-utils.ts`
 - `PopoutWorkspaceMenu`、对应组件测试和中英文 i18n
 
 任务：

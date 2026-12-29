@@ -63,7 +63,7 @@ export function PluginManagementRow({
   return (
     <article
       data-testid={testId}
-      className="plugin-management-row grid min-h-[76px] grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-border/25 px-4 first:rounded-t-xl last:rounded-b-xl last:border-b-0"
+      className="plugin-management-row grid min-h-[76px] grid-cols-1 items-center gap-x-3 gap-y-1 pb-2 md:grid-cols-[minmax(0,1fr)_auto] md:pb-0 border-b border-border/25 px-4 first:rounded-t-xl last:rounded-b-xl last:border-b-0"
     >
       {detail ? (
         <ControlButton
@@ -95,6 +95,8 @@ export function InstalledPluginRow({
   onShare,
   shareLabel,
   onCopy,
+  accountToggle,
+  accountUninstall,
   onToggle,
   onUninstall,
   isUninstalling = false,
@@ -112,6 +114,8 @@ export function InstalledPluginRow({
   onShare?: () => void
   shareLabel?: string
   onCopy?: () => void
+  accountToggle: boolean
+  accountUninstall: boolean
   onToggle: () => void
   onUninstall: () => void
   isUninstalling?: boolean
@@ -123,9 +127,12 @@ export function InstalledPluginRow({
   const { t } = useTranslation('common')
   const appearanceMode = useOptionalAppearance()?.resolvedMode ?? 'light'
   const shareRecipient = marketplaceItem?.accessRole === 'recipient'
-  const toggleLabel = plugin.enabled
+  const toggleAction = plugin.enabled
     ? t('workbench.plugins_disable_plugin', '停用插件')
     : t('workbench.plugins_enable_plugin', '启用插件')
+  const toggleLabel = accountToggle
+    ? t('workbench.plugin_device_toggle_all', { action: toggleAction })
+    : toggleAction
   const logo = resolvePreferredPluginLogo({
     pluginKey: plugin.raw.spec.source.pluginKey,
     appearanceMode,
@@ -264,14 +271,21 @@ export function InstalledPluginRow({
           </ControlButton>
         ) : null}
         {!isUninstalling && !shareRecipient && (
-          <Tooltip label={toggleLabel ?? ''} onlyWhenTruncated="not-full">
-            <Switch
-              checked={plugin.enabled}
-              aria-label={`${toggleLabel} ${plugin.name}`}
-              data-testid={`installed-plugin-toggle-${plugin.id}`}
-              onCheckedChange={onToggle}
-            />
-          </Tooltip>
+          <>
+            {accountToggle && (
+              <span className="text-xs text-text-secondary">
+                {t('workbench.plugin_device_all')}
+              </span>
+            )}
+            <Tooltip label={toggleLabel ?? ''} onlyWhenTruncated="not-full">
+              <Switch
+                checked={plugin.enabled}
+                aria-label={`${toggleLabel} ${plugin.name}`}
+                data-testid={`installed-plugin-toggle-${plugin.id}`}
+                onCheckedChange={onToggle}
+              />
+            </Tooltip>
+          </>
         )}
         {!isUninstalling && (
           <ActionMenu
@@ -315,7 +329,9 @@ export function InstalledPluginRow({
                 : []),
               {
                 testId: `installed-plugin-uninstall-${plugin.id}`,
-                label: t('workbench.plugins_uninstall_plugin_action', '卸载插件'),
+                label: accountUninstall
+                  ? t('workbench.plugin_device_uninstall_all')
+                  : t('workbench.plugins_uninstall_plugin_action', '卸载插件'),
                 icon: Trash2,
                 danger: true,
                 onSelect: onUninstall,

@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Select before creating an Issue. Persist the event in the Issue transaction.
-use super::{AppState, FastApiError, Input, StatusCode, Value, json};
+use super::{FastApiError, Input, StatusCode, Value, json};
+use crate::background_jobs::project::AutomationGateway;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
 use wegent_project_coordination::project_store::{self as store, LIVE, TASK_RULE_PATH};
 use wegent_project_scheduler::AutomationEvent;
@@ -368,9 +369,9 @@ pub(super) async fn enqueue(
     Ok(Some(id))
 }
 
-pub(super) async fn dispatch(state: &AppState, event: Option<String>) {
+pub(super) async fn dispatch(automation: &AutomationGateway, event: Option<String>) {
     if let Some(id) = event
-        && let Err(error) = state.process_issue_automation(&id).await
+        && let Err(error) = automation.process_issue_automation(&id).await
     {
         tracing::error!(%id,%error,"Issue automation dispatch failed after creation");
     }

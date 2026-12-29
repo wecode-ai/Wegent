@@ -60,11 +60,12 @@ impl Commands<'_> {
             .into_iter()
             .find(|(mode, _, _)| *mode == "task")
         {
-            let resolvers = self.state.entity_resolvers.for_execution();
+            let resolvers = self.state.requests.entity_resolvers.for_execution();
             let directory = self
                 .state
+                .requests
                 .entity_resolvers
-                .execution_directory(self.state.erp.as_ref());
+                .execution_directory(self.state.requests.erp.as_ref());
             let kinds = KindCacheStore::new(self.mysql, Some(self.redis), directory, &resolvers);
             if let Some(team) =
                 resolution::resolve_team(&kinds, self.user, &namespace, &name).await?
@@ -77,13 +78,13 @@ impl Commands<'_> {
 
     pub(super) async fn teams(&self, arg: &str) -> Result<String> {
         let erp = ErpContext {
-            erp: self.state.erp.as_ref(),
+            erp: self.state.requests.erp.as_ref(),
             redis: Some(self.redis),
         };
         let context = resolve_namespace_context(
             self.mysql,
             &erp,
-            &self.state.entity_resolvers,
+            &self.state.requests.entity_resolvers,
             self.user,
             "all",
             None,

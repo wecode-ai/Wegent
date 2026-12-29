@@ -21,6 +21,8 @@ use crate::task_creation::{
 use crate::task_store::{
     CreateSubtasksRequest, CreateTaskShellRequest, TaskStore, WorkspacePayload,
 };
+use brz_mysql::MysqlService;
+use std::sync::Arc;
 use wegent_task_store::projection::task_column;
 
 use super::continuation;
@@ -77,7 +79,8 @@ impl ChatSessionSetup {
     /// leaving the regular conversation history available for the model.
     pub(super) async fn memory_save_request(
         &self,
-        state: &crate::AppState,
+        mysql: &MysqlService,
+        task_store: &Arc<dyn TaskStore>,
         input: &str,
         user_id: i64,
         user_name: &str,
@@ -86,8 +89,8 @@ impl ChatSessionSetup {
         use super::memory_context;
         let is_group_chat = memory_context::is_group_chat(&self.task_json);
         let messages = memory_context::build_context_messages(
-            &state.mysql,
-            state.task_store.as_ref(),
+            mysql,
+            task_store.as_ref(),
             self.task_id,
             self.memory_history
                 .as_deref()

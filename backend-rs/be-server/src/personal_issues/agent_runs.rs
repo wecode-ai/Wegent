@@ -6,6 +6,13 @@ pub(super) mod binding;
 mod inbox;
 mod receipts;
 use super::*;
+use crate::config::AuthConfig;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::EntityResolvers;
+use crate::permissions::ResourceLookup;
+use crate::socketio_rpc::SocketIoRpc;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use receipts::{ReceiptQuery, receipt};
 
 use crate::{
@@ -106,9 +113,8 @@ struct Scope {
 }
 
 impl Scope {
-    async fn authority(&self, state: &AppState) -> Result<AgentOffer, FastApiError> {
-        state
-            .mysql
+    async fn authority(&self, mysql: &MysqlService) -> Result<AgentOffer, FastApiError> {
+        mysql
             .with_transaction(async |tx| self.authority_on(tx).await)
             .await
             .map_err(internal)?
@@ -167,14 +173,13 @@ pub(crate) fn check_issue_grant<'a>(
 }
 
 async fn device(
-    state: &AppState,
+    mysql: &MysqlService,
     actor: i32,
     body: &Run,
     offer: &AgentOffer,
 ) -> Result<(i64, RuntimeRouteIdentity), FastApiError> {
     let (owner, row) = if let Some(d) = offer.device {
-        let row: Option<DeviceKindRow> = state
-            .mysql
+        let row: Option<DeviceKindRow> = mysql
             .fetch_optional(
                 "SELECT id AS kinds_id,name AS kinds_name,json AS kinds_json FROM kinds
              WHERE id=? AND user_id=? AND kind='Device' AND is_active=TRUE",
@@ -188,7 +193,7 @@ async fn device(
         (
             owner,
             device_identity::resolve_owned_device_alias(
-                &state.mysql,
+                mysql,
                 owner,
                 body.device_id.as_deref().unwrap_or_default(),
             )
@@ -204,11 +209,12 @@ async fn device(
 }
 
 pub(crate) async fn a2a_instructions(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     team: i64,
     owner: i64,
 ) -> Result<String, FastApiError> {
-    Ok(definition(state, team, owner).await?.prompt)
+    Ok(definition(lookup, erp, team, owner).await?.prompt)
 }
 
 struct Definition {
@@ -228,12 +234,13 @@ struct Leader {
 }
 
 async fn definition(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     team: i64,
     device_owner: i64,
 ) -> Result<Definition, FastApiError> {
     // Resolve the Leader without importing the owner's Bot model or device policy.
-    let row: Option<Leader> = state.mysql.fetch_optional(
+    let row: Option<Leader> = lookup.mysql.fetch_optional(
         "SELECT t.user_id AS owner, b.json->'$.spec.shellRef' AS shell_ref,
                 g.name AS ghost_name, g.namespace AS ghost_namespace,
                 IF(b.json->>'$.spec.capability_mode'='follow_device',1,0) AS follow_device,
@@ -252,12 +259,12 @@ async fn definition(
     ).await.map_err(internal)?;
 
     let leader = row.ok_or_else(|| invalid("Agent definition unavailable"))?;
-    let resolvers = state.entity_resolvers.for_execution();
+    let resolvers = lookup.entity_resolvers.for_execution();
     let reference = &leader.shell_ref.0;
     let shell = shell::resolve_shell(
-        &state.mysql,
+        lookup.mysql,
         &resolvers,
-        state.redis.as_ref(),
+        lookup.redis,
         leader.owner,
         reference["name"].as_str().unwrap_or_default(),
         reference["namespace"].as_str().unwrap_or("default"),
@@ -275,11 +282,9 @@ async fn definition(
             )
         })?;
     let cache = crate::task_skills::kinds::KindCacheStore::new(
-        &state.mysql,
-        state.redis.as_ref(),
-        state
-            .entity_resolvers
-            .execution_directory(state.erp.as_ref()),
+        lookup.mysql,
+        lookup.redis,
+        lookup.entity_resolvers.execution_directory(erp.as_ref()),
         &resolvers,
     );
     let chain = ghost::load_ghost_chain(
@@ -339,53 +344,62 @@ struct Turn {
 }
 
 impl Turn {
-    async fn valid(&self, state: &AppState) -> bool {
-        let Ok(offer) = self.scope.authority(state).await else {
+    async fn valid(&self, mysql: &MysqlService) -> bool {
+        let Ok(offer) = self.scope.authority(mysql).await else {
             return false;
         };
         let Some(offer) = self.body.selected_offer(offer) else {
             return false;
         };
-        self.same_device(state, &offer).await
+        self.same_device(mysql, &offer).await
     }
 
-    async fn same_device(&self, state: &AppState, offer: &AgentOffer) -> bool {
-        device(state, self.scope.actor, &self.body, offer)
+    async fn same_device(&self, mysql: &MysqlService, offer: &AgentOffer) -> bool {
+        device(mysql, self.scope.actor, &self.body, offer)
             .await
             .is_ok_and(|(owner, route)| owner == self.owner && route == self.route)
     }
 
-    async fn payload(&self, state: &AppState, offer: &AgentOffer) -> Result<Value, FastApiError> {
+    async fn payload(
+        &self,
+        lookup: ResourceLookup<'_>,
+        auth_config: &AuthConfig,
+        erp: &Arc<dyn ErpProvider + Send + Sync>,
+        offer: &AgentOffer,
+    ) -> Result<Value, FastApiError> {
         let actor = self.scope.actor;
-        let user = state
+        let user = lookup
             .mysql
             .fetch_one(crate::user_reader::USER_BY_ID_QUERY, (actor,))
             .await
             .map_err(internal)?;
         let selection = self.body.selection(offer, actor)?;
-        let mut request = runtime_rpc::direct_execution_with_offer(
-            state,
-            &user,
-            &self.id,
-            &self.route.runtime_device_id,
-            &self.body.message,
-            Some(&selection),
-            None,
-            false,
-            offer,
-            Some(IssueModelRun {
-                issue: self.scope.issue.clone(),
-                team: self.scope.team,
-                actor,
-                run: self.id.clone(),
-                model_grant: offer.model.as_ref().map(|m| m.grant),
-                device_grant: offer.device.map(|d| d.grant),
-            }),
-            None,
+        let mut request = runtime_rpc::direct_execution(
+            lookup,
+            auth_config,
+            runtime_rpc::DirectExecution {
+                user: &user,
+                task_id: &self.id,
+                device_id: &self.route.runtime_device_id,
+                message: &self.body.message,
+                selection: Some(&selection),
+                device_manager_execution_id: None,
+                project_group_execution: false,
+                offer,
+                issue_run: Some(IssueModelRun {
+                    issue: self.scope.issue.clone(),
+                    team: self.scope.team,
+                    actor,
+                    run: self.id.clone(),
+                    model_grant: offer.model.as_ref().map(|m| m.grant),
+                    device_grant: offer.device.map(|d| d.grant),
+                }),
+                feedback_execution_id: None,
+            },
         )
         .await
         .map_err(|_| invalid("Cloud model unavailable"))?;
-        let definition = definition(state, self.scope.team, self.owner).await?;
+        let definition = definition(lookup, erp, self.scope.team, self.owner).await?;
         request["system_prompt"] = Value::String(definition.prompt);
         request["mcp_servers"] =
             Value::Array(mcp_servers::request_mcp_servers(&definition.capabilities));
@@ -413,17 +427,28 @@ impl Turn {
         Ok(payload)
     }
 
-    async fn save(&self, state: &AppState, status: &str, output: &str) -> Result<(), FastApiError> {
-        state
-            .mysql
+    async fn save(
+        &self,
+        mysql: &MysqlService,
+        status: &str,
+        output: &str,
+    ) -> Result<(), FastApiError> {
+        mysql
             .with_transaction(async |tx| inbox::save(tx, self, status, output).await)
             .await
             .map_err(internal)
     }
 
-    async fn cancel(&self, state: &AppState) {
+    async fn cancel(
+        &self,
+        mysql: &MysqlService,
+        redis: Option<&RedisService>,
+        socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    ) {
         let reply = runtime_rpc::call_on_route(
-            state,
+            mysql,
+            redis,
+            socketio_rpc,
             self.owner,
             &self.route,
             "runtime.tasks.cancel",
@@ -436,7 +461,13 @@ impl Turn {
         }
     }
 
-    async fn observe(self, state: Arc<AppState>, subscription: brz_redis::RedisSubscription) {
+    async fn observe(
+        self,
+        mysql: MysqlService,
+        redis: RedisService,
+        socketio_rpc: Option<Arc<SocketIoRpc>>,
+        subscription: brz_redis::RedisSubscription,
+    ) {
         let snapshot =
             wework::queued_snapshot(&self.id, chrono::Utc::now().timestamp(), "", None, &self.id);
         let response =
@@ -448,14 +479,14 @@ impl Turn {
         let result = loop {
             tokio::select! {
                 result = &mut response => break result.ok().and_then(Result::ok),
-                _ = checks.tick() => if !self.valid(&state).await { break None; }
+                _ = checks.tick() => if !self.valid(&mysql).await { break None; }
             }
         };
         if result.is_none() {
-            self.cancel(&state).await;
+            self.cancel(&mysql, Some(&redis), &socketio_rpc).await;
         }
         let (status, text) = match result.as_ref() {
-            Some(done) if done["status"] == "completed" && self.valid(&state).await => (
+            Some(done) if done["status"] == "completed" && self.valid(&mysql).await => (
                 "completed",
                 done["output"]
                     .as_array()
@@ -471,7 +502,7 @@ impl Turn {
             Some(done) if done["status"] == "cancelled" => ("cancelled", String::new()),
             _ => ("failed", String::new()),
         };
-        if self.save(&state, status, &text).await.is_err() {
+        if self.save(&mysql, status, &text).await.is_err() {
             tracing::error!("Unable to store Issue agent result");
         }
     }
@@ -496,8 +527,14 @@ fn receipt_index(actor: i32, team: i64, issue: &str) -> String {
     api_log = false
 )]
 #[tracing::instrument(skip_all, name = "collaboration.agent_run")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn start(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] entity_resolvers: &EntityResolvers,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(erp)] erp: &Arc<dyn ErpProvider + Send + Sync>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
     #[auth] user: SessionUser,
     issue_id: &str,
     team_id: i64,
@@ -514,14 +551,14 @@ async fn start(
     };
     let run_id = scope.run_id(body.request_id.as_deref())?;
     let offer = body
-        .selected_offer(scope.authority(state).await?)
+        .selected_offer(scope.authority(mysql).await?)
         .ok_or_else(|| {
             execution_error(
                 "agent_offer_changed",
                 "Agent resource authorization changed",
             )
         })?;
-    let (owner, route) = device(state, user.id, &body, &offer).await?;
+    let (owner, route) = device(mysql, user.id, &body, &offer).await?;
     let mut turn = Turn {
         context: None,
         scope,
@@ -532,20 +569,28 @@ async fn start(
         body,
     };
     turn.context = Context::new(&turn, &offer)?;
-    let mut payload = turn.payload(state, &offer).await?;
+    let mut payload = turn
+        .payload(
+            ResourceLookup {
+                mysql,
+                redis: redis.as_ref(),
+                entity_resolvers,
+            },
+            auth_config,
+            erp,
+            &offer,
+        )
+        .await?;
     let channel = wework::live_channel(owner, &turn.route.runtime_device_id, &turn.id);
-    let subscription = state
-        .redis
-        .as_ref()
-        .ok_or_else(FastApiError::internal)?
+    let redis = redis.as_ref().ok_or_else(FastApiError::internal)?;
+    let subscription = redis
         .subscribe(channel.as_str())
         .await
         .map_err(|_| FastApiError::internal())?;
-    if !turn.same_device(state, &offer).await {
+    if !turn.same_device(mysql, &offer).await {
         return Err(missing());
     }
-    match state
-        .mysql
+    match mysql
         .with_transaction(async |tx| inbox::reserve(tx, &mut turn).await)
         .await
         .map_err(internal)?
@@ -553,7 +598,7 @@ async fn start(
         Admission::Accepted => {}
         Admission::Replay => {
             return receipt(
-                state,
+                mysql,
                 user.id,
                 issue_id,
                 team_id,
@@ -580,7 +625,9 @@ async fn start(
         context.apply(&mut payload);
     }
     let response = runtime_rpc::call_on_route(
-        state,
+        mysql,
+        Some(redis),
+        socketio_rpc,
         owner,
         &turn.route,
         "runtime.tasks.create",
@@ -594,7 +641,7 @@ async fn start(
                 && reply["accepted"] != false
                 && (reply["success"] == true || reply["accepted"] == true) => {}
         Ok(reply) => {
-            turn.save(state, "failed", "").await?;
+            turn.save(mysql, "failed", "").await?;
             let code = reply["code"].as_str().unwrap_or("unknown");
             tracing::warn!(code, "Personal issue execution rejected");
             if code == "remote_control_disabled" {
@@ -607,8 +654,8 @@ async fn start(
         }
         Err(error) => {
             tracing::warn!(%error, "Personal issue dispatch failed");
-            turn.cancel(state).await;
-            turn.save(state, "failed", "").await?;
+            turn.cancel(mysql, Some(redis), socketio_rpc).await;
+            turn.save(mysql, "failed", "").await?;
             return Err(invalid("Device unavailable"));
         }
     }
@@ -616,7 +663,12 @@ async fn start(
     if let Some(address) = &turn.scope.instance {
         reply["instance_id"] = json!(address);
     }
-    tokio::spawn(turn.observe(state.clone(), subscription));
+    tokio::spawn(turn.observe(
+        mysql.clone(),
+        redis.clone(),
+        socketio_rpc.clone(),
+        subscription,
+    ));
     Ok(reply)
 }
 
@@ -625,19 +677,19 @@ async fn start(
     api_log = false
 )]
 async fn latest(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     issue_id: &str,
     team_id: i64,
     query: Query<ReceiptQuery>,
 ) -> Result<Value, FastApiError> {
     let key = receipt_index(user.id, team_id, issue_id);
-    let row:Option<(String,)> = state.mysql.fetch_optional(
+    let row:Option<(String,)> = mysql.fetch_optional(
         "SELECT task_id FROM loop_items WHERE id=? AND resource_type='agent_run_index' AND created_by_user_id=? AND assignee_team_id=? AND loop_item_id=?",
         (key.as_str(),user.id,team_id,issue_id)
     ).await.map_err(internal)?;
     match row {
-        Some((id,)) => receipt(state, user.id, issue_id, team_id, &id, query.0).await,
+        Some((id,)) => receipt(mysql, user.id, issue_id, team_id, &id, query.0).await,
         None => Ok(Value::Null),
     }
 }
@@ -647,27 +699,33 @@ async fn latest(
     api_log = false
 )]
 async fn read(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     issue_id: &str,
     team_id: i64,
     run_id: &str,
     query: Query<ReceiptQuery>,
 ) -> Result<Value, FastApiError> {
-    receipt(state, user.id, issue_id, team_id, run_id, query.0).await
+    receipt(mysql, user.id, issue_id, team_id, run_id, query.0).await
 }
 
 #[cfg(test)]
 pub(super) async fn verify_receipt_recovery(
-    state: &AppState,
+    state: &crate::AppState,
     issue: &str,
     user: fn(i32) -> SessionUser,
 ) {
     binding::tests::verify(state, issue, user).await;
     let current_run = async |actor, team| {
-        latest(state, user(actor), issue, team, Query(Default::default()))
-            .await
-            .unwrap()
+        latest(
+            &state.mysql,
+            user(actor),
+            issue,
+            team,
+            Query(Default::default()),
+        )
+        .await
+        .unwrap()
     };
     let submit = async |id: &str| {
         let scope = Scope {
@@ -704,9 +762,16 @@ pub(super) async fn verify_receipt_recovery(
     assert!(submit("second-turn").await);
     assert_eq!(current_run(7, 3101).await["run_id"], "second-turn");
     assert_eq!(
-        receipt(state, 7, issue, 3101, "first-turn", ReceiptQuery::default())
-            .await
-            .unwrap(),
+        receipt(
+            &state.mysql,
+            7,
+            issue,
+            3101,
+            "first-turn",
+            ReceiptQuery::default()
+        )
+        .await
+        .unwrap(),
         json!({"run_id":"first-turn","status":"completed","output":"done"})
     );
     inbox::verify(state, issue, user).await;

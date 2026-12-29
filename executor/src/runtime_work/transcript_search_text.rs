@@ -19,8 +19,13 @@ use super::{
 
 const STAND_IN_ACTIVITY: &str = "stand_in_activity";
 
-pub(super) fn is_stand_in_activity(value: &Value) -> bool {
+pub(super) fn is_host_activity_prompt(value: &Value) -> bool {
     value["source"]["source"] == STAND_IN_ACTIVITY
+        || value["clientUserMessageId"]
+            .as_str()
+            .or_else(|| value["client_user_message_id"].as_str())
+            .or_else(|| value["id"].as_str())
+            .is_some_and(|id| id.starts_with("runtime-retry-continuation-auth-"))
 }
 
 #[derive(Default)]
@@ -47,7 +52,7 @@ impl AsyncReplySearchProjection {
             }
             return None;
         }
-        if message["role"] != "user" || is_stand_in_activity(message) {
+        if message["role"] != "user" || is_host_activity_prompt(message) {
             return None;
         }
         let content =
@@ -344,7 +349,7 @@ pub(super) fn canonical_turn_search_regions_with_mode(
         ));
         // Hidden notifications still separate the surrounding assistant replies.
         start = index + 1;
-        if is_stand_in_activity(&item["message"]) {
+        if is_host_activity_prompt(&item["message"]) {
             continue;
         }
         if let Some(id) = item["id"].as_str() {
@@ -398,14 +403,12 @@ fn is_kept_outcome_block(block: &Value) -> bool {
         || (kind == Some("image_generation") && block["status"] == "done")
 }
 
-/// Match conversationOutcomePresentation.ts: keep assistant_text items and the first
-/// pre-reply text block as independent bubbles, dropping later commentary blocks.
+/// Match the independent top-level replies in conversationOutcomePresentation.ts.
 fn projected_outcome_segment_search_regions(
     items: &[Value],
     status: &str,
     error: Option<&str>,
 ) -> Vec<SearchRegion> {
-    let mut has_reply = false;
     let mut outcome_items = Vec::new();
     for item in items {
         if item["type"] == "assistant_text" {
@@ -416,7 +419,6 @@ fn projected_outcome_segment_search_regions(
             let mut source = MappedSource::new(id, content);
             remove_codex_ui_directives(&mut source);
             if !source.text().trim().is_empty() {
-                has_reply = true;
                 outcome_items.push(OutcomeItem::Text { id, source });
             }
             continue;
@@ -429,7 +431,10 @@ fn projected_outcome_segment_search_regions(
             outcome_items.push(OutcomeItem::Block);
             continue;
         }
-        if has_reply || block["type"] != "text" {
+        if block["type"] != "text"
+            || block["parentToolUseId"].is_string()
+            || block["parent_tool_use_id"].is_string()
+        {
             continue;
         }
         let Some(id) = item["id"].as_str() else {
@@ -437,7 +442,6 @@ fn projected_outcome_segment_search_regions(
         };
         let content = block["content"].as_str().unwrap_or_default();
         if !content.trim().is_empty() {
-            has_reply = true;
             outcome_items.push(OutcomeItem::Text {
                 id,
                 source: MappedSource::new(id, content),

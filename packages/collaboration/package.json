@@ -56,6 +56,7 @@
       "import": "./src/platform/index.ts"
     },
     "./styles.css": "./src/styles.css",
+    "./connector-auth": "./src/conversation/connectorAuth.ts",
     "./markdown": {
       "types": "./src/markdown/index.ts",
       "import": "./src/markdown/index.ts"
@@ -159,6 +160,14 @@
     "./conversation": {
       "types": "./src/conversation/index.ts",
       "import": "./src/conversation/index.ts"
+    },
+    "./conversation/avatar-theme-package": {
+      "types": "./src/conversation/avatars/themePackage.ts",
+      "import": "./src/conversation/avatars/themePackage.ts"
+    },
+    "./conversation/avatars": {
+      "types": "./src/conversation/avatars/SubagentAvatar.tsx",
+      "import": "./src/conversation/avatars/SubagentAvatar.tsx"
     },
     "./conversation/conversationDiagnostics": {
       "types": "./src/conversation/conversationDiagnostics.ts",

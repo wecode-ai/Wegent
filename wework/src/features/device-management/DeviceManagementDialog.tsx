@@ -1,88 +1,43 @@
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { IconButton } from '@wegent/collaboration/controls/IconButton'
 import { SegmentedControl } from '@wegent/collaboration/controls/SegmentedControl'
-import { SelectField } from '@wegent/collaboration/controls/SelectField'
+import { PluginDevicePicker } from './PluginDevicePicker'
+import { usePluginDeviceSelection } from './usePluginDeviceSelection'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { Cloud, Monitor, Server, X } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { X } from 'lucide-react'
+import { useState } from 'react'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getWorkbenchDeviceDisplayName } from '@/lib/workbench-device'
 import { projectEditingDeviceRevision } from '@/lib/project-editing-capabilities'
-import type { DeviceInfo } from '@/types/api'
 import { DeviceConnections } from './DeviceConnections'
 import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
 import { DeviceInventory } from './DeviceInventory'
-import { managementDirectory } from './deviceManagement'
 
 type Section = 'plugins' | 'auth' | 'skills'
 interface Props {
-  registration?: DeviceInfo
+  initialSection?: Section | 'sync'
   onClose(): void
 }
 
 export default function DeviceManagementDialog(props: Props) {
-  const { services, state } = useWorkbench()
+  const { state } = useWorkbench()
   const connection = useOptionalCloudConnection()
   return (
-    <ManagementSession
-      key={resolveWorkbenchOwnership(connection, state.user).key}
-      {...props}
-      devices={state.devices}
-      services={services}
-    />
+    <ManagementSession key={resolveWorkbenchOwnership(connection, state.user).key} {...props} />
   )
 }
 
-function ManagementSession({
-  registration,
-  onClose,
-  devices,
-  services,
-}: Props & Pick<ReturnType<typeof useWorkbench>, 'services'> & { devices: DeviceInfo[] }) {
+function ManagementSession({ initialSection = 'plugins', onClose }: Props) {
   const { t } = useTranslation('common')
-  const { refreshDevices } = useWorkbench()
-  const directory = useMemo(
-    () => managementDirectory(devices, registration),
-    [devices, registration]
-  )
-  const [target, setTarget] = useState(directory.initial)
-  const [section, setSection] = useState<Section>('plugins')
+  const { services, refreshDevices } = useWorkbench()
+  const { directory, target, device, access } = usePluginDeviceSelection()
+  const [section, setSection] = useState<Section | 'sync'>(initialSection)
   const [refresh, setRefresh] = useState<'idle' | 'loading' | 'error'>('idle')
-  const options = useMemo(
-    () =>
-      Array.from(directory.byId.values(), device => {
-        const kind = device.device_type
-        const Icon = kind === 'cloud' ? Cloud : kind === 'remote' ? Server : Monitor
-        const label = getWorkbenchDeviceDisplayName(
-          device,
-          device.device_id,
-          t('workbench.cloud_work_this_computer')
-        )
-        return {
-          value: device.device_id,
-          label,
-          description: device.device_id,
-          icon: <Icon aria-hidden className="size-4 shrink-0 text-text-secondary" />,
-        }
-      }),
-    [directory, t]
-  )
-  const access = target ? directory.access(target) : 'unavailable'
-  const device = target && directory.byId.get(target.device_id)
   const name =
     device &&
     getWorkbenchDeviceDisplayName(device, device.device_id, t('workbench.cloud_work_this_computer'))
-  const kind = device?.device_type
-  const kindLabel =
-    kind === 'cloud'
-      ? t('workbench.environment_cloud_device')
-      : kind === 'remote'
-        ? t('workbench.cloud_work_remote')
-        : kind === 'local'
-          ? t('workbench.cloud_work_this_computer')
-          : t('workbench.cloud_work_computer')
   const title = t('workbench.device_management_title')
   const close = t('common.close')
   const refreshDirectory = async () => {
@@ -121,25 +76,7 @@ function ManagementSession({
           </IconButton>
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <SelectField
-            className="min-w-0 max-w-full basis-full md:max-w-xs md:flex-1"
-            value={target?.device_id ?? ''}
-            options={options}
-            accessibleLabel={t('workbench.device_management_target')}
-            placeholder={t('workbench.device_management_target')}
-            triggerContent={
-              <span className="truncate">
-                {name || target?.name || t('workbench.device_management_target')}
-              </span>
-            }
-            testId="device-management-select"
-            onChange={id => setTarget(directory.byId.get(id))}
-          />
-          {device && (
-            <span className="text-sm text-text-secondary">
-              {kindLabel} · {t(`workbench.connection_status_${device.status}`)}
-            </span>
-          )}
+          <PluginDevicePicker inDialog />
         </div>
         {target && (
           <div
@@ -151,7 +88,7 @@ function ManagementSession({
         )}
         <SegmentedControl<Section>
           label={title}
-          value={section}
+          value={section === 'sync' ? 'plugins' : section}
           onChange={setSection}
           className="md:w-full"
           options={[

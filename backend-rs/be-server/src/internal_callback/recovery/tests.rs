@@ -62,7 +62,7 @@ async fn claimed_chat_recovery_delivers_cancel_instead_of_discarding_the_termina
     .await
     .unwrap();
 
-    recover_locked(&state, &redis, task_id, subtask_id)
+    recover_locked(state.dispatch_resources(), &redis, task_id, subtask_id)
         .await
         .unwrap();
     let message = tokio::time::timeout(Duration::from_secs(2), subscriber.next_message())
@@ -157,7 +157,7 @@ async fn unified_recovery_reserves_mixed_work_and_keeps_failed_native_delivery()
         .unwrap();
     let watchdog = OnceCell::new();
     assert!(
-        legacy_pipeline::recover_reserved(state, &watchdog, &device_job)
+        legacy_pipeline::recover_reserved(state.dispatch_resources(), &watchdog, &device_job)
             .await
             .is_err()
     );
@@ -190,7 +190,7 @@ async fn unified_recovery_reserves_mixed_work_and_keeps_failed_native_delivery()
         .try_into()
         .unwrap();
     assert_eq!(retry.member(), device);
-    legacy_pipeline::recover_reserved(state, &watchdog, &device_job)
+    legacy_pipeline::recover_reserved(state.dispatch_resources(), &watchdog, &device_job)
         .await
         .unwrap();
     assert!(retry.is_current(&redis).await.unwrap());

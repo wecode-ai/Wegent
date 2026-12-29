@@ -5,6 +5,7 @@ use super::*;
 use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Cell};
 
 async fn reads(internal: Value, visibility: Option<&'static str>) -> Vec<String> {
+    let rental = internal["is_rental"] == true;
     let fixture = MysqlRows::start_results(move |sql| {
         let (id, document) = if sql.contains("kinds.id = 12 ") {
             (12, json!({"_internal": internal}))
@@ -23,7 +24,22 @@ async fn reads(internal: Value, visibility: Option<&'static str>) -> Vec<String>
         (row.clone(), vec![row])
     })
     .await;
-    assert!(load_inputs(&fixture.mysql, 12, 56).await.unwrap().is_none());
+    let input: Execute =
+        serde_json::from_value(json!({"subscription_id":12,"execution_id":56})).unwrap();
+    let error = transaction_outcome::run(
+        &fixture.mysql,
+        async |tx| {
+            load_inputs(tx, &input).await?;
+            Ok(Completion::Commit(()))
+        },
+        || anyhow::anyhow!("transaction failed"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.is::<Permanent>(),
+        rental && visibility != Some("market")
+    );
     fixture.queries()
 }
 
@@ -31,7 +47,7 @@ async fn reads(internal: Value, visibility: Option<&'static str>) -> Vec<String>
 async fn only_rentals_read_the_market_source_before_execution() {
     let subscription = model::subscription_statement(true).replace('?', "12");
     let source = model::subscription_statement(true).replace('?', "34");
-    let execution = model::execution_status_read().replace('?', "56");
+    let execution = "SELECT status,task_id,version,prompt,trigger_type,inbox_message_id FROM background_executions WHERE id=? AND subscription_id=? AND user_id=? FOR UPDATE".to_owned();
     assert_eq!(
         reads(json!({}), None).await,
         [subscription.clone(), execution.clone()]

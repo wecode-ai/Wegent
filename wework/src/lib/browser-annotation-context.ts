@@ -3,7 +3,6 @@ import type {
   BrowserAnnotationScope,
   BrowserAnnotationState,
   BrowserAnnotationTargetSnapshot,
-  PageAnnotationDto,
 } from '@/types/browser-annotation'
 import type { CodeCommentContext } from '@/types/workspace-files'
 
@@ -28,62 +27,11 @@ export function hasBrowserAnnotationScope(
   )
 }
 
-export function browserContextsForTab(
-  contexts: CodeCommentContext[],
-  browserTabId: string
-): CodeCommentContext[] {
-  return contexts.filter(
-    context =>
-      isBrowserAnnotationContext(context) &&
-      context.browserAnnotation?.scope.browserTabId === browserTabId
-  )
-}
-
-export function browserSnapshotToContexts(
-  snapshot: BrowserAnnotationSnapshotInput,
-  title: string | null
-): CodeCommentContext[] {
-  return snapshot.annotations.map(annotation =>
-    browserAnnotationToContext(annotation, snapshot.scope, title)
-  )
-}
-
 export function browserAnnotationStateToContexts(
   state: BrowserAnnotationState & { scope: BrowserAnnotationScope },
   title: string | null
 ): CodeCommentContext[] {
   return state.comments.map(comment => browserCommentToContext(comment, state.scope, title))
-}
-
-interface BrowserAnnotationSnapshotInput {
-  scope: BrowserAnnotationScope
-  annotations: PageAnnotationDto[]
-}
-
-export function browserAnnotationToContext(
-  annotation: PageAnnotationDto,
-  scope: BrowserAnnotationScope,
-  title: string | null
-): CodeCommentContext {
-  const target = annotation.target
-  return {
-    id: annotation.id,
-    source: 'browser_annotation',
-    filePath: `browser:${scope.url}`,
-    fileName: title || browserTitle(scope.url),
-    startLine: annotation.number,
-    endLine: annotation.number,
-    selectedText: JSON.stringify(browserSelectedText(target, scope), null, 2),
-    comment: annotation.comment,
-    createdAt: annotation.createdAt,
-    updatedAt: annotation.updatedAt,
-    browserAnnotation: {
-      scope,
-      number: annotation.number,
-      target,
-    },
-    adjustments: annotation.adjustments.length > 0 ? annotation.adjustments : undefined,
-  }
 }
 
 function browserCommentToContext(
@@ -150,20 +98,6 @@ function targetFromComment(annotation: BrowserAnnotationComment): BrowserAnnotat
     text: anchor.kind === 'text' ? anchor.selectedText : '',
     isSimpleText: anchor.kind === 'text',
     rect: anchor.rect,
-  }
-}
-
-function browserSelectedText(
-  target: BrowserAnnotationTargetSnapshot,
-  scope: BrowserAnnotationScope
-): Record<string, unknown> {
-  return {
-    type: 'browser_annotation',
-    url: scope.url,
-    rect: target.rect,
-    inspectId: target.inspectId,
-    target,
-    matchConfidence: target.matchConfidence,
   }
 }
 

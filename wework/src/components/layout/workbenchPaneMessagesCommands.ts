@@ -1,4 +1,5 @@
 import { hasRuntimeGuidanceTarget } from '@wegent/chat-core/conversation-queue'
+import { CONNECTOR_AUTH_CONTINUATION_PREFIX } from '@wegent/collaboration/connector-auth'
 import { resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { formatOperationError } from '@/lib/operation-error'
 import { track } from '@/telemetry/client'
@@ -98,6 +99,7 @@ import type {
 import type { PaneCommandContext } from './workbenchPaneCommandContext'
 
 type ContinuationOptions = Pick<RuntimePaneQueuedMessage, 'displayContent' | 'attachments'> & {
+  connectorAuth?: boolean
   appendAcceptedMessage?: boolean
   guidanceCorrection?: RuntimePaneQueuedMessage['guidanceCorrection']
 }
@@ -407,9 +409,12 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     } = sessionOwner.commands
 
     if (!currentRuntimeTask) return false
-    const { appendAcceptedMessage, ...messageOptions } = options ?? {}
+    const { appendAcceptedMessage, connectorAuth, ...messageOptions } = options ?? {}
+    const prefix = connectorAuth
+      ? CONNECTOR_AUTH_CONTINUATION_PREFIX
+      : 'runtime-retry-continuation-'
     const message: RuntimePaneQueuedMessage = {
-      id: `runtime-retry-continuation-${crypto.randomUUID()}`,
+      id: `${prefix}${crypto.randomUUID()}`,
       content: input,
       ...messageOptions,
       ...(appendAcceptedMessage === false ? { appendAcceptedMessage: false } : {}),

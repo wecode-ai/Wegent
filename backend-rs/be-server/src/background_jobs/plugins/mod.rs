@@ -4,14 +4,13 @@
 //! Selectively mirror approved upstreams without changing the stored schema.
 
 mod publish;
-use crate::{
-    AppState,
-    background_jobs::{BackgroundJobRegistry, with_lock_watchdog},
-};
+use crate::background_jobs::{BackgroundJobRegistry, with_lock_watchdog};
 use anyhow::Result;
 use brz_mysql::FromMysqlRow;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 use wegent_plugin_package as package;
 use wegent_storage::plugin_package as storage;
 
@@ -29,16 +28,23 @@ pub struct Upstream {
 const COLUMNS: &str =
     "id,plugin_id,provider,marketplace_name,remote_plugin_id,upstream_url,sync_policy";
 
-pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState>) -> Result<()> {
+pub(super) fn register(
+    registry: &mut BackgroundJobRegistry,
+    mysql: MysqlService,
+    redis: Option<RedisService>,
+    background_jobs: super::BackgroundJobsClient,
+) -> Result<()> {
     registry.register(SYNC, move |context, _| {
-        let state = state.clone();
+        let mysql = mysql.clone();
+        let redis = redis.clone();
+        let background_jobs = background_jobs.clone();
         async move {
             Ok(with_lock_watchdog(
-                &state.background_jobs,
+                &background_jobs,
                 &context,
                 "wegent:lock:sync_plugin_upstreams",
                 Duration::from_secs(3600),
-                sync(&state, &context),
+                || sync(&mysql, redis.as_ref(), &context),
             )
             .await?
             .unwrap_or_else(|| json!({"synced":0,"skipped":1})))
@@ -47,9 +53,12 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState
     registry.max_failures(SYNC, 1)?;
     registry.fixed_rate(SYNC, Duration::from_secs(6 * 3600), false)
 }
-async fn sync(state: &Arc<AppState>, context: &brz_schedule::JobContext) -> Result<Value> {
-    let upstreams: Vec<Upstream> = state
-        .mysql
+async fn sync(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    context: &brz_schedule::JobContext,
+) -> Result<Value> {
+    let upstreams: Vec<Upstream> = mysql
         .fetch_all(
             format!("SELECT {COLUMNS} FROM plugin_upstreams WHERE sync_enabled=1"),
             (),
@@ -60,12 +69,11 @@ async fn sync(state: &Arc<AppState>, context: &brz_schedule::JobContext) -> Resu
         if context.cancellation.is_cancelled() {
             anyhow::bail!("Plugin upstream sync cancelled")
         }
-        if let Err(error) = sync_one(state, &upstream).await {
+        if let Err(error) = sync_one(mysql, redis, &upstream).await {
             // Persist only bounded, sanitized errors; request URLs and credentials
             // never enter failure logs or the user-visible sync error.
             let message = error.to_string().chars().take(1000).collect::<String>();
-            state
-                .mysql
+            mysql
                 .execute(
                     "UPDATE plugin_upstreams SET last_checked_at=NOW(),last_error=? WHERE id=?",
                     (message, upstream.id),
@@ -81,11 +89,15 @@ async fn sync(state: &Arc<AppState>, context: &brz_schedule::JobContext) -> Resu
     }
     Ok(json!({"synced":synced,"skipped":0}))
 }
-async fn sync_one(state: &Arc<AppState>, upstream: &Upstream) -> Result<()> {
+async fn sync_one(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    upstream: &Upstream,
+) -> Result<()> {
     let bytes =
         wegent_network_policy::public_download::get(&upstream.upstream_url, package::MAXIMUM, 5)
             .await?;
     let remote = upstream.remote_plugin_id.clone();
     let parsed = tokio::task::spawn_blocking(move || package::prepare(bytes, &remote)).await??;
-    publish::store(state, upstream, &parsed).await
+    publish::store(mysql, redis, upstream, &parsed).await
 }

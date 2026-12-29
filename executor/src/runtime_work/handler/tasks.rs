@@ -26,6 +26,7 @@ struct MessageSendContext {
     activity: bool,
     owner_message: Option<OwnerMessage>,
     from_event: bool,
+    manager_callback: Option<super::manager_event::Callback>,
     prepared: Option<PreparedQuestionReply>,
     portable_scope: Option<(String, String)>,
     stand_in_admission: Option<StandInSendAdmission>,
@@ -299,12 +300,12 @@ impl RuntimeWorkRpcHandler {
         let mut applied = false;
         let link = self
             .store
-            .update_task(&link.local_task_id, |current| {
-                if expected_title.is_some_and(|expected| current.title != expected) {
+            .update_task_title(&link.local_task_id, |current, updated_at| {
+                if expected_title.is_some_and(|expected| current.as_str() != expected) {
                     return;
                 }
-                current.title = title.clone();
-                current.updated_at = now_ms();
+                *current = title.clone();
+                *updated_at = now_ms();
                 applied = true;
             })
             .ok_or_else(|| {
@@ -1505,9 +1506,18 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
+        self.send_connection_event(payload, None).await
+    }
+
+    pub(super) async fn send_connection_event(
+        &self,
+        payload: Value,
+        manager_callback: Option<super::manager_event::Callback>,
+    ) -> Result<Value, AppIpcError> {
         self.send_message_with_task_gate(
             payload,
             MessageSendContext {
+                manager_callback,
                 from_event: true,
                 ..Default::default()
             },
@@ -2052,6 +2062,7 @@ impl RuntimeWorkRpcHandler {
             activity,
             owner_message,
             from_event,
+            manager_callback,
             prepared,
             portable_scope,
             stand_in_admission,
@@ -2195,11 +2206,14 @@ impl RuntimeWorkRpcHandler {
                 }
                 if self.is_busy_local_task(&local_task_id) {
                     let guided = self.send_guidance(payload.clone()).await?;
-                    if guided["code"] != "no_active_turn" {
+                    // A finished turn or one in a different conversation context
+                    // cannot take this answer. Let the scheduler admit its own turn.
+                    if !matches!(
+                        guided["code"].as_str(),
+                        Some("no_active_turn" | "conversation_context_mismatch")
+                    ) {
                         return Ok(MessageDispatch::Completed(guided));
                     }
-                    // Completion can race with delivery; the ordinary send
-                    // scheduler accepts the answer after native cleanup.
                 }
                 self.refresh_persisted_model_credentials(&mut payload)
                     .await?;
@@ -2247,9 +2261,8 @@ impl RuntimeWorkRpcHandler {
             })
         }) && self.is_active_local_task(&local_task_id)
             && !self.is_queued_local_task(&local_task_id);
-        let replacing_quota_wait = was_busy
-            && self
-                .turn_scheduler
+        let replacing_quota_wait = || {
+            self.turn_scheduler
                 .lock()
                 .expect("turn scheduler poisoned")
                 .queued_turns
@@ -2257,7 +2270,8 @@ impl RuntimeWorkRpcHandler {
                 .any(|turn| {
                     turn.local_task_id == local_task_id
                         && turn.request.extra.contains_key(quota_recovery::MARKER)
-                });
+                })
+        };
         let steer_stand_in = ordinary_input
             && !activity
             && payload["executionRequest"]["dingtalkInquiryFeedback"].is_null()
@@ -2310,7 +2324,7 @@ impl RuntimeWorkRpcHandler {
             && !queue_if_busy
             && !steer_stand_in
             && !completed_native_turn
-            && !replacing_quota_wait
+            && !replacing_quota_wait()
         {
             return Ok(MessageDispatch::Completed(json!({
                 "success": false,
@@ -2428,6 +2442,11 @@ impl RuntimeWorkRpcHandler {
             mark_runtime_model_switch(&mut request, link, &payload);
             restore_cloud_project_id(&mut request, &link.runtime_handle);
             restore_origin(&mut request, &link.runtime_handle);
+            super::group_model_turn::prepare_followup(link, &payload, &mut request);
+            request.extra.remove("manager_event_turn");
+            if let Some(callback) = manager_callback {
+                self.apply_manager_callback(link, callback, &mut request)?;
+            }
             request.extra.remove("standInHandoff");
             if handoff {
                 if let Some(report) = link
@@ -3170,6 +3189,7 @@ impl RuntimeWorkRpcHandler {
         mark_runtime_model_switch(&mut request, &existing_link, &payload);
         restore_cloud_project_id(&mut request, &existing_link.runtime_handle);
         restore_origin(&mut request, &existing_link.runtime_handle);
+        super::group_model_turn::prepare_followup(&existing_link, &payload, &mut request);
         self.refresh_identity_conversation_origin(&mut request, &existing_link)?;
         self.refresh_shared_conversation_request(&mut request)
             .await?;
@@ -3375,44 +3395,44 @@ impl RuntimeWorkRpcHandler {
         old_client_message_id: Option<&str>,
         reverted: CodexThreadRevertResult,
     ) -> Result<(), AppIpcError> {
-        let updated = self
-            .store
-            .update_task_without_snapshot(local_task_id, |link| {
-                prune_reverted_turn_handle(
-                    &mut link.runtime_handle,
-                    before_turn_id,
-                    old_client_message_id,
-                );
-                if !link.runtime_handle.is_object() {
-                    link.runtime_handle = json!({});
-                }
-                if let Some(handle) = link.runtime_handle.as_object_mut() {
-                    handle.remove("cloudTranscript");
-                    match reverted.thread_path.as_deref() {
-                        Some(path) => {
-                            handle.insert("threadPath".to_owned(), json!(path));
+        let updated =
+            self.store
+                .update_task_without_snapshot_presentations(local_task_id, |link| {
+                    prune_reverted_turn_handle(
+                        &mut link.runtime_handle,
+                        before_turn_id,
+                        old_client_message_id,
+                    );
+                    if !link.runtime_handle.is_object() {
+                        link.runtime_handle = json!({});
+                    }
+                    if let Some(handle) = link.runtime_handle.as_object_mut() {
+                        handle.remove("cloudTranscript");
+                        match reverted.thread_path.as_deref() {
+                            Some(path) => {
+                                handle.insert("threadPath".to_owned(), json!(path));
+                            }
+                            None => {
+                                handle.remove("threadPath");
+                            }
                         }
-                        None => {
-                            handle.remove("threadPath");
+                        match reverted.previous_turn_id.as_deref() {
+                            Some(turn_id) => {
+                                handle.insert("lastTurnId".to_owned(), json!(turn_id));
+                            }
+                            None => {
+                                handle.remove("lastTurnId");
+                            }
                         }
                     }
-                    match reverted.previous_turn_id.as_deref() {
-                        Some(turn_id) => {
-                            handle.insert("lastTurnId".to_owned(), json!(turn_id));
-                        }
-                        None => {
-                            handle.remove("lastTurnId");
-                        }
+                    clear_transcript_snapshot_messages(&mut link.runtime_handle);
+                    clear_completed_transcript_messages(&mut link.runtime_handle);
+                    if let Some(state) = link.execution_state.as_mut() {
+                        state.latest_turn_id = reverted.previous_turn_id.clone();
+                        state.turn_id = None;
+                        state.request_turn_id = None;
                     }
-                }
-                clear_transcript_snapshot_messages(&mut link.runtime_handle);
-                clear_completed_transcript_messages(&mut link.runtime_handle);
-                if let Some(state) = link.execution_state.as_mut() {
-                    state.latest_turn_id = reverted.previous_turn_id.clone();
-                    state.turn_id = None;
-                    state.request_turn_id = None;
-                }
-            });
+                });
         if updated.is_none() {
             return Err(AppIpcError::new(
                 "task_not_found",
@@ -3530,12 +3550,8 @@ impl RuntimeWorkRpcHandler {
         if let Some(display) = presentation.as_mut() {
             display["guidance"] = json!(true);
             display["ensureVisible"] = json!(false);
-            self.store.update_task_without_snapshot(task, |link| {
-                append_runtime_handle_user_message_presentation(
-                    &mut link.runtime_handle,
-                    display.clone(),
-                );
-            });
+            self.store
+                .upsert_user_message_presentation(task, display.clone(), |_| {});
         }
         let mut result = self
             .deliver_guidance(guidance, None, owner_input, true, Some(input))
@@ -3543,13 +3559,14 @@ impl RuntimeWorkRpcHandler {
         match result["code"].as_str() {
             Some("no_active_turn" | "user_input_pending" | "conversation_context_mismatch") => {
                 if presentation.is_some() {
-                    self.store.update_task_without_snapshot(task, |link| {
-                        if let Some(messages) =
-                            link.runtime_handle["userMessagePresentations"].as_array_mut()
-                        {
-                            messages.retain(|message| message["clientUserMessageId"] != id);
-                        }
-                    });
+                    self.store
+                        .update_task_without_snapshot_presentations(task, |link| {
+                            if let Some(messages) =
+                                link.runtime_handle["userMessagePresentations"].as_array_mut()
+                            {
+                                messages.retain(|message| message["clientUserMessageId"] != id);
+                            }
+                        });
                 }
                 if let Some(command) = command {
                     self.persist_guidance_command(&command.key(), None).await?;
@@ -3559,13 +3576,12 @@ impl RuntimeWorkRpcHandler {
             _ if result["accepted"] == true => {
                 if let Some(mut presentation) = presentation {
                     presentation["turnId"] = result["turnId"].clone();
-                    self.store.update_task_without_snapshot(task, |link| {
-                        retain_stand_in_guidance_source(link, &result["turnId"], &presentation);
-                        append_runtime_handle_user_message_presentation(
-                            &mut link.runtime_handle,
-                            presentation,
-                        );
-                    });
+                    let source_display = presentation.clone();
+                    let turn_id = result["turnId"].clone();
+                    self.store
+                        .upsert_user_message_presentation(task, presentation, |link| {
+                            retain_stand_in_guidance_source(link, &turn_id, &source_display);
+                        });
                     emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
                 }
                 if let Some(command) = command {
@@ -3943,12 +3959,8 @@ impl RuntimeWorkRpcHandler {
             presentation["restoreContent"] = json!(true);
             presentation["guidance"] = json!(true);
             presentation["runtimeGuidance"] = json!(true);
-            self.store.update_task_without_snapshot(task_id, |link| {
-                append_runtime_handle_user_message_presentation(
-                    &mut link.runtime_handle,
-                    presentation,
-                );
-            });
+            self.store
+                .upsert_user_message_presentation(task_id, presentation, |_| {});
         }
     }
 
@@ -4021,8 +4033,19 @@ impl RuntimeWorkRpcHandler {
         let action_client = client.clone();
         client
             .run_owned_thread_action(thread_id.clone(), async move {
+                let credentials = handler
+                    .action_credentials(&link, &payload, &mut request, false)
+                    .await
+                    .map_err(|error| AppIpcError::new("model_route_failed", error))?;
                 handler
-                    .compact_codex_task(&action_client, &link, &local_task_id, &thread_id, request)
+                    .compact_codex_task(
+                        &action_client,
+                        &link,
+                        &local_task_id,
+                        &thread_id,
+                        request,
+                        credentials,
+                    )
                     .await
             })
             .await
@@ -4035,17 +4058,9 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
         local_task_id: &str,
         thread_id: &str,
-        mut request: ExecutionRequest,
+        request: ExecutionRequest,
+        gateway_credentials: Option<crate::server::local_model_proxy::GatewayCredentials>,
     ) -> Result<Value, AppIpcError> {
-        let gateway_credentials = crate::agents::model_gateway::credentials(
-            &self.backend_connection,
-            &mut request,
-            link.gateway_binding.as_ref(),
-            false,
-        )
-        .await
-        .map_err(|error| AppIpcError::new("model_route_failed", error))?
-        .map(|(credentials, _)| credentials);
         self.register_thread_event_route(
             thread_id,
             link.local_task_id.clone(),
@@ -4691,7 +4706,7 @@ impl RuntimeWorkRpcHandler {
         payload: &Value,
     ) {
         let presentation = user_message_presentation(payload);
-        let updated = self.store.update_task(local_task_id, |link| {
+        let apply_send_metadata = |link: &mut RuntimeTaskLink| {
             if link.thread_id.as_deref() != Some(thread_id) {
                 clear_completed_transcript_messages(&mut link.runtime_handle);
                 clear_transcript_snapshot_messages(&mut link.runtime_handle);
@@ -4704,14 +4719,6 @@ impl RuntimeWorkRpcHandler {
             if !preserve_identity_thread {
                 link.thread_id = (!thread_id.is_empty()).then(|| thread_id.to_owned());
             }
-            clear_runtime_handle_messages(link);
-            if let Some(presentation) = presentation.clone() {
-                append_runtime_handle_user_message_presentation(
-                    &mut link.runtime_handle,
-                    presentation,
-                );
-            }
-            apply_guidance_correction_presentation(&mut link.runtime_handle, payload);
             link.workspace_path = workspace_path.to_owned();
             link.ephemeral = link.ephemeral || request.ephemeral;
             if request.runtime_project_key.is_some() {
@@ -4733,8 +4740,30 @@ impl RuntimeWorkRpcHandler {
             if !super::automatic_turns::is_automatic_input(request) {
                 link.interaction_status = None;
             }
-        });
-        if updated.is_some() {
+        };
+        let updated = if guidance_correction(payload).is_none() {
+            self.store
+                .record_task_send(local_task_id, presentation.clone(), |link| {
+                    apply_send_metadata(link);
+                    !link.has_platform_history()
+                })
+                .is_some()
+        } else {
+            self.store
+                .update_task_without_snapshot_with_transcript(local_task_id, |link| {
+                    apply_send_metadata(link);
+                    clear_runtime_handle_messages(link);
+                    if let Some(presentation) = presentation.clone() {
+                        append_runtime_handle_user_message_presentation(
+                            &mut link.runtime_handle,
+                            presentation,
+                        );
+                    }
+                    apply_guidance_correction_presentation(&mut link.runtime_handle, payload);
+                })
+                .is_some()
+        };
+        if updated {
             return;
         }
 

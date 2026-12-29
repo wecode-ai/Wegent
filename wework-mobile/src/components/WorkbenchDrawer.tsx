@@ -1,146 +1,178 @@
 import { useIsFocused } from '@react-navigation/native'
 import {
-  memo,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentProps,
   type ReactNode,
 } from 'react'
-import {
-  Animated,
-  BackHandler,
-  Keyboard,
-  Platform,
-  Pressable,
-  StyleSheet,
-  useWindowDimensions,
-  View,
-} from 'react-native'
+import { Animated, Keyboard, StyleSheet, useWindowDimensions, View } from 'react-native'
+import { onlineDevicesFirst, selectedOnlineDeviceId } from '@/domain/deviceOrdering'
+import { sidebarDrawerWidth } from '@/domain/drawerLayout'
 import { leftEdgeSwipe } from './leftEdgeSwipe'
 import { WorkbenchSidebar } from './WorkbenchSidebar'
 import { DrawerContext } from './workspaceContext'
 
-type Props = Omit<ComponentProps<typeof WorkbenchSidebar>, 'onDismiss'> & {
+type Props = Omit<
+  ComponentProps<typeof WorkbenchSidebar>,
+  | 'visible'
+  | 'dragging'
+  | 'progress'
+  | 'releaseVelocityRef'
+  | 'onDismiss'
+  | 'onClosed'
+  | 'onRefreshDevices'
+  | 'refreshingDevices'
+> & {
   accountScope: string
   children: ReactNode
+  onRefreshDevices?: () => Promise<unknown>
 }
 
 type Phase = 'closed' | 'dragging' | 'open' | 'closing'
 
-// A native Modal would take the touch away from the screen during the drag.
-// Keep one overlay above both tab bars and attach its responder only to root pages.
-export function WorkbenchDrawer({ children, accountScope, ...sidebar }: Props) {
+// Keep one gesture and spring above both workspaces. The native screens below
+// attach the shared responder only when they own the left edge.
+export function WorkbenchDrawer({
+  children,
+  accountScope,
+  devices,
+  selectedDeviceId = null,
+  allDevicesSelected,
+  onRefreshDevices,
+  ...sidebar
+}: Props) {
   const focused = useIsFocused()
   const { width } = useWindowDimensions()
-  const panelWidth = Math.min(width * 0.78, 360)
+  const panelWidth = sidebarDrawerWidth(width)
   const [progress] = useState(() => new Animated.Value(0))
+  const releaseVelocity = useRef(0)
+  const dragging = useRef(false)
   const [phase, setPhase] = useState<Phase>('closed')
-  const close = useCallback(() => setPhase('closing'), [])
-  const drawer = useMemo(() => {
-    const open = () => {
-      Keyboard.dismiss()
-      setPhase('open')
-    }
-    const panHandlers = leftEdgeSwipe({
-      width,
-      begin: () => setPhase('dragging'),
-      move: distance => progress.setValue(Math.min(1, distance / panelWidth)),
-      finish: completed => (completed ? open() : close()),
-    })
-    return { open, panHandlers }
-  }, [width, panelWidth, progress, close])
-
+  const close = useCallback(() => setPhase(old => (old === 'closed' ? old : 'closing')), [])
+  const closed = useCallback(() => setPhase('closed'), [])
+  const open = useCallback(() => {
+    Keyboard.dismiss()
+    setPhase('open')
+  }, [])
+  const panHandlers = useMemo(
+    () =>
+      leftEdgeSwipe({
+        width,
+        begin: () => {
+          dragging.current = true
+          progress.stopAnimation()
+          setPhase('dragging')
+        },
+        move: distance => {
+          if (dragging.current) progress.setValue(Math.min(1, distance / panelWidth))
+        },
+        finish: (completed, velocity) => {
+          if (!dragging.current) return
+          dragging.current = false
+          releaseVelocity.current = completed
+            ? Math.max(0, velocity) * 2.5
+            : Math.min(0, velocity) * 2
+          if (completed) open()
+          else close()
+        },
+      }),
+    [width, panelWidth, progress, open, close]
+  )
+  const translateX = useMemo(
+    () =>
+      progress.interpolate({ inputRange: [0, 1], outputRange: [0, Math.round(panelWidth * 0.28)] }),
+    [progress, panelWidth]
+  )
   useLayoutEffect(() => {
     progress.setValue(0)
+    dragging.current = false
+    releaseVelocity.current = 0
     setPhase('closed')
   }, [accountScope, focused, progress])
 
+  const [showAllDevices, setShowAllDevices] = useState(false)
+  const [refreshingDevices, setRefreshingDevices] = useState(false)
+  const pending = useRef<object | null>(null)
   useLayoutEffect(() => {
-    if (!focused || (phase !== 'open' && phase !== 'closing')) return
-    const animation = Animated.spring(progress, {
-      toValue: phase === 'open' ? 1 : 0,
-      overshootClamping: true,
-      speed: 26,
-      useNativeDriver: true,
-    })
-    animation.start(({ finished }) => {
-      if (finished && phase === 'closing') setPhase('closed')
-    })
-    return () => animation.stop()
-  }, [focused, phase, progress])
-
-  useEffect(() => {
-    if (phase !== 'open' || Platform.OS !== 'android') return
-    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      close()
-      return true
-    })
-    return () => subscription.remove()
-  }, [phase, close])
+    pending.current = null
+    setRefreshingDevices(false)
+    setShowAllDevices(false)
+  }, [accountScope])
+  const refresh = useCallback(async () => {
+    if (!onRefreshDevices || pending.current) return
+    const request = {}
+    pending.current = request
+    setRefreshingDevices(true)
+    try {
+      await onRefreshDevices()
+    } catch {
+      // Discovery records its own source-specific retry in the sidebar.
+    } finally {
+      if (pending.current === request) {
+        pending.current = null
+        setRefreshingDevices(false)
+      }
+    }
+  }, [onRefreshDevices])
+  const drawer = useMemo(
+    () => ({
+      open,
+      panHandlers,
+      showAllDevices,
+      toggleOfflineDevices: () => setShowAllDevices(current => !current),
+      refreshingDevices,
+      refreshDevices: onRefreshDevices && refresh,
+    }),
+    [open, panHandlers, showAllDevices, refreshingDevices, onRefreshDevices, refresh]
+  )
+  const displayed = useMemo(
+    () =>
+      devices &&
+      (showAllDevices
+        ? onlineDevicesFirst(devices)
+        : devices.filter(device => device.status !== 'offline')),
+    [devices, showAllDevices]
+  )
+  const selected = useMemo(
+    () =>
+      !devices || allDevicesSelected ? null : selectedOnlineDeviceId(devices, selectedDeviceId),
+    [devices, selectedDeviceId, allDevicesSelected]
+  )
 
   const visible = focused && phase !== 'closed'
   return (
     <DrawerContext.Provider value={drawer}>
       <View style={styles.page}>
-        <View
-          style={styles.page}
+        <Animated.View
+          style={[styles.page, { transform: [{ translateX }] }]}
           accessibilityElementsHidden={visible}
           importantForAccessibility={visible ? 'no-hide-descendants' : 'auto'}
         >
           {children}
-        </View>
-        {visible && (
-          <View
-            accessibilityViewIsModal
-            onAccessibilityEscape={close}
-            pointerEvents={phase === 'open' ? 'auto' : 'box-only'}
-            style={StyleSheet.absoluteFill}
-          >
-            <DrawerLayer
-              {...sidebar}
-              onDismiss={close}
-              progress={progress}
-              panelWidth={panelWidth}
-            />
-          </View>
+        </Animated.View>
+        {focused && (
+          <WorkbenchSidebar
+            key={accountScope}
+            {...sidebar}
+            devices={displayed}
+            selectedDeviceId={selected}
+            allDevicesSelected={allDevicesSelected}
+            refreshingDevices={refreshingDevices}
+            onRefreshDevices={drawer.refreshDevices}
+            onDismiss={close}
+            onClosed={closed}
+            visible={phase === 'open'}
+            dragging={phase === 'dragging'}
+            progress={progress}
+            releaseVelocityRef={releaseVelocity}
+          />
         )}
       </View>
     </DrawerContext.Provider>
   )
 }
 
-// Keep the native animation nodes and account menu mounted across drag and release.
-const DrawerLayer = memo(function DrawerLayer({
-  progress,
-  panelWidth,
-  ...sidebar
-}: ComponentProps<typeof WorkbenchSidebar> & { progress: Animated.Value; panelWidth: number }) {
-  const translateX = useMemo(
-    () => progress.interpolate({ inputRange: [0, 1], outputRange: [-panelWidth, 0] }),
-    [progress, panelWidth]
-  )
-  return (
-    <>
-      <Animated.View style={[StyleSheet.absoluteFill, { opacity: progress }]}>
-        <Pressable
-          accessibilityLabel="关闭侧边栏"
-          accessibilityRole="button"
-          onPress={sidebar.onDismiss}
-          style={styles.dismiss}
-          testID="workbench-sidebar-dismiss"
-        />
-      </Animated.View>
-      <Animated.View style={{ width: panelWidth, flex: 1, transform: [{ translateX }] }}>
-        <WorkbenchSidebar {...sidebar} />
-      </Animated.View>
-    </>
-  )
-})
-
-const styles = StyleSheet.create({
-  page: { flex: 1 },
-  dismiss: { flex: 1, backgroundColor: 'rgba(0,0,0,0.12)' },
-})
+const styles = StyleSheet.create({ page: { flex: 1 } })

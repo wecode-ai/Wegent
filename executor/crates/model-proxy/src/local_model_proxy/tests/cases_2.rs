@@ -137,19 +137,10 @@ async fn ignores_transport_error_after_native_terminal_event() {
 fn registration_is_stable_and_updates_upstream_for_a_task() {
     let initial = LocalModelProxyUpstream {
         base_url: "https://luna.example.com".to_owned(),
-        request_url: None,
-        api_format: "openai-responses".to_owned(),
-        convert_custom_tools: false,
-        native_tool_search: false,
-        native_namespace_tools: false,
         api_key: "luna-secret".to_owned(),
-        default_headers: Vec::new(),
-        proxy_url: None,
         model_id: Some("gpt-5.6-luna".to_owned()),
         routing_model_id: Some("wework-gpt-5.6-luna".to_owned()),
-        codex_request_mode: Default::default(),
-        max_output_tokens: None,
-        model_context_window: None,
+        ..test_upstream()
     };
     let token = register("stable-task-route", initial);
     let original_history = registry()
@@ -163,18 +154,11 @@ fn registration_is_stable_and_updates_upstream_for_a_task() {
     let updated = LocalModelProxyUpstream {
         base_url: "https://sol.example.com".to_owned(),
         request_url: Some("https://sol.example.com/v1/responses".to_owned()),
-        api_format: "openai-responses".to_owned(),
-        convert_custom_tools: false,
-        native_tool_search: false,
-        native_namespace_tools: false,
         api_key: "sol-secret".to_owned(),
         default_headers: vec![("x-route".to_owned(), "sol".to_owned())],
-        proxy_url: None,
         model_id: Some("gpt-5.6-sol".to_owned()),
         routing_model_id: Some("gpt-5.6-sol".to_owned()),
-        codex_request_mode: Default::default(),
-        max_output_tokens: None,
-        model_context_window: None,
+        ..test_upstream()
     };
     let repeated_token = register("stable-task-route", updated.clone());
 
@@ -204,7 +188,10 @@ fn registration_is_stable_and_updates_upstream_for_a_task() {
             .get_mut(&token)
             .expect("idle registration retained");
         assert_eq!(entry.active_references, 0);
-        entry.last_used = Instant::now() - REGISTRY_IDLE_TTL - Duration::from_secs(1);
+        entries.release(
+            &token,
+            Instant::now() - REGISTRY_IDLE_TTL - Duration::from_secs(1),
+        );
         prune_registry(&mut entries);
         assert!(!entries.routes.contains_key(&token));
     }
@@ -218,19 +205,10 @@ fn registration_is_stable_and_updates_upstream_for_a_task() {
 fn task_routes_use_distinct_stable_tokens() {
     let upstream = LocalModelProxyUpstream {
         base_url: "https://example.com".to_owned(),
-        request_url: None,
-        api_format: "openai-responses".to_owned(),
-        convert_custom_tools: false,
-        native_tool_search: false,
-        native_namespace_tools: false,
         api_key: "secret".to_owned(),
-        default_headers: Vec::new(),
-        proxy_url: None,
         model_id: Some("gpt-5.6-sol".to_owned()),
         routing_model_id: Some("gpt-5.6-sol".to_owned()),
-        codex_request_mode: Default::default(),
-        max_output_tokens: None,
-        model_context_window: None,
+        ..test_upstream()
     };
     let task_a = register("stable-random-token-task-a", upstream.clone());
     let repeated_task_a = register("stable-random-token-task-a", upstream.clone());
@@ -262,19 +240,10 @@ fn model_switch_cleanup_is_consumed_once_per_routed_model_change() {
         "model-switch-consumed-once",
         LocalModelProxyUpstream {
             base_url: "https://luna.example.com".to_owned(),
-            request_url: None,
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "luna-secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
             model_id: Some("gpt-5.6-luna".to_owned()),
             routing_model_id: Some("wework-gpt-5.6-luna".to_owned()),
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     {
@@ -300,19 +269,10 @@ fn model_switch_cleanup_is_consumed_once_per_routed_model_change() {
         "model-switch-consumed-once",
         LocalModelProxyUpstream {
             base_url: "https://sol.example.com".to_owned(),
-            request_url: None,
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "sol-secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
             model_id: Some("gpt-5.6-sol".to_owned()),
             routing_model_id: Some("gpt-5.6-sol".to_owned()),
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     assert_eq!(repeated_token, token);
@@ -347,19 +307,10 @@ fn model_switch_cleanup_is_consumed_once_per_routed_model_change() {
 fn task_route_detects_but_does_not_select_by_a_stale_requested_model() {
     let upstream = LocalModelProxyUpstream {
         base_url: "https://example.com".to_owned(),
-        request_url: None,
-        api_format: "openai-responses".to_owned(),
-        convert_custom_tools: false,
-        native_tool_search: false,
-        native_namespace_tools: false,
         api_key: "secret".to_owned(),
-        default_headers: Vec::new(),
-        proxy_url: None,
         model_id: Some("upstream-sol".to_owned()),
         routing_model_id: Some("gpt-5.6-sol".to_owned()),
-        codex_request_mode: Default::default(),
-        max_output_tokens: None,
-        model_context_window: None,
+        ..test_upstream()
     };
 
     assert_eq!(
@@ -374,19 +325,9 @@ fn task_route_only_accepts_bound_threads_and_their_children() {
         "thread-bound-task-route",
         LocalModelProxyUpstream {
             base_url: "https://example.com".to_owned(),
-            request_url: None,
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
             routing_model_id: Some("gpt-5.6-sol".to_owned()),
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     bind_thread(&token, "thread-bound-root").expect("root thread should bind");
@@ -424,19 +365,10 @@ fn fork_thread_route_is_reused_by_subsequent_sends() {
         "temporary-fork-task-route",
         LocalModelProxyUpstream {
             base_url: "https://example.com".to_owned(),
-            request_url: None,
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
             model_id: Some("upstream-model".to_owned()),
             routing_model_id: Some("routing-model".to_owned()),
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     bind_fork_thread(&token, "forked-thread").expect("forked thread should bind");
@@ -469,19 +401,9 @@ fn generic_route_resolves_the_task_from_the_bound_codex_thread() {
         "generic-bound-thread-task-route",
         LocalModelProxyUpstream {
             base_url: "https://example.com".to_owned(),
-            request_url: None,
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
             routing_model_id: Some("gpt-5.6-luna".to_owned()),
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     bind_thread(&token, "generic-bound-thread-root").expect("root thread should bind");
@@ -513,19 +435,9 @@ fn token_route_recovers_a_stale_persisted_token_from_the_bound_thread() {
         "stale-token-recovery-task-route",
         LocalModelProxyUpstream {
             base_url: "https://example.com".to_owned(),
-            request_url: None,
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
             routing_model_id: Some("gpt-5.6-luna".to_owned()),
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     bind_thread(&token, "stale-token-thread").expect("root thread should bind");
@@ -566,19 +478,9 @@ fn generic_route_rejects_unbound_threads_and_uses_the_latest_binding() {
 
     let upstream = LocalModelProxyUpstream {
         base_url: "https://example.com".to_owned(),
-        request_url: None,
-        api_format: "openai-responses".to_owned(),
-        convert_custom_tools: false,
-        native_tool_search: false,
-        native_namespace_tools: false,
         api_key: "secret".to_owned(),
-        default_headers: Vec::new(),
-        proxy_url: None,
-        model_id: None,
         routing_model_id: Some("gpt-5.6-luna".to_owned()),
-        codex_request_mode: Default::default(),
-        max_output_tokens: None,
-        model_context_window: None,
+        ..test_upstream()
     };
     let first = register("generic-ambiguous-thread-task-a", upstream.clone());
     let second = register("generic-ambiguous-thread-task-b", upstream);
@@ -614,19 +516,9 @@ fn task_route_rejects_missing_thread_metadata_after_binding() {
         "missing-thread-metadata-task-route",
         LocalModelProxyUpstream {
             base_url: "https://example.com".to_owned(),
-            request_url: None,
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
             routing_model_id: Some("gpt-5.6-sol".to_owned()),
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     bind_thread(&token, "missing-metadata-thread-root").expect("root thread should bind");
@@ -675,17 +567,8 @@ async fn preserves_non_success_status_and_body() {
             base_url: format!("http://{address}"),
             request_url: Some(format!("http://{address}/chat/completions")),
             api_format: "openai-chat-completions".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
-            routing_model_id: None,
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     let mut headers = HeaderMap::new();
@@ -744,19 +627,9 @@ async fn harness_route_keeps_tool_calls_adjacent_to_their_outputs() {
         "harness-tool-order-test",
         LocalModelProxyUpstream {
             base_url: format!("http://{address}"),
-            request_url: None,
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "upstream-secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
             model_id: Some("deepseek-v4-flash".to_owned()),
-            routing_model_id: None,
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     let request = json!({
@@ -837,17 +710,9 @@ async fn harness_route_strips_long_context_suffix_and_normalizes_overflow() {
             base_url: format!("http://{address}"),
             request_url: Some(format!("http://{address}/v1/messages")),
             api_format: "anthropic-messages".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "upstream-secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
-            routing_model_id: None,
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
             model_context_window: Some(1_000_000),
+            ..test_upstream()
         },
     );
     let request = json!({
@@ -886,19 +751,10 @@ async fn harness_route_strips_long_context_suffix_and_normalizes_overflow() {
 fn prediction_thread_keeps_inherited_route_and_parent_scope() {
     let upstream = LocalModelProxyUpstream {
         base_url: "https://example.com".to_owned(),
-        request_url: None,
-        api_format: "openai-responses".to_owned(),
-        convert_custom_tools: false,
-        native_tool_search: false,
-        native_namespace_tools: false,
         api_key: "secret".to_owned(),
-        default_headers: Vec::new(),
-        proxy_url: None,
         model_id: Some("upstream-model".to_owned()),
         routing_model_id: Some("routing-model".to_owned()),
-        codex_request_mode: Default::default(),
-        max_output_tokens: None,
-        model_context_window: None,
+        ..test_upstream()
     };
     for restored in [false, true] {
         let scope = format!("prediction-parent-{restored}");

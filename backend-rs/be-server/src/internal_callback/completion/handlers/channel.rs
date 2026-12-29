@@ -18,11 +18,12 @@ pub(crate) async fn handle_channel_task_completed<M: Mysql, R: Redis>(
     ctx: &Completion<'_, M, R>,
     event: &TaskCompletedEvent<'_>,
 ) {
-    if let Some(app) = ctx.app {
+    if let Some(hooks) = ctx.hooks {
+        let mysql = &hooks.mutations.views.mysql;
         let delivery = channel::RuntimeChannelDelivery {
             redis: ctx.redis,
-            telegram: &dingtalk_card::ChannelCredentials(&app.mysql),
-            card: &dingtalk_card::from_process(&app.mysql),
+            telegram: &dingtalk_card::ChannelCredentials(mysql),
+            card: &dingtalk_card::from_process(mysql),
             source_message_id: None,
         };
         channel::handle_task_completed(

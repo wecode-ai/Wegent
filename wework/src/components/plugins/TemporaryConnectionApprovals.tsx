@@ -8,7 +8,7 @@ import {
 } from '@/api/backend/temporaryConnectionApproval'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
-import type { RuntimeTaskAddress } from '@/types/api'
+import type { RuntimeTaskAddress, RuntimeTaskSummary } from '@/types/api'
 import type { WorkbenchMessage } from '@/types/workbench'
 import { Tooltip } from '@/components/ui/tooltip'
 
@@ -150,18 +150,37 @@ function buildCapabilitySections(
   return sections.filter(section => section.items.length > 0)
 }
 
+function isTemporaryConnectionApprovalTaskReady({
+  creating,
+  task,
+}: {
+  creating?: boolean
+  task?: Pick<RuntimeTaskSummary, 'optimistic' | 'status'> | null
+}): boolean {
+  if (creating) return false
+  if (task?.status === 'archived') return false
+  if (task?.optimistic === true && (task.status === 'creating' || task.status === 'failed')) {
+    return false
+  }
+  return true
+}
+
 export function TemporaryConnectionApprovals({
   api,
   address,
   waiting,
   latestMessage,
+  creating,
+  task,
 }: {
   api?: TemporaryConnectionApprovalApi
   address?: Pick<RuntimeTaskAddress, 'deviceId' | 'taskId'> | null
   waiting: boolean
   latestMessage?: Pick<WorkbenchMessage, 'id' | 'role' | 'status'>
+  creating?: boolean
+  task?: Pick<RuntimeTaskSummary, 'optimistic' | 'status'> | null
 }) {
-  if (!api || !address) return null
+  if (!api || !address || !isTemporaryConnectionApprovalTaskReady({ creating, task })) return null
   const { deviceId, taskId } = address
   if (api.supportsDevice?.(deviceId) === false) return null
   const completedReply =

@@ -94,6 +94,7 @@ export function useWorkspaceTabDraftInput(workspaceTabId?: string, accountScope?
     })
   }, [draftStore, goalDraftActiveByScope, workspaceTabId])
   return {
+    storageScope,
     draftStore,
     goalDraftActiveByScope,
     setGoalDraftActiveForScope,

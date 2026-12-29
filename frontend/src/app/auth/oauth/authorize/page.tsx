@@ -4,7 +4,7 @@
 
 'use client'
 
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useRef, useEffect, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { CheckCircle2, ShieldCheck, XCircle } from 'lucide-react'
 import { oauthAuthorizationApis, OAuthAuthorizationRequest } from '@/apis/oauthProvider'
@@ -43,6 +43,7 @@ function OAuthAuthorizeContent() {
   const request = loadedRequest?.request_id === requestId ? loadedRequest : null
   const scopes = request?.scope.split(' ') ?? []
   const model = scopes.includes('models.invoke')
+  const pending = useRef<{ key: string; result: Promise<OAuthAuthorizationRequest> } | null>(null)
   const state = decision.requestId === requestId ? decision.state : 'idle'
   const error = decision.requestId === requestId ? decision.error : ''
 
@@ -58,10 +59,14 @@ function OAuthAuthorizeContent() {
     let active = true
     setLoadedRequest(null)
     setDecision({ requestId, state: 'idle', error: '' })
-    oauthAuthorizationApis
-      .getRequest(requestId)
+    const key = JSON.stringify([user.id, requestId])
+    if (pending.current?.key !== key)
+      pending.current = { key, result: oauthAuthorizationApis.getRequest(requestId) }
+    pending.current.result
       .then(nextRequest => {
-        if (active) setLoadedRequest(nextRequest)
+        if (!active) return
+        if (nextRequest.redirect_url) return window.location.assign(nextRequest.redirect_url)
+        setLoadedRequest(nextRequest)
       })
       .catch(loadError => {
         if (!active) return
@@ -178,7 +183,13 @@ function OAuthAuthorizeContent() {
             <InfoRow label={t('auth.oauth_authorize.redirect_uri')} value={request.redirect_uri} />
           </div>
           <div className="mt-4 w-full rounded-lg border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-left text-sm text-amber-700">
-            {t(model ? 'auth.oauth_authorize.model_boundary' : 'auth.oauth_authorize.boundary')}
+            {t(
+              model && request.long_lived
+                ? 'auth.oauth_authorize.long_boundary'
+                : model
+                  ? 'auth.oauth_authorize.model_boundary'
+                  : 'auth.oauth_authorize.boundary'
+            )}
           </div>
           {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
           <div className="mt-6 grid w-full grid-cols-1 gap-3 sm:grid-cols-3">

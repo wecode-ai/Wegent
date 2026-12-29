@@ -783,6 +783,21 @@ export function subscribePluginMarketplaceCache(listener: MarketplaceCacheListen
   }
 }
 
+/** Observe confirmed writes without invalidating remote views on ordinary catalog reads. */
+export function subscribePluginInventoryMutations(cacheKey: string, invalidate: () => void) {
+  let revision = snapshot?.cacheKey === cacheKey ? (snapshot.mutationRevision ?? 0) : 0
+  return subscribePluginMarketplaceCache(next => {
+    if (next?.cacheKey !== cacheKey) {
+      revision = 0
+      return
+    }
+    const current = next.mutationRevision ?? 0
+    const changed = current > revision
+    revision = current
+    if (changed) invalidate()
+  })
+}
+
 /** Test helper: drop memory without clearing durable storage. */
 export function resetPluginMarketplaceCacheMemory(): void {
   advancePluginInventoryMutationVersion()

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
+  MODEL_REQUEST_TIMEOUT_MS,
   createSingleRootLocalProject,
+  withTimeout,
 } from '../modules/shared.mjs'
 import { createSse, readRequestBody, streamingTextEvents } from '../modules/response-protocol.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
@@ -19,11 +21,9 @@ export function createDesktopScenario({
   cloudProject,
 }) {
   let active = false
-  let release
   let requests = 0
-  const held = new Promise(resolve => {
-    release = resolve
-  })
+  const firstDelta = Promise.withResolvers()
+  const held = Promise.withResolvers()
 
   return {
     async handleHttp(request, response, url) {
@@ -50,7 +50,8 @@ export function createDesktopScenario({
           },
         ])
       )
-      await held
+      firstDelta.resolve()
+      await held.promise
       response.end(createSse(stream.finish))
       return true
     },
@@ -95,6 +96,11 @@ export function createDesktopScenario({
         else await createSingleRootLocalProject(control, workspacePath, 'goal-state-sync')
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: MARKER })
         await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+        await withTimeout(
+          firstDelta.promise,
+          MODEL_REQUEST_TIMEOUT_MS,
+          'Goal state sync did not reach the first model delta'
+        )
         await control.command(
           'waitFor',
           `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
@@ -168,7 +174,7 @@ export function createDesktopScenario({
         await control.command('waitFor', '[data-testid="goal-status-bar"]', { visible: false })
       } finally {
         await gates?.reset()
-        release()
+        held.resolve()
         if (address) await rpc('runtime.tasks.goal.clear', { address })
       }
     },

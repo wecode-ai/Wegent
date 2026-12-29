@@ -693,10 +693,106 @@ export async function verifyAntigravityScopedEvents({
     'unsupported_execution_policy',
     JSON.stringify(delegatedFailed.task)
   )
+  const delegatedTranscript = await rpc('runtime.tasks.transcript', { taskId: delegatedTaskId })
+  const failedTurn = (delegatedTranscript.turns ?? []).find(turn => turn.status === 'failed')
+  assert.ok(
+    failedTurn?.error?.includes(
+      'This ACP agent cannot enforce the selected workspace restrictions'
+    ),
+    `Rejected ACP startup failure must be visible in transcript: ${JSON.stringify(delegatedTranscript)}`
+  )
   assert.equal(
     modelFixture.requests.length,
     requestsBeforeDelegated,
     'Rejected delegated askBeforeAct ACP task must not reach the upstream model'
+  )
+
+  // 3b. A personal direct-human issue_dispatch ACP task (without stand-in/delegated/role markers)
+  //     must execute on Antigravity and accept follow-up turns in the same native ACP session.
+  const humanIssueTaskId = `antigravity-direct-human-issue-${nonce}`
+  const humanIssueOrigin = {
+    type: 'issue_dispatch',
+    cloudProjectId: `direct-human-project-${nonce}`,
+    loopItemId: `direct-human-issue-${nonce}`,
+    dispatchId: `direct-human:${nonce}`,
+    roundId: 'direct',
+    assignmentId: `assignment-${nonce}`,
+    humanAssignmentId: `human-assignment-${nonce}`,
+  }
+  const humanIssueInitialToken = `ANTIGRAVITY_HUMAN_ISSUE_${nonce}`
+  const humanIssueFollowUpToken = `ANTIGRAVITY_HUMAN_ISSUE_FOLLOWUP_${nonce}`
+  const humanIssueCreated = await rpc('runtime.tasks.create', {
+    taskId: humanIssueTaskId,
+    workspacePath,
+    runtime: 'acp',
+    message: `Reply with this exact token and use no tools: ${humanIssueInitialToken}`,
+    modelSelection: {
+      modelName: modelId,
+      modelType: 'runtime',
+      options: { providerInstanceId: providerId },
+    },
+    executionRequest: {
+      task_id: humanIssueTaskId,
+      subtask_id: `${humanIssueTaskId}-initial`,
+      user_id: userId,
+      prompt: `Reply with this exact token and use no tools: ${humanIssueInitialToken}`,
+      new_session: true,
+      runtime_permission_profile: ':danger-full-access',
+      origin: humanIssueOrigin,
+      bot: [{ shell_type: 'Acp' }],
+      model_config: { model_id: modelId },
+    },
+  })
+  assert.equal(humanIssueCreated.accepted, true, JSON.stringify(humanIssueCreated))
+  const humanIssueDone = await until(
+    () => rpc('runtime.tasks.get', { taskId: humanIssueTaskId }),
+    result => result.task?.status === 'done' && !result.task.running,
+    'Personal direct-human issue_dispatch ACP task did not complete on Antigravity',
+    modelResponseTimeoutMs
+  )
+  assert.equal(humanIssueDone.task.runtime, 'acp')
+  assert.equal(humanIssueDone.task.runtimeHandle?.origin?.type, 'issue_dispatch')
+  assert.equal(
+    humanIssueDone.task.runtimeHandle?.origin?.humanAssignmentId,
+    humanIssueOrigin.humanAssignmentId
+  )
+  assert.equal(humanIssueDone.task.runtimeHandle?.origin?.dispatchId, humanIssueOrigin.dispatchId)
+  const humanIssueSessionId = readPersistedRuntimeWorkTask(executorHome, humanIssueTaskId)
+    ?.runtime_handle?.executorSession?.sessionId
+  assert.ok(humanIssueSessionId, 'Personal direct-human issue_dispatch task missing ACP sessionId')
+  assert.ok(
+    modelFixture.receivedModel(humanIssueInitialToken, modelId),
+    'Personal direct-human issue_dispatch task did not reach Antigravity upstream'
+  )
+
+  const humanIssueFollowUpSent = await sendFollowUpToTask(
+    rpc,
+    executorHome,
+    humanIssueTaskId,
+    `Reply with this exact token and use no tools: ${humanIssueFollowUpToken}`,
+    `${humanIssueTaskId}-followup`
+  )
+  assert.equal(humanIssueFollowUpSent.accepted, true, JSON.stringify(humanIssueFollowUpSent))
+  await until(
+    async () => {
+      const messages = await readMessages(humanIssueTaskId)
+      if (!assistantTextContains(messages, humanIssueFollowUpToken)) return false
+      const { task } = await rpc('runtime.tasks.get', { taskId: humanIssueTaskId })
+      return !task.running
+    },
+    Boolean,
+    'Personal direct-human issue_dispatch ACP follow-up did not complete',
+    modelResponseTimeoutMs
+  )
+  assert.equal(
+    readPersistedRuntimeWorkTask(executorHome, humanIssueTaskId)?.runtime_handle?.executorSession
+      ?.sessionId,
+    humanIssueSessionId,
+    'Personal direct-human issue_dispatch follow-up must stay in the same ACP session'
+  )
+  assert.ok(
+    modelFixture.receivedModel(humanIssueFollowUpToken, modelId),
+    'Personal direct-human issue_dispatch follow-up did not reach Antigravity upstream'
   )
 
   // 4. Arm two 12s timers (one on agentIssueTaskId for native_session_changed, and one on

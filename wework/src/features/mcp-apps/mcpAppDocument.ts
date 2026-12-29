@@ -15,6 +15,10 @@ export interface AppDocument {
 
 export type SessionAppDescriptor = McpAppDescriptor & { sessionId: string }
 
+export function isWorkbenchInteraction(descriptor: McpAppDescriptor) {
+  return descriptor.resourceUri === 'ui://wework-control/interaction.html'
+}
+
 export async function createAppDocument(
   html: string,
   metadata: Record<string, unknown>,

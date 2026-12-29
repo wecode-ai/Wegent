@@ -38,7 +38,7 @@ impl Comment {
         let board = caller.board(&self.target)?;
         board.project(tx, true).await?;
         let id = &self.target.item_id;
-        let item = board.read(tx, id).await?;
+        let item = board.read(tx, caller.user_reader, id).await?;
         if !item.permissions.comment {
             return Err(FastApiError::not_found("Target is unavailable"));
         }
@@ -54,7 +54,8 @@ impl Comment {
         }
         let (result, saved) = crate::project_activity_comments::stage_board_comment(
             tx,
-            caller.state,
+            &caller.scan.queue.auth,
+            &caller.scan.attachment_http,
             caller.actor,
             board.project,
             id,

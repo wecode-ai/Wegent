@@ -122,9 +122,12 @@ export function createPluginApi(client: HttpClient, apiBaseUrl = '') {
   }
 
   return {
-    listInstalledPlugins(deviceId?: string): Promise<InstalledPluginListResponse> {
+    listInstalledPlugins(
+      deviceId?: string,
+      signal?: AbortSignal
+    ): Promise<InstalledPluginListResponse> {
       // An older in-flight read may have captured membership before a mutation.
-      return client.get(`/plugins/installed${deviceQuery(deviceId)}`, { cache: 'no-store' })
+      return client.get(`/plugins/installed${deviceQuery(deviceId)}`, { cache: 'no-store', signal })
     },
     readInstalledPluginsForUninstall(): Promise<InstalledPluginListResponse> {
       return readInstalledPluginsForUninstall(client)

@@ -27,12 +27,13 @@ use brz_http_server::{
     StatusCode,
 };
 use brz_mysql::Mysql;
+use brz_mysql::MysqlService;
 use serde::Serialize;
+use std::sync::Arc;
 
 use crate::auth::{AppAuthenticator, UserRow};
 use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 
 /// The `HTTPException(401)` detail for a rejected task token.
 const INVALID_TOKEN_DETAIL: &str = "Invalid Wegent token";
@@ -80,15 +81,16 @@ impl Authenticator<WegentRuntimeTaskUser> for AppAuthenticator {
     }
 }
 
-/// GET /api/users/me/wegent-runtime: the runtime-user free function, injecting
-/// the process-lifetime application state.
+/// GET /api/users/me/wegent-runtime.
 #[brz_http_server::get("/api/users/me/wegent-runtime")]
 async fn read_wegent_runtime_user(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(runtime_task_scope)] runtime_task_scope: &Arc<dyn crate::state::RuntimeTaskScope>,
+    #[inject(user_profile)] user_profile: &Arc<dyn crate::user_profile::UserViewExtension>,
     #[auth] actor: WegentRuntimeTaskUser,
 ) -> Result<WegentRuntimeUserResponse, FastApiError> {
-    check_runtime_scope(state.runtime_task_scope.as_ref(), &actor).await?;
-    runtime_user_response(&state.mysql, state.user_profile.as_ref(), &actor).await
+    check_runtime_scope(runtime_task_scope.as_ref(), &actor).await?;
+    runtime_user_response(mysql, user_profile.as_ref(), &actor).await
 }
 
 async fn check_runtime_scope(

@@ -851,7 +851,7 @@ describe('local plugin source isolation', () => {
 
   test('rejects a local enablement write if the executor changes before dispatch', async () => {
     const api = createLocalProjectDevicePluginApi(mocks.deviceId)
-    const plugins = await api.readInstalledPlugins()
+    const { items: plugins } = await api.readInstalledPlugins()
     const personal = plugins.find(plugin => plugin.spec.source.pluginKey === 'personal-tool')!
     expect(personal).toBeDefined()
     const pending = api.setPluginEnabled(personal, false)

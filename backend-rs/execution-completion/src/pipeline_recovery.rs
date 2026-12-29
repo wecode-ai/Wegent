@@ -141,7 +141,7 @@ impl Reservation {
             "wegent:lock:pipeline-auto-advance:{}",
             key.completed_subtask_id()
         );
-        let checked = try_with_owned_lease(watchdog_redis, &lock, WATCHDOG_LEASE_MS, async {
+        let checked = try_with_owned_lease(watchdog_redis, &lock, WATCHDOG_LEASE_MS, || async {
             if !self.is_current(cache_redis).await? {
                 return Ok::<_, Box<dyn Error + Send + Sync>>(Guarded::Superseded);
             }

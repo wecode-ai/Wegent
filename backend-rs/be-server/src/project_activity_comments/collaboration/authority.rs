@@ -3,12 +3,15 @@
 //! Bind an Issue reply to its active dispatch, including renewed coordination grants.
 use super::super::{repository::mysql_literal as lit, write::WriteError};
 use super::{Identity, conflict};
+use crate::permissions::ResourceLookup;
 use crate::{
+    config::AuthConfig,
     http_compat::FastApiError,
     issue_assignment::{Manager, board::Board},
-    state::AppState,
 };
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, Mysql, MysqlTransaction, MysqlTransactionService};
+use brz_redis::RedisService;
 use serde_json::Value;
 use wegent_device_identity::{
     owned_device_identity_ids, resolve_owned_device_alias, runtime_device_id,
@@ -81,7 +84,8 @@ fn binding_matches(binding: &Value, scope: &Value, user: i64) -> bool {
 }
 
 pub(super) async fn authorized(
-    state: &AppState,
+    pool: &MysqlService,
+    redis: Option<&RedisService>,
     tx: &mut MysqlTransactionService,
     run: &CommentExecution,
     parent: Option<&CommentExecution>,
@@ -90,11 +94,7 @@ pub(super) async fn authorized(
     let inherited = parent.and_then(|p| p.origin().get("project_coordination"));
     let Some(scope) = run.origin().get("project_coordination").or(inherited) else {
         return run
-            .authorized(
-                &TransactionView::new(tx, &state.mysql),
-                state.redis.as_ref(),
-                viewer,
-            )
+            .authorized(&TransactionView::new(tx, pool), redis, viewer)
             .await
             .map_err(WriteError::from);
     };
@@ -107,34 +107,32 @@ pub(super) async fn authorized(
     }
     // A writer may already have a stale repeatable-read snapshot. Resolve
     // project coordination and execution permissions in a fresh session.
-    state
-        .mysql
-        .with_transaction(async |current| {
-            let mysql = TransactionView::new(current, &state.mysql);
-            let sql = format!(
-                "SELECT metadata FROM loop_items WHERE id = {} AND resource_type = 'project'",
-                lit(&row.cloud_project_id)
-            );
-            let project: Option<(Option<Json<Value>>,)> = mysql.fetch_optional(sql, ()).await?;
-            let Some((Some(meta),)) = project else {
-                return Ok(false);
-            };
-            if !binding_matches(
-                &meta.0["projectCoordination"][group],
-                scope,
-                row.assigner_user_id,
-            ) {
-                return Ok(false);
-            }
-            let id = scope["deviceId"].as_str().unwrap_or_default();
-            let device = resolve_owned_device_alias(&mysql, row.assigner_user_id, id).await?;
-            if device.is_none_or(|d| runtime_device_id(&d) != id) {
-                return Ok(false);
-            }
-            run.authorized(&mysql, state.redis.as_ref(), viewer).await
-        })
-        .await
-        .map_err(WriteError::from)
+    pool.with_transaction(async |current| {
+        let mysql = TransactionView::new(current, pool);
+        let sql = format!(
+            "SELECT metadata FROM loop_items WHERE id = {} AND resource_type = 'project'",
+            lit(&row.cloud_project_id)
+        );
+        let project: Option<(Option<Json<Value>>,)> = mysql.fetch_optional(sql, ()).await?;
+        let Some((Some(meta),)) = project else {
+            return Ok(false);
+        };
+        if !binding_matches(
+            &meta.0["projectCoordination"][group],
+            scope,
+            row.assigner_user_id,
+        ) {
+            return Ok(false);
+        }
+        let id = scope["deviceId"].as_str().unwrap_or_default();
+        let device = resolve_owned_device_alias(&mysql, row.assigner_user_id, id).await?;
+        if device.is_none_or(|d| runtime_device_id(&d) != id) {
+            return Ok(false);
+        }
+        run.authorized(&mysql, redis, viewer).await
+    })
+    .await
+    .map_err(WriteError::from)
 }
 
 fn answer_identity(claims: &Value, user: i32) -> Option<Manager> {
@@ -163,6 +161,7 @@ pub(super) struct VerifiedAnswer {
 async fn require_answer_turn(
     tx: &mut MysqlTransactionService,
     board: &Board<'_>,
+    auth: &AuthConfig,
     dispatch: &CommentExecution,
     who: &Identity,
     header: Option<&str>,
@@ -172,7 +171,7 @@ async fn require_answer_turn(
     let token = header
         .and_then(extract_token_from_header)
         .ok_or_else(denied)?;
-    let (claims, _) = verify_mcp_task_token(&board.state.auth, token).map_err(|_| denied())?;
+    let (claims, _) = verify_mcp_task_token(auth, token).map_err(|_| denied())?;
     let signed = answer_identity(&claims, board.actor.id).ok_or_else(denied)?;
     if !matches!(row.status.as_str(), "claimed" | "running")
         || !who.wait_for_reply
@@ -190,7 +189,7 @@ async fn require_answer_turn(
             row,
             &issue,
             (&who.device_id, &who.task_id),
-            who.turn_id.as_deref().ok_or_else(denied)?,
+            (who.turn_id.as_deref().ok_or_else(denied)?, false),
         )
         .await?;
     let root = coordination_key(
@@ -213,7 +212,8 @@ async fn require_answer_turn(
 }
 
 pub(super) async fn dispatch<'a>(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth: &AuthConfig,
     tx: &mut MysqlTransactionService,
     runs: &'a [CommentExecution],
     (who, header): (&Identity, Option<&str>),
@@ -231,13 +231,13 @@ pub(super) async fn dispatch<'a>(
     let answer = if owner != user.id {
         let project = row.cloud_project_id.parse().map_err(|_| denied())?;
         let board = Board {
-            state,
+            lookup,
             actor: user,
             project,
         };
-        Some(Box::pin(require_answer_turn(tx, &board, dispatch, who, header)).await?)
+        Some(Box::pin(require_answer_turn(tx, &board, auth, dispatch, who, header)).await?)
     } else if !same_device(
-        &TransactionView::new(tx, &state.mysql),
+        &TransactionView::new(tx, lookup.mysql),
         row.executor_owner_user_id,
         &row.runtime_device_id,
         &who.device_id,
@@ -248,7 +248,7 @@ pub(super) async fn dispatch<'a>(
     } else {
         None
     };
-    if !authorized(state, tx, dispatch, None, owner).await? {
+    if !authorized(lookup.mysql, lookup.redis, tx, dispatch, None, owner).await? {
         return Err(FastApiError::forbidden("Collaboration execution authority is revoked").into());
     }
     Ok((dispatch, answer))

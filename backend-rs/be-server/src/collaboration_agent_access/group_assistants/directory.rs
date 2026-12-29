@@ -9,8 +9,9 @@ use super::super::{
     authorization::{ACTIVE_GROUP, GROUP_MEMBER, GROUP_WRITER},
     internal_error,
 };
-use crate::{http_compat::FastApiError, state::AppState};
+use crate::http_compat::FastApiError;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
 
@@ -44,7 +45,7 @@ fn unavailable() -> FastApiError {
 // Only the address leaves MySQL, even for an account with many definitions.
 // As on the device, a portable settings object requires explicit enablement.
 const ADDRESS: &str = "(
-    SELECT /*+ INDEX(a ix_kinds_user_kind_ns_active) INDEX(t ix_kinds_user_kind_ns_active) */
+    SELECT
         IF(COUNT(*)=1, MIN(SHA2(CONCAT_WS(':','group-assistant',n.owner_user_id,n.id,
             c.id,u.id,a.id,t.id),256)), NULL)
     FROM kinds a
@@ -80,32 +81,27 @@ enum Lookup<'a> {
 }
 
 async fn members(
-    state: &AppState,
+    mysql: &MysqlService,
     actor: i32,
     group: i64,
     lookup: Lookup<'_>,
 ) -> Result<Vec<Candidate>, FastApiError> {
-    // Seek by the membership index's implicit id suffix, or the unique
-    // resource/entity key for delivery. Bound the window before filtering
-    // ineligible entries, including deleted users and malformed entity IDs.
+    // Bound the membership window before filtering ineligible entries.
     use crate::sql_support::{
         StatementArg::{Int, Str},
         placeholders,
     };
     let mut args = vec![Int(group)];
-    let (index, seek) = match lookup {
+    let seek = match lookup {
         Lookup::Page(after) => {
             args.push(Int(after));
-            ("idx_resource_members_resource_status", "m.id>?".to_owned())
+            "m.id>?".to_owned()
         }
         Lookup::Targets(targets) => {
             args.extend(targets.keys().map(|id| Str(id.to_string())));
-            (
-                "uniq_resource_members_entity",
-                format!(
-                    "m.entity_type='user' AND m.entity_id IN ({})",
-                    placeholders(targets.len())
-                ),
+            format!(
+                "m.entity_type='user' AND m.entity_id IN ({})",
+                placeholders(targets.len())
             )
         }
     };
@@ -116,7 +112,7 @@ async fn members(
                 {ADDRESS} AS address
          FROM namespace n
          LEFT JOIN (
-            SELECT /*+ INDEX(m {index}) */ m.id,m.entity_id,({GROUP_MEMBER} AND ({GROUP_WRITER}
+            SELECT m.id,m.entity_id,({GROUP_MEMBER} AND ({GROUP_WRITER}
                 OR CAST(m.`role` AS BINARY) IN ('Reporter','Viewer','RestrictedAnalyst'))) AS eligible
             FROM resource_members m WHERE m.resource_type='Namespace' AND m.resource_id=?
                 AND m.status='approved' AND {seek} ORDER BY m.id LIMIT {limit}
@@ -128,8 +124,7 @@ async fn members(
          ORDER BY c.id"
     );
     // Read the writer so revocation and opt-out take effect immediately.
-    let rows: Vec<Candidate> = state
-        .mysql
+    let rows: Vec<Candidate> = mysql
         .with_transaction(async |tx| tx.fetch_all(sql, args).await)
         .await
         .map_err(internal_error)?;
@@ -141,12 +136,12 @@ async fn members(
 }
 
 pub(in crate::collaboration_agent_access) async fn require_targets(
-    state: &AppState,
+    mysql: &MysqlService,
     actor: i32,
     group: i64,
     targets: &super::Targets<'_>,
 ) -> Result<std::collections::BTreeMap<i32, String>, FastApiError> {
-    let rows = members(state, actor, group, Lookup::Targets(targets)).await?;
+    let rows = members(mysql, actor, group, Lookup::Targets(targets)).await?;
     if rows.len() != targets.len()
         || rows.iter().any(|row| {
             row.user_id
@@ -167,17 +162,17 @@ pub(in crate::collaboration_agent_access) async fn require_targets(
 }
 
 pub(in crate::collaboration_agent_access) async fn page(
-    state: &AppState,
+    mysql: &MysqlService,
     actor: i32,
     group: Option<i64>,
     after: i64,
 ) -> Result<Value, FastApiError> {
     let rows = match group {
-        Some(id) => members(state, actor, id, Lookup::Page(after)).await?,
-        None => state.mysql.with_transaction(async |tx| {
+        Some(id) => members(mysql, actor, id, Lookup::Page(after)).await?,
+        None => mysql.with_transaction(async |tx| {
             tx.fetch_all(
                 format!(
-                    "SELECT /*+ INDEX(n ix_namespace_owner_user_id) */ n.id AS position_id,NULL AS user_id,NULL AS address,
+                    "SELECT n.id AS position_id,NULL AS user_id,NULL AS address,
                         IF({ACTIVE_GROUP},COALESCE(NULLIF(TRIM(n.display_name),''),n.name),NULL) AS name
                      FROM namespace n WHERE n.owner_user_id=? AND n.id>?
                      ORDER BY n.id LIMIT {}", PAGE_SIZE + 1

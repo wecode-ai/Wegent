@@ -1,5 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { useEffect, useMemo, useRef, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import {
   Animated,
   PanResponder,
@@ -14,6 +14,9 @@ interface SwipeProps {
   open: boolean
   disabled: boolean
   selected?: boolean
+  backgroundColor?: string
+  selectedBackgroundColor?: string
+  grouped?: boolean
   onOpen: () => void
   onClose: () => void
   onSwipeStart: () => void
@@ -53,15 +56,18 @@ export function SwipeArchiveRow({ onArchive, ...props }: SwipeProps & { onArchiv
   )
 }
 
-export function SwipeActionRow(
-  props: SwipeProps & { actions: ReactElement; width: number; background?: string }
-) {
+export function SwipeActionRow(props: SwipeProps & { actions: ReactElement; width: number }) {
   const theme = useTheme()
   const { fontScale } = useWindowDimensions()
   const width = Math.ceil(props.width * Math.max(1, fontScale))
-  const offset = useRef(new Animated.Value(0)).current
+  const [offset] = useState(() => new Animated.Value(0))
+  const mounted = useRef(false)
   const start = useRef(0)
   useEffect(() => {
+    if (!mounted.current) {
+      mounted.current = true
+      if (!props.open || props.disabled) return
+    }
     const animation = Animated.spring(offset, {
       toValue: props.open && !props.disabled ? -width : 0,
       useNativeDriver: true,
@@ -109,7 +115,11 @@ export function SwipeActionRow(
     [offset, props.disabled, props.open, props.onOpen, props.onClose, props.onSwipeStart, width]
   )
   return (
-    <View style={styles.row} testID={props.testID} {...responder.panHandlers}>
+    <View
+      style={[styles.row, props.grouped && styles.groupedRow]}
+      testID={props.testID}
+      {...responder.panHandlers}
+    >
       <View
         style={[styles.actions, { width }]}
         accessibilityElementsHidden={!props.open}
@@ -121,9 +131,9 @@ export function SwipeActionRow(
       <Animated.View
         style={{
           transform: [{ translateX: offset }],
-          backgroundColor:
-            props.background ??
-            (props.selected ? theme.colors.surfaceVariant : theme.colors.background),
+          backgroundColor: props.selected
+            ? (props.selectedBackgroundColor ?? theme.colors.surfaceVariant)
+            : (props.backgroundColor ?? theme.colors.background),
         }}
       >
         {props.children(() => {
@@ -136,10 +146,12 @@ export function SwipeActionRow(
 }
 const styles = StyleSheet.create({
   row: { width: '100%', overflow: 'hidden', borderRadius: 12 },
+  groupedRow: { borderRadius: 0 },
   actions: { position: 'absolute', top: 0, right: 0, bottom: 0, justifyContent: 'center' },
   archive: {
     flex: 1,
-    borderRadius: 28,
+    maxHeight: 40,
+    borderRadius: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

@@ -14,6 +14,7 @@ import { StandInConnectionCatalog } from './StandInConnectionCatalog'
 import { StandInConnectionSettings } from './StandInConnectionSettings'
 import { StandInSourceConnections } from './StandInSourceConnections'
 import { EMAIL_PROVIDER } from './standInEmailConnectionsModel'
+import { GIT_CONNECTION_PREFIX } from './standInGitConnectionsModel'
 
 function createMetadataMailProvider(
   overrides: Partial<ConnectionProviderDescriptor> = {}
@@ -636,6 +637,105 @@ test('TemporaryConnectionApprovals defensively filters non-string resourceKinds 
   expect(screen.getByTestId('temporary-connection-confirm')).toBeEnabled()
 })
 
+test('TemporaryConnectionApprovals waits for optimistic cloud task creation before listing approvals', async () => {
+  let taskExistsOnExecutor = false
+  let pendingApproval = false
+  const list = vi.fn(async () => {
+    if (!taskExistsOnExecutor) {
+      throw Object.assign(new Error('Conversation unavailable'), {
+        code: 'connection_approval_unavailable',
+      })
+    }
+    return pendingApproval
+      ? [
+          {
+            approvalId: 'approval-after-create',
+            name: '@example/cloud-connector',
+            version: '0.1.0',
+            sha256: 'd'.repeat(64),
+            scope: 'task:task-new',
+          },
+        ]
+      : []
+  })
+  const api: TemporaryConnectionApprovalApi = {
+    list,
+    resolve: vi.fn(async () => ({})),
+  }
+  const address = { deviceId: 'cloud-1', taskId: 'task-new' }
+
+  const view = render(
+    <TemporaryConnectionApprovals
+      api={api}
+      address={address}
+      creating
+      task={{ optimistic: true, status: 'creating' }}
+      waiting
+    />
+  )
+
+  expect(list).not.toHaveBeenCalled()
+  expect(screen.queryByTestId('temporary-connection-list-retry')).not.toBeInTheDocument()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+  // A failed optimistic launch never created an executor task and must stay silent.
+  view.rerender(
+    <TemporaryConnectionApprovals
+      api={api}
+      address={address}
+      creating={false}
+      task={{ optimistic: true, status: 'failed' }}
+      waiting={false}
+    />
+  )
+  expect(list).not.toHaveBeenCalled()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+  // Archived tasks are rejected by the executor and must not trigger list calls.
+  view.rerender(
+    <TemporaryConnectionApprovals
+      api={api}
+      address={address}
+      creating={false}
+      task={{ status: 'archived' }}
+      waiting={false}
+    />
+  )
+  expect(list).not.toHaveBeenCalled()
+
+  // Once creation is accepted by the executor, the initial list runs and succeeds cleanly.
+  taskExistsOnExecutor = true
+  view.rerender(
+    <TemporaryConnectionApprovals
+      api={api}
+      address={address}
+      creating={false}
+      task={{ optimistic: true, status: 'running' }}
+      waiting
+    />
+  )
+  await waitFor(() => {
+    expect(list).toHaveBeenCalledTimes(1)
+  })
+  expect(list).toHaveBeenCalledWith('cloud-1', 'task-new')
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+  // When the turn settles with a pending connector, refresh displays the confirmation control.
+  pendingApproval = true
+  view.rerender(
+    <TemporaryConnectionApprovals
+      api={api}
+      address={address}
+      creating={false}
+      task={{ optimistic: false, status: 'failed' }}
+      waiting={false}
+      latestMessage={{ id: 'assistant-1', role: 'assistant', status: 'done' }}
+    />
+  )
+  expect(await screen.findByTestId('temporary-connection-confirm')).toBeEnabled()
+  expect(list).toHaveBeenCalledTimes(2)
+})
+
 test('outbound confirmation policy follows provider.actions and uses channel for dialog copy', async () => {
   const dynamicActionProvider: ConnectionProviderDescriptor = {
     id: '@example/connection-chat/room',
@@ -853,4 +953,154 @@ test('Load More failure preserves failed cursor when clicking Retry instead of r
     '',
     'cursor-page-2'
   )
+})
+
+test('connection detail suppresses unavailable fallback while checking accounts or rendering git connections, and uses scope row styling when truly unavailable', async () => {
+  const dingTalkUnchecked: ConnectionProviderDescriptor = {
+    id: STAND_IN_DINGTALK_PROVIDER,
+    displayName: 'DingTalk',
+    channel: 'message',
+    resourceSelection: 'search',
+    resourceKinds: ['group', 'direct'],
+    dependencies: [{ alias: 'dingtalk', status: 'installed' }],
+    availability: { status: 'unchecked' },
+  }
+  const dingTalkReady: ConnectionProviderDescriptor = {
+    ...dingTalkUnchecked,
+    availability: { status: 'ready', profile: 'acct-dt', accountName: 'Alex' },
+  }
+  const gitProvider: ConnectionProviderDescriptor = {
+    id: `${GIT_CONNECTION_PREFIX}github`,
+    displayName: 'GitHub',
+    channel: 'git',
+    resourceKinds: ['repository'],
+    dependencies: [],
+    availability: { status: 'unchecked' },
+  }
+  const disabledProvider: ConnectionProviderDescriptor = {
+    id: '@example/connection-chat/channel',
+    displayName: 'Example Chat',
+    channel: 'message',
+    resourceKinds: ['group'],
+    dependencies: [],
+    availability: { status: 'plugin_disabled' },
+  }
+  const accountCheck = Promise.withResolvers<{ items: ConnectionProviderDescriptor[] }>()
+  const api = {
+    connectionProviders: vi.fn<StandInExecutorApi['connectionProviders']>(
+      async (_deviceId, options) => {
+        if (options?.catalogSource === 'account') return { items: [] }
+        if (options?.providerId === STAND_IN_DINGTALK_PROVIDER) {
+          return options.checkAccounts ? accountCheck.promise : { items: [dingTalkUnchecked] }
+        }
+        if (options?.providerId === gitProvider.id) return { items: [gitProvider] }
+        if (options?.providerId === disabledProvider.id) return { items: [disabledProvider] }
+        return { items: [dingTalkUnchecked, gitProvider, disabledProvider] }
+      }
+    ),
+    searchConnectionResources: vi.fn(async () => ({ items: [], hasMore: false })),
+  } as unknown as StandInExecutorApi
+
+  const initialRole: StandInRole = {
+    ...newStandInPrimaryRole('local'),
+    connections: [
+      {
+        id: 'chat-1',
+        name: 'Release Alerts',
+        kind: 'group',
+        profile: 'acct-dt',
+        providerId: STAND_IN_DINGTALK_PROVIDER,
+        collectionKey: 'all-messages',
+        configurationSummary: 'All messages',
+        policy: { automatic: true, askBeforeAct: true, immediate: true },
+      },
+      {
+        id: 'repo-1',
+        name: 'example/repo',
+        kind: 'repository',
+        profile: 'github.com:alex',
+        providerId: gitProvider.id,
+        policy: { automatic: true, askBeforeAct: true, immediate: true },
+      },
+      {
+        id: 'room-1',
+        name: 'Ops Room',
+        kind: 'group',
+        profile: 'acct-chat',
+        providerId: disabledProvider.id,
+        configurationSummary: 'Mentions only',
+        policy: { automatic: true, askBeforeAct: true, immediate: true },
+      },
+    ],
+  }
+
+  const onChange = vi.fn()
+  const { unmount } = render(
+    <StandInConnectionSettings
+      role={initialRole}
+      projects={[]}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={onChange}
+    />
+  )
+
+  // 1. Opening DingTalk while account check is still in flight must not flash unavailable fallback.
+  fireEvent.click(await screen.findByTestId('stand-in-add-dingtalk-connection'))
+  await screen.findByTestId('stand-in-connection-account-checking')
+  expect(
+    screen.queryByTestId(`stand-in-disconnect-${STAND_IN_DINGTALK_PROVIDER}-chat-1`)
+  ).not.toBeInTheDocument()
+
+  accountCheck.resolve({ items: [dingTalkReady] })
+  await screen.findByTestId('stand-in-dingtalk-open-scope-group-chat-1')
+  expect(
+    screen.queryByTestId(`stand-in-disconnect-${STAND_IN_DINGTALK_PROVIDER}-chat-1`)
+  ).not.toBeInTheDocument()
+  unmount()
+
+  // 2. Opening an unchecked git provider renders StandInGitConnections without duplicate fallback.
+  const { unmount: unmountGit } = render(
+    <StandInConnectionSettings
+      role={initialRole}
+      projects={[]}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={onChange}
+    />
+  )
+  fireEvent.click(await screen.findByTestId(`stand-in-add-${gitProvider.id}-connection`))
+  await screen.findByTestId('stand-in-git-github')
+  expect(
+    screen.queryByTestId(`stand-in-disconnect-${gitProvider.id}-repo-1`)
+  ).not.toBeInTheDocument()
+  unmountGit()
+
+  // 3. Genuinely unavailable provider renders unified scope-row remove control and updates role.
+  render(
+    <StandInConnectionSettings
+      role={initialRole}
+      projects={[]}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={onChange}
+    />
+  )
+  fireEvent.click(await screen.findByTestId(`stand-in-add-${disabledProvider.id}-connection`))
+  const removeButton = await screen.findByTestId(
+    `stand-in-disconnect-${disabledProvider.id}-room-1`
+  )
+  expect(removeButton).not.toHaveClass('underline')
+  expect(removeButton).toHaveAttribute('aria-label', expect.stringContaining('Ops Room'))
+  fireEvent.click(removeButton)
+  expect(onChange).toHaveBeenCalledExactlyOnceWith({
+    ...initialRole,
+    connections: initialRole.connections?.filter(row => row.id !== 'room-1'),
+  })
 })

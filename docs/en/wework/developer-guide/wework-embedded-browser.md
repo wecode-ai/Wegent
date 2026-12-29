@@ -141,7 +141,8 @@ The model sees browser action tools, not raw Chromium APIs. Common capabilities 
 - `browser_open` and `browser_navigate` show the page in its own task by default. The first open creates the host through `open-request`. Reopening an existing tab sends a targeted `panel-request` even for the same URL. Tab selection, panel hiding and private handoff use the same presentation event. Use `browser_new_tab(background: true)` only for an explicit request to browse in the background. Navigation targeting that `tabId` preserves this choice. The `temporary` flag only affects cleanup.
 - `browser_inspect`: return a structured page inspection result.
 - `browser_click`, `browser_type`, `browser_fill`, `browser_press_key`, `browser_hover`, `browser_focus`: operate page elements.
-- `browser_scroll`, `browser_scroll_into_view`, `browser_select_option`, `browser_set_checked`: cover common scrolling and form controls.
+- `browser_scroll` starts at the focused element. Supply both viewport coordinates `x` and `y` to scroll the region under a point, including the top-left corner `(0, 0)`. If the region is already at the requested boundary, the result includes a `scroll_delta_clamped` warning.
+- `browser_scroll_into_view`, `browser_select_option`, and `browser_set_checked` bring elements into view and operate form controls.
 - `browser_wait_for` waits for page stability, URL conditions, text or element state.
 - `browser_take_screenshot` captures the viewport by default. Choose either `fullPage` or a `clip` in top-level document CSS pixels. Check platform support first.
 - `browser_tabs` and `browser_tab` return tab identifiers, visibility and purpose. `browser_new_tab` accepts `background` and `temporary`. Use `browser_select_tab`, `browser_hide_panel`, `browser_close_tab` and `browser_finish_tabs` for selection and cleanup. Cleanup only considers temporary tabs created by the current task and session. It retains deliverables in `keep` and explains why other protected tabs stayed open.
@@ -183,6 +184,7 @@ Browser instances are bound by pane/task label:
 - After sending from a new conversation creates a runtime task, Wework relabels the temporary browser to the new task label.
 - When the user switches tasks, only the browser bound to the active pane/task is visible; pages from other tasks must not leak across panes.
 - Executor injects a task-specific label for an existing runtime task. Only temporary new conversations use the default or pane label, and only the active task may claim the default label.
+- Multiple windows can display the same task. The main process routes each open request to one workbench using mounted pane registrations. It prefers the focused window displaying that task, including in a split pane, then another visible pane or a retained pane for the task. One regular workbench loads an unmounted background task on demand. When a workbench loses its last pane or its window closes, reloads or loses its renderer, the affected registrations expire immediately. The bridge stops waiting for browser tabs that have yet to mount.
 - When a top-level task tab becomes inactive, its workbench effects must stay active so the task-specific bridge listener can handle background `open`, `waitFor`, and `inspect` requests. Hide the React surface with `hidden` and keep the native WebView invisible; non-task tabs should not pay this keep-alive cost.
 - When the right browser panel is closed, the native WebView is hidden offscreen and must not cover the chat area, debug panel, or splitter.
 

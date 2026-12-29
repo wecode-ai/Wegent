@@ -182,14 +182,47 @@ pub fn serialized(value: impl serde::Serialize) -> serde_json::Result<serde_json
     serde_json::from_slice(&serde_json::to_vec(&value)?)
 }
 
-#[allow(dead_code)]
 pub fn assert_fixture(name: &str, actual: impl serde::Serialize) {
-    let actual = serialized(actual).expect("response serializes");
+    compare_fixture(name, actual, read_fixture(name));
+}
+
+fn read_fixture<T: serde::de::DeserializeOwned>(name: &str) -> T {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/typed_responses")
         .join(format!("{name}.json"));
-    let expected: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// Each case starts from a fresh baseline. Replace whole fields, including
+/// explicit nulls, so missing keys still fail the full response comparison.
+pub fn assert_fixture_variants(name: &str, actual: impl serde::Serialize) {
+    use serde_json::{Map, Value};
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Variants {
+        baseline: Value,
+        cases: Vec<Map<String, Value>>,
+    }
+
+    let Variants { baseline, cases } = read_fixture(name);
+    let mut expected = Vec::with_capacity(cases.len());
+    for changes in cases {
+        let mut row = baseline.clone();
+        for (path, value) in changes {
+            let (parent, field) = path.rsplit_once('/').expect("expected a field path");
+            row.pointer_mut(parent)
+                .and_then(Value::as_object_mut)
+                .unwrap_or_else(|| panic!("invalid fixture path: {name} {path}"))
+                .insert(field.to_owned(), value);
+        }
+        expected.push(row);
+    }
+    compare_fixture(name, actual, Value::Array(expected));
+}
+
+fn compare_fixture(name: &str, actual: impl serde::Serialize, expected: serde_json::Value) {
+    let actual = serialized(actual).expect("response serializes");
     if let (Some(actual), Some(expected)) = (actual.as_array(), expected.as_array()) {
         assert_eq!(
             actual.len(),

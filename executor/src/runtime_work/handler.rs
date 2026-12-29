@@ -171,10 +171,12 @@ mod git_source_workspace;
 mod git_webhook_setup;
 mod goal_model_route;
 mod goal_status;
+mod group_model_turn;
 mod history_inventory;
 mod history_maintenance;
 mod hooks;
 pub(super) mod lifecycle;
+mod manager_event;
 mod mcp_app_source;
 mod mcp_approval_context;
 mod mcp_apps;
@@ -314,9 +316,9 @@ use super::{
         RuntimeWorkspaceLink, SearchResultMatch,
     },
     runtime_handle_messages::{
-        append_runtime_handle_message, append_runtime_handle_user_message_presentation,
-        append_unique_transcript_messages, bind_runtime_handle_user_message_presentation_to_turn,
-        cached_messages, clear_completed_transcript_messages, clear_runtime_handle_messages,
+        append_runtime_handle_user_message_presentation, append_unique_transcript_messages,
+        bind_runtime_handle_user_message_presentation_to_turn, cached_messages,
+        clear_completed_transcript_messages, clear_runtime_handle_messages,
         clear_transcript_snapshot_messages, completed_transcript_messages,
         merge_assistant_transcript_message, set_runtime_handle_messages,
         set_transcript_snapshot_messages, transcript_snapshot_message_refs,
@@ -724,6 +726,7 @@ pub struct RuntimeWorkRpcHandler {
     connection_event_recovery_deferred: Arc<AtomicBool>,
     ci_turn_released: broadcast::Sender<String>,
     connection_subscribers: Arc<Mutex<stand_in_ingress::ConnectionSubscribers>>,
+    timer_schedule_changed: Arc<tokio::sync::Notify>,
     connection_observation_wakeup: Arc<tokio::sync::Notify>,
 }
 
@@ -835,6 +838,8 @@ struct CachedCodexTranscriptNavigation {
 }
 
 struct RuntimeThreadEventRoute {
+    chat_delivery: Option<crate::plugin_account_auth::broker::chat::Delivery>,
+    approvals: crate::agents::CodexApprovalPolicy,
     goal_model_route: Option<crate::agents::ModelActionRegistration>,
     goal_route_revision: u64,
     local_task_id: String,
@@ -1053,11 +1058,13 @@ struct SideSourceThread {
 impl RuntimeThreadEventRoute {
     fn new(
         local_task_id: String,
-        request: ExecutionRequest,
+        (request, approvals): (ExecutionRequest, crate::agents::CodexApprovalPolicy),
         active: bool,
         generation: u64,
     ) -> Self {
         Self {
+            chat_delivery: None,
+            approvals,
             goal_model_route: None,
             goal_route_revision: 0,
             local_task_id,
@@ -1423,6 +1430,7 @@ impl RuntimeWorkRpcHandler {
             connection_event_recovery_deferred: Arc::new(AtomicBool::new(false)),
             ci_turn_released: broadcast::channel(64).0,
             connection_subscribers: Arc::new(Mutex::new(Default::default())),
+            timer_schedule_changed: Arc::new(tokio::sync::Notify::new()),
             connection_observation_wakeup: Arc::new(tokio::sync::Notify::new()),
         };
         let queued = handler

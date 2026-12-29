@@ -3,6 +3,7 @@ use super::{
     config_override_entry, toml_json_value, toml_key_path, toml_value, CodexLaunchConfig,
     ExecutionRequest,
 };
+use crate::protocol::StandInCommandApproval;
 use serde_json::{Map, Value};
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -20,8 +21,10 @@ fn source_requires_send_confirmation(origin: &Value) -> bool {
     use crate::task_runtime::personal_stand_in::{DINGTALK_PROVIDER, EMAIL_PROVIDER};
 
     let has_outbound = |provider: &str| {
-        matches!(provider, EMAIL_PROVIDER | DINGTALK_PROVIDER)
-            || crate::runtime_work::connection_host::has_outbound_actions(provider)
+        !provider.is_empty()
+            && (matches!(provider, EMAIL_PROVIDER | DINGTALK_PROVIDER)
+                || crate::runtime_work::connection_host::outbound_action_capability(provider)
+                    .unwrap_or(true))
     };
     origin["askBeforeAct"] == true
         && match origin["type"].as_str() {
@@ -38,46 +41,52 @@ fn source_requires_send_confirmation(origin: &Value) -> bool {
         }
 }
 
-pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str> {
-    if uses_source_reviewer(request) {
-        let origin = request.extra.get("origin").unwrap_or(&Value::Null);
-        let custom = crate::runtime_work::custom_connection_work(origin);
-        let manual = (custom && request.stand_in_task_permissions.is_none())
-            || super::external_work::git_work(request)
-            || crate::runtime_work::calendar_confirmation(request) == Some(true)
-            // A one-time confirmation also applies to tools outside declared connector actions.
-            || (custom
-                && origin["askBeforeAct"] == true
-                && request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true)))
-            || source_requires_send_confirmation(origin)
-            || request
-                .stand_in_task_permissions
-                .and_then(|permissions| permissions.command_approval)
-                .or(request.stand_in_command_approval)
-                == Some(crate::protocol::StandInCommandApproval::Manual);
-        return Some(if manual { "user" } else { "auto_review" });
-    }
-    super::codex_full_access_command_approval(request).map(reviewer_for_command_mode)
+/// Source authorizations constrain the selected command mode independently of the sandbox.
+pub(super) fn requires_owner_review(request: &ExecutionRequest) -> bool {
+    let origin = request.extra.get("origin").unwrap_or(&Value::Null);
+    let custom = crate::runtime_work::custom_connection_work(origin);
+    (custom && request.stand_in_task_permissions.is_none())
+        || crate::runtime_work::calendar_confirmation(request) == Some(true)
+        // A one-time confirmation also applies to tools outside declared connector actions.
+        || (custom
+            && origin["askBeforeAct"] == true
+            && request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true)))
+        || source_requires_send_confirmation(origin)
 }
 
-pub(super) fn requires_single_approval(request: &ExecutionRequest) -> bool {
-    crate::runtime_work::stand_in_requires_confirmation(request)
-        || (uses_source_reviewer(request) && native_reviewer(request) == Some("user"))
+// Decode persisted grants only here. Preferences without a current grant cannot authorize commands.
+pub(super) fn saved_command_mode(request: &ExecutionRequest) -> &'static str {
+    use StandInCommandApproval::{AutomaticConfirmed, Manual};
+    let grant = request.stand_in_task_permissions;
+    match grant
+        .and_then(|p| p.command_approval)
+        .or(request.stand_in_command_approval)
+    {
+        Some(Manual) => "manual",
+        Some(AutomaticConfirmed)
+            if grant.is_some_and(|p| {
+                p.permission_mode == crate::protocol::StandInPermissionMode::FullAccess
+                    && p.command_approval == Some(AutomaticConfirmed)
+            }) =>
+        {
+            "automatic"
+        }
+        _ => "ai",
+    }
 }
+
+#[cfg(test)]
+pub(crate) use super::command_approval::native_reviewer;
+#[cfg(not(test))]
+pub(super) use super::command_approval::native_reviewer;
+#[cfg(test)]
+use super::CodexApprovalPolicy;
 
 pub(super) fn managed_server_approval_mode(server: &str, reviewer: Option<&str>) -> &'static str {
     if server == crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME || reviewer != Some("user") {
         "approve"
     } else {
         "writes"
-    }
-}
-
-fn reviewer_for_command_mode(mode: &str) -> &'static str {
-    if mode == "ai" {
-        "auto_review"
-    } else {
-        "user"
     }
 }
 
@@ -117,7 +126,7 @@ pub(super) fn read_home_mcp_config(home: &Path) -> Result<Value, String> {
         .map_err(|_| format!("Cannot parse Codex MCP configuration {}", path.display()))
 }
 
-pub(super) fn stand_in_mcp_approval_overrides(
+pub(crate) fn stand_in_mcp_approval_overrides(
     request: &ExecutionRequest,
     codex_home: &Path,
     overrides: &[String],
@@ -380,6 +389,37 @@ mod tests {
             StandInPermissionMode::{ReadOnly, WorkspaceWrite},
             StandInTaskPermissions,
         };
+        let _lock = crate::test_env::lock();
+        crate::runtime_work::connection_host::clear_account_manifests();
+        // When a custom provider manifest is not yet loaded, askBeforeAct=true fails closed
+        // to owner review even when AI command approval is granted.
+        let mut unloaded: ExecutionRequest = serde_json::from_value(json!({
+            "origin":{"type":"connection_work","initiatedBy":"stand_in",
+                      "sourceProvider":"example/mr","askBeforeAct":true}
+        }))
+        .unwrap();
+        unloaded.stand_in_task_permissions = Some(StandInTaskPermissions {
+            permission_mode: WorkspaceWrite,
+            command_approval: Some(Ai),
+        });
+        assert_eq!(native_reviewer(&unloaded), Some("user"));
+
+        // Once the provider is positively known to be read-only (no outbound actions),
+        // independent tool authorization controls native review unless manually confirmed.
+        let readonly_manifest = json!({
+            "name": "example",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{
+                        "id": "mr",
+                        "uses": []
+                    }]
+                }
+            }
+        });
+        crate::runtime_work::connection_host::set_managed_manifests(vec![readonly_manifest]);
         for ask in [false, true] {
             let mut request: ExecutionRequest = serde_json::from_value(json!({
                 "origin":{"type":"connection_work","initiatedBy":"stand_in",
@@ -408,6 +448,7 @@ mod tests {
                 Some(if ask { "user" } else { "auto_review" })
             );
         }
+        crate::runtime_work::connection_host::clear_account_manifests();
     }
 
     #[test]
@@ -431,7 +472,23 @@ mod tests {
                 }
             }
         });
-        crate::runtime_work::connection_host::set_managed_manifests(vec![manifest]);
+        let readonly_manifest = json!({
+            "name": "@example/readonly",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{
+                        "id": "feed",
+                        "uses": []
+                    }]
+                }
+            }
+        });
+        crate::runtime_work::connection_host::set_managed_manifests(vec![
+            manifest,
+            readonly_manifest,
+        ]);
         let grant = Some(StandInTaskPermissions {
             permission_mode: StandInPermissionMode::WorkspaceWrite,
             command_approval: Some(StandInCommandApproval::Ai),
@@ -464,8 +521,28 @@ mod tests {
         .unwrap();
         mixed.stand_in_task_permissions = grant;
         assert_eq!(native_reviewer(&mixed), Some("user"));
+        mixed.stand_in_task_permissions = Some(StandInTaskPermissions {
+            permission_mode: StandInPermissionMode::FullAccess,
+            command_approval: Some(StandInCommandApproval::AutomaticConfirmed),
+        });
+        assert!(!CodexApprovalPolicy::resolve(&mixed).automatic_commands);
 
+        // Clearing manifests simulates cold start or account switch: unknown providers
+        // must fail closed to owner review whenever askBeforeAct is true.
         crate::runtime_work::connection_host::clear_account_manifests();
+        for (ask, reviewer) in [(true, "user"), (false, "auto_review")] {
+            let mut cold_start: ExecutionRequest = serde_json::from_value(json!({
+                "origin": {
+                    "type": "connection_work",
+                    "initiatedBy": "stand_in",
+                    "sourceProvider": "@example/custom-mail/inbox",
+                    "askBeforeAct": ask
+                }
+            }))
+            .unwrap();
+            cold_start.stand_in_task_permissions = grant;
+            assert_eq!(native_reviewer(&cold_start), Some(reviewer));
+        }
     }
 
     #[test]

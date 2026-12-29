@@ -87,7 +87,7 @@ vi.mock('expo-crypto', () => ({
 vi.mock('expo-web-browser', () => ({
   openBrowserAsync: vi.fn(async () => undefined),
   dismissBrowser: vi.fn(),
-  WebBrowserPresentationStyle: { FORM_SHEET: 'formSheet' },
+  WebBrowserPresentationStyle: { FULL_SCREEN: 'fullScreen', FORM_SHEET: 'formSheet' },
 }))
 
 vi.mock('react-native', () => ({

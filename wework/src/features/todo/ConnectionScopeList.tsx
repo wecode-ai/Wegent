@@ -46,6 +46,7 @@ export function ConnectionScopeRow({
   name,
   description,
   testId,
+  removeTestId,
   disabled,
   direct = false,
   pending = false,
@@ -55,44 +56,57 @@ export function ConnectionScopeRow({
 }: {
   name: string
   description?: string
-  testId: string
+  testId?: string
+  removeTestId?: string
   disabled?: boolean
   direct?: boolean
   pending?: boolean
-  onClick(): void
+  onClick?(): void
   onRemove?(): void
   ref?: Ref<HTMLButtonElement>
 }) {
   const { t } = useTranslation('common')
+  const content = (
+    <span className="min-w-0 flex-1 whitespace-normal break-words text-sm">
+      {name}
+      {(description || pending) && (
+        <span className="mt-0.5 block text-xs text-text-secondary">
+          {description}
+          {description && pending && ' · '}
+          {pending && t('standIn.workspace.connection_pending_sources')}
+        </span>
+      )}
+    </span>
+  )
   return (
     <li className="flex items-center gap-1">
-      <Button
-        variant="unstyled"
-        type="button"
-        className="flex min-h-11 w-full min-w-0 justify-between gap-3 rounded-lg px-3 py-2 text-left hover:bg-muted/60"
-        data-testid={testId}
-        ref={ref}
-        disabled={disabled}
-        onClick={onClick}
-      >
-        <span className="min-w-0 flex-1 whitespace-normal break-words">
-          {name}
-          {(description || pending) && (
-            <span className="mt-0.5 block text-xs text-text-secondary">
-              {description}
-              {description && pending && ' · '}
-              {pending && t('standIn.workspace.connection_pending_sources')}
-            </span>
-          )}
-        </span>
-        {!direct && <ChevronRight className="size-4 shrink-0 text-text-secondary" aria-hidden />}
-      </Button>
+      {onClick ? (
+        <Button
+          variant="unstyled"
+          type="button"
+          className="flex min-h-11 w-full min-w-0 justify-between gap-3 rounded-lg px-3 py-2 text-left hover:bg-muted/60"
+          data-testid={testId}
+          ref={ref}
+          disabled={disabled}
+          onClick={onClick}
+        >
+          {content}
+          {!direct && <ChevronRight className="size-4 shrink-0 text-text-secondary" aria-hidden />}
+        </Button>
+      ) : (
+        <div
+          className="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-3 py-2"
+          data-testid={testId}
+        >
+          {content}
+        </div>
+      )}
       {onRemove && (
         <Button
           variant="unstyled"
           type="button"
           className="min-h-11 shrink-0 rounded-md px-2 text-sm text-text-secondary hover:bg-muted hover:text-text-primary md:min-h-8"
-          data-testid={`${testId}-remove`}
+          data-testid={removeTestId ?? (testId ? `${testId}-remove` : undefined)}
           aria-label={t('standIn.workspace.connection_remove_named_scope', { name })}
           disabled={disabled}
           onClick={onRemove}

@@ -95,7 +95,7 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
   let syncGeneration = 0
   const selections = new Map<string, ScopedModelSelection>()
   let validated: { scopeKey: string; selectionKey: string; models: UnifiedModel[] } | null = null
-  let antigravityCommandApprovals: readonly unknown[] | undefined
+  let antigravityCommandApprovals: readonly unknown[] | null | undefined
   let stopApi: (() => void) | undefined
   let catalogAttached = false
   let apiAttached = false

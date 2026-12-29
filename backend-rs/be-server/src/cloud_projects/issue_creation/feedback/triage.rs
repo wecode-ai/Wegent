@@ -5,10 +5,13 @@
 //! triage. The rule's current, revocable grant controls delivery independently.
 
 use super::{
-    AppState, Classification, Completion, FeedbackHandoff, Json, LIVE, MysqlTransaction,
+    Classification, Completion, FeedbackHandoff, Json, LIVE, MysqlTransaction,
     MysqlTransactionService, Outcome, Source, Value, approved, automation, deliver_candidate, json,
     skip, transaction_outcome,
 };
+use crate::erp_provider::ErpProvider;
+use crate::permissions::EntityResolvers;
+use crate::permissions::ResourceLookup;
 use crate::{
     auth::{AppAuthenticator, bearer_credential},
     background_jobs::{project::runtime_rpc::dispatch_actor, robot::authority},
@@ -16,7 +19,10 @@ use crate::{
 };
 use anyhow::{Result, anyhow};
 use brz_http_server::{AuthFailure, AuthRequest, Authenticator, StatusCode};
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use serde::Deserialize;
+use std::sync::Arc;
 use wegent_identity::task_token::verify_mcp_task_token;
 use wegent_project_coordination::{
     project_execution::{self, Execution},
@@ -95,8 +101,15 @@ fn rejected(code: StatusCode, status: &str) -> FastApiError {
 #[brz_http_server::post(
     "/api/v1/cloud-projects/:project_id/loop-items/:item_id/feedback-classification"
 )]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 pub(crate) async fn classify(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
+    #[inject(erp)] erp: &Arc<dyn ErpProvider + Send + Sync>,
+    #[inject(issue_events)] issue_events: &crate::cloud_projects::issue_creation::delivery::Queue<
+        String,
+    >,
     #[auth] principal: Principal,
     project_id: &str,
     item_id: &str,
@@ -112,9 +125,24 @@ pub(crate) async fn classify(
         issue: item_id,
     };
     let (status, event) = transaction_outcome::run_with_options(
-        &state.mysql,
+        mysql,
         super::automation_write_options(),
-        async |tx| submit(state, tx, source, &principal, &body, &classification).await,
+        async |tx| {
+            submit(
+                ResourceLookup {
+                    mysql,
+                    redis: redis.as_ref(),
+                    entity_resolvers: resolvers,
+                },
+                erp,
+                tx,
+                source,
+                &principal,
+                &body,
+                &classification,
+            )
+            .await
+        },
         || anyhow!("Feedback classification transaction failed"),
     )
     .await
@@ -126,7 +154,7 @@ pub(crate) async fn classify(
         rejected(StatusCode::INTERNAL_SERVER_ERROR, "failed")
     })?;
     if let Some(id) = event {
-        super::super::delivery::submit_event(state, id);
+        super::super::delivery::submit_event(issue_events, id);
     }
     if status == FeedbackHandoff::Delivered {
         Ok(json!({"status": status.status()}))
@@ -136,7 +164,8 @@ pub(crate) async fn classify(
 }
 
 async fn submit(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     tx: &mut MysqlTransactionService,
     source: Source<'_>,
     principal: &Principal,
@@ -144,7 +173,7 @@ async fn submit(
     classification: &Classification,
 ) -> Result<Outcome> {
     let Some((execution, issue)) =
-        active_assignment(state, tx, source, principal, &body.task_id).await?
+        active_assignment(lookup, tx, source, principal, &body.task_id).await?
     else {
         return Ok(skip(FeedbackHandoff::Unavailable));
     };
@@ -177,7 +206,8 @@ async fn submit(
         return Ok(skip(FeedbackHandoff::Stale));
     }
     let outcome = deliver_candidate(
-        state,
+        lookup,
+        erp,
         tx,
         source,
         &run.parent_id,
@@ -196,7 +226,7 @@ async fn submit(
 }
 
 async fn active_assignment(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     tx: &mut MysqlTransactionService,
     source: Source<'_>,
     principal: &Principal,
@@ -245,7 +275,7 @@ async fn active_assignment(
         }
         _ => false,
     };
-    if !assigned || !authority::authorized_on(state, &mut &mut *tx, &row, Some(&issue)).await? {
+    if !assigned || !authority::authorized_on(lookup, tx, &row, &issue).await? {
         return Ok(None);
     }
     Ok(Some((row, issue)))

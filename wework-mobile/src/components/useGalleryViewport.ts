@@ -25,7 +25,7 @@ export const GalleryViewportContext = createContext<ReturnType<typeof useGallery
   null
 )
 
-export function useGalleryWindow(messageId: string, count: number) {
+export function useGalleryWindow(messageId: string, count: number, step = imageStep, overscan = 1) {
   const viewport = useContext(GalleryViewportContext)
   const [offset, setOffset] = useState<number>()
   const [range, setRange] = useState({ start: 0, end: 0 })
@@ -36,12 +36,18 @@ export function useGalleryWindow(messageId: string, count: number) {
     const update = () => {
       const state = viewport.list.current?.getState()
       const position = state?.positionByKey(messageId)
-      if (!state?.scrollLength || position === undefined) return
+      if (!state?.scrollLength || position === undefined) {
+        if (!overscan && start !== end) {
+          start = end = 0
+          setRange({ start, end })
+        }
+        return
+      }
       const top = state.scroll - viewport.topInset - position - offset
-      const first = Math.max(0, Math.min(count, Math.floor(top / imageStep) - 1))
+      const first = Math.max(0, Math.min(count, Math.floor(top / step) - overscan))
       const last = Math.max(
         0,
-        Math.min(count, Math.ceil((top + state.scrollLength) / imageStep) + 1)
+        Math.min(count, Math.ceil((top + state.scrollLength) / step) + overscan)
       )
       if (start === first && end === last) return
       start = first
@@ -55,6 +61,6 @@ export function useGalleryWindow(messageId: string, count: number) {
       viewport.listeners.delete(update)
       off?.()
     }
-  }, [viewport, messageId, offset, count])
+  }, [viewport, messageId, offset, count, step, overscan])
   return { start: range.start, end: viewport ? range.end : count, setOffset }
 }

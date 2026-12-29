@@ -4,20 +4,21 @@
 
 //! Current-user response with public preference defaults and an optional
 //! application-supplied profile extension and the initial-password handshake.
+use brz_mysql::MysqlService;
 use serde::Deserialize;
 #[cfg(test)]
 use serde_json::json;
+use std::sync::Arc;
 
 use crate::auth::{AppAuthenticator, RuntimeAccount, UserRow, bearer_credential, get_current_user};
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 
 #[derive(serde::Serialize)]
 pub(crate) struct ManagedPlugins {
     pub(crate) user_id: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) revision: Option<String>,
-    pub(crate) plugins: Option<Vec<std::sync::Arc<crate::user_profile::ManagedPlugin>>>,
+    pub(crate) plugins: Option<Vec<Arc<crate::user_profile::ManagedPlugin>>>,
 }
 
 #[derive(Deserialize)]
@@ -27,15 +28,16 @@ struct ModuleQuery {
 
 #[brz_http_server::get("/api/users/me/managed-plugins")]
 async fn managed_plugins(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(user_profile)] user_profile: &Arc<dyn crate::user_profile::UserViewExtension>,
     #[auth] user: crate::auth::SessionUser,
     query: brz_http_server::Query<ModuleQuery>,
 ) -> Result<ManagedPlugins, FastApiError> {
     // Re-evaluate access even on a cache hit. An empty list always revokes.
     if crate::managed_plugins::enabled() {
-        return crate::managed_plugins::deliver(state, user.id, query.revision.as_deref()).await;
+        return crate::managed_plugins::deliver(mysql, user.id, query.revision.as_deref()).await;
     }
-    let plugins = state.user_profile.managed_plugins(&user.0).await;
+    let plugins = user_profile.managed_plugins(&user.0).await;
     let unchanged = !plugins.is_empty()
         && query.revision.as_deref().is_some_and(|known| {
             known
@@ -49,15 +51,16 @@ async fn managed_plugins(
     })
 }
 
-/// GET /api/users/me: the users-me free function, injecting the process-lifetime
-/// application state.
+/// GET /api/users/me.
 #[brz_http_server::get("/api/users/me")]
 async fn read_current_user(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(user_profile)] user_profile: &Arc<dyn crate::user_profile::UserViewExtension>,
+    #[inject(user_git_info)] user_git_info: &Arc<dyn crate::user_profile::UserGitInfoProvider>,
     #[auth] user: UsersMeUser,
 ) -> Result<UsersMeResponse, FastApiError> {
     match user {
-        UsersMeUser::Authenticated(user) => users_me(state, user)
+        UsersMeUser::Authenticated(user) => users_me(mysql, user_profile, user_git_info, user)
             .await
             .map(|view| UsersMeResponse::Profile(Box::new(view))),
         UsersMeUser::DeviceOwner(owner) => Ok(UsersMeResponse::DeviceOwner(owner)),
@@ -167,20 +170,24 @@ async fn users_me_principal(
 /// `response_model=UserInDB`, so FastAPI renders the model as
 /// `application/json`; returning the serializable view keeps that content
 /// type instead of the raw-bytes `application/octet-stream` default.
-async fn users_me(state: &AppState, user: UserRow) -> Result<UserView, FastApiError> {
+async fn users_me(
+    mysql: &MysqlService,
+    user_profile: &Arc<dyn crate::user_profile::UserViewExtension>,
+    user_git_info: &Arc<dyn crate::user_profile::UserGitInfoProvider>,
+    user: UserRow,
+) -> Result<UserView, FastApiError> {
     // The application resolves the current user's stored Git credentials
     // before the response is rendered; the public default renders the stored
     // column and reads no external service.
     let (git_info, eligible) = tokio::join!(
-        state.user_git_info.resolved_git_info(&user),
-        crate::managed_plugins::eligible(state, user.id)
+        user_git_info.resolved_git_info(&user),
+        crate::managed_plugins::eligible(mysql, user.id)
     );
 
     // `admin_setup_completed` is only read for the initial `admin` user
     // (`current_user.user_name == "admin"`); every other user keeps the
     // model default `None`.
-    let mut profile =
-        current_user_response(&user, state.user_profile.current_user_ext(&user), git_info);
+    let mut profile = current_user_response(&user, user_profile.current_user_ext(&user), git_info);
     profile.has_managed_plugins = eligible.then_some(true);
     Ok(profile)
 }

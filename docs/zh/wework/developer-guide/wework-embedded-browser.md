@@ -141,7 +141,8 @@ Agent 面向模型暴露的是浏览器动作工具，而不是底层 Chromium A
 - `browser_open` 和 `browser_navigate` 默认在所属任务展示网页。首次打开用 `open-request` 创建宿主，复用页面用 `panel-request` 按标签定位，即使网址相同也会展开。切换标签、隐藏面板和登录接管共用该展示事件。只有用户明确要求后台浏览时才用 `browser_new_tab(background: true)`。后续按该页的 `tabId` 导航会保留后台意图，`temporary` 只影响回收。
 - `browser_inspect`：返回结构化页面检查结果。
 - `browser_click`、`browser_type`、`browser_fill`、`browser_press_key`、`browser_hover`、`browser_focus`：操作页面元素。
-- `browser_scroll`、`browser_scroll_into_view`、`browser_select_option`、`browser_set_checked`：补齐常见表单和滚动动作。
+- `browser_scroll` 从焦点所在的滚动区域开始滚动。指定视口坐标 `x` 和 `y` 时，使用该位置的滚动区域，包括左上角 `(0, 0)`。已到请求方向的边界时，返回 `scroll_delta_clamped` 警告。
+- `browser_scroll_into_view`、`browser_select_option`、`browser_set_checked` 用于将元素滚入视口和操作表单控件。
 - `browser_wait_for` 等待页面稳定、URL 条件、文本或元素状态。
 - `browser_take_screenshot` 默认截取可见区域。整页使用 `fullPage`，矩形使用顶层文档 CSS 像素的 `clip`，两者互斥，先检查平台能力。
 - `browser_tabs` 和 `browser_tab` 返回目标标识、可见状态和用途。`browser_new_tab` 支持 `background` 和 `temporary`。`browser_select_tab`、`browser_hide_panel`、`browser_close_tab` 和 `browser_finish_tabs` 分别切换、隐藏、关闭和回收页面。回收只处理本任务、本会话创建的临时页，保留 `keep` 指定的交付页并返回其他受保护页的原因。
@@ -183,6 +184,7 @@ Agent 面向模型暴露的是浏览器动作工具，而不是底层 Chromium A
 - 新对话发送后如果创建了 runtime task，Wework 会把临时浏览器 relabel 到新 task label。
 - 切换任务时，只显示当前 pane/task 绑定的浏览器；其它任务的页面不会跨 pane 泄漏。
 - Executor 为已有 runtime task 注入任务专属 label；临时新对话才使用默认或 pane label，并且只有活跃任务可以接管默认 label。
+- 多个窗口可以显示同一任务。主进程根据已挂载面板的任务标识选择一个工作区接收打开请求。优先选择正在显示该任务的焦点窗口（含分屏），其次选择该任务的其他可见面板或保留面板。尚未挂载的后台任务由一个普通工作区按需加载。工作区最后一个面板卸载、窗口关闭或重载、渲染进程退出时，立即撤销对应登记，并停止等待尚未挂载的浏览器标签页。
 - 顶层任务标签页失活时必须继续保留 workbench effect，使任务专属 bridge listener 可以处理后台 `open`、`waitFor` 和 `inspect`。React 表面通过 `hidden` 隐藏，原生 WebView 保持不可见；不要让非任务标签页承担这项保活成本。
 - 浏览器右侧面板关闭时，原生 WebView 会被隐藏到不可见区域，不应覆盖聊天区、debug panel 或分割线。
 
