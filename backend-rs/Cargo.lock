@@ -5617,6 +5617,7 @@ dependencies = [
  "wegent-execution-preparation",
  "wegent-execution-request",
  "wegent-execution-runtime",
+ "wegent-http-compat",
  "wegent-identity",
  "wegent-mcp-transport",
  "wegent-models",
