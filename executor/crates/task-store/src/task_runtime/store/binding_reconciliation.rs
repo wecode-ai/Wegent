@@ -6,23 +6,24 @@ impl LocalTaskStore {
     /// The runtime and project stores may open the shared database in either order.
     pub fn ensure_runtime_binding_journal(connection: &Connection) -> Result<(), rusqlite::Error> {
         let ready = connection.query_row(
-            "SELECT count(*) = 2 FROM sqlite_master WHERE type = 'table'
-             AND name IN ('local_binding_reconciliation', 'runtime_work_changes')",
+            "SELECT count(*) = 3 FROM sqlite_master WHERE name IN
+             ('local_binding_reconciliation', 'runtime_work_changes', 'ix_current_task_link')",
             [],
             |row| row.get::<_, bool>(0),
         )?;
         if ready {
             connection.execute_batch(
-                "CREATE TRIGGER IF NOT EXISTS enqueue_runtime_binding_reconciliation
+                "DROP TRIGGER IF EXISTS enqueue_runtime_binding_reconciliation;
+                 CREATE TRIGGER IF NOT EXISTS enqueue_current_binding_reconciliation
                  AFTER INSERT ON runtime_work_changes
                  BEGIN
                     INSERT INTO local_binding_reconciliation(device_id, task_id, revision, due_at)
                     SELECT binding.device_id, binding.task_id, randomblob(16), 0
                     FROM json_each(CAST(NEW.task_ids AS TEXT)) AS changed
-                    CROSS JOIN loop_items AS binding INDEXED BY ix_loop_items_binding_task_device
+                    CROSS JOIN loop_items AS binding INDEXED BY ix_current_task_link
                     WHERE binding.task_id = changed.value AND binding.device_id IS NOT NULL
                       AND binding.resource_type = 'execution' AND binding.unlinked_at IS NULL
-                      AND binding.loop_item_id IS NOT NULL
+                      AND binding.loop_item_id IS NOT NULL AND binding.is_default IS NOT 0
                     ON CONFLICT(device_id, task_id) DO UPDATE
                     SET revision = excluded.revision, due_at = 0, external_probe = 0;
                  END;",
@@ -64,9 +65,9 @@ impl LocalTaskStore {
         };
         let tasks = {
             let mut statement = tx.prepare(
-                "SELECT DISTINCT task_id FROM loop_items
+                "SELECT DISTINCT task_id FROM loop_items INDEXED BY ix_current_device_link
                  WHERE resource_type = 'execution' AND device_id = ?1 AND task_id > ?2
-                   AND unlinked_at IS NULL AND loop_item_id IS NOT NULL
+                   AND unlinked_at IS NULL AND is_default IS NOT 0 AND loop_item_id IS NOT NULL
                  ORDER BY task_id LIMIT ?3",
             )?;
             let rows = statement.query_map(params![device_id, after_task, BATCH_SIZE], |row| {
@@ -145,9 +146,9 @@ impl LocalTaskStore {
     ) -> Result<bool, TaskRuntimeError> {
         let connection = self.connection()?;
         Ok(connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM loop_items
+            "SELECT EXISTS(SELECT 1 FROM loop_items INDEXED BY ix_current_device_link
              WHERE resource_type = 'execution' AND device_id = ?1 AND task_id = ?2
-               AND unlinked_at IS NULL AND loop_item_id IS NOT NULL)",
+               AND unlinked_at IS NULL AND is_default IS NOT 0 AND loop_item_id IS NOT NULL)",
             params![device_id, task_id],
             |row| row.get(0),
         )?)

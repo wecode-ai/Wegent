@@ -136,9 +136,9 @@ pub(super) fn get_effective_binding(
         .query_row(
             &format!(
                 "SELECT {TASK_BINDING_COLUMNS}
-             FROM loop_items
+             FROM loop_items INDEXED BY ix_current_task_link
              WHERE resource_type = 'execution' AND device_id = ?1 AND task_id = ?2
-               AND unlinked_at IS NULL
+               AND unlinked_at IS NULL AND is_default IS NOT 0
              ORDER BY
                  CASE
                      WHEN COALESCE(cloud_project_id, json_extract(metadata, '$.project_id'))
@@ -166,9 +166,9 @@ pub(super) fn get_binding_by_kind(
         .query_row(
             &format!(
                 "SELECT {TASK_BINDING_COLUMNS}
-             FROM loop_items
+             FROM loop_items INDEXED BY ix_current_task_link
              WHERE resource_type = 'execution' AND device_id = ?1 AND task_id = ?2
-               AND unlinked_at IS NULL
+               AND unlinked_at IS NULL AND is_default IS NOT 0
                AND (
                    COALESCE(cloud_project_id, json_extract(metadata, '$.project_id'))
                        = 'default-work-items'

@@ -9,6 +9,7 @@ import {
   responseCreated,
 } from './response-protocol.mjs'
 import { storyUntil } from './stand-in-source-story-evidence.mjs'
+import { withTimeout } from './wait.mjs'
 
 const DEPENDENCY_REQUEST = '先准备一份记录，再复核其内容，并将复核意见交回原任务。'
 const DEPENDENCY_WORK = [
@@ -26,9 +27,24 @@ export function standInDelegationRecovery() {
   const dependencyRuns = [0, 0]
   let reworkRuns = 0
   const releaseReview = Promise.withResolvers()
+  const reworkAccepted = Promise.withResolvers()
+  const reworkReturned = Promise.withResolvers()
 
   return {
     release: () => releaseReview.resolve(),
+
+    async waitForOwnerResults(timeoutMs) {
+      await withTimeout(
+        reworkAccepted.promise,
+        timeoutMs,
+        'The owner did not receive the review and dispatch rework to the original task'
+      )
+      await withTimeout(
+        reworkReturned.promise,
+        timeoutMs,
+        'The owner did not receive the rework result from the original task'
+      )
+    },
 
     async handleModel(body, latest, response, reply, roleId, targetDeviceId) {
       if (latest.includes('A specialist task on another device has finished.')) {
@@ -58,11 +74,14 @@ export function standInDelegationRecovery() {
           assert.equal(dispatch.taskId, dependencies[0])
           assert.equal(dispatch.deviceId, targetDeviceId)
           reply(response, [assistantMessage(DEPENDENCY_FINAL)])
+          reworkAccepted.resolve()
           return true
         }
         if (latest.includes(DEPENDENCY_WORK[0].title)) {
           assert.ok(latest.includes(dependencies[0]))
-          reply(response, latest.includes(REWORK_RESULT) ? [assistantMessage(REWORK_FINAL)] : [])
+          const reworked = latest.includes(REWORK_RESULT)
+          reply(response, reworked ? [assistantMessage(REWORK_FINAL)] : [])
+          if (reworked) reworkReturned.resolve()
           return true
         }
         return false
@@ -208,7 +227,8 @@ export function standInDelegationRecovery() {
         readBranches,
         ({ items }) =>
           items.some(
-            branch => branch.taskId === originalId && branch.attempt === 2 && branch.status === 'done'
+            branch =>
+              branch.taskId === originalId && branch.attempt === 2 && branch.status === 'done'
           ),
         timeoutMs,
         'The retried branch must record the rework result after the owner replies'

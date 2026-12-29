@@ -750,7 +750,11 @@ Opening a conversation does not enable background project coordination. For work
 
 ### Link an existing task
 
-In Issue details, expand **My tasks** and select **Link existing task**, search by title or ID, and select an existing task from your current task list. Saving the link adds it to the linked task list without starting it or changing the Issue status. A task has one active Issue link; any existing Issue link moves to the current Issue. Read-only Issues hide this action. A failed link keeps the picker open for retry.
+Creating one Issue in a personal conversation links it to the current task by default and keeps earlier Issue links. Say “Create it without linking this task” to opt out. Batch creation does not select an Issue automatically.
+
+Say “Link this task to DEV-42” to add an existing Issue. Select the title above the composer to open the current Issue. Say “Unlink this task from DEV-42” to remove only that link. The Issue and the task remain available.
+
+In Issue details, expand **My tasks** and select **Link existing task**, search by title or ID, and select an existing task from your current task list. Saving the link adds it to the linked task list without starting it or changing the Issue status. A personal task can link to multiple Issues. Open the original conversation from **My tasks** on any of them. Read-only Issues hide this action. A failed link keeps the picker open for retry.
 
 In Issue activity, click an attachment link or embedded image to preview it and download the original. Images, Markdown documents and other files share resource resolution and authenticated reads for the current Issue. An attachment ID identifies a file directly; local and relative paths match the link label and full basename exactly. Only a unique match opens. Execution paths are never read as files on the viewer's device.
 

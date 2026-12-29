@@ -3,6 +3,21 @@ import type { CloudProject, CloudLoopItem } from '@/api/deliveries'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { useTranslation } from '@/hooks/useTranslation'
 import { cloudLoopItemStatusLabel } from './workbenchCloudProjectContextModel'
+export function workbenchCloudMentionScope(
+  project: CloudProject | null,
+  item: CloudLoopItem | null
+) {
+  return project
+    ? JSON.stringify([
+        project.project_store,
+        project.id,
+        project.current_user_id,
+        project.access_role,
+        item?.id,
+      ])
+    : null
+}
+
 export async function loadWorkbenchCloudMentions(
   project: CloudProject,
   composerTodoItem: CloudLoopItem | null,

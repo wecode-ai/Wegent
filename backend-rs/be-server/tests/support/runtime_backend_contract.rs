@@ -124,6 +124,20 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
         }
     }
 
+    let recovery = "/api/v1/runtime-tasks/cloud-selection?device_id=contract-device&task_id=bound";
+    let (status, selected) = request_path(base, "GET", recovery, Some(DEVICE_KEY), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(selected["current"]["id"], "contract-binding");
+    assert_eq!(
+        request_path(base, "GET", recovery, Some(OTHER_KEY), None).await,
+        (200, json!({"current":null}))
+    );
+    assert_eq!(
+        request_path(base, "GET", recovery, Some(connector_token), None)
+            .await
+            .0,
+        401
+    );
     assert_eq!(
         request_path(base, "GET", PROFILE, Some(OTHER_KEY), None).await,
         (200, json!({"id":8,"user_name":"assignment-e2e-8"}))

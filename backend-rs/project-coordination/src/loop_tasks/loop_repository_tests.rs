@@ -279,7 +279,9 @@ fn cloud_context_binds_owner_aliases_and_task_without_interpolating_values() {
     assert!(sql.contains("loop_items.deleted_at IS NULL"));
     assert!(sql.contains("loop_items.unlinked_at IS NULL"));
     assert!(sql.contains("loop_items.resource_type IN ('execution')"));
-    assert!(sql.contains("ORDER BY loop_items.linked_at DESC, loop_items.id DESC"));
+    assert!(sql.contains(
+        "ORDER BY loop_items.sort_order DESC, loop_items.linked_at DESC, loop_items.id DESC"
+    ));
     assert!(!sql.contains("task-'quoted"));
     assert!(matches!(args.as_slice(), [
         StatementArg::Int(19), StatementArg::Str(first),

@@ -845,6 +845,12 @@ export function createLocalDeliveryApi(
   request: LocalRequest,
   options: LocalDeliveryApiOptions = {}
 ): LocalProjectSpaceApi {
+  const unbind = (task: RuntimeTaskAddress, itemId?: string) =>
+    request<{ projectId: string | null }>('runtime_tasks.unbind', {
+      device_id: task.deviceId,
+      task_id: task.taskId,
+      ...(itemId !== undefined && { item_id: itemId }),
+    })
   const executions = createLocalLoopItemExecutionApi(request)
   const taskProjects = new Map<string, CloudProjectId>()
   const trackProjectTaskOnce = createProjectTaskTrackingSingleFlight()
@@ -1647,18 +1653,25 @@ export function createLocalDeliveryApi(
         return { item }
       })
     },
-    async unbindCloudContext(task: RuntimeTaskAddress) {
-      await request('runtime_tasks.unbind', {
-        device_id: task.deviceId,
-        task_id: task.taskId,
-      })
+    async resumeLocalIssue(task: RuntimeTaskAddress) {
+      const result = await request<{ projectId: string | null }>(
+        'runtime_tasks.resume_local_issue',
+        {
+          device_id: task.deviceId,
+          task_id: task.taskId,
+        }
+      )
+      return result.projectId
     },
-    async unbindTask(_itemId: string, task: RuntimeTaskAddress) {
-      await request('runtime_tasks.unbind', {
-        device_id: task.deviceId,
-        task_id: task.taskId,
-        item_id: _itemId,
-      })
+    async unbindCloudContext(
+      task: RuntimeTaskAddress,
+      issue?: { projectId: string; itemId: string }
+    ) {
+      const receipt = await unbind(task, issue?.itemId)
+      return receipt.projectId ?? undefined
+    },
+    async unbindTask(itemId: string, task: RuntimeTaskAddress) {
+      await unbind(task, itemId)
     },
     async findLoopItemForTask(task: RuntimeTaskAddress) {
       const binding = await request<LocalTaskBindingRecord>('runtime_tasks.context', {

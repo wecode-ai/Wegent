@@ -54,6 +54,21 @@ fn select(context: &SpaceMcpRequestContext) -> ToolList {
         LazyLock::new(|| Catalog::new(crate::workbench_control::tools()));
     static SCOPED_CONTROL: LazyLock<Catalog> =
         LazyLock::new(|| Catalog::new(crate::workbench_control::scoped_connection_event_tools()));
+    static PERSONAL_TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
+        let mut personal = tools().to_vec();
+        personal.push(task_link::DEFINITION.clone());
+        personal.push(task_link::UNLINK_DEFINITION.clone());
+        let create = personal
+            .iter_mut()
+            .find(|tool| tool["name"] == "create_board_item")
+            .unwrap();
+        create["inputSchema"]["properties"]["link_current_task"] = json!({"type":"boolean","default":true,"description":"Automatically link the current personal task, keeping other Issue links. Set false if the user opts out."});
+        if let Value::String(description) = &mut create["description"] {
+            description.push_str(" Creation links this task by default and retains previous links. Report current_task_link in the success reply without asking. If linking failed, retry only link_current_task, never creation.");
+        }
+        personal
+    });
+    static PERSONAL: LazyLock<Catalog> = LazyLock::new(|| Catalog::new(&PERSONAL_TOOLS));
     static SPACE: LazyLock<Catalog> = LazyLock::new(|| Catalog::new(tools()));
     static LIMITED_TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
         tools()
@@ -102,6 +117,9 @@ fn select(context: &SpaceMcpRequestContext) -> ToolList {
                     .chain(feedback::available(context).then(|| feedback::tool(context)))
                     .collect(),
             )
+        }
+        WeworkMcpSurface::ProjectSpace if task_link::allowed(context) => {
+            ToolList::Shared(&PERSONAL)
         }
         WeworkMcpSurface::ProjectSpace if project_config::allowed(context) => {
             ToolList::Shared(&SPACE)

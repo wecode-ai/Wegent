@@ -51,6 +51,7 @@ mod stand_in;
 pub(crate) mod stand_in_connectors;
 mod stand_in_questions;
 pub(crate) mod stand_in_tasks;
+mod task_link;
 mod tool_list;
 pub(crate) use context::is_independent_issue_origin;
 use context::{role_categories, space_context_grant};
@@ -181,6 +182,7 @@ pub(crate) struct SpaceMcpRequestContext {
     control: Option<crate::workbench_control::ControlContext>,
     personal_project_catalog: Option<crate::workbench_control::ControlContext>,
     current_device_id: Option<String>,
+    current_task: Option<task_link::CurrentTask>,
     principal_id: Option<String>,
     local_comment_origin: Option<Value>,
     bound_project_store: Option<String>,
@@ -228,6 +230,7 @@ pub(super) enum ContextAuthority {
         device: Option<String>,
         store: Option<String>,
         catalog_task: Option<String>,
+        link_task: Option<(String, String)>,
         direct_configuration: bool,
     },
     Conversation {
@@ -283,6 +286,10 @@ impl SpaceMcpRequestContext {
             device: self.current_device_id.clone(),
             store: self.bound_project_store.clone(),
             direct_configuration: self.direct_configuration,
+            link_task: self
+                .current_task
+                .as_ref()
+                .map(task_link::CurrentTask::identity),
             catalog_task: self
                 .personal_project_catalog
                 .as_ref()
@@ -315,6 +322,7 @@ impl SpaceMcpRequestContext {
             control: None,
             personal_project_catalog: None,
             current_device_id: None,
+            current_task: None,
             principal_id: None,
             local_comment_origin: None,
             bound_project_store: None,
@@ -345,6 +353,7 @@ impl SpaceMcpRequestContext {
             control: None,
             personal_project_catalog: None,
             current_device_id: None,
+            current_task: None,
             principal_id: None,
             local_comment_origin: None,
             bound_project_store: None,
@@ -521,6 +530,7 @@ pub(crate) fn project_space_request_context(
             .filter(|value| !value.trim().is_empty()),
     );
     context.current_device_id = request.device_id.clone();
+    context.current_task = task_link::CurrentTask::from_request(request);
     context.direct_configuration = crate::workbench_control::direct_configuration_request(request);
     if context.grant.is_none() {
         context.personal_project_catalog =
@@ -1197,6 +1207,9 @@ async fn call_tool_with_runtime_context(
     arguments: Value,
     context: &SpaceMcpRequestContext,
 ) -> Value {
+    if matches!(name, task_link::NAME | task_link::UNLINK) {
+        return task_link::result(task_link::change(runtime, context, name, arguments).await);
+    }
     if project_config::handles(name) {
         return project_config::call(runtime, context, name, arguments).await;
     }
@@ -1262,15 +1275,29 @@ async fn call_individual_tool(
             Err(error) => text_result(error, true),
         };
     }
-    let default_project_id = grant
+    let linked = match task_link::updated_binding(context) {
+        Ok(linked) => linked,
+        Err(message) => return text_result(message, true),
+    };
+    let (linked, defaults) = match linked {
+        task_link::Change::Original => (None, grant),
+        task_link::Change::Linked(binding) => (Some(binding), None),
+        task_link::Change::Cleared => (None, None),
+    };
+    if let (Some(binding), "get_current_context") = (&linked, name) {
+        return task_link::result(task_link::read_context(runtime, context, binding).await);
+    }
+    let default_project_id = linked
         .as_ref()
-        .and_then(|grant| grant.space_id.clone())
+        .map(|row| row.cloud_project_id.clone())
+        .or_else(|| defaults.and_then(|grant| grant.space_id.clone()))
         .filter(|project_id| {
             name != "send_notification" || !is_locally_routed_project(runtime, project_id, name)
         });
-    let default_item_id = grant
+    let default_item_id = linked
         .as_ref()
-        .and_then(|grant| grant.item_id.clone())
+        .and_then(|row| row.loop_item_id.clone())
+        .or_else(|| defaults.and_then(|grant| grant.item_id.clone()))
         .filter(|_| name != "send_notification" || default_project_id.is_some());
     if let Some(object) = arguments.as_object_mut() {
         if !object.contains_key("space_id") {
@@ -1335,6 +1362,18 @@ async fn call_individual_tool(
         && auth_token.is_some()
         && (matches!(name, "create_space" | "send_notification")
             || (requested_project_id.is_some() && !is_locally_routed));
+    let auto_link = if name == "create_board_item" && task_link::allowed(context) {
+        match arguments
+            .as_object_mut()
+            .and_then(|fields| fields.remove("link_current_task"))
+        {
+            Some(Value::Bool(enabled)) => enabled,
+            None => true,
+            Some(_) => return text_result("link_current_task must be a boolean".into(), true),
+        }
+    } else {
+        false
+    };
     if name == "create_board_item" {
         if let Err(message) = normalize_creation_arguments(&mut arguments, !should_use_backend) {
             return text_result(message.into(), true);
@@ -1413,6 +1452,9 @@ async fn call_individual_tool(
             }
         }
         return match call_backend_tool(&backend_context, name, &arguments).await {
+            Ok(value) if auto_link => {
+                task_link::creation_result(runtime, context, Some(project_id), false, value).await
+            }
             Ok(value) => text_result(value.to_string(), false),
             Err(error) => text_result(error, true),
         };
@@ -2154,6 +2196,16 @@ async fn call_individual_tool(
         }),
         (Err(error), None) => return text_result(error.to_string(), true),
     };
+    if auto_link {
+        return task_link::creation_result(
+            runtime,
+            context,
+            requested_project_id.as_deref(),
+            true,
+            value,
+        )
+        .await;
+    }
     text_result(value.to_string(), false)
 }
 

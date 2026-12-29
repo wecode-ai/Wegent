@@ -1329,7 +1329,11 @@ export interface WeworkWorkspaceRuntimePort {
     } | null,
   ): Promise<WorkspaceRuntimeTaskAddress | void>
   unbindTask(issueId: string, task: WorkspaceRuntimeTaskAddress): Promise<void>;
-  unbindCloudContext(task: WorkspaceRuntimeTaskAddress): Promise<void>;
+  /** The writer returns the surviving project ID, or null after the final Issue. */
+  unbindCloudContext(
+    task: WorkspaceRuntimeTaskAddress,
+    issue?: { projectId: string; itemId: string },
+  ): Promise<string | null | void>;
   trackProjectTask(
     projectId: string,
     task: WorkspaceRuntimeTaskAddress,
