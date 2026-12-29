@@ -259,14 +259,18 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
   )
 
   const restoreClosedTab = useCallback(() => {
-    const tab = state.closedTabs[0]
+    const { closedTabs, tabs } = store.getSnapshot()
+    const tab = closedTabs[0]
     if (!tab) return
-    const restored = state.tabs.some(candidate => candidate.id === tab.id)
+    const restored = workspaceTabForId(tabs, tab.id)
       ? { ...tab, id: `${tab.kind}-${crypto.randomUUID()}` }
       : tab
-    flushSync(() => dispatch({ type: 'restoreClosed', restored, originalTabId: tab.id }))
-    navigateTo(workspaceTabRoute(restored))
-  }, [dispatch, state.closedTabs, state.tabs])
+    flushSync(() => {
+      resumeHarnessAppTab(restored.contentRoute)
+      dispatch({ type: 'restoreClosed', restored, originalTabId: tab.id })
+      navigateTo(workspaceTabRoute(restored))
+    })
+  }, [dispatch, store])
 
   const updateTab = useCallback(
     (tabId: string, updates: Partial<Pick<WorkspaceTab, 'title' | 'contentRoute'>>) => {

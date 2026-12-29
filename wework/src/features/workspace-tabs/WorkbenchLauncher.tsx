@@ -101,7 +101,7 @@ export const WorkbenchMenuItems = memo(function WorkbenchMenuItems({
   const installed = useInstalledWorkbenches()
   const items = <InstalledWorkbenches installed={installed} newTab={variant !== 'launcher'} />
   if (variant === 'new-tab') {
-    if (!installed.data?.length && installed.status !== 'error') return null
+    if (installed.status === 'ready' && !installed.data?.length) return null
     return (
       <>
         <MenuSeparator />
