@@ -64,7 +64,7 @@ vi.mock('react-native', () => ({
   },
   Animated: {
     Value: class {
-      value = 0
+      constructor(public value: number) {}
       setValue(value: number) {
         this.value = value
       }
@@ -143,7 +143,7 @@ vi.mock('react-native', () => ({
     getItem: (data: unknown, index: number) => unknown
     getItemCount: (data: unknown) => number
     keyExtractor: (item: unknown) => string
-    renderItem: (value: { item: unknown }) => React.ReactNode
+    renderItem: (value: { item: unknown; index: number }) => React.ReactNode
     ListHeaderComponent?: React.ReactNode
     ListEmptyComponent?: React.ReactNode
     testID?: string
@@ -153,7 +153,9 @@ vi.mock('react-native', () => ({
       {!getItemCount(data) ? ListEmptyComponent : null}
       {Array.from({ length: Math.min(getItemCount(data), 20) }, (_, index) => {
         const item = getItem(data, index)
-        return <React.Fragment key={keyExtractor(item)}>{renderItem({ item })}</React.Fragment>
+        return (
+          <React.Fragment key={keyExtractor(item)}>{renderItem({ item, index })}</React.Fragment>
+        )
       })}
     </View>
   ),
@@ -677,13 +679,22 @@ describe('new conversation controls', () => {
       const list = renderer.root.findByType(VirtualizedList)
       return list.props.getItemCount(list.props.data)
     }
+    const itemAt = (index: number) => {
+      const { data, getItem } = renderer.root.findByType(VirtualizedList).props
+      return getItem(data, index)
+    }
     expect(count()).toBe(10003)
+    // VirtualizedList shallow-compares items when its render window moves.
+    const firstConversation = itemAt(3)
+    expect(itemAt(3)).toBe(firstConversation)
     readTitle.mockClear()
     actions.mockClear()
     await rerender({ search: 'match', conversationActions: actions, refreshing: true })
     expect(readTitle).not.toHaveBeenCalled()
     await toggle('section-pinned-toggle')
     expect(count()).toBe(10004)
+    expect(itemAt(3)).not.toBe(firstConversation)
+    expect(itemAt(4)).toBe(firstConversation)
     expect(pressable('conversation-0')).toBeDefined()
     expect(actions).toHaveBeenCalledTimes(1)
     await toggle('project-Repo')
@@ -705,6 +716,17 @@ describe('new conversation controls', () => {
     const less = 'project-show-less-' + projectKey
     expect(count()).toBe(11)
     expect(pressable('conversation-5')).toBeDefined()
+    // A retained cell must finish revealing even when scrolling skips its next render.
+    const enteringRows = renderer.root
+      .findAllByType('AnimatedView' as never)
+      .map(row => StyleSheet.flatten(row.props.style))
+      .filter(style => style?.opacity?.value === 0)
+    expect(enteringRows).toHaveLength(5)
+    await act(() => renderer.root.findByType(VirtualizedList).props.onScrollBeginDrag())
+    for (const style of enteringRows) {
+      expect(style.opacity.value).toBe(1)
+      expect(style.transform[0].translateY.value).toBe(0)
+    }
     expect(pressable('conversation-6')).toBeUndefined()
     expect(pressable(less)).toBeUndefined()
     readTitle.mockClear()
