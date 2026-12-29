@@ -1881,8 +1881,9 @@ impl RuntimeWorkRpcHandler {
         let legacy: Vec<_> = changes
             .commands
             .iter()
-            .filter_map(|(_, command)| {
+            .filter_map(|(journal_key, command)| {
                 let command = command.as_ref()?;
+                super::stand_in_arrangements::note_command_write(journal_key);
                 let key = command.legacy_owner_replay_key(&self.device_id)?;
                 Some((key, (command.fingerprint.clone(), command.id.clone())))
             })
@@ -2797,12 +2798,7 @@ impl RuntimeWorkRpcHandler {
             });
             return true;
         }
-        if turn
-            .request
-            .extra
-            .get("origin")
-            .is_some_and(crate::runtime_work::custom_connection_work)
-        {
+        if self.turn_role(&turn).is_some() {
             let handler = self.clone();
             tokio::spawn(async move {
                 handler.launch_authorized_turn(turn, restore_permit).await;
@@ -2848,7 +2844,7 @@ impl RuntimeWorkRpcHandler {
         turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> bool {
-        let connection = match self.connection_grant(&turn).await {
+        let connection = match self.role_grant(&turn).await {
             Ok(connection) => connection,
             Err(error) => {
                 self.fail_session_shell_preparation(turn, error);
@@ -2882,7 +2878,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         mut turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
-        connection: Option<super::stand_in_task_permissions::ConnectionGrant>,
+        connection: Option<super::stand_in_role_grant::RoleGrant>,
     ) -> AuthorizedLaunchAction {
         if turn
             .request
@@ -3543,7 +3539,7 @@ impl RuntimeWorkRpcHandler {
         turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
         issue_grant: Option<super::stand_in_task_permissions::IssueAccountGrant>,
-        connection: Option<super::stand_in_task_permissions::ConnectionGrant>,
+        connection: Option<super::stand_in_role_grant::RoleGrant>,
     ) -> Option<impl FnOnce() + Send + '_> {
         self.store.refresh_index_from_disk_if_changed();
         let _lifecycle_guard = self
@@ -3612,7 +3608,7 @@ impl RuntimeWorkRpcHandler {
         mut turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
         issue_grant: Option<&super::stand_in_task_permissions::IssueAccountGrant>,
-        connection: Option<&super::stand_in_task_permissions::ConnectionGrant>,
+        connection: Option<&super::stand_in_role_grant::RoleGrant>,
     ) -> Option<PreparedShell<'_>> {
         // Earlier queue records did not persist the account required by an already-bound grant.
         let queued_grant_account = turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT).cloned();
@@ -3705,12 +3701,14 @@ impl RuntimeWorkRpcHandler {
             });
             return None;
         }
-        if let Err(error) =
-            self.validate_stand_in_schedule_start(&turn.request, &turn.local_task_id)
-        {
-            self.reject_stand_in_schedule_turn(&turn.request, &turn.local_task_id, error);
-            return None;
-        }
+        let schedule_grant =
+            match self.validate_stand_in_schedule_start(&turn.request, &turn.local_task_id) {
+                Ok(grant) => grant,
+                Err(error) => {
+                    self.reject_stand_in_schedule_turn(&turn.request, &turn.local_task_id, error);
+                    return None;
+                }
+            };
         if let Err(error) = self.apply_stand_in_turn_permissions(&mut turn, issue_grant) {
             self.fail_session_shell_preparation(turn, error);
             return None;
@@ -3737,9 +3735,15 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         } else {
-            None
+            connection
         };
-        self.apply_connection_grant(&mut turn, connection);
+        // Pin the same backend for grant validation and credential binding.
+        let backend =
+            control_connection.or_else(|| self.backend_connection_for_launch(&turn.request));
+        let inherit_local_grant = self.apply_role_grant(&mut turn, connection, backend.as_ref());
+        if inherit_local_grant {
+            turn.request.stand_in_task_permissions = schedule_grant;
+        }
         let task_policy = self.store.read_task(&turn.local_task_id, |link| {
             super::providers::session_permission_policy(&turn.runtime, &turn.request, link)
         });
@@ -3832,9 +3836,9 @@ impl RuntimeWorkRpcHandler {
             "runtimeLocalTaskId".to_owned(),
             Value::String(turn.local_task_id.clone()),
         );
-        self.apply_backend_connection_with_snapshot(
+        Self::apply_backend_connection_with_snapshot(
             &mut turn.request,
-            control_connection,
+            backend,
             replace_unscoped_credentials,
         );
         let original_quota_model = turn
@@ -3855,6 +3859,7 @@ impl RuntimeWorkRpcHandler {
                     &turn.local_task_id,
                     resumed,
                     &mut turn.request,
+                    inherit_local_grant,
                 )
             });
         // The source request must qualify before the host injects its own context.

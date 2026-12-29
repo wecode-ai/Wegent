@@ -1,9 +1,12 @@
-import type { SetStateAction } from 'react'
 import type { RuntimeInteractionsValue } from './RuntimeInteractionsContext'
+import type { PendingWorkQueue } from './pendingWorkRows'
 
 interface PageState {
+  originId: string | null
+  nextId: string | null
   history: boolean
   selected: string | null
+  closedId: string | null
   showList: boolean
   twoPanes: boolean
   routeId: string | null | undefined
@@ -15,6 +18,10 @@ interface PageState {
   focusListVersion: number
 }
 interface PageView {
+  queue: PendingWorkQueue
+  hasHandledWork: boolean
+  originId: string | null
+  onComplete(): void
   owner: string
   active: boolean
   selectedId?: string | null
@@ -32,22 +39,50 @@ function projectState(state: PageState, view: PageView): PageState {
     next = {
       ...next,
       twoPanes: view.twoPanes,
-      ...(!view.twoPanes ? { showList: false, focusListRequested: false } : {}),
+      ...(!view.twoPanes
+        ? {
+            showList: Boolean(
+              next.closedId && (next.closedId === next.selected || (next.history && !next.selected))
+            ),
+            focusListRequested: false,
+          }
+        : {}),
     }
-  if (next.routeId !== view.selectedId)
+  if (next.routeId !== view.selectedId || next.originId !== view.originId)
     next = {
       ...next,
+      originId: view.originId,
+      nextId: null,
       routeId: view.selectedId,
+      closedId: null,
       selected: view.selectedId ?? null,
       history: false,
       showList: !view.selectedId,
       focusListRequested: false,
     }
+  // Only advance a row that was actually displayed. An expired deep link must never
+  // silently select an unrelated request. Pin the selection across background arrivals.
+  if (!next.history && view.active) {
+    const { byId, rows, successor } = view.queue
+    const retained = next.selected && byId.has(next.selected)
+    if (!retained && (!next.selected || next.nextId !== null)) {
+      const selected = next.nextId && byId.has(next.nextId) ? next.nextId : (rows[0]?.id ?? null)
+      if (next.selected !== selected) next = { ...next, selected }
+    }
+    const nextId = next.selected ? (successor.get(next.selected) ?? null) : null
+    if (nextId !== next.nextId) next = { ...next, nextId }
+  }
+  // History previews its first entry without a selection. Pending deep links
+  // retain their own detail even when the linked request has expired.
+  const hasDetail = next.history ? view.hasHandledWork : Boolean(next.selected)
+  if (!view.twoPanes && !next.showList && !hasDetail) next = { ...next, showList: true }
   const viewed =
-    view.active && !next.history && (view.twoPanes || !next.showList)
-      ? ((next.selected
-          ? view.interactions?.pending.find(item => item.id === next.selected)?.id
-          : view.interactions?.pending[0]?.id) ?? null)
+    view.active &&
+    !next.history &&
+    (view.twoPanes || !next.showList) &&
+    next.selected &&
+    next.closedId !== next.selected
+      ? (view.queue.byId.get(next.selected)?.request?.id ?? null)
       : null
   return next.viewed === viewed ? next : { ...next, viewed }
 }
@@ -58,8 +93,11 @@ export function createRuntimeInteractionsPageState(
   twoPanes: boolean
 ) {
   let state: PageState = {
+    nextId: null,
+    originId: null,
     history: false,
     selected: selectedId ?? null,
+    closedId: null,
     showList: !selectedId,
     twoPanes,
     routeId: selectedId,
@@ -75,6 +113,7 @@ export function createRuntimeInteractionsPageState(
   let generation = 0
   let attached = false
   let registered: { view: PageView; id: string | null } | undefined
+  let finishPending = false
   const listeners = new Set<() => void>()
   const synchronize = () => {
     if (!current || !listeners.size) return
@@ -98,16 +137,19 @@ export function createRuntimeInteractionsPageState(
     synchronize()
     listeners.forEach(listener => listener())
   }
-  const set = <K extends keyof PageState>(key: K, value: SetStateAction<PageState[K]>) => {
-    const next =
-      typeof value === 'function'
-        ? (value as (previous: PageState[K]) => PageState[K])(state[key])
-        : value
-    change({ ...state, [key]: next })
-  }
   return {
     observe(view: PageView): PageObservation {
-      const keys: (keyof PageView)[] = ['owner', 'active', 'selectedId', 'twoPanes', 'interactions']
+      const keys: (keyof PageView)[] = [
+        'owner',
+        'active',
+        'selectedId',
+        'twoPanes',
+        'interactions',
+        'originId',
+        'queue',
+        'hasHandledWork',
+        'onComplete',
+      ]
       if (observation && keys.every(key => observation!.view[key] === view[key]))
         return observation.binding
       let base = state
@@ -123,7 +165,20 @@ export function createRuntimeInteractionsPageState(
         getSnapshot,
         subscribe(listener: () => void) {
           const previous = current
+          const previousSuccessor = state.nextId
           state = getSnapshot()
+          if (
+            !view.active ||
+            !view.originId ||
+            state.history ||
+            state.selected ||
+            !previous?.active ||
+            previous.originId !== view.originId
+          ) {
+            finishPending = false
+          } else if (previousSuccessor !== null) {
+            finishPending = true
+          }
           base = state
           projected = state
           current = view
@@ -136,12 +191,37 @@ export function createRuntimeInteractionsPageState(
               previous.interactions?.refresh !== view.interactions?.refresh)
           )
             void view.interactions?.refresh()
+          const interactions = view.interactions
+          if (
+            finishPending &&
+            interactions &&
+            !interactions.loading &&
+            !interactions.busy.size &&
+            !interactions.projectIssues?.loading &&
+            !Object.keys(interactions.errors).length &&
+            !Object.values(interactions.projectIssues?.errors ?? {}).some(Boolean)
+          ) {
+            queueMicrotask(() => {
+              if (
+                finishPending &&
+                listeners.size &&
+                current === view &&
+                !state.history &&
+                !state.selected
+              ) {
+                finishPending = false
+                view.onComplete()
+              }
+            })
+          }
           attached = true
           return () => {
             listeners.delete(listener)
             queueMicrotask(() => {
               if (listeners.size) return
               attached = false
+              // Escape only closes the preview for this visit, even when the tab is retained.
+              if (state.closedId !== null) state = { ...state, closedId: null }
               generation++
               registered?.view.interactions?.registerView(registered.view.owner, null)
               registered = undefined
@@ -167,8 +247,12 @@ export function createRuntimeInteractionsPageState(
     },
     finishDismiss: () => change({ dismissing: false }),
     failDismiss: () => change({ dismissFailed: true }),
-    setHistory: (value: SetStateAction<boolean>) => set('history', value),
-    setSelected: (value: SetStateAction<string | null>) => set('selected', value),
+    setHistory(history: boolean) {
+      finishPending = false
+      change({ history, selected: null, nextId: null, closedId: null })
+    },
+    closePreview: (closedId: string) => change({ closedId }),
+    setSelected: (selected: string) => change({ selected, nextId: null, closedId: null }),
     setShowList(value: boolean) {
       change({ showList: value, focusListRequested: false })
     },

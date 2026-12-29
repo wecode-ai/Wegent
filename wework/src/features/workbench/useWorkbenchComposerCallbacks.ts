@@ -145,12 +145,14 @@ export function useSetComposerError({
 }
 
 export function useDismissTrialGuideForScope({
+  storageScope,
   trialPluginName,
   projectChatScopeKey,
   setTrialTemplatesByScope,
   setTrialPluginNameByScope,
   setTrialPluginAppByScope,
 }: {
+  storageScope: string | undefined
   trialPluginName: string
   projectChatScopeKey: string
   setTrialTemplatesByScope: Dispatch<SetStateAction<Record<string, PluginPathComponent[]>>>
@@ -159,7 +161,7 @@ export function useDismissTrialGuideForScope({
 }) {
   return useCallback(() => {
     if (trialPluginName.trim()) {
-      dismissTrialGuide(trialPluginName, projectChatScopeKey)
+      dismissTrialGuide(storageScope, projectChatScopeKey, trialPluginName)
     }
     setTrialTemplatesByScope(current => {
       if (!current[projectChatScopeKey]) return current
@@ -180,6 +182,7 @@ export function useDismissTrialGuideForScope({
       return next
     })
   }, [
+    storageScope,
     projectChatScopeKey,
     setTrialPluginAppByScope,
     setTrialPluginNameByScope,
@@ -189,11 +192,13 @@ export function useDismissTrialGuideForScope({
 }
 
 export function useApplyQueuedPluginTrial({
+  storageScope,
   setDraftInputForScope,
   setTrialPluginNameByScope,
   setTrialTemplatesByScope,
   setTrialPluginAppByScope,
 }: {
+  storageScope: string | undefined
   setDraftInputForScope: (scopeKey: string, value: string) => void
   setTrialPluginNameByScope: Dispatch<SetStateAction<Record<string, string>>>
   setTrialTemplatesByScope: Dispatch<SetStateAction<Record<string, PluginPathComponent[]>>>
@@ -204,7 +209,7 @@ export function useApplyQueuedPluginTrial({
       setDraftInputForScope(scopeKey, trial.input)
       const showGuide =
         trial.pluginName.trim().length > 0 &&
-        shouldShowPluginTrialGuide(trial.pluginName, scopeKey) &&
+        shouldShowPluginTrialGuide(storageScope, scopeKey, trial.pluginName) &&
         trial.templates.length > 0
       if (showGuide) {
         setTrialPluginNameByScope(current => ({ ...current, [scopeKey]: trial.pluginName }))
@@ -244,6 +249,7 @@ export function useApplyQueuedPluginTrial({
       })
     },
     [
+      storageScope,
       setDraftInputForScope,
       setTrialPluginAppByScope,
       setTrialPluginNameByScope,

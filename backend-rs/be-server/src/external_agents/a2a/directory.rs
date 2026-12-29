@@ -125,11 +125,11 @@ fn candidate_query() -> String {
          FROM (
             SELECT id,loop_item_id,
                 IF(CAST(status AS BINARY)='active' AND {LIVE},metadata->>'$.a2a',NULL) binding
-            FROM loop_items FORCE INDEX(idx_loop_items_project_type)
+            FROM loop_items
             WHERE cloud_project_id=? AND resource_type='external_agent' AND id>?
             ORDER BY id LIMIT {}
          ) c
-         LEFT JOIN resource_members g FORCE INDEX(uniq_resource_members_entity)
+         LEFT JOIN resource_members g
             ON g.resource_type='Workspace' AND g.resource_id=?
             AND g.entity_type='project_agent' AND g.entity_id=c.loop_item_id COLLATE utf8mb4_unicode_ci
          LEFT JOIN loop_items a ON a.id=c.loop_item_id AND a.cloud_project_id=?

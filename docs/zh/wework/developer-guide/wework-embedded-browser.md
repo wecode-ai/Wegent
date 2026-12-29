@@ -184,6 +184,7 @@ Agent 面向模型暴露的是浏览器动作工具，而不是底层 Chromium A
 - 新对话发送后如果创建了 runtime task，Wework 会把临时浏览器 relabel 到新 task label。
 - 切换任务时，只显示当前 pane/task 绑定的浏览器；其它任务的页面不会跨 pane 泄漏。
 - Executor 为已有 runtime task 注入任务专属 label；临时新对话才使用默认或 pane label，并且只有活跃任务可以接管默认 label。
+- 多个窗口可以显示同一任务。主进程根据已挂载面板的任务标识选择一个工作区接收打开请求。优先选择正在显示该任务的焦点窗口（含分屏），其次选择该任务的其他可见面板或保留面板。尚未挂载的后台任务由一个普通工作区按需加载。工作区最后一个面板卸载、窗口关闭或重载、渲染进程退出时，立即撤销对应登记，并停止等待尚未挂载的浏览器标签页。
 - 顶层任务标签页失活时必须继续保留 workbench effect，使任务专属 bridge listener 可以处理后台 `open`、`waitFor` 和 `inspect`。React 表面通过 `hidden` 隐藏，原生 WebView 保持不可见；不要让非任务标签页承担这项保活成本。
 - 浏览器右侧面板关闭时，原生 WebView 会被隐藏到不可见区域，不应覆盖聊天区、debug panel 或分割线。
 

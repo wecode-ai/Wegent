@@ -26,14 +26,29 @@ if (!args.includes('app-server')) {
 
   createInterface({ input: child.stdout }).on('line', line => {
     const response = JSON.parse(line)
+    // Executor logs the relay PID. Identify the actual app-server for this turn.
+    if (response.method === 'turn/started' && existsSync(join(directory, 'track-pid'))) {
+      const turn = encodeURIComponent(response.params.turn.id)
+      writeFileSync(join(directory, turn + '.pid'), String(child.pid))
+    }
     const method = pending.get(String(response.id))
     pending.delete(String(response.id))
+    const terminal = response.method === 'turn/completed'
+    if (!terminal && method !== 'model/list') {
+      process.stdout.write(`${line}\n`)
+      return
+    }
     const armed = join(directory, 'armed')
     const rule = existsSync(armed) ? JSON.parse(readFileSync(armed, 'utf8')) : null
     const matches =
-      rule?.kind === 'overload-terminal'
-        ? response.method === 'turn/completed' && response.params?.turn?.status === 'failed'
-        : rule?.kind === 'model-list' && method === 'model/list'
+      (rule?.kind === 'model-list' && method === 'model/list') ||
+      (rule?.kind === 'overload-terminal' &&
+        terminal &&
+        response.params?.turn?.status === 'failed') ||
+      (rule?.kind === 'archive-terminal' &&
+        terminal &&
+        response.params.threadId === rule.threadId &&
+        response.params.turn.id === rule.turnId)
     if (!matches) {
       process.stdout.write(`${line}\n`)
       return
@@ -45,6 +60,7 @@ if (!args.includes('app-server')) {
         method,
         id: response.id,
         notification: response.method,
+        threadId: response.params?.threadId,
         turnId: response.params?.turn?.id,
         status: response.params?.turn?.status,
         capturedAt: Date.now(),

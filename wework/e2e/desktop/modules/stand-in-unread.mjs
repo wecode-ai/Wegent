@@ -1,3 +1,5 @@
+import { ACTIVE_WORKSPACE, selectDesktopView } from './workbench-navigation.mjs'
+import { startTaskFromStandIn } from './stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
 import {
@@ -12,7 +14,7 @@ const replyCount = 15
 export async function verifyAssistantUnread(control, rpc, options, timeoutMs) {
   const roleId = 'unread-specialist'
   const role = `[data-testid="stand-in-overview-role-${roleId}"]`
-  const badge = '[data-testid="personal-stand-in-unread-count"]'
+  const badge = `${ACTIVE_WORKSPACE} [data-testid="personal-stand-in-button"] [data-testid="personal-stand-in-unread-count"]`
   const read = () => rpc('runtime.stand_in.personal.get', { userId })
   const settings = await read()
   const specialist = {
@@ -20,7 +22,7 @@ export async function verifyAssistantUnread(control, rpc, options, timeoutMs) {
     name: 'Unread specialist',
     enabled: true,
   }
-  await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+  await startTaskFromStandIn(control)
   await rpc('runtime.stand_in.personal.save', {
     userId,
     settings: { ...settings, roles: [...settings.roles, specialist] },
@@ -45,8 +47,25 @@ export async function verifyAssistantUnread(control, rpc, options, timeoutMs) {
   assert.equal(await control.command('getText', badge), String(replyCount))
   console.log('[stand-in-sessions] The assistant and sidebar both show 15 unread messages')
 
+  await startTaskFromStandIn(control)
+  const navigationTimeoutMs = 10000
+  const checkUnread = async view => {
+    await control.command('waitFor', badge, {
+      visible: true,
+      text: String(replyCount),
+      timeoutMs: navigationTimeoutMs,
+    })
+    assert.equal(await control.command('getElementCount', badge), '1', view)
+    assert.equal(await control.command('getText', badge), String(replyCount), view)
+  }
+  await checkUnread('task')
+  // The Pending switcher uses the auxiliary workspace tab kind.
+  for (const view of ['board', 'auxiliary', 'task']) {
+    await selectDesktopView(control, view, navigationTimeoutMs)
+    await checkUnread(view)
+  }
+
   // Remove the device-owned role without reading its conversation.
-  await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
   const saved = await rpc('runtime.stand_in.personal.save', {
     userId,
     settings: await read(),

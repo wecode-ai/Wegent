@@ -1352,6 +1352,7 @@ export function useHorizontalScrollFade(
         ? Math.max(0, Math.min(maximum, Math.abs(element.scrollLeft)))
         : 0;
       const end = overflowing ? maximum - start : 0;
+      element.style.setProperty("--horizontal-scroll-distance", String(maximum));
       element.style.setProperty(
         "--horizontal-scroll-fade-start",
         `${Math.min(HORIZONTAL_SCROLL_MAX_FADE_PX, start)}px`,
@@ -1406,8 +1407,30 @@ export function useHorizontalScrollFade(
       mutationObserver?.disconnect();
       element.removeEventListener("scroll", update);
       element.removeAttribute("data-horizontal-scroll-overflow");
+      element.style.removeProperty("--horizontal-scroll-distance");
       element.style.removeProperty("--horizontal-scroll-fade-start");
       element.style.removeProperty("--horizontal-scroll-fade-end");
     };
   }, [element, enabled]);
+}
+
+const animationObservers = new WeakMap<Document, IntersectionObserver>()
+
+/** Share visibility tracking across looping animations within each window. */
+export function observeAnimationVisibility(element: HTMLElement | null) {
+  if (!element || typeof IntersectionObserver === 'undefined') return
+  const owner = element.ownerDocument
+  let observer = animationObservers.get(owner)
+  if (!observer) {
+    observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        entry.target.toggleAttribute('data-offscreen', !entry.isIntersecting)
+      }
+    })
+    animationObservers.set(owner, observer)
+  }
+  observer.observe(element)
+  return () => {
+    observer.unobserve(element)
+  }
 }

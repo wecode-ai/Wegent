@@ -284,7 +284,7 @@ pub async fn save_execution_data(
         "INSERT INTO loop_items (id,resource_type,project_space,cloud_project_id,loop_item_id,description,
            next_item_number,sort_order,assignee_agent_id,metadata,version,created_at,updated_at)
          VALUES (?,?,'default',?,?,'',1,0,'',?,1,NOW(6),NOW(6))
-         ON DUPLICATE KEY UPDATE metadata=IF(resource_type='execution_result' AND resource_type=VALUES(resource_type)
+         ON DUPLICATE KEY UPDATE metadata=IF(resource_type IN ('execution_result','model_turn') AND resource_type=VALUES(resource_type)
            AND cloud_project_id=VALUES(cloud_project_id) AND loop_item_id=VALUES(loop_item_id),VALUES(metadata),metadata)",
         (id,kind,project,issue,Json(data))
     ).await?;

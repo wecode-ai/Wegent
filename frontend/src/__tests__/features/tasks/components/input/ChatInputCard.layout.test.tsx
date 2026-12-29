@@ -13,11 +13,7 @@ const mockSelectedTeamBadge = jest.fn((_props: Record<string, unknown>) => (
   <div data-testid="selected-team-badge" />
 ))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/features/tasks/components/input/ChatInput', () => ({
   __esModule: true,

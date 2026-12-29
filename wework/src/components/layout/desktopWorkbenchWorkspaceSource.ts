@@ -32,6 +32,7 @@ interface DeferredBrowserOpenRequest {
 
 /** Own retained pane state and native browser requests for this workbench surface. */
 export function createDesktopWorkbenchWorkspaceSource() {
+  const browserSurfaceId = crypto.randomUUID()
   let snapshot: WorkspaceSnapshot = { resourceOwnersByPane: {}, pendingBrowserOpenRequests: {} }
   const paneWorkspaceStates = new Map<string, WorkbenchPaneWorkspaceState>()
   const provisionalTransfers = new Map<string, symbol>()
@@ -152,6 +153,7 @@ export function createDesktopWorkbenchWorkspaceSource() {
       })
   }
   return {
+    browserSurfaceId,
     readPaneWorkspaceState: (key: string) => paneWorkspaceStates.get(key),
     rememberPaneWorkspaceState(key: string, value: WorkbenchPaneWorkspaceState) {
       provisionalTransfers.delete(key)
@@ -260,7 +262,7 @@ export function createDesktopWorkbenchWorkspaceSource() {
                 timer: setTimeout(() => removeDeferredRequest(key), expiresAt - now),
               })
               requestRuntimeWorkRefresh()
-            })
+            }, browserSurfaceId)
           }
           return () => {
             listeners.delete(listener)

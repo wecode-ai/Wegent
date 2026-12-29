@@ -62,7 +62,7 @@ def main() -> None:
                         # Avoid secondary-index next-key locks on other plugins.
                         cursor.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
                         cursor.execute(
-                            "UPDATE kinds FORCE INDEX (PRIMARY) SET json=json WHERE id=%s AND user_id=%s "
+                            "UPDATE kinds SET json=json WHERE id=%s AND user_id=%s "
                             "AND namespace='default' AND kind='InstalledPlugin'",
                             (record_id, user_id),
                         )

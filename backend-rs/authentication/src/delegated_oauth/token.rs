@@ -77,12 +77,17 @@ async fn authenticate(mysql: &MysqlService, fields: &Form) -> Result<Client> {
     }
 }
 
-fn pkce(verifier: &str, challenge: &str) -> bool {
+pub(crate) fn pkce(verifier: &str, challenge: &str) -> bool {
     (43..=128).contains(&verifier.len())
         && verifier
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
-        && URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) == challenge
+        && wegent_identity::internal_auth::constant_time_eq(
+            URL_SAFE_NO_PAD
+                .encode(Sha256::digest(verifier.as_bytes()))
+                .as_bytes(),
+            challenge.as_bytes(),
+        )
 }
 
 #[brz_http_server::post("/api/external/oauth/delegated/token",access=public,api_log=false)]
@@ -253,12 +258,12 @@ async fn grants(
     // session instead of sorting every session for the grant.
     let mut rows: Vec<Candidate> = mysql.fetch_all(format!(
         "SELECT g.id,app.name,app.developer,DATE_FORMAT(IF(g.cleanup_after='9999-12-31 23:59:59',g.cleanup_after,s.refresh_until),'%Y-%m-%dT%H:%i:%sZ') expires
-         FROM (SELECT id,review_version,cleanup_after FROM oauth_model_grants FORCE INDEX(idx_user_page)
+         FROM (SELECT id,review_version,cleanup_after FROM oauth_model_grants
                WHERE user_id=? AND id<? ORDER BY id DESC LIMIT 26) g
          LEFT JOIN LATERAL (SELECT k.name,owner.user_name developer {REVIEW}
               WHERE a.version=g.review_version AND a.status='approved') app ON TRUE
          LEFT JOIN LATERAL (
-             SELECT latest.refresh_until FROM oauth_model_sessions latest FORCE INDEX(idx_grant_refresh)
+             SELECT latest.refresh_until FROM oauth_model_sessions latest
              WHERE latest.grant_id=g.id
              ORDER BY latest.grant_id DESC,latest.refresh_until DESC LIMIT 1
          ) s ON s.refresh_until>UTC_TIMESTAMP()

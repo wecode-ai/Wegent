@@ -2,6 +2,8 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { dirname } from 'node:path'
 
+import { ACTIVE_WORKSPACE } from './workbench-navigation.mjs'
+import { returnToPluginCatalog, testId as controlId } from './plugin-regression-fixture.mjs'
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { configuredMarketplaceSource } from './marketplace-config-evidence.mjs'
@@ -30,8 +32,11 @@ const originalVersion = '0.1'
 const publishedVersion = '0.2'
 const qrConnector = 'marketplace-qr'
 
-function controlId(id) {
-  return '[data-testid="' + id + '"]'
+async function selectManagementTab(control, surface) {
+  const selector = `${ACTIVE_WORKSPACE} ${controlId('plugin-management-surface-' + surface)}`
+  const options = { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  await control.command('clickWhenEnabled', selector, options)
+  await control.command('waitFor', selector + '[aria-selected="true"]', options)
 }
 
 async function writeRelease(root, version) {
@@ -225,9 +230,15 @@ export async function verifyGitMarketplaceVersions({ codexHome, control, executo
     // Publish to Git without changing the active catalog, which Codex can sync into the cache.
     await writeRelease(root, publishedVersion)
 
-    await control.command('click', controlId('plugins-button'))
-    await control.command('click', controlId('plugins-manage-button'))
-    await control.command('click', controlId('plugin-management-surface-marketplaces'))
+    await control.command('clickWhenEnabled', controlId('plugins-button'), {
+      visible: true,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await control.command('clickWhenEnabled', controlId('plugins-manage-button'), {
+      visible: true,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await selectManagementTab(control, 'marketplaces')
     const check = controlId('plugin-marketplace-management-check-' + marketplaceName)
     await control.command('waitFor', check, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
     commandOutput('git', ['branch', 'alternate'], { cwd: root })
@@ -257,7 +268,7 @@ export async function verifyGitMarketplaceVersions({ codexHome, control, executo
       text: 'alternate',
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
-    await control.command('click', controlId('plugin-management-surface-wework'))
+    await selectManagementTab(control, 'wework')
     await control.command('waitFor', installedRow, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
     await waitForSnapshot(
       control,
@@ -266,7 +277,7 @@ export async function verifyGitMarketplaceVersions({ codexHome, control, executo
       DEFAULT_STEP_TIMEOUT_MS
     )
     await changeRef('main')
-    await control.command('click', controlId('plugin-management-surface-marketplaces'))
+    await selectManagementTab(control, 'marketplaces')
     await control.command('waitFor', marketRow, {
       text: 'main',
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -279,7 +290,7 @@ export async function verifyGitMarketplaceVersions({ codexHome, control, executo
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       }
     )
-    await control.command('click', controlId('plugin-management-surface-wework'))
+    await selectManagementTab(control, 'wework')
     await control.command('waitFor', installedRow, {
       text: `当前 v${originalVersion}，市场新版 v${publishedVersion}`,
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -295,7 +306,7 @@ export async function verifyGitMarketplaceVersions({ codexHome, control, executo
       'Checking mutated the active marketplace'
     )
 
-    await control.command('click', controlId('plugin-management-surface-marketplaces'))
+    await selectManagementTab(control, 'marketplaces')
     const failedFetch = fixture.holdFailedFetch()
     try {
       await control.command('clickWhenEnabled', check, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
@@ -314,7 +325,7 @@ export async function verifyGitMarketplaceVersions({ codexHome, control, executo
     } finally {
       failedFetch.dispose()
     }
-    await control.command('click', controlId('plugin-management-surface-wework'))
+    await selectManagementTab(control, 'wework')
     await control.command('waitFor', installedRow, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
     await waitForSnapshot(
       control,
@@ -358,7 +369,7 @@ export async function verifyGitMarketplaceVersions({ codexHome, control, executo
       const activeCatalog = join(installedMarket.installedRoot, '.agents/plugins/marketplace.json')
       const active = JSON.parse(await readFile(activeCatalog, 'utf8'))
       await writeFile(activeCatalog, JSON.stringify({ ...active, plugins: [] }))
-      await control.command('click', controlId('plugin-management-surface-marketplaces'))
+      await selectManagementTab(control, 'marketplaces')
       await control.command(
         'clickWhenEnabled',
         controlId('plugin-marketplace-management-menu-' + marketplaceName),
@@ -415,7 +426,7 @@ export async function verifyGitMarketplaceVersions({ codexHome, control, executo
 
     await request('marketplace/remove', { marketplaceName })
     const restored = await request('marketplace/add', { source: fixture.url, refName: 'main' })
-    await control.command('click', controlId('plugin-management-surface-wework'))
+    await selectManagementTab(control, 'wework')
     const installedPlugin = JSON.parse(await readFile(installedManifest, 'utf8'))
     installedPlugin.connectors.push({
       slug: qrConnector,
@@ -468,7 +479,7 @@ export async function verifyGitMarketplaceVersions({ codexHome, control, executo
     await access(installedManifest)
     await access(authMarker)
     await changeRef('main')
-    await control.command('click', controlId('plugin-management-surface-wework'))
+    await selectManagementTab(control, 'wework')
     await openRemoval(restored)
     const candidate = 'marketplace-cleanup-candidate'
     const otherCandidateId = candidate + '@' + otherMarketplace
@@ -537,6 +548,7 @@ export async function verifyGitMarketplaceVersions({ codexHome, control, executo
     await request('plugin/uninstall', { pluginId: otherCandidateId })
     await request('plugin/uninstall', { pluginId: otherId })
     await request('marketplace/remove', { marketplaceName: otherMarketplace })
+    await returnToPluginCatalog(control)
   } finally {
     await fixture.close()
   }

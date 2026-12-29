@@ -7,6 +7,8 @@ license.workspace = true
 description = "Sites catalogue routes and upstream integration"
 
 [dependencies]
+brz-mysql = { workspace = true }
+wegent-access = { workspace = true }
 chrono = { workspace = true, features = ["clock", "serde"] }
 anyhow = { workspace = true }
 brz-json = { workspace = true }

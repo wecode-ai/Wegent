@@ -1,3 +1,5 @@
+import { openInteractionInbox } from './pending-interactions-tab.mjs'
+import { selectDesktopView } from './workbench-navigation.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import assert from 'node:assert/strict'
 import { selectE2EModel } from './shared.mjs'
@@ -19,7 +21,7 @@ const ORIGINAL = `${ACTIVE} [data-testid="desktop-workbench-surface"][aria-hidde
 const COMPOSER = `${ACTIVE} [data-active-workbench-pane="true"] [data-testid="chat-message-input"][contenteditable="true"]`
 
 /** Reuse the real runtime and inbox; only the model response is simulated. */
-export function createPersistentInteractionNoticeCase() {
+export function createPersistentInteractionNoticeCase(uiTimeoutMs) {
   let held
   const callId = 'persistent-interaction-notice-question'
   return {
@@ -63,7 +65,9 @@ export function createPersistentInteractionNoticeCase() {
       const deadline = Date.now() + modelResponseTimeoutMs
       while (!held && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100))
       assert.ok(held, 'The real runtime must request the persistence question')
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      // The retained inbox also owns a switcher. Leave the visible conversation
+      // before releasing the question, otherwise it is already being viewed.
+      await selectDesktopView(control, 'board', uiTimeoutMs)
       await control.command('focusMainWindow', 'body')
       held.response.end(
         createSse([
@@ -77,7 +81,10 @@ export function createPersistentInteractionNoticeCase() {
         timeoutMs: modelResponseTimeoutMs,
       })
       // Keep the pointer and focus outside the reminder, so the former hover pause cannot mask expiry.
-      await control.command('hover', '[data-testid="workspace-tab-select-fixed-board"]')
+      await control.command(
+        'hover',
+        `${ACTIVE} [data-testid="desktop-views"] [data-tab-kind="board"][aria-selected="true"]`
+      )
       await control.command('waitFor', NOTICE, { text: QUESTION, visible: true, stableMs: 9_000 })
       await control.command('click', '[data-testid="interaction-notice-open"]')
       const page = `${ACTIVE} [data-testid="runtime-interactions-page"]`
@@ -91,7 +98,7 @@ export function createPersistentInteractionNoticeCase() {
       const submit = `${ORIGINAL} [data-testid="request-user-input-submit-button"]:not(:disabled)`
       await control.command('waitFor', submit)
       await control.command('click', submit)
-      await control.command('click', '[data-testid="workspace-tab-select-pending-interactions"]')
+      await openInteractionInbox(control)
       await control.command('waitFor', `${page} [data-testid="interactions-pending-count"]`, {
         text: '0',
       })

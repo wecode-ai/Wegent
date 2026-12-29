@@ -161,6 +161,14 @@
       "types": "./src/conversation/index.ts",
       "import": "./src/conversation/index.ts"
     },
+    "./conversation/avatar-theme-package": {
+      "types": "./src/conversation/avatars/themePackage.ts",
+      "import": "./src/conversation/avatars/themePackage.ts"
+    },
+    "./conversation/avatars": {
+      "types": "./src/conversation/avatars/SubagentAvatar.tsx",
+      "import": "./src/conversation/avatars/SubagentAvatar.tsx"
+    },
     "./conversation/conversationDiagnostics": {
       "types": "./src/conversation/conversationDiagnostics.ts",
       "import": "./src/conversation/conversationDiagnostics.ts"

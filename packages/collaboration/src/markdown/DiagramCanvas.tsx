@@ -1,3 +1,4 @@
+import { attachWhenConnected } from '../attachWhenConnected'
 import { Button as ControlButton } from './Button'
 import Panzoom, { type PanzoomObject } from '@panzoom/panzoom'
 import { Minus, Plus, RotateCcw } from 'lucide-react'
@@ -21,32 +22,33 @@ export function DiagramCanvas({
   const panzoomRef = useRef<PanzoomObject | null>(null)
   const [scale, setScale] = useState(1)
   const attachImage = useCallback(
-    (image: HTMLImageElement | null) => {
-      const canvas = image?.parentElement
-      if (!image || !canvas) return
-      const panzoom = Panzoom(image, {
-        minScale: 0.4,
-        maxScale: 4,
-        canvas: true,
-        touchAction: fullscreen ? 'none' : 'pan-y',
-      })
-      panzoomRef.current = panzoom
-      const wheel = (event: WheelEvent) => {
-        if (!event.ctrlKey && !event.metaKey) return
-        event.preventDefault()
-        panzoom.zoomWithWheel(event)
-      }
-      const change = (event: Event) =>
-        setScale((event as CustomEvent<{ scale: number }>).detail.scale)
-      canvas.addEventListener('wheel', wheel, { passive: false })
-      image.addEventListener('panzoomzoom', change)
-      return () => {
-        canvas.removeEventListener('wheel', wheel)
-        image.removeEventListener('panzoomzoom', change)
-        panzoom.destroy()
-        panzoomRef.current = null
-      }
-    },
+    (node: HTMLImageElement | null) =>
+      attachWhenConnected(node, image => {
+        const canvas = image.parentElement
+        if (!canvas) return
+        const panzoom = Panzoom(image, {
+          minScale: 0.4,
+          maxScale: 4,
+          canvas: true,
+          touchAction: fullscreen ? 'none' : 'pan-y',
+        })
+        panzoomRef.current = panzoom
+        const wheel = (event: WheelEvent) => {
+          if (!event.ctrlKey && !event.metaKey) return
+          event.preventDefault()
+          panzoom.zoomWithWheel(event)
+        }
+        const change = (event: Event) =>
+          setScale((event as CustomEvent<{ scale: number }>).detail.scale)
+        canvas.addEventListener('wheel', wheel, { passive: false })
+        image.addEventListener('panzoomzoom', change)
+        return () => {
+          canvas.removeEventListener('wheel', wheel)
+          image.removeEventListener('panzoomzoom', change)
+          panzoom.destroy()
+          panzoomRef.current = null
+        }
+      }),
     [fullscreen]
   )
   const controls = [

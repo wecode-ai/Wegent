@@ -6,6 +6,7 @@ import {
 } from '@/components/settings/settings-ui'
 import { useTranslation } from '@/hooks/useTranslation'
 import { track } from '@/telemetry/client'
+import { AvatarThemeSettings } from './AvatarThemeSettings'
 import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
 import { RangeSlider } from '@wegent/collaboration/controls/RangeSlider'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
@@ -332,6 +333,7 @@ export function AppearanceSettingsPage() {
                 </ControlButton>
               }
             />
+            <AvatarThemeSettings />
             <SettingsRow
               label={t('workbench.appearance_sidebar_translucent', '半透明侧边栏')}
               children={

@@ -12,7 +12,7 @@ If the device list fails to load, it shows the error and a **Retry** action. A f
 
 ## Filter and manage devices
 
-Open **Left sidebar → Cloud work**. Select a device in the list to see its details on the right or below the list in a narrow window. **Online** includes busy devices and keeps restart progress visible. Choose **Offline** to manage disconnected devices or **All** to see both groups.
+Open **Task → More tools → Cloud work**. Select a device in the list to see its details on the right or below the list in a narrow window. **Online** includes busy devices and keeps restart progress visible. Choose **Offline** to manage disconnected devices or **All** to see both groups.
 
 Click **Plugins & sign-in** in device details to [check plugins, app accounts and Skills](./plugins-and-skills.md#device-management). The same action is available for cloud and remote devices listed under **Settings → Connections**.
 
@@ -22,7 +22,7 @@ Search within the selected group by the start of a name, ID or IP address. You c
 
 In **Cloud work**, select another computer, cloud device or remote device. Toggle **Show projects from this device on this computer** in its details. Projects from all accessible devices are shown by default. Turn the switch off to hide that device’s projects in the sidebar and cloud project list. Turn it back on to restore them. This preference is local to this computer and cloud account. It does not delete projects, stop tasks or change remote access.
 
-Open **left sidebar → Cloud work**. **Connection settings** at the top right opens **Settings → Personal → Cloud connection**, not a project's execution-environment page.
+Open **Task → More tools → Cloud work**. **Connection settings** at the top right opens **Settings → Personal → Cloud connection**, not a project's execution-environment page.
 
 When signed out, the page shows **Local mode**. The **After connecting** row lists the available cloud features and provides the **Connect cloud** action. After sign-in, the **Connected to cloud** row shows the domain, account, and device count.
 
@@ -47,7 +47,7 @@ Wework manages a local execution environment for local projects, conversations, 
 
 ## Stop or resume assistants on a device
 
-After signing in, open **Left sidebar → Cloud work → Assistants on this device** and check the default assistant’s current execution device. This section stays above the device list. Filtering or selecting devices leaves the assistant binding unchanged. If an arrow appears next to the device name, select the name to clear filters and locate that device. Confirm **Stop all assistants on this device** to stop the default and added assistants and cancel running and queued assistant tasks on that device. Other devices keep running. Use the same section to resume intake after the device has stopped. For offline behavior and retained work, see [Execution devices and legacy recovery](./personal-stand-in.md#instance-binding-and-stopping).
+After signing in, open **Task → More tools → Cloud work → Assistants on this device** and check the default assistant’s current execution device. This section stays above the device list. Filtering or selecting devices leaves the assistant binding unchanged. If an arrow appears next to the device name, select the name to clear filters and locate that device. Confirm **Stop all assistants on this device** to stop the default and added assistants and cancel running and queued assistant tasks on that device. Other devices keep running. Use the same section to resume intake after the device has stopped. For offline behavior and retained work, see [Execution devices and legacy recovery](./personal-stand-in.md#instance-binding-and-stopping).
 
 ## Access this computer's tasks from a phone or another computer
 
@@ -89,7 +89,7 @@ Choose **Not now** to continue without restarting. The project row keeps its **U
 
 If devices or cloud projects fail to load, select **Retry** in the affected list. Previously loaded items remain visible.
 
-In the desktop app, **left sidebar → Cloud work** includes local recovery guidance at the bottom of the page. The current Wework app manages local execution. For incompatible local versions, select **View local version** to open **Settings → Personal → About**, use the existing update controls, follow any upgrade and restart instructions, then select **My assistants** in the Cloud work sidebar to return and reload. This entry remains available without cloud devices or a cloud connection, but is hidden in web browsers. Selecting it only navigates; it does not install or restart anything automatically.
+In the desktop app, **Task → More tools → Cloud work** includes local recovery guidance at the bottom of the page. The current Wework app manages local execution. For incompatible local versions, select **View local version** to open **Settings → Personal → About**, use the existing update controls, follow any upgrade and restart instructions, then select **Assistants** in the sidebar to reload the assistant conversation. This entry remains available without cloud devices or a cloud connection, but is hidden in web browsers. Selecting it only navigates; it does not install or restart anything automatically.
 
 When the cloud connection is available, select **Cloud work** in the sidebar to open its dedicated page instead of General settings. The page combines:
 

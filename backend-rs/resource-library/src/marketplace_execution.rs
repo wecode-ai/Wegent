@@ -34,7 +34,7 @@ pub async fn by_name<M: Mysql>(
     // Use the column collations for the index lookup and preserve exact
     // namespace and name matching when filtering the candidates.
     let lookup = format!(
-        "SELECT {KIND_COLUMNS} FROM kinds FORCE INDEX (idx_kinds_name_kind_ns_active)
+        "SELECT {KIND_COLUMNS} FROM kinds
          {PUBLICATION} WHERE kinds.name = ? AND kinds.namespace = ?
          AND CAST(kinds.name AS BINARY) = CAST(? AS BINARY)
          AND CAST(kinds.namespace AS BINARY) = CAST(? AS BINARY)

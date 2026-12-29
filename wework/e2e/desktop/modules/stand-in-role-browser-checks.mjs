@@ -1,3 +1,4 @@
+import { startTaskFromStandIn } from './stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
@@ -574,7 +575,7 @@ export function createStandInRoleBrowserChecks(reply) {
       await setReadOnlyReviewer('ai')
 
       // 2. Compare an ordinary task and the delegated task side-by-side under Read-Only and Full Access authorization.
-      await control.command('click', '[data-testid="new-chat-button"]')
+      await startTaskFromStandIn(control)
       await selectE2EModel(control)
       await control.command('clickWhenEnabled', taskMode)
       await control.command('clickWhenEnabled', '[data-testid="permission-mode-read-only"]')

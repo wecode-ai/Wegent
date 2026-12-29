@@ -33,8 +33,10 @@ interface DesktopSidebarNavItemProps {
   icon?: ComponentType<LucideProps>
   iconElement?: ReactNode
   label: string
+  tooltip?: string
   badge?: ReactNode
   onClick: MouseEventHandler<HTMLButtonElement>
+  disabled?: boolean
   selected?: boolean
   testId?: string
   onPointerEnter?: () => void
@@ -45,8 +47,10 @@ export function DesktopSidebarNavItem({
   icon: Icon,
   iconElement,
   label,
+  tooltip,
   badge,
   onClick,
+  disabled,
   selected,
   testId,
   onPointerEnter,
@@ -56,7 +60,9 @@ export function DesktopSidebarNavItem({
       variant="unstyled"
       size="sm"
       type="button"
+      {...(tooltip && { tooltip })}
       data-testid={testId}
+      disabled={disabled}
       aria-current={selected ? 'page' : undefined}
       onClick={onClick}
       onPointerEnter={onPointerEnter}
@@ -68,7 +74,7 @@ export function DesktopSidebarNavItem({
       )}
     >
       {iconElement ?? (Icon ? <Icon className="h-4 w-4 shrink-0 text-current" /> : null)}
-      <span className="truncate" title={label}>
+      <span className="truncate" title={tooltip ? undefined : label}>
         {label}
       </span>
       {badge}
@@ -109,9 +115,7 @@ export function DesktopSidebarSectionHeader({
         aria-expanded={expanded}
         className="flex h-full min-w-0 flex-1 items-center gap-1 rounded-md text-left"
       >
-        <span className="truncate text-xs font-medium leading-4 text-[rgb(var(--color-sidebar-text-muted))] opacity-75">
-          {title}
-        </span>
+        <span className="truncate">{title}</span>
         <ChevronRight
           data-testid={iconTestId}
           className={cn(

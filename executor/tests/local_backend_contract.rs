@@ -694,6 +694,14 @@ async fn local_backend_execute_command_handler_returns_backend_call_ack_payload(
 
 #[tokio::test]
 async fn local_backend_runtime_rpc_handler_uses_default_runtime_work_handler() {
+    // Keep the default handler's task list independent of the host's workbench.
+    let _lock = ENV_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", home.path());
+    let codex = home.path().join("codex");
+    let _codex = EnvGuard::set("CODEX_HOME", &codex);
+    let _sqlite = EnvGuard::set("CODEX_SQLITE_HOME", &codex);
+    let _managed = EnvGuard::set("WEGENT_CODEX_HOME", &codex);
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
     runner.register_handlers();
@@ -821,26 +829,35 @@ async fn connected_executor_pulls_and_accepts_cloud_runtime_work() {
 
 #[tokio::test]
 async fn registration_pulls_runner_catalog_without_publishing_scheduler_capacity() {
-    let transport = RecordingTransport::with_responses(vec![
-        json!({"success": true}),
-        json!({"success": true, "task": null}),
-    ]);
-    let (_event_tx, event_rx) = broadcast::channel(8);
-    let runner = LocalBackendRunner::new_for_app_sidecar_with_shared_runtime_work_handler(
-        local_backend_config(),
-        transport.clone(),
-        Arc::new(QueueRuntimeWorkHandler),
-        event_rx,
-    );
+    for (auth_token, device_model_auth) in [("wg-device-key", true), ("session-token", false)] {
+        let transport = RecordingTransport::with_responses(vec![
+            json!({"success": true}),
+            json!({"success": true, "task": null}),
+        ]);
+        let (_event_tx, event_rx) = broadcast::channel(8);
+        let runner = LocalBackendRunner::new_for_app_sidecar_with_shared_runtime_work_handler(
+            LocalBackendConfig {
+                auth_token: auth_token.to_owned(),
+                ..local_backend_config()
+            },
+            transport.clone(),
+            Arc::new(QueueRuntimeWorkHandler),
+            event_rx,
+        );
 
-    runner.connect_and_register().await.unwrap();
+        runner.connect_and_register().await.unwrap();
 
-    let calls = transport.wait_for_calls(2).await;
-    assert_eq!(calls[1].event, "runtime.tasks.pull");
-    assert_eq!(
-        calls[1].payload,
-        json!({"runner_catalog": {"runtimes": ["codex"], "models": []}, "dispatch_protocol_version": 2})
-    );
+        let calls = transport.wait_for_calls(2).await;
+        assert_eq!(calls[1].event, "runtime.tasks.pull");
+        assert_eq!(
+            calls[1].payload,
+            json!({
+                "runner_catalog": {"runtimes": ["codex"], "models": []},
+                "dispatch_protocol_version": 2,
+                "device_model_auth": device_model_auth,
+            })
+        );
+    }
 }
 
 #[tokio::test]

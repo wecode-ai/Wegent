@@ -197,6 +197,7 @@ impl RuntimeWorkRpcHandler {
             self.check_project_archive(&link, expected)?;
         }
         let _archive_fence = self.begin_archive_fence(&link.local_task_id);
+        let stop_deadline = tokio::time::Instant::now() + stop_timeout;
         let stop_result = self
             .cancel_task_under_send_gate(
                 &link.local_task_id,
@@ -210,7 +211,13 @@ impl RuntimeWorkRpcHandler {
         if stop_result["accepted"] != true {
             return Ok(stop_result);
         }
-        if stop_result["cleanupPending"] == true || self.is_busy_local_task(&link.local_task_id) {
+        // Local cancellation can precede Codex's turn/completed notification.
+        // Keep the archive fence up while using the remaining stop budget.
+        if stop_result["cleanupPending"] == true
+            || !self
+                .wait_for_native_settlement(&send_gate, stop_deadline)
+                .await
+        {
             return Ok(archive_stop_timeout_response(&link));
         }
         // Revoke any unlaunched scheduler reservation handed out right before the archive
@@ -359,7 +366,9 @@ impl RuntimeWorkRpcHandler {
         if let Err(error) = self.mark_archived_link_deleted(link) {
             return task_action_failure(link, error.to_string());
         }
-        self.store.delete_task(&link.local_task_id);
+        if self.store.delete_task(&link.local_task_id).is_some() {
+            self.remove_merge_receipts(&link.local_task_id).await;
+        }
         self.history_maintenance_wakeup.notify_one();
         let mut response = task_action_success(link);
         response["cleaned"] = json!(true);
@@ -1157,7 +1166,9 @@ impl RuntimeWorkRpcHandler {
             }
         }
         if errors.is_empty() {
-            self.store.finish_archived_task_deletion(&link);
+            if self.store.finish_archived_task_deletion(&link).is_some() {
+                self.remove_merge_receipts(&link.local_task_id).await;
+            }
             self.history_maintenance_wakeup.notify_one();
         } else {
             log_executor_event(

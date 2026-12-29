@@ -56,7 +56,7 @@ pub(super) async fn refresh(
         tx,
         scan,
         id,
-        "Execution configuration changed before the Run finished",
+        wegent_project_coordination::project_execution::stop_reason::RECONFIGURED,
     )
     .await
     .map_err(assignment_write_error)?;

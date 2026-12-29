@@ -254,6 +254,14 @@ def verify_search(
     } == {ids[0]: marker, ids[3]: f"{marker}-other"}
 
 
+def department(identifier: str) -> dict[str, str]:
+    return {
+        "entity_type": "namespace",
+        "entity_id": identifier,
+        "display_name": "Engineering" if identifier == "10" else "Design",
+    }
+
+
 def verify_membership(
     client: httpx.Client,
     marker: str,
@@ -268,7 +276,25 @@ def verify_membership(
     def lookup(
         name: str, departments: list[str], purpose: str = "visit"
     ) -> dict[str, str]:
-        return check(
+        result = check(
+            client.post(
+                path,
+                headers=headers,
+                json={
+                    "username": name,
+                    "department_targets": [department(i) for i in departments],
+                    "purpose": purpose,
+                },
+            )
+        )
+
+        assert all(t["entity_type"] == "namespace" for t in result)
+        return {t["entity_id"]: t["display_name"] for t in result}
+
+    def legacy_lookup(
+        name: str, departments: list[str], purpose: str = "visit"
+    ) -> dict[str, str]:
+        result = check(
             client.post(
                 path,
                 headers=headers,
@@ -279,8 +305,18 @@ def verify_membership(
                 },
             )
         )
+        assert isinstance(result, dict)
+        assert all(
+            isinstance(key, str) and isinstance(value, str) and value
+            for key, value in result.items()
+        )
+        return result
 
-    request = {"username": names[0], "department_ids": [parent], "purpose": "select"}
+    request = {
+        "username": names[0],
+        "department_targets": [department(parent)],
+        "purpose": "select",
+    }
     check(client.post(path, json=request), 401)
     assert lookup(names[0], [parent, child], "select") == {
         parent: marker,
@@ -289,6 +325,26 @@ def verify_membership(
     assert lookup(names[1], [parent, child], "select") == {parent: marker}
     assert lookup(names[2], [parent, child], "select") == {child: f"{marker}/child"}
     assert lookup(names[3], [parent], "select") == {}
+    assert legacy_lookup(names[0], [parent, child], "select") == {
+        parent: marker,
+        child: f"{marker}/child",
+    }
+    assert legacy_lookup(names[1], [parent, child], "select") == {parent: marker}
+    assert legacy_lookup(names[3], [parent], "select") == {}
+    assert legacy_lookup(names[1], [parent, child]) == {parent: marker}
+    assert legacy_lookup(names[2], [parent]) == {parent: marker}
+    assert legacy_lookup(names[3], [parent]) == {}
+    mixed = client.post(
+        path,
+        headers=headers,
+        json={
+            "username": names[0],
+            "department_ids": [parent],
+            "department_targets": [department(parent)],
+            "purpose": "visit",
+        },
+    )
+    assert mixed.status_code == 400, mixed.text
     assert lookup(names[1], [parent, child]) == {parent: marker}
     assert lookup(names[2], [parent]) == {parent: marker}
     assert lookup(names[2], [child]) == {child: f"{marker}/child"}
@@ -361,7 +417,7 @@ def assert_forwarded_access(
     assert headers["x-wegent-username"] == owner
     assert headers["idempotency-key"] == key
     assert headers["x-request-id"] == request_id
-    assert headers["x-site-access-policy-version"] == "2"
+    assert headers["x-site-access-policy-version"] == "3"
 
 
 def verify_access_success(
@@ -372,9 +428,8 @@ def verify_access_success(
         "project_id": siteid,
         "target": "inner",
         "audience": "custom",
-        "subjects": ["A.b_-", "z+1"],
-        "department_ids": ["10", "7"],
-        "department_names": {"10": "Engineering", "7": "Design"},
+        "subjects": [f"{siteid}-child", f"{siteid}-reader"],
+        "department_targets": [department("10"), department("7")],
         "department_sharing": True,
         "revision_number": 3,
         "created_by": owner,
@@ -391,8 +446,8 @@ def verify_access_success(
         key=key,
         payload={
             "audience": "custom",
-            "subjects": [" z+1 ", "A.b_-"],
-            "department_ids": ["7", "10"],
+            "subjects": [f" {siteid}-reader ", f"{siteid}-child"],
+            "department_targets": [department("7"), department("10")],
             "expected_revision_number": 2,
         },
     )
@@ -404,8 +459,8 @@ def verify_access_success(
         "username": owner,
         "target": "inner",
         "audience": "custom",
-        "subjects": "A.b_-,z+1",
-        "department_ids": ["10", "7"],
+        "subjects": f"{siteid}-child,{siteid}-reader",
+        "department_targets": [department("10"), department("7")],
         "expected_revision_number": 2,
     }
     assert_rust_api_log("PUT", f"/api/sites/{siteid}/access", 200, request_id)
@@ -430,6 +485,24 @@ def verify_access_validation(
     assert body["error_code"] == 422
     assert body["errors"][0]["loc"] == ["body"]
     assert body["errors"][0]["type"] == "value_error"
+    for grants in (
+        {"subjects": [f"{siteid}-missing"]},
+        {
+            "department_targets": [
+                {**department("7"), "entity_type": "org_department"}
+            ],
+            "expected_revision_number": 2,
+        },
+    ):
+        rejected = access_request(
+            client,
+            siteid,
+            owner,
+            request_id=f"invalid-grant-{uuid4().hex[:8]}",
+            key=f"site-access-{uuid4().hex[:12]}",
+            payload={"audience": "custom", **grants},
+        )
+        assert rejected.status_code == 400, rejected.text
     assert len(server.requests) == before, "Invalid access updates must not reach Sites"
     assert_rust_api_log("PUT", f"/api/sites/{siteid}/access", 422, request_id)
     assert_python_did_not_handle(request_id)
@@ -455,7 +528,7 @@ def verify_access_passthrough(
             key=key,
             payload={
                 "audience": "custom",
-                "department_ids": ["7", "10"],
+                "department_targets": [department("7"), department("10")],
                 "expected_revision_number": 2,
             },
         )
@@ -468,7 +541,7 @@ def verify_access_passthrough(
             "username": owner,
             "target": "inner",
             "audience": "custom",
-            "department_ids": ["10", "7"],
+            "department_targets": [department("10"), department("7")],
             "expected_revision_number": 2,
         }
         assert_rust_api_log("PUT", f"/api/sites/{siteid}/access", status, request_id)

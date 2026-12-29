@@ -47,7 +47,7 @@ async fn previous_attempt(
             .collect();
         let latest = |condition: &str| {
             format!(
-                "(SELECT id,attempt_no FROM loop_item_executions FORCE INDEX (idx_exec_scope_status) \
+                "(SELECT id,attempt_no FROM loop_item_executions \
                  WHERE execution_scope=? AND status {condition} ORDER BY id DESC LIMIT 1 FOR UPDATE)"
             )
         };

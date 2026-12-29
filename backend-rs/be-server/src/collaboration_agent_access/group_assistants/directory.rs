@@ -45,7 +45,7 @@ fn unavailable() -> FastApiError {
 // Only the address leaves MySQL, even for an account with many definitions.
 // As on the device, a portable settings object requires explicit enablement.
 const ADDRESS: &str = "(
-    SELECT /*+ INDEX(a ix_kinds_user_kind_ns_active) INDEX(t ix_kinds_user_kind_ns_active) */
+    SELECT
         IF(COUNT(*)=1, MIN(SHA2(CONCAT_WS(':','group-assistant',n.owner_user_id,n.id,
             c.id,u.id,a.id,t.id),256)), NULL)
     FROM kinds a
@@ -86,27 +86,22 @@ async fn members(
     group: i64,
     lookup: Lookup<'_>,
 ) -> Result<Vec<Candidate>, FastApiError> {
-    // Seek by the membership index's implicit id suffix, or the unique
-    // resource/entity key for delivery. Bound the window before filtering
-    // ineligible entries, including deleted users and malformed entity IDs.
+    // Bound the membership window before filtering ineligible entries.
     use crate::sql_support::{
         StatementArg::{Int, Str},
         placeholders,
     };
     let mut args = vec![Int(group)];
-    let (index, seek) = match lookup {
+    let seek = match lookup {
         Lookup::Page(after) => {
             args.push(Int(after));
-            ("idx_resource_members_resource_status", "m.id>?".to_owned())
+            "m.id>?".to_owned()
         }
         Lookup::Targets(targets) => {
             args.extend(targets.keys().map(|id| Str(id.to_string())));
-            (
-                "uniq_resource_members_entity",
-                format!(
-                    "m.entity_type='user' AND m.entity_id IN ({})",
-                    placeholders(targets.len())
-                ),
+            format!(
+                "m.entity_type='user' AND m.entity_id IN ({})",
+                placeholders(targets.len())
             )
         }
     };
@@ -117,7 +112,7 @@ async fn members(
                 {ADDRESS} AS address
          FROM namespace n
          LEFT JOIN (
-            SELECT /*+ INDEX(m {index}) */ m.id,m.entity_id,({GROUP_MEMBER} AND ({GROUP_WRITER}
+            SELECT m.id,m.entity_id,({GROUP_MEMBER} AND ({GROUP_WRITER}
                 OR CAST(m.`role` AS BINARY) IN ('Reporter','Viewer','RestrictedAnalyst'))) AS eligible
             FROM resource_members m WHERE m.resource_type='Namespace' AND m.resource_id=?
                 AND m.status='approved' AND {seek} ORDER BY m.id LIMIT {limit}
@@ -177,7 +172,7 @@ pub(in crate::collaboration_agent_access) async fn page(
         None => mysql.with_transaction(async |tx| {
             tx.fetch_all(
                 format!(
-                    "SELECT /*+ INDEX(n ix_namespace_owner_user_id) */ n.id AS position_id,NULL AS user_id,NULL AS address,
+                    "SELECT n.id AS position_id,NULL AS user_id,NULL AS address,
                         IF({ACTIVE_GROUP},COALESCE(NULLIF(TRIM(n.display_name),''),n.name),NULL) AS name
                      FROM namespace n WHERE n.owner_user_id=? AND n.id>?
                      ORDER BY n.id LIMIT {}", PAGE_SIZE + 1

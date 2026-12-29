@@ -2,7 +2,69 @@
 use super::stand_in::settings_error;
 use super::*;
 
+fn text_interface_required() -> AppIpcError {
+    AppIpcError::new("model_unavailable", "A text API model is required")
+}
+
+pub(super) struct TextInterface {
+    pub upstream: local_model_proxy::LocalModelProxyUpstream,
+    registration: Option<(Value, uuid::Uuid)>,
+}
+
+impl TextInterface {
+    pub(super) fn check_current(&self, handler: &RuntimeWorkRpcHandler) -> Result<(), AppIpcError> {
+        if let Some((selection, generation)) = &self.registration {
+            handler.check_local_runner_model_generation(selection, *generation)?;
+        }
+        Ok(())
+    }
+}
+
 impl RuntimeWorkRpcHandler {
+    /// Use ordinary Team routing without opening a workspace or resuming a conversation.
+    pub(super) async fn prepare_stand_in_text(
+        &self,
+        config: &Value,
+        prompt: &Value,
+    ) -> Result<TextInterface, AppIpcError> {
+        let mut identity = config.clone();
+        identity["workspace"] = Value::Null;
+        let mut prepared = self
+            .prepare_stand_in_execution(json!({"message":prompt}), &identity)
+            .await?;
+        let selection = prepared["runnerRouting"]["model"].take();
+        let config = &prepared["executionRequest"]["model_config"];
+        if config["wework_model_kind"] == "model-interface" {
+            return self.registered_text_interface(&selection);
+        }
+        // The ordinary turn has already authorized the model. Preserve its
+        // gateway protocol, interface headers and output budget.
+        if config["wework_model_kind"] != "cloud" || selection["source"] != "cloud" {
+            return Err(text_interface_required());
+        }
+        let upstream = local_model_proxy::upstream_from_model_config(config)
+            .map_err(|_| text_interface_required())?
+            .ok_or_else(text_interface_required)?;
+        Ok(TextInterface {
+            upstream,
+            registration: None,
+        })
+    }
+
+    pub(super) fn registered_text_interface(
+        &self,
+        selection: &Value,
+    ) -> Result<TextInterface, AppIpcError> {
+        let (config, generation) = self.local_runner_model_registration(selection)?;
+        let upstream = self
+            .text_generation_upstream(&config, None)?
+            .ok_or_else(text_interface_required)?;
+        Ok(TextInterface {
+            upstream,
+            registration: Some((selection.clone(), generation)),
+        })
+    }
+
     pub(super) async fn prepare_background_stand_in_execution(
         &self,
         payload: Value,
@@ -395,6 +457,18 @@ mod background_model_tests {
                 ]}))
             }),
         );
+        let router = router
+            .route("/api/devices/runtime-owner", get(|| async { Json(json!({"id":7})) }))
+            .route("/api/runtime-work/llm-responses-proxy/responses", axum::routing::post(
+                |headers: HeaderMap, Json(body):Json<Value>| async move {
+                    assert_eq!(headers["authorization"], "Bearer wg-cloud-cold-start");
+                    assert_eq!(body["model"], "cloud-gpt");
+                    assert!(!body.to_string().contains("private-history"));
+                    assert!(body.get("tools").is_none_or(|tools| tools == &json!([])));
+                    let reply = json!({"type":"response.completed","response":{"status":"completed",
+                        "output":[{"type":"message","content":[{"type":"output_text","text":r#"{"selected":[0]}"#}]}]}});
+                    ([("content-type","text/event-stream")], format!("data: {reply}\n\n"))
+                }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -489,6 +563,14 @@ mod background_model_tests {
             direct["executionRequest"]["model_config"]["api_key"],
             "wg-cloud-cold-start"
         );
+
+        // A recipient without a local interface uses the same default as direct execution.
+        let reply = handler.a2a_turn(json!({
+            "taskId":"assistant-turn","recipient":{"kind":"assistant","name":"Assistant","instructions":""},
+            "message":"Review","history":[{"question":"private-history","answer":"private-history"}],
+            "references":[{"title":"Shared"}],"peers":[],"replies":[],"finalize":false
+        }), Arc::new(|| true)).await.unwrap();
+        assert_eq!(reply, json!({"taskId":"assistant-turn","selected":[0]}));
 
         // 1c. Direct execution (`if` branch: `config["model"] == null`, WITH saved reasoning)
         let mut config_with_reasoning = config.clone();

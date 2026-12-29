@@ -3385,6 +3385,7 @@ dependencies = [
  "pulldown-cmark",
  "regex",
  "reqwest",
+ "ring",
  "rusqlite",
  "security-framework",
  "serde",

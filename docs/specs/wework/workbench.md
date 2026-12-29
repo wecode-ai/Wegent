@@ -4,9 +4,9 @@ sidebar_position: 1
 
 # 桌面工作台 · Desktop workbench
 
-标题栏和侧栏构成连续的底层，内容区承载当前工作。切换窗口、刷新数据或打开通知时，保留用户的位置和有效选择。
+主窗口左右两栏从顶部开始，标题与操作属于当前内容区。切换窗口、刷新数据或打开通知时，保留用户的位置和有效选择。
 
-The title bar and sidebar form one continuous base beneath the work. Preserve the reader’s position and valid selections across window changes, refreshes and notification navigation.
+Both panes start at the top edge of the main window. Preserve the reader’s position and valid selections across window changes, refreshes and notification navigation.
 
 [设计规范 · Design guide](../../../wework/DESIGN.md)
 
@@ -24,12 +24,12 @@ The title bar and sidebar form one continuous base beneath the work. Preserve th
   Single-line rows use a `32px` box with no extra gap, a `10px` radius,
   `14px` text and a `16px` icon box. Sortable and static rows share the
   same stride, including at the boundary between pinned tasks and projects.
-- Align the title with the leading icon column. Keep the view menu chevron
-  on the same trailing axis as section and project actions. Follow the
+- Align the title with the leading icon column. Follow the
   [header alignment rules](../../../wework/DESIGN.md#header-and-trailing-action-alignment).
-  The main view button runs the selected action. Its adjacent chevron opens
-  the menu. Preserve separate focus and pointer targets. Check the rendered
-  controls and their SVG centers on hover, focus, selection and expansion.
+  Place the Task views split button to the right of New task. Follow shared
+  sidebar styles. Use the three-line filter icon for priority filtering.
+  The left button runs the current action and the right arrow opens the
+  menu. Give each half its own focus and pointer target.
 - Reserve a leading icon column for optional project badges. Sibling labels
   must start on the same vertical line with or without a badge.
 - Leading status icons may occupy reserved indentation only when their negative
@@ -54,32 +54,77 @@ The title bar and sidebar form one continuous base beneath the work. Preserve th
   Trailing actions and metadata must remain outside the activator. Preserve
   keyboard sorting on the sortable container.
 - Separate sections with whitespace. Keep the first project directly below its device row.
-- The desktop shell uses surface elevation. The title bar and task/conversation
-  sidebar share one continuous base surface. In the 2026-11-15 Codex capture,
-  this is the outer navigation rail and title-bar gray (`#F4F4F4`), not the
-  lighter inner conversation-list panel. Wework's main work surface is opaque
-  white above that base in the default light theme. Use the selected theme's
-  main-surface color in other themes. Configured background images retain
-  their chosen visibility.
-- Apply `16px` left corners and the quiet Codex elevation to the complete main
-  content frame, including its header and split panes. Use a `0.5px` foreground
-  stroke at `12%`, `0 3px 7.5px` black at `3%`, and `0 0 16px` black at `2%`.
-  The sidebar has no permanent divider or elevated stacking context. Paint the
-  main frame above its base so its shadow falls onto the sidebar. Keep resize
-  handles and transient menus above the frame. Collapsed sidebar previews use
-  their own floating layer. Mobile layouts and popout windows keep their
-  existing surface composition.
-- Preserve the traffic-light safe area and Wework's four-item global top
-  navigation. Keep the sidebar toggle first, followed by the
-  Wework current-app entry, TODO/work-items entry, and application-list entry.
-  Style those controls with Codex sizing and neutral states. Never replace,
-  reorder, or remove them merely to imitate Codex's Back and Forward controls.
-- Keep the sidebar in this order. Start with the product title and Search,
-  followed by primary destinations, pinned projects, projects, expandable
-  tasks and the account footer. Do not replace this with an app-switcher or a generic SaaS workspace
-  navigation.
-- The icon beside the product title is the only sidebar entry for Search. Do
-  not duplicate Search as a primary-navigation list row.
+- Align the sidebar and work area from the top edge. Give each pane a 48px header on its own surface, separated by the same vertical rule as the body. Keep resize handles and transient menus above the frame. Mobile layouts and popout windows retain their own chrome.
+- 桌面主窗口的 48px 窗口栏为系统窗口按钮留出安全区。左上角侧栏开关旁显示一条浅底待办提示，仅含固定的来源图标和灰色摘要，不加箭头或说明文字。短摘要不滚动。超宽摘要在开头短暂停留，自动横向滚动到末尾，停留片刻后回到开头。悬停、聚焦或手动滚动时暂停自动滚动。系统开启「减少动态效果」时仅支持手动滚动。手动操作支持触控板左右滑动、按住 Shift 转动滚轮、横向拖动或聚焦后按左右方向键。滚动不切换待办，也不改变未读状态。悬停可查看来源或快速回复支持的提问，点击在「待处理」打开原项。没有待办或已打开待处理时，开关旁留空，方便拖动窗口。收起侧栏时隐藏提示。工作台用单色四格图标，位于右上角铃铛左侧。
+- Leave native window controls clear. Show one pending preview beside the
+  sidebar toggle. Use only a small source icon and a gray summary on a lightly
+  tinted background. Omit arrows and extra labels. Keep the icon fixed.
+  When the summary overflows, pause briefly at the start, scroll horizontally
+  to the end, pause again and return to the start. Keep short summaries still.
+  Pause automatic scrolling on hover, focus or manual scrolling. With reduced
+  motion enabled, allow only manual scrolling. Support
+  trackpad swipes, Shift + mouse wheel, dragging and the left and right
+  arrow keys when focused. Scrolling preserves the item and its unread
+  status. Hover to see the source and reply to supported questions. Click
+  to open the same item in Pending.
+  When the queue is empty or Pending is open, leave the space clear for dragging.
+  Hide the preview when the sidebar is collapsed. Place the monochrome four-square
+  workspace launcher immediately left of the upper-right bell. Keep it
+  accessible when the sidebar is collapsed. The right header shares one row
+  between the title or tabs, page tools, launcher, notifications and feedback.
+  Opening another page shows tabs. Closing the last extra page restores the title.
+- Switching sidebar views restores each view’s last selected page without
+  adding a top tab. In Task, Assistants and Collaboration, More tools →
+  Open in new tab opens the current page separately. Select its top tab
+  to return to that page.
+- 打开右栏时，标题区与正文的分隔线随栏宽同步移动。协作单页模式将「我的工作」和右侧「助理」放进各自顶栏，避免重复显示页面名称。
+- Keep each open side panel aligned with its header through resizes. Show the online device count and Plugins beside the account. Pinned tools stay available in More tools.
+- 四个视图共用窗口栏下方的标题行。左侧固定显示 WeWork，右侧依次是放大镜和「…」（更多工具）。任务、助理和待处理视图搜索会话，协作视图查找事项。菜单内容随视图切换。
+- 标题下方依次为任务、助理、协作、待处理四个标签。底线贯穿整栏，选中标签加下划线。常规窗口中，标签栏下方留 8px，主操作行高 32px，与列表首行的中心相距 32px。「新建任务」右侧的任务视图分体按钮沿用侧栏样式，三条横线表示优先级筛选。左侧图标执行当前操作，右侧箭头打开菜单。协作主操作行显示「新建事项」。助理视图的「交办工作」在标题行的「更多工具」中。新建或交办时在右侧填写。待处理入口旁的数字只统计仍需处理的工作。直接切换标签即可离开待处理。
+- 左侧四个主视图各自恢复上次选中的页面，切换时不增加顶栏标签。任务、助理和协作的「更多工具 → 在新标签页中打开」将当前页面单独打开，之后从顶栏标签返回。
+- 侧栏标签和助理列表共用灰色数字角标，仅在数量大于 0 时显示。协作仅有部分数据且已知数量大于 0 时显示 `n+`。助理未读数超过 99 时显示 `99+`，读屏保留完整未读数。
+- 切换视图时下划线移到新标签，原页面在 150ms 内淡出。启用减少动态效果时直接切换。
+- 在「个人助理」标题行右侧、「+」前放小号文字按钮「已安排」。点击后在同一列表管理独立安排和可见的个人助理日程，不新增侧栏行或第二排标签。切回对话后保留草稿。
+- 当前个人助理已连接时，从「已安排」新建或选用模板默认由该助理执行。「执行人」列表末尾的「自定义任务」保留新建或续接任务、目标、项目、设备和模型设置。已有安排保留原有绑定和启停状态，不自动迁移。
+- 个人助理对话右侧标题栏的「日程」打开该助理的列表，输入框旁的「设日程」打开新建表单。只带入草稿文字，附件留在原对话。确认前不保存或执行。团队对话不显示这两个入口。「运行记录」中的「进入工作处理」打开原任务。
+- 主窗口的待处理列表有条目时，「更多工具」显示「全部忽略」。其他窗口保留列表顶部的按钮。窄窗口中，展开「协作导航」或从待办详情点「返回列表」，即可看到对应视图的菜单。
+- All four views share one row below the window bar. Place WeWork on the left
+  and the magnifying glass followed by More tools (…) on the right. Search
+  conversations in Task, Assistants and Pending. Search issues in Collaboration.
+  Menu options depend on the current view.
+- Below the title, place Task, Assistants, Collaboration and Pending in a single
+  32px tab strip. Use a full-width bottom border and underline the selected tab.
+  In wider windows, leave 8px between the tabs and the 32px action row.
+  Keep the first two row centers 32px apart. Place Task views to the right
+  of New task. Show New issue in Collaboration.
+  Align both actions with the list below. Center the icon 20px from the left
+  edge of the sidebar, leave an 8px gap and start the label at 36px with
+  weight 600. In Assistants, place Delegate work in the shared More tools menu.
+  Open the forms on the right. Switch tabs to leave Pending.
+  Pending counts are independent of notification read state.
+- Use the same gray badges for sidebar tabs and the assistant list. Show a
+  badge only for a positive count. When only part of the collaboration data
+  is available, show `n+` for a positive subtotal. For assistants, display
+  `99+` above 99 and keep the full count accessible to screen readers.
+- Move the underline to the selected tab and fade out the previous view over
+  150ms. Switch immediately when reduced motion is enabled.
+- Place Scheduled as a small text button just before + in the Personal
+  assistants heading. Use one page for independent tasks and events from
+  visible personal assistants. Keep the existing sidebar row and a single
+  level of navigation. Preserve task settings and chat drafts.
+- In personal assistant chats, Schedule in the right pane header opens the
+  assistant’s events. The Schedule button beside the composer starts an event
+  with the draft text. Leave attachments in the chat. Wait for confirmation
+  before saving or running. Hide both actions in team chats. Select Open
+  work in Run history to return to the original task.
+- In the main window, show Dismiss all
+  in More tools only when the Pending list has entries. Other windows retain
+  the button above the list. In narrow windows, open Collaboration navigation
+  or choose Back to list in pending item details to reach the menu.
+- 协作视图中的我的工作、项目、智能体和各分组共用一个滚动区。顶部导航、操作和底部账户固定。窄窗口手动展开任务侧栏时使用浮层。
+- Scroll My work, Projects, Agents and all collaboration groups together.
+  Keep navigation, actions and the account fixed. In narrow windows, manually
+  opening the task sidebar floats it over the content.
 - Secondary row actions can appear on hover/focus but must not steal the row's
   primary click and must have a keyboard path. While task actions are visible,
   hide the trailing status and metadata in place. Restore them when the pointer
@@ -139,11 +184,11 @@ Use the supplied Codex capture as the composition target for home.
   Keep native window controls available. Moving an existing tab to a window
   retains its full workspace.
 - 会话标题栏遵循[侧栏图文对齐规则](../../../wework/DESIGN.md#55-active-conversation-baseline)。项目详情和重命名保留独立的点击区与键盘焦点。
-  桌面侧栏品牌名默认 16px，会话标题默认 14px。文件夹与工具栏常态图标使用次级文字色。
+  会话标题默认 14px。文件夹与工具栏常态图标使用次级文字色。
   两端图标框距边缘各 12px。展开侧栏和文件夹按钮与右侧面板按钮采用相同的 32px 中心距，28px 点击区之间留 4px。
 - Follow the [conversation title alignment rules](../../../wework/DESIGN.md#55-active-conversation-baseline).
   Keep separate pointer targets and keyboard focus for project details and rename.
-  Use 16px for the brand and 14px for the title at default desktop scale.
+  Use 14px for the title at default desktop scale.
   Use secondary text for resting toolbar and folder icons. Inset outer icon
   boxes by 12px. The expand and folder buttons match the right panel toggles
   with 28px targets, 4px gaps and 32px between centers.

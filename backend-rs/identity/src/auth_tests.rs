@@ -746,3 +746,53 @@ async fn deferred_api_key_reloads_run_inside_the_request_transaction() {
         "the request transaction commits: {request_phase:?}"
     );
 }
+
+#[tokio::test]
+async fn device_inference_preserves_the_model_actor_and_rejects_another_devices_key() {
+    use crate::runtime_model_auth::{
+        TransactionRuntimeModelUser, runtime_model_user_in_transaction,
+    };
+    use wegent_backend_persistence::transaction_outcome::{Completion, run};
+
+    let proof = token_for(serde_json::json!({
+        "execution":{"id":10,"project":"p","issue":"i","actor":8,"owner":7,
+                     "device":"d","instance":"r","runner":1,"task":"t","claim":2},
+        "model_kind_id":42,"model_user_id":8,"model_user_name":"actor"
+    }));
+    let token = format!("wec1.{proof}~wg-device");
+    for key_owner in [7, 9] {
+        let fixture = crate::sql_test_support::mysql_rows::MysqlRows::start_results(move |sql| {
+            if sql.contains("FROM api_keys") {
+                (
+                    api_key_sql_schema(),
+                    vec![api_key_sql_row(key_owner, "personal")],
+                )
+            } else {
+                let row = if sql.contains("actor") {
+                    user_sql_row(8, "actor", 1)
+                } else {
+                    user_sql_row(key_owner, "device", 1)
+                };
+                (row.clone(), vec![row])
+            }
+        })
+        .await;
+        let principal = TransactionRuntimeModelUser::from_bearer(&config(), &token).unwrap();
+        let result = run(
+            &fixture.mysql,
+            async |tx| {
+                Ok(Completion::Rollback(
+                    runtime_model_user_in_transaction(tx, principal).await?,
+                ))
+            },
+            crate::http_compat::FastApiError::unhandled,
+        )
+        .await;
+        if key_owner == 7 {
+            let (user, model, _) = result.unwrap();
+            assert_eq!((user.id, model), (8, Some(42)));
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}

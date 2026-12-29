@@ -468,7 +468,7 @@ pub(super) async fn preference(
         "down" => (">", "ASC"),
         _ => return Err(bad()),
     };
-    let slot:Id=tx.fetch_optional(format!("SELECT CAST(sort_order AS SIGNED) AS id FROM loop_items FORCE INDEX(idx_loop_items_parent_type) WHERE parent_id=CONCAT(?) AND resource_type='wb_install' AND sort_order {cmp} ? ORDER BY sort_order {order} LIMIT 1 FOR UPDATE"),(project,current.id)).await?.ok_or_else(stale)?;
+    let slot:Id=tx.fetch_optional(format!("SELECT CAST(sort_order AS SIGNED) AS id FROM loop_items WHERE parent_id=CONCAT(?) AND resource_type='wb_install' AND sort_order {cmp} ? ORDER BY sort_order {order} LIMIT 1 FOR UPDATE"),(project,current.id)).await?.ok_or_else(stale)?;
     let changed = tx
         .execute(
             "UPDATE loop_items SET sort_order=IF(sort_order=?, ?, ?), version=version+1
@@ -599,7 +599,7 @@ fn config(input: &Value, manifest: &Value) -> MysqlResult<Value> {
 }
 async fn next_position(tx: &mut impl MysqlTransaction, project: i64) -> MysqlResult<i64> {
     let last:Option<Id>=tx.fetch_optional(
-        "SELECT CAST(sort_order AS SIGNED) AS id FROM loop_items FORCE INDEX(idx_loop_items_parent_type)
+        "SELECT CAST(sort_order AS SIGNED) AS id FROM loop_items
          WHERE parent_id=CONCAT(?) AND resource_type='wb_install' ORDER BY sort_order DESC LIMIT 1 FOR UPDATE",
         (project,)
     ).await?;

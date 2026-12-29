@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { useMemo, useState } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import * as workspaceWindow from '@/features/workspace-tabs/workspaceWindow'
+import * as clipboard from '@/lib/clipboard'
 import { RuntimeTaskLifecycleProvider } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskLifecycleProvider'
 import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskLifecycleStore'
 import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
@@ -149,6 +150,52 @@ describe('SidebarDelegatedTaskGroup', () => {
       undoPendingRuntimeTaskArchive(key)
       setRuntimeTaskArchiveConfirmationActive(key, false)
       setRuntimeTaskArchiveInFlight(key, false)
+    }
+  })
+
+  test('a late clipboard failure cannot replace feedback for a refreshed workspace path', async () => {
+    const store = new RuntimeTaskLifecycleStore('test')
+    const sidebar = (workspacePath: string) => {
+      const item = makeItem('sample')
+      item.task.workspacePath = workspacePath
+      item.task.gitInfo = { branch: 'topic' }
+      return (
+        <RuntimeTaskLifecycleProvider store={store}>
+          <Harness items={[item]} />
+        </RuntimeTaskLifecycleProvider>
+      )
+    }
+    let rejectFirst!: (error: Error) => void
+    const pending = new Promise<void>((_, reject) => {
+      rejectFirst = reject
+    })
+    const write = vi
+      .spyOn(clipboard, 'copyTextToClipboard')
+      .mockReturnValueOnce(pending)
+      .mockRejectedValueOnce(new Error('Clipboard unavailable'))
+      .mockResolvedValueOnce(undefined)
+    try {
+      const { rerender } = render(sidebar('/Users/example/first'))
+      await userEvent.hover(screen.getByTestId('runtime-local-task-open-sample'))
+      const button = () => screen.getByTestId('runtime-local-task-copy-path-sample')
+      await screen.findByText('~/first')
+      expect(screen.queryByTestId('runtime-local-task-copy-project-sample')).toBeNull()
+      expect(screen.getByText('topic')).toBeVisible()
+
+      fireEvent.click(button())
+      expect(write).toHaveBeenLastCalledWith('/Users/example/first')
+      rerender(sidebar('/Users/example/second'))
+      expect(screen.getByText('~/second')).toBeVisible()
+      await act(async () => rejectFirst(new Error('Late failure')))
+      expect(button()).toHaveAccessibleName('复制完整路径')
+      fireEvent.click(button())
+      await screen.findByLabelText('复制失败，请重试')
+      fireEvent.click(button())
+      await screen.findByLabelText('已复制')
+      expect(write).toHaveBeenLastCalledWith('/Users/example/second')
+      expect(button()).toHaveAccessibleName('已复制')
+    } finally {
+      write.mockRestore()
     }
   })
 

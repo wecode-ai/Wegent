@@ -327,9 +327,10 @@ test('retains the queued next draft when opening the first side chat fails', asy
 })
 
 test.each([
-  ['successful transport', false],
-  ['busy queue', true],
-] as const)('keeps a newer draft attachment through a pending %s', async (_label, busy) => {
+  ['successful transport', false, 'Send the current draft'],
+  ['busy queue', true, 'Send the current draft'],
+  ['image-only follow-up', false, ''],
+] as const)('keeps a newer draft attachment through a pending %s', async (_label, busy, input) => {
   const submitted: Attachment = {
     id: -1,
     filename: 'submitted.png',
@@ -360,12 +361,16 @@ test.each([
     resetAttachments: result.current.resetAttachments,
     addExistingAttachment: result.current.addExistingAttachment,
     sendRuntimePaneMessage,
-    input: 'Send the current draft',
+    input,
   })
 
   let sending!: Promise<boolean>
   act(() => {
     sending = sendTemporaryChatMessage(context)
+  })
+  expect(sendRuntimePaneMessage.mock.calls[0]?.[0]).toMatchObject({
+    message: input,
+    attachments: [submitted],
   })
   act(() => result.current.addExistingAttachment(newer))
   await act(async () => {
@@ -1013,7 +1018,8 @@ function messagingFixture(
     isConfiguredModelUnavailable?: boolean
   } = {},
   taskSelectionState: Partial<RuntimeTaskModelSelectionControls> = {},
-  stateOverrides: Partial<typeof initialWorkbenchState> = {}
+  stateOverrides: Partial<typeof initialWorkbenchState> = {},
+  uploadLocalAttachmentToCloud?: (file: Attachment) => Promise<Attachment>
 ) {
   const address = { deviceId: 'cancel-device', taskId: 'cancel-task' }
   const store = new RuntimeTaskLifecycleStore('messaging-cancellation-test')
@@ -1047,7 +1053,10 @@ function messagingFixture(
         listRuntimeWork,
       },
     } as unknown as Options['executorClient'],
-    services: { taskApi: {} } as unknown as Options['services'],
+    services: {
+      taskApi: {},
+      attachmentApi: { uploadLocalAttachmentToCloud },
+    } as unknown as Options['services'],
     runtimeTasks: { isCurrentRuntimeTask: () => false } as Options['runtimeTasks'],
     lifecycleStore: store,
     projectExecutionMode: 'default',
@@ -2401,7 +2410,81 @@ describe('runtimeThreadId', () => {
   })
 })
 
+function peerAppDevice(): DeviceInfo {
+  return {
+    ...device('app', 'app'),
+    execution_target_id: 'peer-target',
+    runtime_features: { remoteTaskAccess: { version: 1, enabled: true } },
+  }
+}
+
 describe('resolveTemporaryChatSource', () => {
+  test('rejects an unsupported peer App side source before uploading an image', async () => {
+    const upload = vi.fn().mockResolvedValue(attachment({ id: 42, local_path: undefined }))
+    const { messaging, prepare, createRuntimeTask } = messagingFixture(
+      {},
+      {},
+      { devices: [peerAppDevice()] },
+      upload
+    )
+    prepare.mockResolvedValue(true)
+    const onError = vi.fn()
+    const result = await messaging.createTemporaryRuntimeTask('', {
+      source: {
+        deviceId: 'peer-target',
+        runtime: 'acp',
+        taskId: 'source',
+        workspacePath: '/project',
+      },
+      attachments: [attachment()],
+      onError,
+    })
+    expect(upload).not.toHaveBeenCalled()
+    expect(createRuntimeTask).not.toHaveBeenCalled()
+    expect(result).toBe(false)
+    expect(onError).toHaveBeenCalledWith(i18n.t('operation_errors.remote_app_side_source'))
+  })
+
+  test.each(['local', 'uploaded'])('starts a side chat with only a %s image', async source => {
+    const { messaging, prepare, createRuntimeTask } = messagingFixture()
+    prepare.mockResolvedValue(true)
+    const image = source === 'local' ? attachment() : attachment({ id: 42, local_path: undefined })
+    const context = temporarySendContext({
+      instanceId: 'image-only-side-chat',
+      attachments: [image],
+      captureAttachmentsForScope: () => [image],
+      resetAttachments: vi.fn(),
+      addExistingAttachment: vi.fn(),
+      sendRuntimePaneMessage: messaging.sendRuntimePaneMessage,
+    })
+    context.address = null
+    context.source = {
+      deviceId: 'device',
+      taskId: 'source',
+      threadId: 'thread',
+      workspacePath: '/work/project',
+    }
+    context.createTask = undefined
+    context.createTemporaryRuntimeTask = messaging.createTemporaryRuntimeTask
+    context.conversationQueue = new RuntimeConversationQueue<number>()
+
+    context.goalDraftActive = true
+    await expect(sendTemporaryChatMessage(context, '  ')).resolves.toBe(false)
+    expect(context.sideChatProjectChat.resetAttachments).not.toHaveBeenCalled()
+
+    context.goalDraftActive = false
+    await expect(sendTemporaryChatMessage(context, '  ')).resolves.toBe(true)
+    expect(createRuntimeTask.mock.calls[0][0]).toMatchObject({
+      ephemeral: true,
+      message: image.local_path
+        ? expect.stringContaining(image.filename)
+        : i18n.t('workbench.message_sequence_attached_files'),
+      attachments: image.local_path ? [image] : [],
+      attachmentIds: image.local_path ? [] : [image.id],
+      sideSource: context.source,
+    })
+  })
+
   test('starts and continues an App Key side chat without reloading the task list', async () => {
     const { messaging, prepare, createRuntimeTask, listRuntimeWork, send, refresh } =
       messagingFixture(
@@ -2721,6 +2804,22 @@ describe('prepareRuntimeAttachmentsForDevice', () => {
       expect(upload).toHaveBeenCalledWith(localAttachment)
     }
   )
+
+  test('uploads to an enabled peer App but keeps local App attachments on the device', async () => {
+    const app = device('app', 'app')
+    const peer = peerAppDevice()
+    const image = attachment()
+    const uploaded = attachment({ id: 42, local_path: undefined })
+    const upload = vi.fn().mockResolvedValue(uploaded)
+    await expect(
+      prepareRuntimeAttachmentsForDevice('app', [app], [], [image], upload)
+    ).resolves.toEqual({ attachmentIds: [], attachments: [image] })
+    expect(upload).not.toHaveBeenCalled()
+    await expect(
+      prepareRuntimeAttachmentsForDevice('peer-target', [peer], [], [image], upload)
+    ).resolves.toEqual({ attachmentIds: [42], attachments: [uploaded] })
+    expect(upload).toHaveBeenCalledTimes(1)
+  })
 
   test('resolves attachments by remote alias and rejects an ambiguous target before upload', async () => {
     const remote = { ...device('primary', 'remote'), execution_target_id: 'target' }

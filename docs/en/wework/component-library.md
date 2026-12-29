@@ -34,6 +34,71 @@ The local preview defaults to `http://127.0.0.1:6006`, with English, Chinese, li
 
 Current examples cover buttons, fields, textareas, checkboxes, switches, selects, searchable and multiple selection, sliders, segmented controls, settings rows, dialogs, models, permissions, collaborators and devices. Applicable examples include disabled, read-only, empty, loading, failed and indeterminate states.
 
+## Customize subagent avatars
+
+### Create an importable theme
+
+Select **Download static template** under **Settings → Personal → Appearance → Subagent avatars → Theme packs** in the desktop app. Unzip it, edit the name in `manifest.json`, and replace the artwork. A minimal package contains this manifest, `leader.svg`, and `member.svg` in one directory.
+
+```json
+{ "version": 1, "name": "Citrus Cats" }
+```
+
+- Optionally add `leaderWorking.svg` for the busy leader and `working.svg`, `done.svg`, `interrupted.svg`, and `failed.svg` for members. Missing states use the corresponding base image.
+- For different names or formats, add `"images": { "leader": "leader.png", "member": "member.webp" }` to the manifest. Paths are relative to it. Use static, transparent square images up to 2048 pixels per side. Keep SVG files within 512 KiB and use self-contained shapes without scripts, stylesheets, external resources, or animation.
+- Limit names to 96 UTF-8 bytes, the manifest to 16 KiB, and the package to 64 entries and 4 MiB each compressed and expanded. Import the folder directly or zip the files together. Put the manifest at the archive root or one directory below it.
+
+### Create animated avatars
+
+Open **Settings → Personal → Appearance → Subagent avatars → Theme packs** and select **Download animated template**. Unzip it and edit `manifest.json` and `spritesheet.webp`. Use equal cells on a transparent background, starting each sequence at the left edge of a row. To use PNG, specify its filename in the manifest. This example uses four columns, one idle row and one working row.
+
+```json
+{
+  "version": 2,
+  "name": "My Cats",
+  "spritesheet": "spritesheet.webp",
+  "columns": 4,
+  "rows": 2,
+  "animations": {
+    "idle": { "row": 0, "frames": 4, "fps": 3 },
+    "working": { "row": 1, "frames": 4, "fps": 8 }
+  }
+}
+```
+
+- `row` is zero-based. Each of the `frames` cells must have visible pixels. `fps` is an integer from 1 to 30, defaulting to 8. The grid defaults to 8 rows and 8 columns and supports up to 11 rows and 8 columns. Sheets can be up to 2048 pixels wide and 16,384 pixels tall, with at most 12,582,912 pixels. Width must divide evenly by columns and height by rows times variants. Static package size and file count limits apply.
+- `idle` and `working` are required and loop. Optionally provide `leader` and `leaderWorking`. Leaders use the corresponding member art by default. A lone `leader` covers both leader states.
+- Optional `starting` plays once for new members before work begins. `done`, `interrupted`, and `failed` play once and hold their last frame, using idle artwork if omitted. Reduced motion shows still poses.
+- Export either built-in theme to edit it. Set `variants` to the number of vertically stacked grids (default 1). Image dimensions and file size determine how many grids fit. Each grid has `rows` rows and shares the animation map. The leader uses the first grid. Work Pets layouts use a single grid.
+- Packs with 1 to 3 grids cycle in assignment order. With 4 or more grids, each batch of assignments shuffles the available looks. Members from different batches may share an avatar. Import preserves up to 96 × 96 pixels per frame. Each grid is converted to 8 rows and 8 columns. If the combined height would exceed 16,384 pixels or the converted PNG exceeds 12 MiB, the client scales the artwork down proportionally and checks it again. For 16 HD looks, use a 768 × 12,288 sheet with `"variants": 16`. Existing themes still work. Reimport high-resolution originals to restore detail.
+- With `monochrome: true`, the image alpha acts as a mask so the robot follows the text color. Set it to `false` for colored robots. Each theme defines its own `starting` sequence. Only the duck hatches.
+- To reuse a Work Pets sheet you have rights to, name it `spritesheet.webp` and supply `{"version":2,"name":"My Pet","layout":"work-pets"}`. For PNG, set `spritesheet` to the filename. Both 1536 × 1872 and 1536 × 2288 sheets use 192 × 208 cells. Rows 0, 3, 7, 4, 6 and 5 map to idle, starting, working, done, interrupted and failed. Override individual entries using `animations`. Movement, review and look directions are unused by default.
+- In **Theme packs**, preview with **Import folder** or **Import ZIP**, confirm, then select the theme. Reimport under the same name and select **Replace theme** to update it.
+
+### Develop a built-in avatar component
+
+Use the state control in Storybook under `Business/SubagentAvatar` to preview robots, the default ducks, startup animations, and replacement artwork. Web and desktop share `@wegent/collaboration/conversation`. Load `@wegent/collaboration/styles.css` in the host.
+
+- Choose a stable ID for each new built-in avatar. Wework saves this ID in user preferences. The IDs `cat` and `static` are reserved for the animated cat template and the static template, respectively.
+- Every built-in avatar must use the same ID for its component in [subagentAvatars](../../../packages/collaboration/src/conversation/avatars/SubagentAvatar.tsx) and its manifest and sprite sheet in [builtInThemes](../../../packages/collaboration/src/conversation/avatars/builtInThemes.ts). Without the latter entry, the export action in Settings fails type checking. Add `workbench.appearance_subagent_avatar_<id>` to both language versions of `common.json` to label the option in **Settings → Personal → Appearance → Subagent avatars**.
+- Place `<DuckAvatar state="working" assignmentIndex={1} />` in a sized container for standalone use. Pass `isLeader` for the scarf. Members cycle through accessories by zero-based assignment index.
+- To replace all artwork, wrap the common parent of the conversation and side panel with `TeamTheme` below. Define the artwork at module scope so message updates preserve mounted avatars. Use `seed` to distinguish members and `assignmentIndex` to select accessories. Leave sizing, clicks, and status text to the host. Respect reduced motion in custom animations.
+
+```tsx
+import type { ReactNode } from 'react'
+import { Bird, Feather } from 'lucide-react'
+import { SubagentAvatarContext, type SubagentAvatarArtProps } from '@wegent/collaboration/conversation'
+
+function BirdAvatar({ isLeader, state }: SubagentAvatarArtProps) {
+  const Icon = isLeader ? Bird : Feather
+  return <Icon className="size-full" fill={state === 'working' ? 'currentColor' : 'none'} />
+}
+
+function TeamTheme({ children }: { children: ReactNode }) {
+  return <SubagentAvatarContext.Provider value={BirdAvatar}>{children}</SubagentAvatarContext.Provider>
+}
+```
+
 ## AI access
 
 Storybook enables `@storybook/addon-mcp` and component manifests. An HTTP MCP client can connect to `http://127.0.0.1:6006/mcp` after startup to inspect documentation and examples. The repository does not edit personal MCP configuration.
@@ -66,23 +131,31 @@ Use a 4px grid in the main sidebar. Reuse `DesktopSidebarNavItem` for destinatio
 
 - Apply `sidebar-row` to each single-line item. Adjacent rows touch and their centers are 32px apart. Sortable containers add no row gap.
 - Allow 4px on each side of the rail and 8px inside each row. A 16px icon box starts at 12px, followed by an 8px gap. Icon labels and tasks within a project start at 36px. Plain pinned titles start at 12px.
-- Leave 24px before sections. The `sidebar-section-heading` box is 24px high with 8px below it. Device names occupy a full row. Separate device groups by 8px.
+- Place a 32px list row directly below the action row. If a 24px heading comes first, leave 4px above it. Leave 24px between sections. The `sidebar-section-heading` box is 24px high with 8px below it. Device names occupy a full row. Separate device groups by 8px.
 - Two-line priority tasks need at least 48px. Keep the two-line account layout. Check sibling label origins and row centers on hover, focus and expansion.
 
 ### Header and trailing actions
 
-Start the desktop sidebar header directly under the tab strip to align its controls with the conversation toolbar. Measure visible alignment using the SVG boxes. Check the hit areas separately.
+Reserve space for native controls in the 48px window bar. The monochrome four-square icon just left of the upper-right bell opens Workbenches even with the sidebar collapsed.
 
-- Align the product title with the left edge of the leading icon column at 12px. Keep at least 16px between the title and the action group. Truncate the title before the actions shrink.
-- Use `sidebar-actions` for trailing groups, `sidebar-icon-action` for ordinary icon buttons and `dense` menu triggers. Center a 16px icon in a 28px square target. A 4px gap places the centers 32px apart.
-- Align the header chevron, section add buttons, last project action and last account action on an axis 20px from the right edge. Standard icon boxes end 12px from that edge.
-- The task view split button has two adjacent 24 × 28px targets. Move the 16px main icon and 12px chevron 2px each toward the seam for a 20px center distance. Check that running the action and opening its menu each have an independent keyboard focus indicator.
+- Show one pending preview beside the sidebar toggle. Use only a small source icon and a gray summary on a lightly tinted background, with no arrow. Show the source on hover. When the queue is empty or Pending is open, leave this space clear for dragging the window. Hide the preview when the sidebar is collapsed.
+- All four views share one row below the window bar. Place WeWork on the left and the magnifying glass followed by More tools (…) on the right. Search conversations in Task, Assistants and Pending. Search issues in Collaboration. Menu options depend on the current view.
+- Below the title, place Task, Assistants, Collaboration and Pending in a single 32px tab strip. Use a full-width bottom border and underline the selected tab. Move the underline to the new tab as the previous view fades out over 150ms. Switch immediately when reduced motion is enabled.
+- Use `SidebarCountBadge` for sidebar tabs and the assistant list. Use dark gray tabular digits on light gray in light mode and light digits on translucent light gray in dark mode. Keep column widths and font weight stable as counts change.
+- In wider windows, leave 8px between the tabs and the 32px action row. Keep the first two row centers 32px apart. Align New task and New issue with the list below. Center the icon 20px from the left edge of the sidebar, leave an 8px gap and start the label at 36px with weight 600. In Assistants, place Delegate work in the shared More tools menu. Switch tabs to leave Pending.
+- Use `sidebar-actions` for trailing groups, `sidebar-icon-action` for ordinary icon buttons and `dense` menu triggers. In wider windows, center a 16px icon in a 28px square target. A 4px gap places the centers 32px apart. At window widths of 767px or less, give Search and More tools each a target of at least 44px × 44px.
+- In wider windows, align More tools, section add buttons, last project action and last account action on an axis 20px from the right edge. Standard icon boxes end 12px from that edge.
+- Place the Task views split button to the right of New task. Use the shared sidebar icon, hover and selected styles. Show the three-line filter icon for priority filtering. The left button runs the current action and the right arrow opens the menu. Give each side its own click target and keyboard focus.
+- Switching between the four main views restores each view’s last selected page without adding a top tab. Task, Assistants and Collaboration offer More tools → Open in new tab. Select the new tab in the top bar to return to that page.
+- Place Scheduled as a small text button on the right of the Personal assistants heading, just before the + button. Show independent tasks and events for visible personal assistants in one list. Preserve existing task settings and keep chat drafts when users return.
+- In personal assistant chats, keep Schedule in the right pane header to manage that assistant’s events. The Schedule button beside the composer starts a new event with the draft text. Keep attachments in the chat. Wait for confirmation before saving or running. Hide both actions in team chats.
+- In the main window, show Dismiss all in More tools only when the Pending list has entries. Other windows retain the button above the list. In narrow windows, choose Back to list in pending item details to reach the menu.
 
 ### Conversation title bar
 
-Use `text-lg` (16px by default) for the sidebar brand and `text-base` (14px by default) for desktop conversation titles, both at weight 500. Use `text-text-secondary` for the folder and resting toolbar icons on both sides. Keep the title in the primary text color. Preserve hover, selected, menu-open and keyboard focus feedback.
+Use `text-heading-sm` (18px by default) at weight 600 for the sidebar brand and `text-base` (14px by default) at weight 500 for desktop conversation titles. Use `text-text-secondary` for the folder and resting toolbar icons on both sides. Keep the title in the primary text color. Preserve hover, selected, menu-open and keyboard focus feedback.
 
-- Center a 16px icon in each 28px square target. Inset the outer icon boxes 12px from the pane edges. Leave 4px between adjacent targets for a 16px icon gap and 32px center distance. This includes the expand and folder buttons. The task view split button keeps its own geometry above.
+- Center a 16px icon in each 28px square target. Inset the outer icon boxes 12px from the pane edges. Leave 4px between adjacent targets for a 16px icon gap and 32px center distance. This includes the expand and folder buttons.
 - Conversation titles and sidebar rows share `workbench-icon-label`. Include button padding in the 8px gap from the folder icon box to the first character. Keep project details and rename targets separate even when the title truncates.
 - Measure the following offsets from the left edge of the conversation pane. The expand icon starts at 12px when the sidebar is collapsed. Keep the trailing icon fixed as right panel controls appear or disappear.
 
@@ -191,6 +264,7 @@ These links open runnable Story source. Examples use production controls or trac
 
 | [AutomationTaskSelection](../../../wework/src/stories/AutomationTaskSelection.stories.tsx) | Production automation task search, offline items and empty state |
 | [ConversationQueue](../../../wework/src/stories/ConversationQueue.stories.tsx) | Production components and relevant states |
+| [SubagentAvatar](../../../wework/src/stories/SubagentAvatar.stories.tsx) | Robots, ducks, startup animations, replacement artwork, and five states |
 | [PlanningDragAndDrop](../../../wework/src/stories/PlanningDragAndDrop.stories.tsx) | Production components and relevant states |
 | [RuntimeSettingsPage](../../../wework/src/stories/RuntimeSettingsPage.stories.tsx) | Production components and relevant states |
 | [Sortable](../../../wework/src/stories/Sortable.stories.tsx) | Production components and relevant states |

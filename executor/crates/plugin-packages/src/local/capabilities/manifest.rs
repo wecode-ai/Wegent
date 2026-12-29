@@ -32,6 +32,7 @@ pub struct ManagedCapabilitySnapshot {
     locations: OnceLock<HashMap<PluginLocation, Vec<String>>>,
     manifest: Arc<Value>,
     installed: HashMap<u64, Option<String>>,
+    has_enabled_managed_plugins: bool,
     pub(super) runtime_ids: Vec<u64>,
     pub(super) recovery_pending: bool,
 }
@@ -39,6 +40,10 @@ pub struct ManagedCapabilitySnapshot {
 impl ManagedCapabilitySnapshot {
     pub fn manifest(&self) -> &Value {
         &self.manifest
+    }
+
+    pub fn has_enabled_managed_plugins(&self) -> bool {
+        self.has_enabled_managed_plugins
     }
 
     pub fn installed_plugin(&self, id: u64) -> Result<Option<&Value>, CapabilitySyncError> {
@@ -126,12 +131,17 @@ impl ManagedCapabilitySnapshot {
 
     fn new(manifest: Value, capabilities: &Path) -> Self {
         let mut installed = HashMap::new();
+        let mut has_enabled_managed_plugins = false;
         let mut runtime_ids = Vec::new();
         let mut recovery_pending = false;
         if let Some(plugins) = manifest["plugins"].as_object() {
             for (key, plugin) in plugins {
                 if let Some(id) = plugin["installed_plugin_id"].as_u64().filter(|id| *id > 0) {
                     if plugin["managed"] == true {
+                        if !has_enabled_managed_plugins && plugin["enabled"] == true {
+                            has_enabled_managed_plugins =
+                                manifest["plugin_sync"]["removals"][id.to_string()].is_null();
+                        }
                         recovery_pending |= plugin.get("runtime_recovery_error").is_some();
                         if plugin["runtime"]["codex_link"].is_string()
                             && plugin["materialization"] != "author_source"
@@ -151,6 +161,7 @@ impl ManagedCapabilitySnapshot {
             capabilities: capabilities.to_owned(),
             locations: OnceLock::new(),
             installed,
+            has_enabled_managed_plugins,
             runtime_ids,
             recovery_pending,
         }

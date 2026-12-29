@@ -42,9 +42,13 @@ export function findEventFact(value, predicate) {
   return undefined
 }
 
-export function timerSubscriptionEvents(body, marker, { scoped = false } = {}) {
-  const resourceId = `${marker}_delay`
-  const subscribeId = `${marker}_subscribe`
+export function timerSubscriptionEvents(
+  body,
+  marker,
+  { scoped = false, callPrefix = marker } = {}
+) {
+  const resourceId = `${callPrefix}_delay`
+  const subscribeId = `${callPrefix}_subscribe`
   const discover = !requestContainsToolOutput(body, resourceId)
   if (requestContainsToolOutput(body, subscribeId)) {
     const output = readMcpToolOutput(body, subscribeId)

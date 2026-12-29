@@ -14,7 +14,8 @@ use wegent_claude_harness::claude_options;
 mod codex;
 #[cfg(test)]
 pub(crate) use codex::{
-    bind_dingtalk_source, stand_in_approval as stand_in_approval_for_test, turn_context_for_test,
+    bind_dingtalk_source, stand_in_approval as stand_in_approval_for_test,
+    task_identity_thread_config, turn_context_for_test,
 };
 pub(crate) use codex::{
     codex_error_type, codex_guidance_input, CodexTurnConnection, SIDE_BOUNDARY_PROMPT,

@@ -1,3 +1,4 @@
+import { openInteractionInbox } from './pending-interactions-tab.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
@@ -101,12 +102,21 @@ export async function verifyCloudArchivedTaskInteractionCleanup(cloud, control, 
   await withCloudRuntimeRequest(cloud, async (_request, requestAck) => {
     const ack = await requestAck('runtime.tasks.get', { address }, address.deviceId)
     assert.equal(ack.ok, false)
-    assert.equal(ack.error?.code, 'task_archived', 'Inbox refresh must never restore the cloud task')
+    assert.equal(
+      ack.error?.code,
+      'task_archived',
+      'Inbox refresh must never restore the cloud task'
+    )
   })
 }
 
-async function archivePendingInteraction(control, taskId, timeoutMs, { startsInHistory = false } = {}) {
-  await control.command('click', '[data-testid="workspace-tab-select-pending-interactions"]')
+async function archivePendingInteraction(
+  control,
+  taskId,
+  timeoutMs,
+  { startsInHistory = false } = {}
+) {
+  await openInteractionInbox(control)
   const historyCount = `${PAGE} [data-testid="interactions-history-count"]`
   if (startsInHistory) await control.command('waitFor', historyCount, { visible: true, timeoutMs })
   else await control.command('waitFor', PAGE, { visible: true, timeoutMs })
@@ -125,7 +135,7 @@ async function archivePendingInteraction(control, taskId, timeoutMs, { startsInH
   await control.command('waitFor', `[data-testid="runtime-local-task-archive-toast-${taskId}"]`, {
     timeoutMs,
   })
-  await control.command('click', '[data-testid="workspace-tab-select-pending-interactions"]')
+  await openInteractionInbox(control)
   // Archival changes the inventory signature and can already be refreshing this page.
   await control.command('clickWhenEnabled', `${PAGE} [data-testid="interactions-refresh"]`)
   await control.command('waitFor', `${PAGE} [data-testid="interactions-empty"]`, {

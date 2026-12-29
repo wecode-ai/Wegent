@@ -22,8 +22,11 @@ import { ConnectionsSettingsPage } from '@/components/settings/ConnectionsSettin
 import { CloudTodoWorkspace } from '@/features/todo/CloudTodoWorkspace'
 import { TaskBoardView } from '@/features/todo/TaskBoardView'
 import { DesktopWindowControls } from '@/components/layout/DesktopWindowControls'
-import { PersonalStandInWorkspace } from '@/features/todo/PersonalStandInWorkspace'
-import { WeworkCollaborationPlatform } from '@/features/todo/WeworkCollaborationPlatform'
+import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
+import {
+  PersonalStandInWorkspace,
+  WeworkCollaborationPlatform,
+} from '@/features/workspace-tabs/WorkspaceViews'
 import { LOCAL_USER } from '@/api/local/localSession'
 import { projectSpaceRef } from '@/features/todo/projectSpaceSelection'
 import {
@@ -159,6 +162,7 @@ export function DesktopWorkbenchLayoutView({
     handleSidebarResizeStart,
   } = model
   const focused = Boolean(workspaceTabs?.focusedWindow)
+  const unified = useUnifiedWorkspace()
   const showSidebar = routeActive && !settingsOpen && !routeWorkItemsOpen && !focused
   const standInSurface = useRef<HTMLDivElement>(null)
   const [focusStandInEntry, setFocusStandInEntry] = useState<number>()
@@ -181,14 +185,14 @@ export function DesktopWorkbenchLayoutView({
   const handleOpenStandIn = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
       if (window.innerWidth < 768) {
-        const reopens = standInOpen && standInRetention.contentRoute === '/stand-in'
+        const reopens = standInRetention.contentRoute === '/stand-in'
         const entryKey = standInRetention.entryKey + (reopens ? 0 : 1)
         setFocusStandInEntry(event.detail === 0 ? entryKey : undefined)
         dismissCompactSidebar()
       }
       openStandIn()
     },
-    [dismissCompactSidebar, standInOpen, standInRetention.contentRoute, standInRetention.entryKey]
+    [dismissCompactSidebar, standInRetention.contentRoute, standInRetention.entryKey]
   )
   const renderDesktopSidebar = ({
     collapsed,
@@ -222,7 +226,6 @@ export function DesktopWorkbenchLayoutView({
       standaloneWorkspacePath={state.standaloneWorkspacePath}
       unreadRuntimeTaskKeys={taskReminders.unreadTaskKeys}
       unreadKeySource={taskReminders.unreadKeySource}
-      standInUnreadCount={taskReminders.standInUnreadCount}
       preferredDeviceId={
         state.standaloneDeviceId ?? state.user?.preferences?.default_execution_target
       }
@@ -285,7 +288,18 @@ export function DesktopWorkbenchLayoutView({
     <div className="relative flex h-full overflow-hidden bg-transparent text-text-primary">
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {!routeWorkItemsOpen && <WorkbenchBackground />}
-        {showSidebar && renderDesktopSidebar({ collapsed: effectiveSidebarCollapsed })}
+        {!routeActive && !routeWorkItemsOpen && !effectiveSidebarCollapsed && !focused && (
+          <div
+            aria-hidden="true"
+            className="hidden shrink-0 md:block"
+            style={{ width: sidebarWidth }}
+          />
+        )}
+        {showSidebar && (
+          <div className="absolute inset-y-0 left-0 z-popover bg-background shadow-md md:contents">
+            {renderDesktopSidebar({ collapsed: effectiveSidebarCollapsed })}
+          </div>
+        )}
         {showSidebar && effectiveSidebarCollapsed && (
           <>
             <div
@@ -515,14 +529,14 @@ export function DesktopWorkbenchLayoutView({
                 assistantSurface={
                   standInRetention.visited
                     ? {
-                        active: standInActive,
+                        active: standInOpen,
                         render: rightWorkspaceAction => (
                           <div
                             ref={standInSurface}
                             className="flex min-h-0 min-w-0 flex-1 flex-col"
                             tabIndex={-1}
                           >
-                            {standInActive && effectiveSidebarCollapsed && (
+                            {standInActive && effectiveSidebarCollapsed && !unified && (
                               <DesktopWindowControls
                                 sidebarCollapsed
                                 onToggleSidebar={toggleSidebar}

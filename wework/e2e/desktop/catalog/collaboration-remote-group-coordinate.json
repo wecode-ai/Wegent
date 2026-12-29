@@ -20,6 +20,8 @@
   "scenarioOnly": true,
   "paths": [
     "wework/e2e/desktop/modules/collaboration-blocking-question.mjs",
+    "wework/e2e/desktop/modules/collaboration-manager-event.mjs",
+    "wework/e2e/desktop/modules/conversation-event-model.mjs",
     "wework/e2e/desktop/modules/issue-manager-cancellation.mjs",
     "wework/e2e/desktop/modules/remote-manager-cancellation.mjs"
   ],

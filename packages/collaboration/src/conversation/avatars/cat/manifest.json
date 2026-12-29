@@ -1,0 +1,49 @@
+{
+  "version": 2,
+  "name": "Citrus Cats Motion",
+  "spritesheet": "spritesheet.webp",
+  "columns": 8,
+  "rows": 8,
+  "animations": {
+    "leader": {
+      "row": 0,
+      "frames": 8,
+      "fps": 3
+    },
+    "leaderWorking": {
+      "row": 1,
+      "frames": 8,
+      "fps": 6
+    },
+    "idle": {
+      "row": 2,
+      "frames": 8,
+      "fps": 3
+    },
+    "working": {
+      "row": 3,
+      "frames": 8,
+      "fps": 10
+    },
+    "done": {
+      "row": 4,
+      "frames": 8,
+      "fps": 9
+    },
+    "interrupted": {
+      "row": 5,
+      "frames": 6,
+      "fps": 6
+    },
+    "failed": {
+      "row": 6,
+      "frames": 8,
+      "fps": 8
+    },
+    "starting": {
+      "row": 7,
+      "frames": 8,
+      "fps": 7
+    }
+  }
+}

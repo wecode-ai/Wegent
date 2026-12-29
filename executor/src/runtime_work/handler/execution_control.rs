@@ -208,6 +208,7 @@ impl RuntimeWorkRpcHandler {
             command_id,
             reservation_owner,
         ));
+        let auth = crate::plugin_account_auth::broker::chat::bind(&session);
         let run = prepare(generation, cancel_rx, guard.clone());
         move || {
             // SQLite projection runs after admission releases its locks. Its
@@ -218,6 +219,7 @@ impl RuntimeWorkRpcHandler {
             tokio::spawn(async move {
                 let _stopped = StoppedTurnGuard::new(stopped_tx);
                 run.await;
+                drop(auth);
                 drop(guard);
             });
         }

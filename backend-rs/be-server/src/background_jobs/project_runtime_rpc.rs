@@ -18,6 +18,7 @@ use brz_redis::Redis;
 use brz_redis::RedisService;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use wegent_identity::runtime_model_auth::{DeviceExecution, DeviceModelBinding};
 
 /// Claim-time signing and later command verification must agree on whose
 /// identity the device is acting under, including a shared project runner.
@@ -272,6 +273,15 @@ pub(crate) async fn direct_execution(
     auth_config: &AuthConfig,
     input: DirectExecution<'_>,
 ) -> Result<Value> {
+    device_execution(lookup, auth_config, input, None).await
+}
+
+pub(crate) async fn device_execution(
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    input: DirectExecution<'_>,
+    device: Option<DeviceExecution>,
+) -> Result<Value> {
     let DirectExecution {
         user,
         task_id,
@@ -324,6 +334,7 @@ pub(crate) async fn direct_execution(
         scoped_credentials,
         offer.model.as_ref(),
         issue_run,
+        device,
     )
     .await?;
     let generated =
@@ -370,6 +381,7 @@ impl std::fmt::Display for IncompleteCloudModelIdentity {
 
 impl std::error::Error for IncompleteCloudModelIdentity {}
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn runtime_model_config(
     lookup: ResourceLookup<'_>,
     auth_config: &AuthConfig,
@@ -378,6 +390,7 @@ pub(crate) async fn runtime_model_config(
     scoped_credentials: bool,
     offer: Option<&crate::loop_item_executions::agent_offer::ModelOffer>,
     issue_run: Option<wegent_identity::runtime_model_auth::IssueModelRun>,
+    device: Option<DeviceExecution>,
 ) -> Result<Value> {
     let model = selection["modelName"].as_str().unwrap_or("");
     let kind = selection["modelType"].as_str();
@@ -452,17 +465,32 @@ pub(crate) async fn runtime_model_config(
         if base.trim().is_empty() {
             bail!("Cloud model gateway is not configured");
         }
-        let mut claims = json!({"sub":user.user_name,"user_id":user.id,"exp":chrono::Utc::now().timestamp()+30*60});
-        if scoped_credentials {
-            claims["model_kind_id"] = json!(model_kind_id);
-            if let Some(run) = issue_run {
-                claims["issue_model_run"] = json!(run);
-            } else if let Some(grant) = offer {
-                claims["project_model_grant"] = json!(grant.grant);
+        let access = if let Some(execution) = device {
+            let binding = DeviceModelBinding {
+                execution,
+                model_kind_id,
+                model_user_id: user.id,
+                model_user_name: user.user_name.clone(),
+                project_model_grant: offer.map(|grant| grant.grant),
+            };
+            let proof = sign(auth_config, &serde_json::to_value(binding)?)?;
+            format!(
+                "{}{proof}",
+                wegent_protocol::collaboration::DEVICE_MODEL_BINDING_PREFIX
+            )
+        } else {
+            let mut claims = json!({"sub":user.user_name,"user_id":user.id,"exp":chrono::Utc::now().timestamp()+30*60});
+            if scoped_credentials {
+                claims["model_kind_id"] = json!(model_kind_id);
+                if let Some(run) = issue_run {
+                    claims["issue_model_run"] = json!(run);
+                } else if let Some(grant) = offer {
+                    claims["project_model_grant"] = json!(grant.grant);
+                }
+                claims["scope"] = json!(wegent_identity::runtime_model_auth::MODEL_INFERENCE_SCOPE);
             }
-            claims["scope"] = json!(wegent_identity::runtime_model_auth::MODEL_INFERENCE_SCOPE);
-        }
-        let access = sign(auth_config, &claims)?;
+            sign(auth_config, &claims)?
+        };
         let mut result = json!({"model":"openai","model_id":model,"api_format":"responses","protocol":"openai-responses","upstream_api_format":format,"codex_catalog_model_id":"wework-gpt-5.6-sol","base_url":format!("{}/api/runtime-work/llm-responses-proxy",base.trim_end_matches('/')),"api_key":access,"default_headers":{"X-Wegent-Model-Type":kind,"X-Wegent-Model-Namespace":namespace,"X-Wegent-Model-User-Id":owner.to_string(),"X-Wegent-Upstream-Header-wecode-executor":"codex","X-Wegent-Upstream-Header-wecode-source":"wegent-agent"},"runtime_config":{"codex":{"use_user_config":false,"configured":true}},"wework_model_kind":"cloud","tool_profile":"function","codex_responses_compat_proxy":true,"native_tool_search":false,"native_namespace_tools":false});
         if selected_interface {
             result["wework_model_interface"] = json!(preferred);

@@ -347,7 +347,7 @@ async fn read_grants(
             let rows = tx
                 .fetch_all(
                     format!(
-                        "SELECT /*+ INDEX(g uniq_resource_members_entity) */ {COLUMNS}
+                        "SELECT {COLUMNS}
                     FROM resource_members g WHERE g.resource_id=? AND {scope}
                       AND (g.entity_type>? OR (g.entity_type=? AND g.entity_id>?))
                     ORDER BY g.entity_type,g.entity_id LIMIT {}",

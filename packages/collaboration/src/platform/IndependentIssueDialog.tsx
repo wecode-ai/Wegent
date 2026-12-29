@@ -5,7 +5,17 @@ import { Button as ControlButton } from '../markdown/Button'
 import type { SharedWorkspaceApi, SharedWorkspaceAttachmentsApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationProject } from '../types'
 import { IndependentIssueProjectPicker } from './IndependentIssueProjectPicker'
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEscapeKey, useFocusRequest } from '../dom-events'
+import {
+  useCallback,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+  type Ref,
+} from 'react'
 import { createIndependentIssueDialogState } from './independentIssueDialogState'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, X } from 'lucide-react'
@@ -76,7 +86,7 @@ export type IndependentIssueDialogProps = {
   initialProjectId?: string
   locale?: CollaborationLocale
   delegation?: boolean
-  creationContainer?: HTMLElement | null
+  leaveRef?: Ref<(proceed: () => void) => void>
   onClose(): void
   onSaved(issue: IndependentIssue | null): void
   onOpenChildTask?: TodoEditorProps['onOpenChildTask']
@@ -139,7 +149,7 @@ function IndependentIssueDialogContent({
   initialProjectId,
   locale = 'en',
   delegation,
-  creationContainer,
+  leaveRef,
   onClose,
   onSaved,
   onOpenChildTask,
@@ -248,12 +258,24 @@ function IndependentIssueDialogContent({
     editing &&
     (delegation || initialAssignee || initialProjectId)
   )
-  const inlineCreation = modal && delegating && creationContainer
-  const createSize = inlineCreation
-    ? 'h-full max-w-none rounded-none border-0 shadow-none'
-    : delegating
-      ? 'max-w-[min(680px,92vw)] rounded-[20px] max-h-[calc(100dvh-2rem)]'
-      : 'max-h-[calc(100dvh-2rem)] max-w-[800px] rounded-[20px]'
+  const inlineCreation = presentation === 'embedded' && !issueId
+  const afterClose = useRef<(() => void) | null>(null)
+  useImperativeHandle(leaveRef, () => proceed => {
+    if (busy || discarding) return
+    if (canClose()) {
+      finishClose()
+      proceed()
+    } else afterClose.current = proceed
+  })
+  useEscapeKey(requestClose, inlineCreation && !discarding, ref)
+  useFocusRequest(ref, state, {
+    enabled: inlineCreation && delegating,
+    selector: '[data-testid="independent-issue-title"]',
+    restoreFocus: true,
+  })
+  const createSize = delegating
+    ? 'max-w-[min(680px,92vw)] rounded-[20px] max-h-[calc(100dvh-2rem)]'
+    : 'max-h-[calc(100dvh-2rem)] max-w-[800px] rounded-[20px]'
   const [taskRevision, setTaskRevision] = useState(0)
   const [expandedActivity, setExpandedActivity] = useState(false)
   const [conversation, setConversation] = useState<{
@@ -313,7 +335,9 @@ function IndependentIssueDialogContent({
         : (issue?.people[id] ?? `#${id}`)
   const people = issue?.people
   const memberNames = useMemo(
-    () => ({ get: (id: string) => (people && Object.hasOwn(people, id) ? people[id] : undefined) }),
+    () => ({
+      get: (id: string) => (people && Object.hasOwn(people, id) ? people[id] : undefined),
+    }),
     [people]
   )
   const panelActions = (
@@ -357,11 +381,9 @@ function IndependentIssueDialogContent({
         className={
           discarding
             ? 'hidden'
-            : inlineCreation
-              ? `${portalTheme.className} absolute inset-0 z-modal flex items-start justify-center bg-background`
-              : modal
-                ? `${portalTheme.className} fixed inset-0 z-modal flex items-center justify-center bg-black/35 p-4`
-                : 'relative flex h-full min-h-0 min-w-0 w-full'
+            : modal
+              ? `${portalTheme.className} fixed inset-0 z-modal flex items-center justify-center bg-black/35 p-4`
+              : 'relative flex h-full min-h-0 min-w-0 w-full'
         }
       >
         <DialogSurface
@@ -389,7 +411,7 @@ function IndependentIssueDialogContent({
             />
           }
         >
-          {inlineCreation && (
+          {inlineCreation && initialAssignee && (
             <header className="flex shrink-0 items-center border-b border-border px-4 py-3">
               <ControlButton
                 type="button"
@@ -491,10 +513,11 @@ function IndependentIssueDialogContent({
                 api={api}
                 ShareFiles={ShareFiles}
                 delegation={delegating}
+                embedded={inlineCreation}
                 initialAssignee={initialAssignee}
                 initialProjectId={initialProjectId}
                 locale={locale}
-                closeButton={inlineCreation ? null : panelActions}
+                closeButton={inlineCreation && initialAssignee ? null : panelActions}
                 resumedDraft={delegating && resumed ? saved : undefined}
                 draftAction={
                   delegating && stored && !dirty ? (
@@ -854,6 +877,7 @@ function IndependentIssueDialogContent({
         }
         onClose={() => {
           savingDraft.current = null
+          afterClose.current = null
           setDiscarding(null)
         }}
         onConfirm={() => {
@@ -874,6 +898,7 @@ function IndependentIssueDialogContent({
             state.cancelEdit()
           } else {
             onClose()
+            afterClose.current?.()
           }
         }}
       />
@@ -897,7 +922,8 @@ function IndependentIssueDialogContent({
       />
     </>
   )
-  if (modal) return createPortal(content, inlineCreation || document.body)
+  if (inlineCreation) return content
+  if (modal) return createPortal(content, document.body)
   const drawer = (
     <div className="issue-drawer-workspace h-full min-h-0 w-full">
       <IssueConversationDrawers

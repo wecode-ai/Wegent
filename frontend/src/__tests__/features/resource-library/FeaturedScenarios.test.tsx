@@ -80,11 +80,7 @@ jest.mock('next/navigation', () => ({
   }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 describe('FeaturedScenarios', () => {
   it('renders the same system recommendations as quick launch', async () => {

@@ -49,6 +49,23 @@ import {
 } from '../modules/shared.mjs'
 import { verifyEmbeddedBrowserClickCursor } from '../modules/embedded-browser-visibility.mjs'
 
+// A task's sidebar switch and its workspace tab have different control IDs.
+// Keep the actual workspace identity across tab projection and settings navigation.
+const ACTIVE_TASK_TAB = '[data-tab-kind="task"][aria-selected="true"]'
+const TASK_TAB_STRIP = '[data-testid="workspace-tab-strip"]'
+
+async function restoreBrowserTask(control, taskTabId, timeoutMs, scope = '') {
+  const tab = `${scope} [data-tab-kind="task"][data-tab-id="${taskTabId}"]`
+  const options = { visible: true, timeoutMs }
+  await control.command('clickWhenEnabled', tab, options)
+  await control.command('waitFor', `${tab}[aria-selected="true"]`, options)
+  await control.command(
+    'waitFor',
+    `[data-workspace-tab-content="${taskTabId}"][aria-hidden="false"]`,
+    options
+  )
+}
+
 const ACTIVE_WORKBENCH_SELECTOR =
   '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const BROWSER_INPUT_SELECTOR = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workspace-browser-url-input"]`
@@ -525,7 +542,7 @@ function browserDataCacheFixtureHtml() {
 </html>`
 }
 
-async function waitForBridgeIdentity(executorHome, timeoutMs) {
+export async function waitForBridgeIdentity(executorHome, timeoutMs) {
   const runtimePath = join(executorHome, 'runtime', BRIDGE_RUNTIME_FILE)
   const startedAt = Date.now()
   while (Date.now() - startedAt < timeoutMs) {
@@ -571,7 +588,7 @@ async function startForeignBridgeRuntime(runtimePath) {
   return () => new Promise(resolvePromise => server.close(resolvePromise))
 }
 
-async function callBridge(identity, payload, label = BROWSER_LABEL) {
+export async function callBridge(identity, payload, label = BROWSER_LABEL) {
   const body = await callBridgeResponse(identity, payload, label)
   assert.equal(body.ok, true, `Bridge action failed: ${JSON.stringify(body)}`)
   return body.data
@@ -1178,7 +1195,7 @@ async function verifyHiddenApprovalHandoff(
       'Opening settings must not decide the pending operation'
     )
     await control.command('click', '[data-testid="settings-back-button"]')
-    await control.command('click', `[data-testid="${taskTabId}"]`)
+    await restoreBrowserTask(control, taskTabId, timeoutMs, TASK_TAB_STRIP)
     await control.command(
       'waitFor',
       `${BROWSER_AGENT_APPROVE_SELECTOR}[data-approval-id="${pending.approvalId}"]`,
@@ -2337,28 +2354,25 @@ export function createDesktopScenario({
       await control.command('click', firstTaskRowSelector)
       await waitForRuntimeTask(control, taskId, uiTimeoutMs)
       control.setScenario('embedded_browser_bridge_collision')
-      const firstTaskTabTestId = await control.command(
-        'getAttribute',
-        '[data-tab-kind="task"][aria-selected="true"]',
-        { value: 'data-testid' }
-      )
-      assert.ok(firstTaskTabTestId, 'The browser task did not expose its workspace tab identity')
+      const firstTaskTabId = await control.command('getAttribute', ACTIVE_TASK_TAB, {
+        value: 'data-tab-id',
+        visible: true,
+      })
+      assert.ok(firstTaskTabId, 'The browser task did not expose its workspace tab identity')
       await control.command('click', '[data-testid="workspace-tab-add"]')
       await control.command('click', '[data-testid="workspace-tab-add-task"]')
-      await control.command('waitFor', '[data-tab-kind="task"][aria-selected="true"]', {
-        timeoutMs: uiTimeoutMs,
+      const selectedTab = `${TASK_TAB_STRIP} ${ACTIVE_TASK_TAB}`
+      await control.command('waitFor', selectedTab, { visible: true, timeoutMs: uiTimeoutMs })
+      const secondTaskTabId = await control.command('getAttribute', selectedTab, {
+        value: 'data-tab-id',
+        visible: true,
       })
-      const secondTaskTabTestId = await control.command(
-        'getAttribute',
-        '[data-tab-kind="task"][aria-selected="true"]',
-        { value: 'data-testid' }
-      )
+      assert.ok(secondTaskTabId, 'The added task did not expose its workspace tab identity')
       assert.notEqual(
-        secondTaskTabTestId,
-        firstTaskTabTestId,
+        secondTaskTabId,
+        firstTaskTabId,
         'Opening another task tab did not make the browser-owning task inactive'
       )
-      const secondTaskTabId = secondTaskTabTestId.replace('workspace-tab-select-', '')
       const activeBrowserLabel = await readBrowserPanelLabel(
         control,
         `[data-testid="workspace-tab-content-${secondTaskTabId}"]`,
@@ -2408,14 +2422,13 @@ export function createDesktopScenario({
         inactiveInspect.inspectText.includes(READY_TEXT),
         'The inactive task browser did not load the requested page'
       )
-      const selectedTaskAfterBackgroundCalls = await control.command(
-        'getAttribute',
-        '[data-tab-kind="task"][aria-selected="true"]',
-        { value: 'data-testid' }
-      )
+      const selectedTaskAfterBackgroundCalls = await control.command('getAttribute', selectedTab, {
+        value: 'data-tab-id',
+        visible: true,
+      })
       assert.equal(
         selectedTaskAfterBackgroundCalls,
-        secondTaskTabTestId,
+        secondTaskTabId,
         'Inactive task browser calls changed the selected task tab'
       )
       const activeLabelAfterBackgroundCalls = await readBrowserPanelLabel(
@@ -2428,10 +2441,7 @@ export function createDesktopScenario({
         activeBrowserLabel,
         'Inactive task browser calls changed the active task browser host'
       )
-      const inactiveTaskSurfaceSelector = `[data-testid="workspace-tab-content-${firstTaskTabTestId.replace(
-        'workspace-tab-select-',
-        ''
-      )}"]`
+      const inactiveTaskSurfaceSelector = `[data-testid="workspace-tab-content-${firstTaskTabId}"]`
       const inactiveTaskAriaHidden = await control.command(
         'getAttribute',
         inactiveTaskSurfaceSelector,
@@ -2456,19 +2466,14 @@ export function createDesktopScenario({
         control,
         bridgeIdentity,
         browserLabel,
-        firstTaskTabTestId,
+        firstTaskTabId,
         fixtureUrl,
         uiTimeoutMs
       )
-      await control.command(
-        'waitFor',
-        `[data-testid="${firstTaskTabTestId}"][aria-selected="true"]`,
-        { timeoutMs: uiTimeoutMs }
-      )
-      await control.command(
-        'click',
-        `[data-testid="${secondTaskTabTestId.replace('workspace-tab-select-', 'workspace-tab-close-')}"]`
-      )
+      await control.command('waitFor', `${selectedTab}[data-tab-id="${firstTaskTabId}"]`, {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('click', `[data-testid="workspace-tab-close-${secondTaskTabId}"]`)
       const closedTaskContentCount = await control.command(
         'getElementCount',
         `[data-testid="workspace-tab-content-${secondTaskTabId}"]`
@@ -2480,10 +2485,7 @@ export function createDesktopScenario({
       )
       await control.command(
         'waitFor',
-        `[data-testid="workspace-tab-content-${firstTaskTabTestId.replace(
-          'workspace-tab-select-',
-          ''
-        )}"][aria-hidden="false"]`,
+        `[data-testid="workspace-tab-content-${firstTaskTabId}"][aria-hidden="false"]`,
         { timeoutMs: uiTimeoutMs }
       )
       const browserMenuButtonCount = await control.command(
@@ -2575,12 +2577,11 @@ export function createDesktopScenario({
       assert.equal(readyWait.ok, true, `Bridge fixture wait failed: ${JSON.stringify(readyWait)}`)
       await verifyBrowserScrollOrigins(bridgeCall, control, uiTimeoutMs)
       await verifyRetainedBrowserPanelToggle(control, fixtureUrl)
-      const browserTaskTabTestId = await control.command(
-        'getAttribute',
-        '[data-tab-kind="task"][aria-selected="true"]',
-        { value: 'data-testid' }
-      )
-      assert.ok(browserTaskTabTestId, 'The embedded browser task did not expose its tab identity')
+      const browserTaskTabId = await control.command('getAttribute', ACTIVE_TASK_TAB, {
+        value: 'data-tab-id',
+        visible: true,
+      })
+      assert.ok(browserTaskTabId, 'The embedded browser task did not expose its tab identity')
       const schemeClick = await bridgeCall({
         action: 'click',
         selector: '#scheme-deep-link',
@@ -2594,12 +2595,7 @@ export function createDesktopScenario({
       await control.command('waitFor', '[data-tab-kind="board"][aria-selected="true"]', {
         timeoutMs: uiTimeoutMs,
       })
-      await control.command('click', `[data-testid="${browserTaskTabTestId}"]`)
-      await control.command(
-        'waitFor',
-        `[data-testid="${browserTaskTabTestId}"][aria-selected="true"]`,
-        { timeoutMs: uiTimeoutMs }
-      )
+      await restoreBrowserTask(control, browserTaskTabId, uiTimeoutMs)
       await control.command('waitFor', BROWSER_NATIVE_VIEW_SELECTOR, { timeoutMs: uiTimeoutMs })
       await waitForControlValue(
         control,

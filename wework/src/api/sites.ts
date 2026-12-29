@@ -150,8 +150,15 @@ export interface SiteUserCandidate {
   email?: string | null
 }
 
+export interface SiteDepartmentTarget {
+  entity_type: 'namespace' | 'org_department'
+  entity_id: string
+  display_name: string
+}
+
 export interface SiteAccessDepartment {
-  id: number
+  entity_type?: SiteDepartmentTarget['entity_type']
+  id: number | string
   name: string
   display_name?: string | null
 }
@@ -162,8 +169,7 @@ export interface SiteAccessPolicy {
   target: 'inner'
   audience: SiteAccessAudience
   subjects: string[]
-  department_ids?: string[]
-  department_names?: Record<string, string>
+  department_targets?: SiteDepartmentTarget[]
   department_sharing?: boolean
   revision_number: number
   created_by: string
@@ -173,7 +179,7 @@ export interface SiteAccessPolicy {
 export interface UpdateSiteAccessInput {
   audience: SiteAccessAudience
   subjects: string[]
-  department_ids?: string[]
+  department_targets?: SiteDepartmentTarget[]
   expected_revision_number?: number
 }
 

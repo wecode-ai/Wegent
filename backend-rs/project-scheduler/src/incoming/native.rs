@@ -21,7 +21,7 @@ const NATIVE: &str = r#"
      OR JSON_EXTRACT(metadata,'$.continuation_wait') IS NOT NULL
      OR (source='github' AND JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.collection_mode'))='webhook'
          AND EXISTS (
-             SELECT 1 FROM loop_items r FORCE INDEX (idx_loop_items_project_path)
+             SELECT 1 FROM loop_items r
              WHERE r.cloud_project_id=e.cloud_project_id AND r.resource_type='automation_rule'
                AND r.status='enabled' AND (r.deleted_at IS NULL OR r.deleted_at<='1970-01-01 00:00:01')
                AND r.path=CONCAT(CASE LOWER(TRIM(JSON_UNQUOTE(JSON_EXTRACT(e.metadata,'$.headers."x-github-event"'))))

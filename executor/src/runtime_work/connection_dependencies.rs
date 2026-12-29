@@ -373,10 +373,7 @@ mod tests {
     #[test]
     fn action_only_cli_provider_resolves_cli_inventory_while_denying_mcp_and_cli_reads() {
         let _lock = crate::test_env::lock();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
+        crate::test_env::runtime()
             .block_on(async {
                 let manifest = json!({
                     "name": "@example/action-only",

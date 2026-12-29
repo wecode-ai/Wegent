@@ -62,55 +62,47 @@ fn python_demand_rpc_rechecks_enabled_and_uninstalled_packages_without_starting_
     assert!(!should_resume_persisted_turns_before_rpc(
         "runtime.python.has_demand"
     ));
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let handler = RuntimeWorkRpcHandler::new("python-demand", "unused-codex-binary");
-            for (config, expected) in [
-                ("[plugins.'python@test']\nenabled = true\n", true),
-                ("[plugins.'python@test']\nenabled = false\n", false),
-                ("[plugins.'python@test']\nenabled = true\n", true),
-                ("", false),
-            ] {
-                fs::write(root.path().join("config.toml"), config).unwrap();
-                let response = handler
-                    .handle_runtime_rpc(json!({"method":"runtime.python.has_demand","payload":{}}))
-                    .await
-                    .unwrap();
-                assert_eq!(response, json!({"demanded":expected}));
-            }
-        });
+    crate::test_env::runtime().block_on(async {
+        let handler = RuntimeWorkRpcHandler::new("python-demand", "unused-codex-binary");
+        for (config, expected) in [
+            ("[plugins.'python@test']\nenabled = true\n", true),
+            ("[plugins.'python@test']\nenabled = false\n", false),
+            ("[plugins.'python@test']\nenabled = true\n", true),
+            ("", false),
+        ] {
+            fs::write(root.path().join("config.toml"), config).unwrap();
+            let response = handler
+                .handle_runtime_rpc(json!({"method":"runtime.python.has_demand","payload":{}}))
+                .await
+                .unwrap();
+            assert_eq!(response, json!({"demanded":expected}));
+        }
+    });
 }
 
 #[test]
 fn runtime_rpc_dispatch_retains_control_creation_routes() {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
-            let handler = RuntimeWorkRpcHandler::new("creation-routes", "unused-codex-binary");
-            let response = handler
-                .handle_runtime_rpc(json!({
-                    "method":"runtime.models.sync_creation_profiles", "payload":{"profiles":[]}
-                }))
-                .await
-                .unwrap();
-            assert_eq!(response, json!({"success":true,"count":0}));
+    crate::test_env::runtime().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+        let handler = RuntimeWorkRpcHandler::new("creation-routes", "unused-codex-binary");
+        let response = handler
+            .handle_runtime_rpc(json!({
+                "method":"runtime.models.sync_creation_profiles", "payload":{"profiles":[]}
+            }))
+            .await
+            .unwrap();
+        assert_eq!(response, json!({"success":true,"count":0}));
 
-            let error = handler
-                .handle_runtime_rpc(json!({
-                    "method":"runtime.tasks.create_from_intent", "payload":{}
-                }))
-                .await
-                .unwrap_err();
-            assert_eq!(error.code, "invalid_request");
-        });
+        let error = handler
+            .handle_runtime_rpc(json!({
+                "method":"runtime.tasks.create_from_intent", "payload":{}
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_request");
+    });
 }
 
 #[tokio::test]
@@ -408,10 +400,7 @@ fn runtime_rpc_dispatch_fits_a_bounded_worker_stack() {
     let _lock = crate::test_env::lock();
     let root = tempfile::tempdir().unwrap();
     let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     let handler = runtime
         .block_on(async { RuntimeWorkRpcHandler::new("bounded-stack", "unused-codex-binary") });
     std::thread::Builder::new()
@@ -436,27 +425,23 @@ fn remote_app_server_rpc_rejects_methods_outside_plugin_allowlist() {
     let _lock = crate::test_env::lock();
     let root = tempfile::tempdir().unwrap();
     let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let handler = RuntimeWorkRpcHandler::new("device-1", "unused-codex-binary");
+    crate::test_env::runtime().block_on(async {
+        let handler = RuntimeWorkRpcHandler::new("device-1", "unused-codex-binary");
 
-            let error = handler
-                .handle_runtime_rpc(json!({
-                    "method": "runtime.codex.app_server.request",
-                    "payload": {"method": "thread/new", "params": {}}
-                }))
-                .await
-                .unwrap_err();
+        let error = handler
+            .handle_runtime_rpc(json!({
+                "method": "runtime.codex.app_server.request",
+                "payload": {"method": "thread/new", "params": {}}
+            }))
+            .await
+            .unwrap_err();
 
-            assert_eq!(error.code, "unsupported_codex_app_server_method");
-            assert_eq!(
-                error.message,
-                "Unsupported Codex app-server method: thread/new"
-            );
-        });
+        assert_eq!(error.code, "unsupported_codex_app_server_method");
+        assert_eq!(
+            error.message,
+            "Unsupported Codex app-server method: thread/new"
+        );
+    });
 }
 
 #[test]
@@ -464,37 +449,33 @@ fn marketplace_mutations_wait_for_bundled_configuration_reconciliation() {
     let _lock = crate::test_env::lock();
     let root = tempfile::tempdir().unwrap();
     let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let mut handler = RuntimeWorkRpcHandler::new("device-1", "unused-codex-binary");
-            let native = root.path().join("native");
-            install_native_history(&mut handler, &native, vec![], None);
-            let expected = json!({"marketplaceName":"connection-fixture"});
-            for method in [
-                "marketplace_add",
-                "marketplace_remove",
-                "marketplace_upgrade",
-            ] {
-                fs::write(native.join(format!("{method}.json")), expected.to_string()).unwrap();
-            }
-            fs::write(native.join("plugin_list.json"), r#"{"marketplaces":[]}"#).unwrap();
-            handler.codex_app_server.ensure_started().await.unwrap();
-            for method in [
-                "marketplace/add",
-                "marketplace/remove",
-                "marketplace/upgrade",
-            ] {
-                assert_marketplace_mutation_serialized(&handler, method, &expected).await;
-            }
-            handler
-                .codex_app_server
-                .request("test/stop", json!({}))
-                .await
-                .unwrap();
-        });
+    crate::test_env::runtime().block_on(async {
+        let mut handler = RuntimeWorkRpcHandler::new("device-1", "unused-codex-binary");
+        let native = root.path().join("native");
+        install_native_history(&mut handler, &native, vec![], None);
+        let expected = json!({"marketplaceName":"connection-fixture"});
+        for method in [
+            "marketplace_add",
+            "marketplace_remove",
+            "marketplace_upgrade",
+        ] {
+            fs::write(native.join(format!("{method}.json")), expected.to_string()).unwrap();
+        }
+        fs::write(native.join("plugin_list.json"), r#"{"marketplaces":[]}"#).unwrap();
+        handler.codex_app_server.ensure_started().await.unwrap();
+        for method in [
+            "marketplace/add",
+            "marketplace/remove",
+            "marketplace/upgrade",
+        ] {
+            assert_marketplace_mutation_serialized(&handler, method, &expected).await;
+        }
+        handler
+            .codex_app_server
+            .request("test/stop", json!({}))
+            .await
+            .unwrap();
+    });
 }
 
 async fn assert_marketplace_mutation_serialized(
@@ -539,74 +520,66 @@ fn slow_plugin_catalog_does_not_block_detail_but_fences_writes() {
     let root = tempfile::tempdir().unwrap();
     let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
     let _codex = ScalarEnv::set("WEGENT_CODEX_HOME", root.path().to_str().unwrap());
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let mut handler = RuntimeWorkRpcHandler::new("parallel-plugin-detail", "unused");
-            let native = root.path().join("native");
-            super::native_history_test_support::install_native_model_discovery(
-                &mut handler,
-                &native,
-            );
-            let expected = json!({"plugin":{"name":"fixture"}});
-            fs::write(native.join("plugin_read.json"), expected.to_string()).unwrap();
-            fs::write(native.join("plugin_list.defer"), "").unwrap();
-            fs::write(native.join("config_value_write.json"), "{}").unwrap();
-            handler.codex_app_server.ensure_started().await.unwrap();
-            let mut catalog = Box::pin(handler.handle_codex_app_server_rpc(
-                json!({"method":"plugin/list","params":{"forceRefetch":true}}),
-            ));
-            assert!(futures_util::poll!(catalog.as_mut()).is_pending());
-            let reads = {
-                let mut models =
-                    Box::pin(handler.list_codex_models(json!({"includeHidden": false})));
-                // Poll the background discovery first, as it can queue before a detail click.
-                let initial = futures_util::poll!(models.as_mut());
-                tokio::select! {
-                    _ = catalog.as_mut() => None,
-                    reads = tokio::time::timeout(Duration::from_secs(2), async {
-                        let models = async {
-                            match initial {
-                                std::task::Poll::Ready(result) => result,
-                                std::task::Poll::Pending => models.await,
-                            }
-                        };
-                        tokio::join!(models, handler.handle_codex_app_server_rpc(
-                            json!({"method":"plugin/read","params":{}})
-                        ))
-                    }) => Some(reads),
-                }
-            };
-            let mut write = Box::pin(handler.handle_codex_app_server_rpc(json!({
-                "method":"config/value/write",
-                "params":{"keyPath":"model","value":"gpt-test","mergeStrategy":"replace"},
-            })));
-            let write_waited = tokio::time::timeout(Duration::from_millis(100), write.as_mut())
-                .await
-                .is_err();
-            drop(catalog);
-            let written = tokio::time::timeout(Duration::from_secs(2), write.as_mut()).await;
-            handler
-                .codex_app_server
-                .request("test/stop", json!({}))
-                .await
-                .unwrap();
+    crate::test_env::runtime().block_on(async {
+        let mut handler = RuntimeWorkRpcHandler::new("parallel-plugin-detail", "unused");
+        let native = root.path().join("native");
+        super::native_history_test_support::install_native_model_discovery(&mut handler, &native);
+        let expected = json!({"plugin":{"name":"fixture"}});
+        fs::write(native.join("plugin_read.json"), expected.to_string()).unwrap();
+        fs::write(native.join("plugin_list.defer"), "").unwrap();
+        fs::write(native.join("config_value_write.json"), "{}").unwrap();
+        handler.codex_app_server.ensure_started().await.unwrap();
+        let mut catalog = Box::pin(handler.handle_codex_app_server_rpc(
+            json!({"method":"plugin/list","params":{"forceRefetch":true}}),
+        ));
+        assert!(futures_util::poll!(catalog.as_mut()).is_pending());
+        let reads = {
+            let mut models = Box::pin(handler.list_codex_models(json!({"includeHidden": false})));
+            // Poll the background discovery first, as it can queue before a detail click.
+            let initial = futures_util::poll!(models.as_mut());
+            tokio::select! {
+                _ = catalog.as_mut() => None,
+                reads = tokio::time::timeout(Duration::from_secs(2), async {
+                    let models = async {
+                        match initial {
+                            std::task::Poll::Ready(result) => result,
+                            std::task::Poll::Pending => models.await,
+                        }
+                    };
+                    tokio::join!(models, handler.handle_codex_app_server_rpc(
+                        json!({"method":"plugin/read","params":{}})
+                    ))
+                }) => Some(reads),
+            }
+        };
+        let mut write = Box::pin(handler.handle_codex_app_server_rpc(json!({
+            "method":"config/value/write",
+            "params":{"keyPath":"model","value":"gpt-test","mergeStrategy":"replace"},
+        })));
+        let write_waited = tokio::time::timeout(Duration::from_millis(100), write.as_mut())
+            .await
+            .is_err();
+        drop(catalog);
+        let written = tokio::time::timeout(Duration::from_secs(2), write.as_mut()).await;
+        handler
+            .codex_app_server
+            .request("test/stop", json!({}))
+            .await
+            .unwrap();
 
-            assert!(
-                write_waited,
-                "Configuration writes bypassed an active catalog read"
-            );
-            assert_eq!(written.unwrap().unwrap(), json!({}));
-            let (models, detail) = reads
-                .expect("The deferred catalog unexpectedly completed")
-                .expect(
+        assert!(
+            write_waited,
+            "Configuration writes bypassed an active catalog read"
+        );
+        assert_eq!(written.unwrap().unwrap(), json!({}));
+        let (models, detail) = reads
+            .expect("The deferred catalog unexpectedly completed")
+            .expect(
                 "Model discovery or local detail queued behind an unrelated remote catalog read",
             );
-            assert_eq!(models.unwrap()["data"][0]["id"], "gpt-test");
-            assert_eq!(detail.unwrap(), expected);
-        });
+        assert_eq!(models.unwrap()["data"][0]["id"], "gpt-test");
+        assert_eq!(detail.unwrap(), expected);
+    });
 }
 
 #[tokio::test]
@@ -650,10 +623,7 @@ fn native_plugin_mutations_reap_only_the_qualified_package_configuration() {
             root
         })
         .into();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let mut handler = RuntimeWorkRpcHandler::new("uninstall-configuration", "unused");
             let native = home.path().join("native");

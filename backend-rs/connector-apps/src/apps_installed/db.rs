@@ -652,11 +652,11 @@ pub(crate) async fn projected_catalog(
          WHERE kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
            AND kinds.user_id = 0 AND kinds.is_active = 1 \
          UNION ALL SELECT {KIND_COLUMNS} FROM (\
-           SELECT /*+ INDEX(link ix_kinds_user_kind_ns_active) */ \
+           SELECT \
              CAST(JSON_UNQUOTE(JSON_EXTRACT(link.json,'$.spec.appId')) AS UNSIGNED) AS app_id \
            FROM kinds AS link WHERE link.user_id = ? AND link.kind = 'PersonalConnectorLink' \
              AND link.namespace = 'system' AND link.is_active = 1 \
-           UNION SELECT /*+ INDEX(c ix_kinds_user_kind_ns_active) INDEX(a idx_kinds_name_kind_ns_active) */ a.id \
+           UNION SELECT a.id \
            FROM kinds AS c STRAIGHT_JOIN kinds AS a ON a.name = c.name AND a.kind = 'PersonalConnectorApp' \
              AND a.user_id = 0 AND a.namespace = 'system' AND a.is_active = 1 \
            WHERE c.user_id = ? AND c.kind = 'ConnectorConnection' AND c.namespace = 'system' \

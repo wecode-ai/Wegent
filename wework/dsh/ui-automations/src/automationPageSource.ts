@@ -22,6 +22,7 @@ interface Owner {
   roleId?: string
   deviceId?: string
   initialAutomationId?: string
+  directoryUserId?: number
 }
 
 /** The calendar's reads and draft share an owner while keeping independent request state. */
@@ -75,8 +76,12 @@ export function createAutomationPageSource(owner: Owner) {
       const response = await owner.api.listAutomations(owner.deviceId)
       return response.items.filter(item => {
         const calendar = Boolean(item.taskRequest?.standInCalendar)
-        if (owner.userId === undefined) return !calendar
         const identity = item.taskRequest?.standInOwner
+        if (owner.userId === undefined)
+          return (
+            !calendar ||
+            (owner.directoryUserId !== undefined && identity?.userId === owner.directoryUserId)
+          )
         return (
           calendar &&
           Boolean(identity && identity.userId === owner.userId && identity.roleId === owner.roleId)
@@ -94,7 +99,7 @@ export function createAutomationPageSource(owner: Owner) {
         initialResolved = true
         const initial = owner.initialAutomationId
           ? items.find(item => item.id === owner.initialAutomationId)
-          : owner.userId === undefined
+          : owner.userId === undefined && owner.directoryUserId === undefined
             ? items[0]
             : undefined
         if (initial)

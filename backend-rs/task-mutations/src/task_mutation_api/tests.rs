@@ -18,6 +18,65 @@ fn update_body(value: Value) -> TaskUpdateBody {
 }
 
 #[test]
+fn delete_all_is_registered_once_as_a_literal_delete_route() {
+    const DELETE: u16 = 1;
+    assert_eq!(
+        crate::registered_routes()
+            .into_iter()
+            .filter(|&(path, methods)| path == "/api/tasks/all" && methods & DELETE != 0)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn personal_delete_distinguishes_failure_from_completion_and_revisits_partial_batches() {
+    use delete_task::personal_delete_result;
+
+    assert_eq!(personal_delete_result(&[], 0, 0).unwrap().count, 0);
+    let rows: Vec<_> = (1..=50).map(|id| (id,)).collect();
+    let failed = personal_delete_result(&rows, 0, 0).unwrap_err();
+    assert_eq!(
+        failed.status(),
+        brz_http_server::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let partial = personal_delete_result(&rows, 0, 49).unwrap();
+    assert_eq!(partial.count, 49);
+    assert_eq!(partial.next_after_id, None);
+    assert_eq!(
+        personal_delete_result(&rows, 0, 50)
+            .unwrap()
+            .next_after_id
+            .as_deref(),
+        Some("50")
+    );
+}
+
+#[test]
+fn personal_delete_cursor_resumes_in_the_last_nonempty_source() {
+    use delete_task::{personal_cursor, personal_delete_result};
+
+    let batch = personal_delete_result(&[(99,), (7,)], 1, 2).unwrap();
+    let cursor = batch.next_after_id.as_deref();
+    assert_eq!(personal_cursor(cursor, 2).unwrap(), (1, 7));
+    assert_eq!(personal_cursor(Some("99"), 2).unwrap(), (0, 99));
+    for invalid in [
+        "",
+        "0",
+        "2:7",
+        "1:-1",
+        "a:7",
+        "1:7:9",
+        "9223372036854775808",
+    ] {
+        assert_eq!(
+            personal_cursor(Some(invalid), 2).unwrap_err().status(),
+            brz_http_server::StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+}
+
+#[test]
 fn bulk_request_rejects_empty_and_oversized_lists() {
     let empty = TaskBulkDeleteRequest {
         project_id: None,
@@ -194,7 +253,6 @@ fn cleanup_targets_deduplicate_repeated_executors() {
     let row = |namespace: Option<&str>, name: Option<&str>| SubtaskExecutorRow {
         executor_namespace: namespace.map(str::to_owned),
         executor_name: name.map(str::to_owned),
-        executor_deleted_at: 0,
     };
     let (executors, devices) = collect_cleanup_targets(vec![
         row(None, Some("device-abc")),
@@ -213,4 +271,32 @@ fn cleanup_targets_deduplicate_repeated_executors() {
             ("default".to_owned(), "exec-2".to_owned()),
         ]
     );
+}
+
+#[tokio::test]
+async fn bulk_delete_overlaps_distinct_tasks_and_serializes_repeat_attempts() {
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashSet;
+
+    let active = RefCell::new(HashSet::new());
+    let peak = Cell::new(0);
+    let attempts = Cell::new(0);
+    let count = delete_task::run_bulk_deletes(&[1, 1, 2, 3, 4, 5], |id| {
+        let active = &active;
+        let peak = &peak;
+        let attempts = &attempts;
+        async move {
+            assert!(active.borrow_mut().insert(id), "duplicate in flight");
+            peak.set(peak.get().max(active.borrow().len()));
+            tokio::task::yield_now().await;
+            attempts.set(attempts.get() + 1);
+            active.borrow_mut().remove(&id);
+            id != 2
+        }
+    })
+    .await;
+
+    assert_eq!(peak.get(), 4);
+    assert_eq!(attempts.get(), 6);
+    assert_eq!(count, 5);
 }

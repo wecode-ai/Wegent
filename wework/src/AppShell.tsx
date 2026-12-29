@@ -1,3 +1,4 @@
+import { WorkspaceAssignmentProvider } from '@/features/workspace-tabs/WorkspaceAssignmentProvider'
 import { useTelemetryEnabled } from '@/telemetry/client'
 import { useSessionTelemetryConsent } from '@/telemetry/sessionConsent'
 import { NotificationTaskSourceProvider } from '@/features/notifications/NotificationTaskSource'
@@ -390,43 +391,49 @@ function AppShellContent() {
         restoreSessionTabs={!isMainWindow}
       >
         <RuntimeInteractionsProvider accountKey={ownershipKey}>
-          <div
-            data-testid="app-shell"
-            className={cn(
-              isDesktop ? 'fixed inset-0' : 'h-dvh',
-              isPopoutWindow
-                ? 'overflow-visible bg-transparent'
-                : isWorkspaceWindow
-                  ? 'overflow-hidden bg-[rgb(var(--color-titlebar))]'
-                  : hasWorkbenchBackground
-                    ? 'overflow-hidden bg-transparent'
-                    : 'overflow-hidden bg-surface',
-              titlebarOverlaysContent ? 'relative' : 'flex flex-col'
-            )}
-          >
-            {showChromeTitlebar && (
-              <ChromeTitlebar showWorkspacePortals={activeAppKey !== 'wework'} />
-            )}
-            {isDesktop && !isPopoutWindow && !isWorkspaceWindow ? <RuntimeTaskCloseGuard /> : null}
-            <CloudModelCatalogSyncDialogHost />
+          <WorkspaceAssignmentProvider enabled={showChromeTitlebar}>
             <div
-              data-testid="app-route-host"
+              data-testid="app-shell"
               className={cn(
-                'relative min-h-0',
-                isPopoutWindow ? 'overflow-visible' : 'overflow-hidden',
-                titlebarOverlaysContent ? 'h-full' : 'flex-1'
+                isDesktop ? 'fixed inset-0' : 'h-dvh',
+                isPopoutWindow
+                  ? 'overflow-visible bg-transparent'
+                  : isWorkspaceWindow
+                    ? 'overflow-hidden bg-[rgb(var(--color-titlebar))]'
+                    : hasWorkbenchBackground
+                      ? 'overflow-hidden bg-transparent'
+                      : 'overflow-hidden bg-surface',
+                titlebarOverlaysContent ? 'relative' : 'flex flex-col'
               )}
             >
-              <AppRoutes
-                onWorkbenchStartupReadyChange={setWorkbenchStartupReady}
-                onOpenWeworkForAppshot={isDesktop ? openWeworkForAppshot : undefined}
-              />
+              {showChromeTitlebar && (
+                <ChromeTitlebar showWorkspacePortals={activeAppKey !== 'wework'} />
+              )}
+              {isDesktop && !isPopoutWindow && !isWorkspaceWindow ? (
+                <RuntimeTaskCloseGuard />
+              ) : null}
+              <CloudModelCatalogSyncDialogHost />
+              <div
+                data-testid="app-route-host"
+                className={cn(
+                  'workspace-route-host relative min-h-0',
+                  isPopoutWindow ? 'overflow-visible' : 'overflow-hidden',
+                  titlebarOverlaysContent ? 'h-full' : 'flex-1'
+                )}
+              >
+                <AppRoutes
+                  onWorkbenchStartupReadyChange={setWorkbenchStartupReady}
+                  onOpenWeworkForAppshot={isDesktop ? openWeworkForAppshot : undefined}
+                />
+              </div>
+              {!isPopoutWindow && <WeworkDevInstanceBadge />}
+              {!isPopoutWindow && !isWorkspaceWindow && <RuntimeInteractionNotice />}
+              {isElectron && !isPopoutWindow && !isWorkspaceWindow && (
+                <BrowserAgentApprovalNotice />
+              )}
+              {isElectron && !isPopoutWindow && !isWorkspaceWindow && <PluginPythonRuntimeNotice />}
             </div>
-            {!isPopoutWindow && <WeworkDevInstanceBadge />}
-            {!isPopoutWindow && !isWorkspaceWindow && <RuntimeInteractionNotice />}
-            {isElectron && !isPopoutWindow && !isWorkspaceWindow && <BrowserAgentApprovalNotice />}
-            {isElectron && !isPopoutWindow && !isWorkspaceWindow && <PluginPythonRuntimeNotice />}
-          </div>
+          </WorkspaceAssignmentProvider>
         </RuntimeInteractionsProvider>
       </WorkspaceTabsProvider>
     </NotificationTaskSourceProvider>

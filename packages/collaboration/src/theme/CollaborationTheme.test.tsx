@@ -2,8 +2,8 @@
 
 import { act } from "react";
 import { createPortal } from "react-dom";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { setupTestRoot } from "../test/setupTestRoot";
+import { describe, expect, it } from "vitest";
 import {
   CollaborationTheme,
   useCollaborationPortalTheme,
@@ -19,26 +19,14 @@ function Portal() {
 }
 
 describe("CollaborationTheme portal variables", () => {
-  let container: HTMLDivElement;
-  let root: Root;
 
-  beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-  });
-
-  afterEach(async () => {
-    await act(async () => root.unmount());
-    container.remove();
-  });
+  const view = setupTestRoot();
 
   it.each(["light", "dark"] as const)(
     "preserves every default %s variable without overrides",
     async (mode) => {
       await act(async () =>
-        root.render(
+        view.root.render(
           <CollaborationTheme mode={mode}>
             <Portal />
           </CollaborationTheme>,
@@ -47,7 +35,7 @@ describe("CollaborationTheme portal variables", () => {
       const portal = document.querySelector<HTMLElement>(
         '[data-testid="theme-portal"]',
       )!;
-      expect(container.contains(portal)).toBe(false);
+      expect(view.container.contains(portal)).toBe(false);
       expect(portal.dataset.theme).toBe(mode);
       for (const [name, value] of Object.entries(resolveThemeVariables(mode))) {
         expect(portal.style.getPropertyValue(name)).toBe(value);
@@ -57,7 +45,7 @@ describe("CollaborationTheme portal variables", () => {
 
   it("carries explicit custom variables and restores the default palette when removed", async () => {
     await act(async () =>
-      root.render(
+      view.root.render(
         <CollaborationTheme
           mode="light"
           variables={{
@@ -87,7 +75,7 @@ describe("CollaborationTheme portal variables", () => {
     );
 
     await act(async () =>
-      root.render(
+      view.root.render(
         <CollaborationTheme mode="dark">
           <Portal />
         </CollaborationTheme>,

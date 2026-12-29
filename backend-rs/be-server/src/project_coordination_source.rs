@@ -204,7 +204,7 @@ async fn read_page(
         }
         // Page before filtering. InnoDB appends the primary key to this secondary index.
         let rows: Vec<MysqlRow> = tx.fetch_all(
-            "SELECT id FROM loop_items FORCE INDEX(idx_loop_items_project_type) WHERE cloud_project_id=? AND resource_type='task' AND id>? ORDER BY id LIMIT ?",
+            "SELECT id FROM loop_items WHERE cloud_project_id=? AND resource_type='task' AND id>? ORDER BY id LIMIT ?",
             (project,body["issueAfter"].as_str().unwrap_or_default(),(ISSUE_LIMIT+1) as i64)
         ).await?;
         let more = rows.len() > ISSUE_LIMIT;

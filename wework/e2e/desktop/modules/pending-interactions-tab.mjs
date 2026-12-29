@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 
-const TAB = '[data-testid="workspace-tab-select-pending-interactions"]'
+const TAB =
+  '[data-workspace-tab-content][aria-hidden="false"] [data-testid="workspace-tab-select-pending-interactions"]'
 
 export async function verifyPendingInteractionsTab(
   control,
@@ -17,7 +18,7 @@ export async function verifyPendingInteractionsTab(
   const counter = '[data-testid="workspace-tab-pending-count-pending-interactions"]'
   const metrics = JSON.parse(
     await control.command('getElementMetrics', `${readyTab}, ${readyTab} ${counter}`, {
-      text: '待你处理',
+      text: '待处理',
       value: JSON.stringify({
         includeText: true,
         waitForMatch: true,
@@ -48,12 +49,13 @@ export async function verifyPendingInteractionsTab(
     if (state === 'unsupported') assert.equal(Number(projectCount), 0)
     total = expectedQuestionCount + Number(projectCount)
   }
-  const title = total === null ? '待你处理' : `待你处理（${total}）`
+  const title = total ? `待你处理（${total}）` : '待你处理'
   const counters = metrics.filter(
     item => item.testId === 'workspace-tab-pending-count-pending-interactions'
   )
-  if (total === null) {
+  if (total === null || total === 0) {
     assert.equal(counters.length, 0)
+    assert.equal(tab.text, '待处理')
   } else {
     assert.equal(counters.length, 1)
     const counterMetrics = counters[0]
@@ -80,12 +82,26 @@ export async function verifyPendingInteractionsTab(
     0,
     'The default pending-interactions tab must remain fixed'
   )
-  if (!openFromMenu) return
+  if (openFromMenu) await openInteractionInbox(control)
+}
+
+// Archive checks keep browsing after the last item. The sidebar queue instead
+// returns to the originating conversation when the last item is handled.
+export async function openInteractionInbox(control, { showPending = false } = {}) {
   await control.command('click', '[data-testid="workspace-tab-add"]')
   await control.command('waitFor', '[data-testid="workspace-tab-add-pending-interactions"]', {
     text: '待你处理',
   })
   await control.command('click', '[data-testid="workspace-tab-add-pending-interactions"]')
+  await control.command('waitFor', TAB + '[aria-selected="true"]', { visible: true })
+  if (showPending) {
+    // The last section can be retained or reset by a deep link. Choose by label.
+    await control.command(
+      'clickElementWithText',
+      '[data-workspace-tab-content][aria-hidden="false"] :is([data-testid="interactions-current"], [data-testid="interactions-history"])',
+      { text: '待处理', visible: true }
+    )
+  }
   assert.equal(await control.command('getAttribute', TAB, { value: 'aria-selected' }), 'true')
   assert.equal(Number(await control.command('getElementCount', TAB)), 1)
   assert.equal(

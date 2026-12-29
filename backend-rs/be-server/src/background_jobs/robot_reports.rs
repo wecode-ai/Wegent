@@ -500,7 +500,7 @@ async fn stop_execution(
         http,
         chat,
         row,
-        "Stopped from the automation queue".into(),
+        wegent_project_coordination::project_execution::stop_reason::STOPPED.into(),
     )
     .await?;
     execution_response(mysql, project_id, execution_id, user.id).await

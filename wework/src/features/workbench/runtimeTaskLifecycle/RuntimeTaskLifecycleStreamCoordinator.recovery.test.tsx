@@ -1,7 +1,6 @@
 import type { RuntimeTranscriptResponse, RuntimeWorkListResponse } from '@/types/api'
 import { act, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type { WorkbenchServices } from '../workbenchServices'
 import {
   applyRuntimeConversationAction,
@@ -13,7 +12,10 @@ import {
   setRuntimeConversationGoal,
 } from '../runtimeConversationCache'
 import { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
-import { renderRuntimeTaskLifecycle } from './RuntimeTaskLifecycleStreamCoordinator.fixtures'
+import {
+  captureLifecycleStream,
+  renderRuntimeTaskLifecycle,
+} from './RuntimeTaskLifecycleStreamCoordinator.fixtures'
 
 import {
   runtimeTaskAddress,
@@ -46,7 +48,7 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
       },
     } as unknown as WorkbenchServices
 
-    renderRuntimeTaskLifecycle({ services: services, store: store })
+    renderRuntimeTaskLifecycle({ services, store })
     await act(() => vi.advanceTimersByTimeAsync(10_000))
 
     expect(listRuntimeWork).not.toHaveBeenCalled()
@@ -59,25 +61,14 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
       const store = new RuntimeTaskLifecycleStore('request-user-input-stream-test')
       const address = runtimeTaskAddress()
       store.syncRuntimeWork(runtimeWork(true))
-      let streamHandlers: ChatStreamHandlers = {}
-      const services = {
-        chatStream: {
-          subscribe: vi.fn((handlers: ChatStreamHandlers) => {
-            streamHandlers = handlers
-            return vi.fn()
-          }),
-        },
-        executorClient: {
-          runtime: {
-            listRuntimeWork: vi.fn(),
-            getRuntimeTranscript: vi.fn(),
-          },
-        },
-      } as unknown as WorkbenchServices
+      const { stream, services } = captureLifecycleStream({
+        listRuntimeWork: vi.fn(),
+        getRuntimeTranscript: vi.fn(),
+      })
 
-      renderRuntimeTaskLifecycle({ services: services, store: store })
+      renderRuntimeTaskLifecycle({ services, store })
       await act(async () => {
-        streamHandlers.onBlockCreated?.({
+        stream.handlers.onBlockCreated?.({
           taskId: address.taskId,
           deviceId: address.deviceId,
           subtaskId: 'turn-1',
@@ -136,7 +127,7 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
       },
     } as unknown as WorkbenchServices
 
-    renderRuntimeTaskLifecycle({ services: services, store: store })
+    renderRuntimeTaskLifecycle({ services, store })
     await act(async () => {
       resumeListener?.()
     })
@@ -159,32 +150,21 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
     const store = new RuntimeTaskLifecycleStore('test')
     const address = runtimeTaskAddress()
     store.syncRuntimeWork(runtimeWork(true))
-    let streamHandlers: ChatStreamHandlers = {}
     const pendingRuntimeWork: Array<(value: RuntimeWorkListResponse) => void> = []
     const listRuntimeWork = vi.fn(() => {
       return new Promise<RuntimeWorkListResponse>(resolve => {
         pendingRuntimeWork.push(resolve)
       })
     })
-    const services = {
-      chatStream: {
-        subscribe: vi.fn((handlers: ChatStreamHandlers) => {
-          streamHandlers = handlers
-          return vi.fn()
-        }),
-      },
-      executorClient: {
-        runtime: {
-          listRuntimeWork,
-          getRuntimeTranscript: vi.fn(),
-        },
-      },
-    } as unknown as WorkbenchServices
+    const { stream, services } = captureLifecycleStream({
+      listRuntimeWork,
+      getRuntimeTranscript: vi.fn(),
+    })
 
-    renderRuntimeTaskLifecycle({ services: services, store: store })
+    renderRuntimeTaskLifecycle({ services, store })
     await act(async () => {
-      streamHandlers.onRuntimeEventLagged?.({ skipped: 3 })
-      streamHandlers.onRuntimeTransportReplaced?.({
+      stream.handlers.onRuntimeEventLagged?.({ skipped: 3 })
+      stream.handlers.onRuntimeTransportReplaced?.({
         previousRuntimeInstanceId: 'runtime-1',
         runtimeInstanceId: 'runtime-2',
       })
@@ -223,7 +203,6 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
         createdAt: '2026-08-21T00:00:00.000Z',
       },
     ])
-    let streamHandlers: ChatStreamHandlers = {}
     const listRuntimeWork = vi.fn().mockResolvedValue(runtimeWork(false))
     const getRuntimeTranscript = vi.fn().mockResolvedValue({
       taskId: address.taskId,
@@ -241,24 +220,14 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
         },
       ],
     })
-    const services = {
-      chatStream: {
-        subscribe: vi.fn((handlers: ChatStreamHandlers) => {
-          streamHandlers = handlers
-          return vi.fn()
-        }),
-      },
-      executorClient: {
-        runtime: {
-          listRuntimeWork,
-          getRuntimeTranscript,
-        },
-      },
-    } as unknown as WorkbenchServices
+    const { stream, services } = captureLifecycleStream({
+      listRuntimeWork,
+      getRuntimeTranscript,
+    })
 
-    renderRuntimeTaskLifecycle({ services: services, store: store })
+    renderRuntimeTaskLifecycle({ services, store })
     await act(async () => {
-      streamHandlers.onRuntimeTransportReplaced?.({
+      stream.handlers.onRuntimeTransportReplaced?.({
         previousRuntimeInstanceId: 'runtime-1',
         runtimeInstanceId: 'runtime-2',
       })
@@ -303,7 +272,6 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
           createdAt: '2026-08-21T00:00:00Z',
         },
       ])
-      let streamHandlers: ChatStreamHandlers = {}
       let resolveList!: (value: RuntimeWorkListResponse) => void
       let resolveTranscript!: (value: RuntimeTranscriptResponse) => void
       const transcript = { ...runtimeTranscript(false), acceptedClientUserMessageIds: [] }
@@ -327,17 +295,11 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
             : Promise.resolve(transcript)
         )
         .mockResolvedValue(transcript)
-      const services = {
-        chatStream: {
-          subscribe: vi.fn((handlers: ChatStreamHandlers) => {
-            streamHandlers = handlers
-            return vi.fn()
-          }),
-        },
-        executorClient: { runtime: { listRuntimeWork, getRuntimeTranscript } },
-      } as unknown as WorkbenchServices
-      const view = renderRuntimeTaskLifecycle({ services: services, store: store })
-      act(() => streamHandlers.onRuntimeEventLagged?.({ skipped: 0, reason: 'event_history_lost' }))
+      const { stream, services } = captureLifecycleStream({ listRuntimeWork, getRuntimeTranscript })
+      const view = renderRuntimeTaskLifecycle({ services, store })
+      act(() =>
+        stream.handlers.onRuntimeEventLagged?.({ skipped: 0, reason: 'event_history_lost' })
+      )
       if (phase === 'transcript')
         await waitFor(() => expect(getRuntimeTranscript).toHaveBeenCalledOnce())
       const replacement = { ...services, executorClient: { ...services.executorClient! } }
@@ -373,26 +335,15 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
         createdAt: '2026-08-21T14:39:00.000Z',
       },
     })
-    let streamHandlers: ChatStreamHandlers = {}
     const getRuntimeTranscript = vi.fn().mockResolvedValue(runtimeTranscript(true))
-    const services = {
-      chatStream: {
-        subscribe: vi.fn((handlers: ChatStreamHandlers) => {
-          streamHandlers = handlers
-          return vi.fn()
-        }),
-      },
-      executorClient: {
-        runtime: {
-          listRuntimeWork: vi.fn().mockResolvedValue(runtimeWork(true)),
-          getRuntimeTranscript,
-        },
-      },
-    } as unknown as WorkbenchServices
+    const { stream, services } = captureLifecycleStream({
+      listRuntimeWork: vi.fn().mockResolvedValue(runtimeWork(true)),
+      getRuntimeTranscript,
+    })
 
-    renderRuntimeTaskLifecycle({ services: services, store: store })
+    renderRuntimeTaskLifecycle({ services, store })
     await act(async () => {
-      streamHandlers.onRuntimeEventLagged?.({ skipped: 1_053 })
+      stream.handlers.onRuntimeEventLagged?.({ skipped: 1_053 })
     })
 
     await waitFor(() => {
@@ -418,25 +369,14 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
     const address = runtimeTaskAddress()
     store.syncRuntimeWork(runtimeWork(true))
     store.turnStarted(address, 'turn-1')
-    let streamHandlers: ChatStreamHandlers = {}
-    const services = {
-      chatStream: {
-        subscribe: vi.fn((handlers: ChatStreamHandlers) => {
-          streamHandlers = handlers
-          return vi.fn()
-        }),
-      },
-      executorClient: {
-        runtime: {
-          listRuntimeWork: vi.fn().mockResolvedValue(runtimeWork(true)),
-          getRuntimeTranscript: vi.fn().mockResolvedValue(runtimeTranscript(false)),
-        },
-      },
-    } as unknown as WorkbenchServices
+    const { stream, services } = captureLifecycleStream({
+      listRuntimeWork: vi.fn().mockResolvedValue(runtimeWork(true)),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(runtimeTranscript(false)),
+    })
 
-    renderRuntimeTaskLifecycle({ services: services, store: store })
+    renderRuntimeTaskLifecycle({ services, store })
     await act(async () => {
-      streamHandlers.onRuntimeEventLagged?.({ skipped: 1 })
+      stream.handlers.onRuntimeEventLagged?.({ skipped: 1 })
     })
 
     await waitFor(() => {
@@ -464,7 +404,6 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
       createdAt: 1,
       updatedAt: 2,
     })
-    let streamHandlers: ChatStreamHandlers = {}
     const settledWork = runtimeWork(false)
     const settledTask = settledWork.chats[0]?.tasks[0]
     if (settledTask) settledTask.goalStatus = null
@@ -473,25 +412,15 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
       taskId: address.taskId,
       goal: null,
     })
-    const services = {
-      chatStream: {
-        subscribe: vi.fn((handlers: ChatStreamHandlers) => {
-          streamHandlers = handlers
-          return vi.fn()
-        }),
-      },
-      executorClient: {
-        runtime: {
-          listRuntimeWork: vi.fn().mockResolvedValue(settledWork),
-          getRuntimeTranscript: vi.fn().mockResolvedValue(runtimeTranscript(false)),
-          getRuntimeGoal,
-        },
-      },
-    } as unknown as WorkbenchServices
+    const { stream, services } = captureLifecycleStream({
+      listRuntimeWork: vi.fn().mockResolvedValue(settledWork),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(runtimeTranscript(false)),
+      getRuntimeGoal,
+    })
 
-    renderRuntimeTaskLifecycle({ services: services, store: store })
+    renderRuntimeTaskLifecycle({ services, store })
     await act(async () => {
-      streamHandlers.onRuntimeEventLagged?.({ skipped: 1 })
+      stream.handlers.onRuntimeEventLagged?.({ skipped: 1 })
     })
 
     await waitFor(() => expect(getRuntimeGoal).toHaveBeenCalledWith({ address }))
@@ -518,26 +447,15 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
     work.totalTasks = 2
     store.syncRuntimeWork(work)
     store.setCurrentTask(currentAddress)
-    let streamHandlers: ChatStreamHandlers = {}
     const getRuntimeTranscript = vi.fn().mockResolvedValue(runtimeTranscript(true))
-    const services = {
-      chatStream: {
-        subscribe: vi.fn((handlers: ChatStreamHandlers) => {
-          streamHandlers = handlers
-          return vi.fn()
-        }),
-      },
-      executorClient: {
-        runtime: {
-          listRuntimeWork: vi.fn().mockResolvedValue(work),
-          getRuntimeTranscript,
-        },
-      },
-    } as unknown as WorkbenchServices
+    const { stream, services } = captureLifecycleStream({
+      listRuntimeWork: vi.fn().mockResolvedValue(work),
+      getRuntimeTranscript,
+    })
 
-    renderRuntimeTaskLifecycle({ services: services, store: store })
+    renderRuntimeTaskLifecycle({ services, store })
     await act(async () => {
-      streamHandlers.onRuntimeEventLagged?.({ skipped: 2 })
+      stream.handlers.onRuntimeEventLagged?.({ skipped: 2 })
     })
 
     await waitFor(() => expect(getRuntimeTranscript).toHaveBeenCalledTimes(2))

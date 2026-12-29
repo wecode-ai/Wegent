@@ -49,7 +49,7 @@ func TestFrameRejectsWrongIdentityAndOversize(t *testing.T) {
 }
 
 func TestNativeProcessRoundTrip(t *testing.T) {
-	for _, mode := range []string{"export", "refresh", "run", "revoke", "detach", "source_changed"} {
+	for _, mode := range []string{"export", "refresh", "run", "login_required", "revoke", "detach", "source_changed"} {
 		t.Run(mode, func(t *testing.T) {
 			listener, err := net.Listen("tcp4", "127.0.0.1:0")
 			if err != nil {
@@ -80,7 +80,7 @@ func TestNativeProcessRoundTrip(t *testing.T) {
 			channel := Channel{socket, "test", "oauth2"}
 			if mode != "export" {
 				credential := Credential{"access_token": "synthetic-old-access"}
-				if mode != "run" {
+				if mode != "run" && mode != "login_required" {
 					credential["refresh_token"] = "synthetic-refresh"
 				}
 				if err := channel.Send(credential); err != nil {
@@ -94,7 +94,11 @@ func TestNativeProcessRoundTrip(t *testing.T) {
 					t.Fatal("native credential response failed")
 				}
 			}
-			if err := cmd.Wait(); err != nil {
+			if err := cmd.Wait(); mode == "login_required" {
+				if err == nil || cmd.ProcessState.ExitCode() != 1 {
+					t.Fatal("expected a rejected business command")
+				}
+			} else if err != nil {
 				t.Fatal("child failed", diagnostic.String())
 			}
 			if strings.Contains(output.String()+diagnostic.String(), "synthetic-") {
@@ -104,7 +108,11 @@ func TestNativeProcessRoundTrip(t *testing.T) {
 			if json.Unmarshal(output.Bytes(), &metadata) != nil {
 				t.Fatal("missing public result")
 			}
-			if mode == "run" {
+			if mode == "login_required" {
+				if len(metadata) != 4 || metadata["status"] != "error" || metadata["code"] != "connector_auth_required" || metadata["stage"] != "run" || metadata["credentialEffect"] != "none" {
+					t.Fatal("invalid provider login signal")
+				}
+			} else if mode == "run" {
 				if metadata["account"] != "alice" {
 					t.Fatal("wrong business account")
 				}
@@ -154,13 +162,16 @@ func TestChildProvider(t *testing.T) {
 			if _, ok := value["refresh_token"]; ok {
 				return ErrProvider
 			}
+			if mode == "login_required" {
+				return fmt.Errorf("synthetic-secret: %w", ErrLoginRequired)
+			}
 			fmt.Fprintln(os.Stdout, `{"account":"alice"}`)
 			return nil
 		},
 	}
 	args := []string{mode}
-	if mode == "run" {
-		args = append(args, "read")
+	if mode == "run" || mode == "login_required" {
+		args = []string{"run", "read"}
 	}
 	if mode == "source_changed" {
 		args = []string{"detach"}

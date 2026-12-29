@@ -309,7 +309,7 @@ pub(super) fn bound_thread_token_in_registry(
             .parent_thread_id
             .as_ref()
             .is_some_and(|parent| registered.thread_ids.contains(parent));
-        (matches_thread || matches_parent).then(|| token.clone())
+        ((matches_thread || matches_parent) && !registered.expired()).then(|| token.clone())
     });
     let token = tokens.next().ok_or_else(|| HttpError {
         status: StatusCode::NOT_FOUND,
@@ -339,7 +339,7 @@ pub(super) fn token_route_token(
     if wegent_execution_contracts::harness_model_route::is_turn_token(&token) {
         return Err(unknown_token());
     }
-    if let Some(entry) = registry.routes.get(&token) {
+    if let Some(entry) = registry.routes.get(&token).filter(|entry| !entry.expired()) {
         return if entry.harness {
             Err(unknown_token())
         } else {
@@ -348,6 +348,10 @@ pub(super) fn token_route_token(
     }
     let identity = identity.ok_or_else(unknown_token)?;
     let recovered = bound_thread_token_in_registry(&registry, identity)?;
+    // A saved collaboration URL must never recover into a personal route.
+    if token.starts_with(EXECUTION_ROUTE_PREFIX) && !recovered.starts_with(EXECUTION_ROUTE_PREFIX) {
+        return Err(unknown_token());
+    }
     log_executor_event(
         "local model proxy stale token recovered",
         &[
@@ -381,7 +385,7 @@ pub(super) fn authorize_request(
     let route = registry
         .routes
         .get_mut(token)
-        .filter(|entry| !entry.harness)
+        .filter(|entry| !entry.harness && !entry.expired())
         .ok_or_else(|| HttpError {
             status: StatusCode::NOT_FOUND,
             detail: "unknown or expired local model proxy token".to_owned(),
@@ -443,7 +447,9 @@ impl AuthorizedRequest {
         request_policy::prepare(
             &self.upstream,
             &body,
-            self.vision_sidecar.as_ref(),
+            self.vision_sidecar
+                .as_ref()
+                .map(|sidecar| (sidecar, self.gateway_credentials.as_ref())),
             self.history.as_ref(),
             self.model_routing.model_switched,
             forked,
@@ -541,6 +547,21 @@ pub(super) async fn handle_for_token(
             foreign_history_keys.len().to_string(),
         ),
     ];
+    if gateway_credentials
+        .as_ref()
+        .is_some_and(GatewayCredentials::is_execution)
+    {
+        let marker = if gateway_credentials
+            .as_ref()
+            .and_then(GatewayCredentials::task_restriction)
+            .is_some()
+        {
+            "task_restricted"
+        } else {
+            "execution_bound"
+        };
+        request_log_fields.push((marker, "true".into()));
+    }
     request_log_fields.extend(request_tool_diagnostic_fields(&request_body));
     if let Some(parent_thread_id) = forked_from_thread_id {
         request_log_fields.extend([

@@ -44,17 +44,6 @@ export function getSubagentState(block: SubagentBlock) {
   return 'working'
 }
 
-export function groupSubagentsByState(blocks: SubagentBlock[]) {
-  const groups: Record<ReturnType<typeof getSubagentState>, SubagentBlock[]> = {
-    working: [],
-    failed: [],
-    interrupted: [],
-    done: [],
-  }
-  for (const block of blocks) groups[getSubagentState(block)].push(block)
-  return Object.entries(groups) as [keyof typeof groups, SubagentBlock[]][]
-}
-
 export function getSubagentStatus(block: SubagentBlock, t: Translate): string {
   return t(`subagent.status_${getSubagentState(block)}`)
 }

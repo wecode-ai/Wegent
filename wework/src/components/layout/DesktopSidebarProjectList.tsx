@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from '@/hooks/useTranslation'
 import { SidebarDeviceList } from './SidebarDeviceList'
+import { useSidebarDeviceLabels } from './useSidebarDevices'
 import { getRuntimeProjectReorderRequest } from '@/lib/runtime-project-state'
 import type { DesktopSidebarProps } from './desktopSidebarTypes'
 import { type SidebarProject, type SidebarDeviceGroup } from './sidebarDeviceGroups'
@@ -31,6 +32,7 @@ export function DesktopSidebarProjectList({
 }) {
   const { t } = useTranslation('common')
   const grouped = groupByDevice && groups.length > 1
+  const labels = useSidebarDeviceLabels('project', groups, devices, registeredDeviceNames, grouped)
   const move = async (moved: SidebarProject, before: SidebarProject | null) => {
     const request =
       moved.runtimeProjectWork &&
@@ -66,8 +68,7 @@ export function DesktopSidebarProjectList({
       testId={listTestId}
       items={projects}
       groups={groups}
-      devices={devices}
-      registeredDeviceNames={registeredDeviceNames}
+      labels={labels}
       groupByDevice={groupByDevice}
       renderList={list}
     />

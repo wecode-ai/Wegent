@@ -164,7 +164,7 @@ function useSelectOptions<T extends string>(
   )
   const matches = (option: SearchableSelectOption<T>) =>
     !query || optionText(option).toLocaleLowerCase().includes(query)
-  const collapsed: [string, number][] = []
+  const collapsedCounts = new Map<string, number>()
   const visible: SearchableSelectOption<T>[] = []
   if (limit) {
     for (const [group, all] of groups) {
@@ -178,10 +178,22 @@ function useSelectOptions<T extends string>(
         if (option.group === group && order(option, choices[cap - 1]) > 0 && matches(option))
           visible.push(option)
       }
-      if (visible.length - from < count) collapsed.push([group, count])
+      if (visible.length - from < count) collapsedCounts.set(group, count)
     }
     // Groups can be interleaved with recent choices or section headers.
     visible.sort(order)
+  }
+  const collapsed = new Map<number, { group: string; count: number }>()
+  if (collapsedCounts.size) {
+    const lastIndexByGroup = new Map<string, number>()
+    for (let index = 0; index < visible.length; index++) {
+      const group = visible[index].group
+      if (group && collapsedCounts.has(group)) lastIndexByGroup.set(group, index)
+    }
+    for (const [group, index] of lastIndexByGroup) {
+      const count = collapsedCounts.get(group)
+      if (count !== undefined) collapsed.set(index, { group, count })
+    }
   }
   return {
     byValue,
@@ -286,6 +298,26 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
   const setOpen = (next: boolean) => {
     setInternalOpen(next)
     onOpenChange?.(next)
+  }
+  const renderGroupExpansion = (index: number) => {
+    const expansion = collapsed.get(index)
+    if (!expansion) return null
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        data-testid={`${testId}-show-all-${expansion.group}`}
+        onClick={() => {
+          const groups = new Set([...openGroups, expansion.group])
+          if (normalized) setSearchExpansion({ query: normalized, groups })
+          else setExpanded(groups)
+          searchRef.current?.focus()
+        }}
+        className="w-full shrink-0 justify-start text-text-secondary"
+      >
+        {showAllLabel?.(expansion.group, expansion.count)}
+      </Button>
+    )
   }
   return (
     <Combobox<T, boolean>
@@ -509,6 +541,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
                     <Check aria-hidden="true" className="h-4 w-4 shrink-0" />
                   )}
                 </ComboboxItem>
+                {renderGroupExpansion(index)}
               </Fragment>
             ))}
           </ComboboxList>
@@ -521,23 +554,6 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
             {emptyLabel}
           </p>
         )}
-        {collapsed.map(([group, count]) => (
-          <Button
-            key={group}
-            type="button"
-            variant="ghost"
-            data-testid={`${testId}-show-all-${group}`}
-            onClick={() => {
-              const groups = new Set([...openGroups, group])
-              if (normalized) setSearchExpansion({ query: normalized, groups })
-              else setExpanded(groups)
-              searchRef.current?.focus()
-            }}
-            className="shrink-0 justify-start text-text-secondary"
-          >
-            {showAllLabel?.(group, count)}
-          </Button>
-        ))}
         {!!actions.length && (
           <div className="mt-1 shrink-0 border-t border-border pt-1">
             {actions.map(action => (

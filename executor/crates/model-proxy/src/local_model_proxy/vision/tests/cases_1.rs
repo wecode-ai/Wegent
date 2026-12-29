@@ -99,6 +99,10 @@ async fn describes_images_over_every_supported_sidecar_protocol() {
     let address = listener.local_addr().expect("sidecar address");
     let app = Router::new()
         .route("/responses", post(responses))
+        .route(
+            "/api/runtime-work/llm-responses-proxy/responses",
+            post(responses),
+        )
         .route("/chat/completions", post(chat_completions))
         .route("/v1/messages", post(messages))
         .with_state(captured.clone());
@@ -137,7 +141,7 @@ async fn describes_images_over_every_supported_sidecar_protocol() {
         sidecar.api_format = api_format.to_owned();
         sidecar.model_id = "vision-model".to_owned();
 
-        let rewritten = replace_images_with_descriptions(Some(&sidecar), None, &body)
+        let rewritten = replace_images_with_descriptions(Some((&sidecar, None)), None, &body)
             .await
             .expect("vision rewrite");
         let rewritten: Value = serde_json::from_slice(&rewritten).expect("rewritten request");
@@ -204,6 +208,48 @@ async fn describes_images_over_every_supported_sidecar_protocol() {
             }
         }
     }
+
+    // A text model can use Chat Completions while vision uses Responses.
+    let backend = format!("http://{address}");
+    let base = format!("{backend}/api/runtime-work/llm-responses-proxy");
+    let connection = crate::config::device::ConnectionConfig {
+        backend_url: backend.clone(),
+        authenticated_user_id: Some(7),
+        auth_token: "wg-device".into(),
+        ..Default::default()
+    };
+    let credentials = super::super::super::GatewayCredentials::new(
+        Arc::new(std::sync::Mutex::new(Some(connection.clone()))),
+        backend,
+        format!("{base}/chat/completions"),
+        String::new(),
+        7,
+    )
+    .restrict_to_task("wec1.proof", "task")
+    .unwrap();
+    credentials.verify(Some(&connection)).await.unwrap();
+    let mut sidecar = test_sidecar(format!("{base}/responses"));
+    sidecar.api_key.clear();
+    let rewritten =
+        replace_images_with_descriptions(Some((&sidecar, Some(&credentials))), None, &body)
+            .await
+            .unwrap();
+    assert!(String::from_utf8(rewritten)
+        .unwrap()
+        .contains("A Responses description."));
+    let (_, headers, _) = captured.lock().await.pop().unwrap();
+    assert_eq!(headers["authorization"], "Bearer wg-device");
+    assert_eq!(
+        headers[wegent_protocol::collaboration::TASK_RESTRICTION_HEADER],
+        "wec1.proof~task"
+    );
+    sidecar.request_url = format!("http://{address}/responses");
+    assert!(
+        replace_images_with_descriptions(Some((&sidecar, Some(&credentials))), None, &body)
+            .await
+            .is_err()
+    );
+    assert!(captured.lock().await.is_empty());
 }
 
 #[tokio::test]
@@ -237,7 +283,7 @@ async fn keeps_file_id_and_image_url_descriptions_positionally_aligned() {
     }))
     .expect("request body");
 
-    let rewritten = replace_images_with_descriptions(Some(&sidecar), None, &body)
+    let rewritten = replace_images_with_descriptions(Some((&sidecar, None)), None, &body)
         .await
         .expect("vision rewrite");
     let rewritten: Value = serde_json::from_slice(&rewritten).expect("rewritten request");
@@ -306,7 +352,7 @@ async fn does_not_follow_vision_endpoint_redirects() {
         detail: None,
         context: "describe".to_owned(),
     };
-    let error = describe_image(&sidecar, &job)
+    let error = describe_image(&sidecar, None, &job)
         .await
         .expect_err("redirect must fail closed");
 
@@ -377,11 +423,11 @@ async fn caches_view_image_descriptions_per_conversation() {
     let first_body = request_body("Inspect the rendered screen");
     let later_body = request_body("Now fix the issue shown earlier");
 
-    replace_images_with_descriptions(Some(&sidecar), Some("cache-thread"), &first_body)
+    replace_images_with_descriptions(Some((&sidecar, None)), Some("cache-thread"), &first_body)
         .await
         .expect("first vision rewrite");
     let rewritten =
-        replace_images_with_descriptions(Some(&sidecar), Some("cache-thread"), &later_body)
+        replace_images_with_descriptions(Some((&sidecar, None)), Some("cache-thread"), &later_body)
             .await
             .expect("cached vision rewrite");
 
@@ -402,9 +448,13 @@ async fn caches_view_image_descriptions_per_conversation() {
     assert!(converted_text.contains("cached screenshot description"));
     assert!(!converted_text.contains("data:image/png;base64,Y2FjaGU="));
 
-    replace_images_with_descriptions(Some(&sidecar), Some("different-thread"), &later_body)
-        .await
-        .expect("different conversation vision rewrite");
+    replace_images_with_descriptions(
+        Some((&sidecar, None)),
+        Some("different-thread"),
+        &later_body,
+    )
+    .await
+    .expect("different conversation vision rewrite");
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
@@ -477,8 +527,8 @@ async fn describes_images_with_bounded_concurrency() {
     .expect("second request body");
 
     let (first, second) = tokio::join!(
-        replace_images_with_descriptions(Some(&sidecar), None, &body),
-        replace_images_with_descriptions(Some(&sidecar), None, &second_body)
+        replace_images_with_descriptions(Some((&sidecar, None)), None, &body),
+        replace_images_with_descriptions(Some((&sidecar, None)), None, &second_body)
     );
     first.expect("first vision rewrite");
     second.expect("second vision rewrite");
@@ -506,7 +556,7 @@ async fn invalid_images_fail_closed_without_reaching_primary_model() {
     }))
     .expect("request body");
 
-    let rewritten = replace_images_with_descriptions(Some(&sidecar), None, &body)
+    let rewritten = replace_images_with_descriptions(Some((&sidecar, None)), None, &body)
         .await
         .expect("vision rewrite");
     let rewritten: Value = serde_json::from_slice(&rewritten).expect("rewritten request");

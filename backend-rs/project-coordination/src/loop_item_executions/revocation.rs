@@ -194,7 +194,7 @@ fn due_cancellations() -> String {
     ["local", "cloud", "wegent", ""]
         .map(|environment| {
             format!(
-                "(SELECT id FROM loop_item_executions FORCE INDEX (idx_exec_dispatch_due)
+                "(SELECT id FROM loop_item_executions
           WHERE status='cancel_requested' AND execution_environment='{environment}'
             AND next_dispatch_at<=UTC_TIMESTAMP(6)
           ORDER BY next_dispatch_at,id LIMIT 2)"
@@ -219,7 +219,7 @@ pub async fn refresh_cancellations(
     let (found,): (i64,) = tx
         .fetch_one(
             format!("SELECT COUNT(*) FROM loop_item_executions WHERE {predicate}"),
-            args.clone(),
+            args,
         )
         .await?;
     if found != ids.len() as i64 {
@@ -227,32 +227,34 @@ pub async fn refresh_cancellations(
             reason: "Missing execution during cancellation recovery".into(),
         });
     }
+    // Lock in ID order even when the optimizer sorts the result after the join.
+    let mut ids = ids.to_vec();
+    ids.sort_unstable();
     let rows: Vec<Execution> = tx
         .fetch_all(
             format!(
-                "SELECT {COLUMNS} FROM loop_item_executions FORCE INDEX (PRIMARY)
-         WHERE {predicate} AND status='cancel_requested'
-           AND next_dispatch_at<=UTC_TIMESTAMP(6) ORDER BY id FOR UPDATE"
+                "SELECT {COLUMNS} FROM {ID_BATCH} STRAIGHT_JOIN loop_item_executions ON id=targets.target_id
+         WHERE status='cancel_requested'
+           AND next_dispatch_at<=UTC_TIMESTAMP(6) ORDER BY id FOR UPDATE OF loop_item_executions"
             ),
-            args,
+            (brz_mysql::Json(ids),),
         )
         .await?;
     if rows.is_empty() {
         return Ok(rows);
     }
     let reserved = rows.iter().map(|row| row.id).collect::<Vec<_>>();
-    let (predicate, args) = id_in_clause("id", &reserved);
     tx.execute(
         format!(
-            "UPDATE loop_item_executions FORCE INDEX (PRIMARY)
+            "UPDATE {ID_BATCH} STRAIGHT_JOIN loop_item_executions ON id=targets.target_id
          SET next_dispatch_at=TIMESTAMPADD(SECOND, CASE
            WHEN cancel_requested_at >= UTC_TIMESTAMP() - INTERVAL 1 MINUTE THEN 15
            WHEN cancel_requested_at >= UTC_TIMESTAMP() - INTERVAL 5 MINUTE THEN 60
            WHEN cancel_requested_at >= UTC_TIMESTAMP() - INTERVAL 1 HOUR THEN 300
            ELSE 3600 END, UTC_TIMESTAMP(6))
-         WHERE {predicate} AND status='cancel_requested'"
+         WHERE status='cancel_requested'"
         ),
-        args,
+        (brz_mysql::Json(reserved),),
     )
     .await?;
     Ok(rows)
@@ -719,7 +721,7 @@ fn workspace_member_revocation_limits_only_assigner_scoped_changes() {
     assert!(!project_filter("42", None).contains("assigner_user_id"));
 }
 use crate::project_execution::{COLUMNS, lock_execution_issues};
-use crate::sql_support::{StatementArg, id_in_clause};
+use crate::sql_support::{ID_BATCH, StatementArg, id_in_clause};
 fn before_start(status: &str, requested: Option<chrono::NaiveDateTime>) -> bool {
     matches!(status, "pending_approval" | "waiting_runtime" | "queued")
         || (status == "claimed" && unset(requested))

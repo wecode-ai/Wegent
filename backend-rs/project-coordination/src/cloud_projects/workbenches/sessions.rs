@@ -68,7 +68,7 @@ async fn launch_workbench(
         .mysql
         .execute(
             "DELETE expired FROM loop_items expired JOIN (
-                SELECT id FROM loop_items FORCE INDEX(idx_loop_items_project_path)
+                SELECT id FROM loop_items
                 WHERE cloud_project_id <=> DEFAULT(cloud_project_id) AND resource_type='wb_session'
                   AND path BETWEEN 'wb:expiry:' AND CONCAT('wb:expiry:',LPAD(UNIX_TIMESTAMP(),12,'0'))
                 ORDER BY path LIMIT 32

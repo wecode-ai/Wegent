@@ -50,6 +50,7 @@ impl RuntimeWorkRpcHandler {
             request,
             saved.as_ref(),
             restore_saved_profile,
+            Some(self.gateway_verification()),
         )
         .await?
         else {
@@ -99,11 +100,7 @@ impl RuntimeWorkRpcHandler {
         self.apply_backend_connection(&mut request);
         self.resolve_local_model_reference(&mut request, &link.local_task_id)?;
         let gateway_credentials = self
-            .model_gateway_credentials(
-                &link.local_task_id,
-                &mut request,
-                payload.get("modelConfig").is_none(),
-            )
+            .action_credentials(link, payload, &mut request, true)
             .await
             .map_err(|error| AppIpcError::new("model_route_failed", error))?;
         self.register_thread_event_route(

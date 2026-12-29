@@ -23,7 +23,8 @@ mod journal;
 pub(crate) use journal::record_round_owner;
 mod manager;
 pub(crate) use manager::{
-    Manager, complete_manager_dispatch, require_dispatch_devices, require_review_followup,
+    Manager, complete_manager_dispatch, current_comment_wait, require_dispatch_devices,
+    require_review_followup,
 };
 pub(crate) mod notification;
 mod patch;

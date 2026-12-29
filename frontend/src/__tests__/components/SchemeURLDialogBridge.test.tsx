@@ -11,7 +11,7 @@ const mockToast = jest.fn()
 
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
 jest.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: mockToast }) }))
-jest.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('@/hooks/useTranslation')
 jest.mock('@/apis/user', () => ({
   userApis: {
     getMcpAuthorizationTarget: jest.fn(),

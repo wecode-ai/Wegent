@@ -877,10 +877,19 @@ async fn timer_wait_uses_the_original_deadline_without_a_collector() {
         Ok(())
     })
     .unwrap();
+    let (due, snapshot) = handler.next_due_timer(&[]).await.unwrap().unwrap();
+    assert_eq!(due, id);
     handler
-        .dispatch_conversation_connection_events(false, false)
+        .poll_subscription(&due, snapshot, &mut false)
         .await
         .unwrap();
+    let path = handler.event_subscription_path();
+    assert!(event_store::next_timer(&path, std::slice::from_ref(&id))
+        .unwrap()
+        .is_none());
+    let (retry, at) = event_store::next_timer(&path, &[]).unwrap().unwrap();
+    assert_eq!(retry, id);
+    assert!(at > now_ms());
     event_store::transact(&handler.event_subscription_path(), |state| {
         let record = &state["operations"][&id];
         assert_eq!(record["status"], "pending");

@@ -406,11 +406,14 @@ pub(crate) fn runtime_origin(runtime_handle: &Value) -> Option<&Value> {
         })
 }
 
-pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Value) {
-    if runtime_handle.pointer("/executionRequest/task_data/project_group_execution")
+pub(super) fn stored_group_execution(runtime_handle: &Value) -> bool {
+    runtime_handle.pointer("/executionRequest/task_data/project_group_execution")
         == Some(&Value::Bool(true))
         || runtime_origin(runtime_handle).is_some_and(ExecutionRequest::project_group_origin)
-    {
+}
+
+pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Value) {
+    if stored_group_execution(runtime_handle) {
         // A generic personal send does not grant its login or model session to this group.
         if !request.project_group_execution() {
             request.auth_token = None;

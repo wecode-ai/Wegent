@@ -656,7 +656,7 @@ export function WeworkSharedProject({
                 onOpen={closeDrawers}
               />
             )}
-          {personalIssue?.presentation === 'drawer' ? (
+          {personalIssue?.onDetailExpandedChange || personalIssue?.presentation === 'drawer' ? (
             <ControlButton
               variant="unstyled"
               type="button"

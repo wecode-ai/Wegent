@@ -20,6 +20,14 @@ Project Issues (事项, Issue, 看板事项) are board items, distinct from pers
 
 Human assignee changes notify the new owner by default. Do not send a duplicate notification. For user-requested alerts or automation conditions, use `send_notification`; omit `recipient_user_id` to notify the authenticated user.
 
+## Link the current conversation
+
+In a personal conversation, use `link_current_task` with the target's `space` and `item_id` when the user asks to link this task to an existing Issue. Never create another conversation or Issue for this. Reading, fixing, commenting on or mentioning an Issue does not request a link.
+
+In a personal conversation, `create_board_item` links the current task by default and keeps all earlier Issue links. Do not ask whether to link. When the user asks to skip linking, pass `link_current_task: false` at the top level. Batch creation does not select an Issue. Read `current_task_link` and acknowledge successful linking with the Issue number in the same reply. If it failed, report that the Issue exists and retry only the link when appropriate. Never repeat creation to repair a link.
+
+To remove a link, call `unlink_current_task` with the requested Issue's exact `space` and `item_id`. Resolve “this Issue” from `get_current_context`. Leave all other links intact. Verify the resulting current Issue with `get_current_context`.
+
 ## Issue participants
 
 For a single cloud Issue use `space_id` and `item_id`. Read explicit invitations with `list_board_item_collaborators`. Use `search_board_item_collaborator_candidates` with a username or email, clarify ambiguous identities, then pass the intended account's numeric `user_id` to `add_board_item_collaborator` or `remove_board_item_collaborator`. Verify with the list. Do not change project membership or assignment to grant Issue-only access. Removing an invitation preserves other access such as assignment.

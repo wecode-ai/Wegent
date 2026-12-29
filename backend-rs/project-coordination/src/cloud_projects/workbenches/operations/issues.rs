@@ -99,7 +99,7 @@ async fn native_page(
     let candidates: Vec<Candidate> = state
         .mysql
         .fetch_all(
-            "SELECT id FROM loop_items FORCE INDEX (idx_loop_items_project_type)
+            "SELECT id FROM loop_items
          WHERE cloud_project_id=? AND resource_type='task' AND id>?
          ORDER BY id LIMIT ?",
             (member.row.id.as_str(), cursor, (WINDOW + 1) as i64),
@@ -147,7 +147,7 @@ async fn visible_page(
         .collect::<Vec<_>>()
         .join(",");
     let sql = format!(
-        "SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items FORCE INDEX (PRIMARY)
+        "SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items
          WHERE cloud_project_id=? AND resource_type='task' AND id IN ({ids})
          AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
          AND (?='' OR status=?) AND (?='' OR parent_id=?) {visibility}

@@ -33,6 +33,7 @@ import {
   isDshCommandEnabled,
   subscribeDshExtensions,
 } from '@/features/dsh-runtime/dshExtensions'
+import { reportRendererReady } from '@/desktop/rendererStartup'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import type { Context } from '@deepseek-ai/cordis'
 import { registerAppWorkbenchCommands } from './appWorkbenchCommands'
@@ -253,9 +254,7 @@ export function createAppShellSession() {
           previous.isLoading !== next.isLoading ||
           previous.isMainWindow !== next.isMainWindow)
       ) {
-        void invokeDesktopHost<void>('renderer.startupReady').catch(error =>
-          console.error('[Wework] Failed to reveal the startup route', error)
-        )
+        reportRendererReady()
       }
       synchronizeIdleMaintenance()
       synchronizeAwayPresence()

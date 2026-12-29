@@ -92,6 +92,16 @@ Click **Cancel automatic recovery** beside the composer countdown to stop recove
 
 Click a conversation to view it in the current window. Double-click to open a separate window with just the conversation and composer. The conversation stays open in the original window. For tabs, the sidebar, and workspace tools, click **Full workspace** in the new window’s title bar. Your task and unsent draft stay in the same window.
 
+On desktop, hover over a task in the left sidebar, then move to the row you want in the preview and click its copy icon. You get the full value even when the text is truncated or a path starts with `~`. To copy just part of a value, select the text and press `Command+C` on macOS or `Ctrl+C` on Windows.
+
+With the keyboard, focus the task and wait for the preview. Press Tab to move through the task's inline actions and then the copy buttons. Press Shift+Tab to move back.
+
+The preview shows the task title. Other rows depend on the task and device.
+
+- The project name appears when available. If the repository has the same name, only the project name appears.
+- The branch and working directory each have a copy button when available, even when both appear.
+- Device details appear only when a device name is available. If the device ID differs from the name, use the ID row to copy the full ID without its label. If they match, copy the device name.
+
 Hover over an available conversation and click the **Rename chat** pencil, or right-click and choose **Rename chat**. Enter a name and press Enter to save or Esc to cancel.
 
 During the initial task load, the desktop sidebar shows **Loading tasks…** below the **Tasks** heading. A failed load shows an error and **Retry** in the same position. In priority view, the status appears above the priority list. Background refreshes do not show a loading indicator.
@@ -174,7 +184,7 @@ In the **Codex conversation composer**, describe an operation such as “Create 
 
 <!-- ui-source: dsh/ui-automations/src/AutomationsPage.tsx -->
 
-1. Open **left sidebar → Scheduled**, search existing schedules or create one.
+1. Select **Assistants** in the sidebar and click the clock beside **Personal assistants** to open **Scheduled**. On narrow screens, use **More tools → Scheduled**. Search existing schedules or create one.
 2. Enter a name and instructions. Choose a new task per run or an existing pinned task; enable a persistent goal only when intended and specify it.
 3. For a new task, choose the location, device, project, model and available reasoning effort. The model determines the execution tool. A continuation uses the existing task’s tool. Directory, accounts and plugins belong to the selected device. ACP tools currently do not support persistent goals for scheduled tasks.
 4. Choose Monday–Friday, daily, weekly, custom or once; set execution time and custom intervals. Recurring Cron schedules offer **Run only on mainland China statutory workdays**. It uses Beijing dates to exclude statutory days off and include make-up working weekends. Choose Daily to cover every make-up workday; Monday–Friday, weekly and custom Cron schedules retain their existing date constraints. Interval and once-only schedules do not offer this option. Notifications support every run, attention-only or none.
@@ -365,14 +375,17 @@ While a local Codex task is running, you can steer it with text, images, and fil
 Interrupting stops the current response but does not roll back completed file edits or commands.
 If a command's exit result arrives after the response stops, its tool entry still updates to show the outcome and any output received.
 
-<a id="question-answers"></a>
+<a id="subagent-activity"></a>
 In a task conversation, lines connect the delegating agent on the left to its subagents on the right. An envelope travels out when work starts and back when it finishes. Each row shows **Working**, **Done**, **Interrupted**, or **Failed**. The lines and labels remain visible when you turn on Reduce Motion. Select a subagent to inspect its tool calls and results on the right.
 
-The right panel lists **Working** subagents first, followed by **Failed**, **Interrupted**, and **Done**. Subagents with the same status keep their original order. Each activity stays at its original position in the conversation.
+On desktop, select a multi-agent summary in the conversation to expand the corresponding turn in the **Subagents** panel and focus the relevant subagent. If you see an inline subagent instead of a summary, select it to open its conversation, then select **Back to graph** to see its turn. Only turns with subagents appear. The newest appears first and opens by default. Earlier turns start collapsed. Select a heading such as **Turn 1** to show or hide its graph. The status counts remain visible.
+
+Each turn opens directly to a graph showing all members and nested assignments on one canvas. Lines connect each member to the agent that assigned the work. Dashed lines and moving envelopes indicate work in progress. Drag the background to pan. Use **Zoom out** and **Zoom in** in the lower right. When the avatars are small, use **Choose a subagent** next to the zoom controls to open a conversation by name. Hover or focus an avatar to see the name, status, and assigning agent. Select it to open the conversation. Select **Back to graph** to return to the turn and restore focus to that member.
 
 While a subagent is running, an empty task composer shows the Stop button. Enter a draft to show the Send button and send a follow-up message.
 When you reopen a stopped reply, Wework checks the child thread’s execution history. An interrupted subagent shows **Interrupted**. Select it to read the output saved before the interruption.
 
+<a id="question-answers"></a>
 ### Answer AI questions
 
 Question cards show the full question above the answer field. Long questions wrap, and oversized cards scroll. Questions without options remain visible while you type. Enter your answer in the field labeled “Type your answer”, then click **Submit**.

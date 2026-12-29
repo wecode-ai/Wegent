@@ -66,6 +66,44 @@ import {
   type WorkbenchMessageAction,
 } from "./workbench-message-reducer";
 
+function connectorAuthRequest(
+  value: unknown,
+): import("./api-types").ConnectorAuthRequest | undefined {
+  const primary = connectorAuthTarget(value);
+  if (!primary) return;
+  const { alternatives } = value as Record<string, unknown>;
+  if (!Array.isArray(alternatives)) return primary;
+  // The broker retains at most eight commands. Never walk nested records.
+  const targets = alternatives.slice(0, 7).map(connectorAuthTarget).filter(
+    (target) => target !== undefined,
+  );
+  return targets.length ? { ...primary, alternatives: targets } : primary;
+}
+
+function connectorAuthTarget(
+  value: unknown,
+): import("./api-types").ConnectorAuthTarget | undefined {
+  if (!value || typeof value !== "object") return;
+  const { code, pluginKey, connectorSlug, marketplaceId, sdkRejection } =
+    value as Record<string, unknown>;
+  if (
+    code === "connector_auth_required" &&
+    typeof pluginKey === "string" &&
+    typeof connectorSlug === "string" &&
+    typeof marketplaceId === "string" &&
+    (sdkRejection === undefined ||
+      (typeof sdkRejection === "string" && /^[\w-]{43}$/.test(sdkRejection)))
+  ) {
+    return {
+      code,
+      pluginKey,
+      connectorSlug,
+      marketplaceId,
+      ...(sdkRejection !== undefined && { sdkRejection }),
+    };
+  }
+}
+
 export const MAX_RUNTIME_TASK_STREAM_HANDLERS = 50;
 export const MAX_RUNTIME_SETTLED_ASSISTANT_TURN_IDS = 256;
 const MAX_TRACKED_STREAM_BLOCKS = 64;
@@ -827,6 +865,7 @@ export function createRuntimeTaskStreamHandlers(
       }
       handlers.onMessageAction({
         type: "assistant_done",
+        connectorAuth: connectorAuthRequest(payload.result.connectorAuth),
         subtaskId: identity.subtaskId,
         turnId:
           typeof payload.result.turnId === "string"
@@ -916,6 +955,7 @@ export function createRuntimeTaskStreamHandlers(
       } else {
         handlers.onMessageAction({
           type: "assistant_error",
+          connectorAuth: connectorAuthRequest(payload.connectorAuth),
           subtaskId: identity.subtaskId,
           error: payload.error,
           errorType: payload.type,

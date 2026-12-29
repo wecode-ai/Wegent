@@ -76,11 +76,20 @@ pub(crate) async fn run_worker(
             job.user_id,
             &job.device_id,
             job.needs_confirmation_only,
-            |effects| {
+            |mut effects| {
                 super::runtime_projection_metrics::record_row(
                     effects.matched.as_ref(),
                     Some(effects.detail.as_str()),
                 );
+                // Snapshot diagnostics belong to metrics, not the notification.
+                // A server-requested stop retains its reason on the execution.
+                if effects
+                    .matched
+                    .as_ref()
+                    .is_some_and(|row| matches!(row.status_or_empty(), "failed" | "cancelled"))
+                {
+                    effects.detail.clear();
+                }
                 runtime_projection::deliver(
                     effects,
                     &state.mysql,

@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
+import { FILE_TABS } from './workspace-tab-selectors.mjs'
 import { readFile, writeFile } from 'node:fs/promises'
 
 import { waitForValue } from './wait.mjs'
 
 const EDITOR = '[data-testid="workspace-file-editor-content"]'
-const FILE_TAB =
-  '[data-workspace-tab-content][aria-hidden="false"] [data-testid^="right-workspace-file-tab"][role="tab"]'
 const SAVE_ERROR = '[data-testid="workspace-file-save-error"]'
 const RELOAD = '[data-testid="workspace-file-conflict-reload-button"]'
 const OVERWRITE = '[data-testid="workspace-file-conflict-overwrite-button"]'
@@ -22,7 +21,7 @@ async function leaveFileTab(control, timeoutMs) {
 }
 
 async function returnToFileTab(control, expectedText, timeoutMs) {
-  await control.command('clickWhenEnabled', FILE_TAB, { timeoutMs })
+  await control.command('clickWhenEnabled', FILE_TABS, { timeoutMs })
   await control.command('waitFor', EDITOR, { text: expectedText, visible: true, timeoutMs })
 }
 

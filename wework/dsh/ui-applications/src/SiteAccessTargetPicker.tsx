@@ -1,7 +1,7 @@
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { X } from 'lucide-react'
 import { useId } from 'react'
-import type { SitesApi } from '@/api/sites'
+import type { SitesApi, SiteDepartmentTarget } from '@/api/sites'
 import { SiteAccessSearch } from './SiteAccessSearch'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { PluginAccessTarget } from '@/types/api'
@@ -9,7 +9,7 @@ import type { PluginAccessTarget } from '@/types/api'
 interface SiteAccessTargetPickerProps {
   api: SitesApi
   subjects: string[]
-  departments: Record<string, string>
+  departments: SiteDepartmentTarget[]
   departmentSharing: boolean
   disabled: boolean
   onSelect(target: PluginAccessTarget): void
@@ -26,14 +26,14 @@ export function SiteAccessTargetPicker({
   onRemove,
 }: SiteAccessTargetPickerProps) {
   const { t } = useTranslation('sites')
-  const empty = !subjects.length && !Object.keys(departments).length
+  const empty = !subjects.length && !departments.length
   const hintId = useId()
   const tags = [
     ...subjects.map(subject => ({ type: 'user' as const, id: subject, name: subject })),
-    ...Object.entries(departments).map(([id, name]) => ({
-      type: 'namespace' as const,
-      id,
-      name: name + ' · #' + id,
+    ...departments.map(({ entity_type, entity_id, display_name }) => ({
+      type: entity_type,
+      id: entity_id,
+      name: display_name + ' · #' + entity_id,
     })),
   ]
 
@@ -64,7 +64,9 @@ export function SiteAccessTargetPicker({
               <Button
                 type="button"
                 variant="unstyled"
-                data-testid={`site-access-${type === 'user' ? 'member' : 'department'}-remove-${id}`}
+                data-testid={`site-access-${
+                  type === 'user' ? 'member' : type === 'namespace' ? 'department' : type
+                }-remove-${id}`}
                 aria-label={t(
                   type === 'user' ? 'access_remove_member' : 'access_remove_department',
                   {

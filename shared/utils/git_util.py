@@ -7,7 +7,6 @@ import subprocess
 from urllib.parse import quote, urlparse
 
 from shared.logger import setup_logger
-from shared.utils.crypto import decrypt_git_token, is_token_encrypted
 
 logger = setup_logger(__name__)
 
@@ -65,52 +64,6 @@ def get_safe_git_workspace_key(
     repo_name = repo_name.rstrip("/").removesuffix(".git").split("/")[-1]
     key = re.sub(r"[^A-Za-z0-9._-]+", "_", repo_name)
     return key.strip("._-") or "git_repo"
-
-
-def clone_repo(project_url, branch, project_path, user_name=None, token=None):
-    """
-    Clone repository to specified path
-
-    Returns:
-        Tuple (success, message):
-        - On success: (True, None)
-        - On failure: (False, error_message)
-    """
-    if not token or token == "***":
-        token = get_git_token_from_url(project_url)
-    elif is_token_encrypted(token):
-        logger.debug(f"Decrypting git token for cloning repository")
-        token = decrypt_git_token(token)
-
-    if user_name is None:
-        user_name = "token"
-    logger.info(
-        f"get git token from url: {project_url}, branch:{branch}, project:{project_path}"
-    )
-    if token:
-        return clone_repo_with_token(
-            project_url, branch, project_path, user_name, token
-        )
-    return False, "Token is not provided"
-
-
-def get_domain_from_url(url):
-    if "/-/" in url:
-        url = url.split("/-/")[0]
-
-    # Handle SSH format (ssh://git@domain.com:port/...)
-    if url.startswith("ssh://"):
-        url = url[6:]  # Remove ssh:// prefix
-
-    # Handle git@domain.com: format
-    if "@" in url and ":" in url:
-        # Extract domain:port part
-        return url.split("@")[1].split(":")[0]
-
-    # Parse standard URL using urlparse
-    parsed = urlparse("https://" + url if "://" not in url else url)
-
-    return parsed.hostname if parsed.netloc else ""
 
 
 def is_gerrit_url(url):
@@ -188,25 +141,6 @@ def clone_repo_with_token(project_url, branch, project_path, username, token):
         return False, str(e)
 
 
-def get_git_token_from_url(git_url):
-    domain = get_domain_from_url(git_url)
-    if not domain:
-        logger.error(f"get domain from url failed: {git_url}")
-        raise Exception(f"get domain from url failed: {git_url}")
-
-    token_file = f"/root/.ssh/{domain}"
-    try:
-        with open(token_file, "r") as f:
-            token = f.read().strip()
-            # Check if token is encrypted and decrypt if needed
-            if is_token_encrypted(token):
-                logger.debug(f"Decrypting git token from file for domain: {domain}")
-                return decrypt_git_token(token)
-            return token
-    except IOError:
-        raise Exception(f"get domain from file failed: {git_url}, file: {token_file}")
-
-
 def get_project_path_from_url(url):
 
     # Handle special path formats containing '/-/'
@@ -273,38 +207,4 @@ def setup_git_hooks(repo_path):
         return False, error_msg
     except Exception as e:
         logger.error(f"Failed to setup git hooks with unexpected error: {e}")
-        return False, str(e)
-
-
-def set_git_config(repo_path, name, email):
-    """
-    Set git config user.name and user.email for a repository
-
-    Args:
-        repo_path: Path to the git repository
-        name: Git user name to set
-        email: Git user email to set
-
-    Returns:
-        Tuple (success, message):
-        - On success: (True, None)
-        - On failure: (False, error_message)
-    """
-    try:
-        # Set both user.name and user.email in a single command
-        cmd = f'git config user.name "{name}" && git config user.email "{email}"'
-        result = subprocess.run(
-            cmd, cwd=repo_path, shell=True, capture_output=True, text=True, check=True
-        )
-
-        logger.info(
-            f"Git config set successfully in {repo_path}: user.name={name}, user.email={email}"
-        )
-        return True, None
-    except subprocess.CalledProcessError as e:
-        error_msg = e.stderr if e.stderr else str(e)
-        logger.error(f"Failed to set git config: {error_msg}")
-        return False, error_msg
-    except Exception as e:
-        logger.error(f"Failed to set git config with unexpected error: {e}")
         return False, str(e)

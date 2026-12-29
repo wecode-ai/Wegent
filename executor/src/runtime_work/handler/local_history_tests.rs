@@ -53,10 +53,7 @@ fn history_resume_restores_task_shell_identity_before_the_next_turn() {
     use std::os::unix::fs::PermissionsExt;
 
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env: Vec<_> = [
@@ -159,10 +156,7 @@ fn archived_transcript_refresh_reads_history_without_resuming() {
     use std::os::unix::fs::PermissionsExt;
 
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env: Vec<_> = [
@@ -366,10 +360,7 @@ fn named_home_transcript_refresh_does_not_acquire_a_writer() {
     use std::os::unix::fs::PermissionsExt;
 
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
     let root = tempfile::tempdir().unwrap();
     let _env: Vec<_> = [

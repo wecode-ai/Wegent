@@ -627,6 +627,23 @@ impl RuntimeWorkRpcHandler {
         if goal_recovered {
             self.persist_active_goal_thread(task_id);
         }
+        // Capture the exact turn before publishing idle permits the next admission.
+        let terminal_snapshot = (owned_turn && result.is_some()).then(|| {
+            let delivery = link.thread_id.as_ref().and_then(|thread| {
+                let mut routing = self
+                    .thread_event_routing
+                    .lock()
+                    .expect("thread event routing lock");
+                let route = routing.routes.get_mut(thread)?;
+                if route.nested || route.local_task_id != task_id {
+                    return None;
+                }
+                route
+                    .chat_delivery
+                    .take_if(|delivery| delivery.matches(&turn_id))
+            });
+            (link.clone(), delivery)
+        });
         if let Some(execution_id) = settling_execution_id.filter(|_| {
             native_execution_state(&link).is_some_and(|state| {
                 state.phase == NativeExecutionPhase::Idle
@@ -635,12 +652,18 @@ impl RuntimeWorkRpcHandler {
         }) {
             self.mark_active_local_execution_native_turn_settled(task_id, execution_id);
         }
-        let terminal_snapshot = (owned_turn && result.is_some()).then(|| link.clone());
         self.publish_native_execution(task_id, request, link);
-        if let (Some(result), Some(snapshot)) = (result, terminal_snapshot) {
+        if let (Some(result), Some((snapshot, delivery))) = (result, terminal_snapshot) {
             self.persist_portable_codex_completion(&snapshot, &turn_id, &result);
             let event_request = self.request_for_codex_event(task_id, request, Some(&turn_id));
-            self.publish_native_turn_result(task_id, &event_request, &turn_id, snapshot, result);
+            self.publish_native_turn_result(
+                task_id,
+                &event_request,
+                &turn_id,
+                snapshot,
+                result,
+                delivery,
+            );
         }
     }
 
@@ -651,6 +674,7 @@ impl RuntimeWorkRpcHandler {
         turn_id: &str,
         snapshot: RuntimeTaskLink,
         result: crate::agents::CodexAppServerTurn,
+        delivery: Option<crate::plugin_account_auth::broker::chat::Delivery>,
     ) {
         let mut data = json!({"turnId": turn_id, "itemId": result.response_item_id,
             "startedAt": result.started_at_ms, "completedAt": result.completed_at_ms,
@@ -681,10 +705,14 @@ impl RuntimeWorkRpcHandler {
             }
             _ => return,
         };
+        if let Some(delivery) = delivery {
+            delivery.finish(turn_id, event, &mut data);
+        }
         data["task"] = self.local_task_json_with_permissions(snapshot);
-        emit_response_event(
+        crate::runtime_work::events::broadcast_shell_response_event(
             &self.event_tx,
             &self.device_id,
+            "codex",
             event,
             task_id,
             request,
@@ -753,6 +781,14 @@ impl RuntimeWorkRpcHandler {
         let Some(state) = native_execution_state(&link) else {
             return;
         };
+        if state.outcome.is_some()
+            && crate::runtime_work::store::issue_publications::has_pending(
+                &link,
+                crate::runtime_work::store::issue_publications::PUBLIC_REPLIES,
+            )
+        {
+            self.sync_public_issue_replies(task_id);
+        }
         self.release_settled_native_capacity(task_id, &state);
         self.project_runtime_link_status_now(&link);
         if state.phase == NativeExecutionPhase::Idle {
@@ -818,7 +854,7 @@ mod publication_tests {
                 }]
             }),
         );
-        handler.publish_native_turn_result("task", &request, "turn", snapshot, result);
+        handler.publish_native_turn_result("task", &request, "turn", snapshot, result, None);
         let event = receiver.try_recv().unwrap();
         assert_eq!(event["payload"]["subtaskId"], "turn");
         assert_eq!(

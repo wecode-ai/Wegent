@@ -20,10 +20,6 @@ import {
 } from './runtimeConversationCache'
 import { syncRuntimeGoal } from './runtimeTaskLifecycle/goalSynchronization'
 import {
-  createRuntimeWorkRefreshQueue,
-  mergeRuntimeTaskAddresses,
-} from './workbenchDataRefreshHelpers'
-import {
   clearArchivedCleanupFailures,
   reportArchivedCleanupFailure,
 } from '@/components/settings/archivedConversationsSettingsState'
@@ -98,6 +94,7 @@ function releaseSharedTokenMetricTask(key: string, held: Set<string>): void {
 }
 
 export interface WorkbenchStreamInput {
+  dataRefresh: ReturnType<typeof useWorkbenchDataRefresh>['dataRefresh']
   services: WorkbenchServices
   t: TFunction<'common'>
   updateLocalRuntimeTaskTitle: ReturnType<
@@ -123,19 +120,8 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
   let registration: RuntimeConversationStreamRegistration | null = null
   let unsubscribeWork: (() => void) | null = null
   let releaseConnections: (() => void) | null = null
-  let unarchivedTasks: RuntimeTaskAddress[] = []
-  const refreshQueue = createRuntimeWorkRefreshQueue(() => {
-    const restored = unarchivedTasks
-    unarchivedTasks = []
-    return owner.operations.stableRefreshWorkLists({
-      refreshDevices: false,
-      ...(restored.length ? { unarchivedTasks: restored } : {}),
-    })
-  })
-  const refreshChangedWork = () => {
-    if (!owner.isHeld()) return Promise.resolve()
-    return refreshQueue.refresh()
-  }
+  const refreshChangedWork = (restored?: RuntimeTaskAddress) =>
+    owner.isHeld() ? owner.inputs().dataRefresh.source.invalidateWork(restored) : Promise.resolve()
   const retainedMetricKeys = new Set<string>()
   const rememberTokenMetricsTask = (address: RuntimeTaskAddress) => {
     const task = acquireSharedTokenMetricTask(address, retainedMetricKeys)
@@ -315,13 +301,8 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
   }
   let workspaceListener: ReturnType<typeof installLocalWorkspaceOpenListener> = null
   const releaseWorkspaceListener = () => {
-    const previous = workspaceListener
+    workspaceListener?.()
     workspaceListener = null
-    void previous
-      ?.then(unlisten => disposeDesktopListener(unlisten, 'local workspace open'))
-      .catch(error =>
-        console.debug('[Wework] Local workspace listener was unavailable during cleanup', error)
-      )
   }
   const workListener = installMainRuntimeWorkChangedListener(refreshChangedWork, tabId)
   function update() {
@@ -363,11 +344,11 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
               clearArchivedCleanupFailures([key])
             }
           }
-          if (payload.archived === false && payload.deviceId) {
-            const restored = { deviceId: payload.deviceId, taskId: payload.taskId }
-            unmarkRuntimeConversationArchived(restored)
-            unarchivedTasks = mergeRuntimeTaskAddresses(unarchivedTasks, [restored])
-          }
+          const restored =
+            payload.archived === false && payload.deviceId
+              ? { deviceId: payload.deviceId, taskId: payload.taskId }
+              : undefined
+          if (restored) unmarkRuntimeConversationArchived(restored)
           if (payload.bindingChanged && payload.deviceId) {
             publishProjectSpaceTaskBindingChanged({
               task: { deviceId: payload.deviceId, taskId: payload.taskId },
@@ -379,7 +360,7 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
               ...(payload.bindingChanged.itemId ? { itemId: payload.bindingChanged.itemId } : {}),
             })
           }
-          void refreshChangedWork().catch(error =>
+          void refreshChangedWork(restored).catch(error =>
             console.warn('[Wework] Failed to refresh changed runtime work', error)
           )
         },
@@ -404,7 +385,6 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
         releaseSharedTokenMetricTask(key, retainedMetricKeys)
       unsubscribeWork?.()
       unsubscribeWork = null
-      refreshQueue.dispose()
       releaseWorkspaceListener()
       void workListener
         ?.then(unlisten => disposeDesktopListener(unlisten, 'runtime work changed'))

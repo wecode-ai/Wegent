@@ -72,10 +72,7 @@ fn completed_events_keep_terminal_state_within_device_wire_budget() {
     assert_eq!(empty_fields["task_file_changes"]["files"], json!([]));
     let empty = completed_event(&empty_fields, 13, 131, "unchanged");
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     let events = [large, small.clone(), empty.clone()];
     let wires = runtime.block_on(send_events_over_device_socket(events, root.path()));
     let received = wires
@@ -185,10 +182,7 @@ fn managed_runner_reports_oversized_completions_and_recovers_remaining_diff() {
             content: "same connection remains healthy".to_owned(),
         },
     ];
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     let wires = runtime.block_on(send_managed_completions(cases, root.path()));
     let events = wires
         .iter()

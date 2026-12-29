@@ -291,7 +291,7 @@ impl RuntimeCommand {
         true
     }
 
-    fn request_retired(&self) -> bool {
+    pub(super) fn request_retired(&self) -> bool {
         matches!(
             self.state,
             CommandState::Settled

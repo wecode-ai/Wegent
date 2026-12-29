@@ -155,7 +155,7 @@ export async function verifyPersonalModel(control, actions, { name, selection })
   const selected =
     menu + ' [data-control-value=' + JSON.stringify(selection) + '][aria-checked="true"]'
   await actions.wait(control, selected, { visible: true, timeoutMs: 5000 })
-  await control.command('press', 'body', { key: 'Escape' })
+  await control.command('press', menu, { key: 'Escape' })
   await actions.wait(control, menu, { visible: false })
 }
 
@@ -177,7 +177,7 @@ export async function choosePersonalModel(
   await wait(control, option + '[aria-checked="true"]', { visible: true })
   const selection = await control.command('getAttribute', option, { value: 'data-control-value' })
   assert.ok(selection, 'The selected personal model must have a scoped selection key')
-  await control.command('press', 'body', { key: 'Escape' })
+  await control.command('press', menu, { key: 'Escape' })
   await wait(control, menu, { visible: false })
   await wait(control, byId('issue-run-model'), { visible: true, text: name })
   await capture(prefix + '-personal-model-selected')

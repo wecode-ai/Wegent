@@ -1,3 +1,4 @@
+import { selectTaskViewAction } from './sidebar-tools.mjs'
 import { join } from 'node:path'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
 import {
@@ -331,16 +332,11 @@ async function verifyBackgroundCompletionRestore({
   )
 
   await control.command('navigate', 'body', { value: '/' })
-  await control.command('waitFor', '[data-testid="workspace-tab-strip"]', {
+  await control.command('waitFor', '[data-testid="desktop-views"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
-  const taskViewMenuButton = '[data-testid="runtime-task-view-menu-button"]'
-  await control.command('waitFor', taskViewMenuButton, {
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
-  await control.command('click', taskViewMenuButton)
-  await control.command('click', '[data-testid="runtime-task-view-board"]')
+  await selectTaskViewAction(control, 'board')
   const completedColumnSelector = '[data-testid="cloud-todo-column-in_review"]'
   await control.command('scrollIntoView', completedColumnSelector)
   await control.command('waitFor', completedColumnSelector, {

@@ -1,3 +1,4 @@
+import { SidebarCountBadge } from '@/features/workspace-tabs/SidebarCountBadge'
 import { useTranslation } from '@/hooks/useTranslation'
 
 export function StandInUnreadBadge({
@@ -11,12 +12,11 @@ export function StandInUnreadBadge({
 }) {
   const { t } = useTranslation('common')
   return (
-    <span
+    <SidebarCountBadge
+      count={count > 99 ? '99+' : count}
       data-testid={testId}
       aria-label={t('notifications.total_unread', { count })}
-      className={`ml-auto shrink-0 min-w-5 rounded-full px-1.5 text-center text-xs tabular-nums ${selected ? 'bg-background text-text-primary' : 'bg-text-primary text-background'}`}
-    >
-      {count > 99 ? '99+' : count}
-    </span>
+      inverted={selected}
+    />
   )
 }

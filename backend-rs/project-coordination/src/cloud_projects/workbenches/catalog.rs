@@ -85,7 +85,7 @@ fn installation_query(q: &Query, manage: bool) -> String {
         "SELECT id FROM loop_items WHERE parent_id=CONCAT(?) AND resource_type=IF(?,'wb_archive','wb_install')
          AND id=COALESCE(?,(SELECT name FROM loop_items WHERE resource_type='wb_preference' AND storage_prefix=CONCAT('wb:p:',?))) LIMIT 1"
     } else {
-        "SELECT id FROM loop_items FORCE INDEX(idx_loop_items_parent_type) WHERE parent_id=CONCAT(?) AND resource_type=IF(?,'wb_archive','wb_install')
+        "SELECT id FROM loop_items WHERE parent_id=CONCAT(?) AND resource_type=IF(?,'wb_archive','wb_install')
          AND (sort_order>? OR (sort_order=? AND id>?)) ORDER BY sort_order,id LIMIT 31"
     };
     let mut visible = "a.id IS NOT NULL AND r.id IS NOT NULL".to_string();
@@ -207,7 +207,7 @@ const IDENTITIES: &str =
        ORDER BY name LIMIT 32)
     UNION ALL
     (SELECT -CAST(name AS SIGNED),1,path COLLATE utf8mb4_unicode_ci
-       FROM loop_items FORCE INDEX(idx_loop_items_project_path)
+       FROM loop_items
        WHERE cloud_project_id <=> DEFAULT(cloud_project_id) AND resource_type='wb_grant'
        AND path>=CONCAT('wb:g:',?,':',LPAD(?,20,'0')) AND path<CONCAT('wb:g:',?,':Z')
        ORDER BY path LIMIT 32)
@@ -228,7 +228,7 @@ fn version_window(identities: &[Identity], cursor: i64) -> String {
         } else {
             format!("'wb:r:{app}:'")
         };
-        let source = format!("(SELECT id,path FROM loop_items FORCE INDEX(idx_loop_items_project_path)
+        let source = format!("(SELECT id,path FROM loop_items
             WHERE cloud_project_id <=> DEFAULT(cloud_project_id) AND resource_type='wb_release'
               AND path>{lower} AND path<'wb:r:{app}:Z' ORDER BY path LIMIT 31) v");
         let join = if signed_id == cursor { "JOIN" } else { "LEFT JOIN" };
@@ -330,7 +330,7 @@ async fn upgrade_rows(
          FROM loop_items i
          JOIN loop_items g ON g.resource_type='wb_grant' AND g.storage_prefix=CONCAT('wb:g:',i.parent_id,':',i.metadata->>'$.app') AND g.status='enabled'
          JOIN smart_apps a ON a.id=CAST(i.metadata->>'$.app' AS SIGNED)
-         JOIN loop_items r FORCE INDEX(idx_loop_items_project_path) ON r.resource_type='wb_release' AND r.cloud_project_id <=> DEFAULT(r.cloud_project_id)
+         JOIN loop_items r ON r.resource_type='wb_release' AND r.cloud_project_id <=> DEFAULT(r.cloud_project_id)
            AND r.path>CONCAT('wb:r:',i.metadata->>'$.app',':',HEX(?))
            AND r.path<CONCAT('wb:r:',i.metadata->>'$.app',':','Z')
          WHERE i.id=? AND CAST(i.parent_id AS SIGNED)=? AND i.resource_type='wb_install' ORDER BY r.path LIMIT 31"

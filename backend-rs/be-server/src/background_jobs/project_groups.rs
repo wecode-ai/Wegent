@@ -208,7 +208,7 @@ pub(crate) async fn replace_dispatch_on(
     let previous: Vec<Execution> = tx
         .fetch_all(
             format!(
-                "SELECT {COLUMNS} FROM loop_item_executions FORCE INDEX (idx_exec_scope_status) \
+                "SELECT {COLUMNS} FROM loop_item_executions \
                  WHERE execution_scope=? AND status IN ({statuses}) \
                  AND loop_item_id=? AND cloud_project_id=? FOR UPDATE"
             ),

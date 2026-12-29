@@ -1,6 +1,13 @@
 use serde_json::Value;
 use std::borrow::Cow;
 
+/// A signed execution binding is not a bearer credential. Only the trusted
+/// gateway transport can combine it with a live device key.
+pub const DEVICE_MODEL_BINDING_PREFIX: &str = "wec1.";
+
+/// A personal model request can carry a restriction, never a project grant.
+pub const TASK_RESTRICTION_HEADER: &str = "x-wegent-task-restriction";
+
 /// Only automatic Issue activity uses a preview. Never shorten an explicit
 /// question, a directed reply or the report evaluated by the manager.
 pub const ACTIVITY_PREVIEW_CHARS: usize = 500;

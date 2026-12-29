@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { createPlanningStory } from '../modules/stand-in-planning-story.mjs'
-import { openStandInActivity, openStandInDetails } from '../modules/stand-in-profile-navigation.mjs'
+import {
+  openStandInActivity,
+  openStandInDetails,
+  startTaskFromStandIn,
+} from '../modules/stand-in-profile-navigation.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
@@ -281,7 +285,7 @@ export function createDesktopScenario({
           null,
           'Pausing the primary stand-in must hide stale coordinator failures from processing status'
         )
-        await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+        await startTaskFromStandIn(control, uiTimeoutMs)
         await control.command('waitFor', '[data-testid="stand-in-details-open"]', {
           visible: false,
           timeoutMs: uiTimeoutMs,
@@ -305,7 +309,7 @@ export function createDesktopScenario({
           userId: USER,
         })
         assert.equal(resumedStatus.error?.code, 'coordination_stopped')
-        await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+        await startTaskFromStandIn(control, uiTimeoutMs)
         await control.command('waitFor', '[data-testid="stand-in-details-open"]', {
           visible: false,
           timeoutMs: uiTimeoutMs,
@@ -404,6 +408,22 @@ export function createDesktopScenario({
           text: 'ROUTER_NATIVE_WORK_COMPLETED',
         })
         await captureScreenshot(control, 'router-06-original-work-remains-authoritative.png')
+        // The pause checks wrote settings through RPC. Restoring the retained sidebar would
+        // reuse its pre-check version, so enter the primary assistant on the tested device.
+        await control.command('navigate', 'body', {
+          value: `/stand-in?${new URLSearchParams({
+            deviceId: initial.executionDeviceId,
+            profileId: '@primary',
+          })}`,
+        })
+        await control.command(
+          'waitFor',
+          '[data-testid="stand-in-primary-open"][aria-current="page"]',
+          {
+            visible: true,
+            timeoutMs: uiTimeoutMs,
+          }
+        )
         await planning.verify(control, (method, params) => rpc(control, method, params))
         return { taskId, workTurns, assessments, failedRequests }
       } finally {

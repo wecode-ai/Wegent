@@ -121,7 +121,8 @@ fn registered_upstream(token: &str) -> Result<LocalModelProxyUpstream, HttpError
         .routes
         .get_mut(token)
         .filter(|route| {
-            route.upstream.uses_native_chatgpt_auth()
+            !route.expired()
+                && route.upstream.uses_native_chatgpt_auth()
                 && is_official_chatgpt_codex_endpoint(&route.upstream.base_url)
         })
         .ok_or_else(|| HttpError {

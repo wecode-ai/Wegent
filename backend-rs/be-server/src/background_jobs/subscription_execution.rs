@@ -32,9 +32,16 @@ pub(super) async fn execute(
             match execute_inner(&app, &input, &mut version).await {
                 Ok(value) => Ok(Completion::Success(value)),
                 Err(error) => {
+                    let dispatch = error.downcast_ref::<super::dispatch::DispatchError>();
                     tracing::error!(
                         execution_id=input.execution_id,
                         subscription_id=input.subscription_id,
+                        stage = dispatch.map(|e| e.stage),
+                        request_id = dispatch.map(|e| e.request_id.as_str()),
+                        task_id = dispatch.map(|e| e.task_id),
+                        subtask_id = dispatch.map(|e| e.subtask_id),
+                        status = dispatch.map(|e| e.status),
+                        reason = dispatch.and_then(|e| e.reason),
                         %error,
                         "subscription dispatch failed"
                     );

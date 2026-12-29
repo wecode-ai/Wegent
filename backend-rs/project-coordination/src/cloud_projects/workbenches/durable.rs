@@ -281,7 +281,7 @@ async fn process_one(tx: &mut impl MysqlTransaction) -> MysqlResult<Option<(Stri
         "SELECT id COLLATE utf8mb4_unicode_ci AS id,parent_id COLLATE utf8mb4_unicode_ci AS installation_id,
          CAST(project_space AS SIGNED) AS project_id,user_id,CAST(version AS SIGNED) AS revision,
          CAST(metadata->>'$.grant' AS SIGNED) AS grant_revision,JSON_REMOVE(metadata,'$.value') AS payload
-         FROM loop_items FORCE INDEX(idx_loop_items_project_path) WHERE cloud_project_id <=> DEFAULT(cloud_project_id) AND path BETWEEN 'wb:q:' AND 'wb:q:Z'
+         FROM loop_items WHERE cloud_project_id <=> DEFAULT(cloud_project_id) AND path BETWEEN 'wb:q:' AND 'wb:q:Z'
          AND resource_type='wb_action' AND status='pending' ORDER BY path LIMIT 1 FOR UPDATE SKIP LOCKED",
         ()).await?;
     let Some(job) = row else { return Ok(None) };
@@ -335,7 +335,7 @@ pub async fn process_pending_actions(
     let pending: Option<OldestPending> = mysql
         .fetch_optional(
             "SELECT GREATEST(0,TIMESTAMPDIFF(SECOND,created_at,CURRENT_TIMESTAMP(6))) AS age
-         FROM loop_items FORCE INDEX(idx_loop_items_project_path) WHERE cloud_project_id <=> DEFAULT(cloud_project_id) AND path BETWEEN 'wb:q:' AND 'wb:q:Z'
+         FROM loop_items WHERE cloud_project_id <=> DEFAULT(cloud_project_id) AND path BETWEEN 'wb:q:' AND 'wb:q:Z'
          AND resource_type='wb_action' AND status='pending' ORDER BY path LIMIT 1",
             (),
         )

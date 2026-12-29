@@ -243,9 +243,20 @@ pub(crate) async fn terminal_on(
             (run_status,description.as_str(),at,row.automation_run_id.as_str(),row.id,run_status,description.as_str(),at)).await?;
     }
     let mut effects = Effects::from(output);
+    let stop_note = if row.status == "cancel_requested" {
+        &row.execution_note
+    } else {
+        note
+    };
+    // A managed task's partial result is not the reason it stopped.
+    let notice_detail = if status == "cancelled" {
+        wegent_project_notifications::notification_detail(status, stop_note, "")
+    } else {
+        detail
+    };
     if notify
         && !revoked
-        && let Some(notice) = notify_on(tx, mysql, row, status, detail).await?
+        && let Some(notice) = notify_on(tx, mysql, row, status, notice_detail).await?
     {
         effects.notices.push(notice);
     }

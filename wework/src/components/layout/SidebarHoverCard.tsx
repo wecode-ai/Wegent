@@ -7,6 +7,7 @@ interface SidebarHoverCardProps {
   content: ReactNode
   testId: string
   interactive?: boolean
+  openOnFocus?: boolean
   disabled?: boolean
   cardClassName?: string
 }
@@ -16,6 +17,7 @@ export function SidebarHoverCard({
   content,
   testId,
   interactive = false,
+  openOnFocus,
   disabled = false,
   cardClassName,
 }: SidebarHoverCardProps) {
@@ -23,6 +25,7 @@ export function SidebarHoverCard({
     <HoverCard
       testId={testId}
       interactive={interactive}
+      openOnFocus={openOnFocus}
       disabled={disabled}
       content={content}
       cardClassName={cn('w-[310px]', cardClassName)}

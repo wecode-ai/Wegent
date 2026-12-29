@@ -15,9 +15,8 @@ import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
 import { useStandInExternalDelivery } from '@/features/todo/useStandInExternalDelivery'
 import { approvalQueueView, readApprovalAttachment } from '@/features/todo/standInExternalApproval'
 import { sendTemporaryConversationMessage } from './temporaryChatConversationSend'
-import { sendTemporaryChatMessage } from './temporaryChatSend'
+import { sendTemporaryChatMessage, temporaryChatRequiresText } from './temporaryChatSend'
 import { ImageEditProvider } from '@/components/chat/image-preview/ImageEditContext'
-import { hasImageMarkupComments } from '@/components/chat/image-preview/imageEdit'
 import { useImageEditSubmission } from '../useImageEditSubmission'
 import type { RuntimePaneSendOptions } from '../workbenchPaneSessionTypes'
 import type { TemporaryChatPanelProps } from './temporaryChatPanelTypes'
@@ -213,6 +212,7 @@ export function TemporaryChatPanel({
   projectWorkBarMiddleContext,
   projectWorkBarTrailingContext,
   composerHeader,
+  assistantEditorRef,
   renderComposerToolbarLeading,
   renderStarter,
   starterOpen,
@@ -1075,7 +1075,8 @@ export function TemporaryChatPanel({
     )
   }
 
-  const assistantEditor = useRef<ChatInputHandle>(null)
+  const localEditor = useRef<ChatInputHandle>(null)
+  const assistantEditor = assistantEditorRef ?? localEditor
   const [admittedMotion, setAdmittedMotion] = useState<AssistantMessageMotion>()
   const assistantMotion = admittedMotion ?? initialAssistantMessageMotion
   const animatedUserMessage = useMemo(() => {
@@ -1680,9 +1681,10 @@ export function TemporaryChatPanel({
                       ) : undefined
                     }
                     pluginPickerIconOnly
-                    requireText={
-                      goalDraftActive || !hasImageMarkupComments(sideChatProjectChat.attachments)
-                    }
+                    requireText={temporaryChatRequiresText(
+                      goalDraftActive,
+                      sideChatProjectChat.attachments
+                    )}
                     error={modelError ?? error}
                     placeholder={placeholder}
                     variant="desktop"

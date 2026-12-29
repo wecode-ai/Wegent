@@ -1,3 +1,5 @@
+import { openWorkspaceTool } from '@/features/workspace-tabs/workspaceTools'
+import { openPrimaryWorkspaceView } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { subscribeWorkbenchService } from './workbenchService'
 import { subscribeDesktopHostEvents, type DesktopHostEvent } from '@/api/dsh/desktopHost'
 import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
@@ -69,7 +71,10 @@ export function createWorkspaceMenuService() {
             } else if (isCloseAction(action)) {
               if (
                 action === APPLICATION_MENU_ACTIONS.closeCurrent &&
-                requestWorkspaceClose(current.activeTab, current.tabs.length)
+                requestWorkspaceClose(
+                  current.activeTab,
+                  (current.display?.tabs ?? current.tabs).length
+                )
               )
                 return
               if (!current.activeTab.fixed) current.closeTab(current.activeTabId)
@@ -78,19 +83,11 @@ export function createWorkspaceMenuService() {
               action === APPLICATION_MENU_ACTIONS.openProjectSpaces
             ) {
               const kind = action === APPLICATION_MENU_ACTIONS.openTasks ? 'task' : 'board'
-              const existing = current.tabs.find(tab => tab.kind === kind)
-              // Settings replaces the surface without changing the active tab, so
-              // re-select it to restore its workspace route when leaving settings.
-              if (existing) {
-                if (existing.id !== current.activeTabId || isSettingsRoute(currentPathname)) {
-                  current.selectTab(existing.id)
-                }
-              } else {
-                current.openTab(kind)
-              }
+              openPrimaryWorkspaceView(current, kind, isSettingsRoute(currentPathname))
             } else if (typeof action === 'string' && action in APPLICATION_MENU_WORK_ROUTES) {
               const route = APPLICATION_MENU_WORK_ROUTES[action]
-              navigateTo(route)
+              if (current.display) openWorkspaceTool(current, route)
+              else navigateTo(route)
             }
           },
           {

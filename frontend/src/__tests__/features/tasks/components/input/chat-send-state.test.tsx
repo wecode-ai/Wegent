@@ -225,16 +225,22 @@ describe('ChatInputControls send state', () => {
 })
 
 describe('getChatSendState', () => {
+  const readyInput = {
+    isStreaming: false,
+    isStopping: false,
+    isModelSelectionRequired: false,
+    isAttachmentReadyToSend: true,
+    hasNoTeams: false,
+    hasSelectedTeam: true,
+    shouldHideChatInput: false,
+    canQueueMessage: false,
+  }
+
   it('allows queue send while streaming when input has content and queuing is available', () => {
     expect(
       getChatSendState({
+        ...readyInput,
         isStreaming: true,
-        isStopping: false,
-        isModelSelectionRequired: false,
-        isAttachmentReadyToSend: true,
-        hasNoTeams: false,
-        hasSelectedTeam: true,
-        shouldHideChatInput: false,
         taskInputMessage: 'next question',
         canQueueMessage: true,
       })
@@ -249,13 +255,8 @@ describe('getChatSendState', () => {
   it('allows queue send while the current stream is active', () => {
     expect(
       getChatSendState({
+        ...readyInput,
         isStreaming: true,
-        isStopping: false,
-        isModelSelectionRequired: false,
-        isAttachmentReadyToSend: true,
-        hasNoTeams: false,
-        hasSelectedTeam: true,
-        shouldHideChatInput: false,
         taskInputMessage: 'next question',
         canQueueMessage: true,
       })
@@ -270,13 +271,8 @@ describe('getChatSendState', () => {
   it('keeps stop as the only action while streaming with empty input', () => {
     expect(
       getChatSendState({
+        ...readyInput,
         isStreaming: true,
-        isStopping: false,
-        isModelSelectionRequired: false,
-        isAttachmentReadyToSend: true,
-        hasNoTeams: false,
-        hasSelectedTeam: true,
-        shouldHideChatInput: false,
         taskInputMessage: '',
         canQueueMessage: true,
       })
@@ -291,12 +287,8 @@ describe('getChatSendState', () => {
   it('keeps stop as the only action while streaming with hidden empty input', () => {
     expect(
       getChatSendState({
+        ...readyInput,
         isStreaming: true,
-        isStopping: false,
-        isModelSelectionRequired: false,
-        isAttachmentReadyToSend: true,
-        hasNoTeams: false,
-        hasSelectedTeam: true,
         shouldHideChatInput: true,
         taskInputMessage: '',
         canQueueMessage: true,
@@ -310,19 +302,7 @@ describe('getChatSendState', () => {
   })
 
   it('uses normal send outside streaming', () => {
-    expect(
-      getChatSendState({
-        isStreaming: false,
-        isStopping: false,
-        isModelSelectionRequired: false,
-        isAttachmentReadyToSend: true,
-        hasNoTeams: false,
-        hasSelectedTeam: true,
-        shouldHideChatInput: false,
-        taskInputMessage: 'hello',
-        canQueueMessage: false,
-      })
-    ).toEqual({
+    expect(getChatSendState({ ...readyInput, taskInputMessage: 'hello' })).toEqual({
       primaryAction: 'send',
       isPrimaryDisabled: false,
       showStopAction: false,
@@ -331,41 +311,19 @@ describe('getChatSendState', () => {
   })
 
   it('allows normal send when the input only has ready attachments', () => {
-    expect(
-      getChatSendState({
-        isStreaming: false,
-        isStopping: false,
-        isModelSelectionRequired: false,
-        isAttachmentReadyToSend: true,
-        hasNoTeams: false,
-        hasSelectedTeam: true,
-        shouldHideChatInput: false,
-        taskInputMessage: '',
-        hasAttachments: true,
-        canQueueMessage: false,
-      })
-    ).toEqual({
-      primaryAction: 'send',
-      isPrimaryDisabled: false,
-      showStopAction: false,
-      showPendingAction: false,
-    })
+    expect(getChatSendState({ ...readyInput, taskInputMessage: '', hasAttachments: true })).toEqual(
+      {
+        primaryAction: 'send',
+        isPrimaryDisabled: false,
+        showStopAction: false,
+        showPendingAction: false,
+      }
+    )
   })
 
   it('uses normal send when runtime cannot cancel the task', () => {
     expect(
-      getChatSendState({
-        isStreaming: false,
-        isStopping: false,
-        isModelSelectionRequired: false,
-        isAttachmentReadyToSend: true,
-        hasNoTeams: false,
-        hasSelectedTeam: true,
-        shouldHideChatInput: false,
-        taskInputMessage: 'hello',
-        canQueueMessage: false,
-        canCancelTask: false,
-      })
+      getChatSendState({ ...readyInput, taskInputMessage: 'hello', canCancelTask: false })
     ).toEqual({
       primaryAction: 'send',
       isPrimaryDisabled: false,
@@ -376,18 +334,7 @@ describe('getChatSendState', () => {
 
   it('uses cancel as the primary action when runtime allows task cancellation', () => {
     expect(
-      getChatSendState({
-        isStreaming: false,
-        isStopping: false,
-        isModelSelectionRequired: false,
-        isAttachmentReadyToSend: true,
-        hasNoTeams: false,
-        hasSelectedTeam: true,
-        shouldHideChatInput: false,
-        taskInputMessage: 'hello',
-        canQueueMessage: false,
-        canCancelTask: true,
-      })
+      getChatSendState({ ...readyInput, taskInputMessage: 'hello', canCancelTask: true })
     ).toEqual({
       primaryAction: 'cancel',
       isPrimaryDisabled: false,
@@ -398,17 +345,7 @@ describe('getChatSendState', () => {
 
   it('shows stop loading while stopping', () => {
     expect(
-      getChatSendState({
-        isStreaming: false,
-        isStopping: true,
-        isModelSelectionRequired: false,
-        isAttachmentReadyToSend: true,
-        hasNoTeams: false,
-        hasSelectedTeam: true,
-        shouldHideChatInput: false,
-        taskInputMessage: 'hello',
-        canQueueMessage: false,
-      })
+      getChatSendState({ ...readyInput, isStopping: true, taskInputMessage: 'hello' })
     ).toEqual({
       primaryAction: 'loading',
       isPrimaryDisabled: true,

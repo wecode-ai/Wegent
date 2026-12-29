@@ -199,7 +199,7 @@ export async function createDesktopScenario({
   // The composer plugin list is renderer memory projected lazily on the first
   // composer interaction; after a restart it stays empty until requested.
   async function primeComposerApps(control) {
-    await control.command('click', testId('new-chat-button'))
+    await control.command('clickWhenEnabled', testId('new-chat-button'), { visible: true })
     await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
       timeoutMs: workbenchReadyTimeoutMs,
     })
@@ -236,7 +236,7 @@ export async function createDesktopScenario({
       output: null,
     }
     if (!remote) {
-      await control.command('click', testId('new-chat-button'))
+      await control.command('clickWhenEnabled', testId('new-chat-button'), { visible: true })
       await selectE2EModel(control)
     }
     // Offline execution uses the native reference directly; online phases cover the picker.
@@ -244,8 +244,7 @@ export async function createDesktopScenario({
       value: offline ? `[$${fixture.slug}](plugin://${fixture.slug}@wegent) ${prompt}` : prompt,
     })
     if (!offline) {
-      await control.command('click', testId('composer-plugin-picker-button'))
-      await control.command('waitFor', testId('composer-plugin-picker'))
+      await openComposerPluginPicker(control)
       await control.command('fill', testId('composer-plugin-picker-search'), {
         value: fixture.slug,
       })
@@ -263,7 +262,7 @@ export async function createDesktopScenario({
       nativeReference?.includes(`plugin://${fixture.slug}@wegent`),
       'Composer lost the native plugin reference'
     )
-    await control.command('clickWhenEnabled', testId('send-message-button'))
+    await control.command('clickWhenEnabled', testId('send-message-button'), { visible: true })
     await control.command(
       'waitFor',
       `${ACTIVE_WORKBENCH_SELECTOR} ${testId('message-assistant')}`,

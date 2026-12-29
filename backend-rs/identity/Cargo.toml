@@ -30,6 +30,7 @@ tracing = { workspace = true }
 wegent-backend-config = { workspace = true }
 wegent-backend-persistence = { workspace = true }
 wegent-http-compat = { workspace = true }
+wegent-protocol.workspace = true
 
 [dev-dependencies]
 aes = { workspace = true }

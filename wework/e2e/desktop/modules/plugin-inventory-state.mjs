@@ -4,6 +4,7 @@ import {
   assertComposerPluginPickerEntry,
   assertSharedPluginInventory,
   openComposerPluginPicker,
+  closeComposerPluginPicker,
   openPlugin,
   testId,
   until,
@@ -53,7 +54,7 @@ export async function verifyPluginEnabledState(control, fixture, enabled, timeou
     timeoutMs
   )
   await assertComposerPluginPickerEntry(control, fixture.slug, enabled, timeoutMs)
-  await control.command('click', testId('composer-plugin-picker-button'))
+  await closeComposerPluginPicker(control)
 }
 
 export async function verifyPluginTogglePersistence({

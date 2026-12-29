@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, test, vi } from 'vitest'
+import type { TFunction } from 'i18next'
+import { createLocalConnectorAuthRecoverySource } from '@/features/plugins/localConnectorAuthRecoverySource'
 import { GITHUB_CLI_TARGET, githubVerificationUrl } from './githubCli'
 import {
   clearLocalConnectorAuthHealthCache,
@@ -196,6 +198,154 @@ describe('localConnectorAuthHealth cache', () => {
     mocks.ensureLocalExecutorStarted.mockResolvedValue({ deviceId: 'local-device' })
     mocks.requestLocalExecutor.mockResolvedValue({ status: 'ok' })
   })
+
+  test('a committed ordinary reply invalidates a login before the old subscription cleanup', async () => {
+    const recovery = createLocalConnectorAuthRecoverySource()
+    const onResumeSend = vi.fn()
+    const observe = (content: string) =>
+      recovery.observe({
+        messages: [{ id: 'reply', role: 'assistant', status: 'done', content, createdAt: '' }],
+        onResumeSend,
+        t: vi.fn() as unknown as TFunction,
+      })
+    const login = observe('need_login\nconnectorSlug=account')
+    const unsubscribe = login.subscribe(vi.fn())
+    await Promise.resolve()
+    const card = login.getSnapshot()
+    expect(card?.cloud?.slug).toBe('account')
+
+    const ordinary = observe('Read complete')
+    expect(login.getSnapshot()).toBe(card)
+    unsubscribe()
+    const stop = ordinary.subscribe(vi.fn())
+    expect(login.getSnapshot()).toBeNull()
+    await recovery.completePending(card)
+    expect(onResumeSend).not.toHaveBeenCalled()
+    expect(ordinary.getSnapshot()).toBeNull()
+    stop()
+  })
+
+  test('checks an unknown rejection against current policy once and honors cancellation', async () => {
+    const target = {
+      pluginKey: 'gitlab-intra',
+      connectorSlug: 'gitlab-intra',
+      marketplaceId: 'wegent',
+      purpose: 'managed_recovery' as const,
+    }
+    await localConnectorAuthHealth(target)
+    mocks.requestLocalExecutor.mockResolvedValueOnce({
+      status: 'need_login',
+      managedState: 'needs_auth',
+      actionScope: 'managed',
+      probeOutcome: 'reauth_required',
+      reasonCode: 'a_future_reason',
+    })
+    const recovery = createLocalConnectorAuthRecoverySource()
+    const onResumeSend = vi.fn()
+    const view = recovery.observe({
+      messages: [
+        {
+          id: 'reply',
+          role: 'assistant',
+          status: 'done',
+          createdAt: '2026-12-25T00:00:00.000Z',
+          content: 'Tool failed.',
+          connectorAuth: {
+            code: 'connector_auth_required',
+            pluginKey: target.pluginKey,
+            connectorSlug: target.connectorSlug,
+            marketplaceId: target.marketplaceId,
+          },
+        },
+      ],
+      t: vi.fn() as unknown as TFunction,
+      onResumeSend,
+    })
+    const unsubscribe = view.subscribe(vi.fn())
+    await vi.waitFor(() =>
+      expect(view.getSnapshot()?.target).toEqual({ ...target, actionScope: 'managed' })
+    )
+    const stale = view.getSnapshot()
+    recovery.clearPending()
+    await recovery.completePending(stale)
+    const unsubscribeAgain = view.subscribe(vi.fn())
+    expect(view.getSnapshot()).toBeNull()
+    expect(onResumeSend).not.toHaveBeenCalled()
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(2)
+    unsubscribeAgain()
+    unsubscribe()
+  })
+
+  test.each(['disabled', 'syncing', 'deferred'])(
+    'finds one actionable account when the first is %s',
+    async scenario => {
+      const syncing = {
+        status: 'need_login',
+        managedState: 'needs_auth',
+        probeOutcome: 'reauth_required',
+        localSyncPending: true,
+      }
+      const disabled = { status: 'need_login', managedState: 'disabled', probeOutcome: 'confirmed' }
+      mocks.requestLocalExecutor.mockImplementationOnce(async (_method, body) => {
+        if (scenario === 'disabled') return disabled
+        if (body.chatSyncWaitMs !== 0) return new Promise(() => {})
+        return syncing
+      })
+      if (scenario === 'deferred') mocks.requestLocalExecutor.mockResolvedValueOnce(disabled)
+      mocks.requestLocalExecutor.mockResolvedValueOnce({
+        status: 'need_login',
+        managedState: 'needs_auth',
+        actionScope: 'managed',
+        probeOutcome: 'reauth_required',
+        accountId: 'A',
+        connectionId: 'connection-A',
+      })
+      const target = (connectorSlug: string) => ({
+        code: 'connector_auth_required' as const,
+        marketplaceId: 'wegent',
+        pluginKey: 'example',
+        connectorSlug,
+      })
+      const recovery = createLocalConnectorAuthRecoverySource()
+      const onResumeSend = vi.fn()
+      const view = recovery.observe({
+        messages: [
+          {
+            id: 'multiple',
+            role: 'assistant',
+            status: 'done',
+            content: '',
+            createdAt: '',
+            connectorAuth: {
+              ...target('first'),
+              alternatives: [
+                { ...target('second'), sdkRejection: 'b'.repeat(43) },
+                ...(scenario === 'deferred' ? [] : [target('third')]),
+              ],
+            },
+          },
+        ],
+        t: vi.fn() as unknown as TFunction,
+        onResumeSend,
+      })
+      const unsubscribe = view.subscribe(() => {})
+      await vi.waitFor(() =>
+        expect(view.getSnapshot()?.target).toMatchObject({
+          connectorSlug: scenario === 'deferred' ? 'first' : 'second',
+          accountId: 'A',
+          connectionId: 'connection-A',
+        })
+      )
+      expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(scenario === 'deferred' ? 3 : 2)
+      if (scenario === 'deferred')
+        expect(mocks.requestLocalExecutor.mock.calls[2][1].chatSyncWaitMs).toBeGreaterThan(0)
+      const pending = view.getSnapshot()
+      await recovery.completePending(pending)
+      await recovery.completePending(pending)
+      expect(onResumeSend).toHaveBeenCalledTimes(1)
+      unsubscribe()
+    }
+  )
 
   test('reuses a recent ok health probe without calling the executor again', async () => {
     const target = { pluginKey: 'dingtalk', connectorSlug: 'dingtalk' }

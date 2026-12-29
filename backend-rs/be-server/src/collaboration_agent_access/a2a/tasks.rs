@@ -64,8 +64,13 @@ async fn load<T: serde::de::DeserializeOwned>(
     redis: Option<&RedisService>,
     key: &str,
 ) -> Result<Option<T>> {
+    // RESERVE and FINISH run on the primary. Keep receipts and continuation
+    // history on that same route so a lagging replica cannot hide a new task
+    // or make a canceled task look active.
+    let mut get = brz_redis::cmd("GET");
+    get.arg(key);
     let raw: Option<String> = require_redis(redis)?
-        .get(key)
+        .command(get)
         .await
         .map_err(|_| FastApiError::internal())?;
     raw.map(|s| serde_json::from_str(&s).map_err(|_| FastApiError::internal()))
@@ -277,7 +282,12 @@ pub(super) async fn submit(
             receipt.results = Some(results);
             receipt.route = Some(route);
         } else {
-            tracing::warn!(task=%id,"A2A execution failed or timed out");
+            let elapsed_ms = batch.started.elapsed().as_millis() as u64;
+            if let Ok(Err(error)) = outcome {
+                tracing::warn!(task=%id, elapsed_ms, status=error.status().as_u16(), "A2A execution failed");
+            } else {
+                tracing::warn!(task=%id, elapsed_ms, "A2A execution timed out");
+            }
             receipt.status = FAILED.into();
         }
         let next = receipt.results.is_some().then_some(&ctx);

@@ -45,6 +45,7 @@ import type { CollaborationDomain, CollaborationWorkspaceView } from './types'
 import { navigateWithin } from './workspaceNavigation'
 import { CollaborationPlatformNavigation } from './CollaborationPlatformNavigation'
 import { currentRootView, ProjectWorkbench, rootLocation } from './CollaborationPrimaryNavigation'
+import { MyWorkRouteContext } from './MyWorkControls'
 import { useCollaborationPlatformController } from './useCollaborationPlatformController'
 import { isCurrentDeviceCollaborationAgent } from './useGroupConfiguration'
 import { workspaceIssueOperationState } from './workspaceOperations'
@@ -786,6 +787,15 @@ function CollaborationPlatformAppContent({
     })
   }
 
+  if (isPersonalIssuesPage) {
+    content = (
+      <MyWorkRouteContext.Provider
+        value={scope => host.navigate(rootLocation(collaborationDomain, `issues-${scope}`))}
+      >
+        {content}
+      </MyWorkRouteContext.Provider>
+    )
+  }
   content = <IssueStatusProjects projects={state.navigationProjects}>{content}</IssueStatusProjects>
   const sidebar = (
     <CollaborationPlatformNavigation
@@ -809,7 +819,7 @@ function CollaborationPlatformAppContent({
     />
   )
   const main = (
-    <main ref={host.mainRef} className="collaboration-platform-main">
+    <main className="collaboration-platform-main">
       {standInRetry && (
         <div
           role="alert"

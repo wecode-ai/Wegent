@@ -34,6 +34,71 @@ pnpm --filter wework components:audit
 
 当前示例包括按钮、文本输入、多行输入、复选框、开关、普通与可搜索选择、多选、滑块、分段选择、设置行、确认与输入弹窗，以及模型、权限、协作者和设备选择。示例分别展示禁用、只读、空结果、加载、失败、混合选择等适用状态。
 
+## 自定义子智能体头像
+
+### 制作可导入的头像主题包
+
+在桌面端 **设置 → 个人 → 外观 → 子智能体头像 → 主题包** 点 **下载静态模板**。解压后修改 `manifest.json` 中的名称，换掉图片即可。最小主题包只需在同一目录放入以下清单、领队图 `leader.svg` 和成员图 `member.svg`。
+
+```json
+{ "version": 1, "name": "Citrus Cats" }
+```
+
+- 可选的 `leaderWorking.svg` 用于工作中的领队。成员可提供 `working.svg`、`done.svg`、`interrupted.svg` 和 `failed.svg`。缺少的状态沿用对应的基础图。
+- 文件名或格式不同，可在清单中加入 `"images": { "leader": "leader.png", "member": "member.webp" }`。路径相对于清单。建议使用透明正方形静态图片，每边最多 2048 像素。SVG 最大 512 KiB，请使用独立图形，避免脚本、样式表、引用外部资源或动画。
+- 名称最多 96 个 UTF-8 字节。清单最多 16 KiB。主题包最多 64 项，压缩前后各不超过 4 MiB。可直接导入文件夹，或把清单和图片一起压缩为 ZIP。清单位于压缩包根目录或第一层子目录。
+
+### 制作动态头像
+
+打开 **设置 → 个人 → 外观 → 子智能体头像 → 主题包**，点 **下载动态模板**。解压后可编辑 `manifest.json` 和 `spritesheet.webp`。保持每格尺寸相同、背景透明，每行从最左侧开始放连续姿势。也可以使用 PNG 并在清单中指定文件名。下面的例子使用两行四列，第一行待机，第二行工作。
+
+```json
+{
+  "version": 2,
+  "name": "My Cats",
+  "spritesheet": "spritesheet.webp",
+  "columns": 4,
+  "rows": 2,
+  "animations": {
+    "idle": { "row": 0, "frames": 4, "fps": 3 },
+    "working": { "row": 1, "frames": 4, "fps": 8 }
+  }
+}
+```
+
+- `row` 从 0 开始。`frames` 是有效帧数，每帧都要有可见内容。`fps` 是每秒帧数，取 1 到 30 的整数，默认 8。默认网格为 8 行 8 列，最多 11 行 8 列。图集宽度最多 2048 像素，高度最多 16,384 像素，总像素不超过 12,582,912。宽度需能被列数整除，高度需能被每组行数与组数的乘积整除。沿用静态包的大小和文件数量限制。
+- `idle` 和 `working` 必填，循环播放。可单独设置领队的 `leader` 和 `leaderWorking`。未指定领队时复用成员图，只有 `leader` 时工作中的领队也使用它。
+- 可选的 `starting` 在成员刚启动时播放一次，随后切到工作动作。完成 `done`、中断 `interrupted`、失败 `failed` 各播放一次并停在最后一帧，缺省时取待机图。为减少动态效果，系统可只显示静止姿势。
+- 内置主题可以直接导出编辑。清单中的 `variants` 表示竖向排列的成员造型组数，默认 1，组数由图集尺寸和文件大小决定。每组有 `rows` 行，共用一份动作表。领队使用第一组。Work Pets 布局固定一组。
+- 1 至 3 组沿用分派顺序。4 组起，客户端按分派批次打乱造型。不同批次的成员可能使用相同头像。导入时每帧最多保留 96 × 96 像素。每组转换成 8 行 8 列。若转换后的图集高度超过 16,384 像素或 PNG 超过 12 MiB，客户端会等比缩小后复检。如需 16 款高清成员，可用 768 × 12,288 像素的图集，设置 `"variants": 16`。旧主题可继续使用，升级清晰度需重新导入高清原图。
+- `monochrome: true` 会用图片透明度作为蒙版，让机器人随界面文字颜色变化。制作彩色机器人时把它设为 `false`。启动动作由各主题的 `starting` 行决定，只有小黄鸭使用破壳动画。
+- 若已有可使用的 Work Pets 精灵图，可把它重命名为 `spritesheet.webp`，与 `{"version":2,"name":"My Pet","layout":"work-pets"}` 清单一起导入。PNG 需设置 `spritesheet`。支持 1536 × 1872 和 1536 × 2288，两者都是每格 192 × 208。采用第 0、3、7、4、6、5 行作为待机、启动、工作、完成、中断、失败，可以用 `animations` 覆盖对应项。移动、检查和视线方向行默认不使用。
+- 在 **主题包** 菜单点 **导入文件夹** 或 **导入主题包** 预览并确认，然后在头像列表中选择主题。修改后用同名包再次导入，点 **替换主题**。
+
+### 开发内置头像组件
+
+在 Storybook 的 `Business/SubagentAvatar` 中切换工作状态，预览机器人、默认小黄鸭、启动动作和替换图案。Web 与桌面共用 `@wegent/collaboration/conversation`，宿主需加载 `@wegent/collaboration/styles.css`。
+
+- 为新内置头像选择一个稳定的 ID。Wework 用它保存用户的选择。不要使用 `cat` 或 `static`，这两个 ID 分别保留给动态猫咪模板和静态模板。
+- 每个内置头像都必须用同一个 ID 在 [subagentAvatars](../../../packages/collaboration/src/conversation/avatars/SubagentAvatar.tsx) 中注册组件，在 [builtInThemes](../../../packages/collaboration/src/conversation/avatars/builtInThemes.ts) 中注册清单和精灵图。缺少后一项会导致设置页的导出功能无法通过类型检查。在中英文 `common.json` 中添加 `workbench.appearance_subagent_avatar_<id>`，为 **设置 → 个人 → 外观 → 子智能体头像** 中的选项命名。
+- 单独使用时，在有尺寸的容器内放入 `<DuckAvatar state="working" assignmentIndex={1} />`。传入 `isLeader` 显示领巾，成员按从零开始的分派序号轮换配饰。
+- 替换整套头像时，用下方的 `TeamTheme` 包住会话和侧栏的共同父节点。将图案组件定义在模块顶层，避免消息更新时重新挂载头像。组件还可以用 `seed` 区分成员，用 `assignmentIndex` 选择配饰。保留宿主提供的尺寸、点击行为和状态文案，自定义动画应尊重系统的减少动态效果设置。
+
+```tsx
+import type { ReactNode } from 'react'
+import { Bird, Feather } from 'lucide-react'
+import { SubagentAvatarContext, type SubagentAvatarArtProps } from '@wegent/collaboration/conversation'
+
+function BirdAvatar({ isLeader, state }: SubagentAvatarArtProps) {
+  const Icon = isLeader ? Bird : Feather
+  return <Icon className="size-full" fill={state === 'working' ? 'currentColor' : 'none'} />
+}
+
+function TeamTheme({ children }: { children: ReactNode }) {
+  return <SubagentAvatarContext.Provider value={BirdAvatar}>{children}</SubagentAvatarContext.Provider>
+}
+```
+
 ## AI 使用
 
 Storybook 配置启用了 `@storybook/addon-mcp` 和组件清单功能。启动后，支持 HTTP MCP 的客户端可连接 `http://127.0.0.1:6006/mcp`，读取组件文档和示例。仓库不会自动修改个人 MCP 配置。
@@ -82,23 +147,31 @@ Composer 上下文行使用 `ComposerContextButton`，选值时使用 `SelectFie
 
 - 单行条目使用 `sidebar-row`，整行高 32px。同级条目直接相接，连续两行中心相距 32px。排序容器不再添加行间距。
 - 侧栏左右各留 4px，行内再留 8px。图标框从第 12px 开始，宽 16px，与文字相隔 8px。带图标的标题和项目内任务文字从第 36px 开始。无图标的置顶标题从第 12px 开始。
-- 分组前留 24px。`sidebar-section-heading` 高 24px，下方留 8px。设备名称占一整行，不同设备组之间留 8px。
+- 32px 列表行紧接主操作行。首行是 24px 分组标题时，上方留 4px。后续分组间留 24px。`sidebar-section-heading` 高 24px，下方留 8px。设备名称占一整行，不同设备组之间留 8px。
 - 双行优先级任务至少高 48px，账号区保留双行布局。悬停、聚焦和展开时，检查同级标题起点和行中心是否保持对齐。
 
 ### 标题栏与右侧操作列
 
-桌面侧栏标题栏紧接标签栏，顶部不再额外留白，让两侧工具按钮水平对齐。标题和图标按可见内容对齐。测量图标时取 SVG 图标框，点击范围单独核对。
+桌面主窗口的 48px 窗口栏为系统窗口按钮留出安全区。右上角铃铛左侧的单色四格图标打开工作台，收起侧栏后仍然可用。
 
-- Wework 标题距左边 12px，与下方的首列图标框左边对齐。标题与操作组至少相隔 16px。侧栏变窄时截断标题，保留操作组的宽度。
-- 右侧操作组使用 `sidebar-actions`。普通图标按钮使用 `sidebar-icon-action`，菜单使用 `dense` 尺寸。16px 图标居中放入 28px 方形按钮，按钮间留 4px，相邻图标中心相距 32px。
-- 最右图标的中心线距侧栏右边 20px。标题栏下拉箭头、分组新增、项目行末端操作和账号区末端按钮都对齐这条线。标准图标框的右边距为 12px。
-- 任务视图是分式按钮。主操作和菜单各有 24 × 28px 的独立点击区，两区紧邻。16px 主图标和 12px 箭头各向内偏移 2px，中心相距 20px。分别检查执行当前操作和展开菜单，键盘焦点需清晰可见。
+- 左上角侧栏开关旁最多显示一条浅底待办提示，仅含来源图标和灰色摘要，不加箭头。悬停显示来源详情。没有待办或已打开待处理时，开关旁留空，方便拖动窗口。收起侧栏时隐藏提示。
+- 四个视图共用窗口栏下方的标题行。左侧固定显示 WeWork，右侧依次放置放大镜和「…」（更多工具）。任务、助理和待处理视图搜索会话，协作视图查找事项。菜单内容随视图切换。
+- 32px 高的标签栏依次显示任务、助理、协作、待处理。底线贯穿整栏，选中标签加下划线。切换时下划线移到新标签，原页面在 150ms 内淡出。开启减少动态效果时直接切换。
+- 侧栏标签和助理列表共用 `SidebarCountBadge`，采用浅灰底、深灰字和等宽数字。深色主题改用半透明浅灰底和浅色字。计数变化时保持标签列宽和字重不变。
+- 常规窗口中，标签栏下方留 8px，主操作行高 32px，与列表首行的中心相距 32px。任务和协作视图分别显示「新建任务」和「新建事项」。两者与下方列表共用对齐线。图标中心距侧栏左缘 20px，图文间距为 8px，文字从 36px 处开始，字重为 600。助理视图的「交办工作」放在标题行的「更多工具」中。待处理视图直接切换标签离开。
+- 右侧操作组使用 `sidebar-actions`。普通图标按钮使用 `sidebar-icon-action`，菜单使用 `dense` 尺寸。常规窗口中，16px 图标居中放入 28px 方形按钮，按钮间留 4px，相邻图标中心相距 32px。窗口宽度不超过 767px 时，放大镜与「更多工具」各保留至少 44px × 44px 的点击区。
+- 常规窗口中，最右图标的中心线距侧栏右边 20px。更多工具、分组新增、项目行末端操作和账号区末端按钮都对齐这条线。标准图标框的右边距为 12px。
+- 「新建任务」右侧的任务视图分体按钮沿用侧栏图标、悬停和选中样式。用三条横线的筛选图标表示优先级筛选。左侧图标执行当前操作，右侧箭头打开菜单，各自有独立的点击区和键盘焦点。
+- 切换四个主视图时恢复各自上次选中的页面，顶栏标签数量不变。任务、助理和协作提供「更多工具 → 在新标签页中打开」，可从顶栏回到单独打开的页面。
+- 「个人助理」标题行的右侧，在「+」前放小号文字按钮「已安排」。点击后在当前页统一管理独立安排和可见的个人助理日程，保留原有任务绑定。沿用一层列表，切回对话时保留草稿。
+- 个人助理对话的右侧标题栏常驻「日程」，用于管理这位助理的安排。输入框旁的「设日程」只带入草稿文字，附件留在原对话。确认前不保存或执行。团队对话不显示这两个入口。
+- 主窗口在待处理列表有条目时，才在标题行的「更多工具」中显示「全部忽略」。其他窗口保留列表顶部的按钮。窄窗口中，点「返回列表」可从详情回到菜单所在的列表。
 
 ### 会话标题栏
 
-侧栏品牌名使用 `text-lg`（默认 16px），桌面会话标题使用 `text-base`（默认 14px），字重均为 500。文件夹和两侧工具栏的常态图标使用 `text-text-secondary`，标题保留主文字色。悬停、选中、菜单打开和键盘聚焦时保留各自的反馈。
+侧栏品牌名使用 `text-heading-sm`（默认 18px），字重 600。桌面会话标题使用 `text-base`（默认 14px），字重 500。文件夹和两侧工具栏的常态图标使用 `text-text-secondary`，标题保留主文字色。悬停、选中、菜单打开和键盘聚焦时保留各自的反馈。
 
-- 标准图标框为 16px，居中放在 28px 方形点击区内。两端图标框距面板边缘 12px。相邻按钮点击区间隔 4px，图标框间隔 16px，中心距 32px。这个规则同样适用于展开侧栏和文件夹按钮。任务视图分式按钮沿用上面的独立规则。
+- 标准图标框为 16px，居中放在 28px 方形点击区内。两端图标框距面板边缘 12px。相邻按钮点击区间隔 4px，图标框间隔 16px，中心距 32px。这个规则同样适用于展开侧栏和文件夹按钮。
 - 会话标题与侧栏共用 `workbench-icon-label`。从文件夹图标框右边到文字起点留 8px，包含按钮内边距。标题截断时，项目详情和重命名的点击区仍须独立。
 - 下表从会话面板左边缘量起。收起侧栏后，展开图标从 12px 开始。右侧面板增减按钮时，最右图标的位置保持不变。
 
@@ -206,6 +279,7 @@ Business/BranchPicker 包含加载、空分支、目录失败后重试和分支�
 | [InlinePanel](../../../wework/src/stories/InlinePanel.stories.tsx)                             | 真实 TemplatePanel 嵌入父 Dialog；普通与提交中步骤，Escape 与焦点恢复    |
 | [AutomationTaskSelection](../../../wework/src/stories/AutomationTaskSelection.stories.tsx)     | 真实自动化工作区的任务搜索、离线项、空态                                 |
 | [ConversationQueue](../../../wework/src/stories/ConversationQueue.stories.tsx)                 | 真实生产组件与适用状态                                                   |
+| [SubagentAvatar](../../../wework/src/stories/SubagentAvatar.stories.tsx) | 机器人、小黄鸭、启动动作、整套替换、五种状态 |
 | [PlanningDragAndDrop](../../../wework/src/stories/PlanningDragAndDrop.stories.tsx)             | 真实生产组件与适用状态                                                   |
 | [RuntimeSettingsPage](../../../wework/src/stories/RuntimeSettingsPage.stories.tsx)             | 真实生产组件与适用状态                                                   |
 | [Sortable](../../../wework/src/stories/Sortable.stories.tsx)                                   | 真实生产组件与适用状态                                                   |

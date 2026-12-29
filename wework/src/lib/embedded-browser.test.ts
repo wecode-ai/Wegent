@@ -2,6 +2,8 @@ import { expect, test, vi } from 'vitest'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { createBrowserAgentApprovalSource } from '@/features/notifications/browserAgentApprovalSource'
 import { createWorkspaceBrowserSession } from '@/components/layout/workspace-panels/workspaceBrowserSession'
+import { createDesktopWorkbenchWorkspaceSource } from '@/components/layout/desktopWorkbenchWorkspaceSource'
+import { BrowserOpenTargets } from '../../electron/src/host/browser-open-targets'
 import type { BrowserSessionOptions } from '@/components/layout/workspace-panels/workspaceBrowserSessionTypes'
 
 type HostEvent = { type: string; sequence: number; payload: Record<string, unknown> }
@@ -43,6 +45,50 @@ import {
   listenEmbeddedBrowserFindRequests,
   listenEmbeddedBrowserTabEvents,
 } from './embedded-browser'
+
+test('routes shared task requests once even when another window also knows the task', async () => {
+  host.reset()
+  const targets = new BrowserOpenTargets()
+  const baseLabel = 'workspace-browser-task'
+  const pane = 'runtime:local:task'
+  const main = createDesktopWorkbenchWorkspaceSource()
+  const detached = createDesktopWorkbenchWorkspaceSource()
+  const routing = {
+    activePaneKey: pane,
+    runtimePaneKeysKey: JSON.stringify([pane]),
+    resolveBrowserOpenRequestPaneKey: () => pane,
+  }
+  const stopMain = main.observe(routing).subscribe(() => {})
+  const stopDetached = detached.observe(routing).subscribe(() => {})
+  const target = { baseLabel, visible: true, active: true }
+  targets.update('main', 'first', { ...target, surfaceId: main.browserSurfaceId })
+  targets.update('workspace-2', 'second', { ...target, surfaceId: detached.browserSurfaceId })
+  function open(id: string) {
+    const surfaceId = targets.resolve(baseLabel, 'workspace-2')?.surfaceId
+    host.emit('browser.event', {
+      type: 'open-request',
+      payload: { id, source: 'agent', disposition: 'new-tab', baseLabel, surfaceId },
+    })
+  }
+  try {
+    open('one')
+    open('two')
+    expect(main.getSnapshot().pendingBrowserOpenRequests).toEqual({})
+    expect(detached.getSnapshot().pendingBrowserOpenRequests[pane]?.id).toBe('one')
+    detached.markBrowserOpenRequestHandled(pane, 'one')
+    expect(detached.getSnapshot().pendingBrowserOpenRequests[pane]?.id).toBe('two')
+    detached.markBrowserOpenRequestHandled(pane, 'two')
+    // A closing renderer can still receive a host event until its listener detaches.
+    targets.clearWindow('workspace-2')
+    open('three')
+    expect(main.getSnapshot().pendingBrowserOpenRequests[pane]?.id).toBe('three')
+    expect(detached.getSnapshot().pendingBrowserOpenRequests).toEqual({})
+  } finally {
+    stopMain()
+    stopDetached()
+    await new Promise<void>(resolve => queueMicrotask(resolve))
+  }
+})
 
 test('publishes one approval snapshot after closing more tabs than the host event history holds', async () => {
   host.reset()

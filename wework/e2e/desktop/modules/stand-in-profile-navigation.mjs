@@ -1,3 +1,4 @@
+import { selectDesktopView } from './workbench-navigation.mjs'
 import assert from 'node:assert/strict'
 import { clickDrawerWithNativeMouse } from './project-create-test-utils.mjs'
 
@@ -174,4 +175,13 @@ export async function verifyStandInProfileBackdrop(control) {
   await control.command('fill', preferences, { value: initial })
   await clickStandInProfile()
   await control.command('waitFor', profilePanel, { visible: false })
+}
+
+export async function startTaskFromStandIn(control, timeoutMs) {
+  await selectDesktopView(control, 'task', timeoutMs)
+  await control.command(
+    'clickWhenEnabled',
+    '[data-workspace-tab-content][aria-hidden="false"] [data-testid="new-chat-button"]',
+    { visible: true, timeoutMs }
+  )
 }

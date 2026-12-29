@@ -4,13 +4,15 @@
 from .adapter import AccountAuthAdapter, AuthError, SourceChanged
 from .authorization import authorization_context, managed_binding
 from .configuration import local_configuration
-from .diagnostics import emit_diagnostic, error_result
+from .diagnostics import LoginRequired, emit_diagnostic, error_result, require_login
 from .runtime import delegate_cloud_command, run_account_command
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 __all__ = [
     "AccountAuthAdapter",
     "AuthError",
+    "LoginRequired",
+    "require_login",
     "SourceChanged",
     "authorization_context",
     "managed_binding",

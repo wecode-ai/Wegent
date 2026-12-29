@@ -58,7 +58,7 @@ pub(super) async fn references(
             format!(
                 "SELECT id,user_id,name,created_at,
              IF(status='enabled' AND origin='user' AND source_type IN ('file','text'),1,0)
-             FROM knowledge_documents FORCE INDEX (ix_knowledge_documents_kind_active_created)
+             FROM knowledge_documents
              WHERE kind_id=? AND is_active=TRUE AND created_at>=? AND created_at<?
              ORDER BY created_at DESC,id DESC LIMIT {}",
                 WINDOW + 1

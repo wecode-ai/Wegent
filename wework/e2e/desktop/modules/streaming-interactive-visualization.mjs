@@ -69,11 +69,12 @@ const HTML = `<section>
 
 async function detachVisualizationTab(control, uiTimeoutMs) {
   const main = { command: (...args) => control.commandForWindow('main', ...args) }
-  const selectedTab = '[data-testid="workspace-tab-strip"] [role="tab"][aria-selected="true"]'
+  const selectedTab =
+    '[data-workspace-tab-content][aria-hidden="false"] [data-testid="desktop-views"] [role="tab"][aria-selected="true"]'
   const tabId = await main.command('getAttribute', selectedTab, { value: 'data-testid' })
   assert.ok(tabId?.startsWith('workspace-tab-select-'))
   const tab = `[data-testid="${tabId}"]`
-  await main.command('contextMenu', tab)
+  await main.command('contextMenu', selectedTab)
   const readyCount = control.readyCount
   await main.command('click', '[data-testid="workspace-tab-open-new-window"]')
   const ready = await withTimeout(

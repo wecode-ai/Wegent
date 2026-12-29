@@ -108,6 +108,12 @@ impl<M: Mysql> TaskStore for DefaultTaskStore<M> {
             .await
     }
 
+    async fn regular_active_task_owner(&self, task_id: i64) -> MysqlResult<Option<i64>> {
+        self.mysql
+            .fetch_optional(regular_active_task_owner_statement(TASKS_TABLE), (task_id,))
+            .await
+    }
+
     async fn get_accessible_task(&self, task_id: i64) -> MysqlResult<Option<MysqlRow>> {
         // The single-table store has one table to resolve, so the access
         // store's read is the same statement as `get_active_task`.

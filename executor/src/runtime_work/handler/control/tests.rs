@@ -222,63 +222,56 @@ fn pr_identity_is_exact_and_does_not_accept_arbitrary_urls() {
 #[test]
 fn metadata_binding_and_discovery_survive_reload_without_exposing_profiles() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let _env = EnvGuard::home(root.path().to_str().unwrap());
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
-            seed(&handler, "caller");
-            let link = seed(&handler, "target");
-            let ctx = context("caller");
-            let id = workbench_control::conversation_id("control-test-device", "target");
-            let view = handler
-                .control_operation(&ctx, "get_conversation", json!({"conversation_id":id}))
-                .await
-                .unwrap();
-            assert_eq!(view["taskId"], "target");
-            assert!(!view.to_string().contains("private-secret"));
-            assert!(view.get("runtimeHandle").is_none());
-            handler
-                .control_bind_pr(link, &json!({"url":"https://github.com/acme/repo/pull/12"}))
-                .unwrap();
-            let reloaded = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
-            let found = reloaded
-                .control_find_pr(&json!({"url":"https://github.com/acme/repo/pull/12#checks"}))
-                .unwrap();
-            assert_eq!(found["resolution"], "unique");
-            assert_eq!(found["items"][0]["conversation_id"], id);
-            let other = seed(&reloaded, "other");
+    crate::test_env::runtime().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        seed(&handler, "caller");
+        let link = seed(&handler, "target");
+        let ctx = context("caller");
+        let id = workbench_control::conversation_id("control-test-device", "target");
+        let view = handler
+            .control_operation(&ctx, "get_conversation", json!({"conversation_id":id}))
+            .await
+            .unwrap();
+        assert_eq!(view["taskId"], "target");
+        assert!(!view.to_string().contains("private-secret"));
+        assert!(view.get("runtimeHandle").is_none());
+        handler
+            .control_bind_pr(link, &json!({"url":"https://github.com/acme/repo/pull/12"}))
+            .unwrap();
+        let reloaded = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        let found = reloaded
+            .control_find_pr(&json!({"url":"https://github.com/acme/repo/pull/12#checks"}))
+            .unwrap();
+        assert_eq!(found["resolution"], "unique");
+        assert_eq!(found["items"][0]["conversation_id"], id);
+        let other = seed(&reloaded, "other");
+        reloaded
+            .control_bind_pr(
+                other,
+                &json!({"url":"https://github.com/acme/repo/pull/12"}),
+            )
+            .unwrap();
+        assert_eq!(
             reloaded
-                .control_bind_pr(
-                    other,
-                    &json!({"url":"https://github.com/acme/repo/pull/12"}),
-                )
-                .unwrap();
-            assert_eq!(
-                reloaded
-                    .control_find_pr(&json!({"url":"https://github.com/acme/repo/pull/12"}))
-                    .unwrap()["resolution"],
-                "ambiguous"
-            );
-            assert_eq!(
-                reloaded
-                    .control_find_pr(&json!({"url":"https://github.com/other/repo/pull/12"}))
-                    .unwrap()["resolution"],
-                "missing"
-            );
-        });
+                .control_find_pr(&json!({"url":"https://github.com/acme/repo/pull/12"}))
+                .unwrap()["resolution"],
+            "ambiguous"
+        );
+        assert_eq!(
+            reloaded
+                .control_find_pr(&json!({"url":"https://github.com/other/repo/pull/12"}))
+                .unwrap()["resolution"],
+            "missing"
+        );
+    });
 }
 
 #[test]
 fn schedules_use_non_secret_intent_and_require_the_current_version() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
@@ -317,10 +310,7 @@ fn schedules_use_non_secret_intent_and_require_the_current_version() {
 #[test]
 fn pending_delivery_is_not_replayed_and_request_key_conflicts_are_rejected() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
@@ -401,10 +391,7 @@ fn journal_corruption_and_write_failures_never_become_success() {
 #[test]
 fn foreign_devices_and_forged_personal_contexts_are_rejected() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
@@ -449,10 +436,7 @@ fn foreign_devices_and_forged_personal_contexts_are_rejected() {
 #[test]
 fn local_creation_binds_project_or_issue_and_preserves_personal_scope() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
@@ -561,113 +545,106 @@ fn local_creation_binds_project_or_issue_and_preserves_personal_scope() {
 fn remote_creation_passes_project_space_to_backend_without_client_binding() {
     use axum::{http::StatusCode, response::IntoResponse, routing::post, Json, Router};
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let _env = EnvGuard::home(root.path().to_str().unwrap());
-            let _backend = EnvGuard::set("WEGENT_BACKEND_URL", "");
-            let _domain = EnvGuard::set("TASK_API_DOMAIN", "");
-            let calls = Arc::new(Mutex::new(Vec::<String>::new()));
-            let reject = Arc::new(AtomicBool::new(false));
-            let create_calls = calls.clone();
-            let rejected = reject.clone();
-            let app = Router::new().route(
-                "/deployed/api/runtime-work/create",
-                post(
-                    move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
-                        let calls = create_calls.clone();
-                        let reject = rejected.clone();
-                        async move {
-                            assert_eq!(headers["authorization"], "Bearer synthetic-token");
-                            assert_eq!(body["compileOnDevice"], true);
-                            assert_eq!(body["modelId"], "target-model");
-                            assert_eq!(body["modelType"], "runtime");
-                            assert_eq!(body["modelOptions"]["reasoning"], "high");
-                            assert_eq!(body["bot"][0]["shell_type"], "ClaudeCode");
-                            assert_eq!(body["origin"]["loopItemId"], "ISSUE-1");
-                            assert_eq!(body["origin"]["projectStore"], "cloud");
-                            assert_eq!(
-                                body["projectSpace"],
-                                json!({
-                                    "space_id":"space",
-                                    "item_id":"ISSUE-1",
-                                    "store":"backend"
-                                })
-                            );
-                            assert!(body.get("executionRequest").is_none());
-                            assert!(body.get("inheritModelConfiguration").is_none());
-                            calls.lock().unwrap().push("create".into());
-                            if reject.load(Ordering::SeqCst) {
-                                StatusCode::FORBIDDEN.into_response()
-                            } else {
-                                Json(json!({
-                                    "accepted":true,
-                                    "deviceId":body["deviceId"],
-                                    "taskId":body["taskId"],
-                                    "runtimeHandle":{"secret":"hidden"}
-                                }))
-                                .into_response()
-                            }
+    crate::test_env::runtime().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let _backend = EnvGuard::set("WEGENT_BACKEND_URL", "");
+        let _domain = EnvGuard::set("TASK_API_DOMAIN", "");
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let reject = Arc::new(AtomicBool::new(false));
+        let create_calls = calls.clone();
+        let rejected = reject.clone();
+        let app = Router::new().route(
+            "/deployed/api/runtime-work/create",
+            post(
+                move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
+                    let calls = create_calls.clone();
+                    let reject = rejected.clone();
+                    async move {
+                        assert_eq!(headers["authorization"], "Bearer synthetic-token");
+                        assert_eq!(body["compileOnDevice"], true);
+                        assert_eq!(body["modelId"], "target-model");
+                        assert_eq!(body["modelType"], "runtime");
+                        assert_eq!(body["modelOptions"]["reasoning"], "high");
+                        assert_eq!(body["bot"][0]["shell_type"], "ClaudeCode");
+                        assert_eq!(body["origin"]["loopItemId"], "ISSUE-1");
+                        assert_eq!(body["origin"]["projectStore"], "cloud");
+                        assert_eq!(
+                            body["projectSpace"],
+                            json!({
+                                "space_id":"space",
+                                "item_id":"ISSUE-1",
+                                "store":"backend"
+                            })
+                        );
+                        assert!(body.get("executionRequest").is_none());
+                        assert!(body.get("inheritModelConfiguration").is_none());
+                        calls.lock().unwrap().push("create".into());
+                        if reject.load(Ordering::SeqCst) {
+                            StatusCode::FORBIDDEN.into_response()
+                        } else {
+                            Json(json!({
+                                "accepted":true,
+                                "deviceId":body["deviceId"],
+                                "taskId":body["taskId"],
+                                "runtimeHandle":{"secret":"hidden"}
+                            }))
+                            .into_response()
                         }
-                    },
-                ),
-            );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}/deployed/api/", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let (event_tx, mut event_rx) = broadcast::channel(8);
-            let handler = RuntimeWorkRpcHandler::with_event_sender(
-                "control-test-device",
-                "/bin/false",
-                event_tx,
-            );
-            seed(&handler, "caller");
-            let mut ctx = context("caller");
-            ctx.request.backend_url = Some(url);
-            ctx.request.auth_token = Some("synthetic-token".into());
-            let args = json!({
-                "message":"Create remotely",
-                "options":{
-                    "deviceId":"target-device",
-                    "runtime":"claude_code",
-                    "modelSelection":{
-                        "modelName":"target-model",
-                        "modelType":"runtime",
-                        "options":{"reasoningEffort":"high"}
                     }
                 },
-                "project_space":{"space_id":"space","item_id":"ISSUE-1","store":"backend"}
-            });
-            let result = handler
-                .control_operation(&ctx, "create_conversation", args.clone())
-                .await
-                .unwrap();
-            assert_eq!(result["device_id"], "target-device");
-            assert_eq!(result["project_space"]["store"], "backend");
-            assert!(result.get("runtimeHandle").is_none());
-            let changed = event_rx
-                .try_recv()
-                .expect("Accepted creation must invalidate the workbench catalog");
-            assert_eq!(changed["event"], "runtime.work.changed");
-            assert_eq!(changed["payload"]["deviceId"], "target-device");
-            assert_eq!(changed["payload"]["taskId"], result["taskId"]);
-
-            reject.store(true, Ordering::SeqCst);
-            let error = handler
-                .control_operation(&ctx, "create_conversation", args)
-                .await
-                .unwrap_err();
-            assert_eq!(error.code, "backend_request_rejected");
-            assert_eq!(*calls.lock().unwrap(), vec!["create", "create"]);
-            assert!(matches!(
-                event_rx.try_recv(),
-                Err(broadcast::error::TryRecvError::Empty)
-            ));
-            server.abort();
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/deployed/api/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (event_tx, mut event_rx) = broadcast::channel(8);
+        let handler =
+            RuntimeWorkRpcHandler::with_event_sender("control-test-device", "/bin/false", event_tx);
+        seed(&handler, "caller");
+        let mut ctx = context("caller");
+        ctx.request.backend_url = Some(url);
+        ctx.request.auth_token = Some("synthetic-token".into());
+        let args = json!({
+            "message":"Create remotely",
+            "options":{
+                "deviceId":"target-device",
+                "runtime":"claude_code",
+                "modelSelection":{
+                    "modelName":"target-model",
+                    "modelType":"runtime",
+                    "options":{"reasoningEffort":"high"}
+                }
+            },
+            "project_space":{"space_id":"space","item_id":"ISSUE-1","store":"backend"}
         });
+        let result = handler
+            .control_operation(&ctx, "create_conversation", args.clone())
+            .await
+            .unwrap();
+        assert_eq!(result["device_id"], "target-device");
+        assert_eq!(result["project_space"]["store"], "backend");
+        assert!(result.get("runtimeHandle").is_none());
+        let changed = event_rx
+            .try_recv()
+            .expect("Accepted creation must invalidate the workbench catalog");
+        assert_eq!(changed["event"], "runtime.work.changed");
+        assert_eq!(changed["payload"]["deviceId"], "target-device");
+        assert_eq!(changed["payload"]["taskId"], result["taskId"]);
+
+        reject.store(true, Ordering::SeqCst);
+        let error = handler
+            .control_operation(&ctx, "create_conversation", args)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "backend_request_rejected");
+        assert_eq!(*calls.lock().unwrap(), vec!["create", "create"]);
+        assert!(matches!(
+            event_rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+        server.abort();
+    });
 }
 
 #[test]
@@ -678,107 +655,103 @@ fn cloud_mutations_use_the_authorized_backend_and_preserve_deployment_prefixes()
         Json, Router,
     };
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let _env = EnvGuard::home(root.path().to_str().unwrap());
-            let _backend = EnvGuard::set("WEGENT_BACKEND_URL", "");
-            let _domain = EnvGuard::set("TASK_API_DOMAIN", "");
-            let probe = Arc::new(AtomicBool::new(false));
-            let parallel = probe.clone();
-            let barrier = Arc::new(tokio::sync::Barrier::new(4));
-            let app = Router::new()
-                .route(
-                    "/deployed/api/v1/runtime-tasks/cloud-context",
-                    get(move |Query(address): Query<HashMap<String, String>>| {
-                        assert_eq!(address["device_id"], "control-test-device");
-                        assert!(address["task_id"].starts_with("cloud-"));
-                        let parallel = parallel.clone();
-                        let barrier = barrier.clone();
-                        async move {
-                            if parallel.load(Ordering::SeqCst) {
-                                barrier.wait().await;
-                            }
-                            Json(json!({"task_id":address["task_id"],"cloud_project_id":"project"}))
+    crate::test_env::runtime().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let _backend = EnvGuard::set("WEGENT_BACKEND_URL", "");
+        let _domain = EnvGuard::set("TASK_API_DOMAIN", "");
+        let probe = Arc::new(AtomicBool::new(false));
+        let parallel = probe.clone();
+        let barrier = Arc::new(tokio::sync::Barrier::new(4));
+        let app = Router::new()
+            .route(
+                "/deployed/api/v1/runtime-tasks/cloud-context",
+                get(move |Query(address): Query<HashMap<String, String>>| {
+                    assert_eq!(address["device_id"], "control-test-device");
+                    assert!(address["task_id"].starts_with("cloud-"));
+                    let parallel = parallel.clone();
+                    let barrier = barrier.clone();
+                    async move {
+                        if parallel.load(Ordering::SeqCst) {
+                            barrier.wait().await;
                         }
-                    }),
-                )
-                .route(
-                    "/deployed/api/runtime-work/rename",
-                    post(|| async { axum::http::StatusCode::FORBIDDEN }),
-                )
-                .route(
-                    "/deployed/api/runtime-work/materialize",
-                    post(|Json(body): Json<Value>| async move {
-                        assert_eq!(body["newSession"], false);
-                        assert_eq!(body["compileOnDevice"], true);
-                        assert!(body.get("executionRequest").is_none());
-                        axum::http::StatusCode::FORBIDDEN
-                    }),
-                );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}/deployed/api/", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
-            seed(&handler, "caller");
-            let mut target = seed(&handler, "cloud-target");
-            target.runtime_handle["cloudProjectId"] = json!("project");
-            target.runtime_handle["executionRequest"]["model_config"] =
-                json!({"base_url":"https://stale.invalid","model_id":"old"});
-            handler.store.upsert_task(target);
-            handler.retain_runtime_model_config("cloud-target", &json!({"model_id":"test"}));
-            let mut ctx = context("caller");
-            ctx.request.backend_url = Some(url);
-            ctx.request.auth_token = Some("synthetic-session-token".into());
-            let id = workbench_control::conversation_id("control-test-device", "cloud-target");
-            let view = handler
-                .control_operation(&ctx, "get_conversation", json!({"conversation_id":id}))
-                .await
-                .unwrap();
-            assert_eq!(view["title"], "cloud-target");
-            let error = handler
-                .control_operation(
-                    &ctx,
-                    "rename_conversation",
-                    json!({"conversation_id":id,"title":"unauthorized edit"}),
-                )
-                .await
-                .unwrap_err();
-            assert_eq!(error.code, "permission_denied");
-            assert!(!error.message.contains("synthetic-session-token"));
-            assert_eq!(
-                handler.store.get_task("cloud-target").unwrap().title,
-                "cloud-target"
+                        Json(json!({"task_id":address["task_id"],"cloud_project_id":"project"}))
+                    }
+                }),
+            )
+            .route(
+                "/deployed/api/runtime-work/rename",
+                post(|| async { axum::http::StatusCode::FORBIDDEN }),
+            )
+            .route(
+                "/deployed/api/runtime-work/materialize",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["newSession"], false);
+                    assert_eq!(body["compileOnDevice"], true);
+                    assert!(body.get("executionRequest").is_none());
+                    axum::http::StatusCode::FORBIDDEN
+                }),
             );
-            let error = handler
-                .control_operation(
-                    &ctx,
-                    "continue_conversation",
-                    json!({"conversation_id":id,"message":"Fix CI","request_key":"cloud-ci-run"}),
-                )
-                .await
-                .unwrap_err();
-            assert_eq!(error.code, "permission_denied");
-            let mut links = vec![handler.store.get_task("caller").unwrap()];
-            for index in 0..4 {
-                let mut link = handler.store.get_task("cloud-target").unwrap();
-                link.local_task_id = format!("cloud-probe-{index}");
-                links.push(link);
-            }
-            probe.store(true, Ordering::SeqCst);
-            let (authorized, unavailable) = tokio::time::timeout(
-                Duration::from_secs(5),
-                handler.control_authorized_links(&ctx, links),
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/deployed/api/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        seed(&handler, "caller");
+        let mut target = seed(&handler, "cloud-target");
+        target.runtime_handle["cloudProjectId"] = json!("project");
+        target.runtime_handle["executionRequest"]["model_config"] =
+            json!({"base_url":"https://stale.invalid","model_id":"old"});
+        handler.store.upsert_task(target);
+        handler.retain_runtime_model_config("cloud-target", &json!({"model_id":"test"}));
+        let mut ctx = context("caller");
+        ctx.request.backend_url = Some(url);
+        ctx.request.auth_token = Some("synthetic-session-token".into());
+        let id = workbench_control::conversation_id("control-test-device", "cloud-target");
+        let view = handler
+            .control_operation(&ctx, "get_conversation", json!({"conversation_id":id}))
+            .await
+            .unwrap();
+        assert_eq!(view["title"], "cloud-target");
+        let error = handler
+            .control_operation(
+                &ctx,
+                "rename_conversation",
+                json!({"conversation_id":id,"title":"unauthorized edit"}),
             )
             .await
-            .expect("Independent cloud permission checks must run concurrently");
-            assert_eq!(authorized.len(), 5);
-            assert!(unavailable.is_empty());
-            server.abort();
-        });
+            .unwrap_err();
+        assert_eq!(error.code, "permission_denied");
+        assert!(!error.message.contains("synthetic-session-token"));
+        assert_eq!(
+            handler.store.get_task("cloud-target").unwrap().title,
+            "cloud-target"
+        );
+        let error = handler
+            .control_operation(
+                &ctx,
+                "continue_conversation",
+                json!({"conversation_id":id,"message":"Fix CI","request_key":"cloud-ci-run"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "permission_denied");
+        let mut links = vec![handler.store.get_task("caller").unwrap()];
+        for index in 0..4 {
+            let mut link = handler.store.get_task("cloud-target").unwrap();
+            link.local_task_id = format!("cloud-probe-{index}");
+            links.push(link);
+        }
+        probe.store(true, Ordering::SeqCst);
+        let (authorized, unavailable) = tokio::time::timeout(
+            Duration::from_secs(5),
+            handler.control_authorized_links(&ctx, links),
+        )
+        .await
+        .expect("Independent cloud permission checks must run concurrently");
+        assert_eq!(authorized.len(), 5);
+        assert!(unavailable.is_empty());
+        server.abort();
+    });
 }
 
 #[test]
@@ -790,185 +763,192 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
         Json, Router,
     };
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let _env = EnvGuard::home(root.path().to_str().unwrap());
-            let _sidebar = EnvGuard::set("CODEX_HOME", root.path().to_str().unwrap());
-            let _native = EnvGuard::set("WEGENT_CODEX_HOME", root.path().to_str().unwrap());
-            let _backend = EnvGuard::set("WEGENT_BACKEND_URL", "");
-            let _domain = EnvGuard::set("TASK_API_DOMAIN", "");
-            let invalid = Arc::new(AtomicBool::new(false));
-            let validation_error = invalid.clone();
-            let app = Router::new().route(
+    crate::test_env::runtime().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let _sidebar = EnvGuard::set("CODEX_HOME", root.path().to_str().unwrap());
+        let _native = EnvGuard::set("WEGENT_CODEX_HOME", root.path().to_str().unwrap());
+        let _backend = EnvGuard::set("WEGENT_BACKEND_URL", "");
+        let _domain = EnvGuard::set("TASK_API_DOMAIN", "");
+        let invalid = Arc::new(AtomicBool::new(false));
+        let validation_error = invalid.clone();
+        let app = Router::new()
+            .route(
                 "/api/runtime-work/transcript",
-                post(|| async { (StatusCode::BAD_GATEWAY, Json(json!({"detail":"Remote control is disabled for this app device"}))) }),
-            ).route(
+                post(|| async {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({"detail":"Remote control is disabled for this app device"})),
+                    )
+                }),
+            )
+            .route(
                 "/api/v1/runtime-tasks/cloud-context",
-                get(
-                    move |Query(address): Query<HashMap<String, String>>| {
-                        let invalid = validation_error.load(Ordering::SeqCst);
-                        async move {
-                            assert_eq!(address["device_id"], "control-test-device");
-                            let status = if address["task_id"] == "cloud-denied" {
-                                StatusCode::FORBIDDEN
-                            } else if address["task_id"] == "cloud-unbound" {
-                                return (StatusCode::NOT_FOUND, Json(json!({"detail":"Cloud context not found"})));
-                            } else if address["task_id"] == "cloud-route-missing" {
-                                return (StatusCode::NOT_FOUND, Json(json!({"detail":"Not Found"})));
-                            } else if invalid {
-                                StatusCode::UNPROCESSABLE_ENTITY
-                            } else {
-                                StatusCode::OK
-                            };
-                            (status, Json(json!({"task_id":address["task_id"],"cloud_project_id":"project"})))
-                        }
-                    },
-                ),
+                get(move |Query(address): Query<HashMap<String, String>>| {
+                    let invalid = validation_error.load(Ordering::SeqCst);
+                    async move {
+                        assert_eq!(address["device_id"], "control-test-device");
+                        let status = if address["task_id"] == "cloud-denied" {
+                            StatusCode::FORBIDDEN
+                        } else if address["task_id"] == "cloud-unbound" {
+                            return (
+                                StatusCode::NOT_FOUND,
+                                Json(json!({"detail":"Cloud context not found"})),
+                            );
+                        } else if address["task_id"] == "cloud-route-missing" {
+                            return (StatusCode::NOT_FOUND, Json(json!({"detail":"Not Found"})));
+                        } else if invalid {
+                            StatusCode::UNPROCESSABLE_ENTITY
+                        } else {
+                            StatusCode::OK
+                        };
+                        (
+                            status,
+                            Json(
+                                json!({"task_id":address["task_id"],"cloud_project_id":"project"}),
+                            ),
+                        )
+                    }
+                }),
             );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
-            crate::runtime_work::handler::tests::install_native_history(
-                &mut handler,
-                root.path(),
-                vec![],
-                None,
-            );
-            let mut caller = seed(&handler, "caller");
-            caller.thread_id = None;
-            handler.store.upsert_task(caller);
-            let title = "发个评论帮我@control-e2e";
-            for task in ["cloud-visible", "cloud-denied", "cloud-unbound", "cloud-route-missing"] {
-                let mut link = seed(&handler, task);
-                link.title = title.into();
-                link.runtime_handle["cloudProjectId"] = json!("project");
-                handler.store.upsert_task(link);
-            }
-            let mut ctx = context("caller");
-            ctx.request.backend_url = Some(url);
-            ctx.request.auth_token = Some("synthetic-session-token".into());
-            let visible_id =
-                workbench_control::conversation_id("control-test-device", "cloud-visible");
-            let search = || json!({"query":title,"match_by":"name","scope":"current_device"});
-            let result = handler
-                .control_operation(&ctx, "search_conversations", search())
-                .await
-                .unwrap();
-            let mut visible = result["items"]
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        crate::runtime_work::handler::tests::install_native_history(
+            &mut handler,
+            root.path(),
+            vec![],
+            None,
+        );
+        let mut caller = seed(&handler, "caller");
+        caller.thread_id = None;
+        handler.store.upsert_task(caller);
+        let title = "发个评论帮我@control-e2e";
+        for task in [
+            "cloud-visible",
+            "cloud-denied",
+            "cloud-unbound",
+            "cloud-route-missing",
+        ] {
+            let mut link = seed(&handler, task);
+            link.title = title.into();
+            link.runtime_handle["cloudProjectId"] = json!("project");
+            handler.store.upsert_task(link);
+        }
+        let mut ctx = context("caller");
+        ctx.request.backend_url = Some(url);
+        ctx.request.auth_token = Some("synthetic-session-token".into());
+        let visible_id = workbench_control::conversation_id("control-test-device", "cloud-visible");
+        let search = || json!({"query":title,"match_by":"name","scope":"current_device"});
+        let result = handler
+            .control_operation(&ctx, "search_conversations", search())
+            .await
+            .unwrap();
+        let mut visible = result["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["conversation_id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        visible.sort_unstable();
+        let unbound_id = workbench_control::conversation_id("control-test-device", "cloud-unbound");
+        assert_eq!(visible, vec![unbound_id.as_str(), visible_id.as_str()]);
+        assert_eq!(
+            result["coverage"]["unavailable_reasons"]["permission_denied"],
+            2
+        );
+        let unbound = handler
+            .control_operation(
+                &ctx,
+                "get_conversation",
+                json!({"conversation_id":unbound_id}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unbound["title"], title);
+        let denied = handler
+            .control_operation(
+                &ctx,
+                "rename_conversation",
+                json!({"conversation_id":unbound_id,"title":"unbound rename"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "permission_denied");
+        let listed = handler
+            .control_operation(
+                &ctx,
+                "list_conversations",
+                json!({"count":100,"scope":"current_device"}),
+            )
+            .await
+            .unwrap();
+        for id in [visible_id.as_str(), unbound_id.as_str()] {
+            assert!(listed["items"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|item| item["conversation_id"].as_str().unwrap())
-                .collect::<Vec<_>>();
-            visible.sort_unstable();
-            let unbound_id =
-                workbench_control::conversation_id("control-test-device", "cloud-unbound");
-            assert_eq!(visible, vec![unbound_id.as_str(), visible_id.as_str()]);
-            assert_eq!(
-                result["coverage"]["unavailable_reasons"]["permission_denied"],
-                2
-            );
-            let unbound = handler
-                .control_operation(
-                    &ctx,
-                    "get_conversation",
-                    json!({"conversation_id":unbound_id}),
-                )
-                .await
-                .unwrap();
-            assert_eq!(unbound["title"], title);
-            let denied = handler
-                .control_operation(
-                    &ctx,
-                    "rename_conversation",
-                    json!({"conversation_id":unbound_id,"title":"unbound rename"}),
-                )
-                .await
-                .unwrap_err();
-            assert_eq!(denied.code, "permission_denied");
-            let listed = handler
-                .control_operation(
-                    &ctx,
-                    "list_conversations",
-                    json!({"count":100,"scope":"current_device"}),
-                )
-                .await
-                .unwrap();
-            for id in [visible_id.as_str(), unbound_id.as_str()] {
-                assert!(listed["items"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|item| item["conversation_id"] == id));
-            }
-            assert_eq!(listed["coverage"]["unavailable_count"], 2);
-            assert_eq!(listed["coverage"]["authorized_index_complete"], false);
+                .any(|item| item["conversation_id"] == id));
+        }
+        assert_eq!(listed["coverage"]["unavailable_count"], 2);
+        assert_eq!(listed["coverage"]["authorized_index_complete"], false);
 
-            invalid.store(true, Ordering::SeqCst);
-            let failed = handler
-                .control_operation(&ctx, "search_conversations", search())
-                .await
-                .unwrap();
-            let failed_items = failed["items"].as_array().unwrap();
-            assert_eq!(failed_items.len(), 1);
-            assert_eq!(failed_items[0]["conversation_id"], unbound_id);
-            assert_eq!(failed["coverage"]["unavailable_count"], 3);
-            assert_eq!(
-                failed["coverage"]["unavailable_reasons"],
-                json!({"permission_denied":2,"backend_validation_error":1})
-            );
-            ctx.request.auth_token = None;
-            let disconnected = handler
-                .control_operation(&ctx, "search_conversations", search())
-                .await
-                .unwrap();
-            assert!(disconnected["items"].as_array().unwrap().is_empty());
-            assert_eq!(
-                disconnected["coverage"]["unavailable_reasons"]["cloud_unavailable"],
-                4
-            );
-            assert!(!disconnected.to_string().contains("synthetic-session-token"));
-            handler.codex_app_server.restart().await;
-            server.abort();
-        });
+        invalid.store(true, Ordering::SeqCst);
+        let failed = handler
+            .control_operation(&ctx, "search_conversations", search())
+            .await
+            .unwrap();
+        let failed_items = failed["items"].as_array().unwrap();
+        assert_eq!(failed_items.len(), 1);
+        assert_eq!(failed_items[0]["conversation_id"], unbound_id);
+        assert_eq!(failed["coverage"]["unavailable_count"], 3);
+        assert_eq!(
+            failed["coverage"]["unavailable_reasons"],
+            json!({"permission_denied":2,"backend_validation_error":1})
+        );
+        ctx.request.auth_token = None;
+        let disconnected = handler
+            .control_operation(&ctx, "search_conversations", search())
+            .await
+            .unwrap();
+        assert!(disconnected["items"].as_array().unwrap().is_empty());
+        assert_eq!(
+            disconnected["coverage"]["unavailable_reasons"]["cloud_unavailable"],
+            4
+        );
+        assert!(!disconnected.to_string().contains("synthetic-session-token"));
+        handler.codex_app_server.restart().await;
+        server.abort();
+    });
 }
 
 #[test]
 fn list_devices_returns_inventory_without_runtime_configuration() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let app = axum::Router::new().route(
-                "/api/devices",
-                axum::routing::get(|| async {
-                    axum::Json(json!({"items":[{
-                        "device_id":"remote-1","name":"Remote","status":"online",
-                        "device_type":"remote","bind_shell":"claudecode","is_default":false,
-                        "capabilities":["codex"],"config":{"token":"private-token"}
-                    }]}))
-                }),
-            );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let mut ctx = context("caller");
-            ctx.request.backend_url =
-                Some(format!("http://{}/api", listener.local_addr().unwrap()));
-            ctx.request.auth_token = Some("synthetic-token".into());
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
-            let result = handler.control_list_devices(&ctx).await.unwrap();
-            assert_eq!(result["items"][0]["device_id"], "remote-1");
-            assert!(result["items"][0].get("config").is_none());
-            assert!(!result.to_string().contains("private-token"));
-            server.abort();
-        });
+    crate::test_env::runtime().block_on(async {
+        let app = axum::Router::new().route(
+            "/api/devices",
+            axum::routing::get(|| async {
+                axum::Json(json!({"items":[{
+                    "device_id":"remote-1","name":"Remote","status":"online",
+                    "device_type":"remote","bind_shell":"claudecode","is_default":false,
+                    "capabilities":["codex"],"config":{"token":"private-token"}
+                }]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut ctx = context("caller");
+        ctx.request.backend_url = Some(format!("http://{}/api", listener.local_addr().unwrap()));
+        ctx.request.auth_token = Some("synthetic-token".into());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        let result = handler.control_list_devices(&ctx).await.unwrap();
+        assert_eq!(result["items"][0]["device_id"], "remote-1");
+        assert!(result["items"][0].get("config").is_none());
+        assert!(!result.to_string().contains("private-token"));
+        server.abort();
+    });
 }
 
 #[tokio::test]
@@ -1195,30 +1175,25 @@ async fn device_transcript_rechecks_cloud_permissions_and_binds_the_thread() {
 #[test]
 fn backend_failures_keep_the_actionable_detail() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let app = axum::Router::new().route(
-                "/api/devices",
-                axum::routing::get(|| async {
-                    (
-                        axum::http::StatusCode::NOT_FOUND,
-                        axum::Json(json!({"detail":"Device catalog unavailable"})),
-                    )
-                }),
-            );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let mut ctx = context("caller");
-            ctx.request.backend_url =
-                Some(format!("http://{}/api", listener.local_addr().unwrap()));
-            ctx.request.auth_token = Some("synthetic-token".into());
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
-            let error = handler.control_list_devices(&ctx).await.unwrap_err();
-            assert_eq!(error.code, "permission_denied");
-            assert!(error.message.contains("Device catalog unavailable"));
-            server.abort();
-        });
+    crate::test_env::runtime().block_on(async {
+        let app = axum::Router::new().route(
+            "/api/devices",
+            axum::routing::get(|| async {
+                (
+                    axum::http::StatusCode::NOT_FOUND,
+                    axum::Json(json!({"detail":"Device catalog unavailable"})),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut ctx = context("caller");
+        ctx.request.backend_url = Some(format!("http://{}/api", listener.local_addr().unwrap()));
+        ctx.request.auth_token = Some("synthetic-token".into());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        let error = handler.control_list_devices(&ctx).await.unwrap_err();
+        assert_eq!(error.code, "permission_denied");
+        assert!(error.message.contains("Device catalog unavailable"));
+        server.abort();
+    });
 }

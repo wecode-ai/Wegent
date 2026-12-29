@@ -1,3 +1,4 @@
+import { StandInAssignmentAction } from './StandInAssignment'
 import { StandInCloudConnectionPrompt } from './StandInCloudConnectionPrompt'
 import { LOCAL_USER } from '@/api/local/localSession'
 import {
@@ -33,7 +34,19 @@ import {
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { dequal } from 'dequal'
-import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  Activity,
+  createContext,
+  type ReactNode,
+  type Ref,
+  useCallback,
+  useContext,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { createLocalWorkspaceApi } from './localWorkspaceApi'
 import { PersonalAssistantAccountSetup } from './PersonalAssistantAccountSetup'
 import {
@@ -53,6 +66,8 @@ import { StandInRoleLifecycle } from './StandInRoleLifecycle'
 import { StoppedStandInRoles } from './StoppedStandInRoles'
 import type { StandInStarterRequest } from './StandInWelcome'
 import { StandInRouteState, StandInRouteLoading } from './StandInRouteState'
+import { StandInSchedulePane } from './StandInSchedules'
+import { useStandInSchedules } from './standInScheduleContext'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
 import { useStandInEntry } from './useStandInEntry'
 import { useStandInInstance } from './useStandInInstance'
@@ -72,21 +87,57 @@ type PersonalStandInWorkspaceProps = {
   embedded?: boolean
   homeProjects?: CollaborationProject[]
   collaborationWork?: PersonalHomeCollaborationWork
-  rightWorkspaceAction?: import('react').ReactNode
+  rightWorkspaceAction?: ReactNode
+}
+
+const FallbackTarget = createContext<Ref<boolean>>(null)
+
+function AssistantFallback({ children }: { children: ReactNode }) {
+  const target = useContext(FallbackTarget)
+  useImperativeHandle(target, () => true, [])
+  return children
+}
+
+// Keep the editor above device and account setup. A completed lookup must not
+// replace an open draft with a fresh editor in the newly available overview.
+function AssistantScheduleHost({ active, children }: { active: boolean; children: ReactNode }) {
+  const personal = useStandInSchedules()?.mode === 'personal'
+  const [unavailable, setUnavailable] = useState<boolean | null>(null)
+  const [standalone, setStandalone] = useState(false)
+  const showEditor = personal && (standalone || !!unavailable)
+  if (standalone !== showEditor) setStandalone(showEditor)
+  return (
+    <FallbackTarget.Provider value={setUnavailable}>
+      <Activity mode={showEditor ? 'hidden' : 'visible'}>{children}</Activity>
+      {showEditor && <StandInSchedulePane active={active} />}
+    </FallbackTarget.Provider>
+  )
+}
+
+function renderAssistantFallback(content: ReactNode) {
+  return <AssistantFallback>{content}</AssistantFallback>
 }
 
 export function PersonalStandInWorkspace(props: PersonalStandInWorkspaceProps) {
   const cloud = useContext(CloudConnectionContext)
   const workbench = useContext(WorkbenchContext)
+  const key = JSON.stringify([cloud?.apiBaseUrl, props.user.id])
+  const renderWorkspace = (content: ReactNode) =>
+    props.embedded ? (
+      content
+    ) : (
+      <AssistantScheduleHost key={key} active={props.active}>
+        {content}
+      </AssistantScheduleHost>
+    )
   if (
     cloud?.isConnected &&
     cloud.user?.id === props.user.id &&
     props.user.id !== LOCAL_USER.id &&
     props.services.personalAssistantAccountApi
   ) {
-    const key = JSON.stringify([cloud.apiBaseUrl, props.user.id])
     const available = availableStandInDevices(props.devices)
-    return (
+    return renderWorkspace(
       <PersonalAssistantAccountSetup
         preferredDevice={(available.find(device => device.is_default) ?? available[0])?.device_id}
         initialEntry={parseStandInEntry(props.contentRoute)}
@@ -96,6 +147,7 @@ export function PersonalStandInWorkspace(props: PersonalStandInWorkspaceProps) {
         services={props.services}
         userId={Number(props.user.id)}
         active={props.active}
+        renderSetup={props.embedded ? undefined : renderAssistantFallback}
       >
         {(account, publishAccount, readAccount) => (
           <AccountStandInWorkspace
@@ -108,7 +160,8 @@ export function PersonalStandInWorkspace(props: PersonalStandInWorkspaceProps) {
       </PersonalAssistantAccountSetup>
     )
   }
-  return props.active ? <StandInCloudConnectionPrompt /> : null
+  const prompt = props.active ? <StandInCloudConnectionPrompt workspace={!props.embedded} /> : null
+  return props.embedded ? prompt : renderWorkspace(renderAssistantFallback(prompt))
 }
 
 /** Use the account definition for navigation and keep execution state scoped to the account. */
@@ -299,20 +352,41 @@ function AccountStandInWorkspace({
       : undefined
   const scheduled = 'scheduled' in entry && entry.scheduled
   const creating = entry.kind === 'home' && Boolean(entry.create)
+  // Entry sequence numbers change when returning from another view. A draft
+  // instead belongs to the account, assistant and its execution device.
+  const [assignment, setAssignment] = useState<{
+    scope: string
+    route: string
+    location: { deviceId: string; roleId?: string; settingsRequestKey?: string }
+  }>()
+  const assigning =
+    assignment?.scope === accountScope &&
+    (assignment.route === contentRoute || (entry.kind === 'home' && !scheduled && !creating))
+  const assignmentLocation = assigning ? assignment.location : undefined
+  const changeAssignment = (open: boolean, roleId?: string, device = deviceId) =>
+    setAssignment(
+      open && device
+        ? { scope: accountScope, route: contentRoute, location: { deviceId: device, roleId } }
+        : undefined
+    )
   const routeLocation = useMemo(() => {
     if (entryError || entryLoading) return undefined
     const key = JSON.stringify([contentRoute, entryRequestKey, accountScope])
     return {
       key,
-      location: verifiedRole
-        ? {
-            deviceId: verifiedRole.deviceId,
-            roleId: verifiedRole.profileId,
-            settingsRequestKey: settingsRequest ? key : undefined,
-          }
-        : undefined,
+      location:
+        assignmentLocation ??
+        (verifiedRole
+          ? {
+              deviceId: verifiedRole.deviceId,
+              roleId: verifiedRole.profileId,
+              // Rebinding the Executor changes the selection scope, not the one-shot settings link.
+              settingsRequestKey: settingsRequest,
+            }
+          : undefined),
     }
   }, [
+    assignmentLocation,
     entryError,
     entryLoading,
     contentRoute,
@@ -364,9 +438,12 @@ function AccountStandInWorkspace({
     workspaceSource.getSnapshot
   )
   const requestedRoleLocation =
-    !independentRole && view.entryKey === routeLocation?.key && view.selectionScope === accountScope
+    assignmentLocation ??
+    (!independentRole &&
+    view.entryKey === routeLocation?.key &&
+    view.selectionScope === accountScope
       ? view.roleLocation
-      : routeLocation?.location
+      : routeLocation?.location)
   const selectedDefinition = account?.definitions.find(
     entry => entry.roleId === requestedRoleLocation?.roleId
   )
@@ -546,14 +623,22 @@ function AccountStandInWorkspace({
             : 'standIn.device_unavailable'
         )
   const description = showOfflineMessage ? t('standIn.instance.reconnect') : failure
-  return (
+  const workspace = (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="personal-stand-in-workspace">
+      {active && !embedded && blocked && !entryError && (
+        <StandInAssignmentAction
+          onAssign={() => {
+            changeAssignment(true)
+            if (failure && !busy) retryFailure()
+          }}
+        />
+      )}
       {showState && (
         <StandInRouteState
           testId={blocked ? 'stand-in-instance-recovery' : undefined}
           inline={Boolean(binding) && !blocked}
           role={failure || offline ? 'alert' : 'status'}
-          title={title}
+          title={blocked && assigning ? t('standIn.assignment.unavailable') : title}
           description={description}
           retryTestId="stand-in-project-catalog-retry"
           retryDisabled={
@@ -704,6 +789,8 @@ function AccountStandInWorkspace({
           onSelectAssistantDevice={independentRole ? undefined : bindDevice}
           initialProfileId={pendingSettingsRequest ? roleLocation?.roleId : undefined}
           initialSelectedRoleId={roleLocation?.roleId}
+          assigning={assigning}
+          onAssignChange={changeAssignment}
           reportOpen={reportOpen}
           onReportChange={setReportOpen}
           starterHome={starterHome}
@@ -751,4 +838,6 @@ function AccountStandInWorkspace({
       )}
     </div>
   )
+  const overviewAvailable = !entryError && !entryLoading && target && !needsDevice && api
+  return !embedded && !overviewAvailable ? renderAssistantFallback(workspace) : workspace
 }

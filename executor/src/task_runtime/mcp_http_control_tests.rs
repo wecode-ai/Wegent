@@ -26,10 +26,7 @@ fn conversation_transport_dispatches_the_current_turn_context() {
         }
     }
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let endpoint = ensure_space_mcp_http_endpoint().await.unwrap();
             crate::workbench_control::register("transport-device", std::sync::Arc::new(CurrentTurn));
@@ -249,10 +246,7 @@ fn conversation_transport_dispatches_the_current_turn_context() {
 #[test]
 fn control_http_binds_every_request_and_delete_to_its_context_and_surface() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let old = std::env::var_os("WEGENT_EXECUTOR_HOME");

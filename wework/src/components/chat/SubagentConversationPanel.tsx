@@ -1,7 +1,11 @@
 import { useTranslation } from '@/hooks/useTranslation'
 import type { SubagentBlock, WorkbenchMessage } from '@/types/workbench'
 import type { WorkspaceFileOpenOptions } from '@/types/workspace-files'
-import { SubagentActivityGroup, SubagentAvatar } from '@wegent/collaboration/conversation'
+import {
+  SubagentTurnGraph,
+  SubagentAvatar,
+  type SubagentTurn,
+} from '@wegent/collaboration/conversation'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowLeft, Bot, ChevronRight } from 'lucide-react'
 import { memo, useId, useMemo } from 'react'
@@ -13,7 +17,6 @@ import {
   getSubagentName,
   getSubagentState,
   getSubagentStatus,
-  groupSubagentsByState,
 } from './blocks/subagentPresentation'
 
 interface SubagentConversationPanelProps {
@@ -27,21 +30,25 @@ interface SubagentConversationPanelProps {
 }
 
 interface SubagentOverviewPanelProps {
-  focusRequest?: { activityId: string }
-  blocks: SubagentBlock[]
+  focusRequest?: { activityId: string; turnId: string; request: object }
+  turns: SubagentTurn[]
   onSelect: OpenSubagent
 }
 
 interface SubagentEnvironmentSummaryProps {
-  blocks: SubagentBlock[]
+  counts: SubagentTurn['counts']
+  total: number
   onOpen: () => void
 }
 
-export function SubagentEnvironmentSummary({ blocks, onOpen }: SubagentEnvironmentSummaryProps) {
+export function SubagentEnvironmentSummary({
+  counts,
+  total,
+  onOpen,
+}: SubagentEnvironmentSummaryProps) {
   const { t } = useTranslation('chat')
   const summaryId = useId()
-  const groups = useMemo(() => groupSubagentsByState(blocks), [blocks])
-  if (blocks.length === 0) return null
+  if (!total) return null
 
   return (
     <section data-testid="environment-subagents-section">
@@ -51,7 +58,7 @@ export function SubagentEnvironmentSummary({ blocks, onOpen }: SubagentEnvironme
         type="button"
         data-testid="open-subagents-panel-button"
         className="flex min-h-9 w-full items-center gap-2 rounded-md text-left text-sm text-text-secondary hover:bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2"
-        aria-label={t('subagent.open_panel', { count: blocks.length })}
+        aria-label={t('subagent.open_panel', { count: total })}
         aria-describedby={summaryId}
         onClick={onOpen}
       >
@@ -59,12 +66,12 @@ export function SubagentEnvironmentSummary({ blocks, onOpen }: SubagentEnvironme
           <Bot className="h-4 w-4" aria-hidden="true" />
         </span>
         <span id={summaryId} className="flex min-w-0 flex-1 flex-wrap gap-x-3 py-1">
-          {groups
-            .filter(([, members]) => members.length)
-            .map(([state, members]) => (
+          {Object.entries(counts)
+            .filter(([, count]) => count)
+            .map(([state, count]) => (
               <span key={state}>
                 {t('subagent.summary_count', {
-                  count: members.length,
+                  count,
                   status: t(`subagent.status_${state}`),
                 })}
               </span>
@@ -77,7 +84,7 @@ export function SubagentEnvironmentSummary({ blocks, onOpen }: SubagentEnvironme
 }
 
 export const SubagentOverviewPanel = memo(function SubagentOverviewPanel({
-  blocks,
+  turns,
   focusRequest,
   onSelect,
 }: SubagentOverviewPanelProps) {
@@ -89,14 +96,17 @@ export const SubagentOverviewPanel = memo(function SubagentOverviewPanel({
       data-testid="subagent-overview-panel"
     >
       <div className="mx-auto w-full max-w-lg">
-        {blocks.length ? (
+        {turns.length ? (
           <DesktopConversationTranslation>
-            <SubagentActivityGroup
-              focusRequest={focusRequest}
-              blocks={blocks}
-              onOpenSubagent={onSelect}
-              variant="overview"
-            />
+            {turns.map((turn, index) => (
+              <SubagentTurnGraph
+                key={turn.id}
+                turn={turn}
+                latest={index === 0}
+                focusRequest={focusRequest?.turnId === turn.id ? focusRequest : undefined}
+                onOpenSubagent={onSelect}
+              />
+            ))}
           </DesktopConversationTranslation>
         ) : (
           <div className="text-center text-sm text-text-muted">{t('subagent.no_active')}</div>
@@ -153,7 +163,7 @@ export function SubagentConversationPanel({
           variant="unstyled"
           type="button"
           className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2"
-          aria-label={t('subagent.back_to_list')}
+          aria-label={t('subagent.back_to_graph')}
           onClick={onBack}
           data-testid="subagent-conversation-back"
         >

@@ -26,10 +26,15 @@ import { localRuntimeAttachments, remoteAttachmentIds } from '@/lib/runtime-atta
 import { appendConversationMentionContext } from '@/lib/conversation-mentions'
 import { appendAssistantExecutionMentionContext } from '@/lib/assistant-execution-mention-context'
 import { formatOperationError } from '@/lib/operation-error'
-import { persistAttachmentReferences } from '@/lib/attachments'
+import { isImageAttachment, persistAttachmentReferences } from '@/lib/attachments'
 import { runtimeGoalCreateInput } from '@/lib/runtime-goal'
 import { createRuntimeUserMessage } from '@/features/workbench/runtimeUserMessage'
-import type { ProjectWithTasks, RuntimeSendRequest, RuntimeTaskAddress } from '@/types/api'
+import type {
+  Attachment,
+  ProjectWithTasks,
+  RuntimeSendRequest,
+  RuntimeTaskAddress,
+} from '@/types/api'
 import type { RuntimePaneQueuedMessage } from '@/types/workbench'
 import type { Dispatch, SetStateAction } from 'react'
 import type { TFunction } from 'i18next'
@@ -107,6 +112,21 @@ interface TemporaryChatSendContext extends Pick<
   onComposerMessageAdmitted?(id: string): void
 }
 
+const draftsWithImages = new WeakMap<readonly Attachment[], boolean>()
+
+export function temporaryChatRequiresText(
+  goalDraftActive: boolean,
+  attachments: readonly Attachment[]
+) {
+  if (goalDraftActive || !attachments.length) return true
+  let hasImage = draftsWithImages.get(attachments)
+  if (hasImage === undefined) {
+    hasImage = attachments.some(isImageAttachment)
+    draftsWithImages.set(attachments, hasImage)
+  }
+  return !hasImage
+}
+
 export async function sendTemporaryChatMessage(
   context: TemporaryChatSendContext,
   valueOverride?: string,
@@ -173,11 +193,13 @@ export async function sendTemporaryChatMessage(
   if (!active || readOnly || !sessionCommands.isCurrent()) return false
   const draftValue = valueOverride ?? input
   const draftText = draftValue.trim()
-  const standalone = options.standaloneAttachments !== undefined
+  const { standaloneAttachments } = options
+  const standalone = standaloneAttachments !== undefined
   if (
     !draftText &&
-    !options.standaloneAttachments?.length &&
-    (goalDraftActive || !hasImageMarkupComments(sideChatProjectChat.attachments))
+    (standalone
+      ? !standaloneAttachments.length
+      : temporaryChatRequiresText(goalDraftActive, sideChatProjectChat.attachments))
   )
     return false
   if (historySource && !scopedHistory.available) return false
@@ -193,9 +215,9 @@ export async function sendTemporaryChatMessage(
   if (!standalone && !transactionalDraft) setInput('')
   if (!standalone) setTrialGuide(null)
 
-  const currentAttachments = options.standaloneAttachments
+  const currentAttachments = standaloneAttachments
     ? includeDraftAttachmentGroup({
-        submittedAttachments: options.standaloneAttachments,
+        submittedAttachments: standaloneAttachments,
         draftAttachments: sideChatProjectChat.attachments,
         sourceAttachmentId: options.draftAttachmentSourceId,
       })

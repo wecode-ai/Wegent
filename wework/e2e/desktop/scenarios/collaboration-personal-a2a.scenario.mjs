@@ -8,11 +8,12 @@ import {
   responseCompleted,
   responseCreated,
 } from '../modules/response-protocol.mjs'
-import { waitForValue, withTimeout } from '../modules/wait.mjs'
+import { client, endpoint, waitForReceipt } from '../modules/a2a-client.mjs'
+import { withTimeout } from '../modules/wait.mjs'
 import { createDesktopScenario as createIssues } from './collaboration-personal-issues.scenario.mjs'
 
 const agents = '/api/v1/collaboration-agents'
-const endpoint = agents + '/a2a'
+
 const modelPath = '/a2a-model/responses'
 
 // Only the model is scripted. Each peer must receive just its own exchange.
@@ -97,32 +98,6 @@ async function registerModel(control, cloud, timeoutMs) {
   )
 }
 
-function client(cloud) {
-  const request = async (path, method = 'GET', data, expected = 200) => {
-    const response = await fetch(cloud.backendUrl + path, {
-      method,
-      headers: {
-        Authorization: 'Bearer ' + cloud.authToken,
-        'Content-Type': 'application/json',
-        'A2A-Version': '1.0',
-      },
-      body: JSON.stringify(data),
-      signal: AbortSignal.timeout(5000),
-    })
-    assert.equal(response.status, expected, method + ' ' + path)
-    return response.json()
-  }
-  const rpc = async (method, params, expected = 200) => {
-    const id = randomUUID()
-    const result = await request(endpoint, 'POST', { jsonrpc: '2.0', id, method, params }, expected)
-    if (expected !== 200) return
-    assert.equal(result.id, id)
-    assert.equal(result.jsonrpc, '2.0')
-    return result.result.task
-  }
-  return { request, rpc }
-}
-
 async function publishAgent(request, name, description) {
   const bot = await request(
     '/api/bots',
@@ -160,23 +135,6 @@ async function publishAgent(request, name, description) {
     name,
     disable: () => request(path, 'PATCH', { instance_id: instance.instance_id, enabled: false }),
   }
-}
-
-function waitForReceipt(rpc, accepted, round) {
-  const pending = task => ['TASK_STATE_WORKING', 'TASK_STATE_SUBMITTED'].includes(task.status.state)
-  // SendMessage already reports the first pending state. Poll on the next
-  // interval, still requiring a terminal GetTask response on every round.
-  let useInitial = pending(accepted)
-  return waitForValue(
-    () => {
-      if (!useInitial) return rpc('GetTask', { id: accepted.id })
-      useInitial = false
-      return accepted
-    },
-    task => !pending(task),
-    'A2A review round ' + round + ' must deliver a terminal receipt',
-    10000
-  )
 }
 
 async function verifyReview(rpc, route, lead, names, useModel) {

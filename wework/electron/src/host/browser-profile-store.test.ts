@@ -1933,7 +1933,11 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
   } | null = null
   const redirectedPage = new FakeWebContents()
   const manager = new EmbeddedBrowserManager(directory, event => {
-    if (event.type === 'open-request' && event.payload.baseLabel === 'pane-alias') {
+    if (
+      event.type === 'open-request' &&
+      event.payload.surfaceId === 'alias-workbench' &&
+      event.payload.baseLabel === 'pane-alias'
+    ) {
       manager.attach('pane-alias:2', redirectedPage as unknown as WebContents)
       void manager.open({
         label: 'pane-alias:2',
@@ -2043,6 +2047,12 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
     expect(committed).toBe(true)
 
     // 3. Opening an unopened pane whose resolvedLabel differs from label must still enforce post-redirect canReadSite.
+    manager.openTargets.update('main', 'alias', {
+      surfaceId: 'alias-workbench',
+      baseLabel: 'pane-alias',
+      active: true,
+      visible: true,
+    })
     redirectedPage.commitUrl('https://allowed.example.test/start')
     redirectedPage.isLoadingMainFrame.mockReturnValue(false)
     redirectedPage.loadURL.mockImplementation(async () => {

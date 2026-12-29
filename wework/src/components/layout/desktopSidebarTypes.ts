@@ -55,7 +55,6 @@ export interface DesktopSidebarProps {
   standaloneWorkspacePath?: string | null
   unreadRuntimeTaskKeys?: ReadonlySet<string>
   unreadKeySource?: RuntimeTaskUnreadKeySource
-  standInUnreadCount?: number
   preferredDeviceId?: string | null
   activeItem?: 'chat' | 'plugins' | 'sites' | 'cloud-work' | 'automation' | 'stand-in'
   taskView?: 'workbench' | 'default-work-items'
@@ -74,7 +73,7 @@ export interface DesktopSidebarProps {
   onToggleSidebar?: () => void
   onNewChat: () => void
   onOpenStandIn?: MouseEventHandler<HTMLButtonElement>
-  onStartStandaloneChat: () => void
+  onStartStandaloneChat: (deviceId?: string) => void
   onOpenLocalHarnessSession?: (sessionId: string) => void
   onCloseLocalHarnessSession?: (sessionId: string) => void | Promise<void>
   onOpenSearch?: () => void

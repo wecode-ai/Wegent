@@ -2335,7 +2335,10 @@ fn mcp_tool_call_request_user_input_can_be_auto_approved() {
     });
 
     assert!(is_mcp_tool_call_approval_request(&message));
-    assert!(!prepare_runtime_notification(&mut message, true, false));
+    assert!(!prepare_codex_runtime_notification(
+        &ExecutionRequest::default(),
+        &mut message
+    ));
     assert_eq!(
         mcp_tool_call_request_user_input_response(message_params(&message)),
         Some(json!({
@@ -3036,13 +3039,13 @@ fn fork_launch_config_owns_its_route_with_or_without_a_running_source() {
         }),
         ..ExecutionRequest::default()
     };
-    let cold_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread")
+    let cold_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread", None)
         .expect("fork must not require an in-memory source route");
     let source = build_codex_launch_config(&request).expect("source route should register");
     bind_local_proxy_thread(&source, "fork-router-source-thread")
         .expect("source thread should bind");
     request.model_config["model_id"] = json!("selected-model");
-    let warm_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread")
+    let warm_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread", None)
         .expect("fork must accept the current model independently of the source route");
     let token = |config: &CodexLaunchConfig| {
         config
@@ -4218,7 +4221,7 @@ fn fork_launch_config_recreates_missing_local_model_route_for_restored_thread() 
         ..ExecutionRequest::default()
     };
 
-    let launch_config = build_codex_launch_config_for_fork(&request, "restored-thread")
+    let launch_config = build_codex_launch_config_for_fork(&request, "restored-thread", None)
         .expect("restored thread should recreate a missing local route");
 
     assert_eq!(
@@ -4900,7 +4903,11 @@ fn codex_launch_config_uses_persistent_browser_mcp_endpoint() {
         restricted
             .extra
             .insert("runtime_permission_profile".into(), json!(profile));
-        let (restricted_overrides, _) = cdp_browser_mcp_config_overrides(&restricted).unwrap();
+        let (restricted_overrides, _) = cdp_browser_mcp_config_overrides(
+            &restricted,
+            CodexApprovalPolicy::resolve(&restricted),
+        )
+        .unwrap();
         assert!(restricted_overrides.contains(
             &"mcp_servers.wework_browser.default_tools_approval_mode=\"writes\"".to_owned()
         ));
@@ -4923,7 +4930,11 @@ fn codex_launch_config_uses_persistent_browser_mcp_endpoint() {
         restricted
             .extra
             .insert("runtime_permission_profile".into(), json!(profile));
-        let (restricted_overrides, _) = cdp_browser_mcp_config_overrides(&restricted).unwrap();
+        let (restricted_overrides, _) = cdp_browser_mcp_config_overrides(
+            &restricted,
+            CodexApprovalPolicy::resolve(&restricted),
+        )
+        .unwrap();
         assert!(restricted_overrides.contains(
             &"mcp_servers.wework_browser.default_tools_approval_mode=\"writes\"".to_owned()
         ));
@@ -5030,6 +5041,7 @@ fn manual_assistant_review_keeps_project_space_approval_exempt() {
     let mut launch = CodexLaunchConfig::default();
     configure_managed_mcp_server(
         &request,
+        CodexApprovalPolicy::resolve(&request),
         crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME,
         crate::task_runtime::mcp::SpaceMcpClientConfig {
             url: "http://127.0.0.1/mcp".into(),
@@ -5064,6 +5076,7 @@ fn control_mcp_deadline_overrides_the_default_for_start_resume_and_fork() {
                 headers: BTreeMap::new(),
                 auto_approve: true,
             },
+            CodexApprovalPolicy::resolve(&request),
             &mut launch.config_overrides,
         );
     }
@@ -5094,6 +5107,7 @@ fn invalid_control_context_preserves_independent_managed_mcps() {
     ] {
         configure_managed_mcp_server(
             &request,
+            CodexApprovalPolicy::resolve(&request),
             name,
             crate::task_runtime::mcp::SpaceMcpClientConfig {
                 url: "http://127.0.0.1/space/mcp".into(),
@@ -5951,7 +5965,19 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
         turn_start_params("thread", &owner_request, &launch, Vec::new())["approvalsReviewer"],
         "auto_review"
     );
-    assert!(!codex_mcp_tool_approval(&owner_request).auto_approve());
+    let mut approval = json!({"method":"mcpServer/elicitation/request","params":{
+        "mode":"form", "serverName":"user_tool","requestedSchema":{"properties":{}},
+        "_meta":{"codex_approval_kind":"mcp_tool_call"}
+    }});
+    assert!(!prepare_codex_runtime_notification(
+        &owner_request,
+        &mut approval
+    ));
+    approval["params"]["serverName"] = json!("wework_stand_in");
+    assert!(prepare_codex_runtime_notification(
+        &owner_request,
+        &mut approval
+    ));
     let mut explicit_request = owner_request.clone();
     explicit_request.extra.insert(
         "runtime_permission_profile".into(),
@@ -5964,6 +5990,20 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
     assert!(launch.config_overrides.contains(
         &"mcp_servers.wework_stand_in.tools.schedule_task.approval_mode=\"writes\"".into()
     ));
+    let mut manual = owner_request.clone();
+    manual.stand_in_task_permissions = Some(crate::protocol::StandInTaskPermissions {
+        permission_mode: crate::protocol::StandInPermissionMode::WorkspaceWrite,
+        command_approval: Some(crate::protocol::StandInCommandApproval::Manual),
+    });
+    let manual_launch = build_codex_launch_config(&manual).unwrap();
+    let start = thread_start_params(&manual, &manual_launch);
+    assert_eq!(start["approvalsReviewer"], "user");
+    let managed = &start["config"]["mcp_servers"]["wework_stand_in"];
+    assert_eq!(managed["default_tools_approval_mode"], "approve");
+    assert_eq!(managed["tools"]["schedule_task"]["approval_mode"], "writes");
+    assert_eq!(managed["tools"]["reply"]["approval_mode"], "prompt");
+    approval["params"]["serverName"] = json!("user_tool");
+    assert!(prepare_codex_runtime_notification(&manual, &mut approval));
     for params in [
         thread_start_params(&request, &launch),
         thread_resume_params("thread", &request, &launch),

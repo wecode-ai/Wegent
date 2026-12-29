@@ -1,14 +1,12 @@
 // @vitest-environment jsdom
 
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupTestRoot } from "../test/setupTestRoot";
+import { describe, expect, it, vi } from "vitest";
 import { createCollaborationTranslator } from "../i18n";
 import { ModelPowerSlider } from "./ModelPowerSlider";
 import type { UnifiedModel } from "@wegent/chat-core/models";
 
-let container: HTMLDivElement;
-let root: Root;
 
 const translate = createCollaborationTranslator("zh-CN");
 const currentModel: UnifiedModel = {
@@ -34,24 +32,14 @@ const nextModel: UnifiedModel = {
   },
 };
 
-beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
-});
-
-afterEach(() => {
-  act(() => root.unmount());
-  container.remove();
-});
+const view = setupTestRoot();
 
 describe("ModelPowerSlider", () => {
   it("prefers an exact effort step and clears its override when choosing the same model without an effort", () => {
     const onSelectModelAndOptions = vi.fn();
     const onSelectModelOption = vi.fn();
     act(() =>
-      root.render(
+      view.root.render(
         <ModelPowerSlider
           translate={translate}
           powerSettings={[
@@ -70,13 +58,13 @@ describe("ModelPowerSlider", () => {
         />,
       ),
     );
-    const step = container.querySelector<HTMLElement>(
+    const step = view.container.querySelector<HTMLElement>(
       '[data-testid="model-power-setting-current"]',
     )!;
-    const exactStep = container.querySelector<HTMLElement>(
+    const exactStep = view.container.querySelector<HTMLElement>(
       '[data-testid="model-power-setting-current-high"]',
     )!;
-    const track = container.querySelector<HTMLElement>(
+    const track = view.container.querySelector<HTMLElement>(
       '[data-testid="model-control-reasoning-track"]',
     )!;
     expect(track.getAttribute("aria-valuetext")).toBe(
@@ -99,7 +87,7 @@ describe("ModelPowerSlider", () => {
     const onSelectModelAndOptions = vi.fn();
     const onSelectModelOption = vi.fn();
     act(() =>
-      root.render(
+      view.root.render(
         <ModelPowerSlider
           translate={translate}
           powerSettings={[
@@ -118,7 +106,7 @@ describe("ModelPowerSlider", () => {
         />,
       ),
     );
-    const step = container.querySelector<HTMLElement>(
+    const step = view.container.querySelector<HTMLElement>(
       '[data-testid="model-power-setting-model-only"]',
     );
     expect(step?.getAttribute("aria-label")).toBe("Model only");
@@ -134,7 +122,7 @@ describe("ModelPowerSlider", () => {
     const onSelectModelOption = vi.fn();
 
     act(() =>
-      root.render(
+      view.root.render(
         <ModelPowerSlider
           translate={translate}
           powerSettings={[

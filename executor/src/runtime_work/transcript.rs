@@ -576,16 +576,21 @@ impl<'a> TurnTranscriptProjector<'a> {
             return false;
         };
         render_payload["interactionScope"] = json!(self.turn_id);
-        self.assistant.blocks.push(json!({
+        let timestamp = item_timestamp(item);
+        let mut block = json!({
             "id": format!("request-user-input-{item_id}"),
             "subtaskId": self.subtask_id,
             "type": "tool",
             "tool_use_id": item_id,
             "tool_name": "request_user_input",
             "status": "pending",
-            "timestamp": item_timestamp(item).unwrap_or(self.created_at),
+            "timestamp": timestamp.unwrap_or(self.created_at),
             "render_payload": render_payload,
-        }));
+        });
+        if timestamp.is_none() {
+            tool_projection::restore_question_time(&mut block, item);
+        }
+        self.assistant.blocks.push(block);
         true
     }
 

@@ -20,7 +20,12 @@ import {
   selectCollaborationDomain,
   waitForWorkbenchDebugState,
 } from '../modules/workspace-flows.mjs'
-import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
+import { ACTIVE_WORKSPACE, selectDesktopView } from '../modules/workbench-navigation.mjs'
+import {
+  createSingleRootLocalProject,
+  DEFAULT_STEP_TIMEOUT_MS,
+  selectE2EModel,
+} from '../modules/shared.mjs'
 import {
   assistantMessage,
   createSse,
@@ -239,7 +244,7 @@ export function createDesktopScenario({
     await assertChild(null)
   }
   async function runLocalTask(control) {
-    await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+    await selectDesktopView(control, 'task', DEFAULT_STEP_TIMEOUT_MS)
     if (!localProjectCreated) {
       await createSingleRootLocalProject(control, workspacePath, 'duplicate-app-local-task')
       localProjectCreated = true
@@ -301,15 +306,12 @@ export function createDesktopScenario({
       control,
       'The workbench did not reload after enabling experimental features'
     )
-    await control.command('waitFor', '[data-testid="workspace-tab-strip"]', {
+    // The control bridge reconnects before the renderer has mounted navigation.
+    await control.command('waitFor', `${ACTIVE_WORKSPACE} [data-testid="desktop-views"]`, {
       visible: true,
       timeoutMs: workbenchReadyTimeoutMs,
     })
-    await control.command('waitFor', '[data-testid="workspace-tab-select-fixed-board"]', {
-      visible: true,
-      timeoutMs: workbenchReadyTimeoutMs,
-    })
-    await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+    await selectDesktopView(control, 'board', DEFAULT_STEP_TIMEOUT_MS)
     await selectCollaborationDomain(control, CONTENT, 'cloud')
     await control.command(
       'waitFor',

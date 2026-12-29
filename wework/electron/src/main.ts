@@ -1129,6 +1129,7 @@ function embeddedBrowserRoutePartition(partition: string | null): string | null 
 function registerDshWindowLabel(contents: WebContents, label: string): void {
   dshWindowLabels.set(contents.id, label)
   const clearWindowBrowserState = () => {
+    embeddedBrowser?.openTargets.clearWindow(label)
     embeddedBrowser?.clearViewportObserversForWindow(label)
     embeddedBrowser?.clearRightPanelShortcutForWindow(label)
   }
@@ -1415,7 +1416,7 @@ async function openWorkspaceWindow(input: {
     throw new Error('Workspace window route must belong to the Core DSH runtime')
   }
   const workspaceWindow = new BrowserWindow({
-    ...desktopWindowFrameOptions(),
+    ...desktopWindowFrameOptions(38),
     width: 1280,
     height: 800,
     title: input.title,
@@ -1821,8 +1822,9 @@ async function createWindow(
     pluginDevelopmentInstance && developmentTitle
       ? `Wework Plugin Development — ${developmentTitle}`
       : (developmentDockIdentity?.displayName ?? 'Wework')
+  const frameOptions = desktopWindowFrameOptions(48)
   mainWindow = new BrowserWindow({
-    ...desktopWindowFrameOptions(),
+    ...frameOptions,
     ...desktopE2EWindowOptions(process.env, process.platform),
     ...startupLayout.bounds,
     title: windowTitle,
@@ -1840,7 +1842,7 @@ async function createWindow(
   installE2ERendererCpuProfiling(mainWindow.webContents)
   observeWorkbenchWindowActivity(mainWindow)
   startupSplashWindow = new BrowserWindow({
-    ...desktopWindowFrameOptions(),
+    ...frameOptions,
     ...startupLayout.bounds,
     title: windowTitle,
     backgroundColor: startupTheme === 'dark' ? '#05070d' : '#fafafa',
@@ -2556,6 +2558,32 @@ function installIpc(): void {
       })
       throw error
     }
+  })
+  ipcMain.on('window:browser-open-target', (event, id, target) => {
+    const label = dshWindowLabels.get(event.sender.id)
+    if (
+      !label ||
+      event.senderFrame !== event.sender.mainFrame ||
+      !desktopRuntime ||
+      typeof id !== 'string' ||
+      !id ||
+      (target !== null &&
+        (typeof target?.surfaceId !== 'string' ||
+          !target.surfaceId ||
+          typeof target.baseLabel !== 'string' ||
+          !target.baseLabel.startsWith('workspace-browser-') ||
+          typeof target.active !== 'boolean' ||
+          typeof target.visible !== 'boolean'))
+    )
+      return
+    try {
+      if (new URL(event.senderFrame.url).origin !== new URL(desktopRuntime.coreDshOrigin()).origin)
+        return
+    } catch {
+      // The runtime can already be stopped while its renderer is releasing panes.
+      return
+    }
+    embeddedBrowser?.openTargets.update(label, id, target)
   })
   ipcMain.handle('window:get-workbench-activity', event => {
     if (!dshWindowLabels.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame)
@@ -4597,7 +4625,11 @@ app.on('window-all-closed', () => {
 })
 
 app.on('browser-window-focus', (_event, window) => {
-  if (window === mainWindow || [...workspaceWindows.values()].includes(window)) {
+  const label = dshWindowLabels.get(window.webContents.id)
+  const workbench = window === mainWindow || (label && workspaceWindows.get(label) === window)
+  if (embeddedBrowser && label && (workbench || window === popoutWindow))
+    embeddedBrowser.openTargets.focusedWindow = label
+  if (workbench) {
     lastFocusedWorkbenchWindow = window
     syncApplicationMenuCapabilities()
   }

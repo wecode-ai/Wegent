@@ -179,7 +179,7 @@ pub(crate) async fn delete(mysql: &impl Mysql, id: i64) -> Result<(), FastApiErr
             // Restrict all registration epochs to this app's indexed name range
             // and verify the persisted owner before deleting.
             tx.execute(
-                "DELETE kinds FROM kinds FORCE INDEX (idx_kinds_name_kind_ns_active) \
+                "DELETE kinds FROM kinds \
              WHERE name LIKE ? AND kind = 'ConnectorOAuthRegistration' AND namespace = 'system' \
              AND user_id = 0 AND JSON_EXTRACT(json, '$.spec.appId') = CAST(? AS JSON)",
                 (format!("dcr:{id}:%"), id),

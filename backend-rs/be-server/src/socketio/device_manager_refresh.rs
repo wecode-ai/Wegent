@@ -2,6 +2,7 @@
 
 //! Refresh credentials only through the original registered device connection.
 //! The assignment-status publication must already have bound the resumed activity.
+mod event;
 use super::{
     device_pull::{PullCommand, pull_command},
     device_pull_claim::{ClaimPreparation, QUEUE_EXECUTION_COLUMNS, resolve_claim_runner_on},
@@ -25,12 +26,17 @@ use wegent_project_coordination::{
     project_store as store,
 };
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Round {
     project_id: String,
     loop_item_id: String,
     dispatch_id: String,
+    #[serde(default)]
     round_id: String,
+    #[serde(default)]
+    event_turn: Option<String>,
+    #[serde(default)]
+    arm_comment: bool,
     runtime_task_id: String,
     dispatch_task_id: String,
 }
@@ -80,6 +86,7 @@ impl Round {
 }
 
 struct Grant {
+    runner: i64,
     row: Execution,
     batch: i64,
     reply: bool,
@@ -148,6 +155,8 @@ async fn grant(
                 return Ok(None);
             };
             if issue.cloud_project_id != r.project_id
+                || (r.event_turn.is_some()
+                    && matches!(issue.status.as_str(), "completed" | "cancelled"))
                 || current_dispatch_id(&issue.metadata.0).as_ref() != Some(&r.dispatch_id)
             {
                 return Ok(None);
@@ -172,12 +181,21 @@ async fn grant(
             else {
                 return Ok(None);
             };
+            if r.arm_comment && (reply.is_none() || batch != 0) {
+                return Ok(None);
+            }
             let dispatch_version = dispatch.version;
             let row = if let Some(reply_id) = reply {
                 let Some(row) = execution(tx, reply_id, cmd, r, lookup, &issue).await? else {
                     return Ok(None);
                 };
                 let origin = row.context();
+                if r.event_turn.is_some() && (batch != 0
+                    || origin["comment_user_id"] != row.assigner_user_id
+                    || origin["comment_continue_task_id"] != r.runtime_task_id
+                    || (r.arm_comment && !matches!(row.status.as_str(), "claimed" | "running"))) {
+                    return Ok(None);
+                }
                 if row.agent_id != dispatch.agent_id
                     || origin["collaboration_dispatch_execution_id"] != id
                     || origin["dispatch_id"] != r.dispatch_id
@@ -207,7 +225,13 @@ async fn grant(
             {
                 return Ok(None);
             }
+            if r.arm_comment {
+                tx.execute("UPDATE project_chat_messages SET metadata=JSON_SET(metadata,'$.comment_wait.armed',CAST('true' AS JSON))
+                    WHERE message_id=? AND message_type='coordination' AND status='active'",
+                    (coordination_key("issue_coordination", &[&r.project_id,&r.loop_item_id,&r.dispatch_id]),)).await?;
+            }
             Ok(Some(Grant {
+                runner: runner.id,
                 row,
                 batch,
                 reply: reply.is_some(),
@@ -228,7 +252,7 @@ async fn registered(
     let project = r.project_id.as_str();
     let issue = r.loop_item_id.as_str();
     let root_id = coordination_key("issue_coordination", &[project, issue, &r.dispatch_id]);
-    let resume = manager_resume_id(&r.dispatch_id, &r.round_id);
+
     let root: Option<(Json<Value>,)> = tx.fetch_optional(
         format!("SELECT metadata FROM project_chat_messages WHERE message_id=? AND message_type='coordination' AND status='active' AND {} FOR UPDATE",store::LIVE),
         (root_id,),
@@ -236,6 +260,28 @@ async fn registered(
     let Some((Json(root),)) = root else {
         return Ok(None);
     };
+    if root["project_id"] != project
+        || root["issue_id"] != issue
+        || !group.is_object()
+        || !wegent_project_coordination::project_execution::dispatch::matches_group(
+            group,
+            &root["group"],
+        )
+    {
+        return Ok(None);
+    }
+    if let Some(turn) = r.event_turn.as_deref() {
+        if let Some(id) = event::comment(r, &root, turn) {
+            return Ok(Some((0, Some(id))));
+        }
+        let wait = &root["comment_wait"];
+        if r.arm_comment || (wait["armed"] == true && wait["batch"] == root["last_batch"]) {
+            return Ok(None);
+        }
+    }
+    if r.event_turn.is_some() && root["last_batch"].is_null() {
+        return Ok(event::initial(r, &root).then_some((0, None)));
+    }
     let Some(mid) = root["last_batch"].as_str() else {
         return Ok(None);
     };
@@ -249,6 +295,24 @@ async fn registered(
             (mid, project, issue, agent),
         )
         .await?;
+    let Some((id, Json(batch))) = batch else {
+        return Ok(None);
+    };
+    let mut scoped;
+    let r = if let Some(turn) = &r.event_turn {
+        let Some(round) = batch["coordination_round_id"].as_str() else {
+            return Ok(None);
+        };
+        if !event::current(r, &root, turn, round) {
+            return Ok(None);
+        }
+        scoped = r.clone();
+        scoped.round_id = round.to_owned();
+        &scoped
+    } else {
+        r
+    };
+    let resume = manager_resume_id(&r.dispatch_id, &r.round_id);
     let activity: Option<(i64, Json<Value>)> = tx
         .fetch_optional(
             format!(
@@ -257,18 +321,10 @@ async fn registered(
             (resume, project, issue, agent, r.runtime_task_id.as_str()),
         )
         .await?;
-    let (Some((id, Json(batch))), Some((_, Json(activity)))) = (batch, activity) else {
+    let Some((_, Json(activity))) = activity else {
         return Ok(None);
     };
-    if root["project_id"] != project
-        || root["issue_id"] != issue
-        || !group.is_object()
-        || !wegent_project_coordination::project_execution::dispatch::matches_group(
-            group,
-            &root["group"],
-        )
-        || !r.current(&root, &batch, &activity)
-    {
+    if !r.current(&root, &batch, &activity) {
         return Ok(None);
     }
     let finished = manager_round_finished(
@@ -282,7 +338,7 @@ async fn registered(
     Ok(finished.then_some((id, batch["manager_reply_execution_id"].as_i64())))
 }
 
-async fn online(
+pub(super) async fn online(
     optional_redis: Option<&RedisService>,
     cmd: &PullCommand<'_>,
     socket: &str,
@@ -313,13 +369,16 @@ pub(super) async fn refresh(
     data: &Value,
 ) -> Value {
     let denied = json!({"success":false,"code":"permission_denied"});
-    let Ok(cmd) = pull_command(session, data) else {
+    let Ok(mut cmd) = pull_command(session, data) else {
         return denied;
     };
     let Ok(r) = serde_json::from_value::<Round>(data["params"].clone()) else {
         return denied;
     };
-    if data["device_id"] != cmd.runtime_device_id {
+    if r.event_turn.is_some() != r.round_id.is_empty()
+        || (r.arm_comment && r.event_turn.is_none())
+        || data["device_id"] != cmd.runtime_device_id
+    {
         return denied;
     }
     if let Err(error) = online(lookup.redis, &cmd, socket).await {
@@ -330,9 +389,21 @@ pub(super) async fn refresh(
         Ok(None) => return denied,
         Err(_) => return json!({"success":false,"code":"profiles_unavailable"}),
     };
+    if r.arm_comment {
+        return json!({"armed":true});
+    }
+    if r.event_turn.is_some() {
+        return event::callback(lookup, auth_config, &cmd, socket, &first).await;
+    }
+    cmd.device_model_auth = data["params"]["device_model_auth"] == true;
+    cmd.resume_activity = Some(wegent_identity::runtime_model_auth::ManagerActivity {
+        message: manager_resume_id(&r.dispatch_id, &r.round_id),
+        task: r.runtime_task_id.clone(),
+    });
     let mut prepared =
         ClaimPreparation::profile_template(first.row.runtime_task_id.clone(), first.row.id);
     prepared.intent = first.row.intent();
+    prepared.runner = Some(first.runner);
     // Compile outside the Issue lock, then fence the response against a concurrent reassignment.
     let Ok(payload) = compile_request(
         lookup,
@@ -351,7 +422,8 @@ pub(super) async fn refresh(
         Ok(None) => return denied,
         Err(_) => return json!({"success":false,"code":"profiles_unavailable"}),
     };
-    if first.row.id != last.row.id
+    if first.runner != last.runner
+        || first.row.id != last.row.id
         || first.batch != last.batch
         || first.dispatch_version != last.dispatch_version
         || first.row.version != last.row.version
@@ -435,6 +507,8 @@ mod tests {
             project_id: "7".into(),
             loop_item_id: "P-1".into(),
             dispatch_id: "dispatch".into(),
+            event_turn: None,
+            arm_comment: false,
             round_id: "1".into(),
             runtime_task_id: "codex-queue-10-manager-initial".into(),
             dispatch_task_id: "codex-queue-10".into(),

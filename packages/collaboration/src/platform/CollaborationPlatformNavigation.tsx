@@ -45,6 +45,23 @@ function projectPinKey(project: CollaborationProject) {
   return `${project.project_store}:${project.id}`
 }
 
+function DefaultSidebarList({
+  primary,
+  children,
+}: {
+  primary: React.ReactNode
+  children: React.ReactNode
+}) {
+  return (
+    <>
+      {primary}
+      <div className="collaboration-projects-scroll" data-testid="collaboration-projects-scroll">
+        {children}
+      </div>
+    </>
+  )
+}
+
 export const CollaborationPlatformNavigation = memo(function CollaborationPlatformNavigation({
   domain,
   locale,
@@ -195,6 +212,7 @@ export const CollaborationPlatformNavigation = memo(function CollaborationPlatfo
   const [workspacesExpanded, setWorkspacesExpanded] = useState(true)
   const [retryingNavigation, setRetryingNavigation] = useState(false)
   const fullSidebar = host.capabilities.sidebarPresentation !== 'context'
+  const SidebarList = host.SidebarList ?? DefaultSidebarList
   const projectSettings = Boolean(host.location.projectId && host.location.projectView === 'manage')
   // Expansion follows the selected workspace during render so it cannot land
   // after the user has already clicked the toggle that was just rendered.
@@ -473,8 +491,14 @@ export const CollaborationPlatformNavigation = memo(function CollaborationPlatfo
         className="collaboration-navigation-content"
         data-testid="collaboration-navigation-content"
       >
-        {fullSidebar ? (
-          <>
+        {fullSidebar &&
+          (host.SidebarHeader ? (
+            <host.SidebarHeader
+              actions={host.sidebarHeaderActions}
+              createIssue={navigationHost.createIndependentIssue}
+              createIssueLabel={messages.createIndependentIssue}
+            />
+          ) : (
             <div className="collaboration-platform-brand">
               <span>{messages.collaborationHome}</span>
               <div className="collaboration-platform-brand-actions">
@@ -489,16 +513,19 @@ export const CollaborationPlatformNavigation = memo(function CollaborationPlatfo
                 {host.sidebarHeaderActions}
               </div>
             </div>
-            <CollaborationPrimaryNavigation
-              domain={domain}
-              host={navigationHost}
-              messages={messages}
-              locale={locale}
-              homeLabel={workbench ? navigationMessages[locale].myWork : messages.personalHome}
-            />
-          </>
-        ) : null}
-        <div className="collaboration-projects-scroll" data-testid="collaboration-projects-scroll">
+          ))}
+        <SidebarList
+          primary={
+            fullSidebar && (
+              <CollaborationPrimaryNavigation
+                domain={domain}
+                host={navigationHost}
+                messages={messages}
+                homeLabel={workbench ? navigationMessages[locale].myWork : messages.personalHome}
+              />
+            )
+          }
+        >
           {!projectFirst ? (
             <div className="collaboration-workspace-section-heading">
               {fullSidebar ? (
@@ -596,7 +623,7 @@ export const CollaborationPlatformNavigation = memo(function CollaborationPlatfo
               {navigationWorkspaces.map(renderWorkspaceGroup)}
             </div>
           ) : null}
-        </div>
+        </SidebarList>
         {fullSidebar && !workbench ? (
           <CollaborationManagementNavigation
             includeAgents={!projectFirst}

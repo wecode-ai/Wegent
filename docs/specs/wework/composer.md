@@ -57,9 +57,28 @@ toolbar placement. Both hosts use the same autocomplete controller. Native
 extension services enter through explicit ports. Remaining host tool menus
 must connect those same capabilities without forking the body or its rules.
 Keyboard and toolbar submissions use the same eligibility checks and read
-the live editor value. Runtime side conversations require nonempty message
-text because their send API rejects attachment-only requests. Transfers must
-preserve edits made while resolving files and show failures in the composer.
+the live editor value. Side conversations accept an image without text on
+the first turn and on follow-ups. Goal drafts still require an objective.
+Transfers must preserve edits made while resolving files and show failures
+in the composer.
+
+```mermaid
+sequenceDiagram
+    participant Composer as Side chat composer
+    participant Chat as Temporary chat
+    participant Runtime as Owning executor
+    Composer->>Chat: Submit text or images from this draft
+    Chat->>Chat: Show the message or enqueue it before attachment preparation
+    opt Remote executor or enabled peer App
+        Chat->>Chat: Upload local files and retain their attachment IDs
+    end
+    alt First message
+        Chat->>Runtime: Create side task with source, attachments and required message field
+    else Follow-up
+        Chat->>Runtime: Send or guide with attachments (peer App HTTP sends require a message label when text is empty)
+    end
+    Runtime-->>Chat: Report acceptance, queue state or failure
+```
 
 ```mermaid
 flowchart LR

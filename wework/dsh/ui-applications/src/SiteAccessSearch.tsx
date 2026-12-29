@@ -128,7 +128,9 @@ export function SiteAccessSearch({
                   data-testid={
                     target.entityType === 'user'
                       ? 'site-access-member-select-' + target.displayName
-                      : 'site-access-search-department-' + target.entityId
+                      : target.entityType === 'namespace'
+                        ? 'site-access-search-department-' + target.entityId
+                        : 'site-access-search-' + target.entityType + '-' + target.entityId
                   }
                   className="flex min-h-11 min-w-0 items-center justify-between gap-3 rounded-md px-3 py-2 text-sm text-text-primary outline-none hover:bg-muted data-[highlighted]:bg-muted md:min-h-9"
                 >
@@ -140,9 +142,16 @@ export function SiteAccessSearch({
                       </span>
                     )}
                   </span>
-                  <span className="shrink-0 text-xs text-text-muted">
+                  <span
+                    className="max-w-48 shrink-0 truncate text-xs text-text-muted"
+                    title={
+                      t(
+                        target.entityType === 'user' ? 'access_member' : 'access_department_badge'
+                      ) + (target.entityType === 'user' ? '' : ' · #' + target.entityId)
+                    }
+                  >
                     {t(target.entityType === 'user' ? 'access_member' : 'access_department_badge')}
-                    {target.entityType === 'namespace' && ' · #' + target.entityId}
+                    {target.entityType !== 'user' && ' · #' + target.entityId}
                   </span>
                 </ComboboxItem>
               ))}

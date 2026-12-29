@@ -91,10 +91,10 @@ import { titleModelForGeneration } from '@/features/workbench/useWorkbenchRuntim
 import {
   isConversationPasteShortcut,
   findSelectedAssistantPlanContent,
-  collectSubagentConversations,
   createInitialBrowserWorkspaceState,
   isRightWorkspaceBrowserTab,
 } from './desktopWorkbenchMainHelpers'
+import { createSubagentCollector } from '@wegent/collaboration/conversation'
 import { getSubagentConversationId } from '@/components/chat/blocks/subagentPresentation'
 
 export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
@@ -320,12 +320,34 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     panelObservation.getSnapshot
   )
 
-  const { conversations: subagentConversations, byActivity } = useMemo(
-    () => collectSubagentConversations(paneContext.paneSession.messages),
-    [paneContext.paneSession.messages]
+  const paneVisible = paneContext.paneVisible && props.workbenchVisible
+  const showSubagentTurns =
+    paneVisible && panelSnapshot.rightPanelOpen && panelSnapshot.rightPanelView === 'subagents'
+  const loadedHistories = paneVisible ? panelSnapshot.subagentBranches : undefined
+  const [collectSubagentConversations] = useState(createSubagentCollector)
+  const navigation = showSubagentTurns ? paneContext.paneSession.turnNavigation : undefined
+  const subagentOverview = useMemo(
+    () =>
+      collectSubagentConversations(
+        paneContext.paneSession.messages,
+        showSubagentTurns,
+        navigation,
+        paneContext.paneKey,
+        loadedHistories,
+        panelSnapshot.selectedSubagentActivityId
+      ),
+    [
+      collectSubagentConversations,
+      paneContext.paneSession.messages,
+      showSubagentTurns,
+      navigation,
+      paneContext.paneKey,
+      loadedHistories,
+      panelSnapshot.selectedSubagentActivityId,
+    ]
   )
   const selectedSubagentBlock = panelSnapshot.selectedSubagentActivityId
-    ? byActivity.get(panelSnapshot.selectedSubagentActivityId)
+    ? subagentOverview.getActivity(panelSnapshot.selectedSubagentActivityId)
     : undefined
   const selectedSubagentTranscript = selectedSubagentBlock
     ? panelSnapshot.subagentTranscripts[getSubagentConversationId(selectedSubagentBlock)]
@@ -1325,7 +1347,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     setSelectedSubagentActivityId: panelState.setSelectedSubagentActivityId,
     setTemporaryChatAddresses: panelState.setTemporaryChatAddresses,
     setFileWorkspaceDirty: panelState.setFileWorkspaceDirty,
-    subagentConversations,
+    subagentOverview,
     selectedSubagentBlock,
     selectedSubagentTranscript,
     bottomPanelOpenByKey,

@@ -7,6 +7,8 @@ import {
   assertComposerPluginPickerEntry,
   inventory,
   materializedPlugin,
+  openComposerPluginPicker,
+  closeComposerPluginPicker,
   testId,
   until,
 } from './plugin-regression-fixture.mjs'
@@ -57,8 +59,7 @@ export function createPluginComposerRouteMessaging({ executorHome, executorLogPa
   async function openPicker(control) {
     await control.command('click', testId('new-chat-button'))
     await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
-    await control.command('click', testId('composer-plugin-picker-button'))
-    await control.command('waitFor', testId('composer-plugin-picker'))
+    await openComposerPluginPicker(control)
   }
 
   async function send(control, label, fixture, cloudPluginPath) {
@@ -94,8 +95,7 @@ export function createPluginComposerRouteMessaging({ executorHome, executorLogPa
     }
     await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
     if (fixture) {
-      await control.command('click', testId('composer-plugin-picker-button'))
-      await control.command('waitFor', testId('composer-plugin-picker'))
+      await openComposerPluginPicker(control)
       await control.command('fill', testId('composer-plugin-picker-search'), {
         value: fixture.slug,
       })
@@ -274,7 +274,7 @@ export function createPluginComposerRouteMessaging({ executorHome, executorLogPa
           'The fault did not interrupt a real successful backend response'
         )
         const reads = assertReadsTargetCurrentRuntime(transport, readOffset, routeId)
-        await control.command('click', testId('composer-plugin-picker-button'))
+        await closeComposerPluginPicker(control)
         await send(control, 'ORDINARY_MESSAGE_WITH_CATALOG_FAILURE')
         assert.equal(proxy.rule({ method: 'GET', path: '/api/plugins/installed' }), 'drop-response')
         evidence.push({
@@ -351,7 +351,7 @@ export function createPluginComposerRouteMessaging({ executorHome, executorLogPa
         appCatalogReads,
         officialCatalogReads,
       })
-      await control.command('click', testId('composer-plugin-picker-button'))
+      await closeComposerPluginPicker(control)
     },
     diagnostics: () => ({ activeMessage, evidence }),
   }

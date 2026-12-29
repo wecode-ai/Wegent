@@ -493,12 +493,23 @@ Open **Settings → Personal → Appearance**. Changes stay on this device. **Re
 | Light theme, Dark theme                  | Defaults to the original Wework palette, alongside all 29 names from the installed ChatGPT Desktop, including Tokyo Night: 30 names and 46 light/dark variants in total; system mode uses the corresponding choice |
 | Accent, Contrast                         | Choose a color or move the slider to adjust emphasis and contrast                                                                                                                                                  |
 | Restore theme accent                     | After customizing the accent, click Restore to use the current light/dark theme's accent again; fonts and background images remain unchanged                                                                       |
+| Subagent avatars                         | Choose **Robot**, **Yellow duck**, or an imported theme. The conversation summary, subagent graph, and detail panel update immediately. This device remembers your choice. Reset restores Yellow duck. |
 | Translucent sidebar                      | Toggle transparency; system and window background affect the result                                                                                                                                                |
 | Use different light and dark backgrounds | Enable to configure each mode separately; disable for a shared background                                                                                                                                          |
 | Background visibility, Background blur | After selecting an image, use the sliders to set visibility (0–100) and blur radius (0–20px); unavailable until an image is selected |
 | Background image                         | Select or remove an image on the relevant mode card; adjust visibility and blur and choose main, sidebar or top-bar regions                                                                                        |
 | UI font, UI font size                    | Enter the interface font and adjust its size                                                                                                                                                                       |
 | Code font, Code font size                | Set the font and size for code/monospace content separately                                                                                                                                                        |
+
+**Import subagent avatars**
+
+1. In the desktop app, open **Settings → Personal → Appearance → Subagent avatars**. Open **Theme packs** next to the avatar selector. In narrow windows, use **…** with the **Manage avatar theme packs** tooltip. Select **Import ZIP** for an archive or **Import folder** for a directory containing `manifest.json`.
+2. Preview the leader and members and select **Import**. Confirm **Replace theme** to update a theme with the same name.
+3. The list refreshes automatically. Choose the new theme from the menu to use it. **Theme packs → Refresh** reads installed themes on this device. Reimport the package after editing the source files.
+
+Choose **Yellow duck** or **Robot** under **Subagent avatars**, open **Theme packs** and select **Export Yellow duck** or **Export Robot**. Unzip the package, edit the manifest and artwork, rename the theme and import your copy. The built-in themes stay available. The duck hatches, the robot powers on, and the animated cat template peeks out of a box. The duck leader wears a red scarf. Sibling ducks draw from eight looks in shuffled batches and keep their accessories through completion.
+
+In **Theme packs**, select **Download static template** for static artwork or **Download animated template** for a sprite sheet. New members play the selected theme’s start and work sequences. See [how to make a theme](./component-library.md#customize-subagent-avatars). Reset keeps installed themes. **Theme packs → Remove theme** deletes the selected local copy and switches to Yellow duck. The source files stay in place.
 
 The original Wework palette uses a white light background, a `#181818` dark background and a `#2563eb` blue accent.
 New preferences, migration from legacy default palettes and Reset select Wework. Changing the default does not overwrite saved named themes or custom color edits.

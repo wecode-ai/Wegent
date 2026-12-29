@@ -294,7 +294,8 @@ impl Manager {
     }
 
     /// A signed comment continuation runs as the commenter, on the original
-    /// manager's device. Only its own active queue turn can decide the Issue.
+    /// manager's device. After completion only a separately signed event can
+    /// reach the locked wait check in workflow admission.
     pub(crate) async fn decision_trigger(
         &self,
         tx: &mut Tx,
@@ -302,7 +303,7 @@ impl Manager {
         dispatch: &Execution,
         issue: &store::Node,
         session: (&str, &str),
-        turn: &str,
+        decision: (&str, bool),
     ) -> Result<i64, FastApiError> {
         if self.batch != Some(0) {
             return Err(denied());
@@ -312,12 +313,12 @@ impl Manager {
         let (reply, trigger) = self
             .authorized_reply(tx, board.lookup, dispatch, issue, user, device)
             .await?;
-        if !active_reply_turn(
+        if !valid_reply_turn(
             &reply.status,
             &reply.runtime_task_id,
             reply.id,
             runtime,
-            turn,
+            decision,
         ) {
             return Err(denied());
         }
@@ -442,8 +443,27 @@ pub(crate) async fn require_review_followup(
     allowed.map(|_| ()).ok_or_else(denied)
 }
 
-fn active_reply_turn(status: &str, task: &str, execution: i64, runtime: &str, turn: &str) -> bool {
-    matches!(status, "running" | "claimed")
+/// A wait is valid for exactly one discussion and the batch it observed.
+pub(crate) fn current_comment_wait(root: &Value, execution: i64) -> bool {
+    let wait = &root["comment_wait"];
+    wait["execution"] == execution
+        && execution > 0
+        && wait["batch"] == root["last_batch"]
+        && root["pending_reply"].is_null()
+        && root["manager_answer"].is_null()
+        && (root["manager_reply_execution_id"].is_null()
+            || root["manager_reply_execution_id"] == execution)
+}
+
+fn valid_reply_turn(
+    status: &str,
+    task: &str,
+    execution: i64,
+    runtime: &str,
+    decision: (&str, bool),
+) -> bool {
+    let (turn, signed_event) = decision;
+    (matches!(status, "running" | "claimed") || (signed_event && status == "completed"))
         && task == runtime
         && turn == format!("{task}-execution-{execution}")
 }
@@ -517,12 +537,12 @@ pub(crate) async fn complete_manager_dispatch(
 #[test]
 fn manager_decision_requires_the_active_reply_execution_and_its_session() {
     for status in ["running", "claimed"] {
-        assert!(active_reply_turn(
+        assert!(valid_reply_turn(
             status,
             "manager",
             4,
             "manager",
-            "manager-execution-4"
+            ("manager-execution-4", false)
         ));
     }
     for (status, runtime, turn) in [
@@ -532,7 +552,17 @@ fn manager_decision_requires_the_active_reply_execution_and_its_session() {
         ("running", "manager", "manager-execution-1"),
         ("running", "manager", "another-execution-4"),
     ] {
-        assert!(!active_reply_turn(status, "manager", 4, runtime, turn));
+        assert!(!valid_reply_turn(
+            status,
+            "manager",
+            4,
+            runtime,
+            (turn, false)
+        ));
+        assert_eq!(
+            valid_reply_turn(status, "manager", 4, runtime, (turn, true)),
+            status == "completed"
+        );
     }
 }
 

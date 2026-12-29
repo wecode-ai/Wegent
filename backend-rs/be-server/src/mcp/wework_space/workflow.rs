@@ -212,6 +212,7 @@ async fn admit(
         .filter(|v| v.cloud_project_id == id.to_string())
         .ok_or_else(denied)?;
     let (project, role) = board.manager_project(tx).await?;
+    let comment_event = matches!(&source, Source::Http(cmd) if cmd.comment_event);
     let (mut manager, task_id) = match source {
         Source::Managed(c) => (
             authorize(tx, lookup, resources.task_store, user, c, &issue).await?,
@@ -251,6 +252,17 @@ async fn admit(
     }
     manager.group = root["group"].clone();
     let submitting = name == "submit_workflow_plan";
+    if comment_event {
+        let reply = manager.reply().ok_or_else(denied)?;
+        if name != "update_issue_status"
+            || status != "active"
+            || !manager.device.as_ref().is_some_and(|d| d.active(&issue))
+            || root["comment_wait"]["armed"] != true
+            || !crate::issue_assignment::current_comment_wait(&root, reply.execution)
+        {
+            return Err(denied());
+        }
+    }
     if let Some(reply) = manager.reply() {
         let device = manager.device.as_ref().ok_or_else(denied)?;
         if row_missing || (submitting && (status != "active" || !device.active(&issue))) {
@@ -311,7 +323,13 @@ async fn admit(
         let digest = hash(crate::json_compat::python_json_compact(&input));
         let previous:Option<(Json<Value>,)>=tx.fetch_optional("SELECT metadata FROM project_chat_messages WHERE message_id=? AND project_id=? AND task_id=? FOR UPDATE",(mid.as_str(),issue.cloud_project_id.as_str(),key)).await.map_err(internal)?;
         if let Some(reply) = manager.reply() {
-            reply.require_plan(&root, root_row, &mid, previous.as_ref().map(|(Json(v),)| v))?;
+            reply.admit_plan(
+                &mut root,
+                root_row,
+                &status,
+                &mid,
+                previous.as_ref().map(|(Json(v),)| v),
+            )?;
         }
         if let Some((Json(prior),)) = previous {
             manager.receipt(&prior, &digest, "request_digest")?;

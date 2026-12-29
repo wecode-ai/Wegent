@@ -100,6 +100,8 @@ impl SyncItem {
 pub struct SyncResult {
     /// Internal resolved identity; omitted from the public response.
     pub device_binding: Option<crate::device_identity::DeviceBinding>,
+    /// Dispatch-time diagnostics only. Never included in the response or receipt.
+    pub executor_version: Option<String>,
     pub scope: Value,
     /// `plugin_sync`: the acknowledged versioned snapshot metadata.
     pub plugin_sync: Option<Value>,
@@ -135,6 +137,7 @@ impl SyncResult {
         if !ack.is_object() {
             return Self {
                 device_binding: None,
+                executor_version: None,
                 scope: Value::Null,
                 plugin_sync: None,
                 desired_plugin_snapshot: None,
@@ -161,6 +164,7 @@ impl SyncResult {
             .unwrap_or_default();
         let mut result = Self {
             device_binding: None,
+            executor_version: None,
             scope: ack.get("scope").cloned().unwrap_or(Value::Null),
             plugin_sync: ack.get("plugin_sync").cloned(),
             desired_plugin_snapshot: None,
@@ -204,6 +208,7 @@ impl SyncResult {
             }
             None => Self {
                 device_binding: None,
+                executor_version: None,
                 scope: Value::Null,
                 plugin_sync: None,
                 desired_plugin_snapshot: None,

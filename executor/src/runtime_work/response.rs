@@ -11,6 +11,9 @@ use std::{
 
 mod connection_subscriptions;
 pub(crate) use connection_subscriptions::task_connection_subscriptions;
+mod git_remotes;
+use git_remotes::git_origin_url;
+pub(crate) use git_remotes::visit_workspace_remotes;
 mod task_workspace;
 mod workspaces;
 pub(crate) use workspaces::{workspace_response, workspace_response_with_events};
@@ -843,110 +846,6 @@ fn git_directories_at_workspace(workspace_path: &str) -> Option<(PathBuf, PathBu
         })
         .unwrap_or_else(|| git_dir.clone());
     Some((git_dir, common_git_dir))
-}
-
-fn git_origin_url(config: &str) -> Option<String> {
-    let mut in_origin = false;
-    let mut lines = config.strip_prefix('\u{feff}').unwrap_or(config).lines();
-    while let Some(line) = lines.next() {
-        let mut line = line.trim_start();
-        if line.starts_with('[') {
-            in_origin = false;
-            let Some((origin, rest)) = read_git_config_section(line) else {
-                continue;
-            };
-            in_origin = origin;
-            line = rest.trim_start();
-        }
-        if line.starts_with(['#', ';']) {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        if in_origin && key.trim().eq_ignore_ascii_case("url") {
-            let value = read_git_config_value(value, &mut lines)?;
-            return crate::local::command::strip_http_userinfo(&value)
-                .filter(|value| !value.is_empty());
-        }
-        if value.ends_with('\\') {
-            // Do not mistake a continuation of another value for a section.
-            read_git_config_value(value, &mut lines)?;
-        }
-    }
-    None
-}
-
-fn read_git_config_section(line: &str) -> Option<(bool, &str)> {
-    let header = line.strip_prefix('[')?;
-    let separator =
-        header.find(|character: char| character == ']' || character.is_ascii_whitespace())?;
-    let (section, rest) = header.split_at(separator);
-    if let Some(rest) = rest.strip_prefix(']') {
-        // Git lowercases subsections only in its deprecated dotted form.
-        return Some((section.eq_ignore_ascii_case("remote.origin"), rest));
-    }
-
-    let quoted = rest.trim_start().strip_prefix('"')?;
-    let mut subsection = String::new();
-    let mut chars = quoted.char_indices();
-    while let Some((index, character)) = chars.next() {
-        match character {
-            '"' => {
-                let rest = quoted[index + 1..].strip_prefix(']')?;
-                return Some((
-                    section.eq_ignore_ascii_case("remote") && subsection == "origin",
-                    rest,
-                ));
-            }
-            '\\' => subsection.push(chars.next()?.1),
-            character => subsection.push(character),
-        }
-    }
-    None
-}
-
-fn read_git_config_value<'a>(mut line: &'a str, lines: &mut std::str::Lines<'a>) -> Option<String> {
-    let mut value = String::new();
-    let mut quoted = false;
-    let mut end = 0;
-    'logical: loop {
-        let mut chars = line.chars();
-        while let Some(character) = chars.next() {
-            match character {
-                '\\' => {
-                    let escaped = match chars.next() {
-                        Some('n') => '\n',
-                        Some('t') => '\t',
-                        Some('b') => '\u{8}',
-                        Some(character @ ('\\' | '"')) => character,
-                        Some(_) => return None,
-                        None => {
-                            line = lines.next()?;
-                            continue 'logical;
-                        }
-                    };
-                    value.push(escaped);
-                    end = value.len();
-                }
-                '"' => quoted = !quoted,
-                '#' | ';' if !quoted => break 'logical,
-                character if !quoted && value.is_empty() && character.is_ascii_whitespace() => {}
-                character => {
-                    value.push(character);
-                    if quoted || !character.is_ascii_whitespace() {
-                        end = value.len();
-                    }
-                }
-            }
-        }
-        break;
-    }
-    if quoted {
-        return None;
-    }
-    value.truncate(end);
-    Some(value)
 }
 
 impl Default for RuntimeTaskLink {

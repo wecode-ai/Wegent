@@ -1,8 +1,9 @@
 import type { ConversationMenuActions } from './ConversationMenu'
 import { ConversationDrawerAction } from './ConversationDrawerAction'
 import { ConversationListRow, type GroupedCardPosition } from './ConversationListRow'
-import { AnimatedFolderIcon, AnimatedSectionChevron } from './FolderToggleIcons'
-import { ProjectMenu, type ProjectMenuActions } from './ProjectMenu'
+import { ConversationProjectRow } from './ConversationProjectRow'
+import { AnimatedSectionChevron } from './FolderToggleIcons'
+import type { ProjectMenuActions } from './ProjectMenu'
 import type { RuntimeFailureAction } from '@/hooks/useRuntimeFailures'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useIsFocused } from '@react-navigation/native'
@@ -197,7 +198,10 @@ function drawerItemAt(
   return { type: 'empty' }
 }
 
-function drawerKey(item: DrawerItem) {
+// VirtualizedList shallow-compares items on window changes. Pass the stable key
+// instead of a fresh row object, then read the current row at render time.
+function drawerKeyAt(data: ReturnType<typeof drawerData>, index: number) {
+  const item = drawerItemAt(data, index)
   switch (item.type) {
     case 'conversation':
       return runtimeTaskKey(item.conversation.address)
@@ -352,13 +356,18 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     [rows, props.currentAddress, collapsedSections]
   )
   const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const revealScopeRef = useRef<{ kind: 'project' | 'section'; key: string } | null>(null)
+  const revealScopeRef = useRef<{
+    kind: 'project' | 'section'
+    key: string
+    controller: AbortController
+  } | null>(null)
 
   const clearToggleAnimation = useCallback(() => {
     if (revealTimerRef.current) {
       clearTimeout(revealTimerRef.current)
       revealTimerRef.current = null
     }
+    revealScopeRef.current?.controller.abort()
     revealScopeRef.current = null
   }, [])
 
@@ -385,15 +394,15 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
 
   const triggerToggleAnimation = useCallback(
     (revealScope: { kind: 'project' | 'section'; key: string } | null) => {
-      if (reduceMotion) return
-      if (revealTimerRef.current) clearTimeout(revealTimerRef.current)
-      revealScopeRef.current = revealScope
+      clearToggleAnimation()
+      if (reduceMotion || !revealScope) return
+      revealScopeRef.current = { ...revealScope, controller: new AbortController() }
       revealTimerRef.current = setTimeout(() => {
+        // Stop admitting rows, but keep late starters interruptible until they finish.
         revealTimerRef.current = null
-        revealScopeRef.current = null
       }, 440)
     },
-    [reduceMotion]
+    [reduceMotion, clearToggleAnimation]
   )
 
   const toggleSection = (section: DrawerSection) => {
@@ -407,10 +416,13 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     })
   }
 
-  const toggleProject = (key: string, expanded: boolean) => {
-    triggerToggleAnimation(!expanded ? { kind: 'project', key } : null)
-    setRows(current => toggleProjectRow(current, key))
-  }
+  const toggleProject = useCallback(
+    (key: string, expanded: boolean) => {
+      triggerToggleAnimation(!expanded ? { kind: 'project', key } : null)
+      setRows(current => toggleProjectRow(current, key))
+    },
+    [triggerToggleAnimation]
+  )
 
   useEffect(() => {
     if (!focused) setActionsVisible(false)
@@ -598,7 +610,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
       ) : null}
 
       <WorkbenchTabContent>
-        <VirtualizedList<DrawerItem>
+        <VirtualizedList<string>
           contentContainerStyle={[
             styles.list,
             searchVisible && { paddingBottom: DRAWER_EDGE_INSET },
@@ -616,10 +628,10 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
           }
           data={drawerItems}
           getItemCount={data => (props.loading ? 0 : data.count)}
-          getItem={drawerItemAt}
+          getItem={drawerKeyAt}
           windowSize={5}
           ListEmptyComponent={props.loading ? <ActivityIndicator style={styles.loader} /> : null}
-          keyExtractor={drawerKey}
+          keyExtractor={key => key}
           keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           keyboardShouldPersistTaps="handled"
           refreshControl={
@@ -630,7 +642,8 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
               tintColor={theme.colors.onSurfaceVariant}
             />
           }
-          renderItem={({ item }) => {
+          renderItem={({ item: key, index }) => {
+            const item = drawerItemAt(drawerItems, index)
             if (item.type === 'section') {
               return (
                 <View
@@ -679,72 +692,20 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
             }
             if (item.type === 'project') {
               const { group } = item
-              const canCreateWorkspace = Boolean(
-                group.workspace && creatableDeviceIds.has(group.workspace.deviceId)
-              )
               return (
-                <View style={styles.projectCardRow}>
-                  {item.showSeparator ? <View style={styles.cardSeparator} /> : null}
-                  <View style={styles.projectRow}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityState={{ expanded: item.expanded }}
-                      onPress={() => toggleProject(group.key, item.expanded)}
-                      style={({ pressed }) => [styles.projectMain, pressed && styles.rowPressed]}
-                      testID={`project-${group.name}`}
-                    >
-                      <View style={styles.projectIconSlot}>
-                        <AnimatedFolderIcon
-                          color={theme.colors.onSurfaceVariant}
-                          expanded={item.expanded}
-                          reduceMotion={reduceMotion}
-                        />
-                      </View>
-                      <View style={styles.projectLabel}>
-                        <Text numberOfLines={1} style={styles.projectName} variant="titleMedium">
-                          {group.name}
-                        </Text>
-                        {group.projectWork?.project.pinned ? (
-                          <Ionicons
-                            name="pin-outline"
-                            size={15}
-                            color={theme.colors.onSurfaceVariant}
-                          />
-                        ) : null}
-                        {group.detail ? (
-                          <Text numberOfLines={1} style={styles.projectDetail}>
-                            {group.detail}
-                          </Text>
-                        ) : null}
-                      </View>
-                    </Pressable>
-                    {group.projectWork && props.projectActions ? (
-                      <ProjectMenu
-                        hasTasks={group.hasTasks}
-                        project={group.projectWork}
-                        actions={props.projectActions}
-                      />
-                    ) : null}
-                    <Pressable
-                      accessibilityLabel={`在 ${group.name} 中新建聊天`}
-                      accessibilityRole="button"
-                      accessibilityState={{ disabled: !canCreateWorkspace }}
-                      disabled={!canCreateWorkspace}
-                      hitSlop={4}
-                      onPress={() => props.onNewConversation(group.workspace)}
-                      style={styles.projectComposeGlass}
-                      testID={`workspace-new-${group.workspace?.deviceId ?? 'none'}-${group.workspace?.workspacePath ?? group.name}`}
-                    >
-                      <Ionicons
-                        color={
-                          canCreateWorkspace ? theme.colors.onSurfaceVariant : theme.colors.outline
-                        }
-                        name="create-outline"
-                        size={20}
-                      />
-                    </Pressable>
-                  </View>
-                </View>
+                <ConversationProjectRow
+                  group={group}
+                  expanded={item.expanded}
+                  showSeparator={item.showSeparator}
+                  canCreateWorkspace={Boolean(
+                    group.workspace && creatableDeviceIds.has(group.workspace.deviceId)
+                  )}
+                  reduceMotion={reduceMotion}
+                  styles={styles}
+                  actions={props.projectActions}
+                  onToggle={toggleProject}
+                  onNewConversation={props.onNewConversation}
+                />
               )
             }
             if (item.type === 'preview') {
@@ -781,8 +742,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
             }
             if (item.type === 'conversation') {
               const conversation = item.conversation
-              const key = runtimeTaskKey(conversation.address)
-              const reveal = revealScopeRef.current
+              const reveal = revealTimerRef.current !== null ? revealScopeRef.current : null
               const revealIndex =
                 !reduceMotion && reveal
                   ? reveal.kind === 'project' &&
@@ -803,6 +763,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                   showSeparator={item.showSeparator}
                   pinned={item.pinnedSection}
                   revealIndex={revealIndex}
+                  revealSignal={revealIndex !== undefined ? reveal?.controller.signal : undefined}
                   conversation={conversation}
                   selected={
                     props.currentAddress?.deviceId === conversation.address.deviceId &&

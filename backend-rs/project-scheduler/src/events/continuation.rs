@@ -92,7 +92,7 @@ impl Candidate<'_> {
                 SELECT 1 FROM loop_items e WHERE e.id=r.metadata->>'$.continuation.receipt_id'
                 AND e.version=r.metadata->'$.continuation.version' AND e.status='processing'
                 AND (e.due_at IS NULL OR e.due_at<='1970-01-02' OR e.due_at>UTC_TIMESTAMP(6))) AS live
-             FROM loop_items r FORCE INDEX (PRIMARY) WHERE r.resource_type='automation_run'";
+             FROM loop_items r WHERE r.resource_type='automation_run'";
         match self {
             Self::Resolved(queue, key) => {
                 tx.fetch_optional(

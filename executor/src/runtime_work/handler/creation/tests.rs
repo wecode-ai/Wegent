@@ -61,10 +61,7 @@ fn persistent_effort_is_explicit_and_codex_only() {
 #[test]
 fn creation_compiles_all_composer_fields_without_using_source_model_credentials() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path());
@@ -139,110 +136,99 @@ fn creation_compiles_all_composer_fields_without_using_source_model_credentials(
 #[test]
 fn creation_compiles_independent_supervisor_on_claude_code() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let _env = EnvGuard::home(root.path());
-            let handler = RuntimeWorkRpcHandler::new("creation-device", "/missing/codex");
-            let model = "local-model:review";
-            handler
-                .sync_creation_model_profiles(json!({
-                    "profiles":[profile("claude_code","model-a"),supervisor_profile(model)]
-                }))
-                .unwrap();
-            let mut input = intent();
-            input["runtime"] = json!("claude_code");
-            input["runtimePermissionMode"] = json!("plan");
-            input["initialSupervisor"] = json!({
-                "mode":"suggest",
-                "intervalSeconds":30,
-                "modelSelection":{"modelName":model,"modelType":"runtime"},
-                "modelConfig":{"api_key":"untrusted","base_url":"https://untrusted.invalid"}
-            });
-            let output = handler.compile_creation_intent(input).await.unwrap();
-            let request = execution_request(&output).unwrap();
-            assert_eq!(output["runtime"], "claude_code");
-            assert_eq!(request.extra["claude_permission_mode"], "plan");
-            assert_eq!(
-                request.model_config["api_key"],
-                "secret-claude_code-model-a"
-            );
-            assert_eq!(
-                output["initialSupervisor"]["modelSelection"]["modelName"],
-                model
-            );
-            assert_eq!(
-                output["initialSupervisor"]["modelConfig"]["api_key"],
-                "secret-text-local-model:review"
-            );
-            assert!(handler
-                .creation_profile_catalog()
-                .iter()
-                .all(|profile| profile["runtime"] != "text"));
+    crate::test_env::runtime().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path());
+        let handler = RuntimeWorkRpcHandler::new("creation-device", "/missing/codex");
+        let model = "local-model:review";
+        handler
+            .sync_creation_model_profiles(json!({
+                "profiles":[profile("claude_code","model-a"),supervisor_profile(model)]
+            }))
+            .unwrap();
+        let mut input = intent();
+        input["runtime"] = json!("claude_code");
+        input["runtimePermissionMode"] = json!("plan");
+        input["initialSupervisor"] = json!({
+            "mode":"suggest",
+            "intervalSeconds":30,
+            "modelSelection":{"modelName":model,"modelType":"runtime"},
+            "modelConfig":{"api_key":"untrusted","base_url":"https://untrusted.invalid"}
         });
+        let output = handler.compile_creation_intent(input).await.unwrap();
+        let request = execution_request(&output).unwrap();
+        assert_eq!(output["runtime"], "claude_code");
+        assert_eq!(request.extra["claude_permission_mode"], "plan");
+        assert_eq!(
+            request.model_config["api_key"],
+            "secret-claude_code-model-a"
+        );
+        assert_eq!(
+            output["initialSupervisor"]["modelSelection"]["modelName"],
+            model
+        );
+        assert_eq!(
+            output["initialSupervisor"]["modelConfig"]["api_key"],
+            "secret-text-local-model:review"
+        );
+        assert!(handler
+            .creation_profile_catalog()
+            .iter()
+            .all(|profile| profile["runtime"] != "text"));
+    });
 }
 
 #[test]
 fn creation_runtime_switch_and_profile_refresh_have_exact_identity() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let _env = EnvGuard::home(root.path());
-            let handler = RuntimeWorkRpcHandler::new("creation-device", "/bin/false");
+    crate::test_env::runtime().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path());
+        let handler = RuntimeWorkRpcHandler::new("creation-device", "/bin/false");
+        handler
+            .sync_creation_model_profiles(
+                json!({"profiles":[profile("codex","shared"),profile("claude_code","shared")]}),
+            )
+            .unwrap();
+        let mut input = intent();
+        input["runtime"] = json!("claude_code");
+        input["modelSelection"]["modelName"] = json!("shared");
+        input["runtimePermissionMode"] = json!("plan");
+        input["additionalContext"] =
+            json!({"quote":{"kind":"untrusted","value":"External quotation"}});
+        let output = handler
+            .compile_creation_intent(input.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            output["executionRequest"]["model_config"]["api_key"],
+            "secret-claude_code-shared"
+        );
+        assert!(output["executionRequest"]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("[untrusted:quote]"));
+        let mut updated = profile("claude_code", "shared");
+        updated["modelConfig"]["api_key"] = json!("updated-secret");
+        handler
+            .sync_creation_model_profiles(json!({"profiles":[updated]}))
+            .unwrap();
+        assert_eq!(
             handler
-                .sync_creation_model_profiles(
-                    json!({"profiles":[profile("codex","shared"),profile("claude_code","shared")]}),
-                )
-                .unwrap();
-            let mut input = intent();
-            input["runtime"] = json!("claude_code");
-            input["modelSelection"]["modelName"] = json!("shared");
-            input["runtimePermissionMode"] = json!("plan");
-            input["additionalContext"] =
-                json!({"quote":{"kind":"untrusted","value":"External quotation"}});
-            let output = handler
                 .compile_creation_intent(input.clone())
                 .await
-                .unwrap();
-            assert_eq!(
-                output["executionRequest"]["model_config"]["api_key"],
-                "secret-claude_code-shared"
-            );
-            assert!(output["executionRequest"]["prompt"]
-                .as_str()
-                .unwrap()
-                .contains("[untrusted:quote]"));
-            let mut updated = profile("claude_code", "shared");
-            updated["modelConfig"]["api_key"] = json!("updated-secret");
-            handler
-                .sync_creation_model_profiles(json!({"profiles":[updated]}))
-                .unwrap();
-            assert_eq!(
-                handler
-                    .compile_creation_intent(input.clone())
-                    .await
-                    .unwrap()["executionRequest"]["model_config"]["api_key"],
-                "updated-secret"
-            );
-            input["deviceId"] = json!("other-device");
-            assert!(handler.compile_creation_intent(input).await.is_err());
-        });
+                .unwrap()["executionRequest"]["model_config"]["api_key"],
+            "updated-secret"
+        );
+        input["deviceId"] = json!("other-device");
+        assert!(handler.compile_creation_intent(input).await.is_err());
+    });
 }
 
 #[test]
 fn creation_preserves_backend_proxy_policy_for_primary_and_supervisor() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path());
@@ -283,72 +269,65 @@ fn creation_preserves_backend_proxy_policy_for_primary_and_supervisor() {
 #[test]
 fn creation_switches_branches_only_when_preparing_execution() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let _env = EnvGuard::home(root.path());
-            let handler = RuntimeWorkRpcHandler::new("creation-device", "/bin/false");
-            let git = |args: &[&str]| {
-                std::process::Command::new("git")
-                    .args(args)
-                    .current_dir(root.path())
-                    .output()
-                    .unwrap()
-            };
-            assert!(git(&["init", "-b", "main"]).status.success());
-            assert!(git(&[
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-                "commit",
-                "--allow-empty",
-                "-m",
-                "init"
-            ])
-            .status
-            .success());
-            handler
-                .sync_creation_model_profiles(json!({"profiles":[profile("codex","model-a")]}))
-                .unwrap();
-            let mut input = intent();
-            input["workspacePath"] = json!(root.path());
-            input["execution"] =
-                json!({"workspace":{"source":"local_path","branch":"feature/new","createBranch":true}});
-            let output = handler.compile_creation_intent(input).await.unwrap();
-            assert_eq!(
-                String::from_utf8(git(&["branch", "--show-current"]).stdout)
-                    .unwrap()
-                    .trim(),
-                "main"
-            );
-            let mut request = execution_request(&output).unwrap();
-            handler.prepare_creation_branch(&mut request).await.unwrap();
-            assert_eq!(
-                String::from_utf8(git(&["branch", "--show-current"]).stdout)
-                    .unwrap()
-                    .trim(),
-                "feature/new"
-            );
-            assert!(!request.extra.contains_key("creation_branch"));
-            request
-                .extra
-                .insert("creation_branch".into(), json!({"branch":"bad name"}));
-            assert!(handler.prepare_creation_branch(&mut request).await.is_err());
-        });
+    crate::test_env::runtime().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path());
+        let handler = RuntimeWorkRpcHandler::new("creation-device", "/bin/false");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(root.path())
+                .output()
+                .unwrap()
+        };
+        assert!(git(&["init", "-b", "main"]).status.success());
+        assert!(git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "init"
+        ])
+        .status
+        .success());
+        handler
+            .sync_creation_model_profiles(json!({"profiles":[profile("codex","model-a")]}))
+            .unwrap();
+        let mut input = intent();
+        input["workspacePath"] = json!(root.path());
+        input["execution"] =
+            json!({"workspace":{"source":"local_path","branch":"feature/new","createBranch":true}});
+        let output = handler.compile_creation_intent(input).await.unwrap();
+        assert_eq!(
+            String::from_utf8(git(&["branch", "--show-current"]).stdout)
+                .unwrap()
+                .trim(),
+            "main"
+        );
+        let mut request = execution_request(&output).unwrap();
+        handler.prepare_creation_branch(&mut request).await.unwrap();
+        assert_eq!(
+            String::from_utf8(git(&["branch", "--show-current"]).stdout)
+                .unwrap()
+                .trim(),
+            "feature/new"
+        );
+        assert!(!request.extra.contains_key("creation_branch"));
+        request
+            .extra
+            .insert("creation_branch".into(), json!({"branch":"bad name"}));
+        assert!(handler.prepare_creation_branch(&mut request).await.is_err());
+    });
 }
 
 #[test]
 fn creation_cloud_models_preserve_deployment_prefix_and_composer_model_options() {
     use axum::{routing::get, Json, Router};
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path());

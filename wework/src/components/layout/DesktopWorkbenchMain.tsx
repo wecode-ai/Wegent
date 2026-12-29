@@ -1,3 +1,4 @@
+import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { WORKBENCH_MAIN_HEADER_PORTAL_ID } from '@/components/topnav/TitlebarActionsPortal'
 import {
@@ -60,12 +61,14 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
   const background = getWorkbenchBackground(appearance, appearanceContext?.resolvedMode ?? 'light')
   const hasMainBackground = Boolean(background.imagePath && background.inMain)
   const isDesktop = isDesktopRuntime()
+  const unified = useUnifiedWorkspace()
   const mainHeaderPortalId = useWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID)
   const mainHeaderPortalRef = usePortalTargetRef(mainHeaderPortalId)
   const splitGroups = props.splitGroups
   const assistantSurface = props.assistantSurface
   const assistantRetained = assistantSurface !== undefined
-  const assistantVisible = props.visible !== false && assistantSurface?.active === true
+  const assistantSelected = assistantSurface?.active === true
+  const assistantVisible = props.visible !== false && assistantSelected
   const retainTaskPanes = props.retainTaskPanes !== false
   const taskVisible = retainTaskPanes && props.visible !== false && !assistantVisible
   const splitMode = !assistantVisible && (splitGroups?.splitMode ?? false)
@@ -390,7 +393,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     >
       {retainTaskPanes && (
         <div
-          className={assistantVisible ? 'hidden' : 'contents'}
+          className={assistantSelected ? 'hidden' : 'contents'}
           aria-hidden={assistantVisible}
           inert={assistantVisible}
         >
@@ -399,7 +402,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       )}
       {assistantSurface && (
         <div
-          className={assistantVisible ? 'contents' : 'hidden'}
+          className={assistantSelected ? 'contents' : 'hidden'}
           aria-hidden={!assistantVisible}
           inert={!assistantVisible}
         >
@@ -421,7 +424,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       elevated={showWorkbenchChrome}
       testId={assistantVisible ? 'stand-in-workbench-frame' : undefined}
     >
-      {retainTaskPanes && !assistantVisible && !splitMode && showWorkbenchChrome ? (
+      {!unified && retainTaskPanes && !assistantVisible && !splitMode && showWorkbenchChrome ? (
         <header
           ref={mainHeaderPortalRef}
           id={mainHeaderPortalId}

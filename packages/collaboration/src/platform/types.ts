@@ -73,7 +73,12 @@ export interface CollaborationPlatformHostAdapter {
   onInvitedIssueViewed?(): void;
   onProjectCreationStep?: ProjectCreateResourceSetup["onCreationStep"];
   sidebarHeaderActions?: ReactNode;
-  mainRef?: React.Ref<HTMLElement>;
+  SidebarHeader?: ComponentType<{
+    actions?: ReactNode;
+    createIssue?: () => void;
+    createIssueLabel: string;
+  }>;
+  SidebarList?: ComponentType<{ primary: ReactNode; children: ReactNode }>;
   renderProjectWorkbench?(project: CollaborationProject, native: ReactNode): ReactNode;
   workbenchSettings?(project: CollaborationProject): { label: string; content: ReactNode };
   settingsPages?: ComponentType<ProjectSettingsPagesProps>;

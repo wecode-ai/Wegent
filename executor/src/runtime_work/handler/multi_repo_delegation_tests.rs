@@ -325,10 +325,7 @@ fn multi_worktree_dual_repo_branches_and_subdirectory_scope() {
     init_repo(&repo_b, "main", &[("secondary-main.txt", "from-main\n")]);
     add_branch_commit(&repo_b, "feature", &[("feature.txt", "feature\n")]);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("multi-wt-subpath");
         handler
@@ -449,10 +446,7 @@ fn same_repo_multiple_subdirectories_commit_conflict_and_sharing() {
     .unwrap();
     assert_eq!(shared.managed_worktree_paths.len(), 1);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let mut turn = worktree_turn(
             "task-shared",
@@ -503,10 +497,7 @@ fn rollback_and_cancel_preserve_reused_worktree_and_clean_newly_created() {
     run_git(&repo_c, &["commit", "-m", "remove packages on no-sub"]);
     run_git(&repo_c, &["checkout", "main"]);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("rollback-reuse");
         handler
@@ -620,10 +611,7 @@ fn multi_worktree_restart_persistence_and_lifecycle_consumers() {
     init_repo(&repo_a, "develop", &[("packages/app/a.txt", "a\n")]);
     init_repo(&repo_b, "main", &[("b.txt", "b\n")]);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (mut handler, root) = isolated_runtime_work_handler("restart-lifecycle");
         let worktree_root = temp.path().join("worktrees");
@@ -864,10 +852,7 @@ fn role_delegation_operation_lists_local_roots_and_rejects_repositories_on_conti
     );
     let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let handler = RuntimeWorkRpcHandler::new("mac", "unused");
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
@@ -1112,10 +1097,7 @@ fn archived_cleanup_preserves_secondary_worktree_referenced_by_active_task() {
     init_repo(&repo_a, "main", &[("README.md", "a\n")]);
     init_repo(&repo_b, "main", &[("README.md", "b\n")]);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("shared-archive-cleanup");
         let worktree_root = temp.path().join("worktrees");
@@ -1230,10 +1212,7 @@ fn enclosing_context_root_of_isolated_repo_is_rebased_into_worktree() {
         .unwrap()
         .success());
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("enclosing-context-rebase");
         handler

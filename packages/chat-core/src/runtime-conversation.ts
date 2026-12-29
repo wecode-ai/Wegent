@@ -128,6 +128,7 @@ export interface RuntimeConversationTurn {
   itemMerge?: "prepend";
   items: RuntimeConversationItem[];
   status: RuntimeWorkbenchMessageStatus;
+  connectorAuth?: import("./api-types").ConnectorAuthRequest;
   startedAt?: number;
   durationMs?: number;
   completedAt?: string | number | null;

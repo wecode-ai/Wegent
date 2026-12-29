@@ -1,6 +1,14 @@
 // @vitest-environment jsdom
+import {
+  projectRuntimeConversationTurns,
+  reduceRuntimeConversationTurns,
+} from '@wegent/chat-core/runtime-conversation-turns'
+import type { RuntimeConversationTurn } from '@wegent/chat-core/runtime-conversation'
+import { createSubagentCollector } from './blocks/subagentTurns'
+import { SubagentAvatar } from './avatars/SubagentAvatar'
+import { getDisplayProcessingBlocks } from './assistantMessagePresentation'
 import { SubagentOverviewProvider } from './blocks/SubagentSummary'
-import { SubagentActivityGroup } from './blocks/SubagentBlockItem'
+import { SubagentTurnGraph } from './blocks/SubagentBlockItem'
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -508,6 +516,7 @@ describe('processing clock render isolation', () => {
 
 it('keeps parallel agents compact and settles independently of the streaming parent', () => {
   const open = vi.fn()
+  const collect = createSubagentCollector()
   const update = (count: number, finished: number, visible = false, failed = false) => {
     const blocks = Array.from({ length: count }, (_, index) => ({
       type: 'subagent' as const,
@@ -522,24 +531,25 @@ it('keeps parallel agents compact and settles independently of the streaming par
             ? ('done' as const)
             : ('streaming' as const),
     }))
+    const message: WorkbenchMessage = {
+      id: 'reply',
+      role: 'assistant',
+      status: 'streaming',
+      content: '',
+      createdAt: new Date().toISOString(),
+      blocks,
+      runtimeDisplayItems: blocks.map(({ id }) => ({ id, type: 'block' })),
+    }
     render(
       <SubagentOverviewProvider visible={visible} open={open}>
         <AssistantMessage
-          message={{
-            id: 'reply',
-            role: 'assistant',
-            status: 'streaming',
-            content: '',
-            createdAt: new Date().toISOString(),
-            blocks,
-            runtimeDisplayItems: blocks.map(({ id }) => ({ id, type: 'block' })),
-          }}
+          message={message}
           imageServices={{ identity: () => '', load: vi.fn(), download: vi.fn() }}
           devices={[]}
           onOpenSubagent={vi.fn()}
         />
         {visible && (
-          <SubagentActivityGroup blocks={blocks} variant="overview" onOpenSubagent={open} />
+          <SubagentTurnGraph turn={collect([message], true).turns[0]} onOpenSubagent={open} />
         )}
       </SubagentOverviewProvider>
     )
@@ -583,4 +593,363 @@ it('keeps parallel agents compact and settles independently of the streaming par
   update(40, 40)
   expect(summary()?.textContent).toContain('40 subagents completed')
   expect(summary()?.querySelector('[data-avatar-seed]')).toBeNull()
+})
+
+it('keeps a resumed child in its original turn and focuses the latest row from an earlier summary', () => {
+  const reply = (id: string, turnId: string, agentThreadId: string): WorkbenchMessage => ({
+    id,
+    turnId,
+    role: 'assistant',
+    status: 'done',
+    content: '',
+    createdAt: '',
+    blocks: [
+      {
+        type: 'subagent',
+        id,
+        agentThreadId,
+        subtaskId: 1,
+        createdAt: 1,
+        status: id === 'settled' ? 'done' : 'streaming',
+      },
+    ],
+  })
+  const messages = [
+    reply('spawn', 'first', 'child'),
+    reply('other', 'second', 'sibling'),
+    reply('settled', 'second', 'child'),
+  ]
+  const collect = createSubagentCollector()
+  const { turns, focusTarget, counts, resumed } = collect(messages, true)
+  expect(turns.map(turn => turn.blocks.map(block => block.id))).toEqual([['other'], ['settled']])
+  expect(counts).toMatchObject({ working: 1, done: 1 })
+  expect(turns[1].counts).toMatchObject({ working: 0, done: 1 })
+  expect(turns[1].blocks[0]).toMatchObject({ assignmentGroup: 'spawn', assignmentIndex: 0 })
+  expect(focusTarget('spawn')).toEqual({ turnId: 'first', activityId: 'settled' })
+  const hidden = collect([...messages], false)
+  expect(hidden.resumed).toBe(resumed)
+  expect(hidden.byActivity.get('settled')).toBe(turns[1].blocks[0])
+  const inline = getDisplayProcessingBlocks(messages[2].blocks)[0]
+  if (inline.type !== 'subagent') throw new Error('Expected a resumed child')
+  render(
+    <>
+      <SubagentOverviewProvider visible={false} open={vi.fn()} resumed={hidden.resumed}>
+        <SubagentAvatar block={inline} />
+      </SubagentOverviewProvider>
+      <SubagentAvatar block={turns[1].blocks[0]} />
+    </>
+  )
+  const rows = Array.from(container.querySelectorAll<HTMLElement>('.subagent-sprite'), element =>
+    element.style.getPropertyValue('--sprite-row')
+  )
+  expect(rows).toHaveLength(2)
+  expect(rows[0]).toBe(rows[1])
+  expect(hidden.byActivity.get('settled')).toMatchObject({
+    assignmentGroup: 'spawn',
+    assignmentIndex: 0,
+  })
+  expect(hidden.turns).toHaveLength(0)
+  expect(hidden.counts).toEqual(counts)
+
+  const open = vi.fn()
+  const showTurns = (target?: ReturnType<typeof focusTarget>) =>
+    render(
+      <>
+        {turns.map((turn, i) => (
+          <SubagentTurnGraph
+            key={turn.id}
+            turn={turn}
+            latest={i === 0}
+            focusRequest={target?.turnId === turn.id ? { ...target, request: {} } : undefined}
+            onOpenSubagent={open}
+          />
+        ))}
+      </>
+    )
+  showTurns()
+  const groups = container.querySelectorAll('[data-testid="subagent-overview-group"]')
+  const member = '[data-testid="subagent-overview-item"]'
+  expect(groups[0].querySelector(member)).not.toBeNull()
+  expect(groups[1].querySelector(member)).toBeNull()
+  showTurns(focusTarget('spawn'))
+  const restored = groups[1].querySelector<HTMLButtonElement>(member)!
+  expect(document.activeElement).toBe(restored)
+  act(() => restored.click())
+  expect(open).toHaveBeenCalledWith('settled')
+})
+
+it('shows all branches in one graph and returns to a resumed member', () => {
+  const collect = createSubagentCollector()
+  const blocks = Array.from({ length: 18 }, (_, i) => ({
+    type: 'subagent' as const,
+    id: 'agent-' + i,
+    agentThreadId: 'thread-' + i,
+    title: 'Worker ' + i,
+    subtaskId: 1,
+    createdAt: 1,
+    status: 'streaming' as const,
+    parentToolUseId: i === 1 ? 'agent-0' : undefined,
+  }))
+  const start: WorkbenchMessage = {
+    role: 'assistant',
+    id: 'start',
+    status: 'done',
+    turnId: 'first',
+    createdAt: '',
+    content: '',
+    blocks,
+  }
+  const update: WorkbenchMessage = {
+    ...start,
+    id: 'update',
+    turnId: 'second',
+    blocks: [{ ...blocks[1], id: 'resumed', parentToolUseId: undefined, status: 'done' }],
+  }
+  const messages = [start, update]
+  expect(collect(messages, false).turns).toHaveLength(0)
+  const { turns, focusTarget } = collect(messages, true)
+  const turn = turns[0]
+  const open = vi.fn()
+  expect(collect([...messages], true).turns[0].graphRevision).toBe(turn.graphRevision)
+  const original = collect([start], true).turns[0]
+  expect(original.blocks[1].status).toBe('streaming')
+  expect(original.parents).toBe(turn.parents)
+  const focus = focusTarget('agent-1')!
+  render(
+    <SubagentTurnGraph turn={turn} onOpenSubagent={open} focusRequest={{ ...focus, request: {} }} />
+  )
+  const members = container.querySelectorAll<HTMLButtonElement>(
+    '[data-testid="subagent-overview-item"]'
+  )
+  expect(members).toHaveLength(18)
+  const edges = container.querySelectorAll<SVGPathElement>('.subagent-map-edge')
+  expect(edges).toHaveLength(18)
+  const coordinates = (node: HTMLElement) =>
+    `${parseFloat(node.style.left)} ${parseFloat(node.style.top)}`
+  const hub = coordinates(container.querySelector<HTMLElement>('.subagent-map-hub')!)
+  const parent = coordinates(members[0])
+  expect(edges[0].getAttribute('d')).toMatch(/^M .+ Q /)
+  expect(edges[0].getAttribute('d')?.endsWith(' ' + parent)).toBe(true)
+  expect(edges[1].getAttribute('d')?.startsWith('M ' + parent + ' Q ')).toBe(true)
+  expect(edges[17].getAttribute('d')?.startsWith('M ' + hub + ' Q ')).toBe(true)
+  const deliveries = container.querySelectorAll<HTMLElement>('.subagent-map-delivery')
+  const active = Array.from(edges).filter(edge => edge.dataset.state === 'working')
+  expect(deliveries).toHaveLength(17)
+  expect(Array.from(deliveries, delivery => delivery.style.offsetPath)).toEqual(
+    active.map(edge => `path("${edge.getAttribute('d')}")`)
+  )
+  const member = Array.from(members).find(
+    item => item.getAttribute('aria-label') === 'Open Worker 1 subagent'
+  )!
+  expect(document.activeElement).toBe(member)
+  expect(member.getAttribute('aria-description')).toContain('Assigned by Worker 0')
+  act(() => member.click())
+  expect(open).toHaveBeenCalledWith('resumed')
+})
+
+it('projects nested spawns once and keeps the graph stable during child text deltas', () => {
+  const collect = createSubagentCollector()
+  const runtime: RuntimeConversationTurn[] = [
+    {
+      id: 'turn',
+      status: 'streaming',
+      items: [
+        {
+          id: 'parent',
+          type: 'block',
+          block: {
+            id: 'parent',
+            type: 'subagent',
+            agentThreadId: 'parent-thread',
+            createdAt: 1,
+            status: 'streaming',
+          },
+        },
+        {
+          id: 'spawn',
+          type: 'block',
+          block: {
+            id: 'spawn',
+            type: 'tool',
+            toolName: 'spawn_agent',
+            parentToolUseId: 'parent',
+            toolOutput: { agent_id: 'child' },
+            createdAt: 2,
+            status: 'done',
+          },
+        },
+        {
+          id: 'text',
+          type: 'block',
+          block: {
+            id: 'text',
+            type: 'text',
+            content: 'partial',
+            parentToolUseId: 'parent',
+            createdAt: 3,
+            status: 'streaming',
+          },
+        },
+      ],
+    },
+  ]
+  const read = (turns: RuntimeConversationTurn[]) =>
+    collect(projectRuntimeConversationTurns(turns), true)
+  const first = read(runtime)
+  expect(first.total).toBe(2)
+  expect(first.turns[0].parents?.get(1)).toBe(0)
+  const stream = reduceRuntimeConversationTurns(runtime, {
+    type: 'block_updated',
+    subtaskId: 'turn',
+    blockId: 'text',
+    updates: { contentDelta: ' output' },
+  })
+  const next = read(stream)
+  expect(next.byActivity.get('parent')?.children).toContainEqual(
+    expect.objectContaining({ content: 'partial output' })
+  )
+  expect(next.turns[0].graphRevision).toBe(first.turns[0].graphRevision)
+  const settled = read(
+    reduceRuntimeConversationTurns(stream, {
+      type: 'block_created',
+      subtaskId: 'turn',
+      block: {
+        type: 'subagent',
+        id: 'subagent-child',
+        agentThreadId: 'child',
+        status: 'done',
+        createdAt: 4,
+        parentToolUseId: 'parent',
+      },
+    })
+  )
+  expect(settled.total).toBe(2)
+  expect(settled.byActivity.get('spawn')?.status).toBe('done')
+  expect(settled.turns[0].graphRevision).not.toBe(next.turns[0].graphRevision)
+})
+
+it('keeps sibling avatars through late arrivals, inline guidance and paged history', () => {
+  const collect = createSubagentCollector()
+  const worker = (
+    id: string,
+    createdAt: number,
+    links?: { agentThreadId?: string; parentToolUseId?: string }
+  ) => ({
+    id,
+    type: 'block' as const,
+    block: { id, type: 'subagent' as const, createdAt, status: 'streaming' as const, ...links },
+  })
+  const turn: RuntimeConversationTurn = {
+    id: 'turn-20',
+    status: 'streaming',
+    items: [worker('b', 2), worker('c', 3), worker('d', 4)],
+  }
+  const navigation = Array.from({ length: 20 }, (_, turnIndex) => ({
+    id: 'user-' + turnIndex,
+    turnId: 'turn-' + (turnIndex + 1),
+    turnIndex,
+    messageIndex: turnIndex * 2,
+    promptPreview: '',
+  }))
+  const before = collect(projectRuntimeConversationTurns([turn]), false)
+  const extended: RuntimeConversationTurn = {
+    ...turn,
+    items: [
+      worker('a', 1),
+      ...turn.items,
+      {
+        id: 'guidance',
+        type: 'user_message',
+        message: {
+          id: 'guide',
+          role: 'user',
+          content: 'Continue',
+          status: 'pending',
+          runtimeGuidance: true,
+        },
+      },
+      worker('e', 5),
+      worker('f', 6),
+      worker('g', 7),
+      worker('h', 8),
+    ],
+  }
+  const messages = projectRuntimeConversationTurns([extended])
+  const after = collect(messages, true, navigation)
+  const avatars = (overview: typeof after) =>
+    Array.from(overview.byActivity.values(), block => [
+      block.assignmentGroup,
+      block.assignmentIndex,
+    ])
+  expect(avatars(after).slice(1, 4)).toEqual(avatars(before))
+  expect(new Set(avatars(after).map(([group]) => group)).size).toBe(1)
+  expect(new Set(avatars(after).map(([, slot]) => slot)).size).toBe(8)
+  expect(after.turns[0].number).toBe(20)
+  expect(collect(messages, false).resumed).toBe(after.resumed)
+  expect(collect(messages, true, navigation).turns[0].number).toBe(20)
+  expect(collect(messages, true, navigation, 'other').byActivity.get('a')).toMatchObject({
+    assignmentGroup: 'a',
+    assignmentIndex: 0,
+  })
+
+  const nested = (ids: string[], agentThreadId?: string) =>
+    projectRuntimeConversationTurns([
+      {
+        ...turn,
+        items: [
+          worker('parent', 0, { agentThreadId }),
+          ...ids.map((id, i) => worker(id, i + 1, { parentToolUseId: 'parent' })),
+        ],
+      },
+    ])
+  const initial = collect(nested(['x', 'y']), false)
+  const allocated = collect(nested(['late', 'x', 'y'], 'parent-thread'), true)
+  expect(avatars(allocated).slice(2)).toEqual(avatars(initial).slice(1))
+  expect(allocated.resumed?.get('x')).toMatchObject({ assignmentGroup: 'x', assignmentIndex: 0 })
+})
+
+it('keeps an early child clickable without a false leader, edge or delivery until its parent arrives', () => {
+  const collect = createSubagentCollector()
+  const open = vi.fn()
+  const worker = {
+    type: 'subagent' as const,
+    id: 'worker',
+    title: 'Worker',
+    createdAt: 1,
+    status: 'streaming' as const,
+  }
+  const root: WorkbenchMessage = {
+    id: 'start',
+    role: 'assistant',
+    content: '',
+    createdAt: '',
+    status: 'streaming',
+    blocks: [{ ...worker, agentPath: '/root/worker' }],
+  }
+  const child = { ...root, blocks: [{ ...worker, agentPath: '/root/team/worker' }] }
+  const parent = {
+    ...root,
+    id: 'late',
+    blocks: [
+      { ...worker, id: 'team', title: 'Team', agentPath: '/root/team', status: 'done' as const },
+    ],
+  }
+  const show = (messages: WorkbenchMessage[]) => {
+    const [turn] = collect(messages, true).turns
+    render(<SubagentTurnGraph turn={turn} onOpenSubagent={open} />)
+    return container.querySelector<HTMLButtonElement>('[aria-label="Open Worker subagent"]')!
+  }
+  expect(show([root]).getAttribute('aria-description')).toContain('Assigned by')
+  for (const cycle of [1, 2]) {
+    const early = show([child])
+    expect(early.getAttribute('aria-description')).toContain('Working')
+    expect(early.getAttribute('aria-description')).not.toContain('Assigned by')
+    expect(container.querySelectorAll('.subagent-map-edge, .subagent-map-delivery')).toHaveLength(0)
+    act(() => early.click())
+    expect(open).toHaveBeenCalledTimes(cycle)
+    expect(open).toHaveBeenCalledWith('worker')
+    expect(show([child, parent]).getAttribute('aria-description')).toContain('Assigned by Team')
+    expect(container.querySelectorAll('.subagent-map-edge')).toHaveLength(2)
+    expect(container.querySelectorAll('.subagent-map-delivery')).toHaveLength(1)
+  }
 })

@@ -26,6 +26,7 @@ struct MessageSendContext {
     activity: bool,
     owner_message: Option<OwnerMessage>,
     from_event: bool,
+    manager_callback: Option<super::manager_event::Callback>,
     prepared: Option<PreparedQuestionReply>,
     portable_scope: Option<(String, String)>,
     stand_in_admission: Option<StandInSendAdmission>,
@@ -1142,12 +1143,6 @@ impl RuntimeWorkRpcHandler {
         ) {
             runtime_handle.insert("origin".to_owned(), origin.clone());
         }
-        if !super::project_preparation::request_needs_preparation(&request) {
-            use super::control::connection_events::ci;
-            if let Some(keys) = ci::workspace_repositories(&request).await? {
-                link.runtime_handle[ci::REPOSITORIES] = keys;
-            }
-        }
         if super::super::conversation_sessions::is_identity_conversation(&link)
             && link.runtime_handle["origin"]["type"] == "issue_dispatch"
             && side_source.is_none()
@@ -1185,6 +1180,14 @@ impl RuntimeWorkRpcHandler {
             link.execution_backend = previous.execution_backend.clone();
         }
         self.preserve_failed_start_context(&mut link);
+        use super::control::connection_events::ci;
+        if link.runtime_handle.get(ci::REPOSITORIES).is_none()
+            && !super::project_preparation::request_needs_preparation(&request)
+        {
+            if let Some(keys) = ci::workspace_repositories(&request).await? {
+                link.runtime_handle[ci::REPOSITORIES] = keys;
+            }
+        }
         let has_saved_permissions = permissions.is_some()
             && super::stand_in_task_permissions::task_permissions(&link).is_some();
         if let Some(supervisor) = payload
@@ -1505,9 +1508,18 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
+        self.send_connection_event(payload, None).await
+    }
+
+    pub(super) async fn send_connection_event(
+        &self,
+        payload: Value,
+        manager_callback: Option<super::manager_event::Callback>,
+    ) -> Result<Value, AppIpcError> {
         self.send_message_with_task_gate(
             payload,
             MessageSendContext {
+                manager_callback,
                 from_event: true,
                 ..Default::default()
             },
@@ -2052,6 +2064,7 @@ impl RuntimeWorkRpcHandler {
             activity,
             owner_message,
             from_event,
+            manager_callback,
             prepared,
             portable_scope,
             stand_in_admission,
@@ -2195,11 +2208,14 @@ impl RuntimeWorkRpcHandler {
                 }
                 if self.is_busy_local_task(&local_task_id) {
                     let guided = self.send_guidance(payload.clone()).await?;
-                    if guided["code"] != "no_active_turn" {
+                    // A finished turn or one in a different conversation context
+                    // cannot take this answer. Let the scheduler admit its own turn.
+                    if !matches!(
+                        guided["code"].as_str(),
+                        Some("no_active_turn" | "conversation_context_mismatch")
+                    ) {
                         return Ok(MessageDispatch::Completed(guided));
                     }
-                    // Completion can race with delivery; the ordinary send
-                    // scheduler accepts the answer after native cleanup.
                 }
                 self.refresh_persisted_model_credentials(&mut payload)
                     .await?;
@@ -2247,9 +2263,8 @@ impl RuntimeWorkRpcHandler {
             })
         }) && self.is_active_local_task(&local_task_id)
             && !self.is_queued_local_task(&local_task_id);
-        let replacing_quota_wait = was_busy
-            && self
-                .turn_scheduler
+        let replacing_quota_wait = || {
+            self.turn_scheduler
                 .lock()
                 .expect("turn scheduler poisoned")
                 .queued_turns
@@ -2257,7 +2272,8 @@ impl RuntimeWorkRpcHandler {
                 .any(|turn| {
                     turn.local_task_id == local_task_id
                         && turn.request.extra.contains_key(quota_recovery::MARKER)
-                });
+                })
+        };
         let steer_stand_in = ordinary_input
             && !activity
             && payload["executionRequest"]["dingtalkInquiryFeedback"].is_null()
@@ -2272,13 +2288,9 @@ impl RuntimeWorkRpcHandler {
                                 ))
                     }
                     Some("connection_work" | "dingtalk_work") => {
-                        // Each custom Codex source turn must obtain its current account grant
-                        // before execution. Steering would reuse the running turn's grant.
-                        from_event
-                            && !super::stand_in_work::custom_codex_connection(
-                                &link.runtime,
-                                &link.runtime_handle["origin"],
-                            )
+                        // Each Codex source turn must obtain the current role grant.
+                        // Steering would reuse the running turn's grant.
+                        from_event && !is_codex_runtime(&link.runtime)
                     }
                     _ => false,
                 }
@@ -2310,7 +2322,7 @@ impl RuntimeWorkRpcHandler {
             && !queue_if_busy
             && !steer_stand_in
             && !completed_native_turn
-            && !replacing_quota_wait
+            && !replacing_quota_wait()
         {
             return Ok(MessageDispatch::Completed(json!({
                 "success": false,
@@ -2369,7 +2381,7 @@ impl RuntimeWorkRpcHandler {
         if let Some(comment_id) = request
             .extra
             .get("origin")
-            .filter(|origin| origin["type"] == "board_comment")
+            .filter(|origin| manager_callback.is_none() && origin["type"] == "board_comment")
             .and_then(|origin| origin["comment_trigger_message_id"].as_str())
             .map(str::to_owned)
         {
@@ -2428,6 +2440,11 @@ impl RuntimeWorkRpcHandler {
             mark_runtime_model_switch(&mut request, link, &payload);
             restore_cloud_project_id(&mut request, &link.runtime_handle);
             restore_origin(&mut request, &link.runtime_handle);
+            super::group_model_turn::prepare_followup(link, &payload, &mut request);
+            request.extra.remove("manager_event_turn");
+            if let Some(callback) = manager_callback {
+                self.apply_manager_callback(link, callback, &mut request)?;
+            }
             request.extra.remove("standInHandoff");
             if handoff {
                 if let Some(report) = link
@@ -3170,6 +3187,7 @@ impl RuntimeWorkRpcHandler {
         mark_runtime_model_switch(&mut request, &existing_link, &payload);
         restore_cloud_project_id(&mut request, &existing_link.runtime_handle);
         restore_origin(&mut request, &existing_link.runtime_handle);
+        super::group_model_turn::prepare_followup(&existing_link, &payload, &mut request);
         self.refresh_identity_conversation_origin(&mut request, &existing_link)?;
         self.refresh_shared_conversation_request(&mut request)
             .await?;
@@ -4013,8 +4031,19 @@ impl RuntimeWorkRpcHandler {
         let action_client = client.clone();
         client
             .run_owned_thread_action(thread_id.clone(), async move {
+                let credentials = handler
+                    .action_credentials(&link, &payload, &mut request, false)
+                    .await
+                    .map_err(|error| AppIpcError::new("model_route_failed", error))?;
                 handler
-                    .compact_codex_task(&action_client, &link, &local_task_id, &thread_id, request)
+                    .compact_codex_task(
+                        &action_client,
+                        &link,
+                        &local_task_id,
+                        &thread_id,
+                        request,
+                        credentials,
+                    )
                     .await
             })
             .await
@@ -4027,17 +4056,9 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
         local_task_id: &str,
         thread_id: &str,
-        mut request: ExecutionRequest,
+        request: ExecutionRequest,
+        gateway_credentials: Option<crate::server::local_model_proxy::GatewayCredentials>,
     ) -> Result<Value, AppIpcError> {
-        let gateway_credentials = crate::agents::model_gateway::credentials(
-            &self.backend_connection,
-            &mut request,
-            link.gateway_binding.as_ref(),
-            false,
-        )
-        .await
-        .map_err(|error| AppIpcError::new("model_route_failed", error))?
-        .map(|(credentials, _)| credentials);
         self.register_thread_event_route(
             thread_id,
             link.local_task_id.clone(),

@@ -94,6 +94,17 @@ impl wegent_runtime_work::ContinuationCompiler for RuntimeResources {
         } else {
             delegated_acp_cloud.as_ref().or(selection.as_ref())
         };
+        let group = context.authorized_board_task()
+            && history.runtime == "codex"
+            && history
+                .origin
+                .as_ref()
+                .is_some_and(wegent_protocol::ExecutionRequest::project_group_origin);
+        let device_profile = group
+            && history
+                .origin
+                .as_ref()
+                .is_some_and(|origin| origin["deviceModelBinding"] == true);
         let mut request = compile_execution(
             &self.requests,
             account,
@@ -102,7 +113,7 @@ impl wegent_runtime_work::ContinuationCompiler for RuntimeResources {
             message,
             &title,
             "",
-            cloud_selection,
+            cloud_selection.filter(|_| !device_profile),
             attachment_ids,
             history.personal_runtime_control && !context.authorized_board_task(),
         )
@@ -143,6 +154,10 @@ impl wegent_runtime_work::ContinuationCompiler for RuntimeResources {
                 Some(&preferences),
             )
             .await?;
+        }
+        if group {
+            request["auth_token"] = Value::Null;
+            request["skill_identity_token"] = Value::Null;
         }
         bind_workspace(&mut request, path, device);
         request["origin"] = json!(history.origin);

@@ -479,6 +479,7 @@ export function emitDecodedResponseApiEvent(
       ...base,
       task: data.task as RuntimeTurnUpdatedPayload["task"],
       error: errorMessage(payload, data),
+      ...(data.connectorAuth !== undefined && { connectorAuth: data.connectorAuth }),
       type:
         stringField(asRecord(data.error), "code") ??
         stringField(asRecord(payload.error), "code") ??

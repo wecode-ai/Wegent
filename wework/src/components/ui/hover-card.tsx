@@ -1,4 +1,5 @@
 import { cn } from '@/lib/utils'
+import { focusableSelector, isFocusable } from '@wegent/collaboration/dom-events'
 import {
   HoverCardContent,
   HoverCardTrigger,
@@ -7,6 +8,11 @@ import {
 import { X } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
 import { Button } from './button'
+
+function edgeTabStop(container: HTMLElement, first = false) {
+  const candidates = Array.from(container.querySelectorAll<HTMLElement>(focusableSelector))
+  return first ? candidates.find(isFocusable) : candidates.findLast(isFocusable)
+}
 
 interface HoverCardProps {
   children: ReactNode
@@ -53,6 +59,15 @@ export function HoverCard({
     setInternalPinned(next)
     onPinnedChange?.(next)
   }
+  const pinInteraction = ({ target }: { target: EventTarget }) => {
+    if (
+      pinOnInteraction &&
+      !pinned &&
+      target instanceof Element &&
+      (!pinOnInteractionSelector || target.closest(pinOnInteractionSelector))
+    )
+      updatePinned(true)
+  }
   const close = () => {
     updatePinned(false)
     setOpen(false)
@@ -74,6 +89,17 @@ export function HoverCard({
           details.cancel()
           return
         }
+        if (
+          !next &&
+          openOnFocus &&
+          details.reason === 'focus-out' &&
+          details.event instanceof FocusEvent &&
+          details.event.relatedTarget instanceof Node &&
+          trigger.current?.contains(details.event.relatedTarget)
+        ) {
+          details.cancel()
+          return
+        }
         if (!next && pinned && ['trigger-hover', 'focus-out'].includes(details.reason)) {
           details.cancel()
           return
@@ -83,7 +109,18 @@ export function HoverCard({
         onOpenChange?.(next)
       }}
     >
-      <HoverCardTrigger render={<div ref={trigger} />} data-testid={`${testId}-trigger`}>
+      <HoverCardTrigger
+        render={<div ref={trigger} />}
+        tabIndex={openOnFocus ? -1 : undefined}
+        data-testid={`${testId}-trigger`}
+        onKeyDownCapture={event => {
+          // The SDK treats the entire trigger as one Tab stop. Finish its inline actions first.
+          if (!openOnFocus || !open || event.key !== 'Tab' || event.shiftKey) return
+          if (event.target !== edgeTabStop(event.currentTarget)) {
+            event.stopPropagation()
+          }
+        }}
+      >
         {children}
       </HoverCardTrigger>
       <HoverCardContent
@@ -94,14 +131,22 @@ export function HoverCard({
         sideOffset={8}
         collisionPadding={8}
         style={{ width: estimatedWidth }}
-        onClickCapture={event => {
-          if (
-            pinOnInteraction &&
-            event.target instanceof Element &&
-            (!pinOnInteractionSelector || event.target.closest(pinOnInteractionSelector))
-          )
-            updatePinned(true)
+        onKeyDownCapture={event => {
+          if (!openOnFocus || event.key !== 'Tab' || !trigger.current) return
+          if (event.target !== edgeTabStop(event.currentTarget, event.shiftKey)) return
+          event.stopPropagation()
+          // Inline popovers already follow the row in native Tab order. Refocusing the
+          // row before the browser advances would send Tab back to the first copy button.
+          if (trigger.current.nextElementSibling === event.currentTarget) return
+
+          // Only a portalled card needs to resume traversal at its trigger.
+          const last = edgeTabStop(trigger.current)
+          if (event.shiftKey && last) event.preventDefault()
+          const resumeAt = last ?? trigger.current
+          resumeAt.focus({ preventScroll: true })
         }}
+        onFocusCapture={pinInteraction}
+        onClickCapture={pinInteraction}
         className={cn(
           'z-system-popover max-h-[min(360px,var(--available-height))] max-w-[calc(100vw-1rem)] overflow-y-auto rounded-xl border border-border bg-popover p-3 text-sm text-text-primary shadow-lg',
           interactive ? 'pointer-events-auto' : 'pointer-events-none',

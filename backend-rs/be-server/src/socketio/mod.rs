@@ -33,6 +33,7 @@ pub mod device_disconnect;
 pub mod device_heartbeat;
 pub mod device_lifecycle;
 mod device_manager_refresh;
+pub(crate) mod device_model;
 pub mod device_pull;
 pub mod device_pull_claim;
 mod device_pull_payload;

@@ -293,7 +293,7 @@ async fn cancel_run(
             mutations.views.redis.as_ref(),
             recipient.as_deref(),
             &row,
-            "Automation run cancelled by user",
+            wegent_project_coordination::project_execution::stop_reason::RUN_CANCELLED,
         )
         .await
         .map_err(failed)?

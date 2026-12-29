@@ -5,9 +5,12 @@
 //! Bind the current existing conversation to an existing project Issue.
 //!
 //! The tool deliberately reuses the same persistence paths as the desktop:
-//! Backend projects call POST /api/v1/loop-items/:item_id/tasks, while
-//! local projects call TaskRuntime::bind_task. It never creates a task or
-//! Issue, starts an execution, or edits the Issue assignee or board status.
+//! Backend projects call POST /api/v1/loop-items/:item_id/tasks with the
+//! expected binding precondition, while local projects call
+//! TaskRuntime::bind_task_if_current and suspend an active local selection
+//! when switching to a Backend Issue. Earlier Issue links stay retained per
+//! the cross-store binding contract. It never creates a task or Issue, starts
+//! an execution, or edits the Issue assignee or board status.
 
 use super::*;
 use crate::task_runtime::{TaskBinding, TaskRuntimeError};
@@ -182,6 +185,10 @@ fn local_item_id(binding: &TaskBinding) -> Option<String> {
 
 fn cloud_item_id(binding: &Value) -> Option<String> {
     value_id(binding.get("loop_item_id"))
+}
+
+fn cloud_binding_id(binding: &Value) -> Option<String> {
+    value_id(binding.get("id"))
 }
 
 fn target_matches_local(binding: &TaskBinding, space_id: &str, item_id: &str) -> bool {
@@ -473,15 +480,20 @@ async fn confirmation_result(
 async fn unlink_backend_binding(
     backend: &BackendConnection,
     address: &ConversationAddress,
+    expected_binding_id: Option<&str>,
 ) -> Result<(), String> {
+    let mut body = json!({
+        "deviceId": address.device_id,
+        "taskId": address.task_id,
+    });
+    if let Some(binding_id) = expected_binding_id {
+        body["expectedBindingId"] = json!(binding_id);
+    }
     let response = backend
         .client
         .delete(format!("{}/runtime-tasks/cloud-context", backend.base))
         .bearer_auth(&backend.token)
-        .json(&json!({
-            "deviceId": address.device_id,
-            "taskId": address.task_id,
-        }))
+        .json(&body)
         .send()
         .await
         .map_err(|error| error.to_string())?;
@@ -662,7 +674,7 @@ async fn bind_local(
         }
         // Repeating the same local Issue must not rewrite the binding: the stored
         // address may carry workflow-stage metadata that a fresh address lacks.
-        // Drop any binding in the other store so readback stays unique.
+        // Clear the other store's active selection; earlier retained links stay.
         if observed.cloud.is_some() {
             let Some(backend) = backend else {
                 return Err(
@@ -670,7 +682,8 @@ async fn bind_local(
                         .to_owned(),
                 );
             };
-            unlink_backend_binding(backend, address).await?;
+            let expected = observed.cloud.as_ref().and_then(cloud_binding_id);
+            unlink_backend_binding(backend, address, expected.as_deref()).await?;
         }
         let space_ref = local_space_ref(runtime, context, space_id)?;
         return Ok(bound_result(BoundOutcome {
@@ -693,10 +706,27 @@ async fn bind_local(
         }
     }
 
+    let expected_binding = observed
+        .local
+        .as_ref()
+        .map(|binding| binding.id.as_str())
+        .unwrap_or("");
     runtime
-        .bind_task(space_id, Some(item_id), address.runtime_address(), None)
+        .bind_task_if_current(
+            space_id,
+            Some(item_id),
+            address.runtime_address(),
+            None,
+            Some(expected_binding),
+        )
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| match error {
+            TaskRuntimeError::VersionConflict => {
+                "The conversation binding changed concurrently. Check get_current_context and retry the requested binding."
+                    .to_owned()
+            }
+            other => other.to_string(),
+        })?;
     let readback = find_local_binding(runtime, address).await?.ok_or_else(|| {
         "The binding was written but no active binding could be read back".to_owned()
     })?;
@@ -713,7 +743,8 @@ async fn bind_local(
                     .to_owned(),
             );
         };
-        unlink_backend_binding(backend, address).await?;
+        let expected = observed.cloud.as_ref().and_then(cloud_binding_id);
+        unlink_backend_binding(backend, address, expected.as_deref()).await?;
     }
     let space_ref = local_space_ref(runtime, context, space_id)?;
     Ok(bound_result(BoundOutcome {
@@ -776,10 +807,19 @@ async fn bind_backend(
         }
         // The Backend already holds the requested binding. Clear any local
         // binding so current_context returns the same active Issue.
-        if observed.local.is_some() {
+        if let Some(local) = observed.local.as_ref() {
             runtime
-                .unbind_task(&address.device_id, &address.task_id, None)
-                .map_err(|error| error.to_string())?;
+                .stand_in_store()
+                .suspend_local_issue(
+                    &address.device_id,
+                    &address.task_id,
+                    Some(&local.id),
+                )
+                .map_err(|error| {
+                    format!(
+                        "The stored Backend link was verified but the local selection changed: {error}"
+                    )
+                })?;
             emit_binding_changed(context, "backend", space_id, item_id);
         }
         let readback_item = binding
@@ -806,13 +846,11 @@ async fn bind_backend(
         }
     }
 
-    // The Backend bind endpoint is an unconditional upsert keyed by
-    // (device, task), with no precondition on the currently linked Issue. A
-    // concurrent writer that replaces the binding after the observation above
-    // can therefore still be overwritten by this request. Check the POST
-    // status and read the binding back immediately; if another writer landed
-    // in between, the mismatch is reported as an error instead of claiming
-    // this call verified the requested target.
+    // Pass the observed Backend selection as the precondition so a concurrent
+    // writer is rejected instead of overwritten. The Backend may keep earlier
+    // Issue links as retained history; read the selection back immediately and
+    // report a mismatch instead of claiming this call verified the target.
+    let expected_binding = observed.cloud.as_ref().and_then(cloud_binding_id);
     let response = backend
         .client
         .post(format!(
@@ -824,6 +862,8 @@ async fn bind_backend(
         .json(&json!({
             "deviceId": address.device_id,
             "taskId": address.task_id,
+            "expectedProjectId": space_id,
+            "expectedBindingId": expected_binding.as_deref().unwrap_or(""),
         }))
         .send()
         .await
@@ -844,12 +884,15 @@ async fn bind_backend(
             "Binding readback did not match target {space_id}/{item_id}"
         ));
     }
-    emit_binding_changed(context, "backend", space_id, item_id);
-    if observed.local.is_some() {
+    if let Some(local) = observed.local.as_ref() {
         runtime
-            .unbind_task(&address.device_id, &address.task_id, None)
-            .map_err(|error| error.to_string())?;
+            .stand_in_store()
+            .suspend_local_issue(&address.device_id, &address.task_id, Some(&local.id))
+            .map_err(|error| {
+                format!("Cloud link saved but the local selection changed: {error}")
+            })?;
     }
+    emit_binding_changed(context, "backend", space_id, item_id);
     let readback_item = readback
         .get("loop_item")
         .filter(|item| !item.is_null())

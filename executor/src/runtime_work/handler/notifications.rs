@@ -41,6 +41,7 @@ impl RuntimeWorkRpcHandler {
         routing.routes.insert(
             child.to_owned(),
             RuntimeThreadEventRoute {
+                chat_delivery: None,
                 approvals,
                 goal_model_route: None,
                 goal_route_revision: 0,
@@ -307,6 +308,7 @@ impl RuntimeWorkRpcHandler {
                 routing.routes.insert(
                     child_thread_id.clone(),
                     RuntimeThreadEventRoute {
+                        chat_delivery: None,
                         approvals,
                         goal_model_route: None,
                         goal_route_revision: 0,
@@ -456,7 +458,7 @@ impl RuntimeWorkRpcHandler {
                     }
                 }
                 if root_turn {
-                    if !approvals.prepare(&mut message) {
+                    if approvals.prepare(&mut message).is_automatic() {
                         return;
                     }
                     let native = codex_notification(&message);
@@ -701,6 +703,10 @@ impl RuntimeWorkRpcHandler {
             .lock()
             .expect("thread event mapper lock should not be poisoned")
             .observe_root_thread_id(thread_id);
+        if active || route.local_task_id != local_task_id {
+            route.chat_delivery =
+                crate::plugin_account_auth::broker::chat::delivery(&local_task_id);
+        }
         route.local_task_id = local_task_id;
         if !preserve_active_turn_request {
             (route.request, route.approvals) = (request, approvals);

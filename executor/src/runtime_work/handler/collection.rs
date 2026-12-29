@@ -12,6 +12,7 @@ pub(in crate::runtime_work::handler) struct TaskSendGate {
     id: String,
     registry: TaskSendGates,
     mutex: Arc<AsyncMutex<()>>,
+    pub(super) prediction: AsyncMutex<()>,
     pub(super) native_settled: tokio::sync::Notify,
 }
 
@@ -376,6 +377,24 @@ impl RuntimeWorkRpcHandler {
         self.store.canonical_local_task_id(task_id)
     }
 
+    pub(super) async fn wait_for_native_settlement(
+        &self,
+        gate: &TaskSendGate,
+        deadline: tokio::time::Instant,
+    ) -> bool {
+        loop {
+            // Register before reading state so a concurrent notify_waiters cannot be lost.
+            let settled = gate.native_settled.notified();
+            if !self.native_task_holds_capacity(&gate.id) {
+                // A ready notification can win timeout_at even after the deadline.
+                return tokio::time::Instant::now() < deadline;
+            }
+            if tokio::time::timeout_at(deadline, settled).await.is_err() {
+                return false;
+            }
+        }
+    }
+
     pub(super) fn task_send_gate(&self, local_task_id: &str) -> Arc<TaskSendGate> {
         // Both aliases must share a gate so send and history edits serialize.
         let id = self.canonical_local_task_id(local_task_id);
@@ -394,6 +413,7 @@ impl RuntimeWorkRpcHandler {
             id: id.to_owned(),
             registry: Arc::clone(&self.task_send_gates),
             mutex: Arc::new(AsyncMutex::new(())),
+            prediction: AsyncMutex::new(()),
             native_settled: tokio::sync::Notify::new(),
         });
         registry.insert(id.to_owned(), Arc::downgrade(&gate));

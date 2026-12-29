@@ -124,6 +124,20 @@ fn the_event_sequence_uses_python_int_coercion() {
 }
 
 #[test]
+fn partial_output_is_never_a_failure_or_cancellation_reason() {
+    use super::lifecycle::notification_text;
+    let payload = serde_json::json!({"text":"partial","data":{"error":{"message":"设备离线","trace":"private"}}});
+    assert_eq!(
+        notification_text("failed", &payload).as_deref(),
+        Some("设备离线")
+    );
+    assert_eq!(
+        notification_text("cancelled", &serde_json::json!({"text":"partial"})),
+        None
+    );
+}
+
+#[test]
 fn the_final_text_prefers_the_runtime_value() {
     let payload = json!({"data": {"value": "answer", "text": "other"}});
     assert_eq!(final_text(&payload).as_deref(), Some("answer"));

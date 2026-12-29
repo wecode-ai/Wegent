@@ -1,9 +1,11 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import type { Attachment } from '@/types/api'
 import { renderHook } from '@testing-library/react'
 import * as runtimeMode from '@/lib/runtime-mode'
 import { readRegisteredDeviceNames } from '@/lib/workbench-device'
 import { DISCONNECTED_STATE } from '@/features/cloud-connection/CloudConnectionContext'
 import { useResolvedWorkbenchServices } from '@/features/workbench/useWorkbenchServiceGraph'
+import { formatOperationError } from '@/lib/operation-error'
 import { createHybridWorkbenchServices } from './hybridServices'
 import {
   createRemoteDeviceCatalogRegistry,
@@ -270,6 +272,39 @@ test('rejects a side chat before the remote App HTTP transport can discard the s
   expect(remoteRequest).not.toHaveBeenCalled()
   await expect(runtimeWorkApi!.createRuntimeTask(create)).resolves.toMatchObject({ accepted: true })
   expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+test('sends image-only turns through both peer App HTTP endpoints', async () => {
+  status.mockResolvedValue({ running: true, ready: true, deviceId: 'desktop' })
+  const app = {
+    id: 2,
+    device_type: 'app',
+    device_id: 'peer',
+    name: 'Peer',
+    status: 'online',
+    execution_target_id: 'peer-target',
+    runtime_features: { remoteTaskAccess: { version: 1, enabled: true } },
+  }
+  const sent = new Map<string, unknown>()
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (!init.body) return Response.json({ items: [app] })
+    sent.set(new URL(url).pathname.split('/').at(-1)!, JSON.parse(String(init.body)))
+    return Response.json({ accepted: true })
+  })
+  const { runtimeWorkApi, cloudBackgroundApi } = createServices()
+  await cloudBackgroundApi!.listDevices!()
+  const turn = {
+    address: { ...task, deviceId: app.execution_target_id },
+    message: '',
+    attachmentIds: [42],
+  }
+  await runtimeWorkApi!.sendRuntimeMessage(turn)
+  await runtimeWorkApi!.interruptAndSendRuntimeMessage(turn)
+  for (const endpoint of ['send', 'interrupt-and-send']) {
+    expect(sent.get(endpoint)).toMatchObject({ ...turn, message: expect.stringMatching(/\S/) })
+  }
+  await runtimeWorkApi!.sendRuntimeMessage({ ...turn, message: 'Describe it' })
+  expect(sent.get('send')).toMatchObject({ ...turn, message: 'Describe it' })
 })
 
 test('routes peer App composer catalog and plugin image reads to canonical execution_target_id', async () => {
@@ -702,4 +737,16 @@ test('shares merged model arrays across panes until an underlying source changes
   const second = await modelApi.listModels()
   expect(first.data).toEqual([localModel, cloudModel])
   expect(second.data).toBe(first.data)
+})
+
+test('names the local file that can no longer be read for a cloud upload', async () => {
+  const services = createServices()
+
+  const error = await services.attachmentApi!.uploadLocalAttachmentToCloud!({
+    id: -1,
+    filename: '报表.xlsx',
+    local_path: 'C:/moved/报表.xlsx',
+  } as Attachment).catch(cause => cause)
+
+  expect(formatOperationError(error, 'fallback')).toContain('报表.xlsx')
 })

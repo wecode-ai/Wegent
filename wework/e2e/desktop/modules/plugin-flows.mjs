@@ -19,7 +19,9 @@ import {
 import { waitForBlankConversation } from './memory-tool-flows.mjs'
 import { telemetryEvents } from './response-protocol.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
+import { ACTIVE_WORKSPACE } from './workbench-navigation.mjs'
 import { verifyCustomMcpManagement } from './plugin-custom-mcp.mjs'
+import { returnToPluginCatalog } from './plugin-regression-fixture.mjs'
 import { verifyGitMarketplaceVersions } from './plugin-git-marketplace-versions.mjs'
 import { verifyBundledPluginSourceDeletion } from './plugin-source-protection.mjs'
 import {
@@ -532,7 +534,7 @@ async function verifyComposerPluginNetworkIsolation({
     )
     // Return while the actual remote retry is still pending. Its deadline must
     // settle loading again, without removing installed local plugins.
-    await control.command('click', '[data-testid="plugins-button"]')
+    await returnToPluginCatalog(control)
     await control.command('click', '[data-testid="plugins-distribution-tab-official"]')
     await control.command(
       'waitFor',
@@ -798,6 +800,17 @@ async function installOfficialPluginFixture({
   return { installSelector, pluginId, skillPath: await realpath(skillPath) }
 }
 
+async function waitForTrialChip(control, name, displayName) {
+  // The chip renders its label in two spans for middle truncation.
+  const selector = `${ACTIVE_WORKSPACE} ${ACTIVE_COMPOSER_SELECTOR} [data-testid="composer-plugin-chip-${name}"]`
+  await control.command('waitFor', selector, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  const label = await control.command('getAttribute', selector, {
+    value: 'data-composer-skill-label',
+  })
+  assert.equal(label, displayName)
+  return selector
+}
+
 async function openOfficialPluginChat(control, installSelector) {
   const pluginId = installSelector
     .replace(/^\[data-testid="plugin-marketplace-install-/, '')
@@ -853,21 +866,15 @@ async function openOfficialPluginChat(control, installSelector) {
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  await waitForSnapshot(
+  const pluginChipSelector = await waitForTrialChip(
     control,
-    snapshot => snapshot.text.includes(OFFICIAL_PLUGIN_DISPLAY_NAME),
-    'Trying the installed official plugin did not place its reference in the composer',
-    DEFAULT_STEP_TIMEOUT_MS,
-    ACTIVE_WORKBENCH_SELECTOR
+    OFFICIAL_PLUGIN_NAME,
+    OFFICIAL_PLUGIN_DISPLAY_NAME
   )
-  const pluginChipSelector = `[data-testid="composer-plugin-chip-${OFFICIAL_PLUGIN_NAME}"]`
-  await control.command('waitFor', pluginChipSelector)
   const trialReference = await control.command('getAttribute', pluginChipSelector, {
     value: 'data-composer-skill-reference',
   })
-  const trialLabel = await control.command('getAttribute', pluginChipSelector, {
-    value: 'data-composer-skill-label',
-  })
+  const trialLabel = OFFICIAL_PLUGIN_DISPLAY_NAME
   // Display text is not a round-trippable composer document. Keep the real
   // reference when restoring the detail page's suggested prompt.
   assert.ok(trialReference && trialLabel)
@@ -1472,14 +1479,21 @@ async function verifyMarketplacePluginLifecycle({
     'The installed plugin did not expose its chat action'
   )
   const manageSelector = `[data-testid="plugin-marketplace-manage-${pluginId}"]`
-  await control.command('waitFor', manageSelector, {
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
-  await control.command('click', manageSelector)
-  await control.command('waitFor', '[data-testid="plugin-detail-back-button"]', {
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
-  const manageOpenedDetail = JSON.parse(await control.command('snapshot', 'body'))
+  const options = { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  await control.command('clickWhenEnabled', manageSelector, options)
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKSPACE} [data-testid="plugin-detail-back-button"]`,
+    options
+  )
+  // The back button is already mounted while the detail body is loading.
+  const manageOpenedDetail = await waitForSnapshot(
+    control,
+    snapshot => snapshot.testIds.includes('plugin-detail-info'),
+    'Plugin details did not open in the active workspace',
+    DEFAULT_STEP_TIMEOUT_MS,
+    ACTIVE_WORKSPACE
+  )
   assert.equal(
     manageOpenedDetail.testIds.includes('plugin-management-page-content'),
     false,
@@ -1535,13 +1549,7 @@ async function verifyMarketplacePluginLifecycle({
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  await waitForSnapshot(
-    control,
-    snapshot => snapshot.text.includes(PLUGIN_DISPLAY_NAME),
-    'Trying the installed plugin did not place its reference in the composer',
-    DEFAULT_STEP_TIMEOUT_MS,
-    ACTIVE_WORKBENCH_SELECTOR
-  )
+  await waitForTrialChip(control, PLUGIN_NAME, PLUGIN_DISPLAY_NAME)
   await waitForWorkbenchDebugState(
     control,
     snapshot =>
@@ -1675,10 +1683,7 @@ async function verifyMarketplacePluginLifecycle({
 
   await control.command('click', '[data-testid="new-chat-button"]')
   await waitForBlankConversation(control, ACTIVE_COMPOSER_SELECTOR)
-  await control.command('click', '[data-testid="composer-plugin-picker-button"]')
-  await control.command('waitFor', '[data-testid="composer-plugin-picker"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
+  await openComposerPluginPicker(control)
   const composerAfterUninstall = JSON.parse(await control.command('snapshot', 'body'))
   const inventoryAfterUninstall = JSON.parse(
     await control.command('getComposerPluginInventoryDiagnostics', 'body')

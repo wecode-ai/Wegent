@@ -26,7 +26,7 @@ use tokio::{
 use crate::{
     agents::{
         runtime_capabilities,
-        task_identity::{is_backend_task, task_identity_env, TASK_SCOPED_ENV_KEYS},
+        task_identity::{is_backend_task, shell_identity_env, TASK_SCOPED_ENV_KEYS},
     },
     attachments::{process_prompt, AttachmentPromptProcessor, AttachmentRecord},
     image_preprocessor::prepare_image_bytes_for_model_with_short_edge_limit,
@@ -157,7 +157,6 @@ mod writer_diagnostics;
 pub(crate) use stand_in_approval::managed_mcp_keeps_native_policy;
 #[cfg(test)]
 use stand_in_approval::stand_in_mcp_approval_overrides;
-pub(super) use stand_in_approval::uses_source_reviewer as uses_assistant_tool_reviewer;
 #[path = "codex/child.rs"]
 mod child;
 mod exit_confirmation;
@@ -1272,7 +1271,8 @@ impl CodexAppServerClient {
         request: &ExecutionRequest,
     ) -> Result<Value, String> {
         let request = request.clone();
-        let mut launch_config = prepare_codex_fork_launch_config(self, &request, thread_id).await?;
+        let mut launch_config =
+            prepare_codex_fork_launch_config(self, &request, thread_id, None).await?;
         self.prepare_thread_policy(&request, &mut launch_config)
             .await?;
         let mut params = thread_fork_params(thread_id, thread_path, &request, &launch_config);
@@ -3190,6 +3190,15 @@ async fn drive_codex_turn(
         if let Some(admit) = input_admission.as_ref() { admit()?; }
         let mut state = CodexRunState::default();
         state.manager = launch_config.manager.clone();
+        let chat_shell = if private_owner.is_none() && direct_thread_id.is_none()
+            && fork_thread_id.is_none() && !request.uses_ephemeral_codex_thread()
+            && event_goal.is_none() && initial_thread_goal.is_none() && !resume_goal_only
+            && quota_resume.is_none() && interrupted_turn.is_none()
+        {
+            client.bind_chat_shell(request, &mut launch_config.thread_config, resume_thread_id.as_deref()).await
+        } else {
+            None
+        };
         let thread_plan = codex_thread_plan(
             direct_thread_id.as_deref(),
             fork_thread_id.as_deref(),
@@ -3515,6 +3524,9 @@ async fn drive_codex_turn(
                 };
                 deliver(&thread_id, text)?;
             }
+            if let Some(key) = chat_shell.filter(|_| !wait_for_goal_continuation && !process_restarted) {
+                runtime_notifications.native_activity.lock().expect("native activity").watch_chat_shell(&thread_id, key);
+            }
             turn_fields.push(("input_items", turn_input.len().to_string()));
             log_executor_event("codex shared turn request started", &turn_fields);
             let turn_start_response = startup::wait_for_shared_startup(
@@ -3581,10 +3593,8 @@ async fn drive_codex_turn(
                 overload_turn_recovering,
                 scoped_input_admission,
                 wait_for_goal_continuation,
-                mcp_tool_approval: approvals.mcp,
-                auto_approve_commands: approvals.automatic_commands,
+                approvals,
                 route_command_approvals,
-                stand_in_single_approval: approvals.single_approval,
             },
         )
         .await;
@@ -3752,10 +3762,8 @@ struct SharedTurnNotificationOptions {
     active_turn_started: Option<CodexActiveTurnCallback>,
     active_turn_finished: Option<CodexActiveTurnFinishedCallback>,
     wait_for_goal_continuation: bool,
-    mcp_tool_approval: McpToolApproval,
-    auto_approve_commands: bool,
+    approvals: CodexApprovalPolicy,
     route_command_approvals: bool,
-    stand_in_single_approval: bool,
 }
 
 async fn read_shared_turn_notifications(
@@ -4162,7 +4170,9 @@ async fn read_shared_turn_notifications(
                 }
             }
         }
-        if let Some(id) = automatic_command_approval_id(&message, options.auto_approve_commands) {
+        if let Some(id) =
+            automatic_command_approval_id(&message, options.approvals.automatic_commands)
+        {
             if !options.route_command_approvals {
                 client
                     .answer_automatic_command_approval(&id, message.process_generation(), || {
@@ -4172,10 +4182,8 @@ async fn read_shared_turn_notifications(
             }
             continue;
         }
-        let auto_approve_mcp_tool_calls = options.mcp_tool_approval.auto_approve();
-        let single_approval = options.stand_in_single_approval;
-        if prepare_runtime_notification(&mut message, auto_approve_mcp_tool_calls, single_approval)
-        {
+        let auto_approve_mcp_tool_calls = options.approvals.prepare(&mut message).is_automatic();
+        if !auto_approve_mcp_tool_calls {
             if let Some(sender) = &options.notifications {
                 let _ = sender.send(message.clone());
             }
@@ -4799,7 +4807,7 @@ fn spawn_shared_mcp_server_elicitation_response(
     let correlation_key = interaction_value_key(&request_id)
         .ok_or_else(|| "mcpServer/elicitation/request has invalid JSON-RPC id".to_owned())?;
     // Keep settlement visibility identical to the initial request notification.
-    let visible = !(auto_approve_mcp_tool_calls && is_mcp_tool_call_approval_request(message));
+    let visible = !auto_approve_mcp_tool_calls;
     let client = client.clone();
     let message = message.clone();
     tokio::spawn(async move {
@@ -5355,22 +5363,24 @@ fn build_codex_launch_config(request: &ExecutionRequest) -> Result<CodexLaunchCo
 fn build_codex_launch_config_for_fork(
     request: &ExecutionRequest,
     source_thread_id: &str,
+    credentials: Option<local_model_proxy::GatewayCredentials>,
 ) -> Result<CodexLaunchConfig, String> {
     // A fork owns its route even when the source is running or was opened after a restart.
     let route_scope = format!("fork:{source_thread_id}:{}", uuid::Uuid::new_v4());
-    build_codex_launch_config_with_route_scope(request, &route_scope, None)
+    build_codex_launch_config_with_route_scope(request, &route_scope, credentials)
 }
 
 async fn prepare_codex_fork_launch_config(
     client: &CodexAppServerClient,
     request: &ExecutionRequest,
     source_thread_id: &str,
+    credentials: Option<local_model_proxy::GatewayCredentials>,
 ) -> Result<CodexLaunchConfig, String> {
     ensure_codex_mcp_endpoints().await?;
     let _launch = crate::services::capability_activation::begin_execution().await;
     let owner = client.for_request(request)?;
     let _snapshot = owner.state.config_snapshot().await?;
-    build_codex_launch_config_for_fork(request, source_thread_id)
+    build_codex_launch_config_for_fork(request, source_thread_id, credentials)
 }
 
 fn build_codex_launch_config_with_route_scope(
@@ -5467,6 +5477,7 @@ fn build_codex_launch_config_with_route_scope(
         ));
 
     mcp_config::configure_task_mcp(request, &mut launch_config)?;
+    stand_in_approval::configure_identity_review(request, &mut launch_config);
 
     if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
         configure_text_generation(&mut launch_config);
@@ -5776,7 +5787,9 @@ pub(crate) fn task_identity_thread_config(request: &ExecutionRequest) -> Map<Str
             && crate::task_runtime::mcp::native_project_manager(request).unwrap_or(true));
     let mut config = external_work::permission_config(request);
     config.extend(
-        task_identity_env(request)
+        // Temporary threads never resume and retain their original environment.
+        // Keep their business broker available without reusing a chat bearer.
+        shell_identity_env(request, !request.uses_ephemeral_codex_thread())
             .into_iter()
             // External work can declare local files without inheriting account credentials.
             .filter(|(key, _)| {
@@ -6679,6 +6692,7 @@ pub(super) fn global_mcp_templates(
 
 fn cdp_browser_mcp_config_overrides(
     request: &ExecutionRequest,
+    approvals: CodexApprovalPolicy,
 ) -> Result<(Vec<String>, BTreeMap<String, String>), String> {
     let server_name = crate::browser_mcp::WEWORK_BROWSER_MCP_SERVER_NAME;
     let key = toml_key_path(&["mcp_servers", server_name]);
@@ -6714,13 +6728,9 @@ fn cdp_browser_mcp_config_overrides(
         auth_env_name.to_owned(),
         format!("Bearer {}", endpoint.token),
     )]);
-    // Native approval is resolved from the run's task permission. The mutable
-    // Browser Full Control setting is checked at execution time by the host.
-    let default_approval_mode = if codex_has_full_access(request) {
-        "approve"
-    } else {
-        "writes"
-    };
+    let default_approval_mode = approvals
+        .mcp_server_mode(server_name)
+        .expect("host browser has a native approval mode");
     overrides.extend([
         format!("{key}.enabled=true"),
         format!("{key}.required=false"),
@@ -6861,6 +6871,7 @@ fn computer_use_mcp_config_overrides(
 
 fn configure_managed_wework_mcp(
     request: &ExecutionRequest,
+    approvals: CodexApprovalPolicy,
     launch: &mut CodexLaunchConfig,
 ) -> Result<(), String> {
     crate::task_runtime::mcp::has_bound_issue_context(request)?;
@@ -6885,7 +6896,7 @@ fn configure_managed_wework_mcp(
     let configs =
         runtime_capabilities::managed_mcp_configs_for_shell(request, launch.manager.is_none())?;
     for (name, config) in configs {
-        configure_managed_mcp_server(request, name, config, launch);
+        configure_managed_mcp_server(request, approvals, name, config, launch);
     }
     launch.env.extend(env);
     Ok(())
@@ -6893,6 +6904,7 @@ fn configure_managed_wework_mcp(
 
 fn configure_managed_mcp_server(
     request: &ExecutionRequest,
+    approvals: CodexApprovalPolicy,
     server_name: &str,
     config: crate::task_runtime::mcp::SpaceMcpClientConfig,
     launch: &mut CodexLaunchConfig,
@@ -6911,36 +6923,22 @@ fn configure_managed_mcp_server(
             }
         }
     }
-    append_managed_mcp_config(server_name, config, &mut launch.config_overrides);
-    // Board tasks do not pass through the external-work reviewer overrides.
-    let project_inquiry = server_name == crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME
-        && collaboration::is_project_collaboration_agent(request);
-    if (stand_in_approval::uses_source_reviewer(request) || project_inquiry)
-        && !external_work::applies(request)
-    {
-        let mode = stand_in_approval::managed_server_approval_mode(
-            server_name,
-            stand_in_approval::native_reviewer(request),
-        );
-        let key = toml_key_path(&["mcp_servers", server_name]);
+    append_managed_mcp_config(server_name, config, approvals, &mut launch.config_overrides);
+    // A cold resume may immediately continue a Goal. Restore the tool restrictions
+    // without reselecting the thread's sandbox or reviewer from persisted metadata.
+    for (tool, mode) in CodexApprovalPolicy::mcp_tool_modes(request, server_name) {
         launch.config_overrides.push(format!(
-            "{key}.default_tools_approval_mode={}",
+            "{}={}",
+            toml_key_path(&["mcp_servers", server_name, "tools", tool, "approval_mode"]),
             toml_value(mode)
         ));
-        if server_name == crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME {
-            for (tool, mode) in stand_in_approval::stand_in_tool_modes(request) {
-                launch.config_overrides.push(format!(
-                    "{key}.tools.{tool}.approval_mode={}",
-                    toml_value(mode)
-                ));
-            }
-        }
     }
 }
 
 fn append_managed_mcp_config(
     server_name: &str,
     config: crate::task_runtime::mcp::SpaceMcpClientConfig,
+    approvals: CodexApprovalPolicy,
     overrides: &mut Vec<String>,
 ) {
     let key = toml_key_path(&["mcp_servers", server_name]);
@@ -6977,10 +6975,13 @@ fn append_managed_mcp_config(
             ));
         }
     }
-    if config.auto_approve {
+    if let Some(mode) = approvals
+        .mcp_server_mode(server_name)
+        .filter(|_| config.auto_approve)
+    {
         overrides.push(format!(
             "{key}.default_tools_approval_mode={}",
-            toml_value("approve")
+            toml_value(mode)
         ));
     }
 }
@@ -7677,11 +7678,11 @@ pub(crate) const CODEX_READ_ONLY_PERMISSION_PROFILE: &str = ":read-only";
 pub(crate) const CODEX_WORKSPACE_PERMISSION_PROFILE: &str = ":workspace";
 
 pub(crate) fn codex_runtime_approval_policy(request: &ExecutionRequest) -> Value {
-    let sandbox_approval = request.extra.contains_key("runtime_command_approval")
+    let sandbox_approval = command_approval::has_permission_selection(request)
         || external_work::applies(request)
         || (!request.owner_stand_in_chat
             && crate::runtime_work::stand_in_requires_confirmation(request))
-        || codex_full_access_command_approval(request).is_some();
+        || codex_has_full_access(request);
     if sandbox_approval {
         json!({
             "granular": {
@@ -7699,29 +7700,6 @@ pub(crate) fn codex_runtime_approval_policy(request: &ExecutionRequest) -> Value
 
 pub(crate) fn codex_has_full_access(request: &ExecutionRequest) -> bool {
     codex_runtime_permission_profile(request) == CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
-}
-
-#[derive(Clone, Copy)]
-enum McpToolApproval {
-    Native,
-    Automatic,
-}
-
-impl McpToolApproval {
-    fn auto_approve(self) -> bool {
-        match self {
-            Self::Native => false,
-            Self::Automatic => true,
-        }
-    }
-}
-
-fn codex_mcp_tool_approval(request: &ExecutionRequest) -> McpToolApproval {
-    if !codex_has_full_access(request) || stand_in_approval::uses_source_reviewer(request) {
-        McpToolApproval::Native
-    } else {
-        McpToolApproval::Automatic
-    }
 }
 
 pub(crate) use command_approval::{codex_full_access_command_approval, CodexApprovalPolicy};
@@ -7756,23 +7734,17 @@ fn automatic_command_approval_id(message: &Value, enabled: bool) -> Option<Value
 
 #[cfg(test)]
 fn prepare_codex_runtime_notification(request: &ExecutionRequest, message: &mut Value) -> bool {
-    CodexApprovalPolicy::resolve(request).prepare(message)
-}
-
-fn prepare_runtime_notification(
-    message: &mut Value,
-    auto_approve_mcp_tool_calls: bool,
-    single_approval: bool,
-) -> bool {
-    if single_approval {
-        restrict_stand_in_approval(message);
-    }
-    !(auto_approve_mcp_tool_calls && is_mcp_tool_call_approval_request(message))
+    !CodexApprovalPolicy::resolve(request)
+        .prepare(message)
+        .is_automatic()
 }
 
 fn codex_runtime_permission_profile(request: &ExecutionRequest) -> &'static str {
     if let Some(profile) = external_work::profile(request) {
         return profile;
+    }
+    if let Some(grant) = request.stand_in_task_permissions {
+        return profile_for_access(grant.permission_mode);
     }
     if !request.owner_stand_in_chat && crate::runtime_work::stand_in_requires_confirmation(request)
     {
@@ -7785,6 +7757,15 @@ fn codex_runtime_permission_profile(request: &ExecutionRequest) -> &'static str 
             CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
         }
         _ => CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
+    }
+}
+
+fn profile_for_access(access: crate::protocol::StandInPermissionMode) -> &'static str {
+    use crate::protocol::StandInPermissionMode::*;
+    match access {
+        ReadOnly => CODEX_READ_ONLY_PERMISSION_PROFILE,
+        WorkspaceWrite => CODEX_WORKSPACE_PERMISSION_PROFILE,
+        FullAccess => CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
     }
 }
 

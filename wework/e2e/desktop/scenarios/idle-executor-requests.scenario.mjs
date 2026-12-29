@@ -84,8 +84,20 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
         }
         await sampleCpuPhase?.('before-idle-reload')
         await reloadMainWindow(control, 'The empty workbench did not reconnect after reload')
-        await control.command('waitFor', '[data-testid="runtime-chat-empty"]', { visible: true })
         await waitForWorkbenchDebugState(control, empty, 'Reload created unexpected task state')
+        // An online device keeps its heading even when its task list is empty.
+        const list = '[data-testid="runtime-chat-task-sortable-list"]'
+        await control.command('waitFor', `${list} [data-testid^="task-device-heading-"]`, {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        const taskRows =
+          ':is([data-testid^="runtime-local-task-row-"], [data-testid^="local-harness-session-row-"])'
+        assert.equal(
+          Number(await control.command('getElementCount', `${list} ${taskRows}`)),
+          0,
+          'The reloaded task list must not contain tasks or local sessions'
+        )
         const deadline = Date.now() + uiTimeoutMs
         while (Date.now() < deadline) {
           await read()

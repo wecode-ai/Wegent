@@ -878,10 +878,7 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let (stopped_tx, stopped_rx) = mpsc::sync_channel(1);
         let server_task = thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
+            let runtime = crate::test_env::runtime();
             runtime.block_on(async {
                 let _ = shutdown_rx.await;
                 stopped_tx.send(()).unwrap();

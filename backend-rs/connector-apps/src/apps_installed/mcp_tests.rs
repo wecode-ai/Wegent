@@ -1,5 +1,32 @@
 use super::*;
 
+#[tokio::test]
+async fn stalled_tool_call_reports_timeout_without_the_endpoint() {
+    // Leave the socket listening without sending response headers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/mcp?token=secret401",
+        listener.local_addr().unwrap()
+    );
+    let client = HttpClient::builder()
+        .read_timeout(Duration::from_millis(50))
+        .build()
+        .unwrap();
+    let mut session = StreamableSession {
+        endpoint: client.endpoint(&url).unwrap(),
+        headers: vec![],
+        protocol_version: None,
+        session_id: None,
+        initialized: true,
+        next_id: 1,
+    };
+    let error = session.request("tools/call", None).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "MCP transport failure: tools/call: request timed out"
+    );
+}
+
 #[test]
 fn handshake_uses_source_protocol_version() {
     let initialize = json!({

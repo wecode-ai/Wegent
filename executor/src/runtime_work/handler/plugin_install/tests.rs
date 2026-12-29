@@ -22,112 +22,108 @@ fn local_plugin_demand_mutations_wait_for_native_config_transactions() {
     fs::write(source.join("script.py"), "print('unused')").unwrap();
     let payload = json!({"marketplacePath":manifest,"pluginName":"example"});
     let target = resolve_local_plugin_install_target(&payload, false).unwrap();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let handler = RuntimeWorkRpcHandler::new("local-plugin-config-gate", "/bin/false");
-            let transaction = handler
-                .bundled_plugin_marketplace_reconciliation
-                .lock()
-                .await;
-            let installing = handler.install_local_plugin(payload.clone());
-            tokio::pin!(installing);
-            assert!(
-                tokio::time::timeout(Duration::from_millis(50), &mut installing)
-                    .await
-                    .is_err()
-            );
-            assert!(
-                !target.cache_root.exists(),
-                "Install entered an active native config transaction"
-            );
-            fs::create_dir_all(&home).unwrap();
-            let config_path = home.join("config.toml");
+    crate::test_env::runtime().block_on(async {
+        let handler = RuntimeWorkRpcHandler::new("local-plugin-config-gate", "/bin/false");
+        let transaction = handler
+            .bundled_plugin_marketplace_reconciliation
+            .lock()
+            .await;
+        let installing = handler.install_local_plugin(payload.clone());
+        tokio::pin!(installing);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut installing)
+                .await
+                .is_err()
+        );
+        assert!(
+            !target.cache_root.exists(),
+            "Install entered an active native config transaction"
+        );
+        fs::create_dir_all(&home).unwrap();
+        let config_path = home.join("config.toml");
+        fs::write(
+            &config_path,
+            "[marketplaces.wework-personal]\nsource = 'native-source'\n",
+        )
+        .unwrap();
+        drop(transaction);
+        assert_eq!(installing.await.unwrap()["localCommitted"], true);
+        assert!(plugin_config_enabled(&home, &target.plugin_key).unwrap());
+        assert!(fs::read_to_string(&config_path)
+            .unwrap()
+            .contains("native-source"));
+        assert!(crate::python_runtime::prewarm::has_demand().await.unwrap());
+
+        #[cfg(unix)]
+        let configuration_pid = {
+            let pid_path = root.path().join("configuration.pid");
+            let previous = open_configuration_fixture(&target.cache_root, &pid_path).await;
             fs::write(
-                &config_path,
-                "[marketplaces.wework-personal]\nsource = 'native-source'\n",
+                target.source_root.join("skills/example/SKILL.md"),
+                "updated",
             )
             .unwrap();
-            drop(transaction);
-            assert_eq!(installing.await.unwrap()["localCommitted"], true);
-            assert!(plugin_config_enabled(&home, &target.plugin_key).unwrap());
-            assert!(fs::read_to_string(&config_path)
-                .unwrap()
-                .contains("native-source"));
-            assert!(crate::python_runtime::prewarm::has_demand().await.unwrap());
-
-            #[cfg(unix)]
-            let configuration_pid = {
-                let pid_path = root.path().join("configuration.pid");
-                let previous = open_configuration_fixture(&target.cache_root, &pid_path).await;
-                fs::write(
-                    target.source_root.join("skills/example/SKILL.md"),
-                    "updated",
-                )
-                .unwrap();
-                let cache_parent = target.cache_root.parent().unwrap();
-                let permissions = fs::metadata(cache_parent).unwrap().permissions();
-                let mut readonly = permissions.clone();
-                readonly.set_readonly(true);
-                fs::set_permissions(cache_parent, readonly).unwrap();
-                let reinstall = handler.install_local_plugin(payload.clone()).await;
-                let synchronization = handler.sync_bundled_plugin_target(target.clone()).await;
-                fs::set_permissions(cache_parent, permissions).unwrap();
-                assert_eq!(reinstall.unwrap_err().code, "local_plugin_install_failed");
-                assert_eq!(
-                    synchronization.unwrap_err().code,
-                    "bundled_plugin_update_failed"
-                );
-                assert_eq!(
-                    unsafe { libc::kill(previous, 0) },
-                    0,
-                    "A staging failure must preserve the open configuration draft"
-                );
-                assert_eq!(
-                    fs::read_to_string(target.cache_root.join("skills/example/SKILL.md")).unwrap(),
-                    "Python package"
-                );
-                assert!(fs::read_dir(cache_parent).unwrap().all(|entry| !entry
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".wework-")));
-                handler.install_local_plugin(payload.clone()).await.unwrap();
-                assert_configuration_reaped(previous);
-                open_configuration_fixture(&target.cache_root, &pid_path).await
-            };
-
-            let transaction = handler
-                .bundled_plugin_marketplace_reconciliation
-                .lock()
-                .await;
-            let uninstalling = handler.uninstall_local_plugin(payload);
-            tokio::pin!(uninstalling);
-            assert!(
-                tokio::time::timeout(Duration::from_millis(50), &mut uninstalling)
-                    .await
-                    .is_err()
+            let cache_parent = target.cache_root.parent().unwrap();
+            let permissions = fs::metadata(cache_parent).unwrap().permissions();
+            let mut readonly = permissions.clone();
+            readonly.set_readonly(true);
+            fs::set_permissions(cache_parent, readonly).unwrap();
+            let reinstall = handler.install_local_plugin(payload.clone()).await;
+            let synchronization = handler.sync_bundled_plugin_target(target.clone()).await;
+            fs::set_permissions(cache_parent, permissions).unwrap();
+            assert_eq!(reinstall.unwrap_err().code, "local_plugin_install_failed");
+            assert_eq!(
+                synchronization.unwrap_err().code,
+                "bundled_plugin_update_failed"
             );
-            assert!(
-                plugin_config_enabled(&home, &target.plugin_key).unwrap(),
-                "Uninstall entered an active native config transaction"
+            assert_eq!(
+                unsafe { libc::kill(previous, 0) },
+                0,
+                "A staging failure must preserve the open configuration draft"
             );
-            let native_edit = fs::read_to_string(&config_path)
+            assert_eq!(
+                fs::read_to_string(target.cache_root.join("skills/example/SKILL.md")).unwrap(),
+                "Python package"
+            );
+            assert!(fs::read_dir(cache_parent).unwrap().all(|entry| !entry
                 .unwrap()
-                .replace("native-source", "updated-native-source");
-            fs::write(&config_path, native_edit).unwrap();
-            drop(transaction);
-            assert_eq!(uninstalling.await.unwrap()["localCommitted"], true);
-            assert!(!plugin_config_enabled(&home, &target.plugin_key).unwrap());
-            assert!(fs::read_to_string(&config_path)
-                .unwrap()
-                .contains("updated-native-source"));
-            assert!(!crate::python_runtime::prewarm::has_demand().await.unwrap());
-            #[cfg(unix)]
-            assert_configuration_reaped(configuration_pid);
-        });
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".wework-")));
+            handler.install_local_plugin(payload.clone()).await.unwrap();
+            assert_configuration_reaped(previous);
+            open_configuration_fixture(&target.cache_root, &pid_path).await
+        };
+
+        let transaction = handler
+            .bundled_plugin_marketplace_reconciliation
+            .lock()
+            .await;
+        let uninstalling = handler.uninstall_local_plugin(payload);
+        tokio::pin!(uninstalling);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut uninstalling)
+                .await
+                .is_err()
+        );
+        assert!(
+            plugin_config_enabled(&home, &target.plugin_key).unwrap(),
+            "Uninstall entered an active native config transaction"
+        );
+        let native_edit = fs::read_to_string(&config_path)
+            .unwrap()
+            .replace("native-source", "updated-native-source");
+        fs::write(&config_path, native_edit).unwrap();
+        drop(transaction);
+        assert_eq!(uninstalling.await.unwrap()["localCommitted"], true);
+        assert!(!plugin_config_enabled(&home, &target.plugin_key).unwrap());
+        assert!(fs::read_to_string(&config_path)
+            .unwrap()
+            .contains("updated-native-source"));
+        assert!(!crate::python_runtime::prewarm::has_demand().await.unwrap());
+        #[cfg(unix)]
+        assert_configuration_reaped(configuration_pid);
+    });
 }
 
 #[tokio::test]

@@ -13,6 +13,28 @@ const message = (content: string, fields: Partial<WorkbenchMessage> = {}): Workb
 })
 
 describe('conversation connector authorization', () => {
+  it('uses the native installation even if the model describes another connector', () => {
+    const connectorAuth = {
+      code: 'connector_auth_required' as const,
+      pluginKey: 'gitlab-intra',
+      connectorSlug: 'gitlab-intra',
+      marketplaceId: 'wegent',
+    }
+    const reply = message('connector_auth_required\nconnectorSlug=other', { connectorAuth })
+    expect(latestConnectorAuthMessage([reply])?.hint).toEqual({
+      pluginKey: 'gitlab-intra',
+      connectorSlug: 'gitlab-intra',
+      displayName: 'gitlab-intra',
+      marketplaceId: 'wegent',
+    })
+    reply.connectorAuth = { ...connectorAuth, marketplaceId: 'corp+plugins' }
+    expect(latestConnectorAuthMessage([reply])?.hint.marketplaceId).toBe('corp+plugins')
+    for (const marketplaceId of ['../another', '.', '..', 'a:b']) {
+      reply.connectorAuth = { ...connectorAuth, marketplaceId }
+      expect(latestConnectorAuthMessage([reply])).toBeNull()
+    }
+  })
+
   it.each([
     'The parser reads `connector_auth_required`, `pluginKey`: `hint.pluginKey` and `connectorSlug`: `account`.',
     'Example:\n\n```text\nconnector_auth_required\npluginKey=example\nconnectorSlug=account\n```',

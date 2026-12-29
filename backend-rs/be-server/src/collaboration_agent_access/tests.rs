@@ -310,8 +310,17 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         .execute("UPDATE users SET is_active=TRUE WHERE id=8", ())
         .await?;
     access_groups::verify(&state).await?;
+    // Existing schemas may lack the optional directory and document indexes.
+    mysql
+        .execute("DROP INDEX ix_kinds_user_kind_ns_active ON kinds", ())
+        .await?;
+    mysql
+        .execute(
+            "DROP INDEX ix_knowledge_documents_kind_active_created ON knowledge_documents",
+            (),
+        )
+        .await?;
     super::a2a::tests::verify(&state).await?;
-    // Exercise the indexed directory against the migrated database.
     let owner = || session(&state, "qa-owner");
     let observer = || session(&state, "qa-observer");
     a2a::verify_card(&state, owner().await.into(), 3001, None).await;

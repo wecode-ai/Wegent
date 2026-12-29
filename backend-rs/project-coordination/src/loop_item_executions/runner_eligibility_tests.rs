@@ -20,22 +20,37 @@ fn cloud_model_support_checks_reported_runtimes_before_catalog_models() {
     ));
 }
 
-// Source seqs 4852141 / 4852165: the historical binding reads two distinct
-// statements, not a UNION.
 #[tokio::test]
-async fn historical_binding_reads_match_the_recorded_statements() {
-    use crate::sql_test_support::KindQueryCapture;
-    let mysql = KindQueryCapture::default();
-    let binding = historical_issue_binding(&mysql, "WEWORK116DFF-37")
-        .await
-        .expect("captured");
-    assert_eq!(binding, IssueBinding::Unbound);
-    let queries: Vec<String> = mysql.queries().into_iter().map(|q| q.sql).collect();
-    assert_eq!(queries.len(), 2);
-    assert!(queries[0].contains("SELECT DISTINCT loop_item_executions.executor_owner_user_id"));
-    assert!(queries[0].contains("loop_item_executions.runtime_device_id != ''"));
-    assert!(queries[1].contains("SELECT DISTINCT loop_items.task_user_id"));
-    assert!(queries[1].contains("loop_items.resource_type IN ('execution')"));
+async fn only_agent_claims_bind_their_own_issue_without_history_queries() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let issue = |metadata| IssueMeta {
+        cloud_project_id: "1".into(),
+        metadata,
+    };
+    let issues = HashMap::from([
+        (
+            "personal".into(),
+            issue(json!({"runner_binding_conflict": true})),
+        ),
+        ("fresh".into(), issue(json!({}))),
+        (
+            "claimed".into(),
+            issue(json!({"runner_binding":{"environment_id":"42"}})),
+        ),
+    ]);
+    for id in ["fresh", "personal"] {
+        assert_eq!(
+            issue_binding(&mysql, id, Some(&issues)).await.unwrap(),
+            IssueBinding::Unbound
+        );
+    }
+    assert_eq!(
+        issue_binding(&mysql, "claimed", Some(&issues))
+            .await
+            .unwrap(),
+        IssueBinding::Device("42".into())
+    );
+    assert!(mysql.queries().is_empty());
 }
 
 // Source seq 4852260: the recovery availability probe.

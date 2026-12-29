@@ -98,6 +98,34 @@ test('isolates point snapshot and supervisor updates from unrelated task lifecyc
 
   expect(session.getSnapshot().state.runtimeWork?.chats[0].tasks[0].supervisor).toBeNull()
   expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+  session.setLifecycleEnabled(false)
+  session.setLifecycleEnabled(true)
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+
+  session.setLifecycleEnabled(false)
+  session.dispatch({ type: 'runtime_work_refreshed', runtimeWork: inventory! })
+  store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'Updated elsewhere' })
+  session.dispatch({ type: 'runtime_work_refreshed', runtimeWork: inventory! })
+  session.setLifecycleEnabled(true)
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Updated elsewhere')
+
+  session.dispatch({ type: 'runtime_work_load_started' })
+  session.setLifecycleEnabled(false)
+  store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'During read' })
+  session.dispatch({ type: 'runtime_work_refreshed', runtimeWork: inventory! })
+  expect(session.setLifecycleEnabled(true)).toBe(true)
+  expect(store.getTask(otherAddress)?.task?.title).toBe('During read')
+  session.dispatch({
+    type: 'runtime_work_refreshed',
+    runtimeWork: inventory!,
+    projectionOnly: true,
+  })
+  expect(store.getTask(otherAddress)?.task?.title).toBe('During read')
+
+  session.dispatch({ type: 'runtime_work_load_started' })
+  session.setLifecycleEnabled(false)
+  store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'Before return' })
+  expect(session.setLifecycleEnabled(true)).toBe(true)
   session.dispose()
 })
 

@@ -27,7 +27,7 @@ async fn recipients<T: brz_mysql::FromMysqlRow + Send>(
     let legacy = legacy_kind_name(&current.slug);
     tx.fetch_all(
         format!(
-            "{select} FROM kinds FORCE INDEX (idx_kinds_name_kind_ns_active) \
+            "{select} FROM kinds \
                  WHERE name IN (?,?) AND kind='InstalledPlugin' \
                  AND namespace='default' AND is_active=true AND user_id<>? \
                  AND {INSTALLED_PLUGIN_ID}=? ORDER BY {order}"

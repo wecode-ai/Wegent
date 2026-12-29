@@ -1707,6 +1707,7 @@ async function selectE2EModel(
       visible: true,
     })
     const selectedProviderId = await control.command('getAttribute', modelSelectorButton, {
+      visible: true,
       value: 'data-model-provider-id',
     })
     console.info(
@@ -1783,6 +1784,7 @@ async function selectE2EModel(
   if (expectedProviderId) {
     assert.equal(
       await control.command('getAttribute', modelSelectorButton, {
+        visible: true,
         value: 'data-model-provider-id',
       }),
       expectedProviderId,

@@ -206,31 +206,28 @@ fn public_links(auth_config: &AuthConfig, text: &str) -> Result<String> {
             chrono::Duration::days(7),
             Utc::now(),
         )?;
-        let inner = format!(
-            "{}/download/shared?token={token}",
-            frontend.trim_end_matches('/')
-        );
-        let url = if let Some(external) = external.as_ref() {
-            let outer = format!(
-                "{}/download/shared?token={token}",
-                external.trim_end_matches('/')
-            );
-            let query = url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("target", "download/shared")
-                .append_pair("token", &token)
-                .append_pair("inner", &inner)
-                .append_pair("outer", &outer)
-                .finish();
-            format!("{}/jump?{query}", external.trim_end_matches('/'))
-        } else {
-            inner
-        };
+        let url = download_notification_url(&frontend, external.as_deref(), &token);
         result.push_str(&url);
         offset = m.end();
     }
     result.push_str(&text[offset..]);
     Ok(result)
 }
+
+fn download_notification_url(frontend: &str, external: Option<&str>, token: &str) -> String {
+    let inner = frontend.trim_end_matches('/');
+    let Some(outer) = external.map(|url| url.trim_end_matches('/')) else {
+        return format!("{inner}/download/shared?token={token}");
+    };
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("target", "download/shared")
+        .append_pair("token", token)
+        .append_pair("inner", inner)
+        .append_pair("outer", outer)
+        .finish();
+    format!("{outer}/jump?{query}")
+}
+
 fn secret(value: &Value, key: &str) -> Result<String> {
     let Some(raw) = value[key].as_str().filter(|v| !v.is_empty()) else {
         return Ok(String::new());
@@ -568,6 +565,26 @@ async fn card(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn download_jump_passes_only_base_urls_and_one_token() {
+        let inner = "https://internal.example/app/";
+        let outer = "https://external.example/";
+        let link = download_notification_url(inner, Some(outer), "a.b-c_d");
+        let url = url::Url::parse(&link).unwrap();
+        assert_eq!(url.path(), "/jump");
+        let params = url
+            .query_pairs()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(params["target"], "download/shared");
+        assert_eq!(params["token"], "a.b-c_d");
+        assert_eq!(params["inner"], "https://internal.example/app");
+        assert_eq!(params["outer"], "https://external.example");
+        assert_eq!(
+            download_notification_url(inner, None, "a.b-c_d"),
+            "https://internal.example/app/download/shared?token=a.b-c_d"
+        );
+    }
+
     #[test]
     fn followers_need_an_enabled_channel_before_loading_preferences() {
         for config in [

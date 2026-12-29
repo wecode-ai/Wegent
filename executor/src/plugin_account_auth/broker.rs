@@ -5,6 +5,7 @@ use super::{
     automation::PendingLogins, local_http::LocalAuthContext, AuthError, ExecutionRequest,
     NativeAuthGateway,
 };
+pub(crate) mod chat;
 mod reconciliation;
 mod source;
 use axum::{
@@ -65,6 +66,9 @@ type ScopeLoader = Arc<dyn Fn() -> ScopeFuture + Send + Sync>;
 #[derive(Clone)]
 struct Endpoint {
     sources: source::Registry,
+    chats: chat::Registry,
+    rejections: chat::Rejections,
+    chat_key: Arc<ring::hmac::Key>,
     url: String,
     token: String,
     mode: String,
@@ -86,6 +90,10 @@ fn endpoint() -> &'static Mutex<Option<Endpoint>> {
 
 /// Only these local business capability values are added to agent processes.
 pub fn environment() -> HashMap<String, String> {
+    task_environment("")
+}
+
+pub(crate) fn task_environment(task: &str) -> HashMap<String, String> {
     let guard = endpoint()
         .lock()
         .expect("plugin broker endpoint lock poisoned");
@@ -112,6 +120,19 @@ pub fn environment() -> HashMap<String, String> {
                 .to_string_lossy()
                 .into_owned(),
         );
+    }
+    if let Some(token) = chat::task_token(endpoint, task) {
+        let home = endpoint.home.clone();
+        drop(guard);
+        // A transient or missing reconciliation snapshot must not rotate the
+        // shell credentials of a thread without managed plugins.
+        let path = super::migration::manifest_path_for_home(&home);
+        if crate::local::capabilities::ManagedCapabilityManifest::new(path)
+            .load_installed_snapshot()
+            .is_ok_and(|snapshot| snapshot.has_enabled_managed_plugins())
+        {
+            values.insert("WEGENT_PLUGIN_AUTH_BROKER_TOKEN".into(), token);
+        }
     }
     values
 }
@@ -390,6 +411,11 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
         .local_addr()
         .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
     let (token, jitter) = new_token()?;
+    // The default broker bearer is also available to local plugin commands.
+    // Never use it as the private key for issuing chat capabilities.
+    let chat_key =
+        ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &ring::rand::SystemRandom::new())
+            .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
     let (cancel, _) = watch::channel(false);
     let (reconcile, requested) = tokio::sync::mpsc::channel(64);
     let (recovery, recovery_requested) = tokio::sync::mpsc::channel(64);
@@ -419,7 +445,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
             local_connected.clone(),
             local_cancel.clone(),
             local_capacity.clone(),
-            std::future::ready(request.map(|request| (request, checksum))),
+            std::future::ready(request.map(|request| (request, checksum, None))),
             admit,
         ))
     });
@@ -451,6 +477,9 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
         });
     let endpoint_value = Endpoint {
         sources: Default::default(),
+        chats: Default::default(),
+        rejections: Default::default(),
+        chat_key: Arc::new(chat_key),
         url: format!("http://{address}/v1/run"),
         token,
         mode: if cloud { "cloud" } else { "local" }.into(),
@@ -528,10 +557,12 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
 fn new_token() -> Result<(String, u8), AuthError> {
     let mut nonce = [0u8; 32];
     getrandom::fill(&mut nonce).map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
-    Ok((
-        nonce.iter().map(|byte| format!("{byte:02x}")).collect(),
-        nonce[0],
-    ))
+    use std::fmt::Write as _;
+    let mut token = String::with_capacity(64);
+    for byte in nonce {
+        write!(token, "{byte:02x}").expect("string write");
+    }
+    Ok((token, nonce[0]))
 }
 
 fn require_account_scope(
@@ -565,12 +596,23 @@ async fn run<T: super::PluginAuthTransport>(
     let request = body
         .map(|Json(request)| request)
         .map_err(|_| AuthError("plugin_auth_invalid_request"));
-    let source = (!authorized).then_some(provided);
+    let chat = (!authorized)
+        .then(|| chat::lookup(&state.endpoint, provided))
+        .flatten();
+    let source = (!authorized && chat.is_none()).then_some(provided);
     let result = if headers.contains_key("origin") || !source::active(&state.endpoint, source) {
         Err(AuthError("plugin_auth_broker_unauthorized"))
     } else {
         let endpoint = &state.endpoint;
         let transport = &state.transport;
+        let admit = || {
+            (source::active(endpoint, source)
+                && chat
+                    .as_ref()
+                    .is_none_or(|chat| chat.active(endpoint, provided)))
+            .then_some(())
+            .ok_or(AuthError("plugin_auth_broker_unauthorized"))
+        };
         run_authorized_request(
             transport.clone(),
             endpoint.home.clone(),
@@ -585,13 +627,9 @@ async fn run<T: super::PluginAuthTransport>(
                     }
                     None => None,
                 };
-                Ok((request, checksum))
+                Ok((request, checksum, chat.as_deref()))
             },
-            &|| {
-                source::active(endpoint, source)
-                    .then_some(())
-                    .ok_or(AuthError("plugin_auth_broker_unauthorized"))
-            },
+            &admit,
         )
         .await
     };
@@ -602,13 +640,15 @@ async fn run<T: super::PluginAuthTransport>(
     (status, [("cache-control", "no-store")], Json(result))
 }
 
-async fn run_authorized_request<T: super::PluginAuthTransport>(
+async fn run_authorized_request<'a, T: super::PluginAuthTransport>(
     transport: T,
     home: PathBuf,
     connected: Arc<AtomicBool>,
     cancel: watch::Sender<bool>,
     capacity: Arc<Semaphore>,
-    prepare: impl Future<Output = Result<(ExecutionRequest, Option<String>), AuthError>>,
+    prepare: impl Future<
+        Output = Result<(ExecutionRequest, Option<String>, Option<&'a chat::Session>), AuthError>,
+    >,
     admit: &super::execution::Admission<'_>,
 ) -> Result<String, AuthError> {
     if !transport.available(connected.load(Ordering::Acquire)) {
@@ -623,17 +663,22 @@ async fn run_authorized_request<T: super::PluginAuthTransport>(
     }
     tokio::select! {
         result = async {
-            let (request, checksum) = prepare.await?;
+            let (request, checksum, chat) = prepare.await?;
             let permit = super::local_lifecycle::CommandPermit::acquire(
                 request.installed_plugin_id, &request.connector_slug
             ).await?;
             if permit.revoking {
                 return Err(AuthError("plugin_auth_disconnected"));
             }
-            super::execution::execute_checked(transport, &home, request, checksum.as_deref(), &|| {
+            let authorized = || {
                 permit.check()?;
                 admit()
-            }).await
+            };
+            let run = super::execution::execute_checked(transport, &home, &request, checksum.as_deref(), &authorized);
+            match chat {
+                Some(session) => session.observe(&home, &request, run).await,
+                None => run.await,
+            }
         } => result,
         _ = cancelled.changed() => Err(AuthError("plugin_auth_execution_cancelled")),
     }
@@ -767,6 +812,85 @@ mod tests {
             .await;
         assert_eq!(result, Err(AuthError("plugin_auth_broker_unavailable")));
         assert_eq!(transport.executions.load(Ordering::Acquire), 0);
+    }
+
+    #[tokio::test]
+    async fn sdk_login_is_bound_to_the_rejected_credential_and_current_owner() {
+        let _guard = test_lock().lock().await;
+        let home = tempfile::tempdir().unwrap();
+        let _running = start(
+            BarrierTransport {
+                barrier: Arc::new(Barrier::new(1)),
+            },
+            home.path().to_owned(),
+            Arc::new(AtomicBool::new(true)),
+            false,
+        )
+        .await
+        .unwrap();
+        let revision = authorization_epoch().unwrap().1;
+        let version = super::super::gateway::ExecutionGeneration {
+            connection_id: "account".into(),
+            credential_generation: 3,
+        };
+        let target = json!({
+            "purpose":"managed_recovery", "chatRecovery":true,
+            "sdkRejection":chat::issue(revision, 42, "gitlab", Some("A".into()), chat::Check::Rejected(version)).unwrap()
+        });
+        let rejection = chat::resolve(42, "gitlab", &target).unwrap();
+        assert_eq!(
+            rejection.query(),
+            json!({
+                "action":"status","installed_plugin_id":42,"connector_slug":"gitlab",
+                "account_id":"A","connection_id":"account"
+            })
+        );
+        let mut wrong = json!({"status":"need_login", "probeOutcome":"reauth_required",
+            "managedState":"needs_auth", "account_id":"B", "connection_id":"other", "credential_generation":3});
+        assert!(rejection.apply(&mut wrong).is_err());
+        wrong["account_id"] = json!("A");
+        assert!(rejection.apply(&mut wrong).is_err());
+        let mut ungranted = json!({"status":"need_login","probeOutcome":"reauth_required"});
+        let mut explicit = target.clone();
+        explicit["sdkRejection"] = json!(chat::issue(
+            revision,
+            42,
+            "gitlab",
+            Some("A".into()),
+            chat::Check::Status
+        )
+        .unwrap());
+        let before_run = chat::resolve(42, "gitlab", &explicit).unwrap();
+        assert_eq!(before_run.query()["account_id"], "A");
+        assert!(before_run.query().get("connection_id").is_none());
+        before_run.apply(&mut ungranted).unwrap();
+        assert_eq!(ungranted["account_id"], "A");
+        let ready = json!({
+            "status":"ok", "probeOutcome":"confirmed", "managedState":"ready",
+            "actionScope":"managed", "connection_id":"account", "credential_generation":3
+        });
+        let check = |id, slug: &str, mut status: Value| {
+            if let Ok(rejection) = chat::resolve(id, slug, &target) {
+                rejection.apply(&mut status).unwrap();
+            }
+            status
+        };
+        assert_eq!(check(42, "gitlab", ready.clone())["status"], "need_login");
+        assert_eq!(check(43, "gitlab", ready.clone()), ready);
+        assert_eq!(check(42, "other", ready.clone()), ready);
+        for (field, value) in [
+            ("credential_generation", json!(4)),
+            ("connection_id", json!("other")),
+            ("managedState", json!("recovering")),
+            ("probeOutcome", json!("retryable_failure")),
+        ] {
+            let mut changed = ready.clone();
+            changed[field] = value;
+            assert_eq!(check(42, "gitlab", changed.clone()), changed);
+        }
+        authorization_epoch().unwrap().0.clear_owner();
+        assert!(chat::resolve(42, "gitlab", &target).is_err());
+        assert_eq!(check(42, "gitlab", ready.clone()), ready);
     }
 
     #[tokio::test]

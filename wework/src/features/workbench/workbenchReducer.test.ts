@@ -1,4 +1,9 @@
-import { getRegisteredWorkbenchDevice, getWorkbenchDeviceAliasIndex } from '@/lib/workbench-device'
+import {
+  getRegisteredWorkbenchDevice,
+  getWorkbenchDeviceAliasIndex,
+  standaloneTaskTargets,
+  workbenchDeviceSummary,
+} from '@/lib/workbench-device'
 import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
 import { describe, expect, test } from 'vitest'
 import { initialWorkbenchState, workbenchReducer } from './workbenchReducer'
@@ -981,6 +986,63 @@ describe('workbenchReducer', () => {
       deviceStatus: 'online',
       available: true,
     })
+  })
+
+  test('retains device actions across slot changes and reselects an eligible cloud host on status updates', () => {
+    const host: DeviceInfo = {
+      id: 1,
+      device_id: 'cloud',
+      name: 'Z',
+      status: 'online',
+      is_default: false,
+      device_type: 'cloud',
+      executor_version: '1.8.5',
+    }
+    const devices: DeviceInfo[] = [
+      host,
+      { ...host, id: 2, device_id: 'remote', name: 'A', device_type: 'remote', status: 'busy' },
+      { ...host, id: 3, device_id: 'local', device_type: 'local' },
+      { ...host, id: 4, device_id: 'legacy', name: 'B', executor_version: '1.0.0' },
+    ]
+    const targets = standaloneTaskTargets(devices)
+    const initial = workbenchDeviceSummary(devices)
+    expect(initial).toEqual({
+      onlineCount: 4,
+      onlineCloudDeviceCount: 2,
+      preferredCloudDeviceId: 'cloud',
+    })
+    const running = workbenchReducer(
+      { ...initialWorkbenchState, devices },
+      {
+        type: 'device_slot_updated',
+        payload: { device_id: 'cloud', slot_used: 1 },
+      }
+    )
+    expect(workbenchDeviceSummary(running.devices)).toBe(initial)
+    expect(standaloneTaskTargets(running.devices)).toBe(targets)
+    const busy = workbenchReducer(running, {
+      type: 'device_status_changed',
+      deviceId: 'cloud',
+      status: 'busy',
+    })
+    expect(workbenchDeviceSummary(busy.devices)).toEqual({
+      onlineCount: 4,
+      onlineCloudDeviceCount: 1,
+      preferredCloudDeviceId: 'remote',
+    })
+    expect(standaloneTaskTargets(busy.devices)).toBe(targets)
+    const offline = workbenchReducer(busy, {
+      type: 'device_status_changed',
+      deviceId: 'remote',
+      status: 'offline',
+    })
+    expect(workbenchDeviceSummary(offline.devices)).toEqual({
+      onlineCount: 3,
+      onlineCloudDeviceCount: 1,
+      preferredCloudDeviceId: 'cloud',
+    })
+    expect(standaloneTaskTargets(offline.devices).has('remote')).toBe(false)
+    expect(targets.has('remote')).toBe(true)
   })
 
   test('updates the logical device when a websocket event uses its socket id', () => {
