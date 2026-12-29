@@ -4,7 +4,7 @@ import {
 } from '../packages/chat-core/src/runtime-project'
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 import { ArchivedConversationsScreen } from '@/components/ArchivedConversationsScreen'
-import { taskAddress } from '@/domain/work'
+import { indexProjectWorkspaces, projectWorkspaceKey, taskAddress } from '@/domain/work'
 import { StatusBar } from 'expo-status-bar'
 import { NavigationContainer, type NavigatorScreenParams } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
@@ -216,30 +216,20 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
     setProjectNotice('')
     setProjectVisible(true)
   }, [])
-  const workspaces = useMemo(
-    () =>
-      runtime.work.projects.flatMap(project =>
-        project.deviceWorkspaces.map(workspace => ({
-          projectName: project.project.name,
-          projectWork: project,
-          workspace,
-        }))
-      ),
+  const { workspaces, byKey: projectWorkByKey } = useMemo(
+    () => indexProjectWorkspaces(runtime.work.projects),
     [runtime.work.projects]
   )
   const isNewConversation = !runtime.currentAddress && runtime.messages.length === 0
   const pinTarget = runtime.currentPinTarget
   const selectedProjectWork = useMemo(
     () =>
-      runtime.selectedProject &&
-      workspaces.find(
-        item =>
-          item.projectWork.project.key === runtime.selectedProject?.key &&
-          item.projectWork.project.stateDeviceId === runtime.selectedProject.stateDeviceId &&
-          item.workspace.deviceId === runtime.selectedWorkspace?.deviceId &&
-          item.workspace.workspacePath === runtime.selectedWorkspace.workspacePath
-      )?.projectWork,
-    [runtime.selectedProject, runtime.selectedWorkspace, workspaces]
+      runtime.selectedProject && runtime.selectedWorkspace
+        ? projectWorkByKey.get(
+            projectWorkspaceKey(runtime.selectedProject, runtime.selectedWorkspace)
+          )
+        : null,
+    [runtime.selectedProject, runtime.selectedWorkspace, projectWorkByKey]
   )
   const selectedProject = selectedProjectWork?.project ?? runtime.selectedProject
   const handleBrowseProjectDirectories = useCallback(

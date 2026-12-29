@@ -30,6 +30,7 @@ import {
   indexConversations,
   mergeRuntimeWorkForDevices,
   projectConversationStatus,
+  projectWorkspaceKey,
   runtimeWorkForDevices,
 } from '@/domain/work'
 import type { RuntimeSessionConfig } from '@/services/backendConfig'
@@ -149,7 +150,7 @@ export function useMobileRuntime(
     [backendIdentity, target.permissionDeviceId, target.isPhoneLocal]
   )
   const permissionPreference = useRuntimePermissionPreference(permissionScope)
-  const { tasks, items } = useMemo(() => indexConversations(work), [work])
+  const { tasks, items } = indexConversations(work)
   const conversations = useMemo(
     () => projectConversationStatus(items, taskRunningByKey),
     [items, taskRunningByKey]
@@ -193,8 +194,6 @@ export function useMobileRuntime(
   const workByDeviceRef = useRef<Record<string, RuntimeWorkListResponse>>({})
   const stopRequestsRef = useRef(new Set<string>())
 
-  const tasksRef = useRef(tasks)
-  tasksRef.current = tasks
   const transcriptRetry = useRef<(address: RuntimeTaskAddress) => Promise<unknown>>(async () => {})
   const revokeFollowUp = useRef<ReturnType<typeof useMobileFollowUp>['revoke'] | null>(null)
   const reportTranscriptFailure = useCallback(
@@ -211,7 +210,7 @@ export function useMobileRuntime(
       }
       const older = page === 'older'
       const phoneOwned = local?.ownsDevice(address.deviceId) ?? false
-      const item = tasksRef.current.get(runtimeTaskKey(address))?.item
+      const item = indexConversations(workRef.current).tasks.get(runtimeTaskKey(address))?.item
       const title =
         page !== 'revoked' && item && runtimeTranscriptKey(item.address) === key
           ? item.title
@@ -749,7 +748,7 @@ export function useMobileRuntime(
         (cloudConnectedRef.current || local?.ownsDevice(item.address.deviceId))
       )
         publishSelectedDevice(item.address.deviceId)
-      setWorkspaceSelection(conversationSelection(tasksRef.current, item))
+      setWorkspaceSelection(conversationSelection(workRef.current, item))
       await subscribeAndRead(item.address)
     },
     [activateTranscript, local, publishSelectedDevice, subscribeAndRead]
@@ -905,24 +904,23 @@ export function useMobileRuntime(
         await subscription.ready
         subscription.requireCurrent()
 
-        // Pin single-root projects even when another project shares their path.
-        // Never replay a cached name or sibling roots into the project registry.
-        const singleRootProject =
+        // The executor checks the exact saved roots before writing the task.
+        // Omit the name so this reference cannot update the project registry.
+        const projectBinding =
           selectedProject?.source === 'local_project' &&
           selectedProject.key &&
           selectedWorkspace?.deviceId === deviceId &&
-          selectedProject.roots?.length === 1 &&
-          selectedProject.roots[0]?.path === selectedWorkspace.workspacePath
+          selectedProject.roots?.[0]?.path === selectedWorkspace.workspacePath
+            ? {
+                runtimeProjectKey: selectedProject.key,
+                runtimeWorkspaceRoots: selectedProject.roots.map(root => root.path),
+              }
+            : {}
         const creation = api.createConversation({
           schemaVersion: 2,
           deviceId,
           ...(workspacePath ? { workspacePath } : {}),
-          ...(singleRootProject
-            ? {
-                runtimeProjectKey: selectedProject.key,
-                runtimeWorkspaceRoots: [selectedWorkspace.workspacePath],
-              }
-            : {}),
+          ...projectBinding,
           ...(standaloneChatWorkspace ? { standaloneChatWorkspace: true } : {}),
           taskId,
           runtime: 'codex',
@@ -1086,17 +1084,15 @@ export function useMobileRuntime(
     api,
     reloadWork,
     onRemoved: project => {
-      setWorkspaceSelection(current =>
-        current &&
-        (!current.project || current.project.key === project.project.key) &&
-        project.deviceWorkspaces.some(
-          workspace =>
-            workspace.deviceId === current.workspace.deviceId &&
-            workspace.workspacePath === current.workspace.workspacePath
+      setWorkspaceSelection(current => {
+        if (!current?.project) return current
+        const key = projectWorkspaceKey(current.project, current.workspace)
+        return project.deviceWorkspaces.some(
+          workspace => projectWorkspaceKey(project.project, workspace) === key
         )
           ? null
           : current
-      )
+      })
     },
   })
 

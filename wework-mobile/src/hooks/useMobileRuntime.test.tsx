@@ -1641,7 +1641,10 @@ describe('creating a conversation on the only computer', () => {
         source: 'local_project' as const,
         stateDeviceId: deviceId,
         sidebarStateKey: `sidebar-${key}`,
-        roots: [{ kind: 'local' as const, path: workspace.workspacePath }],
+        roots: (key === 'second' ? ['/work', '/extra'] : ['/work']).map(path => ({
+          kind: 'local' as const,
+          path,
+        })),
       },
       deviceWorkspaces: [
         {
@@ -1650,7 +1653,10 @@ describe('creating a conversation on the only computer', () => {
         },
       ],
     }))
-    mocks.listWork.mockResolvedValue({ projects, chats: [workspace], totalTasks: 3 })
+    mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
+    mocks.listWork.mockImplementation(async (id: string) =>
+      id === deviceId ? { projects, chats: [workspace], totalTasks: 3 } : workFor(id)
+    )
     await mount()
     const standalone = state.conversations.find(row => !row.projectKey)!
     const first = state.conversations.find(row => row.projectKey === 'sidebar-first')!
@@ -1668,7 +1674,10 @@ describe('creating a conversation on the only computer', () => {
       const item = state.conversations.find(
         row => row.projectKey === group.project.sidebarStateKey
       )!
+      // Work Overview can open another device's task while the list shows a different device.
+      if (group === projects[1]) await act(() => state.selectDevice(socketDevice.device_id))
       await act(() => state.openConversation(item))
+      expect(state.selectedDeviceId).toBe(deviceId)
       expect(state.currentAddress?.workspacePath).toBe(`/worktrees/${group.project.key}`)
       expect(state.selectedProject).toEqual(group.project)
       expect(state.selectedWorkspace?.tasks[0]?.taskId).toBe(group.project.key)
@@ -1680,8 +1689,22 @@ describe('creating a conversation on the only computer', () => {
     expect(mocks.create.mock.calls[0]![0]).toMatchObject({
       deviceId,
       runtimeProjectKey: 'second',
-      runtimeWorkspaceRoots: [workspace.workspacePath],
+      workspacePath: '/work',
+      runtimeWorkspaceRoots: ['/work', '/extra'],
     })
+    expect(mocks.create.mock.calls[0]![0]).not.toHaveProperty('runtimeProjectName')
+    state.api.removeWorkspace = async input => ({ ...input, accepted: true, runtime: 'codex' })
+    mocks.listWork.mockResolvedValue({
+      projects: [projects[1]!],
+      chats: [workspace],
+      totalTasks: 2,
+    })
+    await act(() => state.removeProject(projects[0]!))
+    expect(state.selectedProject?.key).toBe('second')
+    mocks.listWork.mockResolvedValue(workFor(deviceId))
+    await act(() => state.removeProject(projects[1]!))
+    expect(state.selectedProject).toBeNull()
+    expect(state.selectedWorkspace).toBeNull()
   })
 
   it('does not infer worktree mode from a saved branch when working in the current workspace', async () => {
