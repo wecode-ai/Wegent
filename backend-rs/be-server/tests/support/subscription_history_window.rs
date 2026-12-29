@@ -7,9 +7,14 @@
 use brz_mysql::MysqlService;
 use serde_json::{Value, json};
 use wegent_backend_rs::message_pair::{next_message_ids, subtask_rows};
-use wegent_backend_rs::task_store::{CreateSubtasksRequest, SubtaskHistoryWindow, TaskStore};
+use wegent_backend_rs::task_store::{
+    CreateSubtasksRequest, SubtaskHistoryWindow, TaskStore,
+    latest_assistant_executor_since_statement,
+};
 use wegent_backend_rs::task_store_history::HistorySelection;
-use wegent_backend_rs::task_store_subscription_reads::recent_executor_sessions_statement;
+use wegent_backend_rs::task_store_subscription_reads::{
+    recent_executor_sessions_statement, recent_executor_sessions_text,
+};
 
 pub(super) async fn assert_store_windows(
     mysql: &MysqlService,
@@ -355,6 +360,51 @@ pub(crate) async fn assert_session_identifiers(mysql: &MysqlService, task_id: i6
         .chain(sessions[..5].iter().rev().cloned())
         .collect();
     assert_eq!(actual, expected);
+    let current: Vec<brz_mysql::MysqlRow> = mysql
+        .fetch_all(
+            recent_executor_sessions_text(
+                table,
+                task_id,
+                None,
+                ["23".to_owned()].into_iter(),
+                Some(4),
+            ),
+            (),
+        )
+        .await
+        .unwrap();
+    let actual: Vec<Value> = current
+        .iter()
+        .map(|row| {
+            row.get_required::<brz_mysql::Json<Value>>("anon_1_session")
+                .unwrap()
+                .0
+        })
+        .collect();
+    assert_eq!(actual, [10, 8, 4, 3].map(|index| sessions[index].clone()));
+    mysql
+        .execute(
+            format!("UPDATE {table} SET executor_name = CASE message_id WHEN 2 THEN 'old-placement' WHEN 10 THEN 'current-placement' ELSE '' END WHERE task_id=?"),
+            (task_id,),
+        )
+        .await
+        .unwrap();
+    let bound: (Option<String>, Option<String>, Option<i64>) = mysql
+        .fetch_one(
+            latest_assistant_executor_since_statement(table),
+            (task_id, 4_i64),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bound.1.as_deref(), Some("current-placement"));
+    let future: Option<brz_mysql::MysqlRow> = mysql
+        .fetch_optional(
+            latest_assistant_executor_since_statement(table),
+            (task_id, 11_i64),
+        )
+        .await
+        .unwrap();
+    assert!(future.is_none());
     let transferred = super::history_window::bytes_sent(mysql).await - start;
     assert!(
         transferred < 16 * 1024,
