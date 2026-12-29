@@ -8,7 +8,7 @@ function paragraph(value: string): Paragraph {
   return { type: 'paragraph', children: [{ type: 'text', value }] }
 }
 
-function plainProseLines(source: string): string[] | undefined {
+export function plainProseLines(source: string): string[] | undefined {
   const text = source.trimEnd()
   if (/[^ \n]/.test(source.slice(text.length))) return
   if (plainLine.test(text)) return [text]

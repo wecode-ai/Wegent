@@ -153,13 +153,36 @@ it('keeps a streamed list in its Markdown context across appends and rewrites', 
   await render(reply)
   const first = container.querySelector('li')
   expect(first?.textContent).toContain('First')
+  const beforeAppend = parses.length
   await render(`${reply}\n\n- Third`)
+  const third = container.querySelectorAll('li')[2]
+  await render(`${reply}\n\n- Third item\n- Fourth\n- Fifth`)
+  expect(third.querySelector('p')?.textContent).toBe('Third item')
+  expect(container.querySelectorAll('li')[4].textContent?.trim()).toBe('Fifth')
+  expect(parses).toHaveLength(beforeAppend)
+  await render(`${reply}\n\n- Third item **continued**`)
+  expect(container.querySelectorAll('li')[2]).toBe(third)
+  expect(third.querySelector('strong')?.textContent).toBe('continued')
   expect(container.querySelector('strong')?.textContent).toBe('Summary')
   expect(container.querySelectorAll('ul')).toHaveLength(1)
   expect(container.querySelectorAll('li')).toHaveLength(3)
   await render(`${reply}\n\n- Third\n\nDone.`)
   expect(container.querySelector('li')).toBe(first)
   expect(container.querySelector('ul + p')?.textContent).toBe('Done.')
+
+  await render(reply)
+  const longList = reply + Array.from({ length: 70 }, (_, i) => '\n- Row ' + i).join('')
+  await render(longList)
+  const middle = container.querySelectorAll('li')[40]
+  await render(longList + ' extended\n- Last')
+  expect(container.querySelectorAll('li')[71].textContent?.trim()).toBe('Row 69 extended')
+  await render(longList + ' extended\n- Last **item**')
+  expect(container.querySelectorAll('li')[40]).toBe(middle)
+  expect(container.querySelector('li:last-child strong')?.textContent).toBe('item')
+  await render(reply)
+  await render(longList)
+  await render(reply + '\n\nDone.')
+  expect(container.querySelectorAll('li')).toHaveLength(2)
 
   const repeated = `${list}\n\nFollow-up.\n\n${list}`
   await render(repeated)

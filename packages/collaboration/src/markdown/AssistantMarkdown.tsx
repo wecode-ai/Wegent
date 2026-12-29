@@ -53,6 +53,7 @@ import { getRecognizedLink } from './link-preview'
 import { createTableMarkdownRehypePlugins } from './markdownTableSource'
 import { preprocessCjkEmphasis } from './preprocessCjkEmphasis'
 import { normalizeMathDelimiters, remarkMathDelimiters } from './remarkMathDelimiters'
+import { PlainListRows, PlainListTail, projectListRows, useListRows, type ListRows } from './streamingList'
 import { isPlainLine, isPlainMarkdownProse, remarkPlainProse } from './remarkPlainProse'
 import { useBufferedStreamingText } from './useBufferedStreamingText'
 
@@ -81,7 +82,7 @@ const MarkdownSourceLinesContext = createContext(false)
 const completeMarkdownSource = (content: string) => [content]
 
 type ListTarget = { index: number; block: string }
-type ListTail = { source: string; target: ListTarget; block: string; text?: string }
+type ListTail = { source: string; target: ListTarget; block: string; list?: ListRows; text?: string }
 const StreamingBlocks = createContext<ReturnType<typeof createStreamingBlockParser> | undefined>(
   undefined
 )
@@ -93,8 +94,15 @@ function createStreamingBlockParser() {
   let base: { source: string; target: ListTarget; start: number } | undefined
   let projected: ListTail | undefined
   let previous: ListTarget | undefined
+  // The rewrite check and Streamdown can request the same split in one update.
+  let prepared: { source: string; blocks: string[] } | undefined
+  function split(source: string) {
+    if (prepared?.source !== source) prepared = { source, blocks: parseMarkdownIntoBlocks(source) }
+    return prepared.blocks
+  }
   const parse = (source: string) => {
-    const blocks = parseMarkdownIntoBlocks(source)
+    const blocks = split(source)
+    prepared = undefined
     const block = blocks.at(-1)
     base = undefined
     projected = undefined
@@ -113,7 +121,7 @@ function createStreamingBlockParser() {
     return blocks
   }
 
-  function project(source: string, streaming: boolean) {
+  function project(source: string, streaming: boolean, components: ListRows['components']) {
     // A rewrite can still share the parsed block even if it replaces a projected row.
     const tail = projected && source.startsWith(projected.source) ? projected : undefined
     if (streaming && base && !/\s$/.test(source) && (tail || source.startsWith(base.source))) {
@@ -121,19 +129,26 @@ function createStreamingBlockParser() {
       const block = tail?.block ?? target.block
       const lastItem = start + block.lastIndexOf('- ')
       const text = source.slice(lastItem + 2)
-      if (isPlainLine(text)) {
-        projected = { source, target, block, text }
+      if (isPlainLine(text) && (!tail?.list || tail.list.components === components)) {
+        projected = { source, target, block, list: tail?.list, text }
         return { content: base.source, tail: projected }
       }
-      if (isPlainMarkdownProse(source.slice(lastItem))) {
-        projected = { source, target, block: source.slice(start) }
+      const updated = source.slice(start)
+      const list = projectListRows(updated, lastItem - start, components, tail?.list)
+      if (list) {
+        projected = { source, target, block: updated, list }
         return { content: base.source, tail: projected }
       }
     }
-    // Keep the visible text until Streamdown commits a new block after a
-    // structural append. Rewrites and other blocks must never inherit it.
-    previous = tail?.target
-    return { content: source, tail }
+    // Keep projected rows while Streamdown commits a rich rewrite of the
+    // same list. A new paragraph after the original block must drop them.
+    let mounted = tail
+    if (!tail && projected?.list && base && source.startsWith(base.source)) {
+      const { index, block } = base.target
+      if (split(source)[index] !== block) mounted = projected
+    }
+    previous = mounted?.target
+    return { content: source, tail: mounted }
   }
 
   function targetFor(index: number, content: string) {
@@ -147,8 +162,6 @@ const markdownPlugins = { math }
 const plainRemarkPlugins = [remarkPlainProse]
 const plainRehypePlugins: NonNullable<StreamdownProps['rehypePlugins']> = []
 
-const PlainListTail = createContext<string | undefined>(undefined)
-
 // Streamdown maps the blocks after parsing. Select the subscriber here so
 // completed lists never subscribe to the stream, even on the first append.
 function StreamingMarkdownBlock(props: BlockProps) {
@@ -158,7 +171,9 @@ function StreamingMarkdownBlock(props: BlockProps) {
   const active = tail?.target === target ? tail : undefined
   return (
     <PlainListTail.Provider value={active?.text}>
-      <AssistantMarkdownBlock {...props} content={active?.block ?? props.content} />
+      <PlainListRows.Provider value={active?.list?.rows.nodes}>
+        <AssistantMarkdownBlock {...props} />
+      </PlainListRows.Provider>
     </PlainListTail.Provider>
   )
 }
@@ -435,14 +450,16 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
           </p>
         )
       },
-      ul: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <ul
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={`${variant === 'process' ? 'mb-1.5 space-y-0.5' : 'mb-3 space-y-1.5'} list-disc pl-5`}
-        >
-          {children}
-        </ul>
-      ),
+      ul: function MarkdownList({ children, node }: ListItemProps) {
+        return (
+          <ul
+            {...sourceLineData(node, sourceLineAnchors)}
+            className={`${variant === 'process' ? 'mb-1.5 space-y-0.5' : 'mb-3 space-y-1.5'} list-disc pl-5`}
+          >
+            {useListRows(children)}
+          </ul>
+        )
+      },
       ol: ({ children, start, node }: OlHTMLAttributes<HTMLOListElement> & ExtraProps) => (
         <ol
           start={start}
@@ -590,7 +607,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
                 : prepareAssistantMarkdownContent(part.content, partStreaming)
             const complete = streamdownMode === 'static' || part.wholeSource || parseWindowInOnePass
             const projection =
-              isLastPart && !complete ? blocks?.project(source, partStreaming) : undefined
+              isLastPart && !complete ? blocks?.project(source, partStreaming, components) : undefined
             const markdown = (
               <MarkdownStreamingContext.Provider key={key} value={partStreaming}>
                 <StreamingBlocks.Provider value={projection ? blocks : undefined}>
