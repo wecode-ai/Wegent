@@ -7,6 +7,8 @@ import { BrowserOpenTargets } from '../../electron/src/host/browser-open-targets
 import {
   createPasswordFieldGuard,
   hasPopulatedPassword,
+  passwordGuardFor,
+  trackFramePasswords,
 } from '../../electron/src/browser-password-fields'
 import type { BrowserSessionOptions } from '@/components/layout/workspace-panels/workspaceBrowserSessionTypes'
 
@@ -79,6 +81,32 @@ test('handoff checks revealed fields moved into open shadow trees and same-origi
     expect(hasPopulatedPassword(document, guard)).toBe(false)
   } finally {
     host.remove()
+    frame.remove()
+  }
+})
+
+test('handoff protects frame-local revealed passwords without carrying IDs across navigation', () => {
+  const guard = passwordGuardFor(document)
+  const frame = document.createElement('iframe')
+  document.body.append(frame)
+  try {
+    for (let navigation = 0; navigation < 2; navigation++) {
+      if (navigation) frame.src = 'about:blank'
+      trackFramePasswords(frame.contentWindow!)
+      const child = frame.contentDocument!
+      const input = child.createElement('input')
+      input.id = input.name = 'entry'
+      input.value = 'synthetic-only'
+      child.body.append(input)
+      expect(hasPopulatedPassword(document, guard)).toBe(false)
+      input.type = 'password'
+      input.focus()
+      input.type = 'text'
+      expect(hasPopulatedPassword(document, guard)).toBe(true)
+      input.value = ''
+      expect(hasPopulatedPassword(document, guard)).toBe(false)
+    }
+  } finally {
     frame.remove()
   }
 })

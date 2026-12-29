@@ -1,4 +1,4 @@
-import { createPasswordFieldGuard, hasPopulatedPassword } from './browser-password-fields.js'
+import { passwordGuardFor, hasPopulatedPassword } from './browser-password-fields.js'
 import { ipcRenderer } from 'electron'
 import type { Login } from './shared/browser-passwords.js'
 
@@ -70,7 +70,7 @@ export function installBrowserPasswords() {
   const documentKey = crypto.getRandomValues(new Uint32Array(4)).join('-')
   const send = (kind: string, data: Record<string, unknown> = {}) =>
     ipcRenderer.send('browser-password:guest', { kind, documentKey, ...data })
-  const sensitive = createPasswordFieldGuard()
+  const sensitive = passwordGuardFor(document)
   ipcRenderer.on('browser-password:check', (_, nonce: string) => {
     const populated = hasPopulatedPassword(document, sensitive)
     ipcRenderer.send('browser-password:checked:' + nonce, !populated)

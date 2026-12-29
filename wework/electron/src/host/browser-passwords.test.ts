@@ -59,7 +59,12 @@ test('isolates accounts, rejects stale or duplicate replacements and matches exa
   expect(b.canSave(origin)).toBe(true)
   expect((await b.accounts()).accounts).toEqual([])
   await expect(b.login(id)).rejects.toThrow(StaleAccount)
+  const pending = b.write(origin, login)
   b.clear()
+  await expect(pending).rejects.toThrow(StaleAccount)
+  expect((await b.accounts()).accounts).toEqual([])
+  await b.write(origin, login)
+  expect((await b.match(origin, login))?.same).toBe(true)
   b.close()
   const reopened = new BrowserPasswordStore(directory, 'a')
   expect(reopened.canSave(origin)).toBe(false)
@@ -94,8 +99,17 @@ test('keeps decryption bounded per page and serves search across cursors', async
 test('keeps a revealed replacement private until cleared without blocking unrelated fields', () => {
   const guard = createPasswordFieldGuard()
   const form = {} as HTMLFormElement
+  const ownerDocument = {} as Document
   const input = (props: Partial<HTMLInputElement>) =>
-    ({ form, type: 'text', id: '', name: '', value: 'fixture', ...props }) as HTMLInputElement
+    ({
+      form,
+      ownerDocument,
+      type: 'text',
+      id: '',
+      name: '',
+      value: 'fixture',
+      ...props,
+    }) as HTMLInputElement
   const original = input({ type: 'password', id: 'login-entry', name: 'entry' })
   guard.remember(original)
   original.type = 'text'

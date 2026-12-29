@@ -29,6 +29,7 @@ function validate({ username, password }: Login) {
 // Only the keyed index is deterministic. Each encrypted field is bound to its account and site.
 export class BrowserPasswordStore {
   private readonly db: DatabaseSync
+  private clearGeneration = 0
   private indexKey?: Promise<Buffer>
   constructor(
     directory: string,
@@ -110,6 +111,7 @@ export class BrowserPasswordStore {
   }
   clear() {
     this.db.prepare('DELETE FROM credentials WHERE profile=?').run(this.profile)
+    this.clearGeneration++
   }
   used(id: string) {
     this.db
@@ -236,6 +238,7 @@ export class BrowserPasswordStore {
     valid = () => true
   ) {
     validate(login)
+    const generation = this.clearGeneration
     const origin = passwordOrigin(site)
     const id = existing ?? randomUUID()
     const revision = existing ? this.row(id).revision : undefined
@@ -245,7 +248,7 @@ export class BrowserPasswordStore {
       this.protection.encrypt(JSON.stringify([this.profile, origin, id, kind, value]))
     const name = await seal('login', login.username)
     const secret = await seal('secret', login.password)
-    if (!valid()) throw new StaleAccount()
+    if (generation !== this.clearGeneration || !valid()) throw new StaleAccount()
     const now = Date.now()
     const next = randomUUID()
     const result = revision
