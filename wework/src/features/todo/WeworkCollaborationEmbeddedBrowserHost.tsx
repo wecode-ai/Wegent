@@ -2,7 +2,7 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { X } from 'lucide-react'
 import { useCallback, useId } from 'react'
 
-import { WorkspaceBrowserPanel } from '@/components/layout/workspace-panels/WorkspaceBrowserPanelContainer'
+import { WorkspaceBrowserPanel } from '@/components/layout/workspace-panels/WorkspacePanelViews'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useMemo, useSyncExternalStore } from 'react'
 import { createCollaborationBrowserSource } from './collaborationBrowserSource'
