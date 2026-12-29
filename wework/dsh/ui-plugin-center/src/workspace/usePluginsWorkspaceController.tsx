@@ -600,7 +600,7 @@ export function usePluginsWorkspaceController({
     detailId: healthDetailId,
     isDetailCurrent: connectorHealth.isCurrent,
   })
-  const { states: localConnectorAuthBySlug, error: connectorHealthError } = connectorHealthSnapshot
+  const { rows, error: connectorHealthError } = connectorHealthSnapshot
   const { togglePluginComponent, changePluginAutoUpdatePolicy, uninstallInstalledPlugin } =
     usePluginInstalledOperations({
       installedPlugins,
@@ -639,7 +639,6 @@ export function usePluginsWorkspaceController({
     selectedMarketplacePluginId,
     selectedPluginId,
     setPluginDetailActionError,
-    localConnectorAuthBySlug,
   })
 
   const syncPersonalPluginInBackground = cloudMarketplaceAvailable
@@ -918,7 +917,7 @@ export function usePluginsWorkspaceController({
     changePluginAutoUpdatePolicy,
     requestUninstallPlugin,
     managePluginConnector,
-    localConnectorAuthBySlug,
+    localConnectorAuthBySlug: (slug: string) => rows.get(slug)?.state,
     connectorActionSlug,
     openConfiguration,
     isConfigurationBusy: operations.isConfigurationBusy,

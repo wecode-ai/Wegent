@@ -6,6 +6,8 @@ import {
   type SetStateAction,
 } from 'react'
 import { dequal } from 'dequal'
+import { EmptyBTree } from 'sorted-btree'
+import type BTree from 'sorted-btree'
 import { useDOMEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { LOCAL_CONNECTOR_AUTH_CHANGED_EVENT } from '@/api/local/localConnectorAuthEvents'
 import { isGithubCliTarget } from '@/api/local/githubCli'
@@ -42,6 +44,9 @@ interface HealthReadReceipt {
 
 // An ambiguous managed account must never become an untargeted login or logout.
 type ManagedBinding = Pick<LocalConnectorAuthTarget, 'accountId' | 'connectionId'> | 'ambiguous'
+
+type ConnectorHealth = { state?: PluginDetailAuthState; binding?: ManagedBinding }
+const emptyRows: BTree<string, ConnectorHealth> = EmptyBTree
 
 const toolErrors = {
   local_auth_tool_missing: 'workbench.plugins_managed_tool_missing',
@@ -81,11 +86,7 @@ function sameConnectorTargets(first: InstalledPluginItem['raw'], next: Installed
 
 export function createPluginConnectorHealthState(key: string) {
   let input: HealthInput | undefined
-  let snapshot: {
-    states: Record<string, PluginDetailAuthState>
-    bindings: Record<string, ManagedBinding | undefined>
-    error: string | null
-  } = { states: {}, bindings: {}, error: null }
+  let snapshot = { rows: emptyRows, error: null as string | null }
   const failures = new Map<string, string>()
   const targets = new Map<string, LocalConnectorAuthTarget>()
   let generation = 0
@@ -124,7 +125,8 @@ export function createPluginConnectorHealthState(key: string) {
     t: HealthInput['t'],
     mode: 'passive' | 'refresh' | 'retry' | 'login'
   ) => {
-    let binding = target.purpose === 'managed_recovery' ? snapshot.bindings[slug] : undefined
+    let binding =
+      target.purpose === 'managed_recovery' ? snapshot.rows.get(slug)?.binding : undefined
     try {
       const device = deviceAuthTarget(target)
       const managed = target.localAuth?.tool?.source === 'managed'
@@ -159,7 +161,7 @@ export function createPluginConnectorHealthState(key: string) {
         )
           return [slug, null, null, binding] as const
       }
-      const state = pluginDetailAuthState(health, target, snapshot.states[slug])
+      const state = pluginDetailAuthState(health, target, snapshot.rows.get(slug)?.state)
       if (
         target.purpose === 'managed_recovery' &&
         health.managedState === 'unavailable' &&
@@ -195,8 +197,7 @@ export function createPluginConnectorHealthState(key: string) {
       : undefined
     const read = ++request
     if (!latest.usableOnThisDevice) {
-      if (Object.keys(snapshot.bindings).length || snapshot.error)
-        publish({ states: {}, bindings: {}, error: null })
+      if (snapshot.rows.size || snapshot.error) publish({ rows: emptyRows, error: null })
       return Promise.resolve(null)
     }
     if (latest.busy) return Promise.resolve(null)
@@ -206,8 +207,7 @@ export function createPluginConnectorHealthState(key: string) {
     const connectors =
       prepareSlug && selected ? [[prepareSlug, selected] as const] : Array.from(targets)
     if (!connectors.length) {
-      if (Object.keys(snapshot.bindings).length || snapshot.error)
-        publish({ states: {}, bindings: {}, error: null })
+      if (snapshot.rows.size || snapshot.error) publish({ rows: emptyRows, error: null })
       return Promise.resolve(null)
     }
     const version = generation
@@ -218,18 +218,18 @@ export function createPluginConnectorHealthState(key: string) {
     ).then(entries => {
       if (!observers.size || generation !== version || operation !== action) return null
       if (read !== request) return followRead(read, version, action)
-      const states: typeof snapshot.states = prepareSlug ? { ...snapshot.states } : {}
-      const bindings: typeof snapshot.bindings = prepareSlug ? { ...snapshot.bindings } : {}
+      // BTree clones share unchanged branches with the previous React snapshot.
+      const rows = (prepareSlug ? snapshot.rows : emptyRows).clone()
       if (!prepareSlug) failures.clear()
       for (const [slug, state, error, binding] of entries) {
         if (error) failures.set(slug, error)
         else failures.delete(slug)
-        bindings[slug] = binding
-        const known = state ?? snapshot.states[slug]
-        if (binding === 'ambiguous') delete states[slug]
-        else if (known) states[slug] = known
+        rows.set(slug, {
+          state: binding === 'ambiguous' ? undefined : (state ?? snapshot.rows.get(slug)?.state),
+          binding,
+        })
       }
-      publish({ states, bindings, error: failures.values().next().value ?? null })
+      publish({ rows, error: failures.values().next().value ?? null })
       if (read !== request) return followRead(read, version, action)
       return {
         isCurrent: () =>
@@ -316,14 +316,13 @@ export function createPluginConnectorHealthState(key: string) {
     clear() {
       invalidateOperation()
       failures.clear()
-      publish({ states: {}, bindings: {}, error: null })
+      publish({ rows: emptyRows, error: null })
     },
     remember(slug: string, state: PluginDetailAuthState, binding?: ManagedBinding) {
       if (!observers.size || !input?.usableOnThisDevice) return
       invalidateOperation()
       publish({
-        states: { ...snapshot.states, [slug]: state },
-        bindings: { ...snapshot.bindings, [slug]: binding },
+        rows: snapshot.rows.with<ConnectorHealth>(slug, { state, binding }, true),
         error: null,
       })
     },

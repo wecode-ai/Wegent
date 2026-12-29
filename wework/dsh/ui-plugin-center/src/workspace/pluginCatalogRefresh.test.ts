@@ -58,17 +58,22 @@ test('a focused retry prepares only the failed tool and survives a passive focus
   let unsubscribe = source.subscribe(input, () => displayed.resolve())
   try {
     await displayed.promise
-    expect(source.getSnapshot().error).toBe('workbench.plugins_managed_tool_missing')
+    const before = source.getSnapshot()
+    expect(before.error).toBe('workbench.plugins_managed_tool_missing')
     const retry = source.refresh(true)
     unsubscribe()
     unsubscribe = source.subscribe({ ...input, detail: structuredClone(detail) }, () => {})
     const focus = source.refresh()
     ready.resolve()
     await Promise.all([retry, focus])
-    expect(source.getSnapshot()).toMatchObject({
-      error: null,
-      states: { gitlab: 'disconnected', other: 'connected' },
-      bindings: { other: { accountId: 'existing' } },
+    const after = source.getSnapshot()
+    expect(after.error).toBeNull()
+    expect(before.rows.get('gitlab')?.state).toBeUndefined()
+    expect(after.rows.get('gitlab')?.state).toBe('disconnected')
+    expect(after.rows.get('other')).toBe(before.rows.get('other'))
+    expect(after.rows.get('other')).toMatchObject({
+      state: 'connected',
+      binding: { accountId: 'existing' },
     })
     expect(calls).toEqual(['gitlab', 'other', 'gitlab'])
     const obsolete = source.refresh(true, 'gitlab')

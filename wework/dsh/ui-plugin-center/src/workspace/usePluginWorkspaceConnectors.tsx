@@ -65,7 +65,6 @@ export function usePluginWorkspaceConnectors({
   selectedMarketplacePluginId,
   selectedPluginId,
   setPluginDetailActionError,
-  localConnectorAuthBySlug,
   requestConfirmation,
 }: Pick<
   PluginWorkspaceServices,
@@ -81,7 +80,6 @@ export function usePluginWorkspaceConnectors({
   | 'selectedMarketplacePluginId'
   | 'selectedPluginId'
   | 'setPluginDetailActionError'
-  | 'localConnectorAuthBySlug'
 > & { requestConfirmation(message: string): Promise<boolean> }) {
   const capturePluginScope = catalog.captureScope
   const [pendingCodexAuthorization, setPendingCodexAuthorization] = useState<{
@@ -291,11 +289,9 @@ export function usePluginWorkspaceConnectors({
         )
       : null
     if (localConnector && target) {
-      let state = localConnectorAuthBySlug[slug]
-      let binding =
-        target.purpose === 'managed_recovery'
-          ? connectorHealth.getSnapshot().bindings[slug]
-          : undefined
+      const health = connectorHealth.getSnapshot().rows.get(slug)
+      let state = health?.state
+      let binding = target.purpose === 'managed_recovery' ? health?.binding : undefined
       // Join the initial probe for this connector before choosing an untargeted login.
       if (!requestedAction && !state && !binding && canSyncLocalLogin(target)) {
         const [, initialState, error, initialBinding] = await connectorHealth.readConnector(

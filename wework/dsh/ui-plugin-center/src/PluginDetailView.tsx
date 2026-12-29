@@ -83,7 +83,7 @@ interface PluginDetailViewProps {
   onSyncToAccount?: () => void
   syncToAccountDisabled?: boolean
   onManageConnector?: (slug: string, action?: 'logout') => void
-  connectorAuthBySlug?: Record<string, PluginDetailAuthState>
+  connectorAuthBySlug?: (slug: string) => PluginDetailAuthState | undefined
   connectorAuthBusySlug?: string | null
   onOpenConfiguration?: () => void
   configurationBusy?: boolean
