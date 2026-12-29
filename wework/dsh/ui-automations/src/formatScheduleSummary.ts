@@ -1,21 +1,48 @@
-import type { AutomationSchedule } from '@/types/automation'
+import type { Automation, AutomationSchedule } from '@/types/automation'
 import type { useTranslation } from '@/hooks/useTranslation'
 
-export function formatScheduleSummary(
-  schedule: AutomationSchedule,
-  locale: string,
-  t: ReturnType<typeof useTranslation>['t']
-): string {
-  const summary = baseScheduleSummary(schedule, locale, t)
-  return schedule.type === 'cron' && schedule.workdayOnly
-    ? `${summary} · ${t('todo.automation_workday_only_summary')}`
-    : summary
+type Translate = ReturnType<typeof useTranslation>['t']
+
+export function createScheduleFormatter(locale: string) {
+  const dates = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' })
+  const weekday = new Intl.DateTimeFormat(locale, {
+    weekday: locale.startsWith('zh') ? 'short' : 'long',
+    timeZone: 'UTC',
+  })
+  const times = new Map<string | undefined, Intl.DateTimeFormat>()
+  return {
+    nextRun(item: Automation) {
+      if (!item.nextRunAt) return null
+      const timeZone = item.schedule.type === 'one_time' ? undefined : item.timezone
+      let formatter = times.get(timeZone)
+      if (!formatter) {
+        formatter = new Intl.DateTimeFormat(locale, {
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          timeZone,
+          timeZoneName: 'short',
+        })
+        times.set(timeZone, formatter)
+      }
+      return formatter.format(new Date(item.nextRunAt))
+    },
+    summary(schedule: AutomationSchedule, t: Translate) {
+      const summary = baseScheduleSummary(schedule, locale, t, dates, weekday)
+      return schedule.type === 'cron' && schedule.workdayOnly
+        ? `${summary} · ${t('todo.automation_workday_only_summary')}`
+        : summary
+    },
+  }
 }
 
 function baseScheduleSummary(
   schedule: AutomationSchedule,
   locale: string,
-  t: ReturnType<typeof useTranslation>['t']
+  t: Translate,
+  dates: Intl.DateTimeFormat,
+  weekday: Intl.DateTimeFormat
 ): string {
   if (schedule.type === 'interval') {
     return locale.startsWith('zh')
@@ -23,10 +50,7 @@ function baseScheduleSummary(
       : `Every ${schedule.value} ${schedule.unit}`
   }
   if (schedule.type === 'one_time') {
-    return new Intl.DateTimeFormat(locale, {
-      dateStyle: 'short',
-      timeStyle: 'short',
-    }).format(new Date(schedule.executeAt))
+    return dates.format(new Date(schedule.executeAt))
   }
   const parts = schedule.expression.trim().split(/\s+/)
   if (
@@ -41,10 +65,7 @@ function baseScheduleSummary(
       return locale.startsWith('zh') ? `周一至周五 ${time}` : `Monday–Friday ${time}`
     if (parts[4] === '*') return locale.startsWith('zh') ? `每天 ${time}` : `Daily ${time}`
     if (/^[0-7]$/.test(parts[4])) {
-      const day = new Intl.DateTimeFormat(locale, {
-        weekday: locale.startsWith('zh') ? 'short' : 'long',
-        timeZone: 'UTC',
-      }).format(new Date(Date.UTC(2023, 0, 1 + (Number(parts[4]) % 7))))
+      const day = weekday.format(new Date(Date.UTC(2023, 0, 1 + (Number(parts[4]) % 7))))
       return t('todo.automation_weekly_at', { day, time })
     }
   }

@@ -186,12 +186,12 @@ In the **Codex conversation composer**, describe an operation such as “Create 
 
 <!-- ui-source: dsh/ui-automations/src/AutomationsPage.tsx -->
 
-1. Select **Assistants** in the sidebar and click the clock beside **Personal assistants** to open **Scheduled**. On narrow screens, use **More tools → Scheduled**. Search existing schedules or create one.
+1. In the sidebar, open **Assistants → Personal assistants → Scheduled**. The right pane groups schedules by assistant and lists independent tasks under **Independent schedules**. To configure a task yourself, click **New schedule** and choose **Custom task** under **Run by**.
 2. Enter a name and instructions. Choose a new task per run or an existing pinned task; enable a persistent goal only when intended and specify it.
 3. For a new task, choose the location, device, project, model and available reasoning effort. The model determines the execution tool. A continuation uses the existing task’s tool. Directory, accounts and plugins belong to the selected device. ACP tools currently do not support persistent goals for scheduled tasks.
 4. Choose Monday–Friday, daily, weekly, custom or once; set execution time and custom intervals. Recurring Cron schedules offer **Run only on mainland China statutory workdays**. It uses Beijing dates to exclude statutory days off and include make-up working weekends. Choose Daily to cover every make-up workday; Monday–Friday, weekly and custom Cron schedules retain their existing date constraints. Interval and once-only schedules do not offer this option. Notifications support every run, attention-only or none.
 5. The workday filter defaults to off, preserving existing Monday–Friday schedules. It works on local and cloud devices without changing execution location. Save and inspect schedule status; save again after editing. Open work from run history to inspect results: a saved schedule does not prove a successful run.
-6. Disable to suspend future scheduling or delete after confirmation. Personal schedules, project-board automation and stand-in calendars are separate flows.
+6. Disable to suspend future scheduling or delete after confirmation. Personal tasks and assistant schedules share this list. Manage project board automations in project settings.
 
 Reopen the details to see the saved project. After an Executor restart, a run that cannot resume is marked **Needs attention** and the schedule can continue at its next due time.
 

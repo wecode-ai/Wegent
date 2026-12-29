@@ -699,16 +699,15 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         },
       }
     }
-    case 'runtime_task_optimistic_upserted':
-      return {
-        ...state,
-        runtimeWork: upsertOptimisticRuntimeTask(
-          state.runtimeWork,
-          action.project,
-          action.workspace,
-          action.task
-        ),
-      }
+    case 'runtime_task_optimistic_upserted': {
+      const runtimeWork = upsertOptimisticRuntimeTask(
+        state.runtimeWork,
+        action.project,
+        action.workspace,
+        action.task
+      )
+      return runtimeWork === state.runtimeWork ? state : { ...state, runtimeWork }
+    }
     case 'runtime_task_optimistic_removed':
       return {
         ...state,

@@ -19,14 +19,15 @@ import { TransientNotice } from '@/components/common/TransientNotice'
 import { DesktopWorkbenchMain } from '@/components/layout/DesktopWorkbenchMain'
 import { WorkbenchSearchDialog } from '@/components/layout/WorkbenchSearchDialog'
 import { ConnectionsSettingsPage } from '@/components/settings/ConnectionsSettingsPage'
-import { CloudTodoWorkspace } from '@/features/todo/CloudTodoWorkspace'
-import { TaskBoardView } from '@/features/todo/TaskBoardView'
 import { DesktopWindowControls } from '@/components/layout/DesktopWindowControls'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import {
+  CloudTodoWorkspace,
   PersonalStandInWorkspace,
+  TaskBoardView,
   WeworkCollaborationPlatform,
 } from '@/features/workspace-tabs/WorkspaceViews'
+import { WorkspaceViewStatus } from '@/features/workspace-tabs/WorkspaceViewStatus'
 import { LOCAL_USER } from '@/api/local/localSession'
 import { projectSpaceRef } from '@/features/todo/projectSpaceSelection'
 import {
@@ -510,12 +511,14 @@ export function DesktopWorkbenchLayoutView({
                 />
               )
             ) : (
-              <div
-                data-testid="cloud-board-loading"
-                className="flex h-full flex-1 items-center justify-center text-sm text-text-muted"
-              >
-                {t('workbench.cloud_board_loading', '正在加载云端看板…')}
-              </div>
+              <WorkspaceViewStatus view="board" active={routeActive && !settingsOpen}>
+                <div
+                  data-testid="cloud-board-loading"
+                  className="flex h-full flex-1 items-center justify-center text-sm text-text-muted"
+                >
+                  {t('workbench.cloud_board_loading', '正在加载云端看板…')}
+                </div>
+              </WorkspaceViewStatus>
             ))}
           {!routeWorkItemsOpen || standInRetention.visited ? (
             <div

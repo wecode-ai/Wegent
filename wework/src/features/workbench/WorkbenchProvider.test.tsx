@@ -160,7 +160,12 @@ import { useWorkbench } from './useWorkbench'
 import { useWorkbenchTaskReminders, useWorkbenchSidebarReminders } from './runtimeTaskReminders'
 import { WorkbenchProvider, type WorkbenchServices } from './WorkbenchProvider'
 import type { SendCurrentInputOptions } from './workbenchContextTypes'
-import { findRuntimeTask, readLastProjectId, writeLastProjectId } from './workbenchRuntimeHelpers'
+import {
+  findRuntimeTask,
+  findRuntimeTaskWorkspace,
+  readLastProjectId,
+  writeLastProjectId,
+} from './workbenchRuntimeHelpers'
 
 const localExecutorMocks = vi.hoisted(() => ({
   connectLocalExecutorToBackend: vi.fn().mockResolvedValue({ running: true, ready: true }),
@@ -1109,13 +1114,22 @@ function RuntimeTaskPinProbe() {
 
 function RuntimeTaskForkProbe({
   onForkSettled,
+  targetDeviceId = 'device-1',
 }: {
   onForkSettled: (created: boolean, code?: string) => void
+  targetDeviceId?: string
 }) {
   const workbench = useWorkbench()
+  const source = useRuntimeTaskLifecycle({ ...runtimeTaskAddress(), deviceId: 'source-host' })
+  const workspace = findRuntimeTaskWorkspace(
+    workbench.state.runtimeWork,
+    workbench.state.currentRuntimeTask
+  )
 
   return (
     <div>
+      <span data-testid="fork-source-owner">{source?.address.deviceId}</span>
+      <span data-testid="fork-workspace-host">{workspace?.remoteHostId}</span>
       <span data-testid="fork-current-runtime-task">
         {workbench.state.currentRuntimeTask?.taskId ?? 'none'}
       </span>
@@ -1151,7 +1165,7 @@ function RuntimeTaskForkProbe({
         onClick={() =>
           void workbench
             .forkCurrentRuntimeTask({
-              deviceId: 'device-1',
+              deviceId: targetDeviceId,
               workspacePath: '/workspace/project-alpha',
             })
             .then(
@@ -3369,12 +3383,21 @@ describe('WorkbenchProvider runtime tasks', () => {
     })
   })
 
-  test.each([null, 'Fork transcript unavailable'])(
-    'opens a forked task before refreshing the runtime task list (setup error: %s)',
-    async setupError => {
+  test.each([
+    ['device-1', null],
+    ['device-1', 'Fork transcript unavailable'],
+    ['device-2', null],
+  ] as const)(
+    'opens a forked task on %s before refreshing the runtime task list (setup error: %s)',
+    async (deviceId, setupError) => {
       const refreshRequest = deferred<RuntimeWorkListResponse>()
       const initialRuntimeWork = createRuntimeWork()
-      initialRuntimeWork.projects[0]!.deviceWorkspaces[0]!.tasks[0]!.modelSelection = {
+      const workspaces = initialRuntimeWork.projects[0]!.deviceWorkspaces
+      workspaces.push(
+        projectWorkspace({ id: 23, deviceId: 'device-2', remoteHostId: 'target-host' })
+      )
+      workspaces[0]!.remoteHostId = 'source-host'
+      workspaces[0]!.tasks[0]!.modelSelection = {
         modelName: 'wework-custom-desktop-e2e-responses',
         modelType: 'runtime',
         options: {
@@ -3390,7 +3413,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           accepted: true,
           source: runtimeTaskAddress(),
           target: {
-            deviceId: 'device-1',
+            deviceId,
             workspacePath: '/workspace/project-alpha',
             taskId: 'runtime-fork',
           },
@@ -3422,15 +3445,22 @@ describe('WorkbenchProvider runtime tasks', () => {
         }),
       })
       const services = runtimeServices(runtimeWorkApi)
+      services.cloudBackgroundApi = {
+        listDevices: async () => [createDevice(), createDevice({ id: 2, device_id: 'device-2' })],
+      }
 
       const onForkSettled = vi.fn()
-      renderWorkbench(<RuntimeTaskForkProbe onForkSettled={onForkSettled} />, services)
+      renderWorkbench(
+        <RuntimeTaskForkProbe onForkSettled={onForkSettled} targetDeviceId={deviceId} />,
+        services
+      )
 
       await userEvent.click(await screen.findByTestId('open-fork-source'))
       await waitFor(() =>
         expect(screen.getByTestId('fork-current-runtime-task')).toHaveTextContent('runtime-a')
       )
       expect(screen.getByTestId('fork-current-project')).toHaveTextContent('7')
+      expect(screen.getByTestId('fork-source-owner')).toHaveTextContent('device-1')
 
       await userEvent.click(screen.getByTestId('fork-current-runtime-task-action'))
 
@@ -3438,6 +3468,10 @@ describe('WorkbenchProvider runtime tasks', () => {
         expect(screen.getByTestId('fork-current-runtime-task')).toHaveTextContent('runtime-fork')
       )
       expect(screen.getByTestId('fork-current-project')).toHaveTextContent('7')
+      expect(screen.getByTestId('fork-source-owner')).toHaveTextContent('device-1')
+      expect(screen.getByTestId('fork-workspace-host')).toHaveTextContent(
+        deviceId === 'device-1' ? 'source-host' : 'target-host'
+      )
       expect(screen.getByTestId('fork-runtime-task-titles')).toHaveTextContent(
         'runtime-fork:Runtime A:optimistic'
       )
@@ -3445,7 +3479,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         'runtime-fork:wework-custom-desktop-e2e-responses'
       )
       const forkMessages = getRuntimeConversationMessages({
-        deviceId: 'device-1',
+        deviceId,
         workspacePath: '/workspace/project-alpha',
         taskId: 'runtime-fork',
       }).map(message => message.content)
@@ -3466,6 +3500,7 @@ describe('WorkbenchProvider runtime tasks', () => {
             singleWorkspaceProject({
               totalTasks: 1,
               workspace: {
+                deviceId,
                 tasks: [
                   {
                     taskId: 'runtime-fork',
