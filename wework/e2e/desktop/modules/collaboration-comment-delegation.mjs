@@ -12,6 +12,8 @@ const delivered = '研发已交付回归清单。'
 const result = '独立验收通过。'
 
 export function commentDelegationStory(projectId, issueId, developerId, reviewerId) {
+  let decisionFinished = false
+
   function events(body, role) {
     const text = JSON.stringify(body.input)
     if (role === 'member') {
@@ -22,7 +24,10 @@ export function commentDelegationStory(projectId, issueId, developerId, reviewer
     assert.equal(role, 'manager')
     if (text.includes(result)) {
       assert.ok(text.includes('<collaboration_round_results>'))
-      if (requestContainsToolOutput(body, 'retry-review')) return [assistantMessage(result)]
+      if (requestContainsToolOutput(body, 'retry-review')) {
+        decisionFinished = true
+        return [assistantMessage(result)]
+      }
       return mcpToolRequestEvents(body, {
         toolName: 'update_issue_status',
         toolCallId: 'retry-review',
@@ -72,8 +77,8 @@ export function commentDelegationStory(projectId, issueId, developerId, reviewer
     await reply(`cloud-task-activity-card-${activity.root_comment_id}`, retry)
     await waitForValue(
       read,
-      item => item.status === 'in_review',
-      'Ordinary reply did not resume delegation and complete QA',
+      item => decisionFinished && item.status === 'in_review',
+      'Manager did not finish the QA handoff after the ordinary reply',
       timeoutMs
     )
     const { items } = await request(
