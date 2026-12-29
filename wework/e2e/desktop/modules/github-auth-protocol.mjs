@@ -24,7 +24,7 @@ const BRANCH_REPOSITORY_PATH = `/repos/${GITHUB_BRANCH_FIXTURE.repository}`
 const BRANCH_UPSTREAM_PATH = `/repos/${GITHUB_BRANCH_FIXTURE.upstream}`
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`
 
-export async function createGithubAuthProtocol({ resultDir }) {
+export async function createGithubAuthProtocol({ resultDir }, repositoryApi) {
   const directory = join(resultDir, 'github-protocol')
   await mkdir(directory, { recursive: true })
   // macOS uses gh's Unix transport; Linux also covers the older distro gh
@@ -71,7 +71,7 @@ export async function createGithubAuthProtocol({ resultDir }) {
           ? 'synced'
           : null
     state.requests.push({ method: request.method, path, account })
-    if (state.branchPhase && path === '/graphql' && request.method === 'POST') {
+    if ((state.branchPhase || repositoryApi) && path === '/graphql' && request.method === 'POST') {
       const chunks = []
       request.on('data', chunk => chunks.push(chunk))
       request.on('end', () => {
@@ -80,6 +80,17 @@ export async function createGithubAuthProtocol({ resultDir }) {
           input = JSON.parse(Buffer.concat(chunks).toString())
         } catch {
           return json(response, 400, { message: 'Invalid GraphQL input' })
+        }
+        if (repositoryApi) {
+          if (account !== 'native') return json(response, 401, { message: 'Bad credentials' })
+          const pullRequest = repositoryApi.pullRequest(input)
+          if (!pullRequest) return json(response, 400, { message: 'Unexpected PR query' })
+          return json(response, 200, {
+            data: {
+              viewer: { databaseId: 701 },
+              repository: { databaseId: repositoryApi.id, pullRequest },
+            },
+          })
         }
         const { variables } = input
         const viewer = { databaseId: account === 'native' ? 701 : 702 }
@@ -159,6 +170,11 @@ export async function createGithubAuthProtocol({ resultDir }) {
       return
     }
     request.resume()
+    if (repositoryApi?.routes.has(path)) {
+      if (account !== 'native') return json(response, 401, { message: 'Bad credentials' })
+      if (request.method !== 'GET') return json(response, 405, { message: 'Read only' })
+      return json(response, 200, repositoryApi.routes.get(path))
+    }
     if (path === '/login/device/code') {
       if (state.deviceMode === 'timeout') return
       return json(response, 200, {
@@ -318,6 +334,14 @@ export async function createGithubAuthProtocol({ resultDir }) {
       return gate
     },
     async prepareApp({ appEnvironment }) {
+      if (repositoryApi) {
+        // The PR scenario uses a disposable account, independent of the host's gh login.
+        Object.assign(appEnvironment, {
+          GH_CONFIG_DIR: socketDirectory,
+          GH_TOKEN: NATIVE_TOKEN,
+          GITHUB_TOKEN: '',
+        })
+      }
       const native = appEnvironment.GH_CONFIG_DIR
       if (transportEnvironment.WEWORK_E2E_GITHUB_SOCKET)
         await writeFile(
@@ -332,11 +356,13 @@ export async function createGithubAuthProtocol({ resultDir }) {
       const node = join(directory, 'node')
       await writeFile(node, `#!/bin/sh\nexec ${quote(process.execPath)} "$@"\n`, { mode: 0o755 })
       appEnvironment.WEWORK_NODE_PATH = node
-      const codex = await wrap('codex-observed', 'codex', appEnvironment.CODEX_BINARY_PATH)
-      appEnvironment.CODEX_BINARY_PATH = codex
-      appEnvironment.CODEX_BIN = codex
+      if (!repositoryApi) {
+        const codex = await wrap('codex-observed', 'codex', appEnvironment.CODEX_BINARY_PATH)
+        appEnvironment.CODEX_BINARY_PATH = codex
+        appEnvironment.CODEX_BIN = codex
+      }
       // Fail before launching desktop if the installed gh bypasses the fixture.
-      // This token is process-only: the scenario's credential profile stays empty.
+      // The probe never needs a stored credential.
       const probe = await run(
         join(directory, 'gh'),
         ['api', 'user', '--hostname', 'github.com', '--jq', '.login'],
@@ -366,18 +392,19 @@ export async function createGithubAuthProtocol({ resultDir }) {
       await new Promise(resolve => server.close(resolve))
       await rm(socketDirectory, { recursive: true, force: true })
       assert.ok(
-        state.requests.every(request =>
-          [
-            '/user',
-            '/graphql',
-            '/',
-            '/login/device/code',
-            '/login/oauth/access_token',
-            PULLS_PATH,
-            BRANCH_REPOSITORY_PATH,
-            `${BRANCH_REPOSITORY_PATH}/pulls`,
-            `${BRANCH_UPSTREAM_PATH}/pulls`,
-          ].includes(request.path)
+        state.requests.every(
+          request =>
+            [
+              '/user',
+              '/graphql',
+              '/',
+              '/login/device/code',
+              '/login/oauth/access_token',
+              PULLS_PATH,
+              BRANCH_REPOSITORY_PATH,
+              `${BRANCH_REPOSITORY_PATH}/pulls`,
+              `${BRANCH_UPSTREAM_PATH}/pulls`,
+            ].includes(request.path) || repositoryApi?.routes.has(request.path)
         ),
         'Unexpected GitHub protocol request'
       )
