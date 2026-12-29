@@ -147,6 +147,7 @@ export async function loadAssistants(
           roleId: row.roleId,
           item: {
             ...assistantConversationItem(address, row.title, device.name ?? deviceId),
+            unlistedInboxTask: { ownerId, roleId: row.roleId },
             updatedAt: Date.parse(row.updatedAt) || 0,
           },
         })

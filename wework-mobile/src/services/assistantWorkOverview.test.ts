@@ -61,6 +61,7 @@ it('uses the owned inbox projection once and excludes other owners and unauthori
     'Desktop'
   )
   expect(rows).toHaveLength(1)
+  expect(rows[0]!.item.unlistedInboxTask).toBeUndefined()
   expect(rows[0]).toMatchObject({
     state: 'waiting',
     item: {
@@ -72,6 +73,48 @@ it('uses the owned inbox projection once and excludes other owners and unauthori
     },
   })
 })
+
+it.each(['missing task', 'failed list'])(
+  'keeps the inbox task address without inferring project metadata (%s)',
+  scenario => {
+    const assistant = { id: '@primary', ownerId: 7, deviceId: 'desktop', name: '助理' }
+    const [row] = projectAssistantWork(
+      [assistant],
+      {
+        work: scenario === 'missing task' ? { projects: [], chats: [], totalTasks: 0 } : undefined,
+        inbox: {
+          items: [
+            {
+              taskId: 'inbox-task',
+              roleId: assistant.id,
+              title: 'Inbox title',
+              status: 'sending',
+              updatedAt: '2026-12-01T00:00:00Z',
+              messageCount: 1,
+              source: { name: 'Source label' },
+              task: {
+                taskId: 'inbox-task',
+                title: 'Task',
+                runtime: 'codex',
+                workspacePath: '/checkout',
+              },
+            },
+          ],
+          sourceErrors: [],
+        },
+      },
+      'Desktop'
+    )
+    expect(row!.item.address).toMatchObject({
+      deviceId: 'desktop',
+      taskId: 'inbox-task',
+      workspacePath: '/checkout',
+    })
+    expect(row!.item.projectKey).toBeUndefined()
+    expect(row!.item.projectStateDeviceId).toBeUndefined()
+    expect(row!.item.unlistedInboxTask).toEqual({ ownerId: 7, roleId: assistant.id })
+  }
+)
 
 it('skips offline devices and keeps completed work when the online device inbox fails', async () => {
   const online = { id: '@primary', ownerId: 7, deviceId: 'online', name: '默认助理' }

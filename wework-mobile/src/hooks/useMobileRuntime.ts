@@ -768,8 +768,8 @@ export function useMobileRuntime(
   // after the target device's index is visible, without delaying the subscription.
   useEffect(() => {
     if (!workspaceSource || !('conversation' in workspaceSource)) return
-    const { projectKey, address } = workspaceSource.conversation
-    if (!projectKey || tasksRef.current.has(runtimeTaskKey(address))) return
+    const { projectKey, unlistedInboxTask, address } = workspaceSource.conversation
+    if ((!projectKey && !unlistedInboxTask) || tasksRef.current.has(runtimeTaskKey(address))) return
     const { deviceId } = address
     if (
       sameRuntimeAddress(currentAddressRef.current, address) &&

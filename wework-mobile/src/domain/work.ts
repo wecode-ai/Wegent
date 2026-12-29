@@ -77,9 +77,27 @@ export function resolveWorkspaceSelection(
   if (!selection || !('conversation' in selection)) return selection
   const item = selection.conversation
   const entry = tasks.get(runtimeTaskKey(item.address))
+  if (!entry) return null
+  if (item.unlistedInboxTask) {
+    // The inbox knows the execution path, not necessarily the project's source root.
+    const origin = entry.task.runtimeHandle?.origin as Record<string, unknown> | undefined
+    const path = item.sourceWorkspacePath
+    if (
+      (origin?.userId != null && origin.userId !== item.unlistedInboxTask.ownerId) ||
+      (origin?.standInId != null && origin.standInId !== item.unlistedInboxTask.roleId) ||
+      (origin?.deviceId != null && origin.deviceId !== item.address.deviceId) ||
+      (path &&
+        path !== entry.item.address.workspacePath &&
+        path !== entry.item.sourceWorkspacePath) ||
+      (item.projectKey !== undefined && item.projectKey !== entry.item.projectKey) ||
+      (item.projectStateDeviceId !== undefined &&
+        item.projectStateDeviceId !== entry.item.projectStateDeviceId)
+    )
+      return null
+    return entry.selection
+  }
   // A stale row must not bind a new draft to a different project at the same path.
   if (
-    !entry ||
     entry.item.projectKey !== item.projectKey ||
     entry.item.projectStateDeviceId !== item.projectStateDeviceId ||
     entry.item.sourceWorkspacePath !== item.sourceWorkspacePath

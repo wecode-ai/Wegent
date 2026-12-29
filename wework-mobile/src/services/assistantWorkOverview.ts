@@ -124,11 +124,13 @@ export function projectAssistantWork(
       state: workState(task, row),
       item: {
         ...item,
-        ...(existing && {
-          projectKey: existing.item.projectKey,
-          projectStateDeviceId: existing.item.projectStateDeviceId,
-          sourceWorkspacePath: existing.item.sourceWorkspacePath,
-        }),
+        ...(existing
+          ? {
+              projectKey: existing.item.projectKey,
+              projectStateDeviceId: existing.item.projectStateDeviceId,
+              sourceWorkspacePath: existing.item.sourceWorkspacePath,
+            }
+          : { unlistedInboxTask: { ownerId, roleId: row.roleId } }),
         projectName: row.source?.name ?? existing?.item.projectName ?? null,
         updatedAt: new Date(task?.updatedAt ?? row.updatedAt).getTime() || 0,
       },

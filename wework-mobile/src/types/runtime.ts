@@ -335,6 +335,8 @@ export type { RuntimeWorktreePreflightResponse } from '../../../packages/chat-co
 export interface ConversationItem {
   pinThreadId?: string | null
   address: RuntimeTaskAddress
+  /** The inbox supplied a task address without a matching workspace list entry. */
+  unlistedInboxTask?: { ownerId: number; roleId: string }
   sourceWorkspacePath: string
   title: string
   deviceName: string

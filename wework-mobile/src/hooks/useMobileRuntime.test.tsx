@@ -19,6 +19,7 @@ import { useMobileRuntime } from './useMobileRuntime'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
 import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
 import { flattenConversations } from '@/domain/work'
+import { projectAssistantWork } from '@/services/assistantWorkOverview'
 import { projectAssistantTimeline } from '@/domain/messagePresentation'
 import type { RuntimeSessionConfig } from '@/services/backendConfig'
 import { LocalRuntime, type NativeLocalRuntime } from '@/services/localRuntime'
@@ -1708,15 +1709,13 @@ describe('creating a conversation on the only computer', () => {
     expect(state.selectedWorkspace).toBeNull()
   })
 
-  it.each(['uncached', 'stale', 'refreshing', 'interrupted'])(
+  it.each(['uncached', 'stale', 'refreshing', 'interrupted', 'inbox-only'])(
     'loads a missing overview project once (%s)',
     async scenario => {
       const deviceId = socketDevice.device_id
       const base = workFor(deviceId).chats[0]!
-      const workspace = {
-        ...base,
-        tasks: [{ ...base.tasks[0]!, taskId: 'new-overview-task' }],
-      }
+      const task = { ...base.tasks[0]!, taskId: 'new-overview-task', workspacePath: '/checkout' }
+      const workspace = { ...base, tasks: [task] }
       const project = { key: 'source', name: 'Source', stateDeviceId: deviceId }
       const work = {
         projects: [{ project, deviceWorkspaces: [workspace] }],
@@ -1737,7 +1736,29 @@ describe('creating a conversation on the only computer', () => {
       mocks.listWork.mockImplementation((id: string) =>
         id === deviceId ? pending.promise : Promise.resolve(workFor(id))
       )
-      const item = flattenConversations(work)[0]!
+      const item =
+        scenario === 'inbox-only'
+          ? projectAssistantWork(
+              [{ id: '@primary', ownerId: 7, deviceId, name: 'Assistant' }],
+              {
+                inbox: {
+                  items: [
+                    {
+                      taskId: task.taskId,
+                      roleId: '@primary',
+                      title: 'Inbox task',
+                      status: 'sending',
+                      updatedAt: '2026-12-01T00:00:00Z',
+                      messageCount: 1,
+                      task,
+                    },
+                  ],
+                  sourceErrors: [],
+                },
+              },
+              'Cloud'
+            )[0]!.item
+          : flattenConversations(work)[0]!
       for (let i = 0; i < 3; i++) await act(() => state.openConversation(item))
       expect(mocks.listWork).toHaveBeenCalledTimes(1)
       expect(state.selectedProject).toBeNull()
@@ -1750,6 +1771,7 @@ describe('creating a conversation on the only computer', () => {
       }
       await act(() => state.openConversation(item))
       expect(state.selectedProject).toEqual(project)
+      expect(state.selectedWorkspace).toEqual(workspace)
       expect(mocks.listWork).toHaveBeenCalledTimes(1)
     }
   )

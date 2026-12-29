@@ -4,7 +4,9 @@ import type { RuntimeWorkListResponse } from '@/types/runtime'
 import { runtimeTaskKey } from './runtimeTaskLifecycle'
 import {
   flattenConversations,
+  indexConversations,
   mergeRuntimeWorkForDevices,
+  resolveWorkspaceSelection,
   runtimeWorkContainsTask,
   runtimeWorkForDevices,
   taskAddress,
@@ -129,6 +131,36 @@ describe('flattenConversations', () => {
     const result = flattenConversations(work, new Map([[runtimeTaskKey(address), false]]))
 
     expect(result[0]?.running).toBe(false)
+  })
+
+  it('resolves an address-only inbox task but rejects conflicting ownership and stale rows', () => {
+    const work = projectWork('desktop', 'task')
+    const workspace = work.projects[0].deviceWorkspaces[0]
+    workspace.tasks[0].runtimeHandle = {
+      origin: { userId: 7, standInId: 'assistant', deviceId: 'desktop' },
+    }
+    const { tasks } = indexConversations(work)
+    const identity = { ownerId: 7, roleId: 'assistant' }
+    const item = {
+      ...flattenConversations({ ...work, projects: [], chats: [workspace] })[0],
+      address: { deviceId: 'desktop', taskId: 'task' },
+      sourceWorkspacePath: '',
+      unlistedInboxTask: identity,
+    }
+    expect(resolveWorkspaceSelection({ conversation: item }, tasks)?.project).toBe(
+      work.projects[0].project
+    )
+    for (const conversation of [
+      { ...item, address: { ...item.address, deviceId: 'other' } },
+      { ...item, unlistedInboxTask: { ...identity, ownerId: 8 } },
+      { ...item, unlistedInboxTask: { ...identity, roleId: 'other' } },
+      { ...item, projectKey: 'other' },
+      { ...item, projectStateDeviceId: 'other' },
+      { ...item, sourceWorkspacePath: '/other' },
+      { ...item, unlistedInboxTask: undefined, sourceWorkspacePath: workspace.workspacePath },
+    ]) {
+      expect(resolveWorkspaceSelection({ conversation }, tasks)).toBeNull()
+    }
   })
 
   it('matches task identity by both device and task id', () => {
