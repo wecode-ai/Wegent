@@ -16,6 +16,8 @@ export type WorkspaceWorktreeApi = Pick<
 >
 
 interface WorktreeSnapshot {
+  api: WorkspaceWorktreeApi
+  branch: string | null
   key: string
   workspaceKey: string
   availability: ProjectWorktreeAvailability
@@ -28,7 +30,8 @@ export function useWorkspaceWorktree(
   enabled: boolean,
   workspace: RuntimeDeviceWorkspace | null,
   devices: DeviceInfo[],
-  branch: string | null
+  branch: string | null,
+  preference?: { loading: boolean; session: string | null }
 ) {
   const [snapshot, setSnapshot] = useState<WorktreeSnapshot | null>(null)
   const [revision, setRevision] = useState(0)
@@ -39,6 +42,7 @@ export function useWorkspaceWorktree(
       item.runtime_routes?.some(route => route.device_id === deviceId)
   )
   const workspaceKey = JSON.stringify([
+    preference?.session,
     workspace?.deviceId,
     deviceId,
     workspace?.workspacePath,
@@ -47,7 +51,6 @@ export function useWorkspaceWorktree(
   const key = JSON.stringify([
     workspaceKey,
     enabled,
-    branch,
     revision,
     workspace?.available,
     workspace?.workspaceKind,
@@ -57,10 +60,16 @@ export function useWorkspaceWorktree(
     device?.runtime_routes,
     device?.runtime_features?.worktrees,
   ])
+  const loading = preference?.loading === true
+  const sameTarget = snapshot?.api === api && snapshot.key === key
+  const current = sameTarget && !loading && snapshot.branch === branch ? snapshot : null
   const initial = resolveWorkspaceWorktreeAvailability({ workspace, device })
 
   useEffect(() => {
-    if (!enabled || !workspace || !device) return
+    if (!sameTarget) setSnapshot(null)
+    // Restoring project preferences can temporarily hide the branch for the
+    // same focused workspace. Only reuse a successful, identical probe.
+    if (!enabled || !workspace || !device || loading || current?.availability.available) return
     let active = true
     let currentBranch: string | null = null
     let error: unknown = null
@@ -82,19 +91,23 @@ export function useWorkspaceWorktree(
       device,
       ref: branch,
     }).then(availability => {
-      if (active) setSnapshot({ key, workspaceKey, availability, currentBranch, error })
+      if (active)
+        setSnapshot({ api, branch, key, workspaceKey, availability, currentBranch, error })
     })
     return () => {
       active = false
     }
     // The key includes protocol identity and capability fields, not object identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, key])
+  }, [api, key, branch, loading])
 
   return {
-    availability: enabled && snapshot?.key === key ? snapshot.availability : initial,
-    currentBranch: snapshot?.workspaceKey === workspaceKey ? snapshot.currentBranch : null,
-    error: snapshot?.key === key ? snapshot.error : null,
+    availability: current?.availability ?? initial,
+    currentBranch:
+      snapshot?.api === api && snapshot.workspaceKey === workspaceKey
+        ? snapshot.currentBranch
+        : null,
+    error: current?.error ?? null,
     retry: () => setRevision(value => value + 1),
   }
 }

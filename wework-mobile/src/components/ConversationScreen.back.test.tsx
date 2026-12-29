@@ -260,6 +260,25 @@ describe('conversation keyboard layout and model navigation', () => {
     )
   })
 
+  it('keeps worktree checks scoped to a focused workspace while switching project preferences', async () => {
+    const handlers = projectProps()
+    await act(() => {
+      renderer = create(<ConversationScreen {...handlers} />)
+    })
+    for (const id of [7, 8, 7, 8, 7]) {
+      await act(() => renderer.update(<ConversationScreen {...handlers} selectedProjectId={id} />))
+    }
+    expect(handlers.api.getWorktreeCapabilities).toHaveBeenCalledOnce()
+    expect(handlers.api.preflightWorkspace).toHaveBeenCalledOnce()
+    environment.focused = false
+    await act(() => renderer.update(<ConversationScreen {...handlers} />))
+    environment.focused = true
+    await act(() => renderer.update(<ConversationScreen {...handlers} />))
+    expect(handlers.api.preflightWorkspace).toHaveBeenCalledTimes(2)
+    await act(() => renderer.update(<ConversationScreen {...handlers} backendSession="another" />))
+    expect(handlers.api.preflightWorkspace).toHaveBeenCalledTimes(3)
+  })
+
   it('shows the original failed worktree check in its selector and permits an explicit retry', async () => {
     const handlers = projectProps()
     const failure = new Error('Remote control is disabled for this app device')

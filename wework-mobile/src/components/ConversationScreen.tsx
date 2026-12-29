@@ -196,10 +196,11 @@ export function ConversationScreen(props: ConversationScreenProps) {
     })
   const worktree = useWorkspaceWorktree(
     props.api,
-    props.isNew && isFocused && !preference.loading,
+    props.isNew && isFocused,
     props.selectedWorkspace,
     props.devices,
-    selectedBranch
+    selectedBranch,
+    { loading: preference.loading, session: props.backendSession }
   )
   const needsChoice = preference.failure?.operation === 'load'
   const workModePending =
