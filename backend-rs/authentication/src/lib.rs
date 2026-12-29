@@ -11,6 +11,7 @@ pub mod auth_login;
 mod delegated_oauth;
 mod internal_api_keys;
 mod oauth_clients;
+mod oauth_provider;
 pub mod wework_auth;
 pub mod wework_auth_refresh;
 #[cfg(test)]

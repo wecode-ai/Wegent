@@ -77,12 +77,17 @@ async fn authenticate(mysql: &MysqlService, fields: &Form) -> Result<Client> {
     }
 }
 
-fn pkce(verifier: &str, challenge: &str) -> bool {
+pub(crate) fn pkce(verifier: &str, challenge: &str) -> bool {
     (43..=128).contains(&verifier.len())
         && verifier
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
-        && URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) == challenge
+        && wegent_identity::internal_auth::constant_time_eq(
+            URL_SAFE_NO_PAD
+                .encode(Sha256::digest(verifier.as_bytes()))
+                .as_bytes(),
+            challenge.as_bytes(),
+        )
 }
 
 #[brz_http_server::post("/api/external/oauth/delegated/token",access=public,api_log=false)]

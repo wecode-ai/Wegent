@@ -111,6 +111,28 @@ pub async fn knowledge_base_record<M>(
 where
     M: Mysql,
 {
+    load_knowledge_base(mysql, knowledge_base_id, "").await
+}
+
+/// Sharing requires a visible native library and a valid opening policy.
+pub async fn shareable_knowledge_base<M: Mysql>(
+    mysql: &M,
+    knowledge_base_id: i64,
+) -> MysqlResult<Option<KnowledgeBase>> {
+    use crate::knowledge_bases_all_grouped::queries::hidden_replica_filter;
+    let policy = format!(
+        "AND ({}) AND (json_contains_path(kinds.json, 'one', '$.spec.directAccessRequirement') = 0
+          OR json_unquote(json_extract(kinds.json, '$.spec.directAccessRequirement')) IN ('read','edit'))",
+        hidden_replica_filter()
+    );
+    load_knowledge_base(mysql, knowledge_base_id, &policy).await
+}
+
+async fn load_knowledge_base<M: Mysql>(
+    mysql: &M,
+    knowledge_base_id: i64,
+    policy: &str,
+) -> MysqlResult<Option<KnowledgeBase>> {
     #[derive(Debug, FromMysqlRow)]
     struct Row {
         kinds_id: i64,
@@ -129,7 +151,7 @@ where
                  kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
                  kinds.updated_at AS kinds_updated_at \nFROM kinds \n\
                  WHERE kinds.id = {knowledge_base_id} AND kinds.kind = 'KnowledgeBase' \
-                 AND kinds.is_active = true \n LIMIT 1"
+                 AND kinds.is_active = true {policy}\n LIMIT 1"
             ),
             (),
         )
@@ -167,6 +189,7 @@ where
         AnalystMembershipScope::AllGroups,
     )
     .await
+    .map(|decision| decision.allowed)
 }
 
 /// Apply the full KB policy with membership reads limited to the KB's namespace
@@ -182,6 +205,25 @@ where
     M: Mysql,
     R: brz_redis::Redis,
 {
+    scoped_knowledge_base_permission(mysql, redis, resolvers, kb, user_id)
+        .await
+        .map(|decision| decision.allowed)
+}
+
+#[derive(Default)]
+pub struct DirectPermission {
+    pub allowed: bool,
+    pub role: Option<String>,
+}
+
+/// Keep the role for operations that require both direct opening and a management grant.
+pub async fn scoped_knowledge_base_permission<M: Mysql, R: brz_redis::Redis>(
+    mysql: &M,
+    redis: Option<&R>,
+    resolvers: &crate::permissions::EntityResolvers<R>,
+    kb: &KnowledgeBase,
+    user_id: i64,
+) -> Result<DirectPermission, ApiFailure> {
     knowledge_base_access_with_scope(
         mysql,
         redis,
@@ -200,7 +242,7 @@ async fn knowledge_base_access_with_scope<M, R>(
     kb: &KnowledgeBase,
     user_id: i64,
     scope: AnalystMembershipScope,
-) -> Result<bool, ApiFailure>
+) -> Result<DirectPermission, ApiFailure>
 where
     M: Mysql,
     R: brz_redis::Redis,
@@ -225,7 +267,7 @@ where
                     .await
                     .map_err(|error| ApiFailure::internal(error.to_string()))?;
             if analyst {
-                return Ok(false);
+                return Ok(DirectPermission::default());
             }
         }
     }
@@ -249,7 +291,7 @@ where
         }
     }
     if denied {
-        return Ok(false);
+        return Ok(DirectPermission::default());
     }
 
     // Organization source (`_append_organization_source`).
@@ -282,7 +324,7 @@ where
                 .map_err(|error| ApiFailure::internal(error.to_string()))?
     {
         if group_role == "RestrictedAnalyst" {
-            return Ok(false);
+            return Ok(DirectPermission::default());
         }
         let base = match group_role.as_str() {
             "Owner" => "Owner",
@@ -309,7 +351,11 @@ where
         .as_ref()
         .and_then(|spec| spec.direct_access_requirement.as_deref());
     // A creator already contributes the Owner role above.
-    Ok(has_access && meets_direct_access_requirement(requirement, highest_role(&roles).as_deref()))
+    let role = highest_role(&roles);
+    Ok(DirectPermission {
+        allowed: has_access && meets_direct_access_requirement(requirement, role.as_deref()),
+        role,
+    })
 }
 
 /// Apply only after establishing access and excluding explicit denials.
