@@ -7,7 +7,6 @@ import {
 import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from '@/components/layout/paneHeaderStyles'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { useWorkspaceDisplayTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
-import { createPortal } from 'react-dom'
 import { WorkbenchLauncher } from '@/features/workspace-tabs/WorkbenchLauncher'
 import { PendingPreview } from '@/features/notifications/PendingPreview'
 import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
@@ -283,11 +282,7 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
           if (!requestDesktopSidebarToggle()) setSidebarCollapsed(!sidebarCollapsed)
         }}
       />
-      {!sidebarCollapsed && launcherTarget ? (
-        createPortal(<WorkbenchLauncher />, launcherTarget)
-      ) : (
-        <WorkbenchLauncher />
-      )}
+      <WorkbenchLauncher triggerTarget={sidebarCollapsed ? null : launcherTarget} />
       <MacOSTitleBarDragRegion className="h-full min-w-2 flex-1" />
       {!sidebarCollapsed && activeTabId !== INTERACTIONS_TAB_ID && <PendingPreview />}
     </div>

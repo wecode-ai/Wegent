@@ -1,3 +1,5 @@
+import { memo, useId } from 'react'
+import { createPortal } from 'react-dom'
 import { Boxes, Check, ChevronDown, LayoutGrid, RotateCw, Settings } from 'lucide-react'
 import {
   Menu,
@@ -16,30 +18,36 @@ import { cn } from '@/lib/utils'
 import { useWorkspaceTabs } from './workspaceTabsContextValue'
 import { openWorkspaceTool } from './workspaceTools'
 
-export function WorkbenchLauncher() {
+export function WorkbenchLauncher({ triggerTarget }: { triggerTarget: HTMLElement | null }) {
   const { t } = useTranslation('common')
   const label = t('workbench.workspace_tab_workbenches')
+  // Keep one menu and trigger identity while the sidebar mounts or changes ownership.
+  const triggerId = useId()
+  const trigger = (
+    <MenuTrigger
+      id={triggerId}
+      data-testid="workbench-launcher"
+      aria-label={label}
+      className={cn(
+        controlMenuTriggerDensity.dense,
+        'electron-titlebar-interactive-region group inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-2 text-base font-medium whitespace-nowrap text-text-primary shadow-sm outline-none hover:bg-muted aria-expanded:border-text-secondary/50 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
+        'max-md:px-1 max-md:text-sm [@container(width<252px)]:gap-1 [@container(width<252px)]:px-1 [@container(width<252px)]:text-sm'
+      )}
+    >
+      <LayoutGrid
+        className="size-4 [@container(width<252px)]:hidden max-md:hidden"
+        aria-hidden="true"
+      />
+      {label}
+      <ChevronDown
+        className="size-3 text-text-secondary group-aria-expanded:rotate-180 max-sm:hidden"
+        aria-hidden="true"
+      />
+    </MenuTrigger>
+  )
   return (
     <Menu itemShortcuts={false}>
-      <MenuTrigger
-        data-testid="workbench-launcher"
-        aria-label={label}
-        className={cn(
-          controlMenuTriggerDensity.dense,
-          'electron-titlebar-interactive-region group inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-2 text-base font-medium whitespace-nowrap text-text-primary shadow-sm outline-none hover:bg-muted aria-expanded:border-text-secondary/50 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
-          'max-md:px-1 max-md:text-sm [@container(width<252px)]:gap-1 [@container(width<252px)]:px-1 [@container(width<252px)]:text-sm'
-        )}
-      >
-        <LayoutGrid
-          className="size-4 [@container(width<252px)]:hidden max-md:hidden"
-          aria-hidden="true"
-        />
-        {label}
-        <ChevronDown
-          className="size-3 text-text-secondary group-aria-expanded:rotate-180 max-sm:hidden"
-          aria-hidden="true"
-        />
-      </MenuTrigger>
+      {triggerTarget ? createPortal(trigger, triggerTarget) : trigger}
       <MenuContent
         data-testid="workbench-launcher-menu"
         data-embedded-browser-occlusion
@@ -56,7 +64,7 @@ export function WorkbenchLauncher() {
 
 // The menu mounts this content only while open. A new subscription reads installations
 // made since the last visit without watching the local registry in every retained tab.
-export function WorkbenchMenuItems() {
+export const WorkbenchMenuItems = memo(function WorkbenchMenuItems() {
   const { t } = useTranslation('common')
   const workspace = useWorkspaceTabs()
   return (
@@ -86,7 +94,7 @@ export function WorkbenchMenuItems() {
       </MenuItem>
     </>
   )
-}
+})
 
 function InstalledWorkbenches() {
   const { t } = useTranslation('common')
