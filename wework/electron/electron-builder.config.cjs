@@ -1,5 +1,6 @@
 const path = require('node:path')
 
+const { weworkDataSchema, weworkReadableDataSchemas } = require('./package.json')
 const { resolveBuildIdentity } = require('./scripts/build-identity.cjs')
 const macosAppIcon = require('./scripts/macos-app-icon.cjs')
 const bundledComponentLayout = require('./scripts/bundled-component-layout.cjs')
@@ -40,8 +41,8 @@ module.exports = {
     weworkCredentialStorageVersion: 3,
     weworkCredentialStorageMode: 'isolated-copy-once',
     weworkReadableCredentialStorageVersions: [2, 3],
-    weworkDataSchema: 3,
-    weworkReadableDataSchemas: [1, 2, 3],
+    weworkDataSchema,
+    weworkReadableDataSchemas,
     name: identity.packageName,
     weworkUpdateBaseUrl: updateBaseUrl,
     weworkAppId: identity.identifier,

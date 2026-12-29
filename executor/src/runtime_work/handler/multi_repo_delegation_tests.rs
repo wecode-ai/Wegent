@@ -707,7 +707,7 @@ fn multi_worktree_restart_persistence_and_lifecycle_consumers() {
         });
         let archived_link = handler.local_task_link("task-persist").unwrap();
         handler
-            .delete_archived_link_background(archived_link, false)
+            .delete_archived_link_background(&archived_link.archived_delete_key(), false)
             .await;
         assert!(handler.local_task_link("task-persist").is_none());
         assert!(!Path::new(&wt_a).exists());

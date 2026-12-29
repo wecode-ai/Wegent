@@ -17,6 +17,7 @@ use crate::{
     runner::{EventSink, ExecutionOutcome},
 };
 
+use super::control::connection_events::goal_identity;
 use super::*;
 pub(super) use protected_launch::{
     supports_protected_delegation, supports_protected_turn, PROTECTED_CLAUDE_SESSION,
@@ -86,8 +87,10 @@ pub(super) struct ClaudeTurnSession {
 pub(super) struct TurnTranscript {
     blocks: super::response_blocks::ResponseBlocks,
     native_session: Option<String>,
+    acp_handoff_session: Option<(Value, String)>,
     native_journal: Option<ClaudeJournalObservation>,
     native_launch: Option<String>,
+    launched_goal: Option<ClaudeGoalClaim>,
     approval_expired: bool,
     interrupted_reply: Option<String>,
     closed: bool,
@@ -111,16 +114,28 @@ impl ShellRuntimeEventSink {
         execution_id: u64,
         request: ExecutionRequest,
     ) -> Self {
+        // Pin the Goal at native launch, including turns queued by older executors.
+        let mut transcript = TurnTranscript::default();
+        if runtime == "claude_code" && is_claude_goal_invocation(&request) {
+            transcript.launched_goal = handler.claude_goal_for_turn(&local_task_id, &request);
+        }
         Self {
             handler,
             runtime,
             local_task_id,
             execution_id,
             request,
-            transcript: Default::default(),
+            transcript: Arc::new(Mutex::new(transcript)),
             requires_task_link: false,
             permission_revision: Some(uuid::Uuid::nil()),
         }
+    }
+
+    pub(super) fn stage_acp_handoff_session(&self, session: Value, lineage: String) {
+        self.transcript
+            .lock()
+            .expect("shell transcript lock")
+            .acp_handoff_session = Some((session, lineage));
     }
 
     pub(super) fn retain_interrupted_reply(&self, content: String) {
@@ -314,6 +329,7 @@ impl RuntimeWorkRpcHandler {
         request: &mut ExecutionRequest,
         payload: &Value,
     ) {
+        request.extra.remove("claude_goal_invocation");
         let Some(goal) = initial_thread_goal_from_payload(payload) else {
             return;
         };
@@ -325,6 +341,8 @@ impl RuntimeWorkRpcHandler {
         };
         let stored_goal = claude_goal_value(local_task_id, &goal, Some(objective.clone()));
         self.store.update_task(local_task_id, |link| {
+            // Only admission can give the replacement a running recovery record.
+            link.goal_execution_status = None;
             set_claude_goal_in_handle(&mut link.runtime_handle, Some(stored_goal));
             link.goal_status =
                 Some(string_field(&goal, "status").unwrap_or_else(|| "active".to_owned()));
@@ -362,8 +380,14 @@ impl RuntimeWorkRpcHandler {
                 .and_then(|goal| string_field(goal, "objective"))
         });
         let goal = claude_goal_value(&link.local_task_id, payload, objective);
+        let replaced = current
+            .as_ref()
+            .is_some_and(|old| goal_identity(old) != goal_identity(&goal));
         self.store
             .update_task_without_snapshot(&link.local_task_id, |stored| {
+                if replaced {
+                    stored.goal_execution_status = None;
+                }
                 set_claude_goal_in_handle(&mut stored.runtime_handle, Some(goal.clone()));
                 stored.goal_status = string_field(&goal, "status");
                 stored.updated_at = now_ms();
@@ -371,6 +395,9 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| {
                 AppIpcError::new("goal_save_failed", "Could not persist the Claude goal")
             })?;
+        if replaced {
+            self.retire_claude_goal_turn(&link.local_task_id, None);
+        }
         Ok(goal)
     }
 
@@ -392,7 +419,7 @@ impl RuntimeWorkRpcHandler {
         request: &ExecutionRequest,
         payload: &Value,
         side_input: Option<String>,
-    ) {
+    ) -> bool {
         let mut user_message = cached_user_message(local_task_id, request, payload);
         if let Some(message) = user_message.as_mut() {
             message["turnId"] = json!(request.subtask_id);
@@ -401,18 +428,28 @@ impl RuntimeWorkRpcHandler {
             }
         }
         let presentation = user_message_presentation(payload);
-        self.store.record_shell_message(
-            local_task_id,
-            &request.subtask_id,
-            user_message,
-            presentation,
-            |link| {
-                link.workspace_path = workspace_path.to_owned();
-                link.ephemeral = link.ephemeral || request.ephemeral;
-                link.updated_at = now_ms();
-                set_runtime_handle_model_selection(&mut link.runtime_handle, payload);
-            },
-        );
+        // The scheduler only updates lastTurnId at launch. Bind reviews to the input
+        // in the same transaction that makes the prompt visible, even while queued.
+        let mut input_id = None;
+        self.store
+            .record_shell_message(
+                local_task_id,
+                &request.subtask_id,
+                user_message,
+                presentation,
+                |link| {
+                    if let Some(supervisor) = link.supervisor.as_mut() {
+                        let id = input_id.get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+                        supervisor.input_id = Some(id.clone());
+                        supervisor.supersede_pending();
+                    }
+                    link.workspace_path = workspace_path.to_owned();
+                    link.ephemeral = link.ephemeral || request.ephemeral;
+                    link.updated_at = now_ms();
+                    set_runtime_handle_model_selection(&mut link.runtime_handle, payload);
+                },
+            )
+            .is_some()
     }
 
     fn bind_owned_claude_session(
@@ -551,8 +588,27 @@ impl RuntimeWorkRpcHandler {
                     );
                     sink.requires_task_link = requires_task_link;
                     sink.permission_revision = permission_revision;
+                    let mark_early_handoff_failed = || {
+                        if request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                            == Some(&Value::Bool(true))
+                        {
+                            if let (Some(seg_id), Some(tok)) = (
+                                request
+                                    .extra
+                                    .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
+                                    .and_then(Value::as_str),
+                                request
+                                    .extra
+                                    .get("handoffLaunchToken")
+                                    .and_then(Value::as_str),
+                            ) {
+                                handler.fail_handoff_launch(&local_task_id, seg_id, tok);
+                            }
+                        }
+                    };
                     if let Some(restore_startup) = restore_startup.as_ref() {
                         if !restore_startup.try_activate() {
+                            mark_early_handoff_failed();
                             return;
                         }
                         log_executor_event(
@@ -561,6 +617,7 @@ impl RuntimeWorkRpcHandler {
                         );
                     }
                     if !handler.is_current_local_task_execution(&local_task_id, execution_id) {
+                        mark_early_handoff_failed();
                         return;
                     }
                     let mut authorization = if protected {
@@ -771,11 +828,21 @@ impl RuntimeWorkRpcHandler {
                         .lock()
                         .ok()
                         .and_then(|state| state.native_session.clone());
-                    let session_ready = matches!(
-                        &outcome,
-                        ExecutionOutcome::Completed { .. }
-                            | ExecutionOutcome::WaitingForUserInput { .. }
-                    );
+                    let is_current =
+                        handler.is_current_local_task_execution(&local_task_id, execution_id);
+                    let session_ready = is_current
+                        && matches!(
+                            &outcome,
+                            ExecutionOutcome::Completed { .. }
+                                | ExecutionOutcome::WaitingForUserInput { .. }
+                        );
+                    let handoff_first_turn =
+                        request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                            == Some(&Value::Bool(true));
+                    let handoff_segment_id = request
+                        .extra
+                        .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
+                        .and_then(Value::as_str);
                     let session = if protected {
                         protected_session
                             .as_ref()
@@ -787,6 +854,10 @@ impl RuntimeWorkRpcHandler {
                         // A failed attempt cannot replace the saved binding with a stale marker.
                         session_ready
                             .then(|| crate::agent_session::observed_claude_session(&request, bound))
+                    } else if handoff_first_turn && !session_ready {
+                        // Never bind native_session_id or persist executorSession for a failed
+                        // or cancelled handoff Turn 1 so recovery banner + explicit retry work.
+                        None
                     } else {
                         observed
                             .as_deref()
@@ -804,14 +875,28 @@ impl RuntimeWorkRpcHandler {
                     let actual_session = session
                         .as_ref()
                         .and_then(|session| session["sessionId"].as_str());
-                    if let Some(actual) = actual_session.filter(|_| !protected) {
-                        let _ = handler.store.bind_initial_portable_session(
-                            &local_task_id,
-                            &request.subtask_id,
-                            actual,
-                        );
+                    if is_current && !handoff_first_turn {
+                        if let Some(actual) = actual_session.filter(|_| !protected) {
+                            let _ = handler.store.bind_initial_portable_session(
+                                &local_task_id,
+                                &request.subtask_id,
+                                actual,
+                            );
+                        }
                     }
+                    let authorized_handoff_first = handoff_first_turn
+                        && handoff_segment_id.is_some_and(|segment_id| {
+                            handler
+                                .store
+                                .is_authorized_handoff_first_turn(
+                                    &local_task_id,
+                                    segment_id,
+                                    &request.subtask_id,
+                                )
+                                .unwrap_or(false)
+                        });
                     if !protected
+                        && !authorized_handoff_first
                         && matches!(outcome, ExecutionOutcome::Completed { .. })
                         && native_session.as_deref() != actual_session
                     {
@@ -907,12 +992,57 @@ impl RuntimeWorkRpcHandler {
             ExecutionOutcome::Cancelled { .. } => Some(PortableTurnStatus::Cancelled),
             _ => None,
         };
-        let native_launch = sink.transcript.lock().ok().and_then(|mut transcript| {
+        let (native_launch, acp_handoff, launched_goal) = {
+            let mut transcript = sink.transcript.lock().expect("shell transcript lock");
             if let Some(content) = transcript.interrupted_reply.take() {
                 message["content"] = Value::String(content);
             }
-            transcript.native_launch.take()
-        });
+            (
+                transcript.native_launch.take(),
+                transcript.acp_handoff_session.take(),
+                transcript.launched_goal.take(),
+            )
+        };
+        let launch = super::providers::handoff_launch(request);
+        let handoff = if request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+            == Some(&Value::Bool(true))
+            && matches!(
+                &outcome,
+                ExecutionOutcome::Completed { .. } | ExecutionOutcome::WaitingForUserInput { .. }
+            ) {
+            let session = match sink.runtime {
+                "acp" => acp_handoff.as_ref().map(|(session, _)| session),
+                "claude_code" => claude_session
+                    .as_ref()
+                    .filter(|s| !s.protected)
+                    .map(|s| &s.session),
+                _ => None,
+            }
+            .and_then(|s| s["sessionId"].as_str())
+            .filter(|s| !s.trim().is_empty());
+            let Some(((segment, token), session)) = launch.zip(session) else {
+                if let Some((segment, token)) = launch {
+                    self.fail_handoff_launch(id, segment, token);
+                }
+                self.finish_local_shell_task(id, sink.execution_id, "failed", Default::default());
+                return false;
+            };
+            Some(crate::runtime_work::store::HandoffSessionCommit {
+                segment,
+                token,
+                session,
+                runtime: sink.runtime,
+                portable_session: acp_handoff
+                    .as_ref()
+                    .map_or(session, |(_, lineage)| lineage.as_str()),
+            })
+        } else {
+            None
+        };
+        let settle_goal = sink.runtime == "claude_code"
+            && matches!(outcome, ExecutionOutcome::Completed { .. })
+            && !super::personal_pipeline::is_pipeline_turn(request);
+        let mut completed_goal = None;
         let recorded = self.with_current_local_task_execution(id, sink.execution_id, || {
             self.store.record_shell_outcome_if(
                 id,
@@ -920,6 +1050,7 @@ impl RuntimeWorkRpcHandler {
                 message,
                 timestamp,
                 terminal_status,
+                handoff,
                 |link| super::personal_pipeline::current_pipeline_stage(link, request),
                 |link| {
                     super::lifecycle::clear_preparation_failure(link);
@@ -933,6 +1064,13 @@ impl RuntimeWorkRpcHandler {
                             }
                         }
                     }
+                    if let Some((session, _)) = acp_handoff.as_ref().filter(|_| handoff.is_some()) {
+                        super::providers::acp_pipeline::update_acp_stage_session(
+                            link,
+                            request,
+                            session.clone(),
+                        );
+                    }
                     if let Some(binding) = &claude_session {
                         if binding.protected {
                             link.runtime_handle[protected_launch::PROTECTED_CLAUDE_SESSION] =
@@ -944,9 +1082,26 @@ impl RuntimeWorkRpcHandler {
                             binding.session.clone(),
                         );
                     }
+                    if settle_goal {
+                        let current = launched_goal.as_ref().filter(|claim| {
+                            self.active_goal_turns
+                                .lock()
+                                .expect("active Goal turn map poisoned")
+                                .get(id)
+                                .is_some_and(|turn| claim.owns(turn))
+                        });
+                        completed_goal = complete_claude_goal(link, current, timestamp);
+                    }
                 },
             )
         });
+        if let Some((segment, token)) = launch {
+            if handoff.is_some() && matches!(&recorded, Some(Ok(Some(())))) {
+                self.emit_handoff_segment_updated(id, segment);
+            } else {
+                self.fail_handoff_launch(id, segment, token);
+            }
+        }
         let recorded = match recorded {
             None => return false,
             Some(Ok(recorded)) => recorded,
@@ -992,18 +1147,14 @@ impl RuntimeWorkRpcHandler {
             self.finish_local_task_execution(id, sink.execution_id);
             return true;
         }
-        if sink.runtime == "claude_code"
-            && matches!(outcome, ExecutionOutcome::Completed { .. })
-            && is_claude_goal_invocation(request)
-        {
-            if let Some(goal) = self.complete_claude_goal(id) {
-                self.emit_claude_runtime_event(
-                    id,
-                    request,
-                    "runtime.goal.updated",
-                    json!({"thread_id": id, "turn_id": request.subtask_id, "goal": goal}),
-                );
-            }
+        if let Some(goal) = completed_goal.filter(|_| recorded.is_some()) {
+            self.retire_claude_goal_turn(id, launched_goal.as_ref());
+            self.emit_claude_runtime_event(
+                id,
+                request,
+                "runtime.goal.updated",
+                json!({"thread_id": id, "turn_id": request.subtask_id, "goal": goal}),
+            );
         }
         let business =
             crate::runtime_work::handler::stand_in_outcome::Outcome::from_execution(&outcome);
@@ -1040,28 +1191,136 @@ impl RuntimeWorkRpcHandler {
         );
     }
 
-    fn complete_claude_goal(&self, local_task_id: &str) -> Option<Value> {
-        let mut completed_goal = None;
-        self.store.update_task(local_task_id, |link| {
-            let Some(goal) = link
-                .runtime_handle
-                .get_mut("goal")
-                .and_then(Value::as_object_mut)
-            else {
-                return;
-            };
-            if goal.get("status").and_then(Value::as_str) != Some("active") {
-                return;
-            }
-            let timestamp = now_ms();
-            goal.insert("status".to_owned(), Value::String("complete".to_owned()));
-            goal.insert("updatedAt".to_owned(), Value::Number(timestamp.into()));
-            link.goal_status = Some("complete".to_owned());
-            link.updated_at = timestamp;
-            completed_goal = Some(Value::Object(goal.clone()));
-        });
-        completed_goal
+    fn claude_goal_for_turn(
+        &self,
+        id: &str,
+        request: &ExecutionRequest,
+    ) -> Option<ClaudeGoalClaim> {
+        // A resumed turn carries no prompt. Only its original journal entry owns the command.
+        let goal = self.store.read_task(id, |link| {
+            link.has_goal_recovery()
+                .then(|| goal_identity(&link.runtime_handle["goal"]))
+        })??;
+        let goals = self
+            .active_goal_turns
+            .lock()
+            .expect("active Goal turn map poisoned");
+        let turn = goals.get(id)?;
+        let objective = turn.request.prompt.as_str()?.strip_prefix("/goal ")?;
+        let input = turns::initial_turn_presentation(&turn.request)?;
+        if !is_claude_runtime(&turn.runtime)
+            || !is_claude_goal_invocation(&turn.request)
+            || turn.request.subtask_id != request.subtask_id
+            || goal["objective"] != objective
+            || turn.request.extra.get(GOAL_NEEDS_ATTENTION_MARKER) == Some(&Value::Bool(true))
+        {
+            return None;
+        }
+        let resumed = request.extra.get(RESUME_GOAL_ONLY_MARKER) == Some(&Value::Bool(true));
+        // The session context generates an ID at launch if admission had none.
+        if !resumed
+            && (request.prompt != turn.request.prompt
+                || (input.1.is_some() && turns::initial_turn_presentation(request)? != input))
+        {
+            return None;
+        }
+        Some(ClaudeGoalClaim {
+            identity: goal,
+            input,
+        })
     }
+
+    fn retire_claude_goal_turn(&self, id: &str, claim: Option<&ClaudeGoalClaim>) {
+        // Another input may already own recovery by the time the reply commits.
+        let mut goals = self
+            .active_goal_turns
+            .lock()
+            .expect("active Goal turn map poisoned");
+        if goals.get(id).is_some_and(|turn| {
+            is_claude_runtime(&turn.runtime) && claim.is_none_or(|owner| owner.owns(turn))
+        }) {
+            let removed = goals.remove(id);
+            drop(goals);
+            drop(removed);
+            self.persist_active_goal_thread(id);
+        }
+    }
+}
+
+pub(super) fn displaced_goal(
+    store: &RuntimeWorkStore,
+    owners: &HashMap<String, SpawnTurnRequest>,
+    turn: &SpawnTurnRequest,
+) -> bool {
+    if !is_claude_goal_invocation(&turn.request)
+        || !is_claude_runtime(&turn.runtime)
+        || turn
+            .request
+            .extra
+            .get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+            == Some(&Value::Bool(true))
+        || !owners.get(&turn.local_task_id).is_some_and(|owner| {
+            is_claude_runtime(&owner.runtime)
+                && !is_claude_goal_invocation(&owner.request)
+                && !owner
+                    .request
+                    .extra
+                    .contains_key(GOAL_NEEDS_ATTENTION_MARKER)
+        })
+    {
+        return false;
+    }
+    let Some(objective) = turn
+        .request
+        .prompt
+        .as_str()
+        .and_then(|p| p.strip_prefix("/goal "))
+    else {
+        return false;
+    };
+    store.read_loaded_task(&turn.local_task_id, |link| {
+        is_claude_runtime(&link.runtime)
+            && link.goal_status.as_deref() == Some("active")
+            && link.runtime_handle["goal"]["objective"] == objective
+    }) == Some(true)
+}
+
+struct ClaudeGoalClaim {
+    identity: Value,
+    input: (String, Option<String>),
+}
+
+impl ClaudeGoalClaim {
+    fn owns(&self, turn: &SpawnTurnRequest) -> bool {
+        is_claude_runtime(&turn.runtime)
+            && is_claude_goal_invocation(&turn.request)
+            && turns::initial_turn_presentation(&turn.request).as_ref() == Some(&self.input)
+    }
+}
+
+fn complete_claude_goal(
+    link: &mut RuntimeTaskLink,
+    launched_goal: Option<&ClaudeGoalClaim>,
+    timestamp: i64,
+) -> Option<Value> {
+    let goal = link.runtime_handle.get_mut("goal")?;
+    // An older executor could leave a finished Goal marked as running.
+    if link.goal_status.as_deref() == Some("complete") && goal["status"] == "complete" {
+        link.goal_execution_status = None;
+        return None;
+    }
+    if link.goal_execution_status.is_none()
+        || link.goal_status.as_deref() != Some("active")
+        || goal["status"] != "active"
+        || launched_goal?.identity != goal_identity(goal)
+    {
+        return None;
+    }
+    goal["status"] = json!("complete");
+    goal["updatedAt"] = json!(timestamp);
+    link.goal_status = Some("complete".into());
+    link.goal_execution_status = None;
+    Some(goal.clone())
 }
 
 fn claude_goal_value(local_task_id: &str, input: &Value, objective: Option<String>) -> Value {
@@ -1107,7 +1366,7 @@ fn set_claude_goal_in_handle(runtime_handle: &mut Value, goal: Option<Value>) {
     }
 }
 
-fn is_claude_goal_invocation(request: &ExecutionRequest) -> bool {
+pub(super) fn is_claude_goal_invocation(request: &ExecutionRequest) -> bool {
     request
         .extra
         .get("claude_goal_invocation")
