@@ -59,6 +59,7 @@ import {
 } from './workbenchPaneSessionHelpers'
 import type { RuntimePaneSendOptions } from './workbenchPaneSessionTypes'
 import type { PaneCommandContext } from './workbenchPaneCommandContext'
+import { readUnsentCodeComments, returnCodeComments } from './returnedCodeComments'
 
 function createBlankDraftMessageLifecycle(
   optimisticMessage: WorkbenchMessage & { role: 'user' },
@@ -126,6 +127,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       resetAttachments: resetDraftAttachments,
       sendCurrentInput,
       sendRuntimePaneMessage,
+      moveGoalDraftToScope,
       setGoalDraftActiveForScope,
       setRuntimeGoal,
     } = sessionOwner.frame
@@ -181,7 +183,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       )
     }
     // A rolled-back task takes its composer and queue with it. Keep what was added there meanwhile.
-    let restoreNewerInput = () => {}
+    let restoreNewerInput = () => false
     let restoreRolledBackContext = () => {}
     let rolledBack = false
     const takeNewerInput = (address: RuntimeTaskAddress) => {
@@ -197,13 +199,22 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         ...queued.flatMap(message => message.attachments ?? []),
         ...(projectChat?.captureAttachmentsForScope(taskScope) ?? []),
       ])
+      const codeComments = [
+        ...queued.flatMap(message => message.codeComments ?? []),
+        ...readUnsentCodeComments(draftStore, taskScope),
+      ]
+      const queuedGoal = queued.some(message => message.runtimeGoalRequest)
       if (queued.length) cacheRuntimeConversationQueuedMessages(address, [])
       draftStore.replace(taskScope, '')
+      moveGoalDraftToScope(taskScope, texts.at(-1)?.trim() ? inputScopeKey : null)
       rolledBack = true
       restoreRolledBackContext = () => options.onRuntimeTaskSubmissionRestored?.()
       restoreNewerInput = () => {
         texts.forEach(text => draftStore.append(inputScopeKey, text))
         attachments.forEach(attachment => addExistingAttachmentForScope(inputScopeKey, attachment))
+        returnCodeComments(draftStore, inputScopeKey, codeComments)
+        if (queuedGoal) setGoalDraftActiveForScope(inputScopeKey, true)
+        return texts.some(text => text.trim()) || attachments.length > 0 || codeComments.length > 0
       }
     }
     const reportScopeError = (scopeKey: string, cause: unknown) => {
@@ -265,6 +276,11 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       })
     }
     const restoreSubmittedInput = (scopeKey: string, value: string) => {
+      // The blank pane that held these comments was replaced when the task opened, and a sequence
+      // clears them on admission, so a retry must find them in the composer again.
+      if (rolledBack || (sequenceAdmission && scopeKey === inputScopeKey)) {
+        returnCodeComments(draftStore, scopeKey, codeCommentContexts)
+      }
       if (standalone) return
       const revision = restoreRevisions.get(scopeKey)
       if (
@@ -834,7 +850,8 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           setErrorForScope(scope, errors.join('\n'))
         }
         if (!sent && addresses.length) {
-          restoreNewerInput()
+          // The other tasks carry the submission. Only a newer draft still needs its selection.
+          if (restoreNewerInput()) restoreRolledBackContext()
           return true
         }
       }

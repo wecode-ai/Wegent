@@ -50,6 +50,7 @@ import { createPaneTranscriptCommands } from './workbenchPaneTranscriptCommands'
 import { createPaneMessagesCommands } from './workbenchPaneMessagesCommands'
 import { createPaneSubmissionCommands } from './workbenchPaneSubmissionCommands'
 import { createPaneQueueGoalCommands } from './workbenchPaneQueueGoalCommands'
+import { connectCodeComments } from './returnedCodeComments'
 import { createRuntimeConversationSearchSource } from './runtimeConversationSearchSource'
 import { hydrateRuntimePaneGoal, hydrateRuntimePaneTranscript } from './workbenchPaneHydration'
 import {
@@ -87,6 +88,8 @@ export function createWorkbenchPaneSessionSource(
   let unsubscribeLifecycle: (() => void) | undefined
   let lifecycleKey: string | undefined
   let unsubscribeSearch: (() => void) | undefined
+  let codeCommentScope: readonly unknown[] | undefined
+  let disconnectCodeComments: (() => void) | undefined
   let stopWindowActivity: (() => void) | undefined
   let windowActivity: WorkbenchWindowActivity = 'foreground'
   const presentationActivity = (): WorkbenchWindowActivity =>
@@ -742,6 +745,20 @@ export function createWorkbenchPaneSessionSource(
         if (previousTarget !== current.runtimeTaskLoadTarget?.key)
           state = { ...state, answeredRequestUserInputIds: new Set() }
       }
+      const { draftStore } = external.workbench.projectChat
+      const nextCodeCommentScope = [draftStore, currentInputScope()]
+      if (differs(codeCommentScope, nextCodeCommentScope)) {
+        codeCommentScope = nextCodeCommentScope
+        disconnectCodeComments?.()
+        disconnectCodeComments = connectCodeComments(draftStore, currentInputScope(), {
+          read: () => state.codeCommentContexts,
+          receive: comments =>
+            actions.setCodeCommentContexts(current => [
+              ...current,
+              ...comments.filter(comment => !current.some(({ id }) => id === comment.id)),
+            ]),
+        })
+      }
       unsubscribeSearch ??= search.subscribe(publish)
       search.updateOptions(searchOptions())
       if (readScopeChanged) {
@@ -855,6 +872,9 @@ export function createWorkbenchPaneSessionSource(
           lifecycleKey = undefined
           unsubscribeSearch?.()
           unsubscribeSearch = undefined
+          disconnectCodeComments?.()
+          disconnectCodeComments = undefined
+          codeCommentScope = undefined
           diagnostics.dispose()
         })
       }

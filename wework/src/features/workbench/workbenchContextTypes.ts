@@ -276,6 +276,8 @@ export interface WorkbenchContextValue {
     goalDraftActiveByScope: Readonly<Record<string, boolean>>
     personalHomeTaskDraftStore: PersonalHomeTaskDraftStore
     setGoalDraftActiveForScope: (scopeKey: string, active: boolean) => void
+    /** Clears goal mode of a scope and, with a target, turns it on there if it was active. */
+    moveGoalDraftToScope: (scopeKey: string, targetScopeKey: string | null) => void
     models: UnifiedModel[]
     activeModelDeviceId?: string | null
     modelProviderInstances?: import('@/types/api').UnifiedModelListResponse['providerInstances']

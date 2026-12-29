@@ -87,6 +87,7 @@ import {
   resetRuntimeTerminalContextForTests,
 } from '@/lib/runtime-terminal-context'
 import { requestWorkbenchNewChat } from '@/lib/workbenchComposerFocus'
+import type { RuntimeMessageSequenceBatch } from '@/api/runtimeMessageSequence'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type {
   Attachment,
@@ -150,6 +151,7 @@ import {
   useRuntimeTaskLifecycleStore,
   useRuntimeTaskLifecycleStoreSnapshot,
 } from './runtimeTaskLifecycle'
+import { admitSequence, readSequenceAdmission } from './runtimeMessageSequenceAdmission'
 import { createRuntimeUserMessage } from './runtimeUserMessage'
 import { useWorkbench } from './useWorkbench'
 import { useWorkbenchTaskReminders, useWorkbenchSidebarReminders } from './runtimeTaskReminders'
@@ -1286,7 +1288,9 @@ function ProjectSendProbe({
   prepareRuntimeTask,
   onPreparedEnvironmentOptimisticOpen,
   onSubmissionRestored,
+  prepareSequence,
 }: {
+  prepareSequence?: (batch: RuntimeMessageSequenceBatch) => Promise<RuntimeMessageSequenceBatch>
   prepareRuntimeTask?: SendCurrentInputOptions['prepareRuntimeTask']
   onPreparedEnvironmentOptimisticOpen?: (address: RuntimeTaskAddress) => void
   onSubmissionRestored?: () => void
@@ -1557,6 +1561,90 @@ function ProjectSendProbe({
       </button>
       <button type="button" onClick={() => paneSession.setInput('稍后补充')}>
         set newer input
+      </button>
+      <span data-testid="code-comment-ids">
+        {paneSession.codeCommentContexts.map(context => context.id).join('|') || 'none'}
+      </span>
+      <button
+        type="button"
+        onClick={() =>
+          paneSession.addCodeComment({
+            id: currentRuntimeTask ? 'comment-queued' : 'comment-first',
+            filePath: '/workspace/project-alpha/src/main.ts',
+            fileName: 'main.ts',
+            startLine: 3,
+            endLine: 4,
+            selectedText: 'const value = 1',
+            comment: '这里要改',
+            createdAt: '2026-12-29T00:00:00.000Z',
+          })
+        }
+      >
+        add code comment
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          void paneSession.send(undefined, {
+            onRuntimeTaskSubmissionRestored: onSubmissionRestored,
+            onParallelTasksReady: () => {},
+            parallelModels: [
+              {
+                label: 'Second model',
+                selection: { modelName: 'override-model', modelType: 'user', options: {} },
+              },
+            ],
+          })
+        }
+      >
+        send to parallel models
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          const batch = {
+            id: 'sequence-1',
+            steps: [
+              { id: 'step-1', content: '修复 CI', mode: 'normal' as const },
+              { id: 'step-2', content: '再跑一遍', mode: 'normal' as const },
+            ],
+          }
+          admitSequence(
+            paneSession.draftStore,
+            paneSession.scopeKey,
+            batch.steps.map(step => ({ ...step, createdAt: '', status: 'sending' as const })),
+            async (bind, send = paneSession.send) => {
+              let address: RuntimeTaskAddress | undefined
+              await send('修复 CI', {
+                initialMessageSequence: batch,
+                initialSequenceCodeComments: paneSession.codeCommentContexts,
+                prepareInitialMessageSequence: () => prepareSequence!(batch),
+                sequenceDraftScope: paneSession.scopeKey,
+                standaloneAttachments: [],
+                onRuntimeTaskSubmissionRestored: onSubmissionRestored,
+                onRuntimeTaskCreated: bind,
+                onRuntimeTaskReady: ready => {
+                  address = ready
+                },
+              })
+              if (!address) throw new Error('sequence failed')
+              return address
+            },
+            'sequence failed'
+          )?.()
+        }}
+      >
+        send message sequence
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          readSequenceAdmission(paneSession.draftStore, paneSession.scopeKey)?.retry(
+            paneSession.send
+          )
+        }
+      >
+        retry message sequence
       </button>
       <button type="button" onClick={() => paneSession.setInput('修复 CI')}>
         set input
@@ -9691,6 +9779,184 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
     expect(runtimeWorkApi.createRuntimeTask).not.toHaveBeenCalled()
     expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
+  })
+
+  test('creates a new task when retrying a message sequence whose attachment upload failed', async () => {
+    const onSubmissionRestored = vi.fn()
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      createRuntimeTask: acceptTaskCreation('claude_code'),
+    })
+    const uploads: Array<PromiseWithResolvers<void>> = []
+    const prepareSequence = vi.fn(async (batch: RuntimeMessageSequenceBatch) => {
+      const upload = Promise.withResolvers<void>()
+      uploads.push(upload)
+      await upload.promise
+      return batch
+    })
+    const services = runtimeServices(runtimeWorkApi)
+
+    renderWorkbench(
+      <ProjectSendProbe
+        onSubmissionRestored={onSubmissionRestored}
+        prepareSequence={prepareSequence}
+      />,
+      services
+    )
+
+    await userEvent.click(await screen.findByText('select project'))
+    await userEvent.click(screen.getByText('add code comment'))
+    await userEvent.click(screen.getByText('send message sequence'))
+    await waitFor(() =>
+      expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
+    )
+    await userEvent.click(screen.getByText('set newer input'))
+    await act(async () => uploads[0].reject(new Error('Upload failed')))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+    )
+    expect(screen.getByTestId('composer-input').textContent).toBe('稍后补充')
+    expect(screen.getByTestId('code-comment-ids').textContent).toBe('comment-first')
+    expect(onSubmissionRestored).toHaveBeenCalledOnce()
+    expect(runtimeWorkApi.createRuntimeTask).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByText('retry message sequence'))
+    await waitFor(() => expect(uploads).toHaveLength(2))
+    await act(async () => uploads[1].resolve())
+
+    await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
+    const request = runtimeWorkApi.createRuntimeTask.mock.calls[0][0]
+    expect(request.initialMessageSequence.steps).toHaveLength(2)
+    expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
+  })
+
+  test.each(['queued', 'typed'])(
+    'keeps goal mode of a %s follow-up when the attachment upload fails',
+    async kind => {
+      let failUpload!: (error: Error) => void
+      const services = createWorkbenchServices({
+        runtimeWorkApi: createRuntimeWorkApiMock() as WorkbenchServices['runtimeWorkApi'],
+        attachmentApi: {
+          uploadAttachment: vi.fn(),
+          uploadLocalAttachmentToCloud: vi.fn(
+            () =>
+              new Promise<Attachment>((_resolve, reject) => {
+                failUpload = reject
+              })
+          ),
+        },
+      })
+
+      renderWorkbench(<ProjectSendProbe />, services)
+
+      await userEvent.click(await screen.findByText('select project'))
+      await userEvent.click(screen.getByText('set input'))
+      await userEvent.click(screen.getByText('add local image attachment'))
+      await userEvent.click(screen.getByText('send'))
+      await waitFor(() =>
+        expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
+      )
+      await userEvent.click(screen.getByText('set goal'))
+      await userEvent.click(screen.getByText('set newer input'))
+      if (kind === 'queued') {
+        await userEvent.click(screen.getByText('send'))
+        await waitFor(() =>
+          expect(screen.getByTestId('goal-draft-active')).toHaveTextContent('inactive')
+        )
+      }
+      await act(async () => failUpload(new Error('Upload failed')))
+
+      await waitFor(() =>
+        expect(screen.getByTestId('composer-input').textContent).toBe('修复 CI\n稍后补充')
+      )
+      expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+      expect(screen.getByTestId('goal-draft-active').textContent).toBe('active')
+    }
+  )
+
+  test.each(['queued', 'unsent'])(
+    'keeps code comments of the message and its %s follow-up when the upload fails',
+    async kind => {
+      let failUpload!: (error: Error) => void
+      const services = createWorkbenchServices({
+        runtimeWorkApi: createRuntimeWorkApiMock() as WorkbenchServices['runtimeWorkApi'],
+        attachmentApi: {
+          uploadAttachment: vi.fn(),
+          uploadLocalAttachmentToCloud: vi.fn(
+            () =>
+              new Promise<Attachment>((_resolve, reject) => {
+                failUpload = reject
+              })
+          ),
+        },
+      })
+
+      renderWorkbench(<ProjectSendProbe />, services)
+
+      await userEvent.click(await screen.findByText('select project'))
+      await userEvent.click(screen.getByText('set input'))
+      await userEvent.click(screen.getByText('add code comment'))
+      await userEvent.click(screen.getByText('add local image attachment'))
+      await userEvent.click(screen.getByText('send'))
+      await waitFor(() =>
+        expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
+      )
+      await userEvent.click(screen.getByText('add code comment'))
+      await userEvent.click(screen.getByText('set newer input'))
+      if (kind === 'queued') {
+        await userEvent.click(screen.getByText('send'))
+        await waitFor(() => expect(screen.getByTestId('composer-input')).toBeEmptyDOMElement())
+        expect(screen.getByTestId('code-comment-ids')).toHaveTextContent('none')
+      }
+      await act(async () => failUpload(new Error('Upload failed')))
+
+      await waitFor(() =>
+        expect(screen.getByTestId('composer-input').textContent).toBe('修复 CI\n稍后补充')
+      )
+      expect(screen.getByTestId('code-comment-ids').textContent).toBe(
+        'comment-first|comment-queued'
+      )
+      expect(screen.getByTestId('goal-draft-active').textContent).toBe('inactive')
+    }
+  )
+
+  test('restores the project selection with a newer draft when only the primary parallel task fails', async () => {
+    const onSubmissionRestored = vi.fn()
+    const primary = Promise.withResolvers<never>()
+    const accept = acceptTaskCreation('claude_code')
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      createRuntimeTask: vi.fn(accept).mockImplementationOnce(() => primary.promise),
+    })
+
+    renderWorkbench(
+      <ProjectSendProbe onSubmissionRestored={onSubmissionRestored} />,
+      createWorkbenchServices({
+        runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+        deviceApi: {
+          listDevices: vi.fn().mockResolvedValue([createDevice({ device_type: 'local' })]),
+        } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      })
+    )
+
+    await userEvent.click(await screen.findByText('start standalone chat'))
+    await userEvent.click(screen.getByText('select standalone device'))
+    await waitFor(() =>
+      expect(screen.getByTestId('standalone-device-id')).toHaveTextContent('device-1')
+    )
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('send to parallel models'))
+    await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(2))
+    await waitFor(() =>
+      expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
+    )
+    await userEvent.click(screen.getByText('set newer input'))
+    await act(async () => primary.reject(new Error('Model unavailable')))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+    )
+    await waitFor(() => expect(screen.getByTestId('composer-input').textContent).toBe('稍后补充'))
+    expect(onSubmissionRestored).toHaveBeenCalledOnce()
   })
 
   test('keeps the submitted message when the blank draft changed before the task opened', async () => {

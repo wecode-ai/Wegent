@@ -179,6 +179,7 @@ export function OwnedWorkbenchProvider({
     draftStore,
     goalDraftActiveByScope,
     setGoalDraftActiveForScope,
+    moveGoalDraftToScope,
     initialStandaloneChatKey,
     persistStandaloneChatKey,
   } = useWorkspaceTabDraftInput(workspaceTabId, ownershipKey)
@@ -889,6 +890,7 @@ export function OwnedWorkbenchProvider({
     goalDraftActiveByScope,
     personalHomeTaskDraftStore,
     setGoalDraftActiveForScope,
+    moveGoalDraftToScope,
     models: conversationModels,
     activeModelDeviceId,
     modelProviderInstances: modelSelection.providerInstances,

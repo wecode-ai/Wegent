@@ -2213,8 +2213,7 @@ export function useWorkbenchRuntimeMessaging({
         }
         lifecycleStore.sendRejected(optimisticAddress)
         // The device never saw this task, so a retry must create it instead of following it up.
-        const failedBeforeDispatch =
-          launchStage === 'attachments' && !options.prepareInitialMessageSequence
+        const failedBeforeDispatch = launchStage === 'attachments'
         if (
           optimisticWorkspace &&
           optimisticWorkspacePath &&
