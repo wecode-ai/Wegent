@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readProjectChatMessages } from './project-chat-snapshot.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import { findEventFact, timerSubscriptionEvents } from './conversation-event-model.mjs'
 import { modelRequestTexts } from './model-tool-output.mjs'
@@ -96,7 +97,7 @@ export function managerEventStory(projectId, issueId, reviewerId) {
     )
   }
 
-  async function verify(control, scoped, request, timeoutMs) {
+  async function verify(control, scoped, request, timeoutMs, cloud, leaderId) {
     const base = `/api/v1/cloud-projects/${projectId}`
     const comments = () => request(`${base}/loop-items/${issueId}/activity-comments`)
     await waitForValue(
@@ -105,6 +106,33 @@ export function managerEventStory(projectId, issueId, reviewerId) {
       'The event did not restore manager comment access',
       timeoutMs
     )
+    // A fresh subscriber must see the original turn and timer wake-up
+    // settled separately, even though they reuse the same manager session.
+    const turns = await waitForValue(
+      async () => {
+        const messages = await readProjectChatMessages(cloud, String(issueId), timeoutMs)
+        return messages
+          .filter(
+            message =>
+              message.sender.id === String(leaderId) &&
+              message.metadata.collaboration_turn_start === true
+          )
+          .sort((a, b) => a.sequenceNumber - b.sequenceNumber)
+          .slice(0, 2)
+      },
+      rows =>
+        rows.length === 2 &&
+        rows.every(row => row.metadata.collaboration_turn_status === 'completed'),
+      'Manager wake-up did not persist independent turn outcomes',
+      timeoutMs
+    )
+    assert.notEqual(turns[0].messageId, turns[1].messageId)
+    for (const turn of turns) {
+      assert.ok(
+        Date.parse(turn.updatedAt) >= Date.parse(turn.createdAt),
+        'A terminal receipt must not predate its start message'
+      )
+    }
     const form = scoped('[data-testid="task-comment-form"]')
     await control.command('fill', `${form} [data-testid="cloud-task-activity-composer"]`, {
       value: followup,

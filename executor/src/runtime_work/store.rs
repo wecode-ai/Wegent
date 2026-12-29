@@ -109,6 +109,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "standInPublicTurn",
     "standInIssueReplies",
     "standInIssueReplyPendingCount",
+    issue_publications::PENDING_REPLIES,
     "assignmentReceiptState",
     "assignmentReceiptObservation",
     "assignmentPublicResultRevision",

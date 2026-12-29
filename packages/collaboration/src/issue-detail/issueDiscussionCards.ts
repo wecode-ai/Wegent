@@ -2,7 +2,7 @@ import type { ProjectChatMessage } from '@wegent/chat-core'
 import { publicExecutionReplyText } from './activityDisplayBody'
 import { managerAssignments } from './managerActivity'
 import { issueActivitySender } from './activityMessageUtils'
-import { groupIssueTimelineThreads, type IssueActivityThreadModel } from './issueThreads'
+import { groupIssueTimelineThreads, turnStatus, type IssueActivityThreadModel } from './issueThreads'
 
 type Card = IssueActivityThreadModel<ProjectChatMessage>
 
@@ -16,7 +16,7 @@ function discussionBody(message: ProjectChatMessage) {
 /** Public comments and native runs have different clocks and controls. */
 export function isIssueExecutionRecord(message: ProjectChatMessage) {
   const { metadata, sender, type } = message
-  if (metadata.collaboration_turn_start === true) return Boolean(message.runtimeAddress)
+  if (metadata.collaboration_turn_start === true) return Boolean(message.runtimeAddress || turnStatus(message))
   if (metadata.activity_type === 'manager_assignment') {
     return (
       !Array.isArray(metadata.dispatch_assignments) ||
