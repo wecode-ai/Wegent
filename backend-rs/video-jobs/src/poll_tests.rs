@@ -175,8 +175,10 @@ fn provider_request_failures_retry_until_the_budget_is_spent() {
 fn legacy_poll_payloads_default_provider_failures_to_zero() {
     let poll = input();
     assert_eq!(poll.provider_failures, 0);
+    assert!(!poll.result_pending);
     let encoded = serde_json::to_value(&poll).unwrap();
     assert_eq!(encoded["provider_failures"], 0);
+    assert_eq!(encoded["result_pending"], false);
     let decoded: Poll = serde_json::from_value(json!({
         "subtask_id":42,"task_id":7,"user_id":3,"job_id":"generation-1",
         "provider_protocol":"seedance","video_block_id":"block-1",
@@ -184,6 +186,21 @@ fn legacy_poll_payloads_default_provider_failures_to_zero() {
     }))
     .unwrap();
     assert_eq!(decoded.provider_failures, 0);
+    assert!(!decoded.result_pending);
+}
+
+#[test]
+fn completed_status_enters_a_result_phase_that_survives_continuations() {
+    let mut poll = input();
+    poll.provider_failures = 4;
+    begin_result_fetch(&mut poll);
+    assert!(poll.result_pending);
+    assert_eq!(poll.provider_failures, 0);
+
+    poll.provider_failures = 1;
+    let resumed: Poll = serde_json::from_value(serde_json::to_value(&poll).unwrap()).unwrap();
+    assert!(resumed.result_pending);
+    assert_eq!(resumed.provider_failures, 1);
 }
 
 #[test]

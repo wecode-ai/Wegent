@@ -118,6 +118,7 @@ async fn video(
         poll_count: 0,
         last_progress: 0,
         provider_failures: 0,
+        result_pending: false,
         card_context: None,
         request_id: Some(request.request_id.clone()),
         scheduled_token: None,

@@ -109,6 +109,9 @@ async fn poll_claimed(state: &Arc<VideoJobs>, poll: &mut Poll) -> Result<Complet
     if poll.provider_protocol != "seedance" {
         return fail_provider(state, poll).await;
     }
+    if poll.result_pending {
+        return complete_video(state, poll).await;
+    }
     let data = match request(poll).await {
         Ok(data) => data,
         Err(error) => return provider_request_failed(state, poll, error).await,
@@ -118,6 +121,14 @@ async fn poll_claimed(state: &Arc<VideoJobs>, poll: &mut Poll) -> Result<Complet
 
 fn provider_failure_budget_spent(poll: &Poll) -> bool {
     poll.provider_failures >= super::maximum_provider_failures()
+}
+
+/// The completed status response resets the status-failure streak and moves the
+/// durable poll into its result-fetch phase, which retries with the wider
+/// result timeout instead of polling status again.
+fn begin_result_fetch(poll: &mut Poll) {
+    poll.result_pending = true;
+    poll.provider_failures = 0;
 }
 
 /// A provider request failure reduced to a fixed description and a retryable
@@ -272,6 +283,7 @@ async fn poll_provider(
         return Ok(Completion::Success(json!({"status":"stale"})));
     }
     if status.completed {
+        begin_result_fetch(poll);
         return complete_video(state, poll).await;
     }
     if status.failed {

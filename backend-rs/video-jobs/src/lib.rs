@@ -89,6 +89,9 @@ pub struct Poll {
     /// Consecutive provider status/result request failures for this attempt.
     #[serde(default)]
     pub provider_failures: u32,
+    /// The provider reported completion; resume directly with the result fetch.
+    #[serde(default)]
+    pub result_pending: bool,
     #[serde(default)]
     pub card_context: Option<Value>,
     #[serde(default)]

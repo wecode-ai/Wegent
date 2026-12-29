@@ -197,6 +197,8 @@ function findConfiguredModel(models: Model[], config: Record<string, unknown>): 
     // type match is unavailable.
     if (
       !fallback &&
+      modelType === 'user' &&
+      model.type === 'public' &&
       (!modelNamespace || modelNamespace === 'default' || model.namespace === modelNamespace)
     ) {
       fallback = model
