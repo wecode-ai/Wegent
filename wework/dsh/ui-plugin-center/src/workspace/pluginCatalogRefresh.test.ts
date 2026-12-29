@@ -48,20 +48,20 @@ test('a focused retry prepares only the failed tool and survives a passive focus
     })
   const source = createPluginConnectorHealthState('detail')
   const displayed = Promise.withResolvers<void>()
-  const unsubscribe = source.subscribe(
-    {
-      detail,
-      usableOnThisDevice: true,
-      revision: 1,
-      busy: false,
-      t: ((key: string) => key) as PluginCatalogInput['t'],
-    },
-    () => displayed.resolve()
-  )
+  const input = {
+    detail,
+    usableOnThisDevice: true,
+    revision: 1,
+    busy: false,
+    t: ((key: string) => key) as PluginCatalogInput['t'],
+  }
+  let unsubscribe = source.subscribe(input, () => displayed.resolve())
   try {
     await displayed.promise
     expect(source.getSnapshot().error).toBe('workbench.plugins_managed_tool_missing')
     const retry = source.refresh(true)
+    unsubscribe()
+    unsubscribe = source.subscribe({ ...input, detail: structuredClone(detail) }, () => {})
     const focus = source.refresh()
     ready.resolve()
     await Promise.all([retry, focus])
@@ -71,6 +71,12 @@ test('a focused retry prepares only the failed tool and survives a passive focus
       bindings: { other: { accountId: 'existing' } },
     })
     expect(calls).toEqual(['gitlab', 'other', 'gitlab'])
+    const obsolete = source.refresh(true, 'gitlab')
+    unsubscribe()
+    const updated = structuredClone(detail)
+    updated.raw.spec.releaseId = 44
+    unsubscribe = source.subscribe({ ...input, detail: updated }, () => {})
+    expect(await obsolete).toBeNull()
   } finally {
     unsubscribe()
     probe.mockRestore()

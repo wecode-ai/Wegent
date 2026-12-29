@@ -4076,7 +4076,8 @@ if (hasSingleInstanceLock) {
         realModelProfile || devCloud || app.getPath('userData'),
         undefined,
         undefined,
-        Boolean(realModelProfile)
+        Boolean(realModelProfile),
+        confirmDeviceIdentityRepair
       )
       startupRecovery = new StartupRecoveryService({
         rendererStorage,
@@ -4558,6 +4559,24 @@ async function readNodeVersion(path: string): Promise<string> {
 function requiredPreferences(): PreferencesStore {
   if (!preferences) throw new Error('Desktop preferences are unavailable')
   return preferences
+}
+
+async function confirmDeviceIdentityRepair(action: 'retry' | 'reset', cloud?: string) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false
+  const copy = await readNativeDialogCopy(nativeDialogLanguage)
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    message: copy[`cloud_identity_${action}_title`],
+    detail: copy[`cloud_identity_${action}_detail`].replace(
+      '{{cloud}}',
+      cloud ? new URL(cloud).origin : ''
+    ),
+    buttons: [copy.cancel, copy[`cloud_identity_${action}`]],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  })
+  return response === 1
 }
 
 function requiredCloudCredentials(): CloudCredentialService {

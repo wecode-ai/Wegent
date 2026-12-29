@@ -67,6 +67,10 @@ Turning the switch off blocks subsequent remote task access. Keep Wework running
 <!-- ui-source: src/pages/OidcCallbackPage.tsx -->
 <!-- ui-source: src/pages/WeworkAuthorizePage.tsx -->
 
+<a id="cloud-device-identity"></a>
+
+When you disconnect in **Settings → Personal → Cloud connection**, Wework clears your session and retains the encrypted device identity for that cloud. If saving fails, unlock your system keychain and select **Retry saving**. If reconnecting reports an unreadable identity, cancel, unlock your keychain and try again. Choose **Reset device identity** only if recovery fails. Successful sign-in replaces the identity for that cloud alone. Plugins may require authorization again.
+
 ### Login and authorization return
 
 Depending on deployment, the authorization flow may show password login or the organization's OIDC button. Administrator password setup appears only when the service requires initial administrator setup; ordinary users should not initialize an administrator account.

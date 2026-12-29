@@ -5,6 +5,7 @@ import {
   type Dispatch,
   type SetStateAction,
 } from 'react'
+import { dequal } from 'dequal'
 import { useDOMEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { LOCAL_CONNECTOR_AUTH_CHANGED_EVENT } from '@/api/local/localConnectorAuthEvents'
 import { isGithubCliTarget } from '@/api/local/githubCli'
@@ -60,6 +61,22 @@ export function managedToolError(
   if (tool?.source !== 'managed' || !(error instanceof Error) || !('code' in error)) return null
   if (typeof error.code !== 'string' || !Object.hasOwn(toolErrors, error.code)) return null
   return t(toolErrors[error.code as keyof typeof toolErrors], { tool: tool.id })
+}
+
+// Only a retry inside the current account/device scope can survive a detail replacement.
+function sameConnectorTargets(first: InstalledPluginItem['raw'], next: InstalledPluginItem['raw']) {
+  const a = first.spec
+  const b = next.spec
+  return (
+    a.pluginId === b.pluginId &&
+    a.releaseId === b.releaseId &&
+    a.version === b.version &&
+    a.packageRef?.checksum === b.packageRef?.checksum &&
+    a.source.pluginKey === b.source.pluginKey &&
+    installedPluginMarketplaceId(first) === installedPluginMarketplaceId(next) &&
+    isWegentManagedStorePlugin(first) === isWegentManagedStorePlugin(next) &&
+    dequal(a.components.connectors, b.components.connectors)
+  )
 }
 
 export function createPluginConnectorHealthState(key: string) {
@@ -239,11 +256,15 @@ export function createPluginConnectorHealthState(key: string) {
     getSnapshot: () => snapshot,
     isCurrent: () => observers.size > 0,
     subscribe(next: HealthInput, listener: () => void) {
-      const targetsChanged = input?.detail !== next.detail || input?.revision !== next.revision
+      const plugin = next.detail?.raw
+      const previous = input?.detail?.raw
+      const targetsChanged =
+        input?.revision !== next.revision ||
+        (previous !== plugin &&
+          !(latestRead?.preparing && previous && plugin && sameConnectorTargets(previous, plugin)))
       if (targetsChanged) {
         targets.clear()
         failures.clear()
-        const plugin = next.detail?.raw
         if (plugin) {
           const marketplaceId = installedPluginMarketplaceId(plugin) ?? ''
           const managed =
@@ -259,8 +280,6 @@ export function createPluginConnectorHealthState(key: string) {
           }
         }
       }
-      // A catalog refresh can replace the same detail during a focus probe.
-      // Let the explicit read follow its replacement within this account and device.
       const operationChanged =
         (targetsChanged && latestRead?.preparing) ||
         input?.revision !== next.revision ||

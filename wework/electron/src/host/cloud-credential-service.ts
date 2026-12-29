@@ -89,13 +89,17 @@ export class CloudCredentialService {
   private operation = Promise.resolve()
   private candidate: CloudAuthorizationCandidate | null = null
   private activeRevision = 0
-  private activeIdentitySaved = false
+  private activeIdentitySaved: boolean | undefined
 
   constructor(
     private readonly dataDirectory: string,
     private readonly request?: typeof fetch,
     private readonly protection: SecretProtection = systemSecretProtection,
-    private readonly readOnly = false
+    private readonly readOnly = false,
+    private readonly confirmIdentityRepair?: (
+      action: 'retry' | 'reset',
+      cloud?: string
+    ) => Promise<boolean>
   ) {}
 
   /**
@@ -121,7 +125,7 @@ export class CloudCredentialService {
     }
   }
 
-  prepareAuthorization(apiBaseUrl: string): Promise<PreparedCloudAuthorization> {
+  async prepareAuthorization(apiBaseUrl: string): Promise<PreparedCloudAuthorization> {
     const candidate: CloudAuthorizationCandidate = {
       id: randomUUID(),
       apiBaseUrl: normalizeApiBaseUrl(apiBaseUrl),
@@ -131,21 +135,35 @@ export class CloudCredentialService {
       refreshToken: null,
     }
     this.candidate = candidate
-    return this.serial(async () => {
+    const result = await this.serial(async () => {
       const stored = await this.readCredential()
       if (stored?.apiBaseUrl === candidate.apiBaseUrl) {
-        candidate.credential = stored
-        candidate.identitySaved = this.activeIdentitySaved
-      } else {
-        if (stored && !this.activeIdentitySaved && !this.readOnly) {
-          await this.saveDeviceIdentity(stored)
-          this.activeIdentitySaved = true
-        }
-        candidate.credential = await this.deviceCredential(candidate)
+        candidate.identitySaved = this.activeIdentitySaved === true
+        return stored
       }
-      this.requireCandidate(candidate.id)
-      return { authorizationId: candidate.id, publicKey: candidate.credential.publicKey }
+      if (stored && !this.activeIdentitySaved && !this.readOnly) {
+        await this.saveDeviceIdentity(stored)
+        this.activeIdentitySaved = true
+      }
+      return this.deviceCredential(candidate).catch((error: unknown) => ({ error }))
     })
+    this.requireCandidate(candidate.id)
+    if ('error' in result) {
+      // Do not hold the credential queue or overwrite the file while awaiting consent.
+      if (this.readOnly || !this.confirmIdentityRepair) throw result.error
+      if ((result.error as NodeJS.ErrnoException)?.code === 'secure_storage_unavailable')
+        throw result.error
+      if (!(await this.confirmIdentityRepair('reset', candidate.apiBaseUrl)))
+        throw new CloudCredentialError(
+          'authorization_cancelled',
+          'Cloud authorization was cancelled'
+        )
+      this.requireCandidate(candidate.id)
+      candidate.credential = this.generateCredential(candidate.apiBaseUrl)
+    } else {
+      candidate.credential = result
+    }
+    return { authorizationId: candidate.id, publicKey: candidate.credential.publicKey }
   }
 
   claimAuthorization(input: AuthorizationPollInput): Promise<AuthorizationPollResult> {
@@ -310,10 +328,19 @@ export class CloudCredentialService {
     })
   }
 
-  disconnect(): Promise<void> {
+  async disconnect(): Promise<void> {
     this.candidate = null
-    this.activeRevision += 1
-    return this.serial(async () => {
+    const revision = ++this.activeRevision
+    const preserve = async (envelope: CredentialEnvelope) => {
+      try {
+        const credential = await this.readCredential(envelope)
+        if (credential) await this.saveDeviceIdentity(credential)
+      } catch {
+        console.warn('Cloud sign-out could not retain the protected device identity')
+        return envelope
+      }
+    }
+    let pending = await this.serial(async () => {
       // Clear the session before requesting keychain access. An existing installation
       // can still retain its key when the first action after an update is sign-out.
       const saved = this.activeIdentitySaved
@@ -323,14 +350,16 @@ export class CloudCredentialService {
             return null
           })
       await this.removeCredential()
-      if (!saved?.envelope) return
-      try {
-        const credential = await this.readCredential(saved.envelope)
-        if (credential) await this.saveDeviceIdentity(credential)
-      } catch {
-        console.warn('Cloud sign-out could not retain the protected device identity')
-      }
+      if (saved?.envelope) return preserve(saved.envelope)
     })
+    // The detached session is never restored. Only retry while this sign-out is current.
+    while (pending && this.activeRevision === revision && !this.candidate) {
+      const envelope = pending
+      if (!(await this.confirmIdentityRepair?.('retry'))) return
+      pending = await this.serial(async () => {
+        if (this.activeRevision === revision && !this.candidate) return preserve(envelope)
+      })
+    }
   }
 
   clear(): Promise<void> {
@@ -420,11 +449,21 @@ export class CloudCredentialService {
     candidate: CloudAuthorizationCandidate
   ): Promise<StoredCloudCredential> {
     const { apiBaseUrl } = candidate
-    const envelope = await this.readEnvelope(this.identityPath(apiBaseUrl))
-    if (!envelope) {
+    const identity = await this.readDeviceIdentity(apiBaseUrl)
+    if (!identity) {
       console.info('[cloud-credentials] Creating device identity for this cloud')
       return this.generateCredential(apiBaseUrl)
     }
+    const key = createPublicKey(createPrivateKey(identity.privateKey))
+    const publicKey = normalizePublicKey(key.export({ format: 'jwk' }))
+    candidate.identitySaved = !identity.shouldReEncrypt
+    console.info('[cloud-credentials] Restored protected device identity')
+    return { version: 2, apiBaseUrl, privateKey: identity.privateKey, publicKey, refreshToken: '' }
+  }
+
+  private async readDeviceIdentity(apiBaseUrl: string) {
+    const envelope = await this.readEnvelope(this.identityPath(apiBaseUrl))
+    if (!envelope) return null
     if (envelope.version !== 3 || !envelope.ciphertext) {
       throw new CloudCredentialError('credentials_unavailable', 'Invalid device identity')
     }
@@ -433,16 +472,7 @@ export class CloudCredentialService {
     if (identity?.apiBaseUrl !== apiBaseUrl || typeof identity.privateKey !== 'string') {
       throw new CloudCredentialError('credentials_unavailable', 'Invalid device identity')
     }
-    const key = createPublicKey(createPrivateKey(identity.privateKey))
-    candidate.identitySaved = !decrypted.shouldReEncrypt
-    console.info('[cloud-credentials] Restored protected device identity')
-    return {
-      version: 2,
-      apiBaseUrl,
-      privateKey: identity.privateKey,
-      publicKey: normalizePublicKey(key.export({ format: 'jwk' })),
-      refreshToken: '',
-    }
+    return { privateKey: identity.privateKey as string, shouldReEncrypt: decrypted.shouldReEncrypt }
   }
 
   private generateCredential(apiBaseUrl: string): StoredCloudCredential {
@@ -498,6 +528,23 @@ export class CloudCredentialService {
       }
       if (!detached && !this.readOnly && (importing || decrypted?.shouldReEncrypt)) {
         await this.writeCredential(credential, () => {})
+      }
+      if (
+        !detached &&
+        !this.readOnly &&
+        credential?.refreshToken &&
+        this.activeIdentitySaved === undefined
+      ) {
+        // Split pre-upgrade sessions on first use, while secure storage is available.
+        try {
+          const identity = await this.readDeviceIdentity(credential.apiBaseUrl)
+          if (identity?.privateKey !== credential.privateKey || identity.shouldReEncrypt)
+            await this.saveDeviceIdentity(credential)
+          this.activeIdentitySaved = true
+        } catch {
+          this.activeIdentitySaved = false
+          console.warn('Could not preserve the device identity before sign-out')
+        }
       }
       return credential
     } catch (error) {
@@ -556,7 +603,7 @@ export class CloudCredentialService {
   }
 
   private async removeCredential(): Promise<void> {
-    this.activeIdentitySaved = false
+    this.activeIdentitySaved = undefined
     // A tombstone prevents a later launch from importing a signed-out legacy credential.
     await this.writeCredential(null, () => {})
   }

@@ -508,6 +508,85 @@ describe('Native plugin session proof', () => {
     return { service, request, root, prepared }
   }
 
+  test.each([true, false])(
+    'preserves the old key across a locked sign-out (read first: %s)',
+    async readFirst => {
+      const { root, request, prepared } = await fixture()
+      const api = 'https://cloud.example.com/api'
+      const directory = protectedCredentialDirectory(root)
+      await rm(join(directory, 'device-identities'), { recursive: true })
+      let locked = false
+      const retry = vi.fn(async () => {
+        expect(
+          JSON.parse(await readFile(join(directory, 'cloud-credentials.json'), 'utf8')).ciphertext
+        ).toBeNull()
+        locked = false
+        return true
+      })
+      const upgraded = new CloudCredentialService(
+        root,
+        request,
+        {
+          ...protection,
+          async decrypt(value) {
+            if (locked) throw new Error('Locked')
+            return protection.decrypt(value)
+          },
+        },
+        false,
+        retry
+      )
+      if (readFirst) await upgraded.verifyCredentialOwner(api, 7)
+      locked = true
+      await upgraded.disconnect()
+      expect(retry).toHaveBeenCalledTimes(readFirst ? 0 : 1)
+      const next = new CloudCredentialService(root, request, protection)
+      await expect(next.refreshAccessToken(api, 7)).rejects.toMatchObject({
+        code: 'credentials_unavailable',
+      })
+      expect((await next.prepareAuthorization(api)).publicKey).toEqual(prepared.publicKey)
+    }
+  )
+
+  test('replaces only a confirmed unreadable identity on successful sign-in', async () => {
+    const { root, request, service } = await fixture()
+    const api = 'https://cloud.example.com/api'
+    await service.disconnect()
+    const directory = join(protectedCredentialDirectory(root), 'device-identities')
+    const path = join(directory, (await readdir(directory))[0])
+    const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const unavailable = Object.assign(new Error('Locked'), { code: 'secure_storage_unavailable' })
+    const locked = new CloudCredentialService(
+      root,
+      request,
+      {
+        ...protection,
+        decrypt: async () => {
+          throw unavailable
+        },
+      },
+      false,
+      confirm
+    )
+    await expect(locked.prepareAuthorization(api)).rejects.toBe(unavailable)
+    expect(confirm).not.toHaveBeenCalled()
+    await writeFile(path, 'damaged')
+    const recovery = new CloudCredentialService(root, request, protection, false, confirm)
+    await expect(recovery.prepareAuthorization(api)).rejects.toMatchObject({
+      code: 'authorization_cancelled',
+    })
+    expect(confirm).toHaveBeenCalledWith('reset', api)
+    const { authorizationId, publicKey } = await recovery.prepareAuthorization(api)
+    expect(await readFile(path, 'utf8')).toBe('damaged')
+    request.mockResolvedValueOnce(
+      Response.json({ status: 'success', access_token: 'access', refresh_token: 'refresh' })
+    )
+    await recovery.claimAuthorization({ authorizationId, sessionId: 'new', pollToken: 'new' })
+    await recovery.commitAuthorization(authorizationId, 7)
+    await recovery.disconnect()
+    expect((await service.prepareAuthorization(api)).publicKey).toEqual(publicKey)
+  })
+
   test('sign-out keeps only the protected device key for this cloud, reset forgets it', async () => {
     const { root, request, prepared } = await fixture()
     const api = 'https://cloud.example.com/api'

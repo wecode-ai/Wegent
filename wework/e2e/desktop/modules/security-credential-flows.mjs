@@ -91,11 +91,7 @@ export async function verifyRealCloudCredentials({
     )
   )
   await disconnectDesktopCloud(control)
-  const cleared = await until(
-    async () => JSON.parse(await readFile(cloudCredentialsPath, 'utf8')),
-    envelope => envelope.ciphertext === null,
-    'Disconnect did not clear the stored session'
-  )
+  const cleared = JSON.parse(await readFile(cloudCredentialsPath, 'utf8'))
   assert.equal(cleared.version, 3)
   assert.equal(cleared.ciphertext, null, 'Logout must leave an empty marker')
   const next = await signIn()
