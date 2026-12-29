@@ -34,11 +34,11 @@ export function useIssueHomeProjects(
   home: boolean
 ) {
   const [localId, setLocalId] = useState<string | null>(null)
-  const [draftProjectId, setDraftProjectId] = useState<string | null>(null)
+  const [draft, setDraft] = useState<{ projectId?: string }>()
   const scopedWorkspaces = capabilities.projectNavigation === 'projects' ? null : workspaces
   const personal = Boolean(renderPersonalHome)
-  const hasDraft = Boolean(draftProjectId && personal && home)
-  if (draftProjectId && !hasDraft) setDraftProjectId(null)
+  const hasDraft = Boolean(draft && personal && home)
+  if (draft && !hasDraft) setDraft(undefined)
   const domainProjects = useMemo(() => {
     if (!scopedWorkspaces && !personal) return projects
     const workspaceIds =
@@ -53,15 +53,22 @@ export function useIssueHomeProjects(
     return projectDirectory.snapshot(eligible)
   }, [personal, projects, scopedWorkspaces])
   // Pin even an implicit default once editing starts. Only eligible projects can be submitted.
-  const selectedId = (issueHomeDraft ? issueHomeDraft.projectId : localId) ?? draftProjectId
+  const selectedId = (issueHomeDraft ? issueHomeDraft.projectId : localId) ?? draft?.projectId
   const selected = selectedId
     ? projectDirectory.byId(domainProjects).get(selectedId)
-    : domainProjects[0]
+    : draft
+      ? undefined
+      : domainProjects[0]
   return {
     domainProjects,
     hasDraft,
-    onDraftProjectChange: personal && home ? setDraftProjectId : undefined,
-    rootIssueProject: hasDraft && (loading || error) ? null : (selected ?? null),
+    // Keep ownership separate from submission authority while project access is pending.
+    onDraftDirtyChange:
+      personal && home
+        ? (dirty: boolean) =>
+            setDraft(dirty ? (draft ?? { projectId: selectedId ?? selected?.id }) : undefined)
+        : undefined,
+    rootIssueProject: personal && (loading || error) ? null : (selected ?? null),
     onSelectProject: issueHomeDraft?.onSelectProject ?? setLocalId,
   }
 }
