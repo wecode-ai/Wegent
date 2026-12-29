@@ -51,23 +51,22 @@ export interface IndexedConversation {
   selection: { workspace: RuntimeDeviceWorkspace; project?: RuntimeProjectRef }
 }
 
-// A device switch publishes an immutable work snapshot before React renders it.
-const conversationIndexes = new WeakMap<
-  RuntimeWorkListResponse,
-  { tasks: ReadonlyMap<string, IndexedConversation>; items: ConversationItem[] }
->()
-
 export function indexConversations(work: RuntimeWorkListResponse) {
-  const existing = conversationIndexes.get(work)
-  if (existing) return existing
   const tasks = new Map<string, IndexedConversation>()
-  const index = { tasks, items: collectConversations(work, tasks) }
-  conversationIndexes.set(work, index)
-  return index
+  return { tasks, items: collectConversations(work, tasks) }
 }
 
-export function conversationSelection(work: RuntimeWorkListResponse, item: ConversationItem) {
-  const entry = indexConversations(work).tasks.get(runtimeTaskKey(item.address))
+export type WorkspaceSelection =
+  | IndexedConversation['selection']
+  | { conversation: ConversationItem }
+
+export function resolveWorkspaceSelection(
+  selection: WorkspaceSelection | null,
+  tasks: ReadonlyMap<string, IndexedConversation>
+) {
+  if (!selection || !('conversation' in selection)) return selection
+  const item = selection.conversation
+  const entry = tasks.get(runtimeTaskKey(item.address))
   // A stale row must not bind a new draft to a different project at the same path.
   if (
     !entry ||

@@ -26,12 +26,13 @@ import {
 import { createConversationWorkspace } from '@/domain/runtimeConversationWorkspace'
 import { conversationPinTarget } from '@/domain/conversationActions'
 import {
-  conversationSelection,
   indexConversations,
   mergeRuntimeWorkForDevices,
   projectConversationStatus,
   projectWorkspaceKey,
+  resolveWorkspaceSelection,
   runtimeWorkForDevices,
+  type WorkspaceSelection,
 } from '@/domain/work'
 import type { RuntimeSessionConfig } from '@/services/backendConfig'
 import { isReceiptDisconnect, isUndispatchedSend } from '@/services/mobileAbort'
@@ -75,6 +76,13 @@ import type {
 const EMPTY_WORK: RuntimeWorkListResponse = { projects: [], chats: [], totalTasks: 0 }
 const DEVICE_UNAVAILABLE = '设备已不可用，请刷新设备列表'
 type SubscriptionOwner = { revoked?: 'remote' | 'cache'; provisional?: boolean }
+
+function selectionDeviceId(selection: WorkspaceSelection | null) {
+  return selection && 'conversation' in selection
+    ? selection.conversation.address.deviceId
+    : worktreeWorkspaceDeviceId(selection?.workspace)
+}
+
 // Failed reads retain their own retry, shared by the conversation and the sidebar.
 const readFailureRecorded = () => {}
 export function useMobileRuntime(
@@ -108,10 +116,12 @@ export function useMobileRuntime(
   const [devices, setDevices] = useState<DeviceInfo[]>([])
   const [currentAddress, setCurrentAddress] = useState<RuntimeTaskAddress | null>(null)
   const [currentTitle, setCurrentTitle] = useState('新会话')
-  const [workspaceSelection, setWorkspaceSelection] = useState<{
-    workspace: RuntimeDeviceWorkspace
-    project?: RuntimeProjectRef
-  } | null>(null)
+  const { tasks, items } = useMemo(() => indexConversations(work), [work])
+  const [workspaceSource, setWorkspaceSelection] = useState<WorkspaceSelection | null>(null)
+  const workspaceSelection = useMemo(
+    () => resolveWorkspaceSelection(workspaceSource, tasks),
+    [workspaceSource, tasks]
+  )
   const workspaceChoice = workspaceSelection?.workspace ?? null
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null)
   // Temporary list selection on disconnect must not retarget a project draft.
@@ -150,7 +160,6 @@ export function useMobileRuntime(
     [backendIdentity, target.permissionDeviceId, target.isPhoneLocal]
   )
   const permissionPreference = useRuntimePermissionPreference(permissionScope)
-  const { tasks, items } = indexConversations(work)
   const conversations = useMemo(
     () => projectConversationStatus(items, taskRunningByKey),
     [items, taskRunningByKey]
@@ -194,6 +203,8 @@ export function useMobileRuntime(
   const workByDeviceRef = useRef<Record<string, RuntimeWorkListResponse>>({})
   const stopRequestsRef = useRef(new Set<string>())
 
+  const tasksRef = useRef(tasks)
+  tasksRef.current = tasks
   const transcriptRetry = useRef<(address: RuntimeTaskAddress) => Promise<unknown>>(async () => {})
   const revokeFollowUp = useRef<ReturnType<typeof useMobileFollowUp>['revoke'] | null>(null)
   const reportTranscriptFailure = useCallback(
@@ -210,7 +221,7 @@ export function useMobileRuntime(
       }
       const older = page === 'older'
       const phoneOwned = local?.ownsDevice(address.deviceId) ?? false
-      const item = indexConversations(workRef.current).tasks.get(runtimeTaskKey(address))?.item
+      const item = tasksRef.current.get(runtimeTaskKey(address))?.item
       const title =
         page !== 'revoked' && item && runtimeTranscriptKey(item.address) === key
           ? item.title
@@ -388,9 +399,7 @@ export function useMobileRuntime(
       setWork(workRef.current)
       if (nextWork) setLoading(false)
       setWorkspaceSelection(current =>
-        preferredDeviceId && worktreeWorkspaceDeviceId(current?.workspace) === preferredDeviceId
-          ? current
-          : null
+        preferredDeviceId && selectionDeviceId(current) === preferredDeviceId ? current : null
       )
       void persistCache().catch(cause =>
         recordMobileDiagnosticFailure('Failed to cache selected device', cause)
@@ -567,7 +576,7 @@ export function useMobileRuntime(
     if (!local?.ownsDevice(preferredDeviceIdRef.current ?? undefined))
       preferredDeviceIdRef.current = null
     setWorkspaceSelection(current =>
-      local?.ownsDevice(worktreeWorkspaceDeviceId(current?.workspace) ?? undefined) ? current : null
+      local?.ownsDevice(selectionDeviceId(current) ?? undefined) ? current : null
     )
     clearRemoteFailures()
     for (const [deviceId, revision] of workRequestRevisionRef.current) {
@@ -748,10 +757,20 @@ export function useMobileRuntime(
         (cloudConnectedRef.current || local?.ownsDevice(item.address.deviceId))
       )
         publishSelectedDevice(item.address.deviceId)
-      setWorkspaceSelection(conversationSelection(workRef.current, item))
-      await subscribeAndRead(item.address)
+      // Resolve the row against the target inventory on render, after a device switch.
+      setWorkspaceSelection({ conversation: item })
+      const reading = subscribeAndRead(item.address)
+      const { deviceId } = item.address
+      if (
+        item.projectKey &&
+        !workByDeviceRef.current[deviceId] &&
+        (cloudConnectedRef.current || local?.ownsDevice(deviceId)) &&
+        devicesRef.current.some(device => device.device_id === deviceId)
+      )
+        void reloadWork(deviceId).catch(readFailureRecorded)
+      await reading
     },
-    [activateTranscript, local, publishSelectedDevice, subscribeAndRead]
+    [activateTranscript, local, publishSelectedDevice, reloadWork, subscribeAndRead]
   )
 
   const startNewConversation = useCallback(
@@ -1084,14 +1103,16 @@ export function useMobileRuntime(
     api,
     reloadWork,
     onRemoved: project => {
-      setWorkspaceSelection(current => {
-        if (!current?.project) return current
+      const currentTasks = tasksRef.current
+      setWorkspaceSelection(source => {
+        const current = resolveWorkspaceSelection(source, currentTasks)
+        if (!current?.project) return source
         const key = projectWorkspaceKey(current.project, current.workspace)
         return project.deviceWorkspaces.some(
           workspace => projectWorkspaceKey(project.project, workspace) === key
         )
           ? null
-          : current
+          : source
       })
     },
   })

@@ -29,7 +29,16 @@ it('uses the owned inbox projection once and excludes other owners and unauthori
   const rows = projectAssistantWork(
     [assistant],
     {
-      work: { projects: [], chats: [workspace], totalTasks: workspace.tasks.length },
+      work: {
+        projects: [
+          {
+            project: { key: 'source', name: 'Source', stateDeviceId: 'owner' },
+            deviceWorkspaces: [workspace],
+          },
+        ],
+        chats: [],
+        totalTasks: workspace.tasks.length,
+      },
       inbox: {
         items: [
           {
@@ -39,7 +48,11 @@ it('uses the owned inbox projection once and excludes other owners and unauthori
             status: 'sending',
             updatedAt: '2026-12-01T00:00:00Z',
             messageCount: 1,
-            task: { ...task('same'), interactionStatus: 'waitingForUserInput' },
+            task: {
+              ...task('same'),
+              workspacePath: '/checkout',
+              interactionStatus: 'waitingForUserInput',
+            },
           },
         ],
         sourceErrors: [],
@@ -50,7 +63,13 @@ it('uses the owned inbox projection once and excludes other owners and unauthori
   expect(rows).toHaveLength(1)
   expect(rows[0]).toMatchObject({
     state: 'waiting',
-    item: { title: 'Owned inbox title', address: { deviceId: 'desktop', taskId: 'same' } },
+    item: {
+      title: 'Owned inbox title',
+      address: { deviceId: 'desktop', taskId: 'same', workspacePath: '/checkout' },
+      projectKey: 'source',
+      projectStateDeviceId: 'owner',
+      sourceWorkspacePath: '/repo',
+    },
   })
 })
 

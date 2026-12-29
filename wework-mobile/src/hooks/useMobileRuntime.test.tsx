@@ -18,6 +18,7 @@ import type { MobileRuntimeState } from './useMobileRuntime'
 import { useMobileRuntime } from './useMobileRuntime'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
 import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
+import { flattenConversations } from '@/domain/work'
 import { projectAssistantTimeline } from '@/domain/messagePresentation'
 import type { RuntimeSessionConfig } from '@/services/backendConfig'
 import { LocalRuntime, type NativeLocalRuntime } from '@/services/localRuntime'
@@ -1706,6 +1707,34 @@ describe('creating a conversation on the only computer', () => {
     expect(state.selectedProject).toBeNull()
     expect(state.selectedWorkspace).toBeNull()
   })
+
+  it.each([false, true])(
+    'loads an uncached overview project (interrupted=%s)',
+    async interrupted => {
+      const deviceId = socketDevice.device_id
+      const workspace = workFor(deviceId).chats[0]!
+      const project = { key: 'source', name: 'Source', stateDeviceId: deviceId }
+      const work = {
+        projects: [{ project, deviceWorkspaces: [workspace] }],
+        chats: [],
+        totalTasks: 1,
+      }
+      mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
+      const pending = deferred<RuntimeWorkListResponse>()
+      mocks.listWork.mockImplementation((id: string) =>
+        id === deviceId ? pending.promise : Promise.resolve(workFor(id))
+      )
+      await mount()
+      const item = flattenConversations(work)[0]!
+      await act(() => state.openConversation(item))
+      expect(state.selectedProject).toBeNull()
+      if (interrupted) await act(() => state.startNewConversation())
+      await act(async () => pending.resolve(work))
+      expect(state.selectedProject).toEqual(interrupted ? null : project)
+      await act(() => state.openConversation(item))
+      expect(state.selectedProject).toEqual(project)
+    }
+  )
 
   it('does not infer worktree mode from a saved branch when working in the current workspace', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
