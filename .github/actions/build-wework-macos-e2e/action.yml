@@ -60,9 +60,11 @@ runs:
       id: macos-source
       env:
         EXECUTOR_OPT_LEVEL: ${{ inputs.include-backend == 'true' && '3' || inputs.optimized-executor == 'true' && '1' || '0' }}
+        EXECUTOR_TARGET_PREFIX: ${{ runner.os }}-${{ runner.arch }}-wework-executor-release-target-v1-${{ hashFiles('.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml', '.github/scripts/build-macos-e2e-runtimes.sh') }}-
       run: |
-        echo "Executor optimization level on a cache miss: $EXECUTOR_OPT_LEVEL"
+        echo "Minimum Executor optimization level on a cache miss: $EXECUTOR_OPT_LEVEL"
         echo "executor-opt-level=$EXECUTOR_OPT_LEVEL" >> "$GITHUB_OUTPUT"
+        echo "executor-target-prefix=$EXECUTOR_TARGET_PREFIX" >> "$GITHUB_OUTPUT"
         executor_digest="$(node .github/scripts/macos-e2e-source-digest.mjs executor)"
         backend_digest="$(node .github/scripts/macos-e2e-source-digest.mjs backend-rs)"
         echo "executor=$executor_digest" >> "$GITHUB_OUTPUT"
@@ -208,10 +210,15 @@ runs:
       id: macos-executor-target-cache
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
-        path: executor/target
-        key: ${{ runner.os }}-${{ runner.arch }}-wework-executor-release-target-v1-${{ hashFiles('.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml', '.github/scripts/build-macos-e2e-runtimes.sh') }}-${{ hashFiles('executor/Cargo.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-${{ runner.arch }}-wework-executor-release-target-v1-${{ hashFiles('.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml', '.github/scripts/build-macos-e2e-runtimes.sh') }}-
+        # The final binary has its own source-keyed cache. Always relink it on a miss.
+        path: |
+          executor/target/release
+          executor/target/aarch64-apple-darwin/release/incremental
+          executor/target/aarch64-apple-darwin/release/build/*
+          !executor/target/aarch64-apple-darwin/release/build/wegent-executor
+        key: ${{ steps.macos-source.outputs.executor-target-prefix }}${{ hashFiles('executor/Cargo.lock') }}
+        # Read-only jobs may reuse older dependencies. Never repack a previous lockfile's incremental data.
+        restore-keys: ${{ inputs.save-cache != 'true' && steps.macos-source.outputs.executor-target-prefix || '' }}
 
     - name: Restore macOS Backend build dependencies
       if: inputs.include-backend == 'true' && steps.missing-runtimes.outputs.backend-rs == 'true'
@@ -399,7 +406,11 @@ runs:
       if: steps.missing-runtimes.outputs.executor == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-executor-target-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
-        path: executor/target
+        path: |
+          executor/target/release
+          executor/target/aarch64-apple-darwin/release/incremental
+          executor/target/aarch64-apple-darwin/release/build/*
+          !executor/target/aarch64-apple-darwin/release/build/wegent-executor
         key: ${{ steps.macos-executor-target-cache.outputs.cache-primary-key }}
 
     - name: Save macOS Backend build dependencies
