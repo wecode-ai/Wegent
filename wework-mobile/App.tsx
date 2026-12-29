@@ -231,11 +231,11 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
   const pinTarget = runtime.currentPinTarget
   const selectedProjectWork = useMemo(
     () =>
+      runtime.selectedProject &&
       workspaces.find(
         item =>
-          (!runtime.selectedProject ||
-            (item.projectWork.project.key === runtime.selectedProject.key &&
-              item.projectWork.project.stateDeviceId === runtime.selectedProject.stateDeviceId)) &&
+          item.projectWork.project.key === runtime.selectedProject?.key &&
+          item.projectWork.project.stateDeviceId === runtime.selectedProject.stateDeviceId &&
           item.workspace.deviceId === runtime.selectedWorkspace?.deviceId &&
           item.workspace.workspacePath === runtime.selectedWorkspace.workspacePath
       )?.projectWork,

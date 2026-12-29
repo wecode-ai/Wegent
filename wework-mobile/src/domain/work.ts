@@ -47,11 +47,28 @@ export function flattenConversations(
 export interface IndexedConversation {
   task: RuntimeTaskSummary
   item: ConversationItem
+  selection: { workspace: RuntimeDeviceWorkspace; project?: RuntimeProjectRef }
 }
 
 export function indexConversations(work: RuntimeWorkListResponse) {
   const tasks = new Map<string, IndexedConversation>()
   return { tasks, items: collectConversations(work, tasks) }
+}
+
+export function conversationSelection(
+  tasks: ReadonlyMap<string, IndexedConversation>,
+  item: ConversationItem
+) {
+  const entry = tasks.get(runtimeTaskKey(item.address))
+  // A stale row must not bind a new draft to a different project at the same path.
+  if (
+    !entry ||
+    entry.item.projectKey !== item.projectKey ||
+    entry.item.projectStateDeviceId !== item.projectStateDeviceId ||
+    entry.item.sourceWorkspacePath !== item.sourceWorkspacePath
+  )
+    return null
+  return entry.selection
 }
 
 export function projectConversationStatus(
@@ -205,6 +222,7 @@ function workspaceConversations(
   project: RuntimeProjectRef | null,
   taskIndex?: Map<string, IndexedConversation>
 ): ConversationItem[] {
+  const selection = { workspace, project: project ?? undefined }
   return workspace.tasks.map(task => {
     const address = taskAddress(workspace, task)
     const item: ConversationItem = {
@@ -228,7 +246,7 @@ function workspaceConversations(
     }
     if (taskIndex) {
       const key = runtimeTaskKey(address)
-      if (!taskIndex.has(key)) taskIndex.set(key, { task, item })
+      if (!taskIndex.has(key)) taskIndex.set(key, { task, item, selection })
     }
     return item
   })

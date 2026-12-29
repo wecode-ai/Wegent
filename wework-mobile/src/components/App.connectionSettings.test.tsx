@@ -15,7 +15,6 @@ import { AssistantSessionProvider } from './AssistantSession'
 import { MobileAssistantWorkspace } from './MobileAssistantWorkspace'
 import { AssistantProfileForm } from './AssistantProfileForm'
 import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
-
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const logout = vi.hoisted(() => vi.fn())
 const authState = vi.hoisted(() => ({
@@ -292,9 +291,9 @@ describe('local-first settings navigation', () => {
             workspacePath: '/repo',
           })
         )
-        expect(
-          renderer.root.findByProps({ testID: 'project-created-notice' }).props.children
-        ).toContain('项目「Test project」已创建')
+        expect(renderer.root.findByProps({ testID: 'project-created-notice' }).props.children).toBe(
+          ready ? '项目「Test project」已创建' : '项目「Test project」已创建，请下拉刷新项目列表'
+        )
         if (ready) expect(navigation.navigate).toHaveBeenCalledWith('conversation')
         else expect(navigation.navigate).not.toHaveBeenCalled()
       } finally {

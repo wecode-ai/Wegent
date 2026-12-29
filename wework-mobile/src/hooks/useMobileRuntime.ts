@@ -26,7 +26,7 @@ import {
 import { createConversationWorkspace } from '@/domain/runtimeConversationWorkspace'
 import { conversationPinTarget } from '@/domain/conversationActions'
 import {
-  allWorkspaces,
+  conversationSelection,
   indexConversations,
   mergeRuntimeWorkForDevices,
   projectConversationStatus,
@@ -749,15 +749,10 @@ export function useMobileRuntime(
         (cloudConnectedRef.current || local?.ownsDevice(item.address.deviceId))
       )
         publishSelectedDevice(item.address.deviceId)
-      const workspace = allWorkspaces(workByDeviceRef.current[item.address.deviceId] ?? work).find(
-        candidate =>
-          candidate.deviceId === item.address.deviceId &&
-          candidate.workspacePath === item.address.workspacePath
-      )
-      setWorkspaceSelection(workspace ? { workspace } : null)
+      setWorkspaceSelection(conversationSelection(tasksRef.current, item))
       await subscribeAndRead(item.address)
     },
-    [activateTranscript, local, publishSelectedDevice, subscribeAndRead, work]
+    [activateTranscript, local, publishSelectedDevice, subscribeAndRead]
   )
 
   const startNewConversation = useCallback(

@@ -1631,6 +1631,59 @@ describe('creating a conversation on the only computer', () => {
     expect(mocks.create.mock.calls[1]![0]).not.toHaveProperty('runtimeWorkspaceRoots')
   })
 
+  it('keeps the source project when opening a chat and starting another on a shared path', async () => {
+    const deviceId = 'app-record-11'
+    const workspace = workFor(deviceId).chats[0]!
+    const projects = ['first', 'second'].map(key => ({
+      project: {
+        key,
+        name: key,
+        source: 'local_project' as const,
+        stateDeviceId: deviceId,
+        sidebarStateKey: `sidebar-${key}`,
+        roots: [{ kind: 'local' as const, path: workspace.workspacePath }],
+      },
+      deviceWorkspaces: [
+        {
+          ...workspace,
+          tasks: [{ ...workspace.tasks[0]!, taskId: key, workspacePath: `/worktrees/${key}` }],
+        },
+      ],
+    }))
+    mocks.listWork.mockResolvedValue({ projects, chats: [workspace], totalTasks: 3 })
+    await mount()
+    const standalone = state.conversations.find(row => !row.projectKey)!
+    const first = state.conversations.find(row => row.projectKey === 'sidebar-first')!
+    for (const item of [
+      standalone,
+      { ...first, projectStateDeviceId: 'other-device' },
+      { ...first, projectKey: 'sidebar-second' },
+      { ...first, sourceWorkspacePath: '/moved' },
+    ]) {
+      await act(() => state.openConversation(item))
+      expect(state.selectedProject).toBeNull()
+      expect(state.selectedWorkspace).toEqual(item === standalone ? workspace : null)
+    }
+    for (const group of [...projects, ...projects]) {
+      const item = state.conversations.find(
+        row => row.projectKey === group.project.sidebarStateKey
+      )!
+      await act(() => state.openConversation(item))
+      expect(state.currentAddress?.workspacePath).toBe(`/worktrees/${group.project.key}`)
+      expect(state.selectedProject).toEqual(group.project)
+      expect(state.selectedWorkspace?.tasks[0]?.taskId).toBe(group.project.key)
+    }
+    await act(() => state.startNewConversation(state.selectedWorkspace!, state.selectedProject!))
+    await act(async () => {
+      expect(await state.send('Inspect the second project')).toBe(true)
+    })
+    expect(mocks.create.mock.calls[0]![0]).toMatchObject({
+      deviceId,
+      runtimeProjectKey: 'second',
+      runtimeWorkspaceRoots: [workspace.workspacePath],
+    })
+  })
+
   it('does not infer worktree mode from a saved branch when working in the current workspace', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()
