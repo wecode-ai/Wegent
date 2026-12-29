@@ -43,7 +43,7 @@ Process attribution and collection have the following limits:
 
 ## Use top-level tabs
 
-Expand the desktop sidebar. Pending work appears beside the sidebar toggle in the window bar. The row below shows **WeWork** on the left, with a magnifying glass and **…** (More tools) on the right. These buttons stay in place across all four views. Click the magnifying glass to search conversations in **Task**, **Assistants** or **Pending**, or to find issues in **Collaboration**.
+Expand the desktop sidebar. Pending work appears beside the sidebar toggle in the window bar. The row below shows **WeWork** and **Workbenches** on the left, with a magnifying glass and **…** (More tools) on the right. These buttons stay in place across all four views. Click the magnifying glass to search conversations in **Task**, **Assistants** or **Pending**, or to find issues in **Collaboration**.
 
 The tabs below the title are **Task**, **Assistants**, **Collaboration** and **Pending**. An underline marks the current view. Gray badges count unread assistant messages, issues assigned to you and pending items. A badge appears only when its count is greater than zero. Switching views restores the last page you selected in each view without adding a top tab.
 
@@ -77,7 +77,11 @@ On Windows and Linux, the mobile layout places workspace tabs below the window a
 
 To keep the current page open separately in **Task**, **Assistants** or **Collaboration**, choose **More tools → Open in new tab**. Select the new tab above the right pane to return to that page. Select **Main window** to return to the main views.
 
-To open another page, click the **Workbenches** grid icon just left of the bell in the upper right. Choose Task, Collaboration, Wegent or another available tool. The icon remains available when the sidebar is collapsed. With only the main workspace open, the right pane shows the current title. Opening an additional page shows the **Main window** tab and the additional page in that same row, alongside the page actions. Select a tab to switch pages or click **×** to close an unpinned tab. Closing the last extra tab restores the title. A pin marks a fixed tab.
+Select **Workbenches** at the upper left to [open or manage custom workbenches on this computer](./plugins-and-skills.md#smart-apps). When the sidebar is collapsed, the button moves beside the sidebar toggle.
+
+To open another page, click **+** (Open new tab) in the top bar. Choose **Task**, **Collaboration**, **Wegent**, **Needs your input** or an available tool or extension page. In a detached window, use **+** to open a local workbench as well.
+
+With only the main workspace open, the right pane shows the current title. Opening an additional page shows the **Main window** tab and the additional page in that same row, alongside the page actions. Select a tab to switch pages or click **×** to close an unpinned tab. Closing the last extra tab restores the title. A pin marks a fixed tab.
 
 The first main window restores **Settings → General → Fixed tabs** and activates its chosen startup item. Each tab independently retains conversations, drafts, projects and routes; switching does not synchronize another tab's content.
 
@@ -85,7 +89,7 @@ Drag top tabs to reorder them. Right-click for **Pin/Unpin tab**, **Close other 
 
 Task and Workspace tabs retain their mounted interface while they are in the background instead of recreating it whenever the user returns. Unsent drafts, the selected project, board routes, and panel state therefore restore immediately, and background tabs do not restart the workbench runtime. The first Task workbench centrally prewarms the Codex app catalog needed by composers; mounting a composer or switching tabs does not request the catalog again. A Workspace board loads task-composer model and skill catalogs on demand only when the user creates a runtime task from an issue, avoiding the complete Task-workbench startup cost during ordinary board browsing.
 
-When many tabs are open, the tab list scrolls horizontally while **Workbenches** and the feedback button remain visible. A tab can also be moved to a separate window from its context menu. After the move succeeds, the source window removes the tab and the destination window contains only the moved tab and its state; it does not create the three default tabs again. If destination-window creation fails, the source tab remains unchanged.
+When many tabs are open, the tab list scrolls horizontally while **+** and the feedback button remain visible. A tab can also be moved to a separate window from its context menu. After the move succeeds, the source window removes the tab and the destination window contains only the moved tab and its state; it does not create the three default tabs again. If destination-window creation fails, the source tab remains unchanged.
 
 On macOS, after switching to another app, clicking the Wework icon in the Dock returns to the most recently used workbench window, including a separate tab window. If that window has closed, Wework returns to the main window.
 
