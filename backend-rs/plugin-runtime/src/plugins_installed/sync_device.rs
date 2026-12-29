@@ -728,8 +728,6 @@ use sync_device_ack::{await_acknowledgement, error_text, snapshot_failure};
 #[cfg(test)]
 pub(super) use sync_device_reconcile::load_plugins_payload;
 pub(super) use sync_device_reconcile::reconcile_device_plugins;
-#[cfg(test)]
-use sync_device_reconcile::reconciliation_failure_detail;
 
 #[path = "sync_device_flush.rs"]
 mod sync_device_flush;

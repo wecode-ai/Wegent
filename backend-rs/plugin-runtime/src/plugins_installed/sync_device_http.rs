@@ -54,6 +54,7 @@ async fn sync_installed_plugins_to_device(
             tracing::info!(
                 source,
                 periodic = report.is_some(),
+                reason = result.as_ref().err().and_then(FastApiError::detail_reason),
                 hit = result
                     .as_ref()
                     .is_ok_and(|value| value["unchanged"] == true),

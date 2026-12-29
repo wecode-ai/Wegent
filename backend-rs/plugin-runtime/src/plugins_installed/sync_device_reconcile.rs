@@ -209,13 +209,7 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
             Some(&snapshot.binding),
         )
         .await?;
-        if !result.success || !result.errors.is_empty() || result.plugins.iter().any(is_failed_item)
-        {
-            return Err(FastApiError::detail(
-                brz_http_server::StatusCode::BAD_GATEWAY,
-                reconciliation_failure_detail(&result),
-            ));
-        }
+        check_reconciliation(&result)?;
         if result.scope.as_str() != Some("plugins") {
             return Err(FastApiError::detail(
                 brz_http_server::StatusCode::CONFLICT,
@@ -522,8 +516,60 @@ async fn refresh_catalog_snapshot(
     outcome
 }
 
-fn is_failed_item(item: &SyncItem) -> bool {
-    item.status.as_str() == Some("failed")
+pub(super) fn check_reconciliation(result: &SyncResult) -> Result<(), FastApiError> {
+    use brz_http_server::StatusCode;
+
+    let first = result
+        .plugin_failure
+        .as_ref()
+        .map(|failure| &result.plugins[failure.index]);
+    if result.success && result.errors.is_empty() && first.is_none() {
+        return Ok(());
+    }
+    let detail = reconciliation_failure_detail(result, first);
+    // A failed snapshot must never reach receipt persistence. Mixed failures
+    // retain the gateway error even if the first plugin has a local conflict.
+    if !result.success
+        && result.acknowledged
+        && result.scope == "plugins"
+        && result.errors.is_empty()
+        && result
+            .desired_plugin_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot["plugin_sync"]["complete"] == true)
+        && let Some((reason, explanation)) = result
+            .plugin_failure
+            .as_ref()
+            .and_then(|failure| failure.conflict)
+    {
+        return Err(FastApiError::detail_with_reason(
+            StatusCode::CONFLICT,
+            format!("{detail} ({explanation})"),
+            Some(reason),
+        ));
+    }
+    let reason = match first.and_then(|item| item.error_code.as_str()) {
+        Some("PLUGIN_DOWNLOAD_FAILED") => "download_failed",
+        Some("PLUGIN_PACKAGE_INTEGRITY_FAILED") => "package_integrity",
+        Some("PLUGIN_RUNTIME_METADATA_FAILED") => "runtime_metadata",
+        _ if first.is_some() => "plugin_failed",
+        _ if result.acknowledged => "device_rejected",
+        _ => match result.error.as_deref() {
+            Some("Device returned a mismatched plugin snapshot acknowledgement") => {
+                "snapshot_mismatch"
+            }
+            Some("Device returned a mismatched plugin package acknowledgement") => {
+                "package_mismatch"
+            }
+            Some("Device returned an obsolete plugin acknowledgement") => "obsolete_generation",
+            _ => "dispatch_or_invalid_ack",
+        },
+    };
+    Err(FastApiError::detail_with_reason(
+        StatusCode::BAD_GATEWAY,
+        detail,
+        Some(reason),
+    ))
 }
 
 /// Source `plugin_snapshot`: signed URLs and expirations are excluded, and
@@ -570,12 +616,8 @@ fn python_text(value: &Value) -> String {
 }
 
 /// Source `reconciliation_failure_detail`.
-pub(super) fn reconciliation_failure_detail(result: &SyncResult) -> String {
-    if let Some(failed) = result
-        .plugins
-        .iter()
-        .find(|item| item.status.as_str() == Some("failed"))
-    {
+fn reconciliation_failure_detail(result: &SyncResult, failed: Option<&SyncItem>) -> String {
+    if let Some(failed) = failed {
         let identity = failed
             .name
             .as_str()
