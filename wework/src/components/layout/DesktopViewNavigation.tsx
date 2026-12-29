@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from 'react'
+import { useContext, useRef, type ReactNode } from 'react'
 import type { SidebarView } from '@/features/dsh-runtime/dshSidebarNavigation'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
 import { useOpenPendingQueue, usePendingSummary } from '@/features/notifications/usePendingQueue'
@@ -9,10 +9,12 @@ import {
   openPrimaryWorkspaceView,
 } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { switchWorkspaceView } from '@/features/workspace-tabs/switchWorkspaceView'
-import { useWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import {
+  AssignmentCountContext,
+  useWorkspaceTabs,
+} from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { WorkspaceTabText } from '@/features/workspace-tabs/CollaborationTabExposure'
 import { SidebarCountBadge } from '@/features/workspace-tabs/SidebarCountBadge'
-import { IssueAssignmentBadge } from '@/features/workspace-tabs/WorkspaceTabStrip'
 import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
 import { useWorkbenchSidebarReminders } from '@/features/workbench/runtimeTaskReminders'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -31,14 +33,40 @@ export function AssistantNavigationBadge() {
   return <StandInUnreadBadge count={standInUnreadCount} testId="personal-stand-in-unread-count" />
 }
 
+function CollaborationTabLabel({ label }: { label: string }) {
+  const count = useContext(AssignmentCountContext)
+  const { t } = useTranslation('common')
+  const title = count
+    ? t('workbench.collaboration_assignment_count', { title: label, count })
+    : undefined
+  return (
+    <>
+      <WorkspaceTabText
+        className="truncate"
+        exposure="entry_visible"
+        data-issue-assignment-count={count}
+      >
+        {label}
+      </WorkspaceTabText>
+      <SidebarCountBadge
+        count={count}
+        exposure="assignment_visible"
+        title={title}
+        aria-label={title}
+        data-testid="workspace-tab-issue-assignment-count"
+      />
+    </>
+  )
+}
+
 function PendingViewTab({ tabId }: { tabId?: string }) {
   const { t } = useTranslation('common')
   const interactions = usePendingSummary()
-  const count = interactions?.count ?? 0
   const projects = interactions?.projectsSupported
   const label = t('workbench.pending_view')
-  const known = interactions && (!projects || interactions.projectCount != null)
-  const title = known ? t('interactions.tab_title_with_count', { count }) : t('interactions.title')
+  const count =
+    interactions && (!projects || interactions.projectCount != null) ? interactions.count : null
+  const title = count ? t('interactions.tab_title_with_count', { count }) : t('interactions.title')
   return (
     <TabsTab
       value="pending"
@@ -64,11 +92,10 @@ function PendingViewTab({ tabId }: { tabId?: string }) {
     >
       <span aria-hidden="true" className="workspace-view-underline" />
       <span className="truncate">{label}</span>
-      {known && (
-        <SidebarCountBadge data-testid={`workspace-tab-pending-count-${INTERACTIONS_TAB_ID}`}>
-          {count}
-        </SidebarCountBadge>
-      )}
+      <SidebarCountBadge
+        count={count}
+        data-testid={`workspace-tab-pending-count-${INTERACTIONS_TAB_ID}`}
+      />
     </TabsTab>
   )
 }
@@ -157,17 +184,12 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
               className={viewClass}
             >
               <span aria-hidden="true" className="workspace-view-underline" />
-              <WorkspaceTabText
-                className="truncate"
-                exposure={value === 'board' ? 'entry_visible' : undefined}
-              >
-                {label}
-              </WorkspaceTabText>
               {value === 'board' ? (
-                <IssueAssignmentBadge />
-              ) : value === 'assistant' ? (
-                <AssistantNavigationBadge />
-              ) : null}
+                <CollaborationTabLabel label={label} />
+              ) : (
+                <span className="truncate">{label}</span>
+              )}
+              {value === 'assistant' && <AssistantNavigationBadge />}
             </TabsTab>
           ))}
           <PendingViewTab tabId={workspaceTabForId(workspace.tabs, INTERACTIONS_TAB_ID)?.id} />

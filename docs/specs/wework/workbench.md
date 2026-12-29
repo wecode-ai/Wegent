@@ -82,7 +82,7 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
 - 四个视图共用窗口栏下方的标题行。左侧固定显示 WeWork，右侧依次是放大镜和「…」（更多工具）。任务、助理和待处理视图搜索会话，协作视图查找事项。菜单内容随视图切换。
 - 标题下方依次为任务、助理、协作、待处理四个标签。底线贯穿整栏，选中标签加下划线。常规窗口中，标签栏下方留 8px，主操作行高 32px，与列表首行的中心相距 32px。「新建任务」右侧的任务视图分体按钮沿用侧栏样式，三条横线表示优先级筛选。左侧图标执行当前操作，右侧箭头打开菜单。协作主操作行显示「新建事项」。助理视图的「交办工作」在标题行的「更多工具」中。新建或交办时在右侧填写。待处理入口旁的数字只统计仍需处理的工作。直接切换标签即可离开待处理。
 - 左侧四个主视图各自恢复上次选中的页面，切换时不增加顶栏标签。任务、助理和协作的「更多工具 → 在新标签页中打开」将当前页面单独打开，之后从顶栏标签返回。
-- 标签和助理列表共用灰色数字角标。协作与待处理显示已知计数，包括 0。未知时隐藏，协作仅有部分数据且已知数量大于 0 时显示 `n+`。助理只显示正数，超过 99 显示 `99+`，读屏保留完整未读数。
+- 侧栏标签和助理列表共用灰色数字角标，仅在数量大于 0 时显示。协作仅有部分数据且已知数量大于 0 时显示 `n+`。助理未读数超过 99 时显示 `99+`，读屏保留完整未读数。
 - 切换视图时下划线移到新标签，原页面在 150ms 内淡出。启用减少动态效果时直接切换。
 - 在「个人助理」标题行右侧、「+」前放小号文字按钮「已安排」。点击后在同一列表管理独立安排和可见的个人助理日程，不新增侧栏行或第二排标签。切回对话后保留草稿。
 - 当前个人助理已连接时，从「已安排」新建或选用模板默认由该助理执行。「执行人」列表末尾的「自定义任务」保留新建或续接任务、目标、项目、设备和模型设置。已有安排保留原有绑定和启停状态，不自动迁移。
@@ -102,11 +102,10 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   weight 600. In Assistants, place Delegate work in the shared More tools menu.
   Open the forms on the right. Switch tabs to leave Pending.
   Pending counts are independent of notification read state.
-- Use the same gray badges for tabs and the assistant list. Collaboration and
-  Pending show known counts, including zero. Hide unknown counts. When only
-  part of the collaboration data is available, show `n+` for a positive subtotal.
-  Show only positive unread counts for assistants. Display `99+` above 99 and
-  keep the full count accessible to screen readers.
+- Use the same gray badges for sidebar tabs and the assistant list. Show a
+  badge only for a positive count. When only part of the collaboration data
+  is available, show `n+` for a positive subtotal. For assistants, display
+  `99+` above 99 and keep the full count accessible to screen readers.
 - Move the underline to the selected tab and fade out the previous view over
   150ms. Switch immediately when reduced motion is enabled.
 - Place Scheduled as a small text button just before + in the Personal

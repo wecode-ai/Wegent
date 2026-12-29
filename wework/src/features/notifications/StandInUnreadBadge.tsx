@@ -13,11 +13,10 @@ export function StandInUnreadBadge({
   const { t } = useTranslation('common')
   return (
     <SidebarCountBadge
+      count={count > 99 ? '99+' : count}
       data-testid={testId}
       aria-label={t('notifications.total_unread', { count })}
       inverted={selected}
-    >
-      {count > 99 ? '99+' : count}
-    </SidebarCountBadge>
+    />
   )
 }
