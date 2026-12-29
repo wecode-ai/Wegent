@@ -1415,7 +1415,7 @@ async function openWorkspaceWindow(input: {
     throw new Error('Workspace window route must belong to the Core DSH runtime')
   }
   const workspaceWindow = new BrowserWindow({
-    ...desktopWindowFrameOptions(),
+    ...desktopWindowFrameOptions(38),
     width: 1280,
     height: 800,
     title: input.title,
@@ -1821,8 +1821,9 @@ async function createWindow(
     pluginDevelopmentInstance && developmentTitle
       ? `Wework Plugin Development — ${developmentTitle}`
       : (developmentDockIdentity?.displayName ?? 'Wework')
+  const frameOptions = desktopWindowFrameOptions(48)
   mainWindow = new BrowserWindow({
-    ...desktopWindowFrameOptions(),
+    ...frameOptions,
     ...desktopE2EWindowOptions(process.env, process.platform),
     ...startupLayout.bounds,
     title: windowTitle,
@@ -1840,7 +1841,7 @@ async function createWindow(
   installE2ERendererCpuProfiling(mainWindow.webContents)
   observeWorkbenchWindowActivity(mainWindow)
   startupSplashWindow = new BrowserWindow({
-    ...desktopWindowFrameOptions(),
+    ...frameOptions,
     ...startupLayout.bounds,
     title: windowTitle,
     backgroundColor: startupTheme === 'dark' ? '#05070d' : '#fafafa',

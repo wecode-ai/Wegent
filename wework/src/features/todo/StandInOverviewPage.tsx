@@ -1020,9 +1020,6 @@ export function StandInOverviewPage({
         <StandInHeader unified={unified} active={active}>
           <StandInNavigation
             unified={unified}
-            teams={!deviceStopped && !linkedRole ? saved?.teams : undefined}
-            selectedTeam={team?.id}
-            openTeam={next => openAssistantDialog(() => openTeam(next))}
             assigning={assigning}
             conversationName={shared ? `${shared.name} · ${shared.owner_name}` : team?.name}
             primaryHelp={showingReport ? '' : t('standIn.workspace.role_help')}

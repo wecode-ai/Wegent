@@ -5,22 +5,34 @@ import {
   type StandInTeam,
 } from '@/api/personalStandIn'
 import type { StandInExecutorApi } from '@/api/standIn'
+import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimitives'
+import { usePortalTarget } from '@/components/topnav/workspaceTabPortalOwnership'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { TextField as Input } from '@wegent/collaboration/controls/TextField'
 import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
 import { SelectField } from '@wegent/collaboration/controls/SelectField'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { useState } from 'react'
+import { createPortal } from 'react-dom'
+import { StandInDirectoryHeading } from './StandInDirectoryHeading'
 import { StandInReviewDialog } from './StandInReviewDialog'
 import { UsersRound } from 'lucide-react'
 import { StandInToolbarAction } from './StandInToolbarAction'
 
-type TeamControlProps = Omit<Parameters<typeof StandInTeamsDialog>[0], 'onClose'> & {
+type TeamControlProps = Omit<
+  Parameters<typeof StandInTeamsDialog>[0],
+  'onClose' | 'initialTeam'
+> & {
   active: boolean
   selected?: StandInTeam
   beforeOpen(open: () => void): void
+}
+
+function newTeam(): StandInTeam {
+  return { id: crypto.randomUUID(), name: '', leadId: '@primary', members: { '@primary': '' } }
 }
 
 export function StandInTeamControl({
@@ -31,24 +43,60 @@ export function StandInTeamControl({
   ...props
 }: TeamControlProps) {
   const { t } = useTranslation('common')
-  const [open, setOpen] = useState(false)
+  const sidebar = usePortalTarget('stand-in-sidebar-teams', false)
+  const [dialog, setDialog] = useState<{ draft: StandInTeam | null } | null>(null)
+  const manage = () => beforeOpen(() => setDialog({ draft: null }))
   return (
     <>
+      {active &&
+        sidebar &&
+        createPortal(
+          <section className="pt-2">
+            <StandInDirectoryHeading
+              createLabel={t('standIn.teams.create')}
+              createTestId="stand-in-sidebar-create-team"
+              onCreate={() => beforeOpen(() => setDialog({ draft: newTeam() }))}
+            >
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid="stand-in-sidebar-manage-teams"
+                className="h-6 max-w-full truncate hover:text-text-primary max-md:h-11"
+                aria-haspopup="dialog"
+                onClick={manage}
+              >
+                {t('standIn.assignment.teams')}
+              </ControlButton>
+            </StandInDirectoryHeading>
+            {props.settings.teams?.map(team => (
+              <DesktopSidebarNavItem
+                key={team.id}
+                label={team.name}
+                icon={UsersRound}
+                testId={`stand-in-sidebar-team-${team.id}`}
+                selected={selected?.id === team.id}
+                onClick={() => beforeOpen(() => onOpenTeam(team))}
+              />
+            ))}
+          </section>,
+          sidebar
+        )}
       <StandInToolbarAction
         icon={UsersRound}
         label={t('standIn.teams.title')}
-        aria-expanded={open}
+        aria-expanded={!!dialog}
         aria-current={selected ? 'page' : undefined}
         data-testid="stand-in-teams-open"
         aria-haspopup="dialog"
-        onClick={() => beforeOpen(() => setOpen(true))}
+        onClick={manage}
       />
-      {active && open && (
+      {active && dialog && (
         <StandInTeamsDialog
           {...props}
-          onClose={() => setOpen(false)}
+          initialTeam={dialog.draft}
+          onClose={() => setDialog(null)}
           onOpenTeam={team => {
-            setOpen(false)
+            setDialog(null)
             onOpenTeam(team)
           }}
         />
@@ -61,18 +109,20 @@ function StandInTeamsDialog({
   api,
   settings,
   roles,
+  initialTeam,
   onClose,
   onOpenTeam,
 }: {
   api: StandInExecutorApi
   settings: PersonalStandInSettings
   roles: StandInRole[]
+  initialTeam: StandInTeam | null
   onClose(): void
   onOpenTeam(team: StandInTeam): void
 }) {
   const { t } = useTranslation('common')
-  const [draft, setDraft] = useState<StandInTeam | null>(null)
-  const [initialDraft, setInitialDraft] = useState<StandInTeam | null>(null)
+  const [draft, setDraft] = useState(initialTeam)
+  const [initialDraft, setInitialDraft] = useState(initialTeam)
   const [discard, setDiscard] = useState<'close' | 'back' | null>(null)
   const [removing, setRemoving] = useState<StandInTeam | null>(null)
   const [busy, setBusy] = useState(false)
@@ -385,14 +435,7 @@ function StandInTeamsDialog({
             <Button
               type="button"
               data-testid="stand-in-team-create"
-              onClick={() =>
-                edit({
-                  id: crypto.randomUUID(),
-                  name: '',
-                  leadId: '@primary',
-                  members: { '@primary': '' },
-                })
-              }
+              onClick={() => edit(newTeam())}
             >
               {t('standIn.teams.create')}
             </Button>

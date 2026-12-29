@@ -1,3 +1,4 @@
+import { homeAction, homeTabs, standInTab } from './collaboration-sidebar-navigation.mjs'
 import { inCollaborationSidebar } from './workspace-flows.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
@@ -23,50 +24,80 @@ export async function verifyPersonalHomeStickyToolbar(control, region) {
   })
   const selectors = [
     region,
+    ...['search', 'toggle-create', 'toggle-sidebar'].map(homeAction),
     `${region} [data-testid^="personal-home-scope-"][aria-pressed="true"]`,
-    ...['search', 'toggle-create', 'toggle-sidebar', 'scope-select', 'sort'].map(
-      id => `${region} [data-testid="personal-home-${id}"]`
-    ),
+    `${region} [data-testid="personal-home-scope-select"]`,
+    `${region} [data-testid="personal-home-sort"]`,
   ].join(', ')
-  const measure = async () =>
-    JSON.parse(
-      await control.command('getElementMetrics', selectors, {
-        value: JSON.stringify({ attributeNames: ['data-testid'] }),
-      })
+  const firstResult = `${region} :is([data-personal-home-group-key]:first-child > section > h3, [data-testid="personal-home-empty"], [data-testid="personal-home-no-matches-yet"])`
+  // Portal actions precede the scroll region in DOM order. Identify controls by ID.
+  const measure = async (checkResult = false) => {
+    const metrics = JSON.parse(
+      await control.command(
+        'getElementMetrics',
+        checkResult ? selectors + ', ' + firstResult : selectors,
+        {
+          value: JSON.stringify({ attributeNames: ['data-testid'] }),
+        }
+      )
     ).filter(item => item.width > 0)
-  const expanded = ([list, search, , sidebar, scope]) =>
+    const id = item => item.attributes['data-testid']
+    // Results follow both toolbars in document order, including an empty state.
+    const result = checkResult ? metrics.pop() : undefined
+    const list = metrics.find(item => id(item) === 'personal-home-items-region')
+    const filters = metrics.filter(
+      item => id(item)?.startsWith('personal-home-scope-') || id(item) === 'personal-home-sort'
+    )
+    const actions = metrics.filter(item => item !== list && !filters.includes(item))
+    return { list, actions, filters, result }
+  }
+  const row = (items, count) =>
+    items.length === count &&
+    items.every(
+      (item, i) =>
+        item.hitTestVisible &&
+        (!i || items[i - 1].right <= item.left) &&
+        Math.abs(item.top + item.bottom - items[0].top - items[0].bottom) <= 2
+    )
+  const expanded = ({ list, actions, filters }) =>
     list?.viewportWidth === 1440 &&
     list.scrollHeight > list.clientHeight + 200 &&
     list.scrollTop === 0 &&
-    sidebar?.hitTestVisible &&
-    scope?.top > search.bottom
-  const pinned = ([list, ...buttons]) =>
-    list.scrollTop > 0 &&
-    buttons.length >= 4 &&
-    buttons.every(button => button.hitTestVisible && button.top >= list.top) &&
-    buttons.every(
-      button => Math.abs(button.top + button.bottom - buttons[0].top - buttons[0].bottom) <= 2
-    ) &&
-    buttons.at(-1).right <= buttons[0].left
+    row(actions, 3) &&
+    row(filters, 2) &&
+    filters[0].top >= actions[0].bottom
   const initial = await waitForValue(
     measure,
     expanded,
-    'My work must open with two toolbar rows on desktop',
+    'My work must open with two interactive toolbar rows on desktop',
     5000
   )
+  const docked = initial.actions[0].bottom <= initial.list.top
+  const pinned = ({ list, actions, filters, result }) =>
+    list &&
+    row(actions, 3) &&
+    // A settled empty scope hides sort.
+    row(filters, result?.attributes['data-testid'] === 'personal-home-empty' ? 1 : 2) &&
+    filters.every(item => item.top >= list.top) &&
+    filters[0].top < list.top + actions[0].height &&
+    (docked
+      ? actions.every(
+          (item, i) => item.bottom <= list.top && Math.abs(item.top - initial.actions[i].top) <= 1
+        )
+      : actions.every(item => item.top >= list.top) && row([...filters, ...actions], 5))
   await control.command('scrollToRatioAsUser', region, { value: '0.5' })
   const scrolled = await waitForValue(
     measure,
-    metrics => metrics.length === 6 && pinned(metrics),
-    'Scopes, sort, search, creation and sidebar actions must share one unobstructed pinned row',
+    metrics => pinned(metrics) && metrics.list.scrollTop > 0,
+    'Filters and home actions must remain pinned and unobstructed while scrolling',
     5000
   )
-  // The compact selector is centered inside the row, while the tabs fill it.
-  const pinnedOffset = initial[4].top - scrolled[4].top
+  // With a docked title and closed composer the list starts at offset zero.
+  const pinnedOffset = initial.filters[0].top - scrolled.filters[0].top
   const scopeSelect = 'personal-home-scope-select'
   for (const scope of ['completed', 'assigned']) {
     const target = `[data-testid="personal-home-scope-${scope}"]`
-    if (initial[4].attributes['data-testid'] === scopeSelect) {
+    if (initial.filters[0].attributes['data-testid'] === scopeSelect) {
       const option = `[role="listbox"] [role="option"][data-value="${scope}"]`
       await control.command('click', `${region} [data-testid="${scopeSelect}"]`)
       await control.command('waitFor', option, { visible: true, timeoutMs: 3000 })
@@ -80,8 +111,14 @@ export async function verifyPersonalHomeStickyToolbar(control, region) {
       { timeoutMs: 5000 }
     )
     await waitForValue(
-      measure,
-      metrics => pinned(metrics) && Math.abs(metrics[0].scrollTop - pinnedOffset) <= 1,
+      () => measure(true),
+      metrics =>
+        pinned(metrics) &&
+        metrics.result?.visible &&
+        metrics.result.top >= metrics.filters[0].bottom &&
+        metrics.result.bottom <= metrics.list.bottom &&
+        Math.abs(metrics.list.scrollTop - pinnedOffset) <= 1 &&
+        Math.abs(metrics.filters[0].top - scrolled.filters[0].top) <= 1,
       `Switching to ${scope} must keep the toolbar pinned above the first result`,
       5000
     )
@@ -186,7 +223,7 @@ export async function verifyCollaborationPersonalHome(
   await control.command('waitFor', scoped('[data-testid="personal-home"]'))
   await control.command(
     'waitFor',
-    scoped(`[data-testid="personal-home-tab-${issue.id}"][aria-selected="true"]`)
+    `${homeTabs} [data-testid="personal-home-tab-${issue.id}"][aria-selected="true"]`
   )
   const start = scoped(
     '[data-testid="issue-persistent-task-action"] [data-testid="cloud-todo-personal-task-start"]'
@@ -204,19 +241,19 @@ export async function verifyCollaborationPersonalHome(
   )
   await control.command(
     'waitFor',
-    scoped(`[data-testid="personal-home-tab-${issue.id}"][aria-selected="true"]`)
+    `${homeTabs} [data-testid="personal-home-tab-${issue.id}"][aria-selected="true"]`
   )
-  await control.command('click', scoped('[data-testid="personal-home-tab-stand-in"]'))
+  await control.command('click', standInTab)
   await control.command('waitFor', scoped('[data-testid="personal-home-work-list"]'))
   await control.command(
     'click',
-    scoped(`[data-testid="personal-home-tab-${issue.id}-close-button"]`)
+    `${homeTabs} [data-testid="personal-home-tab-${issue.id}-close-button"]`
   )
 }
 
 /** Reopening the workbench can restore an expanded draft or mount a new, collapsed home. */
 export async function openPersonalHomeComposer(control, home) {
-  const toggle = `${home} [data-testid="personal-home-toggle-create"]`
+  const toggle = homeAction('toggle-create')
   await control.command('waitFor', toggle)
   if ((await control.command('getAttribute', toggle, { value: 'aria-expanded' })) === 'false') {
     await control.command('scrollIntoView', toggle)
@@ -229,7 +266,7 @@ export async function openPersonalHomeComposer(control, home) {
 }
 
 export async function verifyPersonalHomeComposerToggle(control, home) {
-  const toggle = `${home} [data-testid="personal-home-toggle-create"]`
+  const toggle = homeAction('toggle-create')
   const panel = `${home} [data-testid="personal-home-create"]`
   await control.command('waitFor', `${toggle}[aria-expanded="false"]`, { visible: true })
   await control.command('waitFor', `${panel}[hidden]`)
@@ -339,12 +376,7 @@ async function verifyPersonalHomeStartWorkWithAssistants(control, { scoped, proj
   await control.command('waitFor', scoped('[data-testid="personal-home"]'))
   await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'))
   assert.equal(
-    Number(
-      await control.command(
-        'getElementCount',
-        scoped('[data-testid="personal-home-tabs"] [role="tab"]')
-      )
-    ),
+    Number(await control.command('getElementCount', `${homeTabs} [role="tab"]`)),
     2,
     'The assistant stays fixed beside a single Issue detail'
   )
@@ -426,7 +458,7 @@ async function verifyPersonalHomeStartWorkWithAssistants(control, { scoped, proj
   await control.command('click', scoped('[data-testid="ai-chat-modal-close"]'))
   const selectedTab = await control.command(
     'getAttribute',
-    scoped('[data-testid^="personal-home-tab-"][aria-selected="true"]'),
+    `${homeTabs} [data-testid^="personal-home-tab-"][aria-selected="true"]`,
     { value: 'data-testid' }
   )
   assert.ok(selectedTab.startsWith('personal-home-tab-'))

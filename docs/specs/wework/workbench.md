@@ -61,6 +61,8 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   for the title or open tabs, current actions, notifications and feedback.
   Opening an extra page exposes tabs. Returning to the main workspace alone
   restores the title. Keep the launcher available with the sidebar collapsed.
+- 打开右栏时，标题区与正文的分隔线随栏宽同步移动。协作单页模式将「我的工作」和右侧「助理」放进各自顶栏，避免重复显示页面名称。
+- Keep each open side panel aligned with its header through resizes. Show the online device count and Plugins beside the account. Pinned tools stay available in More tools.
 - 任务、助理、协作和待处理在左侧切换。新建任务、新建事项和交办工作随视图切换，在右侧填写。待处理入口旁的数字只统计仍需处理的工作。
 - Keep the action for the current view above the sidebar switcher. Show
   one pending item below it when available outside the pending list. Hover

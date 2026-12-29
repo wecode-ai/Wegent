@@ -6,6 +6,13 @@ import {
   useResizableRightPanel,
 } from '@/components/layout/workspace-panels/useResizableWorkspacePanel'
 import { WorkspaceTitleTab } from '@/components/layout/workspace-panels/WorkspaceTitleTab'
+import {
+  WorkbenchMainHeaderPortal,
+  WorkbenchSideHeaderPortal,
+} from '@/components/topnav/TitlebarActionsPortal'
+import { useRightPanelTitlebarRef } from '@/components/topnav/useRightPanelTitlebarRef'
+import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
+import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
 import type {
@@ -123,6 +130,15 @@ export function WeworkPersonalHome({
 }) {
   const { t, i18n } = useTranslation('common')
   const isDesktop = useIsDesktop(1024)
+  const unified = useUnifiedWorkspace()
+  const workspace = useOptionalWorkspaceTabs()
+  const headerInTitlebar =
+    active &&
+    isDesktop &&
+    unified &&
+    workspace &&
+    !workspace.focusedWindow &&
+    (workspace.display?.tabs ?? workspace.tabs).length === 1
   const panelId = useId()
   // Mount the project editor on demand, then keep local drafts and attachments across toggles.
   const [composerOpen, setComposerOpen] = useState<boolean>()
@@ -169,6 +185,8 @@ export function WeworkPersonalHome({
   const [activeTab, setActiveTab] = useState('stand-in')
   const viewport = useRef<HTMLDivElement>(null)
   const sidebar = useRef<HTMLElement>(null)
+  const desktopSidebarActive = active && isDesktop && !sidebarCollapsed
+  const setSidebarRef = useRightPanelTitlebarRef(sidebar, desktopSidebarActive)
   const [viewportWidth, measureViewportWidth] = useElementWidth<HTMLDivElement>(isDesktop)
   const setViewportRef = useCallback(
     (element: HTMLDivElement | null) => {
@@ -210,7 +228,7 @@ export function WeworkPersonalHome({
     storageKey: PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_STORAGE_KEY,
     syncEventName: PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_EVENT,
     expanded: sidebarExpanded,
-    enabled: active && isDesktop && !sidebarCollapsed,
+    enabled: desktopSidebarActive,
     onCollapse: () => setSidebarCollapsed(true),
   })
   const isXlViewport = (typeof window !== 'undefined' ? window.innerWidth : viewportWidth) >= 1280
@@ -420,6 +438,7 @@ export function WeworkPersonalHome({
       >
         <PersonalHome
           workbench
+          workbenchHeaderSlot={headerInTitlebar ? WorkbenchMainHeaderPortal : undefined}
           onSearchIssues={onSearchIssues}
           composerRegion={composerRegion}
           composerOpen={composerOpen}
@@ -509,7 +528,7 @@ export function WeworkPersonalHome({
           />
         )}
         <aside
-          ref={sidebar}
+          ref={setSidebarRef}
           id={`${panelId}-sidebar`}
           aria-label={t('personalHome.standIn')}
           data-layout-resizing={sidebarResizing ? 'true' : undefined}
@@ -537,62 +556,64 @@ export function WeworkPersonalHome({
               {t('personalHome.backToIssues')}
             </ControlButton>
           )}
-          <TabsRoot
-            value={`${panelId}-${activeTab}-tab`}
-            onValueChange={next => {
-              if (next === `${panelId}-stand-in-tab`) {
-                setWorkspaceFocus(null)
-                setActiveTab('stand-in')
-                return
-              }
-              const tab = issueTabs.find(tab => `${panelId}-${tab.id}-tab` === next)
-              if (tab) {
-                setWorkspaceFocus(null)
-                setActiveTab(tab.id)
-              }
-            }}
-            render={<div className="contents" />}
-          >
-            <TabsList
-              aria-label={t('personalHome.workspaceTabs')}
-              data-testid="personal-home-tabs"
-              className="flex h-12 min-h-12 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border px-3 lg:h-10 lg:min-h-10"
-            >
-              <WorkspaceTitleTab
-                id={`${panelId}-stand-in-tab`}
-                controls={`${panelId}-stand-in-panel`}
-                testId="personal-home-tab-stand-in"
-                active={activeTab === 'stand-in'}
-                label={t('personalHome.standInTab')}
-                icon={<UserRound aria-hidden="true" className="h-4 w-4" />}
-                onSelect={() => {
+          <WorkbenchSideHeaderPortal active={desktopSidebarActive}>
+            <TabsRoot
+              value={`${panelId}-${activeTab}-tab`}
+              onValueChange={next => {
+                if (next === `${panelId}-stand-in-tab`) {
                   setWorkspaceFocus(null)
                   setActiveTab('stand-in')
-                }}
-              />
-              {issueTabs.map(tab => (
+                  return
+                }
+                const tab = issueTabs.find(tab => `${panelId}-${tab.id}-tab` === next)
+                if (tab) {
+                  setWorkspaceFocus(null)
+                  setActiveTab(tab.id)
+                }
+              }}
+              render={<div className="contents" />}
+            >
+              <TabsList
+                aria-label={t('personalHome.workspaceTabs')}
+                data-testid="personal-home-tabs"
+                className="electron-titlebar-interactive-region flex h-12 min-h-12 min-w-0 items-center gap-1.5 overflow-x-auto overflow-y-hidden px-3 lg:h-10 lg:min-h-10 [.workspace-split-header_&]:border-b-0"
+              >
                 <WorkspaceTitleTab
-                  id={`${panelId}-${tab.id}-tab`}
-                  controls={`${panelId}-${tab.id}-panel`}
-                  key={tab.id}
-                  testId={`personal-home-tab-${tab.issue.id}`}
-                  active={activeTab === tab.id}
-                  label={tab.issue.title}
-                  title={
-                    tab.project
-                      ? `${tab.project.name} · #${tab.issue.sequence_number} ${tab.issue.title}`
-                      : tab.issue.title
-                  }
-                  icon={<PersonalIssueStatusIcon status={tab.issue.status} />}
+                  id={`${panelId}-stand-in-tab`}
+                  controls={`${panelId}-stand-in-panel`}
+                  testId="personal-home-tab-stand-in"
+                  active={activeTab === 'stand-in'}
+                  label={t('personalHome.standInTab')}
+                  icon={<UserRound aria-hidden="true" className="h-4 w-4" />}
                   onSelect={() => {
                     setWorkspaceFocus(null)
-                    setActiveTab(tab.id)
+                    setActiveTab('stand-in')
                   }}
-                  onClose={() => closeIssue(tab.id)}
                 />
-              ))}
-            </TabsList>
-          </TabsRoot>
+                {issueTabs.map(tab => (
+                  <WorkspaceTitleTab
+                    id={`${panelId}-${tab.id}-tab`}
+                    controls={`${panelId}-${tab.id}-panel`}
+                    key={tab.id}
+                    testId={`personal-home-tab-${tab.issue.id}`}
+                    active={activeTab === tab.id}
+                    label={tab.issue.title}
+                    title={
+                      tab.project
+                        ? `${tab.project.name} · #${tab.issue.sequence_number} ${tab.issue.title}`
+                        : tab.issue.title
+                    }
+                    icon={<PersonalIssueStatusIcon status={tab.issue.status} />}
+                    onSelect={() => {
+                      setWorkspaceFocus(null)
+                      setActiveTab(tab.id)
+                    }}
+                    onClose={() => closeIssue(tab.id)}
+                  />
+                ))}
+              </TabsList>
+            </TabsRoot>
+          </WorkbenchSideHeaderPortal>
           <div
             id={`${panelId}-stand-in-panel`}
             role="tabpanel"

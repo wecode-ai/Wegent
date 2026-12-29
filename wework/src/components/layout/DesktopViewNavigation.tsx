@@ -17,6 +17,7 @@ import { WorkspaceTabText } from '@/features/workspace-tabs/CollaborationTabExpo
 import { IssueAssignmentBadge } from '@/features/workspace-tabs/WorkspaceTabStrip'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
+import { SidebarTools } from './SidebarTools'
 
 type View = 'task' | 'board' | 'assistant' | 'pending'
 
@@ -54,7 +55,7 @@ function PendingViewTab({ selected, tabId }: { selected: boolean; tabId?: string
               ? 'unknown'
               : 'known'
       }
-      className={viewClass(selected)}
+      className={cn(viewClass(selected), !known && '[anchor-name:--pending-target]')}
       aria-label={title}
       title={title}
       data-tooltip-label={title}
@@ -64,7 +65,7 @@ function PendingViewTab({ selected, tabId }: { selected: boolean; tabId?: string
         <span
           data-testid={`workspace-tab-pending-count-${INTERACTIONS_TAB_ID}`}
           className={cn(
-            'shrink-0 rounded-full px-1.5 text-xs tabular-nums',
+            'shrink-0 rounded-full px-1.5 text-xs tabular-nums [anchor-name:--pending-target]',
             count ? 'bg-text-primary text-background' : 'bg-text-primary/[0.07] text-text-secondary'
           )}
         >
@@ -102,7 +103,10 @@ export function DesktopViewNavigation({ view, action, headerActions, assistantBa
     { value: 'board', label: t('workbench.workspace_tab_board'), id: board?.id ?? 'fixed-board' },
   ]
   return (
-    <div className="flex shrink-0 flex-col gap-1 px-1 pb-1" data-testid="desktop-view-navigation">
+    <div
+      className="relative flex shrink-0 flex-col gap-1 px-1 pb-1 [anchor-scope:--pending-target]"
+      data-testid="desktop-view-navigation"
+    >
       {headerActions && (
         <WorkbenchPaneHeaderActionsPortal targetId={SIDEBAR_ACTIONS_TARGET}>
           <div className="sidebar-actions" data-testid="desktop-sidebar-header-actions">
@@ -110,8 +114,10 @@ export function DesktopViewNavigation({ view, action, headerActions, assistantBa
           </div>
         </WorkbenchPaneHeaderActionsPortal>
       )}
-      <div className="flex min-h-8 min-w-0 items-center gap-2 pl-1 pr-1.5 text-text-primary md:mb-1 md:min-h-9 empty:hidden [&_.sidebar-row]:gap-3 [&_.sidebar-row]:font-semibold [&>button]:text-inherit has-[>div:only-child:empty]:hidden">
+      <div className="flex min-h-8 min-w-0 items-center justify-end gap-2 pl-1 pr-1.5 text-text-primary md:mb-0.5 md:min-h-9 [&_.sidebar-row]:gap-3 [&_.sidebar-row]:font-semibold [&>button]:text-inherit">
         {action}
+        {(view === 'task' || view === null) && <SidebarTools placement="shortcut" />}
+        <SidebarTools placement="menu" />
       </div>
       <TabsRoot
         value={view}

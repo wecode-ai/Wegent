@@ -9,6 +9,7 @@ import {
 export function StandInSidebar({ assistantBadge }: { assistantBadge?: ReactNode }) {
   const action = usePortalTargetRef(useWorkspaceTabPortalTargetId('stand-in-sidebar-action'))
   const list = usePortalTargetRef(useWorkspaceTabPortalTargetId('stand-in-sidebar-list'))
+  const teams = usePortalTargetRef(useWorkspaceTabPortalTargetId('stand-in-sidebar-teams'))
   return (
     <>
       <DesktopViewNavigation
@@ -16,7 +17,10 @@ export function StandInSidebar({ assistantBadge }: { assistantBadge?: ReactNode 
         assistantBadge={assistantBadge}
         action={<div className="min-w-0 flex-1 empty:hidden" ref={action} />}
       />
-      <div ref={list} className="min-h-0 flex-1 overflow-y-auto px-1" />
+      <div className="min-h-0 flex-1 overflow-y-auto px-1">
+        <div ref={list} />
+        <div ref={teams} />
+      </div>
     </>
   )
 }

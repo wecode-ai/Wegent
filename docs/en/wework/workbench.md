@@ -45,7 +45,9 @@ Process attribution and collection have the following limits:
 
 In the desktop sidebar, switch between **Task**, **Assistants**, **Collaboration** and **Pending**. To start work, choose a view and select **New task**, **New issue** or **Delegate work** above the switcher. Enter the details on the right. Select a list item to return to existing work.
 
-In **Task**, click the alarm clock beside **New task** for **Scheduled**. Click **…** (More tools) for **Applications** or **Cloud work**. Open **Plugins** from the puzzle icon next to your account. All these tools also appear in **Workbenches** at the upper left. Tools open as tabs above the right pane.
+In **Task**, click the clock beside **New task** to open **Scheduled**. In any main view, use **…** (More tools) to open **Plugins**, **Scheduled**, **Applications** or **Cloud work**. The cloud at the bottom left shows how many devices are online. Click it to check device status or add a device. The puzzle icon opens **Plugins** directly. Tabs appear above the right pane when you open another page and disappear when you close the last extra page.
+
+In **Collaboration**, open **My work**. With only the main workspace open on desktop, the center header contains search, project tasks and the sidebar toggle. Expand the right pane to switch between the assistant and open issues in its header.
 
 Press `⌘W` on macOS or `Ctrl+W` on Windows to close one layer at a time. A focused dialog gets the first chance to close. When the right workspace is open, the shortcut closes its active tab even if the cursor is in the conversation or bottom terminal. The tab to its right becomes active, or the one to its left if there is no tab to the right. Closing the last tab or using the shortcut in the launcher hides the right workspace.
 

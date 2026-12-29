@@ -9,10 +9,12 @@ import {
   SquarePen,
 } from 'lucide-react'
 import {
+  Fragment,
   useId,
   useRef,
   useState,
   type ComponentProps,
+  type ComponentType,
   type ReactNode,
   type Ref,
   type UIEvent,
@@ -135,6 +137,7 @@ export function PersonalHome({
   onToggleComposer,
   focusComposer,
   headerAction,
+  workbenchHeaderSlot,
   workbench = false,
   onSearchIssues,
   subtitle,
@@ -155,6 +158,7 @@ export function PersonalHome({
   onToggleComposer?(): void
   focusComposer(): void
   headerAction?: ReactNode
+  workbenchHeaderSlot?: ComponentType<{ children: ReactNode }>
   workbench?: boolean
   onSearchIssues?(): void
   subtitle?: string
@@ -166,6 +170,7 @@ export function PersonalHome({
   setOrder(value: PersonalHomeIssueOrder): void
 }) {
   const { assignedOnly, showCompleted, order, state, translate: t } = list
+  const HeaderSlot = workbenchHeaderSlot ?? Fragment
   const labels = navigationMessages[list.language.startsWith('zh') ? 'zh-CN' : 'en']
   const composerId = useId()
   const region = useRef<HTMLElement>(null)
@@ -328,51 +333,58 @@ export function PersonalHome({
       className={`min-w-0 flex-1 flex-col ${workbench ? toolbar.region : ''} ${scrollOnMobile ? 'overflow-auto [scrollbar-gutter:stable]' : 'lg:overflow-auto lg:[scrollbar-gutter:stable]'} ${hideOnMobile ? 'hidden md:flex' : 'flex'}`}
     >
       {workbench && (
-        <CollaborationSectionHeader
-          className={toolbar.header}
-          icon={Inbox}
-          title={labels.myWork}
-          actions={
-            <>
-              {onSearchIssues && (
-                <ControlButton
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  data-testid="personal-home-search"
-                  aria-label={labels.findIssues}
-                  onClick={onSearchIssues}
-                  className={`${toolbar.search} gap-1.5 px-2 text-text-secondary`}
-                >
-                  <Search aria-hidden="true" />
-                  <span>{labels.findIssues}</span>
-                </ControlButton>
-              )}
-              {newIssue}
-              {onToggleComposer && createIssue && (
-                <ControlButton
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  data-testid="personal-home-toggle-create"
-                  aria-label={composerOpen ? labels.closeComposer : labels.projectWork}
-                  tooltip={composerOpen ? labels.closeComposer : labels.openComposer}
-                  aria-controls={composerId}
-                  aria-expanded={Boolean(composerOpen)}
-                  onClick={() => {
-                    if (!composerOpen && region.current) setPersonalHomeScrollTop(region.current, 0)
-                    onToggleComposer()
-                  }}
-                  className={`${toolbar.projectWork} gap-1.5 px-2 text-text-secondary aria-expanded:bg-muted aria-expanded:text-text-primary`}
-                >
-                  <SquarePen aria-hidden="true" />
-                  <span>{composerOpen ? labels.closeComposer : labels.projectWork}</span>
-                </ControlButton>
-              )}
-              {headerAction}
-            </>
-          }
-        />
+        <HeaderSlot>
+          <CollaborationSectionHeader
+            className={
+              workbenchHeaderSlot
+                ? `${toolbar.header} ${toolbar.docked} electron-titlebar-drag-region`
+                : toolbar.header
+            }
+            icon={Inbox}
+            title={labels.myWork}
+            actions={
+              <>
+                {onSearchIssues && (
+                  <ControlButton
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-testid="personal-home-search"
+                    aria-label={labels.findIssues}
+                    onClick={onSearchIssues}
+                    className={`${toolbar.search} gap-1.5 px-2 text-text-secondary`}
+                  >
+                    <Search aria-hidden="true" />
+                    <span>{labels.findIssues}</span>
+                  </ControlButton>
+                )}
+                {newIssue}
+                {onToggleComposer && createIssue && (
+                  <ControlButton
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-testid="personal-home-toggle-create"
+                    aria-label={composerOpen ? labels.closeComposer : labels.projectWork}
+                    tooltip={composerOpen ? labels.closeComposer : labels.openComposer}
+                    aria-controls={composerId}
+                    aria-expanded={Boolean(composerOpen)}
+                    onClick={() => {
+                      if (!composerOpen && region.current)
+                        setPersonalHomeScrollTop(region.current, 0)
+                      onToggleComposer()
+                    }}
+                    className={`${toolbar.projectWork} gap-1.5 px-2 text-text-secondary aria-expanded:bg-muted aria-expanded:text-text-primary`}
+                  >
+                    <SquarePen aria-hidden="true" />
+                    <span>{composerOpen ? labels.closeComposer : labels.projectWork}</span>
+                  </ControlButton>
+                )}
+                {headerAction}
+              </>
+            }
+          />
+        </HeaderSlot>
       )}
       {workbench && composer}
       <div

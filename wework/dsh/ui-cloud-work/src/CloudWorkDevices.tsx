@@ -1,4 +1,5 @@
 import { useCallback, useDeferredValue, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useScrollRequest } from '@wegent/collaboration/dom-events'
 import { Cloud, Layers, Monitor, Search, Server, Wifi, WifiOff, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -26,6 +27,7 @@ import {
   registeredComputers,
   type DeviceFilter,
 } from './cloudWorkInventory'
+import { finishCloudDeviceRequest, useCloudDeviceRequest } from './cloudDeviceNavigation'
 import { CloudWorkPagination } from './CloudWorkPagination'
 
 const deviceFilters = [
@@ -63,6 +65,7 @@ function DeviceRow({
   const restarting = useWorkbenchCloudDeviceRestarts()?.isRestarting(device)
   return (
     <div
+      data-selected-device={selected || undefined}
       data-testid={'connection-device-' + device.device_id}
       className={cn(
         'relative flex min-h-12 items-center gap-3 rounded-xl px-3 py-2 focus-within:ring-2 focus-within:ring-focus',
@@ -105,6 +108,7 @@ export function CloudWorkDevices({
   cloud,
   registrations,
   currentInstance,
+  navigationScope,
   onComputerChanged,
   onDeviceChanged,
   pending,
@@ -114,6 +118,7 @@ export function CloudWorkDevices({
   cloud: DeviceInfo[]
   registrations?: DeviceInfo[]
   currentInstance?: string | null
+  navigationScope?: string
   onComputerChanged: (deletedId?: number) => Promise<void>
   onDeviceChanged: () => Promise<void>
   pending: boolean
@@ -130,8 +135,8 @@ export function CloudWorkDevices({
   const visibility = useProjectDeviceVisibility()
   const progress = useWorkbenchCloudDeviceRestarts()?.progress
   const computers = useMemo(() => {
-    const { current, others } = registeredComputers(registrations, currentInstance)
-    return { local: deviceGroups(current), others: deviceGroups(others) }
+    const { current, others, byInstance } = registeredComputers(registrations, currentInstance)
+    return { local: deviceGroups(current), others: deviceGroups(others), byInstance }
   }, [registrations, currentInstance])
 
   const [kind, setKind] = useState<DeviceKind>('any')
@@ -210,6 +215,26 @@ export function CloudWorkDevices({
   const deviceCount = totals.cloud + totals.remote + totals.computer
   const pageRows = Math.min(deviceCount, pageSize)
   if (page !== requested) setPage(page)
+
+  // Wait for registrations before computing the offset of remote devices.
+  const request = useCloudDeviceRequest(navigationScope)
+  const [applied, setApplied] = useState<typeof request>()
+  const [missing, setMissing] = useState(false)
+  const list = useRef<HTMLDivElement>(null)
+  if (request && request !== applied && !pending) {
+    const computerId = request.instance && computers.byInstance.get(request.instance)
+    const reveal = locate(request.deviceId) ?? (computerId ? locate(computerId) : undefined)
+    setApplied(request)
+    setMissing(!reveal)
+    reveal?.()
+  }
+  useScrollRequest(list, missing ? '[role="alert"]' : '[data-selected-device]', request, {
+    enabled: !!request && request === applied,
+    onScroll(phase) {
+      if (phase === 'after' && request) finishCloudDeviceRequest(request)
+    },
+  })
+
   const changeSearch = (value: string) => {
     setSearch(value)
     setPage(0)
@@ -224,7 +249,23 @@ export function CloudWorkDevices({
   return (
     <>
       {renderAssistant?.(locate)}
-      <div className="[container-type:inline-size]">
+      <div ref={list} className="[container-type:inline-size]">
+        {missing && (
+          <div
+            role="alert"
+            className="mb-2 flex items-center justify-between gap-2 text-sm text-destructive"
+          >
+            {t('workbench.device_management_unavailable')}
+            <IconButton
+              type="button"
+              data-testid="cloud-work-clear-device-error"
+              aria-label={t('workbench.cloud_work_clear')}
+              onClick={() => setMissing(false)}
+            >
+              <X aria-hidden />
+            </IconButton>
+          </div>
+        )}
         <div className="grid min-w-0 grid-cols-1 grid-rows-[auto_23rem] rounded-2xl border border-border [@container_(min-width:675px)]:grid-cols-[minmax(280px,34%)_minmax(0,1fr)] [@container_(min-width:675px)]:grid-rows-[minmax(23rem,auto)]">
           <div className="flex min-w-0 flex-col rounded-t-2xl border-b border-border bg-surface/70 p-3 [@container_(min-width:675px)]:rounded-l-2xl [@container_(min-width:675px)]:rounded-tr-none [@container_(min-width:675px)]:border-b-0 [@container_(min-width:675px)]:border-r">
             <h2 className="sr-only">{t('workbench.cloud_work_devices')}</h2>
@@ -327,7 +368,10 @@ export function CloudWorkDevices({
                   key={device.device_id}
                   current={computers.local.positions.has(device.device_id)}
                   selected={device === selected}
-                  onSelect={() => select(device.device_id)}
+                  onSelect={() => {
+                    setMissing(false)
+                    select(device.device_id)
+                  }}
                 />
               ))}
             </div>

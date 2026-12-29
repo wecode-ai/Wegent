@@ -65,8 +65,14 @@ import { AddCloudDeviceDialog } from '@/components/settings/AddCloudDeviceDialog
 import { resolveDeviceResourceSettingsOptions } from './deviceResourceSettings'
 import { normalizeClipboardImageFiles } from '@/lib/clipboard-images'
 import { DesktopSidebarAccount } from '@/components/layout/DesktopSidebarAccount'
+import { SidebarTools } from '@/components/layout/SidebarTools'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
-import { DesktopCollaborationHeader, DesktopCollaborationShell } from './DesktopCollaborationShell'
+import { useIsDesktop } from '@/hooks/useIsDesktop'
+import {
+  DesktopCollaborationHeader,
+  DesktopCollaborationList,
+  DesktopCollaborationShell,
+} from './DesktopCollaborationShell'
 import { createWeworkProjectAgentConfigurationHost } from '@/features/collaboration/WeworkProjectAgentConfigurationHost'
 import { generateCollaborationGroupDraft } from '@/features/collaboration/collaborationGroupDraftGeneration'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
@@ -144,6 +150,7 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     }
   }, [props.services.modelApi, props.user])
   const unified = useUnifiedWorkspace()
+  const wide = useIsDesktop()
   const issueLeave = useRef<((proceed: () => void) => void) | null>(null)
   const [issueSearchOpen, setIssueSearchOpen] = useState(false)
   const [issueSearchQuery, setIssueSearchQuery] = useState('')
@@ -664,6 +671,7 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
             <DesktopCollaborationShell
               {...shell}
               unified={unified}
+              wide={wide}
               active={props.workspaceActive !== false}
             />
           )}
@@ -907,6 +915,7 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
                 </div>
               ),
             SidebarHeader: unified ? DesktopCollaborationHeader : undefined,
+            SidebarList: wide ? DesktopCollaborationList : undefined,
             sidebarHeaderActions: (
               <Tooltip label={t('todo.search_issues', '搜索事项')}>
                 <ControlButton
@@ -927,6 +936,7 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
           sidebarFooter={
             props.onOpenSettings && props.onLogout ? (
               <DesktopSidebarAccount
+                trailingActions={unified ? <SidebarTools placement="account" /> : undefined}
                 user={props.user}
                 onOpenSettings={props.onOpenSettings}
                 onLogout={props.onLogout}

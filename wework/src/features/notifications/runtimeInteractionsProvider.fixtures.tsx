@@ -50,6 +50,15 @@ vi.mock('@/desktop/localStoragePersistence', () => ({
   readCommittedLocalStorageValue: async (key: string) => localStorage.getItem(key),
   commitLocalStorageValue: (...args: unknown[]) => harness.commitStorage(...args),
 }))
+// The desktop queue shares the workbench's device and account controls.
+vi.mock('@/features/workbench/useWorkbench', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/features/workbench/useWorkbench')>()),
+  useWorkbench: () => ({ state: { devices: [], user: null } }),
+}))
+vi.mock('@/features/auth/useAuth', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/features/auth/useAuth')>()),
+  useAuth: () => ({ logout: vi.fn() }),
+}))
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: harness.t }) }))
 vi.mock('@/features/workspace-tabs/workspaceTabsContextValue', async importOriginal => ({
   ...(await importOriginal<typeof import('@/features/workspace-tabs/workspaceTabsContextValue')>()),
@@ -64,6 +73,7 @@ vi.mock('@/desktop/windowFocus', () => ({
 }))
 vi.mock('@/lib/runtime-environment', () => ({
   isElectronRuntime: () => harness.desktop,
+  isDesktopRuntime: () => harness.desktop,
   getDesktopWindowLabel: () => 'main',
 }))
 

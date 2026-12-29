@@ -1182,6 +1182,7 @@
     "cloud_work_title": "Cloud work",
     "cloud_work_desc": "Choose the directory that contains the project code. Future tasks run on the selected cloud device.",
     "cloud_work_entry": "Cloud work",
+    "sidebar_devices_online": "My devices · {{count}} online",
     "portable_history_title": "Cross-device history",
     "portable_history_desktop_only": "Open Wework on your desktop to read synchronized history.",
     "portable_history_connect": "Connect a cloud account to read its synchronized conversations.",

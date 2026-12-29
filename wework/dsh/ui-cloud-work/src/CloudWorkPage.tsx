@@ -87,7 +87,7 @@ function LoadError({
   )
 }
 
-export function CloudWorkPage() {
+export function CloudWorkPage({ active = true }: { active?: boolean } = {}) {
   const { t } = useTranslation('common')
   const isDesktop = isElectronRuntime()
   const {
@@ -244,6 +244,9 @@ export function CloudWorkPage() {
                         locate={locate}
                       />
                     ) : null
+                  }
+                  navigationScope={
+                    active && cloudConnection.isConnected ? cloudConnection.serviceKey : undefined
                   }
                   cloud={cloudDevices}
                   registrations={computerSnapshot.data}

@@ -3,6 +3,7 @@ import { WorkbenchBackground } from '@/features/appearance'
 import { DesktopSidebarFrame } from './DesktopSidebarFrame'
 import { DesktopWindowControls } from './DesktopWindowControls'
 import { DesktopWorkbenchFrame } from './DesktopWorkbenchFrame'
+import { WorkspaceSidebarHost } from './WorkspaceSidebarHost'
 import {
   useDesktopSidebarCollapsed,
   useDesktopSidebarToggleRequest,
@@ -18,7 +19,8 @@ export function DesktopWorkbenchSplitLayout({
   resizeTestId,
   expandTestId,
   frameTestId,
-  showCollapsedControls = true,
+  unified,
+  showCollapsedControls = !unified,
 }: {
   children: [sidebar: ReactNode, main: ReactNode]
   wide: boolean
@@ -28,6 +30,7 @@ export function DesktopWorkbenchSplitLayout({
   resizeTestId: string
   expandTestId: string
   frameTestId?: string
+  unified: boolean
   showCollapsedControls?: boolean
 }) {
   const { sidebarCollapsed, setSidebarCollapsed } = useDesktopSidebarCollapsed()
@@ -54,7 +57,7 @@ export function DesktopWorkbenchSplitLayout({
             className={wide ? 'h-full' : 'contents'}
             style={wide ? { width: sidebarWidth } : undefined}
           >
-            {sidebar}
+            {unified ? <WorkspaceSidebarHost>{sidebar}</WorkspaceSidebarHost> : sidebar}
           </div>
         </div>
       </DesktopSidebarFrame>

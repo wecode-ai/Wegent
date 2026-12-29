@@ -1180,6 +1180,7 @@
     "cloud_work_title": "云端工作",
     "cloud_work_desc": "选择项目代码所在目录，后续任务会在选中的云端设备上运行。",
     "cloud_work_entry": "云端工作",
+    "sidebar_devices_online": "我的设备 · {{count}} 台在线",
     "portable_history_title": "跨设备历史",
     "portable_history_desktop_only": "请在 Wework 桌面端查看同步历史。",
     "portable_history_connect": "连接云端账号后，可查看该账号的同步会话。",

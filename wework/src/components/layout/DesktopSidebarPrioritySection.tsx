@@ -57,7 +57,7 @@ export function DesktopSidebarPrioritySection<Item>({
   )
 
   return (
-    <div data-testid="runtime-priority-section" className="mt-6 flex flex-col gap-6">
+    <div data-testid="runtime-priority-section" className="flex flex-col gap-6">
       <section>
         <div className="group/priority sidebar-section-heading">
           <span className="text-xs font-medium leading-4 text-[rgb(var(--color-sidebar-text-muted))] opacity-75">

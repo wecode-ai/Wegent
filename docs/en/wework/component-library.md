@@ -131,7 +131,7 @@ Use a 4px grid in the main sidebar. Reuse `DesktopSidebarNavItem` for destinatio
 
 - Apply `sidebar-row` to each single-line item. Adjacent rows touch and their centers are 32px apart. Sortable containers add no row gap.
 - Allow 4px on each side of the rail and 8px inside each row. A 16px icon box starts at 12px, followed by an 8px gap. Icon labels and tasks within a project start at 36px. Plain pinned titles start at 12px.
-- Leave 24px before sections. The `sidebar-section-heading` box is 24px high with 8px below it. Device names occupy a full row. Separate device groups by 8px.
+- Leave 8px above the first section in the task and assistant lists and 24px between sections. The `sidebar-section-heading` box is 24px high with 8px below it. Device names occupy a full row. Separate device groups by 8px.
 - Two-line priority tasks need at least 48px. Keep the two-line account layout. Check sibling label origins and row centers on hover, focus and expansion.
 
 ### Header and trailing actions

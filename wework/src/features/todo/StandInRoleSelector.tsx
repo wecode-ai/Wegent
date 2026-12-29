@@ -3,14 +3,15 @@ import { standInRoleChoices } from './standInRoleChoices'
 import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimitives'
 import { usePortalTarget } from '@/components/topnav/workspaceTabPortalOwnership'
 import { createPortal } from 'react-dom'
-import { standInRoleName, type StandInRole, type StandInTeam } from '@/api/personalStandIn'
+import { standInRoleName, type StandInRole } from '@/api/personalStandIn'
 import { Tooltip } from '@/components/ui/tooltip'
 import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
 import { useTranslation } from '@/hooks/useTranslation'
 import { StandInIcon, type CollaborationProject } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ArrowLeft, Check, Plus, UserRound, UsersRound } from 'lucide-react'
+import { ArrowLeft, Check, Plus, UserRound } from 'lucide-react'
 import { useMemo, type ComponentProps } from 'react'
+import { StandInDirectoryHeading } from './StandInDirectoryHeading'
 
 export function StandInNavigationButton({
   selected,
@@ -69,17 +70,11 @@ function StandInConversationHeading({ name, onBack }: { name: string; onBack(): 
 
 export function StandInNavigation({
   conversationName,
-  teams,
-  selectedTeam,
-  openTeam,
   assigning,
   unified,
   ...roles
 }: ComponentProps<typeof StandInRoleSelector> & {
   conversationName?: string
-  teams?: StandInTeam[]
-  selectedTeam?: string
-  openTeam(team: StandInTeam): void
   assigning: boolean
   unified: boolean
 }) {
@@ -113,26 +108,7 @@ export function StandInNavigation({
     <>
       {heading}
       {createPortal(
-        <>
-          <StandInRoleSelector {...roles} sidebar inactive={conversationName !== undefined} />
-          {!!teams?.length && (
-            <section className="mt-6">
-              <h3 className="sidebar-section-heading mb-2 px-2 text-text-secondary">
-                {t('standIn.assignment.teams')}
-              </h3>
-              {teams.map(team => (
-                <DesktopSidebarNavItem
-                  key={team.id}
-                  label={team.name}
-                  icon={UsersRound}
-                  testId={`stand-in-sidebar-team-${team.id}`}
-                  selected={selectedTeam === team.id}
-                  onClick={() => openTeam(team)}
-                />
-              ))}
-            </section>
-          )}
-        </>,
+        <StandInRoleSelector {...roles} sidebar inactive={conversationName !== undefined} />,
         list
       )}
     </>
@@ -260,23 +236,15 @@ function StandInRoleSelector({
       <nav
         data-testid="stand-in-role-selector"
         aria-label={t('standIn.workspace.switch_role')}
-        className="mt-6"
+        className="pt-2"
       >
-        <div className="sidebar-section-heading mb-2 flex items-center justify-between pl-2 pr-0.5 text-text-secondary">
-          <h3>{t('standIn.assignment.assistants')}</h3>
-          <ControlButton
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="size-7"
-            aria-label={t('standIn.personal.create_title')}
-            tooltip={t('standIn.personal.create_title')}
-            data-testid="stand-in-create-role"
-            onClick={event => onCreate(event.currentTarget)}
-          >
-            <Plus className="size-4" aria-hidden="true" />
-          </ControlButton>
-        </div>
+        <StandInDirectoryHeading
+          createLabel={t('standIn.personal.create_title')}
+          createTestId="stand-in-create-role"
+          onCreate={onCreate}
+        >
+          {t('standIn.assignment.assistants')}
+        </StandInDirectoryHeading>
         <div data-testid="stand-in-overview-status">
           {row(primaryName, !roleId)}
           {choices.map(({ value, label }) => {

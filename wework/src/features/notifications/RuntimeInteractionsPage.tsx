@@ -1,6 +1,7 @@
 import { usePortalTarget } from '@/components/topnav/workspaceTabPortalOwnership'
 import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBoundary'
 import { DesktopWorkbenchSplitLayout } from '@/components/layout/DesktopWorkbenchSplitLayout'
+import { WorkspaceSidebarAccount } from '@/components/layout/SidebarTools'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
@@ -417,7 +418,7 @@ export function RuntimeInteractionsPage({
       )}
       <DesktopWorkbenchSplitLayout
         wide={twoPanes}
-        showCollapsedControls={!unified}
+        unified={unified}
         active={active}
         className={cn('flex min-h-0 min-w-0 flex-1', twoPanes && 'relative overflow-hidden')}
         sidebarTestId="interactions-sidebar-frame"
@@ -435,27 +436,23 @@ export function RuntimeInteractionsPage({
           )}
         >
           {unified ? (
-            <>
-              <header className="absolute right-2 top-0 z-10 flex h-8 items-center md:h-9">
-                <h1 className="sr-only">{t('interactions.title')}</h1>
-                {refresh}
-              </header>
+            <div className="shrink-0 px-1">
+              <h1 className="sr-only">{t('interactions.title')}</h1>
               <DesktopViewNavigation
                 view="pending"
+                headerActions={refresh}
                 action={
                   returnName && (
-                    <div className="min-w-0 flex-1 pr-10">
-                      <DesktopSidebarNavItem
-                        icon={ArrowLeft}
-                        testId="interactions-return"
-                        label={t('interactions.return_to', { name: returnName })}
-                        onClick={returnToWork}
-                      />
-                    </div>
+                    <DesktopSidebarNavItem
+                      icon={ArrowLeft}
+                      testId="interactions-return"
+                      label={t('interactions.return_to', { name: returnName })}
+                      onClick={returnToWork}
+                    />
                   )
                 }
               />
-            </>
+            </div>
           ) : (
             <header className="flex shrink-0 items-center justify-between gap-3 pb-2 pl-5 pr-3 pt-3">
               <h1 className="text-heading-sm font-medium">{t('interactions.title')}</h1>
@@ -604,6 +601,7 @@ export function RuntimeInteractionsPage({
                   </CollapsibleRoot>
                 ))}
           </div>
+          {unified && <WorkspaceSidebarAccount />}
         </section>
         <section
           aria-label={t('interactions.context')}

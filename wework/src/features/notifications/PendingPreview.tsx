@@ -29,7 +29,12 @@ export function PendingPreview() {
   const label = t(`interactions.sources.${source}`)
   const handleOpen = () => open(id)
   return (
-    <div className="relative mt-2 mb-1 shrink-0">
+    <div className="mt-2 mb-1 shrink-0">
+      {/* Keep the pointer and its anchor in the navigation's containing block. */}
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute left-[anchor(center)] z-[1] size-2 -translate-x-1/2 -translate-y-[40%] rotate-45 border-l border-t border-border bg-background [position-anchor:--pending-target]"
+      />
       <HoverCard
         key={id}
         testId="pending-preview-card"
@@ -72,10 +77,6 @@ export function PendingPreview() {
           className="relative flex h-9 w-full items-center gap-2 rounded-[10px] bg-background px-2 text-left text-sm text-text-primary ring-1 ring-inset ring-border hover:ring-text-secondary"
           onClick={handleOpen}
         >
-          <span
-            aria-hidden="true"
-            className="absolute right-[12.5%] top-0 size-2 translate-x-1/2 -translate-y-[40%] rotate-45 border-l border-t border-inherit bg-inherit"
-          />
           <Icon aria-hidden="true" className="size-4 shrink-0 text-text-secondary" />
           <span className="min-w-0 flex-1 truncate">{question}</span>
           <ArrowRight aria-hidden="true" className="size-3.5 shrink-0 text-text-secondary" />

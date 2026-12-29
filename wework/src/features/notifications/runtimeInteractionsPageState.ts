@@ -62,6 +62,10 @@ function projectState(state: PageState, view: PageView): PageState {
     const nextId = next.selected ? (successor.get(next.selected) ?? null) : null
     if (nextId !== next.nextId) next = { ...next, nextId }
   }
+  // History previews its first entry without a selection. Pending deep links
+  // retain their own detail even when the linked request has expired.
+  const hasDetail = Boolean(next.history ? view.interactions?.history.length : next.selected)
+  if (!view.twoPanes && !next.showList && !hasDetail) next = { ...next, showList: true }
   const viewed =
     view.active && !next.history && (view.twoPanes || !next.showList) && next.selected
       ? (view.queue.byId.get(next.selected)?.request?.id ?? null)

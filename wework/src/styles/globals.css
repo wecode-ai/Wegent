@@ -130,8 +130,9 @@ body[data-collaboration-modal-open] .electron-titlebar-drag-region {
   background: transparent;
 }
 
-.wework-collaboration-desktop .collaboration-platform-sidebar {
+.wework-collaboration-desktop .collaboration-platform-sidebar.collaboration-platform-sidebar-full {
   height: 100%;
+  overflow-y: hidden;
   padding-inline: 0;
   padding-bottom: 0;
   background: transparent;
@@ -140,7 +141,7 @@ body[data-collaboration-modal-open] .electron-titlebar-drag-region {
 
 .wework-collaboration-desktop
   .collaboration-navigation-content
-  > :not(.collaboration-platform-sidebar-footer) {
+  > :is(.collaboration-platform-brand, .collaboration-management) {
   margin-inline: 8px;
 }
 
@@ -2408,11 +2409,8 @@ button.plugin-market-card-menu:active {
   display: none;
 }
 
-/* Continue the two pane surfaces through the native window controls. */
-.workspace-split-header .workspace-rail-expanded {
-  box-shadow: 1px 0 rgb(var(--color-text-primary) / 12%);
-}
-
+/* Paint both divider segments from the content pane into the rail. */
+.workspace-split-header > .workspace-rail-expanded + *,
 .workspace-split-header
   ~ [data-testid='app-route-host']
   :is(.desktop-workbench-frame, .web-workbench-main) {

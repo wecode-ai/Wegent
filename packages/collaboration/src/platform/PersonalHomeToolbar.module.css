@@ -36,6 +36,23 @@
   padding-block-start: 0;
 }
 
+.header.docked {
+  container: personal-home / inline-size;
+  flex: 1 1 0;
+  flex-wrap: nowrap;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 0 0.75rem;
+  border-bottom: 0;
+}
+
+.header.docked > :last-child {
+  flex: none;
+  flex-wrap: nowrap;
+  -webkit-app-region: no-drag;
+}
+
 /* The list owns scrolling on desktop. Keep both rows in flow so that pinning
    never moves the virtual list's measured origin. */
 @media (min-width: 1024px) {
@@ -128,7 +145,7 @@
       display: none;
     }
 
-    .region .filters {
+    .header ~ .list .filters {
       margin-inline-end: max(0px, var(--actions-width) - var(--content-start));
     }
   }

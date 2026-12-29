@@ -4,13 +4,14 @@ import { DesktopViewNavigation } from '@/components/layout/DesktopViewNavigation
 import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimitives'
 import { Plus } from 'lucide-react'
 import { CollaborationSidebarControlContext } from '@wegent/collaboration'
+import { ScrollAreaContent, ScrollAreaViewport } from '@wegent/collaboration/controls/ScrollArea'
 import { DesktopWorkbenchSplitLayout } from '@/components/layout/DesktopWorkbenchSplitLayout'
+import { SidebarScrollArea } from '@/components/layout/WorkbenchScrollbar'
 import {
   collapseDesktopSidebar,
   expandDesktopSidebar,
   useDesktopSidebarCollapsed,
 } from '@/components/layout/useDesktopSidebarCollapsed'
-import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 
@@ -24,7 +25,7 @@ export function DesktopCollaborationHeader({
   createIssueLabel: string
 }) {
   return (
-    <div className="collaboration-workbench-header">
+    <div className="collaboration-workbench-header px-1">
       <DesktopViewNavigation
         view="board"
         headerActions={actions}
@@ -43,19 +44,42 @@ export function DesktopCollaborationHeader({
   )
 }
 
+export function DesktopCollaborationList({
+  primary,
+  children,
+}: {
+  primary: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <SidebarScrollArea testIdPrefix="collaboration-projects">
+      <ScrollAreaViewport
+        className="sidebar-worklists-viewport overscroll-contain"
+        data-testid="collaboration-projects-scroll"
+      >
+        <ScrollAreaContent className="px-2">
+          {primary}
+          {children}
+        </ScrollAreaContent>
+      </ScrollAreaViewport>
+    </SidebarScrollArea>
+  )
+}
+
 export function DesktopCollaborationShell({
   sidebar,
   main,
   active,
   unified,
+  wide,
 }: {
   sidebar: ReactNode
   main: ReactNode
   active: boolean
   unified: boolean
+  wide: boolean
 }) {
   const { editor, creatingInPane } = useIndependentIssues() ?? {}
-  const wide = useIsDesktop()
   const { t } = useTranslation('common')
   const { sidebarCollapsed } = useDesktopSidebarCollapsed()
   const collapsed = wide && sidebarCollapsed
@@ -79,6 +103,7 @@ export function DesktopCollaborationShell({
         resizeTestId="collaboration-sidebar-resize-handle"
         expandTestId="collaboration-expand-sidebar"
         showCollapsedControls={false}
+        unified={unified}
       >
         {sidebar}
         <>

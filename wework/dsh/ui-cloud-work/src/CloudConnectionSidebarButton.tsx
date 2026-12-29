@@ -2,19 +2,17 @@ import type { WeworkDshSidebarNavigationModuleProps } from '@/features/dsh-runti
 import { CloudConnectionDialog } from '@/features/cloud-connection/CloudConnectionDialog'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useTranslation } from '@/hooks/useTranslation'
-import { canUseForProjectCreation, isCloudDevice, isRemoteDevice } from '@/lib/device-capabilities'
 import { cn } from '@/lib/utils'
-import type { DeviceInfo } from '@/types/api'
 import type { CloudWorkCheckStatus, CloudWorkStatus } from '@/types/workbench'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { AlertCircle, Cloud, Loader2, Settings } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
 import { controlPopup } from '@wegent/collaboration/controls/recipes'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 
 interface CloudConnectionSidebarButtonProps {
-  devices: DeviceInfo[]
+  deviceSummary: WeworkDshSidebarNavigationModuleProps['deviceSummary']
   cloudWorkStatus?: CloudWorkStatus
   selected?: boolean
   onOpenDialog: WeworkDshSidebarNavigationModuleProps['onOpenDialog']
@@ -22,6 +20,7 @@ interface CloudConnectionSidebarButtonProps {
   onOpenSettings: () => void
   onSelectCloudDevice: (deviceId: string) => void
   onAddDevice: () => void
+  onLeave?: () => void
 }
 
 function hostLabel(value?: string | null): string {
@@ -34,7 +33,7 @@ function hostLabel(value?: string | null): string {
 }
 
 export function CloudConnectionSidebarButton({
-  devices,
+  deviceSummary,
   cloudWorkStatus,
   selected = false,
   onOpenDialog,
@@ -42,28 +41,14 @@ export function CloudConnectionSidebarButton({
   onOpenSettings,
   onSelectCloudDevice,
   onAddDevice,
+  onLeave,
 }: CloudConnectionSidebarButtonProps) {
   const { t } = useTranslation('common')
   const cloud = useOptionalCloudConnection()
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [anchor, setAnchor] = useState<HTMLDivElement | null>(null)
   const theme = useCollaborationPortalTheme()
-  const cloudWorkDevices = useMemo(
-    () => devices.filter(device => isCloudDevice(device) || isRemoteDevice(device)),
-    [devices]
-  )
-  const onlineCloudDeviceCount = useMemo(
-    () => cloudWorkDevices.filter(device => device.status === 'online').length,
-    [cloudWorkDevices]
-  )
-  const preferredCloudDevice = useMemo(() => {
-    return cloudWorkDevices.filter(canUseForProjectCreation).sort((left, right) => {
-      const leftBusy = left.status === 'busy' ? 1 : 0
-      const rightBusy = right.status === 'busy' ? 1 : 0
-      if (leftBusy !== rightBusy) return leftBusy - rightBusy
-      return (left.name || left.device_id).localeCompare(right.name || right.device_id)
-    })[0]
-  }, [cloudWorkDevices])
+  const { onlineCloudDeviceCount, preferredCloudDeviceId } = deviceSummary
   const connected = cloud.isConnected
   const needsAttention = cloud.status === 'expired' || cloud.status === 'error'
   const cloudWorkUnavailable =
@@ -136,57 +121,27 @@ export function CloudConnectionSidebarButton({
       <div
         ref={setAnchor}
         className={cn(
-          'sidebar-row group/cloud relative flex items-center rounded-[10px] hover:bg-[rgb(var(--color-sidebar-hover))]',
+          'group/cloud relative flex items-center rounded-[10px] hover:bg-[rgb(var(--color-sidebar-hover))]',
           selected && 'bg-[rgb(var(--color-sidebar-active))]'
         )}
       >
-        <div className="flex h-full w-8 shrink-0 items-center justify-center">
-          {cloudWorkSyncing ? (
-            <Loader2 className="h-4 w-4 animate-spin text-primary" />
-          ) : hasErrorDetail ? (
-            <PopoverTrigger
-              render={
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="sidebar-cloud-error-button"
-                  onClick={event => event.stopPropagation()}
-                  aria-label={t('workbench.cloud_work_error_details', '查看错误详情')}
-                  aria-expanded={detailsOpen}
-                  aria-controls={detailsOpen ? 'sidebar-cloud-error-popover' : undefined}
-                  className="flex h-6 w-6 items-center justify-center rounded-md text-red-500 hover:bg-red-500/10"
-                />
-              }
-            >
-              <AlertCircle className="h-4 w-4" />
-            </PopoverTrigger>
-          ) : (
-            <Cloud
-              className={cn(
-                'h-4 w-4',
-                connected && !cloudWorkEmpty
-                  ? 'text-primary'
-                  : 'text-[rgb(var(--color-sidebar-text-primary))]'
-              )}
-            />
-          )}
-        </div>
         <ControlButton
           variant="unstyled"
           type="button"
           data-testid="sidebar-cloud-connection-button"
           onClick={() => {
+            if (connected && errorDetail) {
+              setDetailsOpen(true)
+              return
+            }
+            onLeave?.()
             if (connected) {
               if (cloudWorkAvailable) {
                 onOpenCloudWork()
                 return
               }
-              if (errorDetail) {
-                setDetailsOpen(true)
-                return
-              }
-              if (preferredCloudDevice) {
-                onSelectCloudDevice(preferredCloudDevice.device_id)
+              if (preferredCloudDeviceId) {
+                onSelectCloudDevice(preferredCloudDeviceId)
               } else {
                 onAddDevice()
               }
@@ -204,10 +159,20 @@ export function CloudConnectionSidebarButton({
           }}
           tooltip={statusTitle}
           className={cn(
-            'flex h-full min-w-0 flex-1 items-center gap-2 rounded-[10px] py-0 pl-0 pr-2 text-left text-base leading-5 text-[rgb(var(--color-sidebar-text-primary))]',
+            'sidebar-row workbench-icon-label w-full rounded-[10px] px-2 text-left text-base leading-5 max-md:h-11 text-[rgb(var(--color-sidebar-text-primary))]',
             (needsAttention || cloudWorkUnavailable) && 'text-red-500'
           )}
         >
+          {hasErrorDetail ? (
+            <span className="size-4 shrink-0" aria-hidden />
+          ) : cloudWorkSyncing ? (
+            <Loader2 aria-hidden className="size-4 shrink-0 animate-spin text-primary" />
+          ) : (
+            <Cloud
+              aria-hidden
+              className={cn('size-4 shrink-0', connected && !cloudWorkEmpty && 'text-primary')}
+            />
+          )}
           <span className="min-w-0 flex-1 truncate">{label}</span>
           {connected && statusLabel && (
             <span
@@ -225,6 +190,24 @@ export function CloudConnectionSidebarButton({
             </span>
           )}
         </ControlButton>
+        {hasErrorDetail && (
+          <PopoverTrigger
+            render={
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid="sidebar-cloud-error-button"
+                onClick={event => event.stopPropagation()}
+                aria-label={t('workbench.cloud_work_error_details', '查看错误详情')}
+                aria-expanded={detailsOpen}
+                aria-controls={detailsOpen ? 'sidebar-cloud-error-popover' : undefined}
+                className="absolute left-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-red-500 hover:bg-red-500/10"
+              />
+            }
+          >
+            <AlertCircle className="h-4 w-4" />
+          </PopoverTrigger>
+        )}
         {connected && (
           <ControlButton
             variant="unstyled"
@@ -232,6 +215,7 @@ export function CloudConnectionSidebarButton({
             data-testid="sidebar-cloud-management-button"
             onClick={event => {
               event.stopPropagation()
+              onLeave?.()
               onOpenSettings()
             }}
             aria-label={t('workbench.cloud_connection_manage', '管理云端连接')}

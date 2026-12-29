@@ -1,3 +1,4 @@
+import { homeAction, homeTabs, standInTab } from './collaboration-sidebar-navigation.mjs'
 import assert from 'node:assert/strict'
 import { until } from './plugin-regression-fixture.mjs'
 import { verifyComposerLayout } from './issue-comment-workflow.mjs'
@@ -272,7 +273,7 @@ async function verifyOwnerKeyboardFocus(control, home) {
 }
 
 async function verifyAssistantSetupTouchTarget(control, home) {
-  await control.command('click', `${home} [data-testid="personal-home-tab-stand-in"]`)
+  await control.command('click', standInTab)
   const toggle = `${home} [data-testid="personal-home-assistant-view-toggle"]`
   await control.command('scrollIntoViewAsUser', toggle)
   await control.command('click', toggle)
@@ -337,7 +338,7 @@ async function verifyProjectDialogKeyboard(control, home, timeoutMs) {
     `${home} [data-testid="personal-home-scope-participating"]`,
     { value: 'aria-pressed' }
   )
-  await control.command('click', `${home} [data-testid="personal-home-tab-stand-in"]`)
+  await control.command('click', standInTab)
   const assistant = `${home} [data-testid="right-workspace-chat-composer-shell"]`
   await control.command('waitFor', assistant, { visible: true })
   const before = JSON.parse(await control.command('getElementMetrics', assistant))
@@ -553,7 +554,7 @@ export async function verifyCollaborationHomeUsability(
 ) {
   const [initial] = JSON.parse(await control.command('getElementMetrics', home))
   const draft = await control.command('getValue', input)
-  const sidebarToggle = `${home} [data-testid="personal-home-toggle-sidebar"]`
+  const sidebarToggle = homeAction('toggle-sidebar')
   try {
     await resizeHome(control, home, 1440, 900, timeoutMs)
     await control.command('click', sidebarToggle)
@@ -604,11 +605,11 @@ export async function verifyCollaborationHomeUsability(
       `${form} [data-testid="send-message-button"]`,
       `${form} [data-testid="task-comment-form-send-actions"]`
     )
-    await control.command('click', `${home} [data-testid="personal-home-tab-stand-in"]`)
+    await control.command('click', standInTab)
     await resizeHome(control, home, 768, 900, timeoutMs)
     await control.command('click', `${home} [data-testid="personal-home-issue-${issueId}"]`)
     await waitForNarrowIssue(control, home, timeoutMs)
-    const selectedTab = `${home} [data-testid="personal-home-tabs"] [role="tab"][aria-selected="true"]`
+    const selectedTab = `${homeTabs} [role="tab"][aria-selected="true"]`
     const detailTab = await control.command('getAttribute', selectedTab, { value: 'data-testid' })
     await control.command('nativePress', selectedTab, { key: 'ArrowLeft' })
     assert.equal(

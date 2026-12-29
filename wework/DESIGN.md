@@ -391,13 +391,13 @@ Use the `4px` grid for spacing in the main desktop sidebar. Measure in CSS
 pixels from the rail edge. Row height includes the entire hit area and is
 independent of the text line height.
 
-| Element                                                             | Layout                                                                                            |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Single-line destinations, pinned items, projects, devices and tasks | `32px` row, no sibling gap. Include cloud status, local sessions and delegated tasks.             |
-| Section heading                                                     | `24px` before the section, `24px` heading, `8px` to the first row. Center actions on the heading. |
-| Device group                                                        | `8px` between groups, no extra space after the device row.                                        |
-| Leading edge                                                        | `4px` outer gutter plus `8px` row padding. Align plain pinned titles and headings at `12px`.      |
-| Icon and label                                                      | `16px` icon box plus `8px` gap. Align icon labels and project task titles at `36px`.              |
+| Element                                                             | Layout                                                                                                                               |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Single-line destinations, pinned items, projects, devices and tasks | `32px` row, no sibling gap. Include cloud status, local sessions and delegated tasks.                                                |
+| Section heading                                                     | `8px` above the first task or assistant group, `24px` between groups. Center actions on the `24px` heading and leave `8px` below it. |
+| Device group                                                        | `8px` between groups, no extra space after the device row.                                                                           |
+| Leading edge                                                        | `4px` outer gutter plus `8px` row padding. Align plain pinned titles and headings at `12px`.                                         |
+| Icon and label                                                      | `16px` icon box plus `8px` gap. Align icon labels and project task titles at `36px`.                                                 |
 
 Use `sidebar-row` and `sidebar-section-heading` from the shared stylesheet.
 Keep margins off sortable items and list wrappers. Check that adjacent row
@@ -416,9 +416,14 @@ the launcher label before shrinking its hit target. Use secondary text for
 resting toolbar icons. Preserve hover, selection and focus feedback.
 
 Keep the current view's primary action above the horizontal view switcher.
-In a wide window, center the primary action in a 36px row. Leave 12px
-between its icon and semibold label and 8px between the trailing controls.
-Use a plain clock for scheduled work.
+Center the native window buttons and toolbar icons within the same header.
+In a wide window, place the 36px primary action row directly below the 48px
+header. Leave 6px before the 32px view switcher so their centers are 40px
+apart. Leave 12px between the action icon and its semibold label and 8px
+between the trailing controls.
+Use a plain clock for scheduled work. Keep pinned tools in More tools too.
+Group the device count, upright puzzle and settings controls beside the account.
+Align the work and side panel headers with their respective pane boundaries.
 Use the neutral list selection treatment for the current view. Associate a
 single pending preview directly with the pending entry and omit it when the
 list is empty or already in view. Keep the preview actionable by keyboard.
