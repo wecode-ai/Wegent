@@ -592,14 +592,14 @@ export async function createDesktopScenario({
           visible: true,
         }
       )
-      await control.commandForWindow(
-        isolatedWindowLabel,
-        'waitFor',
-        '[data-testid="plugin-development-browser-navigation"]',
-        {
-          visible: true,
-        }
-      )
+      const browserNavigation = '[data-testid="plugin-development-browser-navigation"]'
+      const moreTools = '[data-testid="sidebar-more-tools"]'
+      // Compact sidebars mount plugin navigation only while the tools menu is open.
+      await childControl.command('waitFor', `${browserNavigation}, ${moreTools}`, { visible: true })
+      if (Number(await childControl.command('getElementCount', moreTools, { visible: true })) > 0) {
+        await childControl.command('clickWhenEnabled', moreTools, { visible: true })
+      }
+      await childControl.command('waitFor', browserNavigation, { visible: true })
       const dshSlots = JSON.parse(
         await control.commandForWindow(
           isolatedWindowLabel,
@@ -617,12 +617,7 @@ export async function createDesktopScenario({
         'The reloaded Wework shell did not expose the plugin workspace sidebar contribution'
       )
       const routeBeforeSidebarOpen = await control.commandForWindow(isolatedWindowLabel, 'getRoute')
-      await control.commandForWindow(
-        isolatedWindowLabel,
-        'click',
-        '[data-testid="plugin-development-browser-navigation"]',
-        { visible: true }
-      )
+      await childControl.command('clickWhenEnabled', browserNavigation, { visible: true })
       await control.commandForWindow(
         isolatedWindowLabel,
         'waitFor',
