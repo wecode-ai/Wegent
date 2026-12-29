@@ -6,6 +6,8 @@ import {
   type ProjectChatMessage,
 } from './project-chat'
 
+import { testSocketOptions } from './testSocketOptions'
+
 const socket = {
   emit: vi.fn(),
   on: vi.fn(),
@@ -47,11 +49,7 @@ describe('createProjectChatClient', () => {
   })
 
   it('resyncs a workbench on reconnect and retains shared rooms until the last frame closes', async () => {
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
     onReconnect.mockReturnValue(vi.fn())
     const channel = 'workbench:data:shared'
     socket.emit.mockImplementation((_event, _payload, ack) => ack?.({ ok: true, result: [channel] }))
@@ -76,11 +74,7 @@ describe('createProjectChatClient', () => {
     const callback = vi.fn()
     const stop = vi.fn()
     onReconnect.mockReturnValue(stop)
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
     expect(client.onReconnect!(callback)).toBe(stop)
     expect(onReconnect).toHaveBeenCalledWith(callback)
   })
@@ -143,11 +137,7 @@ describe('createProjectChatClient', () => {
         result: { messages: [message], latestSequence: 7, currentUserId: '1' },
       })
     })
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
 
     const subscription = await client.subscribe(
       'project-1',
@@ -194,11 +184,7 @@ describe('createProjectChatClient', () => {
         })
       })
       const onMessage = vi.fn()
-      const client = createProjectChatClient({
-        socketBaseUrl: 'https://cloud.example.com',
-        socketPath: '/socket.io',
-        getToken: () => 'token',
-      })
+      const client = createProjectChatClient(testSocketOptions())
       await client.subscribe('project-1', undefined, 0, onMessage)
       const receive = socket.on.mock.calls.find(
         ([event]) => event === 'wework:project_chat:message:created',
@@ -255,11 +241,7 @@ describe('createProjectChatClient', () => {
       })
       const onMessage = vi.fn()
       const onChunk = vi.fn()
-      const client = createProjectChatClient({
-        socketBaseUrl: 'https://cloud.example.com',
-        socketPath: '/socket.io',
-        getToken: () => 'token',
-      })
+      const client = createProjectChatClient(testSocketOptions())
       await client.subscribe('project-1', undefined, 0, onMessage, onChunk)
       const receive = socket.on.mock.calls.find(
         ([name]) =>
@@ -313,11 +295,7 @@ describe('createProjectChatClient', () => {
           result: { messages: [], latestSequence: 0, currentUserId: '1' },
         })
     })
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
     const onMessage = vi.fn()
     await client.subscribe('project-1', undefined, 0, onMessage, vi.fn())
     const created = socket.on.mock.calls.find(
@@ -379,11 +357,7 @@ describe('createProjectChatClient', () => {
             },
           })
       })
-      const client = createProjectChatClient({
-        socketBaseUrl: 'https://cloud.example.com',
-        socketPath: '/socket.io',
-        getToken: () => 'token',
-      })
+      const client = createProjectChatClient(testSocketOptions())
       const onMessage = vi.fn()
       const subscription = await client.subscribe(
         'project-1',
@@ -443,11 +417,7 @@ describe('createProjectChatClient', () => {
       })
       ack({ ok: true, result: message })
     })
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
 
     await expect(
       client.send({
@@ -460,11 +430,7 @@ describe('createProjectChatClient', () => {
   })
 
   it('rejects assistant provenance on the unverified room transport', async () => {
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
 
     await expect(
       client.send({
@@ -481,11 +447,7 @@ describe('createProjectChatClient', () => {
   })
 
   it('routes transcript invalidations only to observers of the same project and issue', async () => {
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
     const scope = { projectId: 'project-1', itemId: 'issue-1' }
     const onChange = vi.fn()
     const stop = await client.subscribeRuntimeTranscriptChanges!(scope, onChange)
@@ -505,11 +467,7 @@ describe('createProjectChatClient', () => {
   it('subscribes to loop-item invalidation events on the authenticated user socket', async () => {
     const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined)
     const onChange = vi.fn()
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
 
     const unsubscribe = await client.subscribeLoopItemChanges!(onChange)
 
@@ -552,11 +510,7 @@ describe('createProjectChatClient', () => {
       }),
     )
     const onChange = vi.fn()
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
     const event: LoopItemChangedEvent = {
       projectId: 'project-1',
       itemId: 'issue-1',
@@ -583,11 +537,7 @@ describe('createProjectChatClient', () => {
     })
     const connectionError = new Error('Connection failed')
     ensureConnected.mockRejectedValueOnce(connectionError)
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
 
     await expect(client.subscribeLoopItemChanges!(vi.fn())).rejects.toBe(
       connectionError,
@@ -649,11 +599,7 @@ describe('createProjectChatClient', () => {
         })
       })
     const onMessage = vi.fn()
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
     await client.subscribe('project-1', undefined, 0, onMessage)
     const connectHandler = socket.on.mock.calls.find(([event]) => event === 'connect')![1]
     connectHandler()
@@ -735,11 +681,7 @@ describe('createProjectChatClient', () => {
       const onChunk = vi.fn()
       const onVerifiedMessage = vi.fn()
       let settled = false
-      const client = createProjectChatClient({
-        socketBaseUrl: 'https://cloud.example.com',
-        socketPath: '/socket.io',
-        getToken: () => 'token',
-      })
+      const client = createProjectChatClient(testSocketOptions())
       const subscription = client.subscribe('project-1', 'issue-1', 0, onMessage, onChunk, {
         onVerifiedMessage,
         ...(waitForSource ? { waitForSourceRootId: live.messageId } : {}),
@@ -799,11 +741,7 @@ describe('createProjectChatClient', () => {
         ok: true,
         result: { messages: [row], latestSequence: 7, currentUserId: '1' },
       })
-      const client = createProjectChatClient({
-        socketBaseUrl: 'https://cloud.example.com',
-        socketPath: '/socket.io',
-        getToken: () => 'token',
-      })
+      const client = createProjectChatClient(testSocketOptions())
       let settled = false
       const subscription = client.subscribe('project-1', 'issue-1', 0, vi.fn(), undefined, {
         waitForSourceRootId: live.messageId,
@@ -869,11 +807,7 @@ describe('createProjectChatClient', () => {
       ok: true,
       result: { messages: [row], latestSequence: 7, currentUserId: '1' },
     })
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
     const subscription = client.subscribe('project-1', 'issue-1', 0, vi.fn(), undefined, {
       waitForSourceRootId: live.messageId,
     })
@@ -904,11 +838,7 @@ describe('createProjectChatClient', () => {
         content: '',
         updatedAt: '2026-08-04T00:00:00Z',
       }
-      const client = createProjectChatClient({
-        socketBaseUrl: 'https://cloud.example.com',
-        socketPath: '/socket.io',
-        getToken: () => 'token',
-      })
+      const client = createProjectChatClient(testSocketOptions())
       const result = client
         .subscribe('project-1', 'issue-1', 0, vi.fn(), undefined, {
           waitForSourceRootId: live.messageId,
@@ -984,11 +914,7 @@ describe('createProjectChatClient', () => {
           ack(error ? { ok: false, error } : reply(verified)),
         )
       const onMessage = vi.fn()
-      const client = createProjectChatClient({
-        socketBaseUrl: 'https://cloud.example.com',
-        socketPath: '/socket.io',
-        getToken: () => 'token',
-      })
+      const client = createProjectChatClient(testSocketOptions())
       const subscription = client.subscribe('project-1', 'issue-1', 0, onMessage)
       await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(1))
       const receive = socket.on.mock.calls.find(
@@ -1038,11 +964,7 @@ describe('createProjectChatClient', () => {
       ok: true,
       result: { messages: [row], latestSequence: 7, currentUserId: '1' },
     })
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
     const onMessage = vi.fn()
     const subscription = client.subscribe('project-1', 'issue-1', 0, onMessage)
     await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(1))
@@ -1090,11 +1012,7 @@ describe('createProjectChatClient', () => {
       ok: true,
       result: { messages: [row], latestSequence: 7, currentUserId: '1' },
     })
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
     const onMessage = vi.fn()
     const subscription = client.subscribe('project-1', 'issue-1', 0, onMessage)
     await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(1))
@@ -1147,11 +1065,7 @@ describe('createProjectChatClient', () => {
     })
     socket.emit.mockImplementationOnce((_event, _payload, ack) => ack(response([])))
     const onMessage = vi.fn()
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
     await client.subscribe('project-1', 'issue-1', 0, onMessage)
     const receive = socket.on.mock.calls.find(
       ([event]) => event === 'wework:project_chat:message:created',
@@ -1188,11 +1102,7 @@ describe('createProjectChatClient', () => {
         })
       }
     })
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
 
     const first = await client.subscribe('project-1', 'task-1', 0, vi.fn())
     const second = await client.subscribe('project-1', 'task-1', 0, vi.fn())
@@ -1224,11 +1134,7 @@ describe('createProjectChatClient', () => {
       })
       ack({ ok: true, result: message })
     })
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
 
     await expect(
       client.startAgentResponse({
@@ -1253,11 +1159,7 @@ describe('createProjectChatClient', () => {
       })
       ack({ ok: true, result: [{ ...message, agentId: '12' }] })
     })
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createProjectChatClient(testSocketOptions())
 
     await expect(
       client.continueWegentTask!({
@@ -1282,11 +1184,7 @@ it('requests comment execution using only the saved project comment identity', a
     })
     ack({ ok: true, result: [message] })
   })
-  const client = createProjectChatClient({
-    socketBaseUrl: 'https://cloud.example.com',
-    socketPath: '/socket.io',
-    getToken: () => 'token',
-  })
+  const client = createProjectChatClient(testSocketOptions())
   await expect(
     client.executeTaskComment!({
       projectId: 'p',
