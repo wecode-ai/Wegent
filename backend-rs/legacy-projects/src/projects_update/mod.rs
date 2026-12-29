@@ -40,7 +40,7 @@ use chrono::NaiveDateTime;
 use serde_json::Value;
 
 use crate::ProjectsState;
-use crate::flexible_auth::FlexibleUser;
+use crate::flexible_auth::SessionOrApiKeyUser;
 use crate::http_compat::FastApiError;
 
 use super::{
@@ -58,7 +58,7 @@ use request::{Field, ProjectUpdateRequest};
 #[brz_http_server::put("/api/projects/:project_id")]
 pub(super) async fn update_project(
     #[inject(state)] state: &Arc<ProjectsState>,
-    #[auth] current_user: FlexibleUser,
+    #[auth] current_user: SessionOrApiKeyUser,
     project_id: i64,
     client_origin: Option<String>,
     body: Value,
@@ -161,7 +161,7 @@ fn update_columns(project: &ProjectRow, update: &ProjectUpdateRequest) -> Vec<Up
 /// columns, refresh, commit, count, and render `ProjectResponse`.
 async fn update_project_inner(
     state: &Arc<ProjectsState>,
-    user: &FlexibleUser,
+    user: &SessionOrApiKeyUser,
     project_id: i64,
     client_origin: &str,
     update: &ProjectUpdateRequest,

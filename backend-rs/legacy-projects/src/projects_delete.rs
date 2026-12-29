@@ -9,7 +9,7 @@ use super::{
     ProjectsState, active_project_sql, delete_project_error, parse_client_origin,
     parse_include_flag,
 };
-use crate::flexible_auth::FlexibleUser;
+use crate::flexible_auth::SessionOrApiKeyUser;
 use crate::http_compat::FastApiError;
 use brz_http_server::{Response, StatusCode};
 use brz_mysql::{MysqlRow, MysqlTransaction};
@@ -27,7 +27,7 @@ pub(super) mod preview;
 #[brz_http_server::delete("/api/projects/:project_id")]
 pub(super) async fn delete_project(
     #[inject(state)] state: &Arc<ProjectsState>,
-    #[auth] user: FlexibleUser,
+    #[auth] user: SessionOrApiKeyUser,
     project_id: i64,
     client_origin: Option<String>,
     require_empty: Option<String>,

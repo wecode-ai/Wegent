@@ -328,7 +328,7 @@ pub(crate) enum ProjectTasksResponse {
 #[brz_http_server::get("/api/projects/:project_id/tasks")]
 pub(crate) async fn list_project_tasks(
     #[inject(state)] state: &Arc<ProjectsState>,
-    #[auth] current_user: crate::flexible_auth::FlexibleUser,
+    #[auth] current_user: crate::flexible_auth::SessionOrApiKeyUser,
     project_id: i64,
     page: Option<String>,
     limit: Option<String>,
@@ -384,7 +384,7 @@ pub(super) fn task_list_error(error: brz_mysql::MysqlError) -> FastApiError {
 /// Handler body for `GET /api/projects/{project_id}/tasks`.
 async fn list_project_tasks_inner(
     state: &Arc<ProjectsState>,
-    user: &crate::flexible_auth::FlexibleUser,
+    user: &crate::flexible_auth::SessionOrApiKeyUser,
     project_id: i64,
     params: &ListProjectTasksParams,
 ) -> Result<ProjectTaskListResponse, FastApiError> {

@@ -6,10 +6,12 @@
 //! endpoints. A personal API key in `X-API-Key` (or `Authorization: Bearer
 //! wg-...`) authenticates through the same `AppAuthenticator` as a JWT
 //! session and resolves the same `users` row, so the ownership checks are
-//! unchanged. The flexible credential chain (labeled `api_keys` select,
-//! owner read, `last_used_at` bookkeeping, post-commit owner refresh) runs
-//! against the in-memory MySQL fixture; the project statements reuse the
-//! recorded shapes.
+//! unchanged. Unlike the task and cloud-project endpoints' flexible
+//! dependency, these routes never accept a task token: an execution-scope
+//! credential must not act as its owner. The credential chain (labeled
+//! `api_keys` select, owner read, `last_used_at` bookkeeping, post-commit
+//! owner refresh) runs against the in-memory MySQL fixture; the project
+//! statements reuse the recorded shapes.
 
 use super::*;
 use crate::auth::AppAuthenticator;
@@ -311,4 +313,64 @@ async fn get_project_still_accepts_a_jwt_session() {
     )
     .await;
     assert_eq!(status, 200);
+}
+
+/// The Bearer scheme parses case-insensitively, like the source
+/// `oauth2_scheme` that these routes used before the dual-auth switch.
+#[tokio::test]
+async fn get_project_accepts_an_uppercase_bearer_scheme() {
+    let db = projects_fixture().await;
+    let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256);
+    let key = jsonwebtoken::EncodingKey::from_secret(b"test-key");
+    let token = jsonwebtoken::encode(&header, &serde_json::json!({"sub": "reader"}), &key).unwrap();
+    let (status, _body) = request(
+        &db,
+        &format!("Authorization: BEARER {token}\r\n"),
+        "/api/projects/8",
+    )
+    .await;
+    assert_eq!(status, 200);
+}
+
+/// A task token (execution-scope credential, e.g. `project_group_execution`)
+/// must not authenticate project management routes: without this rejection a
+/// valid task token would be degraded to its owner's credential and could
+/// delete the owner's personal projects. The bearer branch stops at the
+/// session-JWT decode; it never falls back to `verify_task_token`.
+#[tokio::test]
+async fn a_task_token_is_rejected_on_project_management_routes() {
+    let db = projects_fixture().await;
+    // The recorded `type=task_token` claim shape (`identity`'s task-token
+    // tests), targeting the fixture's owner so a fallback bug would find the
+    // user row and succeed.
+    let task_token = {
+        let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256);
+        let key = jsonwebtoken::EncodingKey::from_secret(b"test-key");
+        jsonwebtoken::encode(
+            &header,
+            &serde_json::json!({
+                "task_id": 1606,
+                "subtask_id": 9001,
+                "user_id": 4,
+                "user_name": "reader",
+                "exp": 1893456000,
+                "type": "task_token",
+                "project_group_execution": true,
+            }),
+            &key,
+        )
+        .unwrap()
+    };
+    for path in ["/api/projects", "/api/projects/8"] {
+        let (status, body) = request(
+            &db,
+            &format!("Authorization: Bearer {task_token}\r\n"),
+            path,
+        )
+        .await;
+        assert_eq!(status, 401, "{path}: {body}");
+        assert_eq!(body["detail"], "Could not validate credentials");
+    }
+    // No project statement ran for the rejected credential.
+    assert!(!db.queries().iter().any(|sql| sql.contains("FROM projects")));
 }

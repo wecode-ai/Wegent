@@ -48,6 +48,66 @@ impl std::ops::Deref for FlexibleUser {
     }
 }
 
+/// Authenticated principal for the flexible credential chain *without* the
+/// task-token fallback: a personal API key (`X-API-Key` or
+/// `Authorization: Bearer wg-...`) or a user-session JWT.
+///
+/// Project management endpoints previously authenticated with the
+/// session-only dependency, which rejects task tokens (execution-scope
+/// credentials such as `project_group_execution`). Unlike [`FlexibleUser`],
+/// whose chain ends in a `verify_task_token` fallback, this principal never
+/// accepts one: a task token presented as a Bearer credential is an invalid
+/// credential, not a degraded owner credential.
+pub struct SessionOrApiKeyUser(pub UserRow);
+
+impl std::ops::Deref for SessionOrApiKeyUser {
+    type Target = UserRow;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// `get_current_user_jwt_apikey` (no task-token fallback): the same priority
+/// order as [`get_current_user`] minus the task-token step, and with the
+/// source's case-insensitive Bearer scheme parsing.
+async fn session_or_api_key_user<M>(
+    config: &AuthConfig,
+    mysql: &M,
+    x_api_key: Option<&str>,
+    authorization: Option<&str>,
+) -> Result<UserRow, AuthError>
+where
+    M: brz_mysql::Mysql,
+{
+    let header_api_key = x_api_key.map(str::trim).filter(|value| !value.is_empty());
+    // Priority 1: X-API-Key header.
+    if let Some(api_key) = header_api_key.filter(|key| is_api_key(key)) {
+        return verify_api_key(mysql, api_key)
+            .await
+            .map_err(AuthError::dependency)?
+            .ok_or_else(AuthError::invalid_api_key);
+    }
+    // Priority 2: Authorization Bearer header, parsed case-insensitively
+    // like the source `oauth2_scheme`.
+    let token = crate::auth::extract_authorization_token(authorization);
+    if header_api_key.is_none() && !token.is_empty() {
+        if is_api_key(&token) {
+            return verify_api_key(mysql, &token)
+                .await
+                .map_err(AuthError::dependency)?
+                .ok_or_else(AuthError::invalid_api_key);
+        }
+        // A user-session JWT only; the task-token fallback is deliberately
+        // absent.
+        return verify_jwt_token_with_db(config, mysql, &token)
+            .await
+            .map_err(AuthError::dependency)?
+            .ok_or_else(AuthError::invalid_credentials);
+    }
+    Err(AuthError::missing_credentials())
+}
+
 /// Flexible credential whose user-session row the handler resolves on its own
 /// request transaction.
 ///
@@ -193,6 +253,45 @@ impl brz_http_server::Authenticator<FlexibleUser> for crate::auth::AppAuthentica
     }
 
     fn api_log_id<'a>(&'a self, principal: &'a FlexibleUser) -> Option<&'a dyn std::fmt::Display> {
+        Some(&principal.0.user_name)
+    }
+
+    fn reject(
+        &self,
+        _request: brz_http_server::AuthRequest<'_>,
+        failure: brz_http_server::AuthFailure,
+        arena: &brz_http_server::EphemeralBytesArena,
+    ) -> brz_http_server::Response {
+        flexible_rejection(failure, arena)
+    }
+}
+
+impl brz_http_server::Authenticator<SessionOrApiKeyUser> for crate::auth::AppAuthenticator {
+    async fn authenticate<'a>(
+        &'a self,
+        request: brz_http_server::AuthRequest<'a>,
+    ) -> Result<SessionOrApiKeyUser, brz_http_server::AuthFailure> {
+        let authorization = request
+            .header("authorization")
+            .and_then(|value| std::str::from_utf8(value).ok());
+        let x_api_key = request
+            .header("x-api-key")
+            .and_then(|value| std::str::from_utf8(value).ok());
+        session_or_api_key_user(
+            &self.state().auth,
+            &self.state().mysql,
+            x_api_key,
+            authorization,
+        )
+        .await
+        .map(SessionOrApiKeyUser)
+        .map_err(flexible_failure)
+    }
+
+    fn api_log_id<'a>(
+        &'a self,
+        principal: &'a SessionOrApiKeyUser,
+    ) -> Option<&'a dyn std::fmt::Display> {
         Some(&principal.0.user_name)
     }
 

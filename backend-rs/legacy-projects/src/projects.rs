@@ -604,7 +604,7 @@ fn pydantic_datetime(value: NaiveDateTime) -> String {
 #[brz_http_server::get("/api/projects")]
 async fn list_projects(
     #[inject(state)] state: &Arc<ProjectsState>,
-    #[auth] current_user: crate::flexible_auth::FlexibleUser,
+    #[auth] current_user: crate::flexible_auth::SessionOrApiKeyUser,
     include_tasks: Option<String>,
     client_origin: Option<String>,
     include_task_count: Option<String>,
@@ -626,7 +626,7 @@ async fn list_projects(
 /// Handler body for `GET /api/projects`.
 async fn projects_list(
     state: &Arc<ProjectsState>,
-    user: &crate::flexible_auth::FlexibleUser,
+    user: &crate::flexible_auth::SessionOrApiKeyUser,
     params: &ListProjectsParams,
 ) -> Result<ProjectListResponse, FastApiError> {
     let user_id = i64::from(user.id);
@@ -719,7 +719,7 @@ fn project_item(
 #[brz_http_server::get("/api/projects/:project_id")]
 async fn get_project(
     #[inject(state)] state: &Arc<ProjectsState>,
-    #[auth] user: crate::flexible_auth::FlexibleUser,
+    #[auth] user: crate::flexible_auth::SessionOrApiKeyUser,
     project_id: &str,
     client_origin: Option<String>,
 ) -> Result<ProjectItem, FastApiError> {
@@ -823,7 +823,7 @@ fn clear_project_label(task_json: &serde_json::Value) -> serde_json::Value {
 /// the store, then clear its project link and rewrite its CRD JSON.
 async fn remove_project_task(
     state: &Arc<ProjectsState>,
-    user: &crate::flexible_auth::FlexibleUser,
+    user: &crate::flexible_auth::SessionOrApiKeyUser,
     project_id: i64,
     task_id: i64,
     client_origin: &str,
@@ -855,7 +855,7 @@ async fn remove_project_task(
 #[brz_http_server::delete("/api/projects/:project_id/tasks/:task_id")]
 async fn remove_task_from_project(
     #[inject(state)] state: &Arc<ProjectsState>,
-    #[auth] current_user: crate::flexible_auth::FlexibleUser,
+    #[auth] current_user: crate::flexible_auth::SessionOrApiKeyUser,
     project_id: i64,
     task_id: i64,
     client_origin: Option<String>,

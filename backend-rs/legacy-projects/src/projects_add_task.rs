@@ -116,7 +116,7 @@ fn body_int_error(kind: &str, message: &str, input: &serde_json::Value) -> FastA
 #[brz_http_server::post("/api/projects/:project_id/tasks")]
 pub(super) async fn add_task_to_project(
     #[inject(state)] state: &Arc<ProjectsState>,
-    #[auth] current_user: crate::flexible_auth::FlexibleUser,
+    #[auth] current_user: crate::flexible_auth::SessionOrApiKeyUser,
     project_id: i64,
     client_origin: Option<String>,
     body: serde_json::Value,
@@ -131,7 +131,7 @@ pub(super) async fn add_task_to_project(
 /// Handler body for `POST /api/projects/{project_id}/tasks`.
 async fn add_project_task(
     state: &Arc<ProjectsState>,
-    user: &crate::flexible_auth::FlexibleUser,
+    user: &crate::flexible_auth::SessionOrApiKeyUser,
     project_id: i64,
     task_id: i64,
     client_origin: &str,

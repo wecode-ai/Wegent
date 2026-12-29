@@ -3,12 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 use crate::auth::UserRow;
-use crate::flexible_auth::FlexibleUser;
+use crate::flexible_auth::SessionOrApiKeyUser;
 use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
 use crate::task_store::DefaultTaskStore;
 
-fn user() -> FlexibleUser {
-    FlexibleUser(UserRow {
+fn user() -> SessionOrApiKeyUser {
+    SessionOrApiKeyUser(UserRow {
         id: 4,
         user_name: "reader".into(),
         users_password_hash: String::new(),

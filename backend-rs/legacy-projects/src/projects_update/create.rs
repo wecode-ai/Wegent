@@ -5,7 +5,7 @@
 //! Creation shares the project config validator and refreshed response with PUT.
 use super::{Field, ProjectUpdateRequest, dump_config, refresh_project, response};
 use crate::{
-    ProjectsState, flexible_auth::FlexibleUser, http_compat::FastApiError,
+    ProjectsState, flexible_auth::SessionOrApiKeyUser, http_compat::FastApiError,
     json_compat::python_json_value,
 };
 use brz_http_server::{Response, StatusCode};
@@ -107,7 +107,7 @@ impl Create {
 #[brz_http_server::post("/api/projects")]
 async fn create_project(
     #[inject(state)] state: &ProjectsState,
-    #[auth] current_user: FlexibleUser,
+    #[auth] current_user: SessionOrApiKeyUser,
     body: Value,
 ) -> Result<Response, FastApiError> {
     let input = Create::decode(body)?;
