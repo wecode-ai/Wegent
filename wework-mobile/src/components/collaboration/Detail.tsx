@@ -44,7 +44,13 @@ import { getCollaborationIssueActionPermissions } from '../../../../packages/col
 import type { WorkspaceTaskBinding } from '../../../../packages/collaboration/src/ports/SharedWorkspaceApi'
 import type { Issue, IssueTarget } from '@/services/collaboration'
 import { showErrorAlert } from '@/services/errorAlerts'
-import { createAsyncResource, useCollaboration, useResource, type Screen } from './context'
+import {
+  createAsyncResource,
+  useCollaboration,
+  useResource,
+  type Routes,
+  type Screen,
+} from './context'
 import {
   Action,
   Hint,
@@ -79,6 +85,7 @@ export function Detail({ route, navigation }: Screen<'issue'>) {
       )}
       {state.data && state.status !== 'error' && (
         <IssueContent
+          key={target.rootCommentId}
           navigation={navigation}
           target={target}
           issue={state.data}
@@ -97,7 +104,7 @@ function IssueContent({
 }: {
   navigation: Screen<'issue'>['navigation']
   issue: Issue
-  target: IssueTarget
+  target: Routes['issue']
   setIssue: (issue: Issue) => void
 }) {
   const { service, changed, userId, runtime } = useCollaboration()
@@ -159,6 +166,11 @@ function IssueContent({
   const tasks = useRelatedTasks(target, canViewTasks && active)
   const [showUpdates, setShowUpdates] = useState(false)
   const discussion = useDiscussion(target, issue, messages, userId)
+  const focus = useDiscussionFocus(
+    active && !selectingOwner && messages.status === 'ready' ? discussion.focusIndex : -1,
+    canViewTasks ? 1 : 0,
+    top
+  )
   const sections = useMemo(() => {
     const rows: DetailSection[] = []
     if (canViewTasks)
@@ -245,6 +257,7 @@ function IssueContent({
         >
           <SectionList<DetailRow, DetailSection>
             {...scroll}
+            {...(target.rootCommentId && focus.listProps)}
             testID="collab-detail"
             style={styles.page}
             contentContainerStyle={[styles.body, { paddingTop: top }]}
@@ -414,6 +427,11 @@ function IssueContent({
               ) : (
                 <DiscussionRow
                   item={item}
+                  flash={
+                    focus.flash &&
+                    item.kind === 'comment' &&
+                    item.card.root.messageId === target.rootCommentId
+                  }
                   expanded={
                     item.kind === 'comment' && discussion.expanded(item.card.root.messageId)
                   }
@@ -458,6 +476,61 @@ function IssueContent({
       )}
     </>
   )
+}
+
+// One navigation request owns the scroll. Live updates must not pull the reader back.
+function useDiscussionFocus(index: number, sectionIndex: number, top: number) {
+  const ref = useRef<SectionList<DetailRow, DetailSection>>(null)
+  const finished = useRef(false)
+  const measured = useRef(-1)
+  const frame = useRef<number | undefined>(undefined)
+  const [flash, setFlash] = useState(false)
+  const locate = useCallback(() => {
+    if (index < 0 || finished.current || frame.current !== undefined) return
+    // Let the native list commit the cell measurements for this layout.
+    frame.current = requestAnimationFrame(() => {
+      frame.current = undefined
+      if (!ref.current || finished.current) return
+      finished.current = true
+      ref.current.scrollToLocation({
+        sectionIndex,
+        itemIndex: index + 1, // The section header occupies position zero.
+        animated: false,
+        viewOffset: top + 8,
+      })
+      if (finished.current) setFlash(true)
+    })
+  }, [index, sectionIndex, top])
+  useLayoutEffect(() => {
+    locate()
+    return () => {
+      if (frame.current !== undefined) cancelAnimationFrame(frame.current)
+      frame.current = undefined
+    }
+  }, [locate])
+  useEffect(() => {
+    if (!flash) return
+    const timer = setTimeout(() => setFlash(false), 2000)
+    return () => clearTimeout(timer)
+  }, [flash])
+  function onScrollToIndexFailed({
+    highestMeasuredFrameIndex,
+  }: {
+    highestMeasuredFrameIndex: number
+  }) {
+    // SectionList only exposes its measured range for variable-height rows.
+    finished.current = false
+    if (highestMeasuredFrameIndex <= measured.current) return
+    measured.current = highestMeasuredFrameIndex
+    ref.current?.getScrollResponder()?.scrollToEnd({ animated: false })
+  }
+  function onScrollBeginDrag() {
+    finished.current = true
+  }
+  return {
+    flash,
+    listProps: { ref, onContentSizeChange: locate, onScrollToIndexFailed, onScrollBeginDrag },
+  }
 }
 
 const commentInputID = 'collab-comment-input'

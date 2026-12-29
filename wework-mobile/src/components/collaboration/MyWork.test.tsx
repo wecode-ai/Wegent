@@ -73,7 +73,7 @@ it('finds collapsed work, retains collapse state and removes completed assignmen
   function render(query = '', bottomInset = 101) {
     return (
       <WorkspaceContext.Provider
-        value={{ collaboration: true, count: '', select: vi.fn(), setCount }}
+        value={{ active: 'collaboration', pendingCount: '', count: '', select: vi.fn(), setCount }}
       >
         <Context.Provider value={value}>
           <MyWork

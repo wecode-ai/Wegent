@@ -1,9 +1,12 @@
 import { createContext, useContext } from 'react'
 import type { PanResponderInstance } from 'react-native'
 
+export type WorkspaceName = 'home' | 'collaboration' | 'pending'
+
 export const WorkspaceContext = createContext<{
-  collaboration: boolean
-  select: (collaboration: boolean) => void
+  active: WorkspaceName
+  select: (workspace: WorkspaceName) => void
+  pendingCount: string
   count: string
   setCount: (count: string) => void
 } | null>(null)

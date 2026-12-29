@@ -22,8 +22,9 @@ export type CollaborationProps = {
 export type AgentChoice = { id: number; name: string }
 export type Routes = {
   overview: undefined
+  pendingDetail: { id: string; history: boolean }
   project: { project: Project }
-  issue: IssueTarget
+  issue: IssueTarget & { rootCommentId?: string }
   compose: { project?: Project; agent?: AgentChoice } | undefined
 }
 export type Screen<T extends keyof Routes> = NativeStackScreenProps<Routes, T>

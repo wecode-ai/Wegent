@@ -28,6 +28,7 @@ const noListRefresh = () => {}
 const readFailureRecorded = () => {}
 
 interface RuntimeLifecycleEventsOptions {
+  pendingSignals?: import('@/domain/pendingSignals').PendingSignals
   onIdle?: (address: RuntimeTaskAddress) => void
   readEventScope?: (address: RuntimeTaskAddress) => TranscriptEventScope | undefined
   stream: RuntimeStream
@@ -41,6 +42,7 @@ interface RuntimeLifecycleEventsOptions {
 }
 
 export function useRuntimeLifecycleEvents({
+  pendingSignals,
   onIdle,
   readEventScope,
   stream,
@@ -70,6 +72,25 @@ export function useRuntimeLifecycleEvents({
           if (transcriptEventRoute(identity, target, readEventScope?.(target)) !== 'current') return
           turnId = identity?.subtaskId?.trim() || undefined
           if (terminal && lifecycle.isOtherTurn(address, turnId)) return
+        }
+        if (pendingSignals) {
+          if (terminal) pendingSignals.changed(address, 'terminal')
+          else if (running) pendingSignals.changed(address, 'running')
+          else if (event.name === 'runtime.work.changed') pendingSignals.changed(address)
+          else if (
+            event.name === 'response.block.created' ||
+            event.name === 'response.block.updated' ||
+            event.name === 'response.output_item.done'
+          ) {
+            const data = eventResult(event.payload)
+            const item = asRecord(data.block ?? data.item)
+            if (
+              [item?.tool_name, item?.toolName, item?.type, item?.name].includes(
+                'request_user_input'
+              )
+            )
+              pendingSignals.changed(address, 'question')
+          }
         }
         if (event.name === 'runtime.work.changed') {
           const data = event.payload.data as Record<string, unknown> | undefined
@@ -138,6 +159,7 @@ export function useRuntimeLifecycleEvents({
         }
       }, noListRefresh),
     [
+      pendingSignals,
       onIdle,
       readEventScope,
       commitDeviceWork,
