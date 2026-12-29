@@ -1221,3 +1221,26 @@ test.each([
   ])
   expect(state[0].blocks?.[0].status).toBe('pending')
 })
+
+test('preserves a native path through same-thread status snapshots only', () => {
+  const block = {
+    type: 'subagent' as const,
+    id: 'worker',
+    subtaskId: 'turn',
+    agentThreadId: 'thread',
+    agentPath: '/root/parent/worker',
+    status: 'streaming' as const,
+    createdAt: 1
+  }
+  const done = { ...block, agentPath: undefined, status: 'done' as const }
+  const action = { type: 'block_created' as const, subtaskId: 'turn', block }
+  const initial = reduceWorkbenchMessages([], action)
+  const updated = reduceWorkbenchMessages(initial, { ...action, block: done })
+  const expected = { status: 'done', agentPath: block.agentPath }
+  expect(updated[0].blocks?.[0]).toMatchObject(expected)
+  expect(projectWorkbenchSubagentActivity([block, { ...done, id: 'resumed' }])).toMatchObject([expected])
+  expect(nestWorkbenchProcessingBlocks([block, done])).toMatchObject([expected])
+  const other = { ...done, agentThreadId: 'other' }
+  expect(reduceWorkbenchMessages(initial, { ...action, block: other })[0].blocks?.[0])
+    .toMatchObject({ agentPath: undefined })
+})

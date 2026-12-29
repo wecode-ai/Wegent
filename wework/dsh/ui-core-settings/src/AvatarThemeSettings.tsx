@@ -1,11 +1,4 @@
-import {
-  useContext,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ChangeEvent,
-} from 'react'
+import { useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent } from 'react'
 import { createAsyncResource, getIdleResourceSnapshot } from '@wegent/chat-core/async-resource'
 import {
   AgentFace,
@@ -36,7 +29,7 @@ import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { SettingsRow, SettingsSegmentedControl } from '@/components/settings/settings-ui'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
-import { avatarThemeChanges, AvatarThemeStatus } from '@/features/appearance/context'
+import { avatarThemeChanges, useAvatarTheme } from '@/features/appearance/context'
 import { useAppearance } from '@/features/appearance/useAppearance'
 import type { AppearanceConfig } from '@/features/appearance/types'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -46,6 +39,7 @@ import { isElectronRuntime } from '@/lib/runtime-environment'
 type Draft = SpriteOptions & {
   name: string
   image: string
+  previewImage?: string
   clips?: SpriteClip[]
   overwrite: boolean
 }
@@ -64,15 +58,14 @@ function themeTools() {
   return import('@wegent/collaboration/conversation/avatar-theme-package')
 }
 
-function Preview({ image, clips, variants, monochrome }: Draft) {
-  const sheet = 'data:image/png;base64,' + image
+function Preview({ image, previewImage, clips, monochrome }: Draft) {
+  const sheet = 'data:image/png;base64,' + (previewImage ?? image)
   return (
     <span className="my-3 flex flex-wrap items-center gap-3" data-testid="avatar-theme-preview">
       <span className="size-9">
         <AvatarThemeFrame
           sheet={sheet}
           clips={clips}
-          variants={variants}
           monochrome={monochrome}
           preview
           state="working"
@@ -84,7 +77,6 @@ function Preview({ image, clips, variants, monochrome }: Draft) {
           <AvatarThemeFrame
             sheet={sheet}
             clips={clips}
-            variants={variants}
             monochrome={monochrome}
             preview
             state={state}
@@ -100,7 +92,7 @@ export function AvatarThemeSettings() {
   const { t } = useTranslation('common')
   const { appearance, setAppearance } = useAppearance()
   const current = appearance.subagentAvatar
-  const active = useContext(AvatarThemeStatus)
+  const active = useAvatarTheme()
   const custom = isImportedAvatarStyle(current) ? current.slice(7) : ''
   const desktop = isElectronRuntime()
   const catalogue = useMemo(
@@ -168,7 +160,14 @@ export function AvatarThemeSettings() {
     }, 'avatar_theme_template_error')
   const save = async () => {
     if (!draft) return
-    const saved = await invokeDesktopHost<boolean>('avatarThemes.save', draft)
+    const { name, image, clips, monochrome, overwrite } = draft
+    const saved = await invokeDesktopHost<boolean>('avatarThemes.save', {
+      name,
+      image,
+      clips,
+      monochrome,
+      overwrite,
+    })
     if (!saved) {
       setDraft({ ...draft, overwrite: true })
       return

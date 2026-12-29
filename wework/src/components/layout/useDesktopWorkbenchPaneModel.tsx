@@ -320,8 +320,10 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     panelObservation.getSnapshot
   )
 
+  const paneVisible = paneContext.paneVisible && props.workbenchVisible
   const showSubagentTurns =
-    panelSnapshot.rightPanelOpen && panelSnapshot.rightPanelView === 'subagents'
+    paneVisible && panelSnapshot.rightPanelOpen && panelSnapshot.rightPanelView === 'subagents'
+  const loadedHistories = paneVisible ? panelSnapshot.subagentBranches : undefined
   const [collectSubagentConversations] = useState(createSubagentCollector)
   const navigation = showSubagentTurns ? paneContext.paneSession.turnNavigation : undefined
   const subagentOverview = useMemo(
@@ -330,7 +332,9 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
         paneContext.paneSession.messages,
         showSubagentTurns,
         navigation,
-        paneContext.paneKey
+        paneContext.paneKey,
+        loadedHistories,
+        panelSnapshot.selectedSubagentActivityId
       ),
     [
       collectSubagentConversations,
@@ -338,10 +342,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       showSubagentTurns,
       navigation,
       paneContext.paneKey,
+      loadedHistories,
+      panelSnapshot.selectedSubagentActivityId,
     ]
   )
   const selectedSubagentBlock = panelSnapshot.selectedSubagentActivityId
-    ? subagentOverview.byActivity.get(panelSnapshot.selectedSubagentActivityId)
+    ? subagentOverview.getActivity(panelSnapshot.selectedSubagentActivityId)
     : undefined
   const selectedSubagentTranscript = selectedSubagentBlock
     ? panelSnapshot.subagentTranscripts[getSubagentConversationId(selectedSubagentBlock)]

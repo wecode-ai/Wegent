@@ -4751,6 +4751,28 @@ fn native_router_publishes_parent_and_registers_child_route() {
         spawned["payload"]["data"]["block"]["id"],
         "subagent-thread-child"
     );
+    assert!(spawned["payload"]["data"]["block"]["parent_tool_use_id"].is_null());
+
+    handler.route_codex_notification(json!({
+        "method": "item/completed",
+        "params": {
+            "threadId": "thread-child",
+            "turnId": "turn-child",
+            "item": {
+                "id": "nested-spawn",
+                "type": "collabAgentToolCall",
+                "tool": "spawnAgent",
+                "receiverThreadIds": ["thread-leaf"],
+                "status": "completed"
+            }
+        }
+    }));
+    let activity = event_rx.try_recv().expect("nested spawn activity");
+    assert_eq!(activity["event"], "response.subagent.activity");
+    let nested = event_rx.try_recv().expect("nested spawn block");
+    let block = &nested["payload"]["data"]["block"];
+    assert_eq!(block["id"], "subagent-thread-leaf");
+    assert_eq!(block["parent_tool_use_id"], "subagent-thread-child");
 
     handler.route_codex_notification(json!({
         "method": "item/started",
