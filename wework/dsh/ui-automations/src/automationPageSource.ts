@@ -18,7 +18,6 @@ interface PageState {
   running: AutomationAddress | null
   error: string | null
   draftError: string | null
-  dismissedReadErrors: unknown[]
 }
 interface Owner {
   api: WorkbenchServices['automationApi']
@@ -38,7 +37,6 @@ export function createAutomationPageSource(owner: Owner) {
     running: null,
     error: null,
     draftError: null,
-    dismissedReadErrors: [],
   }
   const observers = new Set<{
     notify(): void
@@ -98,9 +96,6 @@ export function createAutomationPageSource(owner: Owner) {
       return { ...response, items }
     },
     {
-      failure() {
-        if (observers.size) patch({ dismissedReadErrors: [] })
-      },
       refreshIntervalMs: 30_000,
       refreshIntervalMode: 'after-settle',
       refreshOnSubscribe: true,
@@ -127,9 +122,6 @@ export function createAutomationPageSource(owner: Owner) {
         return (await owner.api.listAutomationRuns(address)).items
       },
       {
-        failure() {
-          if (observers.size) patch({ dismissedReadErrors: [] })
-        },
         refreshIntervalMs: 2_000,
         refreshIntervalMode: 'after-settle',
         refreshOnSubscribe: true,
@@ -256,18 +248,6 @@ export function createAutomationPageSource(owner: Owner) {
     setSaving: (saving: boolean) => patch({ saving }),
     setRunning: (running: AutomationAddress | null) => patch({ running }),
     setDraftError: (draftError: string | null) => patch({ draftError }),
-    setError(value: string | null) {
-      patch({
-        error: value,
-        ...(value === null
-          ? {
-              dismissedReadErrors: [
-                catalog.getSnapshot().error,
-                currentRun?.getSnapshot().error,
-              ].filter(error => error !== undefined),
-            }
-          : {}),
-      })
-    },
+    setError: (error: string | null) => patch({ error }),
   }
 }

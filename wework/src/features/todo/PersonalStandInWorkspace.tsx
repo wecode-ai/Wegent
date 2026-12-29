@@ -97,8 +97,8 @@ type PersonalStandInWorkspaceProps = {
 
 const FallbackTarget = createContext<{
   directoryRef: Ref<StandInRoleCatalog>
-  mode: 'list' | 'editor' | null
-}>({ directoryRef: null, mode: null })
+  hosted: boolean
+}>({ directoryRef: null, hosted: false })
 
 function AssistantFallback({ children, ...source }: StandInRoleSource & { children: ReactNode }) {
   const { directoryRef } = useContext(FallbackTarget)
@@ -119,23 +119,16 @@ function AssistantScheduleHost({
 }) {
   const personal = useStandInSchedules()?.mode === 'personal'
   const [directory, setDirectory] = useState<StandInRoleCatalog | null>(null)
-  const [editorOpen, setEditorOpen] = useState(false)
-  const mode = !personal || !directory ? null : editorOpen ? 'editor' : 'list'
+  const hosted = personal && directory !== null
   const target = useMemo(
-    () => ({ directoryRef: personal ? setDirectory : null, mode }) as const,
-    [personal, mode]
+    () => ({ directoryRef: personal ? setDirectory : null, hosted }),
+    [personal, hosted]
   )
   return (
     <FallbackTarget.Provider value={target}>
       {children}
-      {personal && directory && (
-        <StandInSchedulePane
-          active={active}
-          userId={userId}
-          directory={directory}
-          showBack
-          onEditorChange={setEditorOpen}
-        />
+      {hosted && (
+        <StandInSchedulePane active={active} userId={userId} directory={directory} showBack />
       )}
     </FallbackTarget.Provider>
   )
@@ -215,7 +208,7 @@ function AccountStandInWorkspace({
 }) {
   const { t, i18n } = useTranslation('common')
   const cloud = useContext(CloudConnectionContext)
-  const { mode: fallbackMode } = useContext(FallbackTarget)
+  const { hosted } = useContext(FallbackTarget)
   const [reentry, setReentry] = useState(0)
   const refreshKey = (entryRequestKey ?? 0) + reentry
   useDOMEvent<CustomEvent<WorkspaceNavigationDetail>>(
@@ -870,8 +863,8 @@ function AccountStandInWorkspace({
   )
   if (embedded) return workspace
   const overviewAvailable = roleSource && !needsDevice && api
-  // A recovered device can update the open editor's directory without replacing its draft.
-  if (!overviewAvailable || fallbackMode === 'editor')
+  // Keep the same schedule page until the user leaves, even as devices recover.
+  if (!overviewAvailable || hosted)
     return <AssistantFallback {...roleSource}>{!overviewAvailable && workspace}</AssistantFallback>
-  return fallbackMode ? null : workspace
+  return workspace
 }

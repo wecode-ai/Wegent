@@ -7,23 +7,24 @@ import { notifyWorkbenchAutomationsChanged } from '@/features/workbench/workbenc
 import { AutomationsPage } from './AutomationsPage'
 import { scheduleOwnerKey } from './contract'
 
+const owner = { userId: 7, roleId: 'review' }
+const calendar = (sourceDeviceId: string, name: string, userId = 7) => ({
+  sourceDeviceId,
+  name,
+  id: 'weekly',
+  enabled: true,
+  prompt: 'Review open tasks',
+  schedule: { type: 'cron', expression: '0 8 * * 1' },
+  taskRequest: { standInOwner: { ...owner, userId }, standInCalendar: {} },
+})
+
 it('isolates the same role and schedule ID on two devices when access changes during editing', async () => {
-  const owner = { userId: 7, roleId: 'review' }
   const members = new Map(
     ['local', 'remote'].map(deviceId => {
       const member = { ...owner, deviceId, name: deviceId + ' reviewer' }
       return [scheduleOwnerKey(member), member] as const
     })
   )
-  const calendar = (sourceDeviceId: string, name: string, userId = 7) => ({
-    sourceDeviceId,
-    name,
-    id: 'weekly',
-    enabled: true,
-    prompt: 'Review open tasks',
-    schedule: { type: 'cron', expression: '0 8 * * 1' },
-    taskRequest: { standInOwner: { ...owner, userId }, standInCalendar: {} },
-  })
   let items = [
     calendar('local', 'Local review'),
     calendar('remote', 'Remote review'),
@@ -43,6 +44,8 @@ it('isolates the same role and schedule ID on two devices when access changes du
   )
   await screen.findByText('Local review')
   expect(screen.queryByText('Other account')).toBeNull()
+  fireEvent.click(screen.getByTestId('automation-owner-filter'))
+  fireEvent.click(await screen.findByTestId('automation-owner-option-1'))
   const search = screen.getByTestId('automation-search-input')
   fireEvent.change(search, { target: { value: 'remote reviewer' } })
   expect(screen.queryByText('Local review')).toBeNull()
@@ -58,6 +61,7 @@ it('isolates the same role and schedule ID on two devices when access changes du
   expect(screen.queryByTestId('automation-detail-panel')).toBeNull()
   expect(screen.getByTestId('automation-detail-status')).toBeVisible()
   fireEvent.click(screen.getByTestId('automation-detail-retry'))
+  expect(screen.getByTestId('automation-owner-filter')).toHaveTextContent('remote reviewer')
   expect(screen.getByTestId('automation-search-input')).toHaveValue('remote reviewer')
   fireEvent.click(screen.getByTestId('automation-clear-filters'))
   fireEvent.click(screen.getByText('Local review'))
@@ -66,4 +70,31 @@ it('isolates the same role and schedule ID on two devices when access changes du
       expect.objectContaining({ id: 'weekly', sourceDeviceId: 'local' })
     )
   )
+})
+
+it('dismisses only the current failed calendar read and lets an empty calendar retry', async () => {
+  const listAutomations = vi.fn().mockResolvedValue({ items: [], failed: true })
+  const workbench = {
+    state: { user: { id: 7 }, devices: [] },
+    projectChat: { models: [] },
+    services: { automationApi: { listAutomations } },
+  } as unknown as WorkbenchContextValue
+  render(
+    <WorkbenchContext.Provider value={workbench}>
+      <AutomationsPage
+        embedded
+        standInOwner={owner}
+        standInDeviceId="remote"
+        scheduleOwnerName="Reviewer"
+      />
+    </WorkbenchContext.Provider>
+  )
+  await screen.findByRole('alert')
+  fireEvent.click(screen.getByTestId('automation-error-close'))
+  expect(screen.queryByRole('alert')).toBeNull()
+  await act(async () => notifyWorkbenchAutomationsChanged())
+  listAutomations.mockResolvedValue({ items: [calendar('remote', 'Recovered schedule')] })
+  fireEvent.click(await screen.findByTestId('automation-error'))
+  expect(await screen.findByText('Recovered schedule')).toBeVisible()
+  expect(screen.queryByRole('alert')).toBeNull()
 })

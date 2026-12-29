@@ -158,23 +158,38 @@ test('keeps same-ID calendars on their own devices and drops revoked peer snapsh
   remoteRequest.mockResolvedValue({ items: [calendar] })
   const { cloudBackgroundApi, automationApi } = createServices()
   const api = automationApi!
-  const cold = await api.listAutomations({ deviceId: task.deviceId })
-  expect(cold.items[0].sourceDeviceId).toBe('desktop')
+  const started = Promise.withResolvers<void>()
+  const local = Promise.withResolvers<{ items: (typeof calendar)[] }>()
+  request.mockImplementationOnce(() => {
+    started.resolve()
+    return local.promise
+  })
+  const cold = api.listAutomations({ deviceId: task.deviceId })
+  await started.promise
   expect(remoteRequest).not.toHaveBeenCalled()
   await cloudBackgroundApi!.listDevices!()
   const assistantDeviceIds = ['peer-alias', 'peer-target']
   const read = () => api.listAutomations({ assistantDeviceIds, cached: true })
-  const changed = new Promise(resolve =>
-    window.addEventListener(WORKBENCH_AUTOMATIONS_CHANGED_EVENT, resolve, { once: true })
-  )
-  const initial = await api.listAutomations({ assistantDeviceIds })
-  expect(initial.pending).toBe(true)
-  await changed
+  const changed = () =>
+    new Promise(resolve =>
+      window.addEventListener(WORKBENCH_AUTOMATIONS_CHANGED_EVENT, resolve, { once: true })
+    )
+  const remoteReady = changed()
+  expect(await api.listAutomations({ assistantDeviceIds })).toEqual({ items: [], pending: true })
+  await remoteReady
+  const partial = await read()
+  expect(partial).toMatchObject({ pending: true, items: [{ sourceDeviceId: 'peer-target' }] })
+  const localReady = changed()
+  local.resolve({ items: [calendar] })
+  await localReady
   const { items } = await read()
   expect(items.map(item => item.sourceDeviceId)).toEqual(['desktop', 'peer-target'])
-  expect(items[0]).toBe(cold.items[0])
+  expect(items[0]).toBe((await cold).items[0])
+  expect(items[1]).toBe(partial.items[0])
   expect(remoteRequest).toHaveBeenCalledTimes(1)
-  expect((await api.listAutomations()).items).toHaveLength(1)
+  const independent = await api.listAutomations()
+  expect(independent.items).toHaveLength(1)
+  expect(independent.items[0]).toBe(items[0])
   await api.listAutomationRuns(items[0])
   expect(remoteRequest).toHaveBeenCalledTimes(1)
   await api.listAutomationRuns(items[1])
@@ -195,6 +210,12 @@ test('keeps same-ID calendars on their own devices and drops revoked peer snapsh
     { automationId: calendar.id, enabled: false },
     'peer-target'
   )
+
+  // A scheduled attempt can leave the version and next occurrence unchanged.
+  const ranAt = '2026-12-28T09:00:00Z'
+  request.mockResolvedValueOnce({ items: [{ ...calendar, lastRunAt: ranAt, updatedAt: ranAt }] })
+  await api.listAutomations()
+  expect((await read()).items[0]).toMatchObject({ lastRunAt: ranAt, updatedAt: ranAt })
 
   peer.runtime_features.remoteTaskAccess.enabled = false
   await cloudBackgroundApi!.listDevices!()

@@ -55,7 +55,6 @@ export function StandInSchedulePane({
   owner,
   directory,
   userId,
-  onEditorChange,
   showBack,
   active = true,
 }: {
@@ -63,7 +62,6 @@ export function StandInSchedulePane({
   active?: boolean
   directory: StandInRoleCatalog
   userId: number
-  onEditorChange?(open: boolean, dirty: boolean): void
   showBack?: boolean
 }) {
   const { t } = useTranslation('common')
@@ -159,7 +157,6 @@ export function StandInSchedulePane({
             ref={editorRef}
             active={active}
             scheduleDirectory={catalog}
-            onEditorChange={onEditorChange}
             scheduleOwnerName={selected?.name}
             initialSchedule={matchingDraft}
             standInOwner={selected && { userId: selected.userId, roleId: selected.roleId }}

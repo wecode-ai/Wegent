@@ -45,7 +45,12 @@ import { useCallback, useImperativeHandle, useMemo, useState, useSyncExternalSto
 import { createAutomationPageSource } from './automationPageSource'
 
 import { indexSchedules, sameSchedule } from './scheduleDirectory'
-import { AutomationEmptyState, AutomationListPane, type StatusFilter } from './AutomationListPane'
+import {
+  AutomationEmptyState,
+  AutomationError,
+  AutomationListPane,
+  type StatusFilter,
+} from './AutomationListPane'
 import { useAutomationRunNavigation } from './useAutomationRunNavigation'
 
 const EMPTY_AUTOMATIONS: Automation[] = []
@@ -152,7 +157,6 @@ export function AutomationsPage({
     running,
     error: operationError,
     draftError,
-    dismissedReadErrors,
   } = useSyncExternalStore(subscribeDraft, source.getSnapshot, source.getSnapshot)
   const {
     setEditing,
@@ -227,18 +231,37 @@ export function AutomationsPage({
     getIdleResourceSnapshot
   )
   const runs = runSnapshot.data ?? EMPTY_AUTOMATION_RUNS
+  const [dismissedCatalog, dismissCatalog] = useState<WeakRef<typeof catalog>>()
+  const [dismissedRuns, dismissRuns] = useState<WeakRef<typeof runSnapshot>>()
   const listError = !automationApi
     ? t('todo.automations_unavailable', '当前运行环境不支持自动化')
-    : catalog.status === 'error' || catalog.data?.failed
+    : catalog.status === 'error' || (catalog.status === 'ready' && catalog.data?.failed)
       ? t('standIn.workspace.schedule_load_failed')
       : null
   const runsError =
-    runSnapshot.status === 'error' && !dismissedReadErrors.includes(runSnapshot.error)
+    runSnapshot.status === 'error' && runSnapshot !== dismissedRuns?.deref()
       ? runSnapshot.error instanceof Error
         ? runSnapshot.error.message
         : t('todo.automation_runs_load_failed', '运行记录加载失败')
       : null
-  const error = operationError ?? listError ?? runsError
+  const visibleListError = catalog !== dismissedCatalog?.deref() ? listError : null
+  const message = operationError ?? visibleListError ?? runsError
+  const error =
+    message && !(draft && directory) ? (
+      <AutomationError
+        error={message}
+        onClear={() => {
+          if (operationError) setError(null)
+          else if (visibleListError) dismissCatalog(new WeakRef(catalog))
+          else dismissRuns(new WeakRef(runSnapshot))
+        }}
+        onRetry={
+          !operationError && visibleListError && automationApi
+            ? () => void source.catalog.reload()
+            : undefined
+        }
+      />
+    ) : null
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [rowFocusRequest, setRowFocusRequest] = useState<Automation>()
@@ -251,8 +274,6 @@ export function AutomationsPage({
     () => state.devices.filter(device => isCloudDevice(device) || isRemoteDevice(device)),
     [state.devices]
   )
-  const clearError = useCallback(() => setError(null), [setError])
-  const retryList = useCallback(() => void source.catalog.reload(), [source])
   const openCreate = useStableEvent(
     (template?: Partial<AutomationDraft>, group?: string) =>
       requestLeave(() => {
@@ -271,13 +292,6 @@ export function AutomationsPage({
 
   const openReviewTemplate = async () => {
     if (!standInOwner || !standInDeviceId || !services.standInApi) return
-    const existing = automations.find(
-      item => item.taskRequest?.standInCalendar?.template === 'weekly_review'
-    )
-    if (existing) {
-      selectAutomation(existing)
-      return
-    }
     const isCurrent = source.capture(true)
     try {
       const { reviewTemplate } = await services.standInApi.onboarding(
@@ -572,29 +586,25 @@ export function AutomationsPage({
     onNavigate,
     onError: setError,
   })
-  const hasWorkspace =
-    Boolean(scheduleDirectory) ||
-    automations.length > 0 ||
-    Boolean(draft) ||
-    catalog.status === 'error'
+  const hasWorkspace = Boolean(
+    scheduleDirectory || automations.length || draft || catalog.data?.pending
+  )
+  const canAddReview =
+    standInOwner?.roleId === '@primary' &&
+    Boolean(services.standInApi) &&
+    !draft &&
+    !loading &&
+    !listError &&
+    !error
+  const showReviewTemplate = useMemo(
+    () =>
+      canAddReview &&
+      !automations.some(item => item.taskRequest?.standInCalendar?.template === 'weekly_review'),
+    [automations, canAddReview]
+  )
+  const reviewTemplate = showReviewTemplate ? openReviewTemplate : undefined
 
-  const content = ownerUnavailable ? (
-    <div
-      data-testid="automation-detail-status"
-      className="p-5 text-sm text-text-secondary"
-      role="alert"
-    >
-      {t('todo.automation_not_found')}
-      <ControlButton
-        variant="ghost"
-        size="sm"
-        data-testid="automation-detail-retry"
-        onClick={closeDetail}
-      >
-        {t('standIn.workspace.schedule_back_to_list')}
-      </ControlButton>
-    </div>
-  ) : hasWorkspace ? (
+  const content = hasWorkspace ? (
     <>
       {(!standInOwner || !draft) && (
         <AutomationListPane
@@ -610,27 +620,31 @@ export function AutomationsPage({
           loading={loading}
           pending={catalog.data?.pending}
           error={error}
-          onRetry={listError ? retryList : undefined}
           detailOpen={Boolean(draft)}
           mobileDetailOpen={isMobile && Boolean(draft)}
           onQueryChange={setQuery}
           onSelect={selectAutomation}
           onCreate={openCreate}
-          onReviewTemplate={
-            standInOwner?.roleId === '@primary' &&
-            services.standInApi &&
-            !loading &&
-            !error &&
-            !automations.some(
-              item => item.taskRequest?.standInCalendar?.template === 'weekly_review'
-            )
-              ? () => void openReviewTemplate()
-              : undefined
-          }
-          onClearError={clearError}
+          onReviewTemplate={reviewTemplate}
         />
       )}
-      {draft ? (
+      {ownerUnavailable ? (
+        <div
+          data-testid="automation-detail-status"
+          className="p-5 text-sm text-text-secondary"
+          role="alert"
+        >
+          {t('todo.automation_not_found')}
+          <ControlButton
+            variant="ghost"
+            size="sm"
+            data-testid="automation-detail-retry"
+            onClick={closeDetail}
+          >
+            {t('standIn.workspace.schedule_back_to_list')}
+          </ControlButton>
+        </div>
+      ) : draft ? (
         <AutomationDetailWorkspace
           compact={calendarMode}
           inDirectory={Boolean(directory)}
@@ -684,12 +698,7 @@ export function AutomationsPage({
       query={query}
       onQueryChange={setQuery}
       onCreate={openCreate}
-      onReviewTemplate={
-        standInOwner?.roleId === '@primary' && services.standInApi && !loading && !error
-          ? () => void openReviewTemplate()
-          : undefined
-      }
-      onClearError={() => setError(null)}
+      onReviewTemplate={reviewTemplate}
     />
   )
   return (

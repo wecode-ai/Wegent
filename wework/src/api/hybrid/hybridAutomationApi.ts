@@ -144,6 +144,8 @@ export function createHybridAutomationApi(routing: Routing) {
           old &&
           old.version === item.version &&
           old.nextRunAt === item.nextRunAt &&
+          old.lastRunAt === item.lastRunAt &&
+          old.updatedAt === item.updatedAt &&
           old.sourceDeviceId === item.sourceDeviceId
         ) {
           items.set(item.id, old)
@@ -172,7 +174,7 @@ export function createHybridAutomationApi(routing: Routing) {
       if (source.revision === revision) source.pending = undefined
     }
     source.revision++
-    if (source !== local || revision > 0) publish()
+    publish()
   }
 
   function read(source: Source, cached: boolean) {
@@ -203,16 +205,20 @@ export function createHybridAutomationApi(routing: Routing) {
   }
 
   const api: AutomationApi = {
-    async listAutomations({ deviceId, assistantDeviceIds = noPeers, cached = false } = {}) {
+    async listAutomations({ deviceId, assistantDeviceIds, cached = false } = {}) {
       routing.signal?.throwIfAborted()
       const first = deviceId ? await sourceFor(deviceId) : local
-      await read(first, cached)
+      // The directory renders each source as it settles. Other views need
+      // their primary list before selecting a schedule.
+      const primary = read(first, cached)
+      if (deviceId || !assistantDeviceIds) await primary
       if (first !== current(first.id)) return { items: [], failed: true }
       if (deviceId) return { items: Array.from(first.items?.values() ?? []), failed: first.failed }
 
+      const devices = assistantDeviceIds ?? noPeers
       const peers = new Set<string>()
       let failed = Boolean(first.failed)
-      for (const id of assistantDeviceIds) {
+      for (const id of devices) {
         const resolved = resolveForList(id)
         if (resolved === null) failed = true
         if (resolved) peers.add(resolved)
@@ -224,7 +230,7 @@ export function createHybridAutomationApi(routing: Routing) {
         if (source.failed) failed = true
         sources.push(source)
       }
-      const view = views.get(assistantDeviceIds)
+      const view = views.get(devices)
       if (
         view &&
         view.sources.length === sources.length &&
@@ -238,7 +244,7 @@ export function createHybridAutomationApi(routing: Routing) {
         if (!source.items && !source.failed) result.pending = true
         if (source.items) for (const item of source.items.values()) result.items.push(item)
       }
-      views.set(assistantDeviceIds, {
+      views.set(devices, {
         sources,
         revisions: sources.map(source => source.revision),
         result,

@@ -18,8 +18,9 @@ import {
   PauseCircle,
   Plus,
   Search,
+  X,
 } from 'lucide-react'
-import { memo, useMemo, useRef, useState } from 'react'
+import { memo, useMemo, useRef, useState, type ReactNode } from 'react'
 import { SegmentedControl } from '@wegent/collaboration/controls/SegmentedControl'
 import { SearchableSelect } from '@wegent/collaboration/controls/SearchableSelect'
 import {
@@ -93,8 +94,6 @@ export const AutomationListPane = memo(function AutomationListPane({
   onQueryChange,
   onSelect,
   onCreate,
-  onClearError,
-  onRetry,
   onReviewTemplate,
   calendar = false,
 }: {
@@ -108,14 +107,12 @@ export const AutomationListPane = memo(function AutomationListPane({
   locale: string
   loading: boolean
   pending?: boolean
-  error: string | null
+  error: ReactNode
   detailOpen: boolean
   mobileDetailOpen: boolean
   onQueryChange: (query: string) => void
   onSelect: (automation: Automation) => void
   onCreate: (template?: Template, group?: string) => void
-  onClearError: () => void
-  onRetry?: () => void
   onReviewTemplate?: () => void
   calendar?: boolean
 }) {
@@ -220,7 +217,7 @@ export const AutomationListPane = memo(function AutomationListPane({
             />
           </div>
         </div>
-        {error && <AutomationError error={error} onClear={onClearError} onRetry={onRetry} />}
+        {error}
         {loading || pending ? (
           <div
             role="status"
@@ -326,19 +323,17 @@ export function AutomationEmptyState({
   query,
   onQueryChange,
   onCreate,
-  onClearError,
   onReviewTemplate,
   calendar = false,
   assistantSchedule = false,
 }: {
   loading: boolean
-  error: string | null
+  error: ReactNode
   query: string
   onQueryChange: (query: string) => void
   onCreate: (
     template?: Pick<AutomationDraft, 'name' | 'prompt' | 'cronExpression' | 'cronTime'>
   ) => void
-  onClearError: () => void
   onReviewTemplate?: () => void
   calendar?: boolean
   assistantSchedule?: boolean
@@ -379,7 +374,7 @@ export function AutomationEmptyState({
             {t('standIn.onboarding.review_add')}
           </Button>
         ) : null}
-        {error ? <AutomationError error={error} onClear={onClearError} /> : null}
+        {error}
         {loading ? (
           <p role="status" className="py-5 text-sm text-text-muted">
             {t('standIn.loading')}
@@ -421,7 +416,7 @@ export function AutomationEmptyState({
             className="h-[30px] w-full pl-9 pr-3 placeholder:text-text-tertiary focus:border-text-tertiary"
           />
         </div>
-        {error ? <AutomationError error={error} onClear={onClearError} /> : null}
+        {error}
         {loading ? (
           <div className="flex h-40 items-center justify-center" data-testid="automations-loading">
             <Loader2 className="h-5 w-5 animate-spin text-text-tertiary" />
@@ -434,7 +429,7 @@ export function AutomationEmptyState({
   )
 }
 
-function AutomationError({
+export function AutomationError({
   error,
   onClear,
   onRetry,
@@ -445,20 +440,33 @@ function AutomationError({
 }) {
   const { t } = useTranslation('common')
   return (
-    <ControlButton
-      variant="destructive"
-      size="sm"
-      type="button"
-      data-testid="automation-error"
-      onClick={onRetry ?? onClear}
-      className="mb-4 flex w-full items-center gap-2 whitespace-normal rounded-lg border border-destructive/20 bg-destructive/5 px-3 py-2 text-left text-sm text-destructive"
-    >
-      <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
+    <div className="mb-4 flex w-full items-center gap-2 rounded-lg border border-destructive/20 bg-destructive/5 py-1 pl-3 pr-1 text-left text-sm text-destructive">
+      <CircleAlert aria-hidden className="size-4 shrink-0" />
       <span role="alert" className="min-w-0 flex-1">
         {error}
       </span>
-      <span className="shrink-0">{t(onRetry ? 'standIn.reload' : 'workbench.close')}</span>
-    </ControlButton>
+      <ControlButton
+        variant="destructive-ghost"
+        size="sm"
+        type="button"
+        data-testid="automation-error"
+        onClick={onRetry ?? onClear}
+      >
+        {t(onRetry ? 'standIn.reload' : 'workbench.close')}
+      </ControlButton>
+      {onRetry && (
+        <ControlButton
+          variant="destructive-ghost"
+          size="icon"
+          type="button"
+          data-testid="automation-error-close"
+          aria-label={t('workbench.close')}
+          onClick={onClear}
+        >
+          <X aria-hidden />
+        </ControlButton>
+      )}
+    </div>
   )
 }
 
