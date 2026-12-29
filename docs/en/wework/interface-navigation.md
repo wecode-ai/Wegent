@@ -109,6 +109,7 @@ For clone authentication failures, execution-environment device errors or Git au
 | Create a group | Collaboration → add-folder button beside Collaboration groups | Requires a cloud connection. See [Group resources](./projects.md#workspace-resource-controls). |
 | Manage collaboration groups | Collaboration → … beside a group name → Group settings | Manage shared members, resources and permissions according to your group role. See [Group resources](./projects.md#workspace-resource-controls). |
 | Open a conversation or Issue reference                  | Composer or a sent message → click the reference chip                                                                             | A conversation reference opens in the current task pane; an Issue reference opens or reuses its project-space board and selects the Issue. Unresolvable addresses do not navigate; inaccessible targets show an error in the opened task or board. See [Working with AI](./tasks.md)                                                                           |
+| Link the current task to an existing Issue | Personal task conversation → Enter “Link this task to DEV-42” | Earlier links stay in place. See [Link an existing task](./projects.md#issue-linked-existing-tasks). |
 | Open an Issue or board from the task summary            | Work-item summary above the composer → title, details or board icon                                                               | When supported, Change board link stays visible while project options refresh. See [Working with AI](./tasks.md). The title and details icon toggle the linked Issue panel. When no Issue is linked, click the project name with a chevron to choose a project. The board icon reuses existing tabs. See [Code workbench](./workbench.md). |
 | Find a task workspace | Task → New task → composer project menu → Search projects or devices | Check the folder, device and availability. See [Start a new task](./workbench.md#task-project-picker). |
 | Choose a plan, goal or supervisor | Task → composer + → Plan mode, Set a goal or Set up supervision | You can also select `/plan` or `/goal`. See [Task controls](./tasks.md#task-controls). |
@@ -364,7 +365,7 @@ When delegating a new independent issue, check which resources the agent provide
 
 Issue **Participants → +** supports search and multiple selections. The assignee picker also searches outside the project; confirmation grants management of that Issue only. See [Issue collaboration](./projects.md#project-controls).
 
-Ask AI to link the current task in a personal conversation, or go to **Collaboration → Issue details → My tasks → Link existing task**. See [Link an existing task](./projects.md#issue-linked-existing-tasks).
+Link an existing task: **Collaboration → Issue details → My tasks → Link existing task**. See [Projects and Issues](./projects.md).
 
 Create a child from a comment: **Collaboration → Issue details → top-level comment action row → Create child Issue beside Reply**. Thread replies retain their own action. Under an assistant reply, choose **Copy** to copy the original Markdown for another task, conversation, or AI agent. See [Create child Issues from comments](./projects.md#comment-child-issues) for availability and steps.
 
