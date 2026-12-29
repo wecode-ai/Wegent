@@ -168,6 +168,28 @@ describe('HistoryManageDialog', () => {
     expect(screen.queryByTestId('history-retry-load')).not.toBeInTheDocument()
   })
 
+  it('enables deletion when a filter change supersedes the post-delete refresh', async () => {
+    await renderHistory()
+    let finish!: () => void
+    mockedTaskApis.getPersonalTasksLite.mockReturnValueOnce(
+      new Promise(resolve => {
+        finish = () => resolve({ items: [], total: 0 })
+      })
+    )
+    fireEvent.click(await screen.findByTestId('history-clear-all-button'))
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('history-confirm-clear-all-button'))
+    })
+
+    fireEvent.click(screen.getByText('history:filters.tasks'))
+    expect(await screen.findByTestId('history-clear-all-button')).toBeEnabled()
+    fireEvent.click(screen.getByTestId('history-task-checkbox-1'))
+    expect(screen.getByTestId('history-delete-selected-button')).toBeEnabled()
+
+    await act(async () => finish())
+    expect(screen.getByTestId('history-task-checkbox-1')).toBeInTheDocument()
+  })
+
   it('refreshes the filter selected while clearing history', async () => {
     let finish!: () => void
     mockedTaskApis.deleteAllPersonalTasks.mockReturnValueOnce(

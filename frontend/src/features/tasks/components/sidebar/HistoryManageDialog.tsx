@@ -296,7 +296,7 @@ export default function HistoryManageDialog({
       setAllTasks([])
       setTotal(0)
       refreshPersonalTasks()
-      await loadTasks(1)
+      void loadTasks(1)
       setIsDeleting(false)
     }
   }
@@ -509,7 +509,7 @@ export default function HistoryManageDialog({
                   <Button
                     variant="outline"
                     size="sm"
-                    className="min-h-11 min-w-11 sm:min-h-8"
+                    className="min-h-11 min-w-11 md:min-h-8"
                     data-testid="history-retry-clear-all"
                     disabled={isDeleting}
                     onClick={() => setShowClearAllConfirm(true)}
@@ -534,7 +534,7 @@ export default function HistoryManageDialog({
                 <p className="text-sm text-destructive">{t('history:status.error')}</p>
                 <Button
                   variant="outline"
-                  className="mt-2 min-h-11 min-w-11 sm:min-h-8"
+                  className="mt-2 min-h-11 min-w-11 md:min-h-8"
                   data-testid="history-retry-load"
                   onClick={() => loadTasks(1)}
                 >
