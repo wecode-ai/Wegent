@@ -123,6 +123,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         turn: &mut SpawnTurnRequest,
         grant: Option<&RoleGrant>,
+        backend: Option<&ConnectionConfig>,
     ) -> bool {
         let Some((owner, role_id)) = self.turn_role(turn) else {
             // A different calendar cannot replace a target's grant with its own
@@ -159,8 +160,7 @@ impl RuntimeWorkRpcHandler {
             }) if owner == *user
                 && role_id == role
                 && connection.authenticated_user_id == Some(*user)
-                && self.backend_connection_snapshot().ok().flatten().as_ref()
-                    == Some(connection.as_ref()) =>
+                && backend == Some(connection.as_ref()) =>
             {
                 *permissions
             }

@@ -6692,6 +6692,7 @@ pub(super) fn global_mcp_templates(
 
 fn cdp_browser_mcp_config_overrides(
     request: &ExecutionRequest,
+    approvals: CodexApprovalPolicy,
 ) -> Result<(Vec<String>, BTreeMap<String, String>), String> {
     let server_name = crate::browser_mcp::WEWORK_BROWSER_MCP_SERVER_NAME;
     let key = toml_key_path(&["mcp_servers", server_name]);
@@ -6727,13 +6728,9 @@ fn cdp_browser_mcp_config_overrides(
         auth_env_name.to_owned(),
         format!("Bearer {}", endpoint.token),
     )]);
-    // Native approval is resolved from the run's task permission. The mutable
-    // Browser Full Control setting is checked at execution time by the host.
-    let default_approval_mode = if codex_has_full_access(request) {
-        "approve"
-    } else {
-        "writes"
-    };
+    let default_approval_mode = approvals
+        .mcp_server_mode(server_name)
+        .expect("host browser has a native approval mode");
     overrides.extend([
         format!("{key}.enabled=true"),
         format!("{key}.required=false"),
@@ -6874,6 +6871,7 @@ fn computer_use_mcp_config_overrides(
 
 fn configure_managed_wework_mcp(
     request: &ExecutionRequest,
+    approvals: CodexApprovalPolicy,
     launch: &mut CodexLaunchConfig,
 ) -> Result<(), String> {
     crate::task_runtime::mcp::has_bound_issue_context(request)?;
@@ -6898,7 +6896,7 @@ fn configure_managed_wework_mcp(
     let configs =
         runtime_capabilities::managed_mcp_configs_for_shell(request, launch.manager.is_none())?;
     for (name, config) in configs {
-        configure_managed_mcp_server(request, name, config, launch);
+        configure_managed_mcp_server(request, approvals, name, config, launch);
     }
     launch.env.extend(env);
     Ok(())
@@ -6906,6 +6904,7 @@ fn configure_managed_wework_mcp(
 
 fn configure_managed_mcp_server(
     request: &ExecutionRequest,
+    approvals: CodexApprovalPolicy,
     server_name: &str,
     config: crate::task_runtime::mcp::SpaceMcpClientConfig,
     launch: &mut CodexLaunchConfig,
@@ -6924,36 +6923,22 @@ fn configure_managed_mcp_server(
             }
         }
     }
-    append_managed_mcp_config(server_name, config, &mut launch.config_overrides);
-    let assistant_server = server_name == crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME;
-    if !(stand_in_approval::uses_source_reviewer(request)
-        || assistant_server && collaboration::is_project_collaboration_agent(request))
-    {
-        return;
-    }
-    let key = toml_key_path(&["mcp_servers", server_name]);
-    if !external_work::applies(request) {
-        let mode = CodexApprovalPolicy::resolve(request).managed_server_mode(server_name);
-        launch.config_overrides.push(format!(
-            "{key}.default_tools_approval_mode={}",
-            toml_value(mode)
-        ));
-    }
+    append_managed_mcp_config(server_name, config, approvals, &mut launch.config_overrides);
     // A cold resume may immediately continue a Goal. Restore the tool restrictions
     // without reselecting the thread's sandbox or reviewer from persisted metadata.
-    if assistant_server {
-        for (tool, mode) in stand_in_approval::stand_in_tool_modes(request) {
-            launch.config_overrides.push(format!(
-                "{key}.tools.{tool}.approval_mode={}",
-                toml_value(mode)
-            ));
-        }
+    for (tool, mode) in CodexApprovalPolicy::mcp_tool_modes(request, server_name) {
+        launch.config_overrides.push(format!(
+            "{}={}",
+            toml_key_path(&["mcp_servers", server_name, "tools", tool, "approval_mode"]),
+            toml_value(mode)
+        ));
     }
 }
 
 fn append_managed_mcp_config(
     server_name: &str,
     config: crate::task_runtime::mcp::SpaceMcpClientConfig,
+    approvals: CodexApprovalPolicy,
     overrides: &mut Vec<String>,
 ) {
     let key = toml_key_path(&["mcp_servers", server_name]);
@@ -6990,10 +6975,13 @@ fn append_managed_mcp_config(
             ));
         }
     }
-    if config.auto_approve {
+    if let Some(mode) = approvals
+        .mcp_server_mode(server_name)
+        .filter(|_| config.auto_approve)
+    {
         overrides.push(format!(
             "{key}.default_tools_approval_mode={}",
-            toml_value("approve")
+            toml_value(mode)
         ));
     }
 }

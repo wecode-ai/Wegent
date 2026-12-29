@@ -193,7 +193,7 @@ fn prepare_runtime(
     let environment = bind_transport_context(servers, request, |_, _| true);
     let mut node_resolver = super::mcp_environment::WindowsElectronNodeResolver::default();
     let mut runtime = Map::new();
-    let approval_mode = crate::agents::CodexApprovalPolicy::resolve(request).user_mcp_mode;
+    let approvals = crate::agents::CodexApprovalPolicy::resolve(request);
     retain_available_servers(
         servers,
         request,
@@ -204,7 +204,7 @@ fn prepare_runtime(
             resolved = native_definition(resolved)?;
             validate_native_mcp_server(&resolved)?;
             node_resolver.apply(&mut resolved);
-            if let Some(mode) = approval_mode {
+            if let Some(mode) = approvals.mcp_server_mode(name) {
                 resolved["default_tools_approval_mode"] = json!(mode);
                 if let Some(tools) = resolved.get_mut("tools").and_then(Value::as_object_mut) {
                     for tool in tools.values_mut() {

@@ -3736,7 +3736,10 @@ impl RuntimeWorkRpcHandler {
         } else {
             connection
         };
-        let inherit_local_grant = self.apply_role_grant(&mut turn, connection);
+        // Pin the same backend for grant validation and credential binding.
+        let backend =
+            control_connection.or_else(|| self.backend_connection_for_launch(&turn.request));
+        let inherit_local_grant = self.apply_role_grant(&mut turn, connection, backend.as_ref());
         if inherit_local_grant {
             turn.request.stand_in_task_permissions = schedule_grant;
         }
@@ -3832,9 +3835,9 @@ impl RuntimeWorkRpcHandler {
             "runtimeLocalTaskId".to_owned(),
             Value::String(turn.local_task_id.clone()),
         );
-        self.apply_backend_connection_with_snapshot(
+        Self::apply_backend_connection_with_snapshot(
             &mut turn.request,
-            control_connection,
+            backend,
             replace_unscoped_credentials,
         );
         let original_quota_model = turn

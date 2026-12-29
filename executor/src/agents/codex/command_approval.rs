@@ -1,5 +1,6 @@
 //! One turn policy for launch, notification routing and native responses.
 use super::{codex_has_full_access, stand_in_approval, ExecutionRequest};
+use crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME;
 use serde_json::Value;
 
 pub(super) fn has_permission_selection(request: &ExecutionRequest) -> bool {
@@ -34,8 +35,10 @@ pub(crate) struct CodexApprovalPolicy {
     pub(crate) automatic_commands: bool,
     pub(crate) single_approval: bool,
     pub(super) automatic_mcp: bool,
-    protected_server: Option<&'static str>,
-    pub(in crate::agents) user_mcp_mode: Option<&'static str>,
+    require_server_identity: bool,
+    user_mcp_mode: Option<&'static str>,
+    browser_mcp_mode: &'static str,
+    review_managed_writes: bool,
     pub(super) reviewer: Option<&'static str>,
 }
 
@@ -61,7 +64,7 @@ impl CodexApprovalPolicy {
         let full_access = codex_has_full_access(request);
         let selected = selected_mode(request, source);
         let explicit = has_permission_selection(request) || source;
-        let limits = stand_in_approval::restrictions(request, source);
+        let limits = stand_in_approval::restrictions(request, source, full_access, selected);
         let mode = if limits.owner_review {
             Some("manual")
         } else if full_access {
@@ -76,23 +79,53 @@ impl CodexApprovalPolicy {
         Self {
             automatic_commands: mode == Some("automatic"),
             user_mcp_mode: explicit.then_some(if automatic_mcp { "approve" } else { "prompt" }),
+            // The browser host checks live per-operation preferences separately.
+            browser_mcp_mode: if limits.review_browser {
+                "prompt"
+            } else if full_access {
+                "approve"
+            } else {
+                "writes"
+            },
+            review_managed_writes: limits.review_managed_writes,
             automatic_mcp,
-            protected_server: limits.protected_server,
+            require_server_identity: limits.require_server_identity,
             reviewer: mode.map(|mode| if mode == "ai" { "auto_review" } else { "user" }),
             single_approval: crate::runtime_work::stand_in_requires_confirmation(request)
                 || (source && matches!(mode, Some("manual" | "automatic"))),
         }
     }
 
-    pub(super) fn managed_server_mode(self, server: &str) -> &'static str {
-        if self.automatic_mcp
-            || server == crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME
-            || self.reviewer != Some("user")
-        {
-            "approve"
+    /// Use the same decision for native registrations, saved templates and CLI overrides.
+    pub(in crate::agents) fn mcp_server_mode(self, server: &str) -> Option<&'static str> {
+        if server == crate::browser_mcp::WEWORK_BROWSER_MCP_SERVER_NAME {
+            Some(self.browser_mcp_mode)
+        } else if super::runtime_capabilities::codex_mcp::is_managed_server(server) {
+            // Collaboration enforces access and dispatch roles on the server.
+            Some(
+                if self.review_managed_writes
+                    && server != crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME
+                {
+                    "writes"
+                } else {
+                    "approve"
+                },
+            )
         } else {
-            "writes"
+            self.user_mcp_mode
         }
+    }
+
+    // Protect the tools whenever the host registers their server, including
+    // cold resumes that do not carry complete turn metadata.
+    pub(super) fn mcp_tool_modes(
+        request: &ExecutionRequest,
+        server: &str,
+    ) -> impl Iterator<Item = (&'static str, &'static str)> {
+        (server == STAND_IN_MCP_SERVER_NAME)
+            .then(|| stand_in_approval::stand_in_tool_modes(request))
+            .into_iter()
+            .flatten()
     }
 
     fn auto_approves_mcp(self, message: &Value) -> bool {
@@ -102,11 +135,11 @@ impl CodexApprovalPolicy {
         // Codex applies the per-tool exceptions before emitting a request.
         // A residual prompt from that server (or without a server identity)
         // cannot safely be authorized from a display name or question text.
-        self.protected_server.is_none_or(|protected| {
-            super::message_params(message)["serverName"]
-                .as_str()
-                .is_some_and(|server| !server.is_empty() && server != protected)
-        })
+        match super::message_params(message)["serverName"].as_str() {
+            Some(STAND_IN_MCP_SERVER_NAME) => false,
+            Some("") | None => !self.require_server_identity,
+            Some(_) => true,
+        }
     }
 
     pub(crate) fn prepare(self, message: &mut Value) -> NotificationDisposition {
@@ -172,8 +205,12 @@ mod tests {
                     let full = permission_mode == StandInPermissionMode::FullAccess;
                     assert_eq!(policy.prepare(&mut mcp).is_automatic(), full);
                     assert_eq!(
-                        policy.user_mcp_mode,
+                        policy.mcp_server_mode("custom"),
                         Some(if full { "approve" } else { "prompt" })
+                    );
+                    assert_eq!(
+                        policy.mcp_server_mode("wework_browser"),
+                        Some(if full { "approve" } else { "writes" })
                     );
                     assert_eq!(
                         native_reviewer(request),

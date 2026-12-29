@@ -57,24 +57,39 @@ fn requires_owner_review(request: &ExecutionRequest) -> bool {
 pub(super) struct ApprovalRestrictions {
     pub owner_review: bool,
     pub review_mcp: bool,
-    pub protected_server: Option<&'static str>,
+    pub review_browser: bool,
+    pub review_managed_writes: bool,
+    pub require_server_identity: bool,
 }
 
 // Source constraints can only narrow a turn's selected permissions.
-pub(super) fn restrictions(request: &ExecutionRequest, source: bool) -> ApprovalRestrictions {
+pub(super) fn restrictions(
+    request: &ExecutionRequest,
+    source: bool,
+    full_access: bool,
+    selected: &str,
+) -> ApprovalRestrictions {
     let owner_review =
         super::external_work::git_work(request) || (source && requires_owner_review(request));
     let grant = request.stand_in_task_permissions;
     // An ambient profile or a legacy unconfirmed grant is not authorization
     // for unattended execution of externally triggered work.
+    let ungranted = source && !request.owner_stand_in_chat && grant.is_none();
     let review_mcp = owner_review
-        || (source && !request.owner_stand_in_chat && grant.is_none())
+        || ungranted
         || grant.is_some_and(|p| p.command_approval == Some(StandInCommandApproval::Automatic));
     ApprovalRestrictions {
         owner_review,
         review_mcp,
-        protected_server: (source || super::collaboration::is_project_collaboration_agent(request))
-            .then_some(crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME),
+        review_browser: ungranted,
+        // Only externally dispatched work may narrow the host's native grant.
+        // A private chat's command reviewer does not govern internal delegation.
+        review_managed_writes: owner_review
+            || (selected == "manual"
+                && (!full_access || review_mcp)
+                && super::external_work::applies(request)),
+        require_server_identity: source
+            || super::collaboration::is_project_collaboration_agent(request),
     }
 }
 
@@ -227,39 +242,17 @@ pub(crate) fn stand_in_mcp_approval_overrides(
                 }
             }
         }
-        // Collaboration tools enforce access and dispatch roles on the server.
-        // The task permission determines native approval. The live browser preference
-        // belongs exclusively to the host browser's per-operation confirmation policy.
-        // A mutable preference must not authorize a native session for future calls.
-        let is_browser = name == crate::browser_mcp::WEWORK_BROWSER_MCP_SERVER_NAME;
-        let browser_owner_approved = is_browser
-            && !super::external_work::git_work(request)
-            && request
-                .stand_in_task_permissions
-                .is_some_and(|permissions| {
-                    permissions.permission_mode
-                        == crate::protocol::StandInPermissionMode::FullAccess
-                });
-        let browser_restricted_task = is_browser && request.stand_in_task_permissions.is_some();
-        let mode = if browser_owner_approved {
-            "approve"
-        } else if super::runtime_capabilities::codex_mcp::is_managed_server(&name) {
-            approvals.managed_server_mode(&name)
-        } else if browser_restricted_task {
-            "writes"
-        } else {
-            approvals.user_mcp_mode.unwrap_or("writes")
-        };
+        let mode = approvals.mcp_server_mode(&name).unwrap_or("writes");
         result.push(format!(
             "{}={}",
             toml_key_path(&["mcp_servers", &name, "default_tools_approval_mode"]),
             toml_value(mode)
         ));
         let mut tool_modes: BTreeMap<_, _> = tools.into_iter().map(|tool| (tool, mode)).collect();
-        if name == crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME {
-            tool_modes
-                .extend(stand_in_tool_modes(request).map(|(tool, mode)| (tool.to_owned(), mode)));
-        }
+        tool_modes.extend(
+            CodexApprovalPolicy::mcp_tool_modes(request, &name)
+                .map(|(tool, mode)| (tool.to_owned(), mode)),
+        );
         for (tool, mode) in tool_modes {
             result.push(format!(
                 "{}={}",
@@ -570,6 +563,7 @@ mod tests {
             let mut launch = CodexLaunchConfig::default();
             super::super::configure_managed_mcp_server(
                 &board,
+                CodexApprovalPolicy::resolve(&board),
                 crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME,
                 crate::task_runtime::mcp::SpaceMcpClientConfig {
                     url: "http://127.0.0.1/mcp".into(),
@@ -720,6 +714,7 @@ mod tests {
         let mut launch = CodexLaunchConfig::default();
         super::super::configure_managed_mcp_server(
             &request,
+            CodexApprovalPolicy::resolve(&request),
             crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME,
             crate::task_runtime::mcp::SpaceMcpClientConfig {
                 url: "http://127.0.0.1/mcp".into(),

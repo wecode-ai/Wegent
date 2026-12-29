@@ -1124,6 +1124,7 @@ impl RuntimeWorkRpcHandler {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::isolated_runtime_work_handler_for_device;
     use super::super::turns::TurnAdmission;
     use super::*;
 
@@ -1383,8 +1384,7 @@ mod tests {
     #[test]
     fn private_conversation_requires_the_saved_identity_and_its_task_binding() {
         let root = tempfile::tempdir().unwrap();
-        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
-        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        let handler = isolated_runtime_work_handler_for_device(root.path(), "mac");
         let identity = super::super::stand_in_conversations::conversation_task_id(7, None);
         let origin = json!({"type":"stand_in_identity","userId":7,"deviceId":"mac"});
         let saved = |id: &str| {
@@ -1428,8 +1428,7 @@ mod tests {
     #[test]
     fn private_role_grants_follow_owner_admission_and_verified_results_only() {
         let root = tempfile::tempdir().unwrap();
-        let handler =
-            super::super::tests::isolated_runtime_work_handler_for_device(root.path(), "mac");
+        let handler = isolated_runtime_work_handler_for_device(root.path(), "mac");
         let task_id = super::super::stand_in_conversations::conversation_task_id(7, None);
         let origin = json!({
             "type":"stand_in_identity","initiatedBy":"stand_in_identity","userId":7,
@@ -1454,6 +1453,7 @@ mod tests {
             connection: Box::new(connection),
             permissions: Some(permissions),
         };
+        let backend = handler.backend_connection_snapshot().unwrap();
         for (input, owner, inherit) in [
             (
                 json!({"useSavedStandInTaskPermissions":"owner-turn"}),
@@ -1495,14 +1495,14 @@ mod tests {
             handler
                 .apply_stand_in_turn_permissions(&mut turn, None)
                 .unwrap();
-            handler.apply_role_grant(&mut turn, Some(&grant));
+            handler.apply_role_grant(&mut turn, Some(&grant), backend.as_ref());
             assert_eq!(turn.request.owner_stand_in_chat, owner);
             assert_eq!(
                 turn.request.stand_in_task_permissions,
                 inherit.then_some(permissions)
             );
             if inherit {
-                handler.apply_role_grant(&mut turn, None);
+                handler.apply_role_grant(&mut turn, None, backend.as_ref());
                 assert_eq!(
                     turn.request
                         .stand_in_task_permissions
@@ -1537,8 +1537,7 @@ mod tests {
     #[tokio::test]
     async fn an_account_changes_a_role_grant_through_any_entry_point() {
         let root = tempfile::tempdir().unwrap();
-        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
-        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        let handler = isolated_runtime_work_handler_for_device(root.path(), "mac");
         handler
             .store
             .upsert_task(task_with_saved_role_grant(&handler.device_id));
@@ -1591,8 +1590,7 @@ mod tests {
     #[test]
     fn authenticated_control_preserves_only_the_targets_saved_permissions() {
         let root = tempfile::tempdir().unwrap();
-        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
-        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        let handler = isolated_runtime_work_handler_for_device(root.path(), "mac");
         let mut link =
             RuntimeTaskLink::new_pending("task".into(), "/tmp/task".into(), "Task".into());
         let origin = json!({
@@ -1818,7 +1816,8 @@ mod tests {
             }),
         );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let handler = RuntimeWorkRpcHandler::new("mac", "unused");
+        let root = tempfile::tempdir().unwrap();
+        let handler = isolated_runtime_work_handler_for_device(root.path(), "mac");
         *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
             backend_url: backend_url.clone(),
             auth_token: "runtime-token".into(),
@@ -1867,10 +1866,7 @@ mod tests {
     #[tokio::test]
     async fn issue_permission_override_requires_the_owned_durable_binding() {
         let root = tempfile::tempdir().unwrap();
-        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
-        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
-        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
-        handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
+        let mut handler = isolated_runtime_work_handler_for_device(root.path(), "mac");
         let connection = ConnectionConfig {
             backend_url: "http://issue-backend.invalid".to_owned(),
             auth_token: "test".to_owned(),
@@ -2159,7 +2155,11 @@ mod tests {
             .get_mut(super::super::runtime_rpc::COMPILED_CONTINUATION_ACCOUNT)
             .unwrap()["taskId"] = json!(turn.local_task_id);
         let verified = validate_compiled(&compiled_issue).unwrap();
-        handler.apply_backend_connection_with_snapshot(&mut compiled_issue, verified, false);
+        RuntimeWorkRpcHandler::apply_backend_connection_with_snapshot(
+            &mut compiled_issue,
+            verified,
+            false,
+        );
         assert_eq!(
             compiled_issue.auth_token.as_deref(),
             Some("scoped-issue-token")
@@ -2257,8 +2257,7 @@ mod tests {
         use crate::protocol::StandInCommandApproval;
 
         let root = tempfile::tempdir().unwrap();
-        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
-        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        let handler = isolated_runtime_work_handler_for_device(root.path(), "mac");
         let origin = json!({
             "type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,
             "deviceId":"mac","userId":0,"standInId":"review","projectStore":"local",
@@ -2296,9 +2295,8 @@ mod tests {
     #[tokio::test]
     async fn owner_updates_existing_specialist_permissions_and_keeps_source_work_scoped() {
         let root = tempfile::tempdir().unwrap();
-        let index = root.path().join("runtime.json");
-        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
-        handler.store = RuntimeWorkStore::new(index.clone());
+        let handler = isolated_runtime_work_handler_for_device(root.path(), "mac");
+        let index = handler.store.index_path().to_path_buf();
         let make_task = |task: &str, source_message: Value| {
             let mut link = RuntimeTaskLink::new_pending(task.into(), "".into(), task.into());
             let branch = json!({"root":"branch"});
@@ -2395,9 +2393,8 @@ mod tests {
     #[tokio::test]
     async fn non_codex_specialists_require_an_explicit_owned_grant() {
         let root = tempfile::tempdir().unwrap();
-        let index = root.path().join("runtime.json");
-        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
-        handler.store = RuntimeWorkStore::new(index.clone());
+        let handler = isolated_runtime_work_handler_for_device(root.path(), "mac");
+        let index = handler.store.index_path().to_path_buf();
         for runtime in ["claude_code", "acp"] {
             let mut link = RuntimeTaskLink::new_pending_with_runtime(
                 runtime.into(),
