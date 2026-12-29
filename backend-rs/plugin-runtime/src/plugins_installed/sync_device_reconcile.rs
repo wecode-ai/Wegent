@@ -216,10 +216,10 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
                 device_record_id = binding.record_id(),
                 source = source(),
                 versioned,
-                acknowledged = result.acknowledged,
+                acknowledged = result.acknowledged || result.versioned_rejection,
                 success = result.success,
                 error_count = result.errors.len(),
-                installed_plugin_id = failed.and_then(|item| item.id.as_i64()),
+                installed_plugin_id = failed.and_then(|item| sync_device_writes::parse_int(&item.id)),
                 retryable = failed.and_then(|item| item.retryable.as_bool()),
                 reason = failure_reason(&result, failed),
                 "plugin_reconcile_failed"
@@ -600,7 +600,7 @@ pub(super) fn failure_reason<'a>(result: &SyncResult, failed: Option<&'a SyncIte
             _ => "plugin_failed",
         };
     }
-    if result.acknowledged {
+    if result.acknowledged || result.versioned_rejection {
         return if result.success {
             "device_errors"
         } else {
@@ -616,6 +616,9 @@ pub(super) fn failure_reason<'a>(result: &SyncResult, failed: Option<&'a SyncIte
         Some("Device returned unexpected plugin acknowledgement items") => "unexpected_ack_items",
         Some("Device returned an invalid plugin acknowledgement status") => "invalid_ack_status",
         Some("Device returned a mismatched plugin operation") => "operation_mismatch",
+        Some("Device plugin sync capability changed; retry synchronization") => {
+            "capability_changed"
+        }
         Some("device is offline") => "offline",
         Some("connection closed") => "connection_closed",
         Some("device not found or access denied") => "device_unavailable",
