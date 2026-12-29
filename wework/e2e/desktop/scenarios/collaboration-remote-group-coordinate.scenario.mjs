@@ -1021,7 +1021,8 @@ export async function createDesktopScenario({
       assert.equal(rootComment.publication_source, 'ai')
       assert.equal(rootComment.reply_to_comment_id, null)
       await waitForActivityText(control, MANAGER_ROOT_COMMENT, uiTimeoutMs)
-      const decisionCard = `cloud-task-activity-card-${decisionQuestion.root_comment_id}`
+      assert.equal(decisionQuestion.reply_to_comment_id, decisionQuestion.root_comment_id)
+      const decisionCard = `cloud-task-activity-card-${decisionQuestion.id}`
       await control.command('waitFor', scoped(`[data-testid="${decisionCard}"]`), {
         text: MANAGER_RESUME_QUESTION,
         timeoutMs: uiTimeoutMs,
@@ -1241,10 +1242,12 @@ export async function createDesktopScenario({
         'body'
       )
 
-      const managerConclusionCard = await waitForTestIdByText(
+      // A standalone reply can repeat the conclusion without owning its task link.
+      const summaryPrefix = 'cloud-task-activity-task-summary-'
+      const managerSummary = await waitForTestIdByText(
         control,
         CONTENT,
-        'cloud-task-activity-card-',
+        summaryPrefix,
         updateStatusArguments().comment,
         uiTimeoutMs
       )
@@ -1256,7 +1259,7 @@ export async function createDesktopScenario({
       )
       await replyToManagerConclusion(
         control,
-        managerConclusionCard,
+        `cloud-task-activity-card-${managerSummary.slice(summaryPrefix.length)}`,
         MANAGER_REPLY,
         modelResponseTimeoutMs
       )

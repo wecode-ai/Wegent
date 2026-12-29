@@ -1,6 +1,5 @@
 import { issueActivitySender } from './activityMessageUtils'
 import type { IssueActivity, IssueActivityRow } from './issueActivityTimeline'
-import type { IssueActivityThreadModel } from './issueThreads'
 
 type Discussion = Extract<IssueActivity, { kind: 'comment' }>
 type Message = Discussion['card']['root']
@@ -93,10 +92,9 @@ export function indexIssueDiscussion(
   memberNames?: ReadonlyMap<string, string>,
   delegatedLabel = ''
 ) {
-  const threads = new Map<
-    string,
-    { authors: Map<string, string>; mentionsMe: boolean; latestUnread: number }
-  >()
+  const groups = discussionGroups()
+  const byAuthor = new Map<string, ReturnType<typeof discussionGroups>>()
+  const authorNames = new Map<string, string>()
   const unreadSequences: number[] = []
   const mentioned = new Set<string>()
   let latestSequence = 0
@@ -129,53 +127,21 @@ export function indexIssueDiscussion(
     inspect(activity.card.root)
     for (const message of activity.card.displayReplies ?? activity.card.replies) inspect(message)
 
-    threads.set(activity.card.root.messageId, {
-      authors,
-      mentionsMe,
-      latestUnread,
-    })
-  }
-
-  unreadSequences.sort((a, b) => a - b)
-
-  // A content update may change an activity timestamp without changing any
-  // message membership, author, mention, or read sequence. Reuse those facts.
-  function createOrder(ordered: readonly IssueActivity[]) {
-    const groups = discussionGroups()
-    const byAuthor = new Map<string, ReturnType<typeof discussionGroups>>()
-    const authors = new Map<string, string>()
-    for (const activity of ordered) {
-      if (activity.kind !== 'comment') continue
-      const thread = threads.get(activity.card.root.messageId)!
-      const position = groups.all.length
-      groups.add(activity, thread.mentionsMe, thread.latestUnread, position)
-      for (const [author, label] of thread.authors) {
-        authors.set(author, label)
-        const filtered = byAuthor.get(author) ?? discussionGroups()
-        filtered.add(activity, thread.mentionsMe, thread.latestUnread, position)
-        byAuthor.set(author, filtered)
-      }
+    const position = groups.all.length
+    groups.add(activity, mentionsMe, latestUnread, position)
+    for (const [author, label] of authors) {
+      authorNames.set(author, label)
+      const filtered = byAuthor.get(author) ?? discussionGroups()
+      filtered.add(activity, mentionsMe, latestUnread, position)
+      byAuthor.set(author, filtered)
     }
-    return { groups, authors, byAuthor }
   }
-  const initialOrder = createOrder(activities)
-  let order = initialOrder
+  unreadSequences.sort((a, b) => a - b)
   return {
-    ...initialOrder,
+    groups,
+    authors: authorNames,
+    byAuthor,
     mentioned,
-    projectOrder(ordered: readonly IssueActivity[]) {
-      if (
-        ordered.length !== order.groups.all.length ||
-        ordered.some(
-          (activity, position) =>
-            activity.kind !== 'comment' ||
-            activity.card.root.messageId !== order.groups.all[position].card.root.messageId
-        )
-      ) {
-        order = createOrder(ordered)
-      }
-      return order
-    },
     unreadMessageCount: (cursor: number) =>
       unreadSequences.length - unreadStart(unreadSequences, cursor, sequence => sequence),
     latestSequence,
@@ -185,14 +151,26 @@ export function indexIssueDiscussion(
 /** Keep the cached range rows while resolving displayed content against the live cards. */
 export function projectDiscussionRows(
   rows: IssueActivityRow[],
-  cards: IssueActivityThreadModel<Message>[],
-  activityTimes: ReadonlyMap<number, string>
+  messages: readonly Message[],
+  streamPositions: ReadonlyMap<string, number>
 ): IssueActivityRow[] {
   return rows.map(row => {
     if (row.kind !== 'activity' || row.activity.kind !== 'comment') return row
-    const card = cards[row.activity.index]
-    const at = activityTimes.get(row.activity.index)!
-    if (card === row.activity.card && at === row.activity.at) return row
-    return { kind: 'activity', activity: { ...row.activity, card, at } }
+    const { card } = row.activity
+    const position = streamPositions.get(card.root.messageId)
+    if (position === undefined) return row
+    const live = messages[position]
+    if (!live || live.messageId !== card.root.messageId || live.content === card.root.content)
+      return row
+    // Keep the scoped trace and runtime grants from the projected card.
+    const root = {
+      ...card.root,
+      content: live.content,
+      updatedAt: live.updatedAt,
+    }
+    return {
+      kind: 'activity',
+      activity: { ...row.activity, card: { ...card, root } },
+    }
   })
 }
