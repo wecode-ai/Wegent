@@ -513,30 +513,67 @@ it('reports mention lookup failures only while the Issue is open', async () => {
   expect(send).not.toHaveBeenCalled()
 })
 
-it('keeps the newest Issue when an earlier refresh returns during the next execution', async () => {
-  const { renderer, control, press, finishComments, issue, get, executeTaskComment } =
-    await mountDetail()
-  try {
-    await act(async () => finishComments())
-    const first = Promise.withResolvers<typeof issue>()
-    const second = Promise.withResolvers<[]>()
-    get
-      .mockReturnValueOnce(first.promise)
-      .mockResolvedValueOnce({ ...issue, version: 5, title: 'Latest Issue' })
-    await act(() => control('collab-comment').onChangeText('first'))
-    await press('collab-comment-send')
-    expect(control('collab-comment').editable).toBe(true)
-    executeTaskComment.mockReturnValueOnce(second.promise)
-    await act(() => control('collab-comment').onChangeText('second'))
-    await press('collab-comment-send')
-    await act(async () => first.resolve({ ...issue, version: 4, title: 'Previous Issue' }))
-    expect(JSON.stringify(renderer.toJSON())).not.toContain('Previous Issue')
-    await act(async () => second.resolve([]))
-    expect(JSON.stringify(renderer.toJSON())).toContain('Latest Issue')
-  } finally {
-    await act(() => renderer.unmount())
+it.each(['before', 'after'])(
+  'keeps the saved comment refresh when it completes %s the next save fails',
+  async timing => {
+    const { renderer, control, press, finishComments, issue, get, service, send } =
+      await mountDetail()
+    try {
+      await act(async () => finishComments())
+      const detail = vi.spyOn(service, 'detail')
+      const first = Promise.withResolvers<typeof issue>()
+      get.mockReturnValueOnce(first.promise)
+      await act(() => control('collab-comment').onChangeText('first'))
+      await press('collab-comment-send')
+      const second = Promise.withResolvers<never>()
+      send.mockReturnValueOnce(second.promise)
+      await act(() => control('collab-comment').onChangeText('second'))
+      await press('collab-comment-send')
+      const refresh = () =>
+        act(async () => first.resolve({ ...issue, version: 4, title: 'Saved Issue' }))
+      if (timing === 'before') await refresh()
+      expect(JSON.stringify(renderer.toJSON())).not.toContain('Saved Issue')
+      await act(async () => second.reject(new Error('Save failed')))
+      if (timing === 'after') await refresh()
+      expect(JSON.stringify(renderer.toJSON())).toContain('Saved Issue')
+      expect(control('collab-comment').value).toBe('second')
+      expect(detail).toHaveBeenCalledOnce()
+    } finally {
+      await act(() => renderer.unmount())
+    }
   }
-})
+)
+
+it.each(['save', 'execution'])(
+  'keeps the newest Issue when an earlier refresh returns during the next %s',
+  async phase => {
+    const { renderer, control, press, finishComments, issue, get, send, executeTaskComment } =
+      await mountDetail()
+    try {
+      await act(async () => finishComments())
+      const first = Promise.withResolvers<typeof issue>()
+      const second = Promise.withResolvers<void>()
+      get
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce({ ...issue, version: 5, title: 'Latest Issue' })
+      await act(() => control('collab-comment').onChangeText('first'))
+      await press('collab-comment-send')
+      expect(control('collab-comment').editable).toBe(true)
+      if (phase === 'save') {
+        const save = send.getMockImplementation()!
+        send.mockImplementationOnce(() => second.promise.then(save))
+      } else executeTaskComment.mockReturnValueOnce(second.promise.then(() => []))
+      await act(() => control('collab-comment').onChangeText('second'))
+      await press('collab-comment-send')
+      await act(async () => first.resolve({ ...issue, version: 4, title: 'Previous Issue' }))
+      expect(JSON.stringify(renderer.toJSON())).not.toContain('Previous Issue')
+      await act(async () => second.resolve())
+      expect(JSON.stringify(renderer.toJSON())).toContain('Latest Issue')
+    } finally {
+      await act(() => renderer.unmount())
+    }
+  }
+)
 
 it('confirms only requested routing fields and cancels without replaying the comment', async () => {
   const { renderer, control, press, finishComments, send, executeTaskComment } = await mountDetail()

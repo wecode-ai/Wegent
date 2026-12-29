@@ -29,6 +29,11 @@ type SendOptions = {
   onPersisted?: () => void
   onIssueUpdated?: (issue: Issue) => void
 }
+type DetailRead = {
+  controller: AbortController
+  paused: boolean
+  apply?: () => void
+}
 
 async function projectComment(
   service: Collaboration,
@@ -72,7 +77,7 @@ export function createIssueDiscussion(
   let active = true
   let visibilityRevision = 0
   let source: ReturnType<typeof createIssueProjectChatSource> | undefined
-  let detailRead: AbortController | undefined
+  let detailRead: DetailRead | undefined
   let release: (() => void) | undefined
   let snapshot: Snapshot = { status: 'loading', settled: false, data: undefined, error: null }
   function publish(next: Snapshot) {
@@ -113,15 +118,23 @@ export function createIssueDiscussion(
     }
   }
   function refreshDetail(current: () => boolean, update: (issue: Issue) => void) {
-    const controller = new AbortController()
-    detailRead = controller
+    const read: DetailRead = { controller: new AbortController(), paused: false }
+    const { signal } = read.controller
+    detailRead = read
     void refreshTaskAfterComment({
       projectId: projectId!,
       taskId: issueId,
-      getTask: () => service.detail(target, controller.signal),
+      getTask: () => service.detail(target, signal),
       onTaskUpdated: issue => {
-        if (current() && !controller.signal.aborted) update(issue)
+        if (signal.aborted) return
+        const apply = () => {
+          if (current()) update(issue)
+        }
+        if (read.paused) read.apply = apply
+        else apply()
       },
+    }).finally(() => {
+      if (detailRead === read) detailRead = undefined
     })
   }
   return {
@@ -138,7 +151,8 @@ export function createIssueDiscussion(
       return () => {
         listeners.delete(notify)
         if (!listeners.size) {
-          detailRead?.abort()
+          detailRead?.controller.abort()
+          detailRead = undefined
           release?.()
           release = undefined
           source = undefined
@@ -153,8 +167,9 @@ export function createIssueDiscussion(
       const feed = source
       const epoch = feed?.captureSendReceipt()
       if (!feed || epoch == null) throw new Error('请先连接项目讨论')
-      // A previous refresh must not replace this send's Issue while execution is pending.
-      if (!replyTo) detailRead?.abort()
+      // Only a saved top-level comment supersedes the previous refresh.
+      const previous = replyTo ? undefined : detailRead
+      if (previous) previous.paused = true
       // A failed refresh revokes execution authority, but the composer still owns the save result.
       const ownsComposer = () => source === feed
       const current = () => ownsComposer() && feed.captureSendReceipt() === epoch
@@ -173,6 +188,10 @@ export function createIssueDiscussion(
           attachmentIds: [],
           onPersisted() {
             persisted = true
+            if (previous) {
+              previous.controller.abort()
+              previous.apply = undefined
+            }
             if (ownsComposer()) options.onPersisted?.()
           },
           onMessages: incoming => feed.mergeSendReceipt(epoch, incoming),
@@ -188,6 +207,10 @@ export function createIssueDiscussion(
         if (ownsComposer() && !(error instanceof Error && error.name === 'RunnerSelectionCancelled'))
           throw error
       } finally {
+        if (previous && !persisted) {
+          previous.paused = false
+          previous.apply?.()
+        }
         if (persisted && !replyTo && current() && options.onIssueUpdated)
           refreshDetail(current, options.onIssueUpdated)
       }
