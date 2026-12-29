@@ -1790,6 +1790,49 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
+  it.each(['rejected', 'missing the task'])(
+    'recovers the overview workspace on reopen when the first read is %s',
+    async result => {
+      const deviceId = socketDevice.device_id
+      const workspace = workFor(deviceId).chats[0]!
+      workspace.tasks[0]!.runtimeHandle = { origin: { initiatedBy: 'stand_in', userId: 7 } }
+      const project = { key: 'source', name: 'Source', stateDeviceId: deviceId }
+      const work = {
+        projects: [{ project, deviceWorkspaces: [workspace] }],
+        chats: [],
+        totalTasks: 1,
+      }
+      const item = projectAssistantWork(
+        [{ id: '@primary', ownerId: 7, deviceId, name: 'Assistant' }],
+        { work },
+        'Cloud'
+      )[0]!.item
+      mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
+      await mount()
+      const pending = deferred<RuntimeWorkListResponse>()
+      mocks.listWork.mockClear().mockReturnValueOnce(pending.promise).mockResolvedValue(work)
+      await act(() => state.openConversation(item))
+      expect(mocks.listWork).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        if (result === 'rejected') pending.reject(new Error('Device unavailable'))
+        else pending.resolve(emptyWork)
+      })
+      expect(state.failures.map(failure => failure.id)).toEqual(
+        result === 'rejected' ? [`work:${deviceId}`] : []
+      )
+      expect(state.selectedProject).toBeNull()
+      expect(mocks.listWork).toHaveBeenCalledTimes(1)
+
+      await act(() => state.openConversation(item))
+      expect(mocks.listWork.mock.calls.map(([id]) => id)).toEqual([deviceId, deviceId])
+      expect(state.selectedProject).toEqual(project)
+      expect(state.selectedWorkspace).toEqual(workspace)
+      expect(state.failures).toEqual([])
+      await act(() => state.openConversation(item))
+      expect(mocks.listWork).toHaveBeenCalledTimes(2)
+    }
+  )
+
   it('does not infer worktree mode from a saved branch when working in the current workspace', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()
