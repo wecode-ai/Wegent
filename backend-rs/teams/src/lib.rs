@@ -29,6 +29,7 @@ mod admin_public_kinds;
 mod admin_public_teams;
 mod bots;
 mod create;
+mod share_members;
 mod teams;
 
 pub use bots::conversion::{ExecutionPolicy, ModelPolicy};
