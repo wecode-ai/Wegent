@@ -465,6 +465,34 @@ async fn rejected_calendar_dispatch_without_a_receipt_settles_the_run() {
     assert_eq!(settled.status, AutomationRunStatus::NeedsAttention);
     assert_eq!(settled.error, Some(error.message));
     assert!(settled.task_id.is_none());
+    assert!(handler.calendar_claim_released(&settled, 7));
+}
+
+#[test]
+fn unconfirmed_calendar_dispatch_keeps_the_claim_and_original_error() {
+    let root = tempfile::tempdir().unwrap();
+    let handler = handler(root.path());
+    let run = due(&handler);
+    for code in ["lookup_failed", "not_found"] {
+        let result = handler.finish_arrangement_dispatch(
+            &run,
+            Err(DispatchFailure::Unconfirmed(AppIpcError::new(
+                "ipc",
+                "lost response",
+            ))),
+            Err(AppIpcError::new(code, "receipt unavailable")),
+        );
+        assert_eq!(result.unwrap_err().code, "ipc");
+        let stored = handler.automation_store.get_run(&run.id).unwrap();
+        assert!(!handler.calendar_claim_released(&stored, 7));
+    }
+    let stored = handler.automation_store.get_run(&run.id).unwrap();
+    assert_eq!(stored.status, AutomationRunStatus::NeedsAttention);
+    insert_receipt(&handler, &run, CommandState::RecoveryRequired);
+    assert!(!handler.calendar_claim_released(&stored, 7));
+    insert_receipt(&handler, &run, CommandState::Settled);
+    assert!(handler.calendar_claim_released(&stored, 7));
+    assert!(!handler.calendar_claim_released(&stored, 8));
 }
 
 #[test]

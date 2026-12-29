@@ -338,7 +338,7 @@ impl RuntimeWorkRpcHandler {
                 && event["runId"]
                     .as_str()
                     .and_then(|key| self.automation_store.get_run(key))
-                    .is_some_and(|run| !super::stand_in_arrangements::active(&run))
+                    .is_some_and(|run| self.calendar_claim_released(&run, user))
             {
                 settled.push(required(event, "id")?);
                 continue;

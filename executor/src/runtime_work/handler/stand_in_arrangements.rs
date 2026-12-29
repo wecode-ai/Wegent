@@ -48,6 +48,25 @@ fn arrangement_error(message: impl Into<String>) -> AppIpcError {
     AppIpcError::new("arrangement_changed", message)
 }
 
+enum DispatchFailure {
+    Rejected(AppIpcError),
+    Unconfirmed(AppIpcError),
+}
+
+impl DispatchFailure {
+    fn into_error(self) -> AppIpcError {
+        match self {
+            Self::Rejected(error) | Self::Unconfirmed(error) => error,
+        }
+    }
+}
+
+impl From<AppIpcError> for DispatchFailure {
+    fn from(error: AppIpcError) -> Self {
+        Self::Rejected(error)
+    }
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn arrangement_contexts(
         &self,
@@ -609,24 +628,71 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    pub(super) fn calendar_claim_released(&self, run: &AutomationRun, user: i64) -> bool {
+        if active(run) {
+            return false;
+        }
+        // A rejected admission has no task. Once admission was attempted, require
+        // a final receipt or an explicit owner disposition before releasing the claim.
+        if run.status != AutomationRunStatus::NeedsAttention || run.task_id.is_none() {
+            return true;
+        }
+        let Some(binding) = run.coordination.as_ref().filter(|b| b.user_id == user) else {
+            return false;
+        };
+        let key = super::command_journal::key(&binding.task_id, &command_id(run));
+        self.command_journal
+            .lock()
+            .expect("command journal poisoned")
+            .get(&key)
+            .is_some_and(|command| {
+                command
+                    .turn
+                    .request
+                    .extra
+                    .get("user_id")
+                    .and_then(Value::as_i64)
+                    == Some(user)
+                    && (command.request_retired() || command.is_owner_abandoned())
+            })
+    }
+
     pub(super) async fn dispatch_arrangement(
         &self,
         run: &AutomationRun,
         settings: &Value,
     ) -> Result<(), AppIpcError> {
         let result = self.try_dispatch_arrangement(run, settings).await;
-        // A native acceptance may precede an IPC failure. Check the original
-        // receipt once before settling either dispatch path as unsuccessful.
-        if self.reconcile_arrangement(run).await? {
-            return result;
+        self.finish_arrangement_dispatch(run, result, self.arrangement_receipt(run).await)
+    }
+
+    fn finish_arrangement_dispatch(
+        &self,
+        run: &AutomationRun,
+        result: Result<(), DispatchFailure>,
+        receipt: Result<Value, AppIpcError>,
+    ) -> Result<(), AppIpcError> {
+        // A native acceptance may precede an IPC failure.
+        let confirmed = self.apply_arrangement_receipt(run, receipt);
+        if !matches!(confirmed, Ok(false)) {
+            return result
+                .map_err(DispatchFailure::into_error)
+                .and(confirmed.map(|_| ()));
         }
+        let uncertain = !matches!(result, Err(DispatchFailure::Rejected(_)));
+        let task = run
+            .coordination
+            .as_ref()
+            .filter(|_| uncertain)
+            .map(|b| b.task_id.clone());
         let error = result
             .err()
+            .map(DispatchFailure::into_error)
             .unwrap_or_else(|| arrangement_error("The scheduled command has no durable receipt"));
         self.settle_arrangement(
             run,
             AutomationRunStatus::NeedsAttention,
-            None,
+            task,
             Some(error.message.clone()),
         )?;
         Err(error)
@@ -636,7 +702,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         run: &AutomationRun,
         settings: &Value,
-    ) -> Result<(), AppIpcError> {
+    ) -> Result<(), DispatchFailure> {
         let automation = self.current_arrangement(run)?;
         let binding = run
             .coordination
@@ -666,9 +732,10 @@ impl RuntimeWorkRpcHandler {
         let response = super::dispatch::isolated_admission(move || async move {
             handler.admit_arrangement(automation, payload).await
         })
-        .await?;
+        .await
+        .map_err(DispatchFailure::Unconfirmed)?;
         if response["accepted"] == false || response["success"] == false {
-            return Err(arrangement_error("The scheduled command was rejected"));
+            return Err(arrangement_error("The scheduled command was rejected").into());
         }
         Ok(())
     }
