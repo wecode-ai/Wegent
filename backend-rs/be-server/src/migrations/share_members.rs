@@ -74,16 +74,76 @@ async fn team_members_enforce_management_and_revoke_access() -> Result<()> {
         let serving = tokio::spawn(server.serve_until(async { let _ = stopped.await; }));
         let result: Result<()> = async {
             check_anonymous_requests(&base).await?;
+            check_validation(&base, &app).await?;
             for resource in ["Team/25", "Task/25", "KnowledgeBase/26"] {
                 check_members(&format!("{base}/share/{resource}/members"), &app)
                     .await.with_context(|| format!("membership for {resource}"))?;
             }
+            mysql.execute(
+                "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,`role`,status,requested_at,created_at,updated_at) VALUES
+                 ('Namespace',31,'user','2','Reporter','approved',NOW(),NOW(),NOW()),
+                 ('Namespace',32,'namespace','31','Reporter','approved',NOW(),NOW(),NOW()),
+                 ('Namespace',31,'namespace','32','Reporter','approved',NOW(),NOW(),NOW()),
+                 ('Team',25,'namespace','32invalid','Reporter','approved',NOW(),NOW(),NOW())", (),
+            ).await?;
+            let client = crate::app_test_support::auth_http_client_builder().build()?;
+            let token = wegent_identity::access_token::subject_access_token(&app.auth, "reader").unwrap();
+            let url = format!("{base}/share/Team/25/members");
+            for (binding, expected) in [("32invalid", 404), ("32", 200), (" 0032", 200), ("+32", 200), ("32 ", 200)] {
+                mysql.execute("UPDATE resource_members SET entity_id=? WHERE resource_type='Team' AND entity_type='namespace'", (binding,)).await?;
+                let response = client.get(url.as_str())?.bearer_auth(&token).send().await?;
+                assert_eq!(response.status().as_u16(), expected, "{binding}");
+            }
+            mysql.execute("UPDATE resource_members SET entity_id='+031' WHERE resource_type='Namespace' AND resource_id=32", ()).await?;
+            ensure!(client.get(url.as_str())?.bearer_auth(&token).send().await?.status().as_u16() == 200);
+            mysql.execute("DELETE FROM resource_members WHERE resource_type='Namespace' AND entity_type='user'", ()).await?;
+            ensure!(client.get(url.as_str())?.bearer_auth(&token).send().await?.status().as_u16() == 404);
             Ok(())
         }.await;
         let _ = stop.send(());
         serving.await??;
         result
     }).await
+}
+
+async fn check_validation(base: &str, app: &crate::state::AppState) -> Result<()> {
+    use serde_json::{Value, json};
+    let client = crate::app_test_support::auth_http_client_builder().build()?;
+    let owner = wegent_identity::access_token::subject_access_token(&app.auth, "creator").unwrap();
+    let path = format!("{base}/share/Team/bad/members");
+    for (request, expected) in [
+        (
+            client.delete(format!("{path}/bad"))?,
+            json!([["path", "resource_id"], ["path", "member_id"]]),
+        ),
+        (
+            client
+                .post(path.as_str())?
+                .json(&json!({"user_id":"bad","role":"Owner"})),
+            json!([
+                ["path", "resource_id"],
+                ["body", "user_id"],
+                ["body", "role"]
+            ]),
+        ),
+        (
+            client.post(path.as_str())?,
+            json!([["path", "resource_id"], ["body"]]),
+        ),
+    ] {
+        let response = request.bearer_auth(&owner).send().await?;
+        ensure!(response.status().as_u16() == 422);
+        let body = response.json::<Value>().await?;
+        let errors = body["errors"]
+            .as_array()
+            .context("expected validation errors")?;
+        let locations: Vec<_> = errors.iter().map(|error| &error["loc"]).collect();
+        assert_eq!(json!(locations), expected, "{body}");
+        if expected[1] == json!(["body"]) {
+            assert_eq!(errors[1]["type"], "missing");
+        }
+    }
+    Ok(())
 }
 
 async fn check_members(url: &str, app: &crate::state::AppState) -> Result<()> {

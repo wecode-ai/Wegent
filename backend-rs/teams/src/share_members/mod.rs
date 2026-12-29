@@ -74,15 +74,27 @@ fn dependency(_: impl std::fmt::Debug) -> Error {
     Error::unhandled()
 }
 
-fn path_id(field: &'static str, raw: &str) -> Result<i64, Error> {
+fn path_id(field: &'static str, raw: &str) -> Result<i64, Vec<Value>> {
     crate::http_compat::validation::lax_i64(raw).map_err(|_| {
-        Error::request_validation([json!({
+        vec![json!({
             "type": "int_parsing",
             "loc": ["path", field],
             "msg": "Input should be a valid integer, unable to parse string as an integer",
             "input": raw
-        })])
+        })]
     })
+}
+
+// FastAPI accumulates path errors before reporting the remaining fields.
+fn validated_pair<T>(resource_id: &str, other: Result<T, Vec<Value>>) -> Result<(i64, T), Error> {
+    match (path_id("resource_id", resource_id), other) {
+        (Ok(id), Ok(value)) => Ok((id, value)),
+        (Err(mut errors), Err(more)) => {
+            errors.extend(more);
+            Err(Error::request_validation(errors))
+        }
+        (Err(errors), _) | (_, Err(errors)) => Err(Error::request_validation(errors)),
+    }
 }
 
 #[brz_http_server::get("/api/share/:resource_type/:resource_id/members", group = teams)]
@@ -92,7 +104,8 @@ async fn members(
     resource_type: &str,
     resource_id: &str,
 ) -> Result<list::Members, Error> {
-    let resource = Resource::new(resource_type, path_id("resource_id", resource_id)?, user.id)?;
+    let id = path_id("resource_id", resource_id).map_err(Error::request_validation)?;
+    let resource = Resource::new(resource_type, id, user.id)?;
     let access = resource.authorize(state, None, None).await?;
     resource.members(state, access).await
 }
@@ -103,10 +116,11 @@ async fn add_member(
     #[auth] user: SessionUser,
     resource_type: &str,
     resource_id: &str,
-    body: Value,
+    #[header("content-type")] content_type: Option<&str>,
+    body: &[u8],
 ) -> Result<list::Member, Error> {
-    let resource_id = path_id("resource_id", resource_id)?;
-    let request = request::Create::parse(body)?;
+    let body = request::decode(body, content_type)?;
+    let (resource_id, request) = validated_pair(resource_id, request::Create::parse(body))?;
     let resource = Resource::new(resource_type, resource_id, user.id)?;
     let access = resource
         .authorize(state, Some("add"), Some(&request))
@@ -122,8 +136,7 @@ async fn remove_member(
     resource_id: &str,
     member_id: &str,
 ) -> Result<Value, Error> {
-    let resource_id = path_id("resource_id", resource_id)?;
-    let member_id = path_id("member_id", member_id)?;
+    let (resource_id, member_id) = validated_pair(resource_id, path_id("member_id", member_id))?;
     let resource = Resource::new(resource_type, resource_id, user.id)?;
     let access = resource.authorize(state, Some("remove"), None).await?;
     resource.remove(state, access, member_id).await?;

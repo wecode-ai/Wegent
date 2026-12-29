@@ -179,7 +179,7 @@ async fn registration(mysql: &MysqlService, id: &str) -> Result<Registration> {
          LEFT JOIN kinds i ON i.id=CAST(c.json->>'$.spec.tokenIssuerRef.kindId' AS UNSIGNED)
          AND i.user_id=0 AND i.kind='TokenIssuer' AND i.namespace='system' AND i.is_active=1
          WHERE c.kind='OAuthClient' AND c.namespace='system' AND c.is_active=1
-         AND c.oauth_public_client_id=? LIMIT 1",
+         AND BINARY (c.json->>'$.spec.clientId')=? LIMIT 1",
             (id,),
         )
         .await

@@ -32,9 +32,43 @@ fn assignable(role: &mut Value) -> Result<(), Issue> {
     Ok(())
 }
 
+pub(super) fn decode(body: &[u8], content_type: Option<&str>) -> Result<Value, Error> {
+    if body.is_empty() {
+        return Ok(Value::Null);
+    }
+    if let Some(kind) = content_type.filter(|s| !s.is_empty()) {
+        let mime = kind
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if mime != "application/json"
+            && !(mime.starts_with("application/") && mime.ends_with("+json"))
+        {
+            return Ok(Value::String(String::from_utf8_lossy(body).into_owned()));
+        }
+    }
+    serde_json::from_slice(body).map_err(|error| {
+        let detail = wegent_python_compat::json_decode_error::describe(
+            &String::from_utf8_lossy(body),
+            &error,
+        );
+        Error::request_validation([json!({
+            "type":"json_invalid","loc":["body",detail.position],"msg":"JSON decode error",
+            "input":{},"ctx":{"error":detail.message}
+        })])
+    })
+}
+
 impl Create {
-    pub fn parse(mut body: Value) -> Result<Self, Error> {
-        validation::validate(
+    pub fn parse(mut body: Value) -> Result<Self, Vec<Value>> {
+        if body.is_null() {
+            return Err(vec![
+                json!({"type":"missing","loc":["body"],"msg":"Field required","input":null}),
+            ]);
+        }
+        let errors = validation::issues(
             &mut body,
             &[
                 defaulted("user_id", Rule::Integer),
@@ -43,7 +77,11 @@ impl Create {
                 optional("entity_id", Rule::Text),
                 optional("entity_display_name", Rule::Text),
             ],
-        )?;
+            vec![json!("body")],
+        );
+        if !errors.is_empty() {
+            return Err(errors);
+        }
         let user_id = body["user_id"].as_i64().unwrap_or_default();
         let role = body["role"].as_str().unwrap_or("Reporter").to_owned();
         let text = |name: &str| body[name].as_str().filter(|s| !s.is_empty());
@@ -56,10 +94,10 @@ impl Create {
             } else {
                 "user_id must be 0 for non-user entity members"
             };
-            return Err(Error::request_validation(json!([{
+            return Err(vec![json!({
                 "type":"value_error","loc":["body"],"msg":format!("Value error, {reason}"),
                 "input":body,"ctx":{"error":reason}
-            }])));
+            })]);
         }
         let snapshot = match entity_type.as_str() {
             "user" | "namespace" => None,
@@ -126,7 +164,10 @@ mod tests {
             json!({"entity_type":"namespace","entity_id":"17","user_id":5}),
         ] {
             assert_eq!(
-                Create::parse(input).unwrap_err().status(),
+                Create::parse(input)
+                    .map_err(Error::request_validation)
+                    .unwrap_err()
+                    .status(),
                 StatusCode::UNPROCESSABLE_ENTITY
             );
         }

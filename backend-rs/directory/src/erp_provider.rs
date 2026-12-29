@@ -21,6 +21,15 @@ pub struct AccountPresentation {
 /// with a directory can supply an implementation at startup.
 #[async_trait]
 pub trait ErpProvider<R: brz_redis::Redis = brz_redis::RedisService>: Send + Sync {
+    /// All organization IDs for indexed resource membership checks.
+    async fn membership_ids(
+        &self,
+        _redis: Option<&R>,
+        _user_id: i64,
+    ) -> brz_mysql::MysqlResult<Option<Vec<String>>> {
+        Ok(None)
+    }
+
     /// Read locally cached profiles for a collection of accounts without an upstream sync.
     async fn cached_profiles(
         &self,
