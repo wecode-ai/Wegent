@@ -9,6 +9,7 @@ import { MODEL_API_KEY } from '../modules/shared.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { nativeApprovalModelResponse } from '../modules/native-approval-model.mjs'
 import { streamingEvents, textDeltaEvents } from '../modules/streaming-text-fixture.mjs'
+import { waitForRestoredTranscript } from '../modules/transcript-restoration.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import {
   assistantMessage,
@@ -261,10 +262,16 @@ export function createDesktopScenario(options) {
     },
     async verify(control) {
       await existing.verify(control)
+      const { taskId } = JSON.parse(
+        await control.command('getWorkbenchDebugSnapshot', 'body', { value: 'pane-activity' })
+      )
+      assert.ok(taskId, 'Expected the collaboration conversation before reloading settings')
       await reloadMainWindow(
         control,
         'Model-interface settings did not reload after fixture cleanup'
       )
+      // The control bridge reconnects before the workbench restores the task route.
+      await waitForRestoredTranscript(control, taskId, options.workbenchReadyTimeoutMs)
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
       await control.command('waitFor', `${selector('stand-in-primary-open')}[aria-current="page"]`)
       const rpc = (method, params) => requestExecutor(control, method, params, options.uiTimeoutMs)
