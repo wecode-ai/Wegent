@@ -7832,6 +7832,8 @@
     "reply": "回复",
     "reply_placeholder": "补充你的判断…",
     "reply_to_assistant": "助理等你回复",
+    "view_issue": "查看事项",
+    "hide_context": "收起上下文",
     "reply_privately": "助理等你回复，本次对话不会自动同步到事项讨论",
     "reply_in_issue": "请回复这个问题，回答将发到事项讨论中",
     "review_approval": "请核对下方的审批请求，再选择是否允许",

@@ -1,5 +1,5 @@
 import type { ReactNode, Ref } from 'react'
-import { ArrowUpRight, Bot, CircleCheck, LockKeyhole, ShieldCheck } from 'lucide-react'
+import { ArrowUpRight, Bot, CircleCheck, LockKeyhole, ScrollText, ShieldCheck } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
@@ -26,6 +26,8 @@ function actionPrompt(
 export function InteractionActionSummary({
   item,
   target,
+  contextButton,
+  standalone,
   discuss,
   approval,
   originalUrl,
@@ -35,6 +37,8 @@ export function InteractionActionSummary({
 }: {
   item: RuntimeInteraction
   target: ReturnType<typeof interactionReplyTarget>
+  contextButton: ReactNode
+  standalone: boolean
   discuss: ReactNode
   approval: boolean
   originalUrl: string
@@ -54,25 +58,39 @@ export function InteractionActionSummary({
       className={cn(
         'flex min-h-0 flex-col overflow-y-auto overscroll-contain',
         item.project ? 'interaction-issue-actions' : 'px-5 md:px-8',
-        target === 'task' ? 'flex-1 py-6 md:pb-[18vh]' : 'max-h-[50%] shrink-0',
-        target === 'owner' && 'pb-4 pt-2',
+        standalone
+          ? 'interaction-focus-panel flex-1'
+          : target === 'task'
+            ? 'flex-1 py-6 md:pb-[18vh]'
+            : 'max-h-[50%] shrink-0',
+        !standalone && target === 'owner' && 'pb-4 pt-2',
         !quickReply && 'border-b border-border py-3'
       )}
     >
       <div
         className={cn(
-          'mx-auto flex w-full flex-col gap-2',
+          'flex w-full flex-col gap-2',
+          !standalone && 'mx-auto',
           item.project ? 'desktop-issue-column' : 'max-w-2xl',
           target === 'task' && 'my-auto',
           target === 'owner' &&
             'rounded-2xl border border-border bg-background px-4 pb-2 pt-3 shadow-sm'
         )}
       >
+        {standalone && (
+          <div className="-mr-2 flex items-center gap-2 text-sm text-text-secondary">
+            <span className="min-w-0 flex-1 truncate" title={item.task.task.title}>
+              {item.task.task.title}
+            </span>
+            {contextButton}
+          </div>
+        )}
         <div className="flex min-w-0 flex-col gap-2">
           <div className="flex items-center gap-2 text-sm text-text-secondary">
             <Icon aria-hidden="true" className="size-4 shrink-0" />
             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{prompt}</span>
             <InteractionTime timestamp={item.createdAt} testId="interaction-detail-time" />
+            {!standalone && contextButton}
           </div>
           <h2
             ref={headingRef}
@@ -122,5 +140,36 @@ export function InteractionActionSummary({
         </div>
       </div>
     </Surface>
+  )
+}
+
+export function InteractionContextButton({
+  showContext,
+  privateReply,
+  onToggle,
+}: {
+  showContext: boolean
+  privateReply: boolean
+  onToggle: () => void
+}) {
+  const { t } = useTranslation('common')
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      aria-expanded={showContext}
+      data-testid="interaction-show-context"
+      className="gap-1.5 px-2 font-normal text-text-secondary"
+      onClick={onToggle}
+    >
+      <ScrollText aria-hidden="true" />
+      {t(
+        showContext
+          ? 'interactions.hide_context'
+          : privateReply
+            ? 'interactions.view_issue'
+            : 'interactions.context'
+      )}
+    </Button>
   )
 }

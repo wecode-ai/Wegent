@@ -186,6 +186,11 @@ async function verifyOwnerQuestions(
   await control.command('waitFor', `${ACTION} [data-testid="interaction-open-original"]`, {
     text: '查看原会话',
   })
+  const context = PAGE + ' [data-testid="interaction-entity-container"]'
+  assert.equal(Number(await control.command('getElementCount', context)), 0)
+  await captureScreenshot(control, 'stand-in-issue-focus.png', PAGE)
+  await click(ACTION + ' [data-testid="interaction-show-context"]')
+  await control.command('waitFor', context, { visible: true, text: ISSUE, timeoutMs: uiTimeoutMs })
   await verifyReplyLayout(control, uiTimeoutMs)
   const initial = await userMessages()
   await control.command('fill', PRIVATE_INPUT, { value: ANSWER })
@@ -213,9 +218,18 @@ async function verifyOwnerQuestions(
     'A private draft must stay private'
   )
   await captureScreenshot(control, 'stand-in-issue-discussion.png', PAGE)
+  const publicDraft = '这是公开讨论草稿'
+  await control.command('fill', DISCUSSION, { value: publicDraft })
   await click(`${PAGE} [data-testid="interaction-show-pending"]`)
   assert.equal(await control.command('getValueWhenReady', PRIVATE_INPUT, ready), ANSWER)
-  await click(`${ACTION} [data-testid="interaction-reply-send"]`)
+  await click(PAGE + ' [data-testid="interaction-show-discussion"]')
+  assert.equal(await control.command('getValueWhenReady', DISCUSSION, ready), publicDraft)
+  await control.command('fill', DISCUSSION, { value: '' })
+  await click(PAGE + ' [data-testid="interaction-show-pending"]')
+  await click(ACTION + ' [data-testid="interaction-show-context"]')
+  assert.equal(Number(await control.command('getElementCount', context)), 0)
+  assert.equal(await control.command('getValueWhenReady', PRIVATE_INPUT, ready), ANSWER)
+  await click(ACTION + ' [data-testid="interaction-reply-send"]')
   await waitForRemoval(first)
   const manual = await select(DISMISS)
   await waitForLocalStandInTask(rpc, issue, modelResponseTimeoutMs)
@@ -265,6 +279,7 @@ async function verifyOwnerQuestions(
     !comments.some(comment => comment.content.includes(ANSWER) || comment.content.includes(DRAFT)),
     'Neither a private reply nor an unsent draft may become an Issue comment'
   )
+  assert.equal(Number(await control.command('getElementCount', context)), 0)
   await captureScreenshot(control, 'stand-in-issue-handled.png', PAGE)
   await click(`${history} [data-testid="interaction-copy-unsent"]`)
   await control.command('waitFor', `${history} [data-testid="interaction-copy-unsent"]`, {

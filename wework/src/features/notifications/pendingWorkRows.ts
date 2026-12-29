@@ -65,17 +65,29 @@ export function useHandledWork(
   const drafts = interactions?.replyDrafts
   const busy = interactions?.busy
   const archived = useMemo(() => new Set(history?.map(item => item.id)), [history])
+  // Typing and queue refreshes preserve the retained draft index.
+  const orderedDrafts = useMemo(
+    () => [...(drafts ?? [])].sort((a, b) => b.interaction.answeredAt - a.interaction.answeredAt),
+    [drafts]
+  )
   return useMemo(() => {
     const unsent = new Map<string, string>()
-    const entries = [...(history ?? [])]
-    for (const { interaction, text } of drafts ?? []) {
+    const recent = history ?? []
+    const entries = []
+    let index = 0
+    for (const { interaction, text } of orderedDrafts) {
       const { id } = interaction
       if (!text || busy?.has(id) || pending.has(id)) continue
       unsent.set(id, text)
-      if (!archived.has(id)) entries.push(interaction)
+      if (archived.has(id)) continue
+      while (index < recent.length && recent[index].answeredAt >= interaction.answeredAt) {
+        entries.push(recent[index++])
+      }
+      entries.push(interaction)
     }
+    entries.push(...recent.slice(index))
     return { archived, unsent, entries }
-  }, [archived, history, drafts, busy, pending])
+  }, [archived, history, orderedDrafts, busy, pending])
 }
 
 /** Merge requests and ordinary Issues before deriving the display and advance order. */

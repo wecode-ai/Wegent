@@ -55,7 +55,7 @@ import { InteractionDraftRecovery } from './InteractionDraftRecovery'
 import { INTERACTION_HISTORY_LIMIT } from './interactionStorage'
 import { InteractionTime } from './InteractionTime'
 import { RuntimeInteractionReply } from './RuntimeInteractionReply'
-import { InteractionActionSummary } from './InteractionActionSummary'
+import { InteractionActionSummary, InteractionContextButton } from './InteractionActionSummary'
 import { IssueWaitingTime } from './IssueWaitingTime'
 import { ReplyDestinationContext } from './NotificationEntityContext'
 import { NotificationEntitySurface } from './NotificationEntitySurface'
@@ -253,6 +253,7 @@ export function RuntimeInteractionsPage({
   const owner = useId()
   const list = useRef<HTMLElement>(null)
   const detailFocus = useRef<HTMLElement>(null)
+  const [discussionId, setDiscussionId] = useState<string | null>(null)
   const [contextRowId, setContextRowId] = useState<string | null>(null)
   const [page] = useState(() => createRuntimeInteractionsPageState(selectedId, twoPanes))
   const view = page.observe({
@@ -347,6 +348,7 @@ export function RuntimeInteractionsPage({
     (id: string) => {
       setSelected(id)
       setContextRowId(null)
+      setDiscussionId(null)
       setShowList(false)
     },
     [setSelected, setShowList]
@@ -369,13 +371,13 @@ export function RuntimeInteractionsPage({
   // The owning conversation and public discussion must never share a composer.
   const rowId = row?.id
   const privateReply = replyTarget === 'owner'
-  const showPrivateReply = privateReply && contextRowId !== rowId
+  const showPrivateReply = privateReply && discussionId !== rowId
   const replyDestination = useMemo(
     () =>
       privateReply && rowId
         ? {
             showPrivateReply,
-            toggle: () => setContextRowId(showPrivateReply ? rowId : null),
+            toggle: () => setDiscussionId(showPrivateReply ? rowId : null),
           }
         : null,
     [privateReply, rowId, showPrivateReply]
@@ -383,8 +385,11 @@ export function RuntimeInteractionsPage({
   const showProcessing = Boolean(
     !originId && pendingQuestion && !actionItem && !pendingQuestion.project && !approval
   )
+  const expandable = privateReply || (history && row?.source === 'stand_in')
   const showContext = Boolean(
-    row && !(actionItem && replyTarget === 'task') && (contextRowId === row.id || !showProcessing)
+    row &&
+    !(actionItem && replyTarget === 'task') &&
+    (contextRowId === row.id || (!expandable && !showProcessing))
   )
   const portalHeader = active && unified && originId && !history && headerTarget
   const projectPreview = Boolean(row?.projectItem && showContext)
@@ -474,11 +479,20 @@ export function RuntimeInteractionsPage({
       <span className={portalHeader ? 'sr-only' : undefined}>{t('question_discussion.open')}</span>
     </ControlButton>
   )
+  const contextButton = row && expandable && (
+    <InteractionContextButton
+      showContext={showContext}
+      privateReply={privateReply}
+      onToggle={() => setContextRowId(showContext ? null : row.id)}
+    />
+  )
   const actionSummary = row && actionItem && (!privateReply || showPrivateReply) && (
     <InteractionActionSummary
       key={actionItem.id}
       item={actionItem}
       target={replyTarget}
+      contextButton={contextButton}
+      standalone={privateReply && !showContext}
       discuss={!portalHeader && discuss}
       approval={approval}
       originalUrl={originalUrl(row)}
@@ -606,6 +620,7 @@ export function RuntimeInteractionsPage({
                 setRequestedPage(0)
                 setHistory(value === 'history')
                 setContextRowId(null)
+                setDiscussionId(null)
               }}
             />
             <ControlButton
@@ -763,9 +778,21 @@ export function RuntimeInteractionsPage({
                 <header
                   key={row.id}
                   data-testid="interaction-history-summary"
-                  className="interaction-issue-actions shrink-0 overflow-y-auto border-b border-border py-4"
+                  className={cn(
+                    'interaction-issue-actions min-h-0 overflow-y-auto',
+                    showContext
+                      ? 'max-h-[50%] shrink-0 border-b border-border py-4'
+                      : 'interaction-focus-panel flex-1'
+                  )}
                 >
-                  <div className="desktop-issue-column mx-auto">
+                  <div
+                    className={cn(
+                      'desktop-issue-column w-full',
+                      showContext
+                        ? 'mx-auto'
+                        : 'rounded-2xl border border-border bg-background p-4 shadow-sm'
+                    )}
+                  >
                     <h2
                       ref={element => {
                         detailFocus.current = element
@@ -796,6 +823,7 @@ export function RuntimeInteractionsPage({
                           </span>
                         </Tooltip>
                       </span>
+                      {contextButton}
                       {openOriginal}
                     </div>
                     {draft && <InteractionDraftRecovery id={row.id} text={draft} />}

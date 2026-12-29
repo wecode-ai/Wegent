@@ -55,11 +55,13 @@ export function useNotificationCommentReply<T extends TaskReplyCard>({
     id: scope.id,
     rootId,
     composing: replyTarget?.root.messageId === rootId,
-    draft: interactions.drafts[scope.id] ?? '',
+    draft: ownsRequest ? (interactions.drafts[scope.id] ?? '') : '',
     error: interactions.errors[scope.id],
     disabled: !ownsRequest || !canReplyToInteraction(item),
     busy: interactions.busy.has(scope.id),
-    setDraft: (text: string) => interactions.setDraft(scope.id, text),
+    setDraft: (text: string) => {
+      if (ownsRequest) interactions.setDraft(scope.id, text)
+    },
   }
 }
 

@@ -296,15 +296,27 @@ describe('unified human response', () => {
     expect(screen.getByTestId('interaction-unsent-text')).toHaveValue('stale second answer')
 
     // The draft must still be reachable when its question falls outside the last 100 entries.
-    const [entry] = context!.history
+    const entry = context!.replyDrafts[0].interaction
     first.unmount()
+    const key = 'wework.interactions:test:1:drafts'
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        ...JSON.parse(localStorage.getItem(key)!),
+        middle: {
+          text: 'newer draft',
+          interaction: { ...entry, id: 'middle', answeredAt: entry.answeredAt + 1 },
+          nativeReplyIds: [],
+        },
+      })
+    )
     localStorage.setItem(
       'wework.interactions:test:1:history',
       JSON.stringify(
         Array.from({ length: 100 }, (_, i) => ({
           ...entry,
           id: `newer-${i}`,
-          answeredAt: entry.answeredAt + i + 1,
+          answeredAt: entry.answeredAt + i + 2,
         }))
       )
     )
@@ -313,6 +325,11 @@ describe('unified human response', () => {
     expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(100)
     expect(screen.queryByTestId('interaction-unsent-text')).toBeNull()
     fireEvent.click(screen.getByTestId('interaction-history-pages-next'))
+    expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(2)
+    fireEvent.click(screen.getAllByTestId('interaction-draft-label')[0])
+    expect(screen.getByTestId('interaction-unsent-text')).toHaveValue('newer draft')
+    fireEvent.click(screen.getByTestId('interaction-discard-unsent'))
+    await waitFor(() => expect(screen.getAllByTestId('interaction-draft-label')).toHaveLength(1))
     expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(1)
     fireEvent.click(screen.getByTestId('interaction-draft-label'))
     expect(screen.getByTestId('interaction-unsent-text')).toHaveValue('stale second answer')

@@ -50,3 +50,14 @@
     display: block;
   }
 }
+
+/* Keep the answer next to the queue, even on ultrawide displays. */
+.interaction-focus-panel {
+  padding-block: 16px;
+}
+
+@container interaction-issue (min-width: 640px) {
+  .interaction-focus-panel {
+    padding-block-start: min(9vh, 76px);
+  }
+}
