@@ -3,8 +3,41 @@ use super::*;
 
 pub(crate) const PUBLIC_REPLIES: &str = "standInIssueReplies";
 pub(crate) const HUMAN_REQUESTS: &str = "issueHumanRequestOutbox";
+const PENDING_REPLIES: &str = "pendingPublicReplyIds";
 const REPLY_COUNT: &str = "standInIssueReplyPendingCount";
 const QUESTION_COUNT: &str = "issueHumanRequestPendingCount";
+
+// Commit the receipt together with the local terminal state. Replays cannot
+// change the first outcome, and recovery uses the normal publication outbox.
+pub(crate) fn settle_turn(link: &mut RuntimeTaskLink, turn: &str, outcome: &str, sequence: u64) {
+    let current = &link.runtime_handle["standInPublicTurn"];
+    if current["reportOutcome"] != true
+        || current["turn"] != turn
+        || current["thread"].as_str() != link.thread_id.as_deref()
+    {
+        return;
+    }
+    let status = match outcome {
+        "succeeded" => "completed",
+        "failed" => "failed",
+        "cancelled" => "cancelled",
+        _ => return,
+    };
+    let mut receipt = current.clone();
+    receipt["triggerCommentId"] = Value::Null;
+    receipt["terminalStatus"] = serde_json::json!(status);
+    link.runtime_handle["standInPublicTurn"]["reportOutcome"] = serde_json::json!(false);
+    update(
+        &mut link.runtime_handle,
+        PUBLIC_REPLIES,
+        &format!("terminal:{turn}"),
+        Some(serde_json::json!({
+            "origin": receipt["origin"], "body":"开始处理", "messageId":turn,
+            "publicTurn":receipt, "phase":"terminal", "sequence":sequence
+        })),
+        true,
+    );
+}
 
 fn count_key(kind: &str) -> &str {
     match kind {
@@ -29,7 +62,80 @@ fn pending(kind: &str, report: &Value) -> bool {
     }
 }
 
+fn priority(report: &Value) -> (u64, u64, u8) {
+    let phase = match report["phase"].as_str() {
+        Some("start") => 0,
+        Some("terminal") => 2,
+        _ => 1,
+    };
+    (
+        report["publicTurn"]["generation"].as_u64().unwrap_or(0),
+        report["sequence"].as_u64().unwrap_or(0),
+        phase,
+    )
+}
+
+// Keep a min-heap of pending IDs in the same durable handle as their reports.
+// Taking the array avoids cloning or decoding the backlog on every delivery.
+fn index_reply(handle: &mut Value, id: &str, enqueue: bool) {
+    let mut heap = match handle[PENDING_REPLIES].take() {
+        Value::Array(ids) => ids,
+        _ => Vec::new(),
+    };
+    let reports = &handle[PUBLIC_REPLIES];
+    let rank = |key: &Value| priority(&reports[key.as_str().unwrap_or_default()]);
+    if enqueue {
+        let mut pos = heap.len();
+        heap.push(Value::String(id.to_owned()));
+        while pos > 0 && rank(&heap[pos]) < rank(&heap[(pos - 1) / 2]) {
+            heap.swap(pos, (pos - 1) / 2);
+            pos = (pos - 1) / 2;
+        }
+    } else {
+        // A higher-priority reply can arrive while the current send is in flight.
+        while heap
+            .first()
+            .and_then(Value::as_str)
+            .is_some_and(|key| !pending(PUBLIC_REPLIES, &reports[key]))
+        {
+            heap.swap_remove(0);
+            let mut pos = 0;
+            while 2 * pos + 1 < heap.len() {
+                let mut child = 2 * pos + 1;
+                if child + 1 < heap.len() && rank(&heap[child + 1]) < rank(&heap[child]) {
+                    child += 1;
+                }
+                if rank(&heap[pos]) <= rank(&heap[child]) {
+                    break;
+                }
+                heap.swap(pos, child);
+                pos = child;
+            }
+        }
+    }
+    handle[PENDING_REPLIES] = Value::Array(heap);
+}
+
 pub(super) fn seed_counts(handle: &mut Value) {
+    if let Some(reports) = handle[PUBLIC_REPLIES]
+        .as_object()
+        .filter(|_| !handle[PENDING_REPLIES].is_array())
+    {
+        let mut ids: Vec<_> = reports
+            .iter()
+            .filter(|(_, r)| pending(PUBLIC_REPLIES, r))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        ids.sort_by_key(|id| priority(&reports[*id]));
+        let count = ids.len();
+        let heap = Value::Array(
+            ids.into_iter()
+                .map(|id| Value::String(id.to_owned()))
+                .collect(),
+        );
+        handle[REPLY_COUNT] = serde_json::json!(count);
+        handle[PENDING_REPLIES] = heap;
+    }
     for kind in [PUBLIC_REPLIES, HUMAN_REQUESTS] {
         if handle[count_key(kind)].is_number() {
             continue;
@@ -45,6 +151,31 @@ pub(super) fn seed_counts(handle: &mut Value) {
 
 pub(crate) fn has_pending(task: &RuntimeTaskLink, kind: &str) -> bool {
     task.status != "archived" && count(&task.runtime_handle, kind) > 0
+}
+
+pub(crate) fn next_reply(link: &RuntimeTaskLink) -> Option<(String, Value)> {
+    if !has_pending(link, PUBLIC_REPLIES) {
+        return None;
+    }
+    let handle = &link.runtime_handle;
+    let key = if let Some(heap) = handle[PENDING_REPLIES].as_array() {
+        heap.first()?.as_str()?
+    } else {
+        // A pre-index SQLite row may be read before the first write seeds it.
+        handle[PUBLIC_REPLIES]
+            .as_object()?
+            .iter()
+            .filter(|(_, r)| pending(PUBLIC_REPLIES, r))
+            .min_by_key(|(_, r)| priority(r))?
+            .0
+            .as_str()
+    };
+    let mut report = handle[PUBLIC_REPLIES][key].clone();
+    if report["phase"] == "terminal" {
+        report["startId"] =
+            handle[PUBLIC_REPLIES][report["messageId"].as_str()?]["startId"].clone();
+    }
+    Some((key.to_owned(), report))
 }
 
 pub(super) fn ready(task: &RuntimeTaskLink) -> bool {
@@ -90,6 +221,9 @@ pub(crate) fn update(
     } else {
         reports.remove(id);
     }
+    if kind == PUBLIC_REPLIES && old != new {
+        index_reply(handle, id, new);
+    }
     handle[count_key(kind)] = serde_json::json!(current);
 }
 
@@ -129,6 +263,75 @@ impl RuntimeWorkStore {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pending_order_survives_upgrade_and_concurrent_insertion() {
+        let mut link = RuntimeTaskLink {
+            runtime_handle: json!({"standInIssueReplyPendingCount":2,"standInIssueReplies":{
+                "b":{"sequence":2},"a":{"sequence":1},"old":{"sent":true}
+            }}),
+            ..Default::default()
+        };
+        assert_eq!(next_reply(&link).unwrap().0, "a");
+        update(
+            &mut link.runtime_handle,
+            PUBLIC_REPLIES,
+            "c",
+            Some(json!({"sequence":0})),
+            true,
+        );
+        update(
+            &mut link.runtime_handle,
+            PUBLIC_REPLIES,
+            "a",
+            Some(json!({"sent":true})),
+            false,
+        );
+        for id in ["c", "b"] {
+            assert_eq!(next_reply(&link).unwrap().0, id);
+            update(&mut link.runtime_handle, PUBLIC_REPLIES, id, None, false);
+        }
+        assert!(next_reply(&link).is_none());
+    }
+
+    #[test]
+    fn terminal_receipts_are_bound_to_the_started_turn() {
+        for (outcome, expected) in [
+            ("succeeded", "completed"),
+            ("cancelled", "cancelled"),
+            ("failed", "failed"),
+        ] {
+            let mut link = RuntimeTaskLink {
+                thread_id: Some("thread".into()),
+                runtime_handle: json!({"standInPublicTurn":{"thread":"thread","turn":"t","reportOutcome":true}}),
+                ..Default::default()
+            };
+            update(
+                &mut link.runtime_handle,
+                PUBLIC_REPLIES,
+                "t",
+                Some(json!({"phase":"start"})),
+                true,
+            );
+            settle_turn(&mut link, "other", outcome, 1);
+            settle_turn(&mut link, "t", outcome, 2);
+            settle_turn(&mut link, "t", "failed", 3);
+            assert_eq!(next_reply(&link).unwrap().0, "t");
+            update(
+                &mut link.runtime_handle,
+                PUBLIC_REPLIES,
+                "t",
+                Some(json!({"sent":true,"startId":"root"})),
+                false,
+            );
+            let (key, receipt) = next_reply(&link).unwrap();
+            assert_eq!(key, "terminal:t");
+            assert_eq!(receipt["startId"], "root");
+            assert_eq!(receipt["publicTurn"]["terminalStatus"], expected);
+            update(&mut link.runtime_handle, PUBLIC_REPLIES, &key, None, false);
+            assert!(next_reply(&link).is_none());
+        }
+    }
 
     #[test]
     fn ready_tasks_survive_restart_and_remain_bounded_in_both_stores() {

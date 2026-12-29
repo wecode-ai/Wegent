@@ -1436,7 +1436,10 @@ export async function createDesktopScenario({
       )
       managerEvent = managerEventStory(project.id, eventIssue.id, reviewerAgentId)
       await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
-      await managerEvent.verify(control, scoped, request, modelResponseTimeoutMs)
+      await managerEvent.verify(
+        control, scoped, request, modelResponseTimeoutMs,
+        { backendUrl, authToken, projectId: String(project.id) }, group.leaderId
+      )
       managerEvent = undefined
       await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
       await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)

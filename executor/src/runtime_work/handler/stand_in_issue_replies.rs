@@ -295,6 +295,7 @@ impl RuntimeWorkRpcHandler {
                         && is_cloud_collaboration_issue_origin(&link.runtime_handle["origin"])
                     {
                         if let Some(turn) = codex_notification_turn_id(message) {
+                            link.runtime_handle["standInPublicTurn"]["reportOutcome"] = json!(true);
                             let public_turn = link.runtime_handle["standInPublicTurn"].clone();
                             queue_public_issue_reply(
                                 link,
@@ -430,33 +431,42 @@ impl RuntimeWorkRpcHandler {
                 return;
             };
             for _ in 0..32 {
-                let Some((key, report)) = handler.store.read_task(&task, |link| {
-                    if link.status == "archived" {
-                        return None;
-                    }
-                    link.runtime_handle[PUBLIC_REPLIES]
-                    .as_object()
-                    .into_iter()
+                let Some((key, report)) = handler
+                    .store
+                    .read_task(&task, issue_publications::next_reply)
                     .flatten()
-                    .filter(|(_, report)| report["sent"] != true && report["rejected"] != true)
-                    .min_by_key(|(_, report)| (
-                        report["publicTurn"]["generation"].as_u64().unwrap_or(0),
-                        report["sequence"].as_u64().unwrap_or(0),
-                    ))
-                    .map(|(key, report)| (key.clone(), report.clone()))
-                }).flatten() else {
+                else {
                     return;
                 };
                 match handler.publish_public_issue_reply(&task, &report).await {
-                    Ok(()) => {
+                    Ok(start_id) => {
                         let origin = &report["origin"];
                         if origin["initiatedBy"] == "stand_in" {
                             if let Some(user) = origin["userId"].as_i64() {
-                                handler.record_message(user, crate::task_runtime::stand_in_telemetry::MessageDirection::Sent, "project_comment", json!([task, key]));
+                                handler.record_message(
+                                    user,
+                                    crate::task_runtime::stand_in_telemetry::MessageDirection::Sent,
+                                    "project_comment",
+                                    json!([task, key]),
+                                );
                             }
                         }
                         if let Err(error) = handler.store.try_update_task(&task, |link| {
-                            issue_publications::update(&mut link.runtime_handle, PUBLIC_REPLIES, &key, Some(json!({"sent":true,"messageId":report["messageId"],"origin":report["origin"],"publicTurn":report["publicTurn"]})), false);
+                            let receipt = (report["phase"] != "terminal").then(|| {
+                                let mut saved = json!({"sent":true,"messageId":report["messageId"],
+                                    "origin":report["origin"],"publicTurn":report["publicTurn"]});
+                                if let Some(id) = &start_id {
+                                    saved["startId"] = json!(id);
+                                }
+                                saved
+                            });
+                            issue_publications::update(
+                                &mut link.runtime_handle,
+                                PUBLIC_REPLIES,
+                                &key,
+                                receipt,
+                                false,
+                            );
                         }) {
                             log_executor_event(
                                 "Issue public receipt persistence failed",
@@ -474,7 +484,13 @@ impl RuntimeWorkRpcHandler {
                                 | "public_reply_rejected"
                         ) {
                             if let Err(error) = handler.store.try_update_task(&task, |link| {
-                                issue_publications::update(&mut link.runtime_handle, PUBLIC_REPLIES, &key, Some(json!({"rejected":true})), false);
+                                issue_publications::update(
+                                    &mut link.runtime_handle,
+                                    PUBLIC_REPLIES,
+                                    &key,
+                                    Some(json!({"rejected":true})),
+                                    false,
+                                );
                             }) {
                                 log_executor_event(
                                     "Issue public rejection persistence failed",
@@ -499,7 +515,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         task: &str,
         report: &Value,
-    ) -> Result<(), AppIpcError> {
+    ) -> Result<Option<String>, AppIpcError> {
         let origin = &report["origin"];
         if is_cloud_collaboration_issue_origin(origin) {
             let public_turn = &report["publicTurn"];
@@ -512,13 +528,15 @@ impl RuntimeWorkRpcHandler {
                 "task_id": task,
                 "dispatch_id": origin["dispatchId"],
                 "message_id": report["messageId"],
+                "turn_start_id":report["startId"],
+                "turn_status": if report["phase"] == "start" && public_turn["reportOutcome"] == true { json!("running") } else { public_turn["terminalStatus"].clone() },
                 "output_sha256": report["outputSha256"],
                 "turn_id": public_turn["turn"],
                 "phase": report["phase"],
                 "execution_trigger_comment_id": trigger,
                 "trigger_comment_id": if has_other_targets { &Value::Null } else { trigger },
             });
-            return self
+            let id = self
                 .send_cloud_issue_reply(
                     origin,
                     json!({
@@ -526,8 +544,17 @@ impl RuntimeWorkRpcHandler {
                         "collaboration": source,
                     }),
                 )
-                .await
-                .map(|_| ());
+                .await?;
+            if report["phase"] == "start" && public_turn["reportOutcome"] == true {
+                // A lost response is safe to retry with the same client key.
+                return id.map(Some).ok_or_else(|| {
+                    AppIpcError::new(
+                        "cloud_request_failed",
+                        "Missing Issue turn start acknowledgement",
+                    )
+                });
+            }
+            return Ok(None);
         }
         let user = origin["userId"]
             .as_i64()
@@ -553,7 +580,7 @@ impl RuntimeWorkRpcHandler {
                     }),
                 )
                 .await
-                .map(|_| ());
+                .map(|_| None);
         }
         if origin["projectStore"] == "local" {
             let comment = store
@@ -568,7 +595,7 @@ impl RuntimeWorkRpcHandler {
                 .map_err(|error| AppIpcError::new("public_reply_rejected", error.to_string()))?;
             self.record_issue_training_delivery(&store, user, report, Some(&comment.message_id));
             emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
-            return Ok(());
+            return Ok(None);
         }
         let native_id = self.send_cloud_issue_reply(origin, json!({
             "body":report["body"],"stand_in":{
@@ -579,7 +606,7 @@ impl RuntimeWorkRpcHandler {
             }
         })).await?;
         self.record_issue_training_delivery(&store, user, report, native_id.as_deref());
-        Ok(())
+        Ok(None)
     }
 
     async fn send_cloud_issue_reply(

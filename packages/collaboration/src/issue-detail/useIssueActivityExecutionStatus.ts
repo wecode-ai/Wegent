@@ -4,6 +4,7 @@ import { activityExecutionDisplayStatus } from '@wegent/chat-core/activity-execu
 import { useRuntimeConversationScope } from '../conversation/runtimeConversationScopeContext'
 import type { RuntimeConversationSnapshot } from '@wegent/chat-core/runtime-conversation-session'
 import { resolveObservedActivityTurn } from '../conversation/activityExecutionObservation'
+import { turnStatus } from './issueThreads'
 import { reconcileExecutionStatus } from './executionStatus'
 
 const subscribeEmpty = () => () => {}
@@ -17,6 +18,9 @@ export function useIssueActivityExecutionStatus(
   persistedStatus?: string | null
 ) {
   const scope = useRuntimeConversationScope()
+  // An authenticated start already has its own lifecycle. Do not subscribe
+  // every historical wake-up to the same conversation.
+  const receipt = message && turnStatus(message)
   const key = JSON.stringify([
     message?.runtimeAddress?.deviceId,
     message?.runtimeAddress?.taskId,
@@ -26,17 +30,17 @@ export function useIssueActivityExecutionStatus(
   ])
   const observation = useMemo(
     () =>
-      scope && message?.runtimeAddress
+      !receipt && scope && message?.runtimeAddress
         ? scope.observeActivity(key, message, singleExecution)
         : undefined,
-    [scope, key, message, singleExecution]
+    [scope, key, message, singleExecution, receipt]
   )
   const cached = useSyncExternalStore(
     observation?.subscribe ?? subscribeEmpty,
     observation?.getSnapshot ?? getEmpty,
     observation?.getSnapshot ?? getEmpty
   )
-  const snapshot = viewerSnapshot ?? cached
+  const snapshot = receipt ? undefined : viewerSnapshot ?? cached
   const [binding, setBinding] = useState<{
     key: string
     turnId: string
@@ -59,6 +63,6 @@ export function useIssueActivityExecutionStatus(
   )
   return {
     turn,
-    status: reconcileExecutionStatus(persistedStatus, observedStatus),
+    status: receipt ?? reconcileExecutionStatus(persistedStatus, observedStatus),
   }
 }
