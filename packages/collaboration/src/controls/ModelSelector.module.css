@@ -91,7 +91,7 @@
 }
 
 .viewContainer {
-  --model-selector-advanced-max-height: min(316px, var(--available-height, 316px));
+  --model-selector-advanced-max-height: min(clamp(316px, 40vh, 440px), var(--available-height, 316px));
   position: relative;
 }
 
