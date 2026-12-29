@@ -194,6 +194,8 @@ pub(super) fn emit_claude_tool_use(
             &tool_use.name,
             &tool_use.input,
             tool_use.parent_tool_use_id.as_deref(),
+            None,
+            None,
         )
     } else {
         builder.response_tool_block_created(
@@ -230,6 +232,7 @@ pub(super) fn emit_claude_tool_result(
             output,
             None,
             tool_use.parent_tool_use_id.as_deref(),
+            Some("done"),
         )
     } else {
         builder.response_tool_block_updated(
@@ -269,6 +272,7 @@ pub(super) fn emit_claude_subagent_update(
         output,
         summary,
         parent_tool_use_id,
+        None,
     );
     dispatcher.send(
         event,
