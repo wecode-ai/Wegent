@@ -1,0 +1,136 @@
+import { Boxes, Check, ChevronDown, LayoutGrid, RotateCw, Settings } from 'lucide-react'
+import {
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuSeparator,
+  MenuTrigger,
+} from '@wegent/collaboration/controls/MenuParts'
+import { controlMenuTriggerDensity, controlPopup } from '@wegent/collaboration/controls/recipes'
+import { useInstalledWorkbenches } from '@/features/harness-apps/useInstalledWorkbenches'
+import { PANE_MENU_ITEM_CLASS } from '@/components/layout/paneHeaderStyles'
+import { Tooltip } from '@/components/ui/tooltip'
+import { harnessAppRoute } from '@/features/harness-apps/harnessAppTabs'
+import { useTranslation } from '@/hooks/useTranslation'
+import { cn } from '@/lib/utils'
+import { useWorkspaceTabs } from './workspaceTabsContextValue'
+import { openWorkspaceTool } from './workspaceTools'
+
+export function WorkbenchLauncher() {
+  const { t } = useTranslation('common')
+  const label = t('workbench.workspace_tab_workbenches')
+  return (
+    <Menu itemShortcuts={false}>
+      <MenuTrigger
+        data-testid="workbench-launcher"
+        aria-label={label}
+        className={cn(
+          controlMenuTriggerDensity.dense,
+          'electron-titlebar-interactive-region group inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-2 text-base font-medium whitespace-nowrap text-text-primary shadow-sm outline-none hover:bg-muted aria-expanded:border-text-secondary/50 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
+          'max-md:px-1 max-md:text-sm [@container(width<252px)]:gap-1 [@container(width<252px)]:px-1 [@container(width<252px)]:text-sm'
+        )}
+      >
+        <LayoutGrid
+          className="size-4 [@container(width<252px)]:hidden max-md:hidden"
+          aria-hidden="true"
+        />
+        {label}
+        <ChevronDown
+          className="size-3 text-text-secondary group-aria-expanded:rotate-180 max-sm:hidden"
+          aria-hidden="true"
+        />
+      </MenuTrigger>
+      <MenuContent
+        data-testid="workbench-launcher-menu"
+        data-embedded-browser-occlusion
+        aria-label={label}
+        side="bottom"
+        align="center"
+        className={cn(controlPopup, 'flex w-[196px] flex-col overflow-hidden')}
+      >
+        <WorkbenchMenuItems />
+      </MenuContent>
+    </Menu>
+  )
+}
+
+// The menu mounts this content only while open. A new subscription reads installations
+// made since the last visit without watching the local registry in every retained tab.
+export function WorkbenchMenuItems() {
+  const { t } = useTranslation('common')
+  const workspace = useWorkspaceTabs()
+  return (
+    <>
+      <div
+        role="presentation"
+        data-testid="workbench-launcher-list"
+        className="max-h-48 min-h-0 overflow-y-auto overscroll-contain [scrollbar-width:thin]"
+      >
+        <InstalledWorkbenches />
+      </div>
+      <MenuSeparator className="shrink-0" />
+      <MenuItem
+        value="manage-workbenches"
+        data-testid="workspace-tab-add-smart-app"
+        className={cn(PANE_MENU_ITEM_CLASS, 'shrink-0')}
+        onSelect={() =>
+          openWorkspaceTool(
+            workspace,
+            '/sites?app_type=smart_app',
+            t('workbench.workspace_tab_sites')
+          )
+        }
+      >
+        <Settings aria-hidden="true" className="size-4 shrink-0" />
+        {t('workbench.smart_apps_manage')}
+      </MenuItem>
+    </>
+  )
+}
+
+function InstalledWorkbenches() {
+  const { t } = useTranslation('common')
+  const workspace = useWorkspaceTabs()
+  const { data, status, reload } = useInstalledWorkbenches()
+  if (status === 'error') {
+    return (
+      <MenuItem
+        value="retry-workbenches"
+        data-testid="workbench-launcher-retry"
+        closeOnSelect={false}
+        onSelect={() => void reload()}
+        className={PANE_MENU_ITEM_CLASS}
+      >
+        <RotateCw aria-hidden="true" className="size-4 shrink-0" />
+        {t('workbench.workbenches_retry')}
+      </MenuItem>
+    )
+  }
+  if (!data?.length) {
+    return (
+      <div role="status" className="px-2 py-2 text-sm text-text-secondary">
+        {data ? t('workbench.workbenches_empty') : t('workbench.smart_apps_loading')}
+      </div>
+    )
+  }
+  return data.map(({ id, displayName: label }) => {
+    const route = harnessAppRoute(id)
+    const selected = workspace.activeTab.contentRoute === route
+    return (
+      <MenuItem
+        key={id}
+        value={route}
+        data-testid={'workspace-tab-add-smart-app-' + id}
+        aria-current={selected || undefined}
+        className={PANE_MENU_ITEM_CLASS}
+        onSelect={() => openWorkspaceTool(workspace, route, label)}
+      >
+        <Boxes aria-hidden="true" className="size-4 shrink-0" />
+        <Tooltip label={label} onlyWhenTruncated="not-full">
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+        </Tooltip>
+        {selected && <Check aria-hidden="true" className="size-4 shrink-0" />}
+      </MenuItem>
+    )
+  })
+}

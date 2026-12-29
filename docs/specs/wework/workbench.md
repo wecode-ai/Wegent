@@ -55,7 +55,7 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   keyboard sorting on the sortable container.
 - Separate sections with whitespace. Keep the first project directly below its device row.
 - Align the sidebar and work area from the top edge. Give each pane a 48px header on its own surface, separated by the same vertical rule as the body. Keep resize handles and transient menus above the frame. Mobile layouts and popout windows retain their own chrome.
-- 桌面主窗口的 48px 窗口栏为系统窗口按钮留出安全区。左上角侧栏开关旁显示一条浅底待办提示，仅含固定的来源图标和灰色摘要，不加箭头或说明文字。短摘要不滚动。超宽摘要在开头短暂停留，自动横向滚动到末尾，停留片刻后回到开头。悬停、聚焦或手动滚动时暂停自动滚动。系统开启「减少动态效果」时仅支持手动滚动。手动操作支持触控板左右滑动、按住 Shift 转动滚轮、横向拖动或聚焦后按左右方向键。滚动不切换待办，也不改变未读状态。悬停可查看来源或快速回复支持的提问，点击在「待处理」打开原项。没有待办或已打开待处理时，开关旁留空，方便拖动窗口。收起侧栏时隐藏提示。工作台用单色四格图标，位于右上角铃铛左侧。
+- 桌面主窗口的 48px 窗口栏为系统窗口按钮留出安全区。左上角侧栏开关旁显示一条浅底待办提示，仅含固定的来源图标和灰色摘要，不加箭头或说明文字。短摘要不滚动。超宽摘要在开头短暂停留，自动横向滚动到末尾，停留片刻后回到开头。悬停、聚焦或手动滚动时暂停自动滚动。系统开启「减少动态效果」时仅支持手动滚动。手动操作支持触控板左右滑动、按住 Shift 转动滚轮、横向拖动或聚焦后按左右方向键。滚动不切换待办，也不改变未读状态。悬停可查看来源或快速回复支持的提问，点击在「待处理」打开原项。没有待办或已打开待处理时，开关旁留空，方便拖动窗口。收起侧栏时隐藏提示。
 - Leave native window controls clear. Show one pending preview beside the
   sidebar toggle. Use only a small source icon and a gray summary on a lightly
   tinted background. Omit arrows and extra labels. Keep the icon fixed.
@@ -68,18 +68,19 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   status. Hover to see the source and reply to supported questions. Click
   to open the same item in Pending.
   When the queue is empty or Pending is open, leave the space clear for dragging.
-  Hide the preview when the sidebar is collapsed. Place the monochrome four-square
-  workspace launcher immediately left of the upper-right bell. Keep it
-  accessible when the sidebar is collapsed. The right header shares one row
-  between the title or tabs, page tools, launcher, notifications and feedback.
-  Opening another page shows tabs. Closing the last extra page restores the title.
+  Hide the preview when the sidebar is collapsed.
+- 在标题或标签页旁保留「+」（打开新标签页），用于打开其他视图、工具和扩展页面。独立窗口也保留「+」菜单。
+- Place + (Open new tab) beside the title or tabs for other views, tools and
+  extensions. Keep the + menu in detached windows. Opening another page shows
+  tabs. Closing the last extra page restores the title.
 - Switching sidebar views restores each view’s last selected page without
   adding a top tab. In Task, Assistants and Collaboration, More tools →
   Open in new tab opens the current page separately. Select its top tab
   to return to that page.
 - 打开右栏时，标题区与正文的分隔线随栏宽同步移动。协作单页模式将「我的工作」和右侧「助理」放进各自顶栏，避免重复显示页面名称。
 - Keep each open side panel aligned with its header through resizes. Show the online device count and Plugins beside the account. Pinned tools stay available in More tools.
-- 四个视图共用窗口栏下方的标题行。左侧固定显示 WeWork，右侧依次是放大镜和「…」（更多工具）。任务、助理和待处理视图搜索会话，协作视图查找事项。菜单内容随视图切换。
+- 四个视图共用窗口栏下方的标题行。左侧依次显示 WeWork 和「工作台」，右侧依次是放大镜和「…」（更多工具）。任务、助理和待处理视图搜索会话，协作视图查找事项。菜单内容随视图切换。
+- 主窗口的「工作台」在窄侧栏保留文字。收起或隐藏侧栏时，入口移至左上角侧栏开关旁。菜单只列本机已添加的自定义工作台。空列表显示提示。长列表单独滚动，分隔线下方固定显示「管理工作台」，点击进入「应用 → 智能工作台 → 市场」。
 - 标题下方依次为任务、助理、协作、待处理四个标签。底线贯穿整栏，选中标签加下划线。常规窗口中，标签栏下方留 8px，主操作行高 32px，与列表首行的中心相距 32px。「新建任务」右侧的任务视图分体按钮沿用侧栏样式，三条横线表示优先级筛选。左侧图标执行当前操作，右侧箭头打开菜单。协作主操作行显示「新建事项」。助理视图的「交办工作」在标题行的「更多工具」中。新建或交办时在右侧填写。待处理入口旁的数字只统计仍需处理的工作。直接切换标签即可离开待处理。
 - 左侧四个主视图各自恢复上次选中的页面，切换时不增加顶栏标签。任务、助理和协作的「更多工具 → 在新标签页中打开」将当前页面单独打开，之后从顶栏标签返回。
 - 侧栏标签和助理列表共用灰色数字角标，仅在数量大于 0 时显示。协作仅有部分数据且已知数量大于 0 时显示 `n+`。助理未读数超过 99 时显示 `99+`，读屏保留完整未读数。
@@ -88,10 +89,15 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
 - 当前个人助理已连接时，从「已安排」新建或选用模板默认由该助理执行。「执行人」列表末尾的「自定义任务」保留新建或续接任务、目标、项目、设备和模型设置。已有安排保留原有绑定和启停状态，不自动迁移。
 - 个人助理对话右侧标题栏的「日程」打开该助理的列表，输入框旁的「设日程」打开新建表单。只带入草稿文字，附件留在原对话。确认前不保存或执行。团队对话不显示这两个入口。「运行记录」中的「进入工作处理」打开原任务。
 - 主窗口的待处理列表有条目时，「更多工具」显示「全部忽略」。其他窗口保留列表顶部的按钮。窄窗口中，展开「协作导航」或从待办详情点「返回列表」，即可看到对应视图的菜单。
-- All four views share one row below the window bar. Place WeWork on the left
-  and the magnifying glass followed by More tools (…) on the right. Search
-  conversations in Task, Assistants and Pending. Search issues in Collaboration.
-  Menu options depend on the current view.
+- All four views share one row below the window bar. Place Workbenches beside
+  WeWork on the left and the magnifying glass followed by More tools (…) on the
+  right. Search conversations in Task, Assistants and Pending. Search issues in
+  Collaboration. Menu options depend on the current view.
+- Keep the Workbenches label visible in narrow sidebars. When the main window
+  sidebar is collapsed or hidden, move the control beside the sidebar toggle
+  at the upper left. List only custom workbenches added on this computer.
+  Show a hint when empty. Scroll only the list. Keep Manage workbenches below
+  a divider at the bottom. It opens Applications → Smart apps → Marketplace.
 - Below the title, place Task, Assistants, Collaboration and Pending in a single
   32px tab strip. Use a full-width bottom border and underline the selected tab.
   In wider windows, leave 8px between the tabs and the 32px action row.
@@ -308,6 +314,16 @@ height when the selected device details change.
   device controls and valid selections remain stable while refreshing.
 
 ## Smart app discovery
+
+智能工作台默认开放，不显示实验标识。「实验性功能」开关不影响工作台菜单、应用页、
+固定标签、启动和运行状态。关闭开关后保留已打开的标签页和运行中的工作台。
+市场访问仍需云端连接，离线时可管理和运行本机工作台。
+
+Smart apps are available by default without an experimental badge. The
+Experimental features setting leaves the menu, Applications page, fixed tabs,
+startup and runtime behavior unchanged. Existing tabs stay open and running
+workbenches continue to run when the setting is turned off. Marketplace access
+requires a cloud connection. Local workbenches remain usable offline.
 
 智能工作台列表由 `useSmartAppCatalog` 按 API 实例、页面模式、查询、来源和标签
 隔离作用域。本机安装列表与云端目录各自持有请求身份、数据、加载和错误状态，
