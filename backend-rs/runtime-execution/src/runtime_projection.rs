@@ -221,7 +221,7 @@ impl<'a> RuntimeIdentity<'a> {
     // A terminal event locks its execution after resolving the Runtime address.
     // Read the activity committed by a concurrent acknowledgement with that
     // locked version, even if the address lookup happened before the commit.
-    fn settles_execution(&self) -> bool {
+    pub fn settles_execution(&self) -> bool {
         self.event_name != "response.subagent.activity"
             && !non_binding_runtime_event(self.event_name)
             && terminal_status(self.event_name, self.payload).is_some()

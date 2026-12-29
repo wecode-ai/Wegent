@@ -236,8 +236,8 @@ mod tests {
                 projection,
                 &runtime,
                 &session,
-                frame.as_object().unwrap(),
-                &MirrorCache::default()
+                frame.as_object().unwrap().clone(),
+                Arc::new(super::super::EventStream::default()).enter()
             )
             .await
             .unwrap(),
