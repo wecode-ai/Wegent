@@ -27,10 +27,7 @@ fn project_preparation_is_shared_and_serialized_by_configuration() {
     let _lock = crate::test_env::lock();
     let temp = tempfile::tempdir().unwrap();
     let _env = ScalarEnv::set("WORKSPACE_ROOT", temp.path().to_str().unwrap());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let turn = turn_with_setup("first", "printf ready >> prepared.txt");
         let definition = &turn.request.extra[DEFERRED_ENVIRONMENT];
@@ -54,10 +51,7 @@ fn project_preparation_failure_keeps_snapshot_and_retry_succeeds() {
     let _lock = crate::test_env::lock();
     let temp = tempfile::tempdir().unwrap();
     let _env = ScalarEnv::set("WORKSPACE_ROOT", temp.path().to_str().unwrap());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("project-preparation-retry");
         let turn = turn_with_setup("retry", "test -f fixed && printf ready > result.txt");
@@ -119,10 +113,7 @@ fn project_preparation_clones_before_creating_independent_worktrees() {
     let _env = ScalarEnv::set("WORKSPACE_ROOT", temp.path().to_str().unwrap());
     let repo = temp.path().join("source");
     initialize_test_repository(&repo);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("project-preparation-worktree");
         handler.worktrees.update_settings(WorktreeSettingsPatch {
@@ -161,10 +152,7 @@ fn deferred_worktree_rebases_project_roots_using_path_identity() {
     let dependency = temp.path().join("dependency");
     initialize_test_repository(&repo);
     fs::create_dir(&dependency).unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("worktree-permission-roots");
         handler
@@ -208,10 +196,7 @@ fn project_preparation_accepts_without_blocking_and_can_be_cancelled() {
     let _lock = crate::test_env::lock();
     let temp = tempfile::tempdir().unwrap();
     let _env = ScalarEnv::set("WORKSPACE_ROOT", temp.path().to_str().unwrap());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("project-preparation-cancel");
         let payload = json!({"runtime":"codex", "taskId":"cancel-preparation", "message":"test",
@@ -270,10 +255,7 @@ fn project_preparation_runs_for_restored_and_force_started_turns() {
     let _lock = crate::test_env::lock();
     let temp = tempfile::tempdir().unwrap();
     let _env = ScalarEnv::set("WORKSPACE_ROOT", temp.path().to_str().unwrap());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         for restored in [true, false] {
             let (handler, root) = isolated_runtime_work_handler(if restored {
@@ -340,10 +322,7 @@ fn force_start_deferred_environment_waits_and_returns_false_when_archived_during
     let _lock = crate::test_env::lock();
     let temp = tempfile::tempdir().unwrap();
     let _env = ScalarEnv::set("WORKSPACE_ROOT", temp.path().to_str().unwrap());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("force-start-deferred-archive");
         let turn = turn_with_setup(
@@ -409,10 +388,7 @@ fn project_preparation_reuses_all_prepared_repository_roots_without_setup() {
     let dependency = temp.path().join("dependency");
     fs::create_dir_all(&primary).unwrap();
     fs::create_dir_all(&dependency).unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let prepared = prepare_environment(&json!({
             "environmentId": "prepared-project", "workspacePath": primary,

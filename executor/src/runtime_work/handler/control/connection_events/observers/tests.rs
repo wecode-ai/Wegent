@@ -12,16 +12,12 @@ fn empty_ui_maintenance_preserves_the_uninitialized_journal() {
     let root = tempfile::tempdir().unwrap();
     let _env = EnvGuard::home(root.path().to_str().unwrap());
     let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            for _ in 0..2 {
-                handler.poll_ui_observers().await.unwrap();
-                handler.poll_connection_observation_sources().await.unwrap();
-            }
-        });
+    crate::test_env::runtime().block_on(async {
+        for _ in 0..2 {
+            handler.poll_ui_observers().await.unwrap();
+            handler.poll_connection_observation_sources().await.unwrap();
+        }
+    });
     assert!(handler
         .read_ui_observer("not-yet-registered")
         .unwrap()
@@ -45,10 +41,7 @@ async fn command(
 #[test]
 fn missing_source_authentication_is_reported_without_creating_an_observer() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());

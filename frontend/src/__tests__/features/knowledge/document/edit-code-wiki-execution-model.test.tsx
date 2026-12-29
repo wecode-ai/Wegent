@@ -23,9 +23,7 @@ import { EditKnowledgeBaseDialog } from '@/features/knowledge/document/component
 import type { CodeWikiScheduledUpdateRequest } from '@/types/code-wiki'
 import type { KnowledgeBase, KnowledgeBaseUpdate } from '@/types/knowledge'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/apis/knowledge', () => ({
   getKnowledgeBase: jest.fn(),

@@ -8,11 +8,7 @@ import { getAttachmentPlayback } from '@/apis/attachments'
 import AttachmentPreview from '@/features/tasks/components/input/AttachmentPreview'
 import type { Attachment } from '@/types/api'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/hooks/useAttachmentImage', () => ({
   useAttachmentImage: () => ({

@@ -2,18 +2,21 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "support/runtime_rpc.rs"]
+mod runtime_rpc;
+use runtime_rpc::{temp_path, RuntimeRpc};
+
+#[path = "support/codex_state.rs"]
+mod codex_state;
+use codex_state::{write_codex_state_db_thread, CodexStateDbThread};
+
 use std::{
     fs,
     path::{Path, PathBuf},
     sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
 };
 use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-
-use rusqlite::Connection;
 use serde_json::json;
 use tokio::sync::{Mutex, MutexGuard};
 use wegent_executor::{local::app_ipc::RuntimeWorkHandler, runtime_work::RuntimeWorkRpcHandler};
@@ -43,22 +46,22 @@ async fn runtime_prepare_fork_transfer_returns_git_workspace_package_metadata() 
     let _codex_home = set_temp_codex_home("runtime-fork-prepare-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("runtime-fork-prepare-sqlite");
-    write_codex_state_db_thread(&sqlite_home);
+    write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fork source", "fork"));
     let fake_codex = write_fake_codex(&temp_path("runtime-fork-prepare-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let result = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.prepare_fork_transfer",
-            "payload": {
+        .rpc(
+            "runtime.tasks.prepare_fork_transfer",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "thread-1",
                 "transferId": "transfer-1",
                 "uploadUrl": "https://storage.example/upload",
                 "workspaceTransfer": "git_workspace",
                 "directHosts": ["127.0.0.1"]
-            }
-        }))
+            }),
+        )
         .await
         .expect("prepare fork transfer should succeed");
 
@@ -167,10 +170,7 @@ async fn runtime_import_fork_persists_parent_runtime_handle_and_recent_messages(
     assert_eq!(result["workspacePath"], "/target/project");
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {}
-        }))
+        .rpc("runtime.tasks.list", json!({}))
         .await
         .expect("list should succeed");
     let task = &listed["workspaces"][0]["tasks"][0];
@@ -190,13 +190,13 @@ async fn runtime_import_fork_persists_parent_runtime_handle_and_recent_messages(
     );
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "workspacePath": "/target/project",
                 "taskId": result["taskId"]
-            }
-        }))
+            }),
+        )
         .await
         .expect("transcript should read imported messages");
     assert_eq!(transcript["success"], true);
@@ -238,95 +238,6 @@ done
         log_path.display(),
         threads
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
-}
-
-fn temp_path(prefix: &str, extension: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    std::env::temp_dir().join(format!(
-        "{prefix}-{}-{nanos}.{extension}",
-        std::process::id(),
-    ))
-}
-
-fn write_codex_state_db_thread(sqlite_home: &Path) {
-    fs::create_dir_all(sqlite_home).unwrap();
-    let connection = Connection::open(sqlite_home.join("state_5.sqlite")).unwrap();
-    connection
-        .execute_batch(
-            r#"
-            CREATE TABLE threads (
-                id TEXT PRIMARY KEY,
-                rollout_path TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL,
-                source TEXT NOT NULL,
-                model_provider TEXT NOT NULL,
-                cwd TEXT NOT NULL,
-                title TEXT NOT NULL,
-                sandbox_policy TEXT NOT NULL DEFAULT '',
-                approval_mode TEXT NOT NULL DEFAULT '',
-                tokens_used INTEGER NOT NULL DEFAULT 0,
-                has_user_event INTEGER NOT NULL DEFAULT 0,
-                archived INTEGER NOT NULL DEFAULT 0,
-                archived_at INTEGER,
-                git_sha TEXT,
-                git_branch TEXT,
-                git_origin_url TEXT,
-                cli_version TEXT NOT NULL DEFAULT '',
-                first_user_message TEXT NOT NULL DEFAULT '',
-                agent_nickname TEXT,
-                agent_role TEXT,
-                memory_mode TEXT NOT NULL DEFAULT 'enabled',
-                model TEXT,
-                reasoning_effort TEXT,
-                agent_path TEXT,
-                created_at_ms INTEGER,
-                updated_at_ms INTEGER,
-                thread_source TEXT,
-                preview TEXT NOT NULL DEFAULT ''
-            );
-            "#,
-        )
-        .unwrap();
-    connection
-        .execute(
-            r#"
-            INSERT INTO threads (
-                id, rollout_path, created_at, updated_at, source, model_provider,
-                cwd, title, archived, cli_version, created_at_ms, updated_at_ms, preview
-            )
-            VALUES (
-                'thread-1',
-                '/tmp/codex/thread-1.jsonl',
-                1780000000,
-                1780000060,
-                'vscode',
-                'openai',
-                '/tmp/project',
-                'Fork source',
-                0,
-                'test',
-                1780000000000,
-                1780000060000,
-                'fork'
-            )
-            "#,
-            (),
-        )
-        .unwrap();
 }

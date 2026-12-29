@@ -301,6 +301,22 @@ function createMultiDeviceHarness(initialAccount = makeAccount('mac')) {
 
   return {
     api: wrapped,
+    resolve(
+      proposal: StandInProposal,
+      options: Omit<
+        Parameters<typeof resolveStandInProposal>[0],
+        'api' | 'userId' | 'deviceId' | 'proposal'
+      >
+    ) {
+      return resolveStandInProposal({
+        api: wrapped,
+        userId: 7,
+        deviceId: 'mac',
+        proposal,
+        devices,
+        ...options,
+      })
+    },
     rawApi,
     profiles,
     devices,
@@ -335,14 +351,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
     }
     harness.setPendingProposal(proposal)
 
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal,
-      accept: true,
-      devices: harness.devices,
-    })
+    const outcome = await harness.resolve(proposal, { accept: true })
 
     expect(outcome.movedRoles).toHaveLength(1)
     expect(outcome.movedRoles[0]).toMatchObject({
@@ -391,16 +400,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
     }
     harness.setPendingProposal(proposal)
 
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'device_offline' })
+    await expect(harness.resolve(proposal, { accept: true })).rejects.toMatchObject({
+      code: 'device_offline',
+    })
 
     expect(harness.rawSave).not.toHaveBeenCalled()
     expect(harness.rawResolveProposal).not.toHaveBeenCalled()
@@ -429,14 +431,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
     }
     harness.setPendingProposal(proposal)
 
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal,
-      accept: true,
-      devices: harness.devices,
-    })
+    const outcome = await harness.resolve(proposal, { accept: true })
 
     expect(outcome.movedRoles).toHaveLength(1)
     expect(harness.saveDelegationRoute).toHaveBeenCalledWith(
@@ -481,13 +476,8 @@ describe('resolveStandInProposal cross-device transfers', () => {
     }
     harness.setPendingProposal(proposal)
 
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal: harness.getPendingProposal()!,
+    const outcome = await harness.resolve(harness.getPendingProposal()!, {
       accept: true,
-      devices: harness.devices,
       onBindPrimaryDevice,
     })
 
@@ -521,14 +511,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
     }
     harness.setPendingProposal(proposal)
 
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal,
-      accept: true,
-      devices: harness.devices,
-    })
+    const outcome = await harness.resolve(proposal, { accept: true })
 
     expect(outcome.movedRoles).toHaveLength(1)
     expect(
@@ -570,15 +553,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
     harness.setPendingProposal(proposal)
 
     await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-        onBindPrimaryDevice,
-      })
+      harness.resolve(proposal, { accept: true, onBindPrimaryDevice })
     ).rejects.toMatchObject({ code: 'version_conflict' })
 
     expect(harness.rawResolveProposal).not.toHaveBeenCalled()
@@ -618,16 +593,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
     }
     harness.setPendingProposal(proposal)
 
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'stand_in_target_connection_unavailable' })
+    await expect(harness.resolve(proposal, { accept: true })).rejects.toMatchObject({
+      code: 'stand_in_target_connection_unavailable',
+    })
 
     expect(harness.rawSave).not.toHaveBeenCalled()
     expect(harness.rawResolveProposal).not.toHaveBeenCalled()
@@ -728,14 +696,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
     }
     harness.setPendingProposal(proposal)
 
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal,
-      accept: true,
-      devices: harness.devices,
-    })
+    const outcome = await harness.resolve(proposal, { accept: true })
 
     expect(outcome.movedRoles).toHaveLength(1)
     const moved = harness.profiles.get('cloud-2')!.roles.find(row => row.id === 'knowledge')
@@ -809,16 +770,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
     }
     harness.setPendingProposal(proposal)
 
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'version_conflict' })
+    await expect(harness.resolve(proposal, { accept: true })).rejects.toMatchObject({
+      code: 'version_conflict',
+    })
 
     expect(harness.rawSave).not.toHaveBeenCalled()
     expect(harness.proposalTransfer).not.toHaveBeenCalled()
@@ -860,16 +814,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
       return result
     })
 
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'version_conflict' })
+    await expect(harness.resolve(proposal, { accept: true })).rejects.toMatchObject({
+      code: 'version_conflict',
+    })
 
     expect(harness.rawSave).not.toHaveBeenCalled()
     expect(harness.rawResolveProposal).not.toHaveBeenCalled()
@@ -923,16 +870,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
       }
     )
 
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(harness.resolve(proposal, { accept: true })).rejects.toMatchObject({
+      code: 'unavailable',
+    })
 
     const afterFailureVersion = harness.profiles.get('mac')!.version
     expect(afterFailureVersion).toBe(source.version + 1)
@@ -942,16 +882,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
     expect(canResumeStandInProposal(reloadedProposal, 'mac', afterFailureVersion + 1)).toBe(false)
 
     // Plain rejection is blocked while partially applied changes remain.
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal: reloadedProposal,
-        accept: false,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'stand_in_proposal_partial_transfer' })
+    await expect(harness.resolve(reloadedProposal, { accept: false })).rejects.toMatchObject({
+      code: 'stand_in_proposal_partial_transfer',
+    })
     expect(
       canResumeStandInProposal(harness.getPendingProposal()!, 'mac', afterFailureVersion)
     ).toBe(true)
@@ -962,15 +895,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
       throw Object.assign(new Error('Reject IPC failed'), { code: 'unavailable' })
     })
     await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal: reloadedProposal,
-        accept: false,
-        discardPartialTransfer: true,
-        devices: harness.devices,
-      })
+      harness.resolve(reloadedProposal, { accept: false, discardPartialTransfer: true })
     ).rejects.toMatchObject({ code: 'unavailable' })
     const afterFailedReject = harness.getPendingProposal()!
     expect(canResumeStandInProposal(afterFailedReject, 'mac', afterFailureVersion)).toBe(true)
@@ -978,14 +903,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
 
     // Retry with the reloaded proposal resumes from the second role without re-moving the first role.
     const savesBeforeRetry = harness.rawSave.mock.calls.length
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal: afterFailedReject,
-      accept: true,
-      devices: harness.devices,
-    })
+    const outcome = await harness.resolve(afterFailedReject, { accept: true })
 
     expect(outcome.movedRoles.map(item => item.id)).toEqual(['knowledge', 'second'])
     expect(
@@ -1038,16 +956,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
       }
     )
 
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(harness.resolve(proposal, { accept: true })).rejects.toMatchObject({
+      code: 'unavailable',
+    })
 
     // Source was redirected (v3 -> v4) then compensated back (v4 -> v5) with writer-bumped role.version.
     const compensatedProfile = harness.profiles.get('mac')!
@@ -1058,14 +969,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
     expect(reloaded.transferRecovery?.expectedDeviceVersions.mac).toBe(compensatedVersion)
     expect(canResumeStandInProposal(reloaded, 'mac', compensatedVersion)).toBe(true)
 
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal: reloaded,
-      accept: true,
-      devices: harness.devices,
-    })
+    const outcome = await harness.resolve(reloaded, { accept: true })
 
     expect(outcome.movedRoles).toHaveLength(1)
     expect(harness.profiles.get('cloud-1')!.roles[0]).toMatchObject({
@@ -1119,40 +1023,18 @@ describe('resolveStandInProposal cross-device transfers', () => {
       }
     )
 
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(harness.resolve(proposal, { accept: true })).rejects.toMatchObject({
+      code: 'unavailable',
+    })
 
     const partial = harness.getPendingProposal()!
     expect(hasUnrevertedTransferWork(partial.transferRecovery)).toBe(true)
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal: partial,
-        accept: false,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'stand_in_proposal_partial_transfer' })
+    await expect(harness.resolve(partial, { accept: false })).rejects.toMatchObject({
+      code: 'stand_in_proposal_partial_transfer',
+    })
 
     // Explicit keep-changes dismissal clears the proposal while keeping the migrated role.
-    await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal: partial,
-      accept: false,
-      discardPartialTransfer: true,
-      devices: harness.devices,
-    })
+    await harness.resolve(partial, { accept: false, discardPartialTransfer: true })
     expect(harness.getPendingProposal()).toBeNull()
     expect(harness.profiles.get('cloud-1')!.roles.some(row => row.id === 'knowledge')).toBe(true)
 
@@ -1189,26 +1071,12 @@ describe('resolveStandInProposal cross-device transfers', () => {
         )
       }
     )
-    await expect(
-      resolveStandInProposal({
-        api: compHarness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal: compProposal,
-        accept: true,
-        devices: compHarness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(compHarness.resolve(compProposal, { accept: true })).rejects.toMatchObject({
+      code: 'unavailable',
+    })
     const compReloaded = compHarness.getPendingProposal()!
     expect(hasUnrevertedTransferWork(compReloaded.transferRecovery)).toBe(false)
-    await resolveStandInProposal({
-      api: compHarness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal: compReloaded,
-      accept: false,
-      devices: compHarness.devices,
-    })
+    await compHarness.resolve(compReloaded, { accept: false })
     expect(compHarness.getPendingProposal()).toBeNull()
   })
 
@@ -1259,16 +1127,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
       }
     )
 
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'crash' })
+    await expect(harness.resolve(proposal, { accept: true })).rejects.toMatchObject({
+      code: 'crash',
+    })
 
     // Simulate lease expiry after restart while transferRecovery holds only the pre-commit inFlight intent.
     harness.proposalTransfer.mockImplementation(originalTransfer)
@@ -1289,14 +1150,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
     )
 
     const savesBeforeResume = harness.rawSave.mock.calls.length
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal: reloaded,
-      accept: true,
-      devices: harness.devices,
-    })
+    const outcome = await harness.resolve(reloaded, { accept: true })
 
     expect(outcome.movedRoles.map(item => item.id)).toEqual(['knowledge', 'second'])
     expect(
@@ -1357,16 +1211,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
       }
     )
 
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'stand_in_role_device_incomplete' })
+    await expect(harness.resolve(proposal, { accept: true })).rejects.toMatchObject({
+      code: 'stand_in_role_device_incomplete',
+    })
 
     // Source is redirected (v4), target has staged disabled copy (v2), and inFlight intent is preserved.
     expect(harness.profiles.get('mac')!.version).toBe(source.version + 1)
@@ -1382,14 +1229,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
 
     harness.rawSave.mockImplementation(originalSave)
     harness.proposalTransfer.mockImplementation(originalTransfer)
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal: reloaded,
-      accept: true,
-      devices: harness.devices,
-    })
+    const outcome = await harness.resolve(reloaded, { accept: true })
 
     expect(outcome.movedRoles).toHaveLength(1)
     expect(harness.profiles.get('cloud-1')!.roles[0]).toMatchObject({
@@ -1451,14 +1291,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
     })
 
     await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal: harness.getPendingProposal()!,
-        accept: true,
-        devices: harness.devices,
-      })
+      harness.resolve(harness.getPendingProposal()!, { accept: true })
     ).rejects.toMatchObject({ code: 'version_conflict' })
   })
 
@@ -1540,14 +1373,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
     expect(harness.getAccount().revision).toBe('rev-2')
     expect(harness.profiles.get('mac')!.version).toBe(rawMac.version)
 
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal: displayedProposal,
-      accept: true,
-      devices: harness.devices,
-    })
+    const outcome = await harness.resolve(displayedProposal, { accept: true })
 
     expect(outcome.movedRoles).toHaveLength(1)
     expect(harness.profiles.get('cloud-1')!.roles[0]).toMatchObject({
@@ -1626,16 +1452,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
       { roleId: 'writer', name: '写作助理', prompt: '写作原始提示词', executionDeviceId: 'mac' },
     ])
     const fetchedAfterCloudEdit = (await harnessA.api.proposal(7, 'mac'))!
-    await expect(
-      resolveStandInProposal({
-        api: harnessA.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal: fetchedAfterCloudEdit,
-        accept: true,
-        devices: harnessA.devices,
-      })
-    ).rejects.toMatchObject({ code: 'version_conflict' })
+    await expect(harnessA.resolve(fetchedAfterCloudEdit, { accept: true })).rejects.toMatchObject({
+      code: 'version_conflict',
+    })
     expect(harnessA.rawSave).not.toHaveBeenCalled()
 
     // Conflict on a separate local role's prompt fails in preflight before moving Role A.
@@ -1680,16 +1499,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
         executionDeviceId: 'mac',
       },
     ])
-    await expect(
-      resolveStandInProposal({
-        api: harnessB.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal: displayedB,
-        accept: true,
-        devices: harnessB.devices,
-      })
-    ).rejects.toMatchObject({ code: 'version_conflict' })
+    await expect(harnessB.resolve(displayedB, { accept: true })).rejects.toMatchObject({
+      code: 'version_conflict',
+    })
     expect(harnessB.rawSave).not.toHaveBeenCalled()
     expect(harnessB.profiles.get('cloud-1')!.roles).toHaveLength(0)
 
@@ -1706,16 +1518,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
       },
     }
     harnessA.setPendingProposal(legacyProposal)
-    await expect(
-      resolveStandInProposal({
-        api: harnessA.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal: legacyProposal,
-        accept: true,
-        devices: harnessA.devices,
-      })
-    ).rejects.toMatchObject({ code: 'version_conflict' })
+    await expect(harnessA.resolve(legacyProposal, { accept: true })).rejects.toMatchObject({
+      code: 'version_conflict',
+    })
   })
 
   it('returns the authoritative live route instead of stale checkpoint device when role moved again before settlement retry', async () => {
@@ -1746,16 +1551,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
       }
     )
 
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(harness.resolve(proposal, { accept: true })).rejects.toMatchObject({
+      code: 'unavailable',
+    })
 
     // User manually moves knowledge from cloud-1 -> cloud-2 before retrying settlement.
     const cloud1Role = harness.profiles.get('cloud-1')!.roles[0]
@@ -1779,14 +1577,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
       },
     ])
 
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal: harness.getPendingProposal()!,
-      accept: true,
-      devices: harness.devices,
-    })
+    const outcome = await harness.resolve(harness.getPendingProposal()!, { accept: true })
 
     expect(outcome.movedRoles).toHaveLength(1)
     expect(outcome.movedRoles[0]).toMatchObject({
@@ -1843,16 +1634,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
       }
     )
 
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'crash' })
+    await expect(harness.resolve(proposal, { accept: true })).rejects.toMatchObject({
+      code: 'crash',
+    })
 
     harness.proposalTransfer.mockImplementation(originalTransfer)
     const crashed = harness.getPendingProposal()!
@@ -1871,14 +1655,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
       true
     )
 
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal: reloaded,
-      accept: true,
-      devices: harness.devices,
-    })
+    const outcome = await harness.resolve(reloaded, { accept: true })
 
     expect(outcome.saved.primary?.prompt).toBe('Updated primary prompt')
     expect(harness.rawSave).toHaveBeenCalledTimes(savesBeforeResume)
@@ -1930,29 +1707,15 @@ describe('resolveStandInProposal cross-device transfers', () => {
       }
     )
 
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(harness.resolve(proposal, { accept: true })).rejects.toMatchObject({
+      code: 'unavailable',
+    })
 
     const reloaded = harness.getPendingProposal()!
     expect(reloaded.transferRecovery?.expectedDeviceVersions.mac).toBe(source.version)
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal: reloaded,
-        accept: true,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'version_conflict' })
+    await expect(harness.resolve(reloaded, { accept: true })).rejects.toMatchObject({
+      code: 'version_conflict',
+    })
   })
 
   it('activates a still-disabled staged target role even if another role bumped target profile version past +2', async () => {
@@ -1996,16 +1759,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
       }
     )
 
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'stand_in_role_device_incomplete' })
+    await expect(harness.resolve(proposal, { accept: true })).rejects.toMatchObject({
+      code: 'stand_in_role_device_incomplete',
+    })
 
     // Another unrelated role is saved on cloud-1, bumping target version to targetVersion + 2
     // while `knowledge` is STILL staged as enabled: false.
@@ -2026,14 +1782,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
     expect(harness.profiles.get('cloud-1')!.version).toBe(3)
 
     harness.rawSave.mockImplementation(originalSave)
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal: harness.getPendingProposal()!,
-      accept: true,
-      devices: harness.devices,
-    })
+    const outcome = await harness.resolve(harness.getPendingProposal()!, { accept: true })
 
     expect(outcome.movedRoles).toHaveLength(1)
     expect(
@@ -2124,16 +1873,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
       return originalUpdateDefs(revision, definitions)
     })
 
-    await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-      })
-    ).rejects.toMatchObject({ code: 'cloud_definition_save_unconfirmed' })
+    await expect(harness.resolve(proposal, { accept: true })).rejects.toMatchObject({
+      code: 'cloud_definition_save_unconfirmed',
+    })
 
     harness.updateDefinitions.mockImplementation(originalUpdateDefs)
     const versionAfterLocalPrimary = harness.profiles.get('mac')!.version
@@ -2185,14 +1927,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
 
     const rawSavesBeforeRepair = harness.rawSave.mock.calls.length
     await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal: harness.getPendingProposal()!,
-        accept: true,
-        devices: harness.devices,
-      })
+      harness.resolve(harness.getPendingProposal()!, { accept: true })
     ).rejects.toMatchObject({ code: 'crash' })
 
     // Device SQLite version MUST NOT have bumped to N+2, and cloud MUST have BOTH primary v2 AND peer v2!
@@ -2225,14 +1960,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
     expect(canResumeStandInProposal(reloaded, 'mac', versionAfterLocalPrimary)).toBe(true)
 
     const cloudCallsBeforeRetry2 = harness.updateDefinitions.mock.calls.length
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal: reloaded,
-      accept: true,
-      devices: harness.devices,
-    })
+    const outcome = await harness.resolve(reloaded, { accept: true })
 
     expect(outcome.saved.primary?.prompt).toBe('Primary v2 from proposal')
     expect(harness.rawSave).toHaveBeenCalledTimes(rawSavesBeforeRepair)
@@ -2298,14 +2026,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
       },
     ])
     await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal: harness.getPendingProposal()!,
-        accept: true,
-        devices: harness.devices,
-      })
+      harness.resolve(harness.getPendingProposal()!, { accept: true })
     ).rejects.toMatchObject({ code: 'version_conflict' })
 
     // Case 2: Device-only workspace edit races between deviceSettingsOnly read (N+1) and full read (N+2) ->
@@ -2344,14 +2065,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
 
     const rawSavesBeforeRace = harness.rawSave.mock.calls.length
     await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal: harness.getPendingProposal()!,
-        accept: true,
-        devices: harness.devices,
-      })
+      harness.resolve(harness.getPendingProposal()!, { accept: true })
     ).rejects.toMatchObject({ code: 'version_conflict' })
     expect(harness.rawSave).toHaveBeenCalledTimes(rawSavesBeforeRace)
     expect(harness.profiles.get('mac')!.primary?.workspace).toEqual({
@@ -2395,16 +2109,9 @@ describe('resolveStandInProposal cross-device transfers', () => {
         }
       )
 
-      await expect(
-        resolveStandInProposal({
-          api: harness.api,
-          userId: 7,
-          deviceId: 'mac',
-          proposal,
-          accept: true,
-          devices: harness.devices,
-        })
-      ).rejects.toMatchObject({ code: 'stand_in_settings' })
+      await expect(harness.resolve(proposal, { accept: true })).rejects.toMatchObject({
+        code: 'stand_in_settings',
+      })
 
       expect(harness.rawSave).not.toHaveBeenCalled()
       expect(harness.profiles.get('cloud-1')!.roles).toHaveLength(0)
@@ -2437,14 +2144,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
         if (!attemptedReject && deviceId === 'cloud-1') {
           attemptedReject = true
           try {
-            await resolveStandInProposal({
-              api: harness.api,
-              userId: 7,
-              deviceId: 'mac',
-              proposal,
-              accept: false,
-              devices: harness.devices,
-            })
+            await harness.resolve(proposal, { accept: false })
           } catch (error) {
             concurrentRejectError = error
           }
@@ -2460,14 +2160,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
       }
     )
 
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal,
-      accept: true,
-      devices: harness.devices,
-    })
+    const outcome = await harness.resolve(proposal, { accept: true })
 
     expect(concurrentRejectError).toMatchObject({ code: 'stand_in_settings' })
     expect(outcome.movedRoles).toHaveLength(1)
@@ -2496,30 +2189,14 @@ describe('resolveStandInProposal cross-device transfers', () => {
     harness.setPendingProposal(proposal)
 
     await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-        onBindPrimaryDevice,
-      })
+      harness.resolve(proposal, { accept: true, onBindPrimaryDevice })
     ).rejects.toMatchObject({ code: 'timeout' })
 
     const afterPartial = harness.profiles.get('mac')!
     harness.profiles.set('mac', { ...afterPartial, version: afterPartial.version + 1 })
 
     await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal: harness.getPendingProposal()!,
-        accept: true,
-        devices: harness.devices,
-        onBindPrimaryDevice,
-      })
+      harness.resolve(harness.getPendingProposal()!, { accept: true, onBindPrimaryDevice })
     ).rejects.toMatchObject({ code: 'version_conflict' })
   })
 
@@ -2555,28 +2232,15 @@ describe('resolveStandInProposal cross-device transfers', () => {
     )
 
     await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal,
-        accept: true,
-        devices: harness.devices,
-        onBindPrimaryDevice,
-      })
+      harness.resolve(proposal, { accept: true, onBindPrimaryDevice })
     ).rejects.toMatchObject({ code: 'unavailable' })
 
     expect(harness.getPendingProposal()?.id).toBe('prop-settle-retry')
     expect(onBindPrimaryDevice).toHaveBeenCalledTimes(1)
     const savesAfterFirstAttempt = harness.rawSave.mock.calls.length
 
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal: harness.getPendingProposal()!,
+    const outcome = await harness.resolve(harness.getPendingProposal()!, {
       accept: true,
-      devices: harness.devices,
       onBindPrimaryDevice,
     })
 
@@ -2699,14 +2363,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
     ])
 
     const reloadedProposal = (await harness.api.proposal(7, 'mac', 'knowledge'))!
-    const outcome = await resolveStandInProposal({
-      api: harness.api,
-      userId: 7,
-      deviceId: 'mac',
-      proposal: reloadedProposal,
-      accept: true,
-      devices: harness.devices,
-    })
+    const outcome = await harness.resolve(reloadedProposal, { accept: true })
 
     expect(outcome.movedRoles).toHaveLength(1)
     expect(outcome.movedRoles[0]).toMatchObject({ id: 'knowledge', targetDeviceId: 'cloud-1' })
@@ -2758,14 +2415,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
     harness.setPendingProposal(roleProposal)
 
     await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal: roleProposal,
-        accept: true,
-        devices: devicesWithRemoteApp,
-      })
+      harness.resolve(roleProposal, { accept: true, devices: devicesWithRemoteApp })
     ).rejects.toMatchObject({ code: 'remote_control_disabled' })
 
     const primaryProposal: StandInProposal = {
@@ -2781,11 +2431,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
     const onBindPrimaryDevice = vi.fn(async () => {})
 
     await expect(
-      resolveStandInProposal({
-        api: harness.api,
-        userId: 7,
-        deviceId: 'mac',
-        proposal: primaryProposal,
+      harness.resolve(primaryProposal, {
         accept: true,
         devices: devicesWithRemoteApp,
         onBindPrimaryDevice,

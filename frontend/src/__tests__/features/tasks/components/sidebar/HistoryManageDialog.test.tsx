@@ -21,11 +21,7 @@ jest.mock('@/features/tasks/session/TaskSession', () => ({
   }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/apis/tasks', () => ({
   taskApis: {
