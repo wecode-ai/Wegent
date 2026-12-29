@@ -1,0 +1,29 @@
+{
+  "revision": "db648e3c7a01",
+  "parents": [
+    "f6b93ce284a1"
+  ],
+  "source": "20261229_db648e3c7a01_oauth_client_lookup",
+  "upgrade": [
+    {
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN oauth_public_client_id VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (IF(kind='OAuthClient' AND namespace='system' AND is_active=1, LEFT(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.clientId')),100), NULL)) VIRTUAL INVISIBLE, ADD INDEX idx_kinds_oauth_public_id (oauth_public_client_id)"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME='oauth_public_client_id' HAVING (n=0 AND NOT EXISTS (SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME='idx_kinds_oauth_public_id')) OR (n=1 AND SUM(COLUMN_TYPE='varchar(100)' AND COLLATION_NAME='utf8mb4_bin' AND EXTRA='VIRTUAL GENERATED INVISIBLE' AND BINARY REPLACE(GENERATION_EXPRESSION,CHAR(92),'')='if(((`kind` = _utf8mb4''OAuthClient'') and (`namespace` = _utf8mb4''system'') and (`is_active` = 1)),left(json_unquote(json_extract(`json`,_utf8mb4''$.spec.clientId'')),100),NULL)')=1 AND (SELECT COUNT(*)=1 AND SUM(COLUMN_NAME='oauth_public_client_id' AND NON_UNIQUE=1 AND IS_VISIBLE='YES' AND SUB_PART IS NULL AND INDEX_TYPE='BTREE')=1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME='idx_kinds_oauth_public_id'))",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "ALTER TABLE kinds DROP INDEX idx_kinds_oauth_public_id, DROP COLUMN oauth_public_client_id"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME='oauth_public_client_id' HAVING (n=0 AND NOT EXISTS (SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME='idx_kinds_oauth_public_id')) OR (n=1 AND SUM(COLUMN_TYPE='varchar(100)' AND COLLATION_NAME='utf8mb4_bin' AND EXTRA='VIRTUAL GENERATED INVISIBLE' AND BINARY REPLACE(GENERATION_EXPRESSION,CHAR(92),'')='if(((`kind` = _utf8mb4''OAuthClient'') and (`namespace` = _utf8mb4''system'') and (`is_active` = 1)),left(json_unquote(json_extract(`json`,_utf8mb4''$.spec.clientId'')),100),NULL)')=1 AND (SELECT COUNT(*)=1 AND SUM(COLUMN_NAME='oauth_public_client_id' AND NON_UNIQUE=1 AND IS_VISIBLE='YES' AND SUB_PART IS NULL AND INDEX_TYPE='BTREE')=1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME='idx_kinds_oauth_public_id'))",
+        "nonzero": true
+      }
+    }
+  ]
+}
