@@ -170,7 +170,7 @@ async fn running_session_gateway_proxies_http_and_websocket_to_code_server() {
     let _gateway_host = EnvGuard::set("DEVICE_SESSION_GATEWAY_HOST", "127.0.0.1");
     let _gateway_port = EnvGuard::set("DEVICE_SESSION_GATEWAY_PORT", "0");
     let _password = EnvGuard::set("CODE_SERVER_PASSWORD", "configured-secret");
-    let _proxy = EnvGuard::set("DEVICE_IDE_PROXY_ORIGIN", "https://proxy.example.org");
+    let _proxy = EnvGuard::set("DEVICE_IDE_PROXY_ORIGIN", "https://PROXY.example.org:443/");
     let _web = EnvGuard::set("DEVICE_IDE_WEB_ORIGIN", "https://app.example.org");
     let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_addr = upstream_listener.local_addr().unwrap();
@@ -291,6 +291,12 @@ async fn running_session_gateway_proxies_http_and_websocket_to_code_server() {
     );
     websocket.close(None).await.unwrap();
 
+    assert_proxied_websocket(
+        gateway.local_addr,
+        "/s/code-http/ws?embed=1",
+        &browser_cookie,
+    )
+    .await;
     assert_proxied_ide_recovery(&handler, &client, gateway.local_addr, upstream_addr.port()).await;
     drop(gateway);
     upstream_task.abort();
@@ -302,6 +308,37 @@ fn gateway_client() -> reqwest::Client {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap()
+}
+
+async fn assert_proxied_websocket(gateway_addr: std::net::SocketAddr, path: &str, cookie: &str) {
+    let mut websocket = format!("ws://{gateway_addr}{path}")
+        .into_client_request()
+        .unwrap();
+    for (name, value) in [
+        ("origin", "https://proxy.example.org"),
+        ("forwarded", "host=proxy.example.org;proto=https"),
+        ("x-forwarded-host", "proxy.example.org"),
+        ("x-forwarded-proto", "https"),
+        ("x-forwarded-prefix", "/cloud-1"),
+        ("sec-websocket-protocol", "vscode"),
+        ("cookie", cookie),
+    ] {
+        websocket.headers_mut().insert(name, value.parse().unwrap());
+    }
+    let mut foreign = websocket.clone();
+    foreign
+        .headers_mut()
+        .insert(header::ORIGIN, "https://other.example.org".parse().unwrap());
+    let error = tokio_tungstenite::connect_async(foreign).await.unwrap_err();
+    assert!(
+        matches!(error, tokio_tungstenite::tungstenite::Error::Http(response) if response.status() == StatusCode::FORBIDDEN)
+    );
+    let (mut socket, _) = tokio_tungstenite::connect_async(websocket).await.unwrap();
+    assert_eq!(
+        socket.next().await.unwrap().unwrap(),
+        TungsteniteMessage::Text("cookie=code-server-session=fake".to_owned())
+    );
+    socket.close(None).await.unwrap();
 }
 
 async fn assert_proxied_ide_recovery(
@@ -363,34 +400,7 @@ async fn assert_proxied_ide_recovery(
         "proxied IDE health: {health_body}"
     );
     assert!(health_body.contains("uri=/health?folder=%2Fworkspace"));
-    let mut stable_ws = format!("ws://{gateway_addr}/ide/ws")
-        .into_client_request()
-        .unwrap();
-    for (name, value) in [
-        ("origin", "https://proxy.example.org"),
-        ("forwarded", "host=proxy.example.org;proto=https"),
-        ("x-forwarded-host", "proxy.example.org"),
-        ("x-forwarded-proto", "https"),
-        ("x-forwarded-prefix", "/cloud-1"),
-        ("sec-websocket-protocol", "vscode"),
-        ("cookie", cookie),
-    ] {
-        stable_ws.headers_mut().insert(name, value.parse().unwrap());
-    }
-    let mut foreign = stable_ws.clone();
-    foreign
-        .headers_mut()
-        .insert(header::ORIGIN, "https://other.example.org".parse().unwrap());
-    let error = tokio_tungstenite::connect_async(foreign).await.unwrap_err();
-    assert!(
-        matches!(error, tokio_tungstenite::tungstenite::Error::Http(response) if response.status() == StatusCode::FORBIDDEN)
-    );
-    let (mut socket, _) = tokio_tungstenite::connect_async(stable_ws).await.unwrap();
-    assert_eq!(
-        socket.next().await.unwrap().unwrap(),
-        TungsteniteMessage::Text("cookie=code-server-session=fake".to_owned())
-    );
-    socket.close(None).await.unwrap();
+    assert_proxied_websocket(gateway_addr, "/ide/ws", cookie).await;
 
     let authorize = "https://app.example.org/ide/authorize?device=cloud-1&folder=L3dvcmtzcGFjZQ";
     let replay = navigate(launch).send().await.unwrap();
@@ -432,6 +442,16 @@ async fn assert_proxied_ide_recovery(
             "https://app.example.org/ide/authorize?device=cloud-1&project=42"
         );
     }
+
+    let canonical = navigate("/ide/project/42?folder=%2Frepo")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(canonical.status(), StatusCode::FOUND);
+    assert_eq!(
+        canonical.headers()[header::LOCATION],
+        "/ide/project/42/?folder=%2Frepo"
+    );
 
     let project_id = "code-42-fresh";
     handler.lock().unwrap().sessions.insert(

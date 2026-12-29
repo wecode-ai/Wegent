@@ -25,14 +25,42 @@ impl IdeProxy {
         let web = env::var("DEVICE_IDE_WEB_ORIGIN").ok()?;
         let origin = |value: &str| {
             let url = url::Url::parse(value).ok()?;
-            let canonical = url.origin().ascii_serialization();
-            (url.scheme() == "https" && canonical == value.trim_end_matches('/'))
-                .then_some(canonical)
+            (url.scheme() == "https"
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path() == "/"
+                && url.query().is_none()
+                && url.fragment().is_none())
+            .then(|| url.origin().ascii_serialization())
         };
         Some(Self {
             authority: origin(&proxy)?.strip_prefix("https://")?.to_owned(),
             web_origin: origin(&web)?,
         })
+    }
+
+    // Both embedded /s/ sessions and browser bookmarks use the loopback Origin.
+    pub(super) fn prepare_upstream(
+        &self,
+        request: &mut GatewayRequest,
+    ) -> Result<(), Box<Response<Body>>> {
+        if self.device(&request.headers).is_none() {
+            return Ok(());
+        }
+        if request.headers.contains_key("upgrade")
+            && request.headers.get("origin").is_some_and(|origin| {
+                origin.strip_prefix("https://") != Some(self.authority.as_str())
+            })
+        {
+            return Err(Box::new(session_error(
+                StatusCode::FORBIDDEN,
+                "Unexpected IDE origin",
+            )));
+        }
+        // code-server prefers these over Host when checking the loopback Origin.
+        request.headers.remove("forwarded");
+        request.headers.remove("x-forwarded-host");
+        Ok(())
     }
 
     fn device<'a>(&self, headers: &'a HashMap<String, String>) -> Option<&'a str> {
@@ -68,6 +96,17 @@ pub(super) fn route(
         && !request.query.contains_key(SESSION_PROBE_QUERY_KEY)
         && !request.query.contains_key("embed");
 
+    if navigation {
+        if let Some(project) = request
+            .path
+            .strip_prefix("/ide/project/")
+            .and_then(|id| id.parse::<u64>().ok())
+            .filter(|id| *id > 0)
+        {
+            return Some(Err(Box::new(redirect(&bookmark(project, request)))));
+        }
+    }
+
     if let Some((project, upstream)) = mount(&request.path) {
         let session = match browser_session(state, request, project) {
             Ok(Some(session)) => session,
@@ -87,20 +126,6 @@ pub(super) fn route(
         if navigation && upstream == "/" && request.query.contains_key(REAUTH) {
             return Some(Err(Box::new(redirect(&bookmark(project, request)))));
         }
-        // Check the public WebSocket origin before the loopback proxy rewrites it.
-        if request.headers.contains_key("upgrade")
-            && request.headers.get("origin").is_some_and(|origin| {
-                origin.strip_prefix("https://") != Some(proxy.authority.as_str())
-            })
-        {
-            return Some(Err(Box::new(session_error(
-                StatusCode::FORBIDDEN,
-                "Unexpected IDE origin",
-            ))));
-        }
-        // code-server prefers these over Host when checking the loopback Origin.
-        request.headers.remove("forwarded");
-        request.headers.remove("x-forwarded-host");
         request.path = upstream.to_owned();
         // The stable mount accepts only its scoped cookie, never a URL token.
         request.query.remove("token");

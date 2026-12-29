@@ -155,6 +155,15 @@ async fn handle_gateway_request(
         Ok(session) => session,
         Err(response) => return *response,
     };
+    let proxy = state
+        .ide_proxy
+        .as_ref()
+        .filter(|_| session.session_type == SessionType::CodeServer);
+    if let Some(proxy) = proxy {
+        if let Err(response) = proxy.prepare_upstream(&mut gateway_request) {
+            return *response;
+        }
+    }
     if gateway_request
         .query
         .get(SESSION_PROBE_QUERY_KEY)

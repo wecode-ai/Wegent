@@ -35,10 +35,10 @@ export function ideTarget(search: string) {
 type Target = NonNullable<ReturnType<typeof ideTarget>>
 
 export async function reopenIde(target: Target, proxyOrigin: string) {
-  const proxy = proxyOrigin.replace(/\/+$/, '')
-  if (!proxy || !proxy.startsWith('https://') || new URL(proxy).origin !== proxy) {
+  if (!/^https:\/\/[^/?#@\\]+\/?$/i.test(proxyOrigin) || !URL.canParse(proxyOrigin)) {
     throw new Error('Invalid IDE proxy configuration')
   }
+  const proxy = new URL(proxyOrigin).origin
   // Project access and the current binding must be resolved by the project API.
   const { url } = target.project
     ? await projectApis.startWeworkCodeServer(target.project)

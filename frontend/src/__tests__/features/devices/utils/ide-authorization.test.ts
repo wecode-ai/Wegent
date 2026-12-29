@@ -28,9 +28,9 @@ test('restores the original UTF-8 folder without treating its contents as login 
 test('project recovery follows the authorized project binding after a device change', async () => {
   const url = `${proxy}/cloud-2/s/code-17-new/?token=temporary`
   jest.mocked(projectApis.startWeworkCodeServer).mockResolvedValueOnce({ url })
-  await expect(reopenIde({ device: 'cloud-1', project: 17 }, proxy)).resolves.toBe(
-    url + '&__wegent_reauth=1'
-  )
+  await expect(
+    reopenIde({ device: 'cloud-1', project: 17 }, 'https://PROXY.example.org:443/')
+  ).resolves.toBe(url + '&__wegent_reauth=1')
 })
 
 test('does not create an unusable session when proxy recovery is disabled', async () => {
