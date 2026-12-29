@@ -284,9 +284,27 @@ impl<'a> ChatHistoryRepository<'a> {
         window: wegent_task_store::task_store::SubtaskHistoryWindow,
     ) -> MysqlResult<Vec<wegent_task_store::task_store_history::HistoryCandidate>> {
         let mut sql = self.mysql;
-        self.task_store
+        let started = std::time::Instant::now();
+        let result = self
+            .task_store
             .list_subtask_history_candidates_on(&mut sql, task_id, owner_user_id, window)
-            .await
+            .await;
+        let elapsed = started.elapsed();
+        if elapsed >= std::time::Duration::from_secs(1) {
+            let request_id =
+                wegent_http_compat::fallback::request_log_context().and_then(|(_, id)| id);
+            tracing::warn!(
+                request_id = request_id.as_deref(),
+                task_id,
+                elapsed_ms = elapsed.as_millis(),
+                summary_checkpoint_only = window.summary_checkpoint_only,
+                limit = window.limit,
+                has_cursor = window.before_message_id.is_some(),
+                rows = result.as_ref().ok().map(Vec::len),
+                "Slow chat history candidate read"
+            );
+        }
+        result
     }
 
     pub async fn load_history_payloads(

@@ -207,29 +207,14 @@ pub async fn history_payloads_on(
 }
 
 fn summary_checkpoint_predicate(table: &str) -> String {
-    // A scalar lookup keeps JSON_TABLE out of MySQL's semijoin rewrite:
-    // that rewrite can sort full payloads or lose correlated summary markers.
-    let result = format!("{table}.result");
-    let message =
-        format!("JSON_EXTRACT({result}, CONCAT('$.messages_chain[', marker_index - 1, ']'))");
-    let kwargs = format!(
-        "JSON_EXTRACT({result}, CONCAT('$.messages_chain[', marker_index - 1, \
-         '].additional_kwargs'))"
-    );
-    let marker = format!(
-        "JSON_EXTRACT({result}, CONCAT('$.messages_chain[', marker_index - 1, \
-         '].additional_kwargs.summary_compacted'))"
-    );
+    // Extract only the markers in one traversal. The wildcard wraps matches
+    // in an array, so overlap with JSON true rejects strings, 1 and [true].
+    // Guard the chain itself because MySQL auto-wraps non-arrays for [*].
     format!(
         " AND role = 'ASSISTANT' AND status = 'COMPLETED' \
-         AND (SELECT 1 FROM JSON_TABLE(\
-         CASE WHEN JSON_TYPE({result}) = 'OBJECT' \
-         AND JSON_TYPE(JSON_EXTRACT({result}, '$.messages_chain')) = 'ARRAY' \
-         THEN {result} ELSE JSON_OBJECT('messages_chain', JSON_ARRAY()) END, \
-         '$.messages_chain[*]' COLUMNS(marker_index FOR ORDINALITY)) AS checkpoint_markers \
-         WHERE JSON_TYPE({message}) = 'OBJECT' AND JSON_TYPE({kwargs}) = 'OBJECT' \
-         AND JSON_TYPE({marker}) = 'BOOLEAN' \
-         AND JSON_UNQUOTE({marker}) = 'true' LIMIT 1) = 1"
+         AND JSON_TYPE(JSON_EXTRACT({table}.result, '$.messages_chain')) = 'ARRAY' \
+         AND JSON_OVERLAPS(JSON_EXTRACT({table}.result, \
+         '$.messages_chain[*].additional_kwargs.summary_compacted'), 'true')"
     )
 }
 
@@ -354,10 +339,17 @@ mod tests {
             assert!(query.ends_with("ORDER BY message_id DESC, created_at DESC, id DESC LIMIT ?"));
             assert!(!query.split("FROM").next().unwrap().contains("result"));
         }
-        assert!(queries[1].contains("JSON_TYPE"));
-        assert!(queries[1].contains("= 'BOOLEAN'"));
-        assert!(queries[1].contains("'true' LIMIT 1) = 1"));
+        assert!(!queries[0].contains("JSON_"));
+        assert!(queries[1].contains("role = 'ASSISTANT' AND status = 'COMPLETED'"));
+        assert!(queries[1].contains(
+            "JSON_TYPE(JSON_EXTRACT(subtasks_0001.result, '$.messages_chain')) = 'ARRAY'"
+        ));
+        assert!(queries[1].contains(
+            "JSON_OVERLAPS(JSON_EXTRACT(subtasks_0001.result, \
+             '$.messages_chain[*].additional_kwargs.summary_compacted'), 'true')"
+        ));
         assert!(!queries[1].contains("EXISTS"));
+        assert!(!queries[1].contains("JSON_TABLE"));
     }
 
     #[test]
