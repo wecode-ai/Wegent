@@ -538,11 +538,21 @@
   background: var(--issue-hover);
 }
 
+/* Keep the sticky collapse action beside the text, including while scrolling. */
 .desktop-issue-detail
   .task-detail-workspace-description.task-detail-content-readonly:has(
-    .task-detail-desc:not(.is-collapsed)
-  )
-  .task-detail-desc-footer:has(.task-detail-desc-toggle) {
+    > .task-detail-desc-footer > .task-detail-desc-toggle[aria-expanded='true']
+  ) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  column-gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.desktop-issue-detail
+  .task-detail-workspace-description.task-detail-content-readonly
+  .task-detail-desc-footer:has(> .task-detail-desc-toggle[aria-expanded='true']) {
   position: sticky;
   z-index: 2;
   bottom: calc(var(--task-comment-bar-inset, 0px) + 12px);
@@ -550,11 +560,10 @@
 }
 
 .desktop-issue-detail
-  .task-detail-workspace-description.task-detail-content-readonly:has(
-    .task-detail-desc:not(.is-collapsed)
-  )
-  .task-detail-desc-toggle {
+  .task-detail-workspace-description.task-detail-content-readonly
+  .task-detail-desc-toggle[aria-expanded='true'] {
   pointer-events: auto;
+  padding-inline: 6px;
   border: 1px solid rgb(var(--color-border));
   background: rgb(var(--color-bg-base) / 94%);
   color: rgb(var(--color-text-primary));
@@ -563,19 +572,15 @@
 }
 
 .desktop-issue-detail
-  .task-detail-workspace-description.task-detail-content-readonly:has(
-    .task-detail-desc:not(.is-collapsed)
-  )
-  .task-detail-desc-toggle:hover {
+  .task-detail-workspace-description.task-detail-content-readonly
+  .task-detail-desc-toggle[aria-expanded='true']:hover {
   background: rgb(var(--color-bg-base));
 }
 
 [data-theme='dark']
   .desktop-issue-detail
-  .task-detail-workspace-description.task-detail-content-readonly:has(
-    .task-detail-desc:not(.is-collapsed)
-  )
-  .task-detail-desc-toggle {
+  .task-detail-workspace-description.task-detail-content-readonly
+  .task-detail-desc-toggle[aria-expanded='true'] {
   box-shadow: 0 2px 12px rgb(0 0 0 / 32%);
 }
 
