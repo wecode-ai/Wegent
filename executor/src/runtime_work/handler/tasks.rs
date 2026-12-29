@@ -2195,11 +2195,14 @@ impl RuntimeWorkRpcHandler {
                 }
                 if self.is_busy_local_task(&local_task_id) {
                     let guided = self.send_guidance(payload.clone()).await?;
-                    if guided["code"] != "no_active_turn" {
+                    // A finished turn or one in a different conversation context
+                    // cannot take this answer. Let the scheduler admit its own turn.
+                    if !matches!(
+                        guided["code"].as_str(),
+                        Some("no_active_turn" | "conversation_context_mismatch")
+                    ) {
                         return Ok(MessageDispatch::Completed(guided));
                     }
-                    // Completion can race with delivery; the ordinary send
-                    // scheduler accepts the answer after native cleanup.
                 }
                 self.refresh_persisted_model_credentials(&mut payload)
                     .await?;
@@ -2247,9 +2250,8 @@ impl RuntimeWorkRpcHandler {
             })
         }) && self.is_active_local_task(&local_task_id)
             && !self.is_queued_local_task(&local_task_id);
-        let replacing_quota_wait = was_busy
-            && self
-                .turn_scheduler
+        let replacing_quota_wait = || {
+            self.turn_scheduler
                 .lock()
                 .expect("turn scheduler poisoned")
                 .queued_turns
@@ -2257,7 +2259,8 @@ impl RuntimeWorkRpcHandler {
                 .any(|turn| {
                     turn.local_task_id == local_task_id
                         && turn.request.extra.contains_key(quota_recovery::MARKER)
-                });
+                })
+        };
         let steer_stand_in = ordinary_input
             && !activity
             && payload["executionRequest"]["dingtalkInquiryFeedback"].is_null()
@@ -2310,7 +2313,7 @@ impl RuntimeWorkRpcHandler {
             && !queue_if_busy
             && !steer_stand_in
             && !completed_native_turn
-            && !replacing_quota_wait
+            && !replacing_quota_wait()
         {
             return Ok(MessageDispatch::Completed(json!({
                 "success": false,
