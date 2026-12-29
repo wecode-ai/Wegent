@@ -83,7 +83,6 @@ export async function startHumanInteractionIssue({
     return value
   }
   const device = await environment.waitForConnectedAppDevice()
-  await request('/api/admin/setup-complete', {})
   const workspace = await request('/api/v1/workspaces', { name: `人工判断验证-${process.pid}` })
   await request(`/api/v1/workspaces/${workspace.id}/execution-environments`, {
     device_id: device.id,

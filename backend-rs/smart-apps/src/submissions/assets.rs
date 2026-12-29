@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::smart_apps_marketplace::models::{PublishedSmartAppRow, string_list};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use wegent_storage::plugin_package::Storage;
 
@@ -67,63 +68,110 @@ pub(super) async fn prepare(
     }
     Ok(())
 }
-async fn activate_one(
-    storage: &Storage,
-    prefix: &str,
-    id: i64,
-    name: &str,
-    item: &Value,
-) -> Result<String, FastApiError> {
-    let key = item["key"]
-        .as_str()
-        .filter(|k| k.starts_with(prefix) && !k.contains(".."))
-        .ok_or_else(|| invalid("Invalid staging key"))?;
-    let mime = item["contentType"].as_str().unwrap_or("image/png");
-    let data = storage.get(key).await.map_err(storage_error)?;
-    let hash = format!("{:x}", Sha256::digest(&data));
-    let dest = format!("smart-apps/assets/{id}/{name}-{hash}.{}", extension(mime)?);
-    storage
-        .put_immutable(&dest, &data, mime)
-        .await
-        .map_err(storage_error)?;
-    Ok(dest)
-}
+
 #[derive(Default)]
 pub(super) struct Activated {
     pub icon: Option<String>,
     pub screenshots: Option<Vec<String>>,
 }
-pub(super) async fn activate(
-    storage: &Storage,
-    key: &str,
-    id: i64,
-    meta: &Value,
-) -> Result<Activated, FastApiError> {
-    let prefix = key
-        .rsplit_once('/')
-        .map(|(prefix, _)| format!("{prefix}/"))
-        .ok_or_else(FastApiError::internal)?;
-    let mut assets = Activated::default();
-    if let Some(icon) = meta.get("icon") {
-        assets.icon = Some(activate_one(storage, &prefix, id, "icon", icon).await?);
+
+/// Each submission owns a disjoint destination, even when two ZIPs or icons
+/// have identical bytes. Only remember objects actually created by this attempt.
+pub(super) struct ReleaseObjects<'a> {
+    pub storage: &'a Storage,
+    pub app_id: i64,
+    pub submission_id: i64,
+    pub created: Vec<String>,
+}
+
+impl ReleaseObjects<'_> {
+    async fn put(&mut self, key: String, data: &[u8], mime: &str) -> Result<String, FastApiError> {
+        if self
+            .storage
+            .put_immutable(&key, data, mime)
+            .await
+            .map_err(storage_error)?
+        {
+            self.created.push(key.clone());
+        }
+        Ok(key)
     }
-    if let Some(images) = meta["screenshots"].as_array() {
-        let mut keys = vec![];
-        for (idx, image) in images.iter().enumerate() {
-            keys.push(
-                activate_one(
-                    storage,
-                    &prefix,
-                    id,
-                    &format!("screenshot-{}", idx + 1),
-                    image,
-                )
-                .await?,
+
+    pub async fn package(
+        &mut self,
+        version: &str,
+        sha256: &str,
+        data: &[u8],
+    ) -> Result<String, FastApiError> {
+        let key = format!(
+            "smart-apps/releases/{}/{version}/{}-{sha256}.zip",
+            self.app_id, self.submission_id
+        );
+        self.put(key, data, "application/zip").await
+    }
+
+    async fn activate_one(
+        &mut self,
+        prefix: &str,
+        name: &str,
+        item: &Value,
+        previous: Option<&str>,
+    ) -> Result<String, FastApiError> {
+        let key = item["key"]
+            .as_str()
+            .filter(|k| k.starts_with(prefix) && !k.contains(".."))
+            .ok_or_else(|| invalid("Invalid staging key"))?;
+        let mime = item["contentType"].as_str().unwrap_or("image/png");
+        let data = self.storage.get(key).await.map_err(storage_error)?;
+        let hash = format!("{:x}", Sha256::digest(&data));
+        let filename = format!("{name}-{hash}.{}", extension(mime)?);
+        let root = format!("smart-apps/assets/{}/", self.app_id);
+        if let Some(previous) = previous
+            && let Some(path) = previous.strip_prefix(&root)
+            && path.rsplit('/').next() == Some(filename.as_str())
+        {
+            // The committed app owns this object, including legacy content-addressed keys.
+            return Ok(previous.to_owned());
+        }
+        let dest = format!("{root}{}/{filename}", self.submission_id);
+        self.put(dest, &data, mime).await
+    }
+
+    pub async fn activate(
+        &mut self,
+        key: &str,
+        meta: &Value,
+        app: &PublishedSmartAppRow,
+    ) -> Result<Activated, FastApiError> {
+        let prefix = key
+            .rsplit_once('/')
+            .map(|(prefix, _)| format!("{prefix}/"))
+            .ok_or_else(FastApiError::internal)?;
+        let mut assets = Activated::default();
+        if let Some(icon) = meta.get("icon") {
+            assets.icon = Some(
+                self.activate_one(&prefix, "icon", icon, Some(&app.icon_storage_key))
+                    .await?,
             );
         }
-        assets.screenshots = Some(keys);
+        if let Some(images) = meta["screenshots"].as_array() {
+            let previous = string_list(&app.screenshots_json);
+            let mut keys = vec![];
+            for (idx, image) in images.iter().enumerate() {
+                keys.push(
+                    self.activate_one(
+                        &prefix,
+                        &format!("screenshot-{}", idx + 1),
+                        image,
+                        previous.get(idx).map(String::as_str),
+                    )
+                    .await?,
+                );
+            }
+            assets.screenshots = Some(keys);
+        }
+        Ok(assets)
     }
-    Ok(assets)
 }
 
 #[test]

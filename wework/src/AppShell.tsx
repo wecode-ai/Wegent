@@ -416,7 +416,7 @@ function AppShellContent() {
               <div
                 data-testid="app-route-host"
                 className={cn(
-                  'relative min-h-0',
+                  'workspace-route-host relative min-h-0',
                   isPopoutWindow ? 'overflow-visible' : 'overflow-hidden',
                   titlebarOverlaysContent ? 'h-full' : 'flex-1'
                 )}
