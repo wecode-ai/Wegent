@@ -8,10 +8,8 @@ function singleControl(metrics, id) {
   return matches[0]
 }
 
-// Each retained workspace owns a switcher. Wait for the current one to mount,
-// then confirm the destination's switcher after the active workspace changes.
-export async function selectDesktopView(control, view, timeoutMs) {
-  const selector = `${ACTIVE_WORKSPACE} [data-testid="desktop-views"] [data-tab-kind="${view}"]`
+// Returning from an auxiliary tab must preserve the main workspace's view and any open dialog.
+export async function selectMainWorkspace(control, timeoutMs) {
   const options = { visible: true, timeoutMs }
   const main = '[data-testid="workspace-tab-select-main-workspace"]'
   const inactiveMain = `${main}[aria-selected="false"]`
@@ -19,6 +17,14 @@ export async function selectDesktopView(control, view, timeoutMs) {
     await control.command('clickWhenEnabled', inactiveMain, options)
     await control.command('waitFor', `${main}[aria-selected="true"]`, options)
   }
+}
+
+// Each retained workspace owns a switcher. Wait for the current one to mount,
+// then confirm the destination's switcher after the active workspace changes.
+export async function selectDesktopView(control, view, timeoutMs) {
+  await selectMainWorkspace(control, timeoutMs)
+  const selector = `${ACTIVE_WORKSPACE} [data-testid="desktop-views"] [data-tab-kind="${view}"]`
+  const options = { visible: true, timeoutMs }
   await control.command('clickWhenEnabled', selector, options)
   await control.command('waitFor', `${selector}[aria-selected="true"]`, options)
 }
