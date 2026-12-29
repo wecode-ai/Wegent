@@ -9,6 +9,6 @@ function builtin(manifest: typeof duck & { monochrome?: boolean }, sheet: string
 }
 
 export const builtInThemes = {
-  robot: builtin(robot, new URL('./robot/spritesheet.webp', import.meta.url).href, 384),
-  duck: builtin(duck, new URL('./duck/spritesheet.webp', import.meta.url).href, 224),
+  robot: builtin(robot, new URL('./robot/spritesheet.webp', import.meta.url).href, 640),
+  duck: builtin(duck, new URL('./duck/spritesheet.webp', import.meta.url).href, 640),
 }
