@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { DialogLaunch } from '@wegent/collaboration/controls/DialogSurface'
-import { Search, SquarePen } from 'lucide-react'
+import { SquarePen } from 'lucide-react'
+import { SidebarSearchButton } from '@/components/layout/SidebarSearchButton'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from '@/components/layout/paneHeaderStyles'
 import {
@@ -16,7 +17,11 @@ import { useOpenWorkspaceTask } from './useOpenWorkspaceTask'
 import { WorkspaceSearchDialog } from './WorkspaceViews'
 
 // The dialog belongs to the window. An incoming question may replace its trigger mid-search.
-export function WorkspaceRailActions({ services }: { services: WorkbenchServices }) {
+export const WorkspaceRailActions = memo(function WorkspaceRailActions({
+  services,
+}: {
+  services: WorkbenchServices
+}) {
   const { t } = useTranslation('common')
   const openTask = useOpenWorkspaceTask()
   const [searchOpen, setSearchOpen] = useState(false)
@@ -27,16 +32,11 @@ export function WorkspaceRailActions({ services }: { services: WorkbenchServices
   return (
     <>
       <WorkbenchPaneHeaderActionsPortal targetId={WORKSPACE_RAIL_ACTIONS_PORTAL_ID}>
-        <Button
-          variant="unstyled"
-          type="button"
-          data-testid="workspace-rail-search"
-          className="electron-titlebar-interactive-region flex h-11 min-w-11 items-center gap-1.5 rounded-lg bg-text-primary/[0.05] px-2 text-sm text-text-secondary hover:bg-text-primary/[0.08] hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus md:h-7"
+        <SidebarSearchButton
+          testId="workspace-rail-search"
+          label={t('workbench.search_conversations')}
           onClick={() => setSearchOpen(true)}
-        >
-          <Search className="size-4 shrink-0" aria-hidden="true" />
-          <span className="truncate">{t('workbench.search_conversations')}</span>
-        </Button>
+        />
         <Button
           variant="unstyled"
           type="button"
@@ -61,4 +61,4 @@ export function WorkspaceRailActions({ services }: { services: WorkbenchServices
       )}
     </>
   )
-}
+})

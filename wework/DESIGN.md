@@ -411,13 +411,13 @@ priority and account layouts and native window safe areas.
 
 Align the sidebar controls with the right-hand title and action row. Fit
 the workspace tabs into that row when additional pages are open. Keep the
-window controls and the sidebar toggle accessible at every width. Place the
-monochrome four-square workspace launcher immediately left of the notification
-bell in the upper right, including when the sidebar is collapsed. Use secondary
-text for resting toolbar icons. Preserve hover, selection and focus feedback.
+window controls and the sidebar toggle accessible at every width. Place +
+(Open new tab) beside the title or tabs for other views, tools and extensions.
+Use secondary text for resting toolbar icons. Preserve hover, selection and
+focus feedback.
 
-In the 48px window bar, show one keyboard-accessible pending preview beside
-the sidebar toggle. Use only a small source icon and a gray summary on a
+In the upper left of the 48px window bar, show one keyboard-accessible
+pending preview. Use only a small source icon and a gray summary on a
 lightly tinted background. Omit arrows and extra labels. Show the source
 on hover. Keep the icon and short summaries still. When the text overflows,
 pause briefly at the start, scroll horizontally to the end, pause again and
@@ -428,15 +428,26 @@ and the left and right arrow keys when focused. Scrolling preserves the
 same item and its unread status. Clicking opens that item in Pending.
 With multiple tabs, keep the tab strip aligned to the expanded sidebar edge
 even when the sidebar is collapsed. Size tabs to their content and preserve
-their width across selection changes. Give the pending preview priority.
-When the sidebar is collapsed and the queue is empty, offer Search conversations
-and New task in the same space. Leave it clear for dragging in Pending.
-With a single tab, keep the collapsed title bar compact.
+their width across selection changes. When the sidebar is collapsed, give
+the pending preview priority to the right of Workbenches. Show Search
+conversations and New task there only when the queue is empty. Keep an open
+search and its query intact when a new item arrives. Leave the preview area
+clear for dragging in Pending. With a single tab and a collapsed sidebar,
+keep Workbenches visible and hide the preview and shortcuts.
 
-All four views share one row below the window bar. Place WeWork on the left
-and the magnifying glass followed by More tools (…) on the right. Search
-conversations in Task, Assistants and Pending. Search issues in Collaboration.
-Keep both controls in place as the menu options change with the view.
+All four views share one row below the window bar. Place Workbenches beside
+WeWork on the left and the magnifying glass followed by More tools (…) on
+the right. Search conversations in Task, Assistants and Pending. Search
+issues in Collaboration. Keep both controls in place as the menu options
+change with the view.
+
+Keep the Workbenches label visible as the sidebar narrows. When the main
+window sidebar is collapsed or hidden, move the button beside the sidebar
+toggle at the upper left. Workbenches and the Smart apps tab remain visible
+without an experimental badge regardless of the Experimental features setting.
+List only custom workbenches added on this computer.
+Show a hint when the list is empty. Scroll only the list and keep Manage
+workbenches below a divider at the bottom of the menu.
 
 Below the title, place Task, Assistants, Collaboration and Pending in a single
 32px tab strip. Use a full-width bottom border and underline the selected tab.

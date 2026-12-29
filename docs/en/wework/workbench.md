@@ -43,7 +43,7 @@ Process attribution and collection have the following limits:
 
 ## Use top-level tabs
 
-Expand the desktop sidebar. Pending work appears beside the sidebar toggle in the window bar. The row below shows **WeWork** on the left, with a magnifying glass and **…** (More tools) on the right. These buttons stay in place across all four views. Click the magnifying glass to search conversations in **Task**, **Assistants** or **Pending**, or to find issues in **Collaboration**.
+Expand the desktop sidebar. Pending work appears beside the sidebar toggle in the window bar. The row below shows **WeWork** and **Workbenches** on the left, with a magnifying glass and **…** (More tools) on the right. These buttons stay in place across all four views. Click the magnifying glass to search conversations in **Task**, **Assistants** or **Pending**, or to find issues in **Collaboration**.
 
 The tabs below the title are **Task**, **Assistants**, **Collaboration** and **Pending**. An underline marks the current view. Gray badges count unread assistant messages, issues assigned to you and pending items. A badge appears only when its count is greater than zero. Switching views restores the last page you selected in each view without adding a top tab.
 
@@ -77,7 +77,11 @@ On Windows and Linux, the mobile layout places workspace tabs below the window a
 
 To keep the current page open separately in **Task**, **Assistants** or **Collaboration**, choose **More tools → Open in new tab**. Select the new tab above the right pane to return to that page. Select **Main window** to return to the main views.
 
-To open another page, click the **Workbenches** grid icon just left of the bell in the upper right. Choose Task, Collaboration, Wegent or another available tool. The icon remains available when the sidebar is collapsed. With only the main workspace open, the right pane shows the current title. Opening an additional page shows the **Main window** tab and the additional page in that same row, alongside the page actions. Select a tab to switch pages or click **×** to close an unpinned tab. Closing the last extra tab restores the title. A pin marks a fixed tab.
+Select **Workbenches** at the upper left to [open or manage custom workbenches on this computer](./plugins-and-skills.md#smart-apps). When the sidebar is collapsed, the button moves beside the sidebar toggle.
+
+To open another page, click **+** (Open new tab) in the top bar. Choose **Task**, **Collaboration**, **Wegent**, **Needs your input** or an available tool or extension page. In a detached window, use **+** to open a local workbench as well.
+
+With only the main workspace open, the right pane shows the current title. Opening an additional page shows the **Main window** tab and the additional page in that same row, alongside the page actions. Tabs fit their labels. The tab strip starts in the same place when you switch tabs or collapse the sidebar. Select a tab to switch pages or click **×** to close an unpinned tab. Closing the last extra tab restores the title. A pin marks a fixed tab.
 
 The first main window restores **Settings → General → Fixed tabs** and activates its chosen startup item. Each tab independently retains conversations, drafts, projects and routes; switching does not synchronize another tab's content.
 
@@ -85,13 +89,15 @@ Drag top tabs to reorder them. Right-click for **Pin/Unpin tab**, **Close other 
 
 Task and Workspace tabs retain their mounted interface while they are in the background instead of recreating it whenever the user returns. Unsent drafts, the selected project, board routes, and panel state therefore restore immediately, and background tabs do not restart the workbench runtime. The first Task workbench centrally prewarms the Codex app catalog needed by composers; mounting a composer or switching tabs does not request the catalog again. A Workspace board loads task-composer model and skill catalogs on demand only when the user creates a runtime task from an issue, avoiding the complete Task-workbench startup cost during ordinary board browsing.
 
-When many tabs are open, the tab list scrolls horizontally while **Workbenches** and the feedback button remain visible. A tab can also be moved to a separate window from its context menu. After the move succeeds, the source window removes the tab and the destination window contains only the moved tab and its state; it does not create the three default tabs again. If destination-window creation fails, the source tab remains unchanged.
+When many tabs are open, the tab list scrolls horizontally while **+** and the feedback button remain visible. A tab can also be moved to a separate window from its context menu. After the move succeeds, the source window removes the tab and the destination window contains only the moved tab and its state; it does not create the three default tabs again. If destination-window creation fails, the source tab remains unchanged.
 
 On macOS, after switching to another app, clicking the Wework icon in the Dock returns to the most recently used workbench window, including a separate tab window. If that window has closed, Wework returns to the main window.
 
 In a separate window, right-click a tab and choose **Move to main window** to return it with its current page and unsent draft. Fixed tabs remain fixed and restore in the main window after restarting. Moving the last tab closes the separate window; a window with other tabs stays open. If the main window cannot accept the tab, it remains in the separate window.
 
-New Smart app tabs in the main window start with the sidebar collapsed. Click **Expand sidebar** in the upper left to see tasks on the left and the app on the right. Each open app tab remembers this choice when you switch tabs. The main workspace keeps its own sidebar setting.
+New Smart app tabs in the main window start with the sidebar collapsed. Click **Expand sidebar** in the upper left to see tasks on the left and the app on the right. If the task list fails to load, select **Retry**. Each open app tab remembers its sidebar setting independently of the main workspace.
+
+With multiple tabs open and the sidebar collapsed, the [pending preview](#ai-questions) takes priority to the right of **Workbenches** in the upper left. If the queue is empty, select **Search conversations** or **New task** there. In **Pending**, you can drag the window from that space.
 
 The Task page and auxiliary product pages such as Plugins and Cloud Work share the same full-bleed desktop content container below the title bar. Switching pages within a tab therefore keeps the left sidebar's position and chrome stable instead of shifting with the page type. Pages may still render their own internal chrome inside this container.
 
@@ -203,11 +209,11 @@ New tasks appear immediately at the top of their project's task list. Tasks with
 
 Open **Left sidebar → Pending**, or choose **Needs your input** from the title-bar notification bell. This view collects structured questions from task conversations, projects and your stand-in, plus ordinary Issues currently awaiting you in native local and cloud projects. Its left list groups entries under **Tasks, Projects, and Stand-in**, newest recorded time first within each group. Empty groups are hidden. Each question appears once; project questions initiated by your stand-in belong to Stand-in, and an Issue with a question entry is not repeated as ordinary work.
 
-The count next to **Pending** shows how many items still need your attention. The strip beside the upper-left sidebar toggle shows a source icon and one item's summary. If the text is too long to fit, it pauses briefly at the start, scrolls horizontally to the end, pauses again and returns to the start. The icon stays in place and short summaries stay still.
+The count next to **Pending** shows how many items still need your attention. The strip in the upper left shows a source icon and one item's summary. If the text is too long to fit, it pauses briefly at the start, scrolls horizontally to the end, pauses again and returns to the start. The icon stays in place and short summaries stay still.
 
 Automatic scrolling pauses when you hover over the strip, focus it or scroll manually. Swipe left or right with a trackpad, hold **Shift** while scrolling the mouse wheel, drag the text sideways, or focus the strip and press **←** or **→**. If your system uses reduced motion, only manual scrolling is available. Scrolling keeps the same item in view and leaves its unread status unchanged.
 
-Click the strip to open that item's conversation or issue in **Pending**. Hover to see the source and reply to supported questions. With multiple tabs open, the preview stays visible when you collapse the sidebar. If the queue is empty, **Search conversations** and **New task** appear in its place. In **Pending**, drag the window from this space. With a single tab, collapsing the sidebar hides the preview.
+Click the strip to open that item's conversation or issue in **Pending**. Hover to see the source and reply to supported questions. When you collapse the sidebar with multiple tabs open, the preview stays visible to the right of **Workbenches**. With only one tab open, collapsing the sidebar hides the preview.
 
 Selecting **Pending** directly opens the first item. After a successful response, the next item opens automatically. Finish the queue to return to your previous work. To leave earlier, choose **Task**, **Assistants** or **Collaboration** in the sidebar.
 
@@ -317,7 +323,7 @@ Open the project menu in the composer to search by project name, path or device.
 
 <a id="conversation-search"></a>
 
-In **Task**, **Assistants** or **Pending**, click the magnifying glass to the right of **WeWork** in the sidebar to search conversations. Use the arrow keys to select a result and press Enter to open it. Esc clears any search text first. Press Esc again to close the dialog, or use the close button.
+In **Task**, **Assistants** or **Pending**, click the magnifying glass to the right of **WeWork** in the sidebar to search conversations. With multiple tabs open and the sidebar collapsed, you can also select **Search conversations** in the upper left when the queue is empty and you are outside **Pending**. If a new item arrives during a search, the dialog keeps your query. Use the arrow keys to select a result and press Enter to open it. Esc clears any search text first. Press Esc again to close the dialog, or use the close button.
 
 Inside a task or assistant conversation, press `⌘F` (macOS) or `Ctrl+F` (Windows and Linux) to open in-conversation find across current and historical messages. While the find bar is open, move between matches with `Enter` / `Shift+Enter` or `⌘G` / `Shift+⌘G` (`Ctrl+G` / `Shift+Ctrl+G` or `F3` / `Shift+F3` on Windows and Linux), and press `Esc` to close. When the right-side built-in browser is open, `⌘F` / `Ctrl+F` follows the active surface: it opens browser find when focus is inside the browser or when the browser is expanded full-width, and switches back to conversation find when focus returns to the conversation without showing both find bars at once.
 

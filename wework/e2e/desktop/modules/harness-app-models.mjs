@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url'
 import {
   createHarnessPackage,
   MODEL_LABEL,
+  openWorkbenchMenu,
   setExperimentalFeatures,
 } from './harness-app-fixture.mjs'
 import { LOCAL_MODEL_CASES } from './shared.mjs'
@@ -38,7 +39,7 @@ export async function verifyHarnessAppModels(
   assert.ok(EXTRA_MODEL, 'Desktop E2E responses model fixture is missing')
   control.setScenario('harness_app_models')
 
-  await setExperimentalFeatures(control, true, uiTimeoutMs)
+  await setExperimentalFeatures(control, false, uiTimeoutMs)
   await verifyCoreDshModels(control)
   const readyCountBeforeSeed = control.readyCount
   await control.command('reloadMainWindow', 'body', { timeoutMs: 90_000 })
@@ -210,7 +211,7 @@ export async function verifyHarnessAppModels(
   })
   await control.command('reloadMainWindow', 'body', { timeoutMs: 90_000 })
   await control.awaitReadyAfter(readyCountBeforeCleanup)
-  await control.command('waitFor', '[data-testid="workspace-tab-add"]', {
+  await control.command('waitFor', '[data-testid="workbench-launcher"]', {
     timeoutMs: uiTimeoutMs,
   })
 }
@@ -554,14 +555,7 @@ async function openOwnedApps(control, uiTimeoutMs) {
 
 async function openSmartAppsTab(control, uiTimeoutMs) {
   await control.command('navigate', 'body', { value: '/' })
-  await control.command('waitFor', '[data-testid="workspace-tab-add"]', {
-    timeoutMs: uiTimeoutMs,
-  })
-  await control.command('click', '[data-testid="workspace-tab-add"]')
-  await control.command('waitFor', '[data-testid="workspace-tab-add-smart-app"]', {
-    text: '智能工作台',
-    timeoutMs: uiTimeoutMs,
-  })
+  await openWorkbenchMenu(control, uiTimeoutMs)
   await control.command('click', '[data-testid="workspace-tab-add-smart-app"]')
   await control.command('waitFor', '[data-testid="smart-apps-marketplace-page"]', {
     timeoutMs: uiTimeoutMs,

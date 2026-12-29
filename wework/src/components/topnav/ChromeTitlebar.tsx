@@ -7,7 +7,7 @@ import {
 import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from '@/components/layout/paneHeaderStyles'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { useWorkspaceDisplayTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
-import { WorkspaceLauncher } from '@/features/workspace-tabs/WorkspaceLauncher'
+import { WorkbenchLauncher } from '@/features/workspace-tabs/WorkbenchLauncher'
 import { PendingPreview } from '@/features/notifications/PendingPreview'
 import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
 import { NotificationCenter } from '@/features/notifications/NotificationCenter'
@@ -15,6 +15,7 @@ import { cn } from '@/lib/utils'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { getPlatform } from '@/lib/platform'
 import {
+  WORKBENCH_LAUNCHER_PORTAL_ID,
   WORKBENCH_MAIN_HEADER_PORTAL_ID,
   WORKSPACE_RAIL_ACTIONS_PORTAL_ID,
   WORKBENCH_SIDE_HEADER_PORTAL_ID,
@@ -231,7 +232,6 @@ function WorkspaceTitlebar({
               unified && 'ml-1 h-5 border-l border-border pl-1 md:gap-1'
             )}
           >
-            {unified && <WorkspaceLauncher availableKinds={availableWorkspaceTabKinds} />}
             <NotificationCenter />
           </div>
           {isDesktop && (
@@ -257,6 +257,10 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
   const multiple = useWorkspaceDisplayTabs().length > 1
   const actions = usePortalTargetRef(WORKSPACE_RAIL_ACTIONS_PORTAL_ID)
   const { activeTabId } = useWorkspaceTabs()
+  const launcherTarget = usePortalTarget(
+    getWorkspaceTabPortalTargetId(WORKBENCH_LAUNCHER_PORTAL_ID, activeTabId),
+    false
+  )
   const { setSidebarCollapsed } = useDesktopSidebarCollapsed()
   const sidebarCollapsed = Boolean(
     usePortalTarget(
@@ -270,6 +274,8 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
     <div
       className={cn(
         'flex h-full shrink-0 items-center gap-1 pr-1',
+        // Below md, reserve room for the window controls and four 44px targets in either state.
+        multiple && 'max-md:min-w-[18.75rem]',
         !sidebarCollapsed && 'workspace-rail-expanded bg-[rgb(var(--color-sidebar))]'
       )}
       data-testid="workspace-rail-header"
@@ -282,6 +288,10 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
         onToggleSidebar={() => {
           if (!requestDesktopSidebarToggle()) setSidebarCollapsed(!sidebarCollapsed)
         }}
+      />
+      <WorkbenchLauncher
+        triggerTarget={sidebarCollapsed ? null : launcherTarget}
+        compact={multiple && (sidebarCollapsed || !launcherTarget)}
       />
       <MacOSTitleBarDragRegion className="h-full min-w-2 flex-1" />
       {reserveRail && activeTabId !== INTERACTIONS_TAB_ID && (
@@ -316,7 +326,7 @@ function WorkspaceContentHeader({
       <WorkspaceTabStrip
         unified={unified}
         availableKinds={availableKinds}
-        className={unified ? (multiple ? 'min-w-24' : 'hidden') : tabRowClassName()}
+        className={unified ? (multiple ? 'min-w-24' : 'flex-none pr-0') : tabRowClassName()}
       />
       {unified && <WorkspaceTitle multiple={multiple} />}
     </div>

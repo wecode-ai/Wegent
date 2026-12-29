@@ -1,6 +1,6 @@
 import { WorkspaceTabContextMenu } from './WorkspaceTabContextMenu'
 import { DEFAULT_AVAILABLE_KINDS } from './workspaceDisplayTabs'
-import { WorkspaceLauncher, WorkspaceConnectionDialog } from './WorkspaceLauncher'
+import { NewTabMenu, WorkspaceConnectionDialog } from './NewTabMenu'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
 import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
@@ -33,8 +33,6 @@ import {
   useWorkspaceTabs,
   useWorkspaceTabsSession,
 } from './workspaceTabsContextValue'
-
-export { WorkspaceLauncher } from './WorkspaceLauncher'
 
 interface WorkspaceTabStripProps {
   unified?: boolean
@@ -286,6 +284,7 @@ export function WorkspaceTabStrip({
   const { t } = useTranslation('common')
   const cloud = useOptionalCloudConnection()
   const [cloudConnectionOpen, setCloudConnectionOpen] = useState(false)
+  const openCloudConnection = useCallback(() => setCloudConnectionOpen(true), [])
   const agentAvailable = Boolean(cloud.isConnected && cloud.webUrl)
   const assignmentCount = useContext(AssignmentCountContext)
   const issueAssignmentCount = unified ? null : assignmentCount
@@ -380,7 +379,7 @@ export function WorkspaceTabStrip({
     }
     if (!tab) return
     event.preventDefault()
-    if (tab.kind === 'agent' && !agentAvailable) setCloudConnectionOpen(true)
+    if (tab.kind === 'agent' && !agentAvailable) openCloudConnection()
     else selectTab(tab.id)
   })
 
@@ -401,7 +400,7 @@ export function WorkspaceTabStrip({
                 const tab = visibleTabs[positions.get(next) ?? -1]
                 if (tab?.kind === 'agent' && !agentAvailable) {
                   details.cancel()
-                  setCloudConnectionOpen(true)
+                  openCloudConnection()
                   return
                 }
                 selectTab(next)
@@ -416,7 +415,6 @@ export function WorkspaceTabStrip({
                 aria-label={t('workbench.workspace_tabs', '工作区标签页')}
                 className={cn(
                   'workspace-tab-strip-scrollbar flex h-full min-w-0 max-w-[calc(100%-3rem)] flex-none items-center gap-0.5 overflow-x-auto overflow-y-hidden md:max-w-[calc(100%-2rem)]',
-                  unified && 'max-w-full md:max-w-full',
                   visibleTabs.length > 1 && 'max-md:w-full'
                 )}
                 onFocusCapture={event => {
@@ -467,7 +465,7 @@ export function WorkspaceTabStrip({
                           if (draggedTabId) moveTab(draggedTabId, targetId)
                         }}
                         agentAvailable={agentAvailable}
-                        onUnavailableAgent={() => setCloudConnectionOpen(true)}
+                        onUnavailableAgent={openCloudConnection}
                       />
                     </div>
                   )
@@ -476,7 +474,12 @@ export function WorkspaceTabStrip({
             </TabsRoot>
           )}
         </div>
-        {!unified && <WorkspaceLauncher availableKinds={availableKinds} compact />}
+        <NewTabMenu
+          availableKinds={availableKinds}
+          unified={unified}
+          agentAvailable={agentAvailable}
+          onUnavailableAgent={openCloudConnection}
+        />
         <div className="electron-titlebar-drag-region min-w-0 flex-1 self-stretch" />
       </div>
       {cloudConnectionOpen && (

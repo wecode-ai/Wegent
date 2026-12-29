@@ -10,6 +10,7 @@ import {
 export const TITLEBAR_ACTIONS_PORTAL_ID = 'titlebar-actions-portal'
 export const WORKSPACE_RAIL_ACTIONS_PORTAL_ID = 'workspace-rail-actions'
 export const TITLEBAR_RIGHT_PANEL_PORTAL_ID = 'titlebar-right-panel-portal'
+export const WORKBENCH_LAUNCHER_PORTAL_ID = 'workbench-launcher-portal'
 export const WORKBENCH_MAIN_HEADER_PORTAL_ID = 'workbench-main-header-portal'
 export const WORKBENCH_SIDE_HEADER_PORTAL_ID = 'workbench-side-header-portal'
 export const WORKBENCH_SPLIT_ACTIONS_PORTAL_ID = 'workbench-split-actions-portal'
