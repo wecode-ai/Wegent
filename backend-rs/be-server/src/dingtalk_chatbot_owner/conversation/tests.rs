@@ -76,17 +76,15 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
     assert!(
         matches!(conversation.snapshot(&redis).await?.candidate, Candidate::Cached(id) if id == task_id + 2)
     );
-    if let Some(session_key) = conversation.session_key() {
-        conversation
-            .save_session(
-                &redis,
-                "offline-dingtalk-conversation",
-                &session_key,
-                SessionUpdate::Remember(task_id),
-                now,
-            )
-            .await?;
-    }
+    conversation
+        .remember(
+            &redis,
+            task_id,
+            now,
+            &conversation.snapshot(&redis).await?,
+            None,
+        )
+        .await?;
     redis
         .del(conversation.conversation_key("offline-dingtalk-conversation"))
         .await?;
