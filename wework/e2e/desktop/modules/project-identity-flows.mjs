@@ -125,12 +125,17 @@ export async function verifyLocalAndCloudProjectIdentity(control, projectTitle, 
 async function assertSidebarGrid(control, deviceId, projectId) {
   const root = '[data-testid="desktop-sidebar"]:not([inert], [inert] *, [aria-hidden="true"] *)'
   const project = `[data-testid="project-row-${projectId}"]`
-  const toolbar = '[data-testid="desktop-sidebar-header-actions"]'
-  const children = [
-    `${toolbar} [data-testid="collapse-sidebar-button"]`,
+  const rail = '[data-testid="workspace-rail-header"]'
+  const toolbar = rail + ' [data-testid="desktop-sidebar-header-actions"]'
+  const controls = [
+    rail,
+    rail + ' [data-testid="collapse-sidebar-button"]',
+    rail + ' [data-testid="workspace-tab-add"]',
     `${toolbar} [data-testid="runtime-search-button"]`,
     `${toolbar} [data-testid="runtime-priority-filter-button"] svg`,
     `${toolbar} [data-testid="runtime-task-view-menu-button"] svg`,
+  ]
+  const children = [
     '[data-testid="new-chat-button"]',
     '[data-testid="projects-section-toggle"]',
     '[data-testid="projects-create-button"]',
@@ -139,32 +144,47 @@ async function assertSidebarGrid(control, deviceId, projectId) {
     `${project} [data-testid="project-folder-anchor"]`,
     `${project} [data-testid="project-title-${projectId}"]`,
   ]
-  const selectors = [root, ...children.map(selector => `${root} ${selector}`)]
+  const selectors = [...controls, root, ...children.map(selector => `${root} ${selector}`)]
   const metrics = JSON.parse(await control.command('getElementMetrics', selectors.join(', ')))
   assert.equal(
     metrics.length,
     selectors.length,
     'Expected one active sidebar with a grouped project'
   )
-  const [sidebar, toggle, search, view, chevron, nav, heading, add, device, row, icon, title] =
-    metrics
+  const [
+    header,
+    toggle,
+    launcher,
+    search,
+    view,
+    chevron,
+    sidebar,
+    nav,
+    heading,
+    add,
+    device,
+    row,
+    icon,
+    title,
+  ] = metrics
   const center = item => item.left + item.width / 2
-  const brandSize = await control.command(
+  const labelSize = await control.command(
     'getComputedStyleValue',
-    `${root} span:has(+ ${toolbar})`,
-    {
-      value: 'font-size',
-    }
+    rail + ' .workspace-launcher-label',
+    { value: 'font-size' }
   )
-  assert.equal(brandSize, '16px', 'Use the default sidebar brand size')
+  assert.equal(labelSize, '13px', 'Use the compact workbench label size')
+  assert.equal(header.right, sidebar.right, 'Align the rail with the sidebar')
   assert.equal(
-    toggle.top - sidebar.top,
-    4,
-    'Align the sidebar toolbar with the conversation header'
+    toggle.top + toggle.height / 2,
+    header.top + header.height / 2,
+    'Center the toggle in the titlebar'
   )
+  assert.equal(search.top, toggle.top, 'Align toolbar buttons vertically')
+  assert.ok(toggle.right + 4 <= launcher.left, 'Keep the workspace launcher after the toggle')
+  assert.equal(search.left - launcher.right, 4, 'Keep 4px between the launcher and search')
   assert.equal(toggle.width, 28, 'The collapse button must match the toolbar density')
   assert.equal(search.width, 28, 'Search must match the toolbar density')
-  assert.equal(center(search) - center(toggle), 32, 'Toolbar peers must be 32px apart')
   assert.equal(center(view) - center(search), 32, 'The main view icon must align with its peers')
   assert.equal(chevron.width, 12, 'The view menu chevron must use the smaller icon box')
   assert.equal(center(chevron) - center(view), 20, 'Keep the two split-button icons together')

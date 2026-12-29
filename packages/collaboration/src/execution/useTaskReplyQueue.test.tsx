@@ -37,10 +37,12 @@ describe('shared card reply scheduling', () => {
       expect(dispatch).toHaveBeenCalledOnce()
       expect(dispatch.mock.calls[0][0].root.messageId).toBe('b')
       expect(queue.messages('a')).toHaveLength(1)
+      expect(queue.pendingCards).toEqual([cards[0]])
       await act(async () => root.render(<Harness busyA={false} />))
       expect(dispatch).toHaveBeenCalledTimes(2)
       expect(dispatch.mock.calls[1][0].root.messageId).toBe('a')
       expect(queue.messages('a')).toEqual([])
+      expect(queue.pendingCards).toEqual([])
     } finally {
       act(() => root.unmount())
     }

@@ -1,14 +1,13 @@
-import { useCallback, useContext, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useContext, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   getActiveWorkspaceTabPortalOwner,
-  getPortalTargetElement,
-  getWorkspaceTabPortalTargetId,
+  usePortalTarget,
   registerWorkspaceTabPortalOwnerElement,
-  subscribeToPortalTargetIds,
   WorkspaceTabPortalOwnerContext,
 } from './workspaceTabPortalOwnership'
 
+export const SIDEBAR_ACTIONS_TARGET = 'desktop-view-actions'
 export const TITLEBAR_ACTIONS_PORTAL_ID = 'titlebar-actions-portal'
 export const TITLEBAR_RIGHT_PANEL_PORTAL_ID = 'titlebar-right-panel-portal'
 export const WORKBENCH_MAIN_HEADER_PORTAL_ID = 'workbench-main-header-portal'
@@ -66,32 +65,6 @@ export function WorkbenchPaneHeaderActionsPortal({
   const portalTarget = usePortalTarget(targetId, true)
 
   return portalTarget ? createOwnedPortal(children, portalTarget) : null
-}
-
-function usePortalTarget(baseId: string | null, fallbackToGlobal: boolean) {
-  const ownerId = useContext(WorkspaceTabPortalOwnerContext)
-  const scopedId = baseId && ownerId ? getWorkspaceTabPortalTargetId(baseId, ownerId) : null
-  const globalId = baseId && (!scopedId || fallbackToGlobal) ? baseId : null
-
-  const subscribe = useCallback(
-    (onStoreChange: () => void) => {
-      const ids: string[] = []
-      if (scopedId) ids.push(scopedId)
-      if (globalId) ids.push(globalId)
-      return ids.length > 0 ? subscribeToPortalTargetIds(ids, onStoreChange) : () => {}
-    },
-    [scopedId, globalId]
-  )
-
-  const getSnapshot = useCallback(() => {
-    if (scopedId) {
-      const scopedTarget = getPortalTargetElement(scopedId)
-      if (scopedTarget || !globalId) return scopedTarget
-    }
-    return globalId ? getPortalTargetElement(globalId) : null
-  }, [scopedId, globalId])
-
-  return useSyncExternalStore(subscribe, getSnapshot, () => null)
 }
 
 function createOwnedPortal(children: ReactNode, portalTarget: HTMLElement) {

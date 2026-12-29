@@ -284,6 +284,9 @@ fn detail_label(kind: &str, payload: &Value) -> &'static str {
     if kind == "mention" {
         return "评论内容";
     }
+    if kind == "execution" && payload["hasReason"] == false {
+        return "说明";
+    }
     match payload["status"].as_str() {
         Some("completed") => "任务结果",
         Some("failed" | "FAILED") => "失败原因",
@@ -294,10 +297,14 @@ fn detail_label(kind: &str, payload: &Value) -> &'static str {
 
 fn push_headline(kind: &str, title: &str, payload: &Value) -> String {
     match kind {
-        "execution" => format!(
-            "你的任务{}",
-            super::execution_tail(payload["status"].as_str().unwrap_or(""))
-        ),
+        "execution" => {
+            let status = payload["status"].as_str().unwrap_or("");
+            let tail = super::execution_tail(status);
+            match status {
+                "failed" | "FAILED" | "cancelled" | "CANCELLED" => tail.into(),
+                _ => format!("你的任务{tail}"),
+            }
+        }
         "mention" => payload["actorName"]
             .as_str()
             .map(|actor| format!("{actor} 在评论中提到了你"))
@@ -482,9 +489,12 @@ fn card_params(
         .as_str()
         .filter(|name| !name.is_empty())
         .map(|name| format!("负责人：{name}"));
+    let item_status = payload["itemStatus"].as_str().unwrap_or("");
+    let board_status = (kind == "execution" && !item_status.is_empty())
+        .then(|| format!("看板状态：{item_status}"));
     let meta = [
         payload["projectName"].as_str().unwrap_or(""),
-        payload["itemStatus"].as_str().unwrap_or(""),
+        board_status.as_deref().unwrap_or(item_status),
         assignee.as_deref().unwrap_or(""),
     ]
     .into_iter()
@@ -777,6 +787,37 @@ mod tests {
             None
         );
     }
+    #[test]
+    fn execution_cards_distinguish_a_cancelled_run_from_an_open_issue() {
+        let payload = json!({"status":"cancelled","itemStatus":"进行中","hasReason":false});
+        let title = push_headline("execution", "", &payload);
+        let body = super::super::execution_body("cancelled", "任务", "");
+        let card = card_params(false, "execution", &title, "", &body, &payload, &[], &[]);
+        assert_eq!(card["headline"], "本次 AI 执行已取消");
+        assert_eq!(card["metaLine"], "看板状态：进行中");
+        assert_eq!(card["detailLabel"], "说明");
+        assert!(body.contains("无法确认取消原因"));
+    }
+
+    #[test]
+    fn only_public_stop_notes_override_the_runtime_reason() {
+        use super::super::notification_detail;
+        use wegent_project_coordination::project_execution::stop_reason;
+        assert_eq!(
+            notification_detail("cancelled", stop_reason::REASSIGNED, ""),
+            "任务负责人已变更，系统停止了原负责人的 AI 执行。"
+        );
+        assert_eq!(notification_detail("cancelled", "private", ""), "");
+        assert_eq!(
+            notification_detail("failed", stop_reason::REASSIGNED, "设备离线"),
+            "设备离线"
+        );
+        assert_eq!(
+            super::super::execution_body("failed", "任务", "设备离线"),
+            "设备离线"
+        );
+    }
+
     #[test]
     fn assignment_cards_show_the_assigner_above_the_dispatched_task() {
         let kind = "issue_dispatch_assignment";

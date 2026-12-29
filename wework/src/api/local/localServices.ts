@@ -2759,7 +2759,7 @@ export function createRuntimeWorkApiFromIpc(
       }
       const inputResponse = data.requestUserInputResponse ?? data.request_user_input_response
       if (inputResponse) {
-        // A reply resolves an existing turn and uses that turn's execution context.
+        // Async answers can resume in a new turn. Keep the caller's visibility and queue policy.
         const { taskId } = data.address
         if (!taskId?.trim()) throw new Error('Runtime task address missing taskId')
         return request(
@@ -2769,6 +2769,8 @@ export function createRuntimeWorkApiFromIpc(
             address: { ...data.address, deviceId: localDeviceId, taskId },
             message: data.message,
             requestUserInputResponse: inputResponse,
+            ...(data.conversationContext ? { conversationContext: data.conversationContext } : {}),
+            ...(data.queueIfBusy !== undefined ? { queueIfBusy: data.queueIfBusy } : {}),
             ...(data.clientUserMessageId ? { clientUserMessageId: data.clientUserMessageId } : {}),
             ...(data.attachmentIds?.length ? { attachmentIds: data.attachmentIds } : {}),
             ...(data.attachments?.length ? { attachments: data.attachments } : {}),

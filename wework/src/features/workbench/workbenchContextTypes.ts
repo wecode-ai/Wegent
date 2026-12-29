@@ -409,7 +409,7 @@ export interface WorkbenchContextValue {
     skillNames: string[],
     options?: { allowLocalSkills?: boolean; initialText?: string }
   ) => Promise<boolean>
-  startStandaloneChat: () => void
+  startStandaloneChat: (deviceId?: string) => void
   startNewProjectChat: (projectId: number) => void
   openRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
   cancelRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>

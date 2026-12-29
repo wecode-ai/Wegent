@@ -1,5 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { useEffect, useMemo, useRef, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import {
   Animated,
   PanResponder,
@@ -60,9 +60,14 @@ export function SwipeActionRow(props: SwipeProps & { actions: ReactElement; widt
   const theme = useTheme()
   const { fontScale } = useWindowDimensions()
   const width = Math.ceil(props.width * Math.max(1, fontScale))
-  const offset = useRef(new Animated.Value(0)).current
+  const [offset] = useState(() => new Animated.Value(0))
+  const mounted = useRef(false)
   const start = useRef(0)
   useEffect(() => {
+    if (!mounted.current) {
+      mounted.current = true
+      if (!props.open || props.disabled) return
+    }
     const animation = Animated.spring(offset, {
       toValue: props.open && !props.disabled ? -width : 0,
       useNativeDriver: true,

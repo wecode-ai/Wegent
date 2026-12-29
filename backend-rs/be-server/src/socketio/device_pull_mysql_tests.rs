@@ -31,6 +31,8 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
         environment: "local",
         runner_catalog: None,
         dispatch_protocol_version: 2,
+        device_model_auth: true,
+        resume_activity: None,
     };
     assert_eq!(
         pull_execution(
@@ -148,7 +150,7 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
         .await
         .unwrap();
     assert_eq!(queued.len(), 6);
-    let legacy = claim::select_claimable(
+    let (legacy, coordinator) = claim::select_claimable(
         app.resource_lookup(),
         &app.auth,
         app.issue_im_recipient.as_deref(),
@@ -167,10 +169,24 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
     // Viewer in the same project and still needs its own authorization.
     assert_eq!(candidate.id, 4);
     verify_offline_pool_failover(&app, &runner, &candidate).await;
-    let prepared = claim::prepare_candidate(app.resource_lookup(), &candidate, &runner, "runner")
-        .await
-        .unwrap()
-        .unwrap();
+    // Personal task links on two unrelated devices must not constrain the first Agent claim.
+    mysql.execute("UPDATE loop_items SET metadata=JSON_REMOVE(metadata,'$.runner_binding') WHERE id='issue-4'", ()).await.unwrap();
+    mysql.execute(
+        "INSERT INTO loop_items (id,resource_type,cloud_project_id,loop_item_id,task_user_id,device_id,task_id) VALUES
+         ('personal-a','execution','1001','issue-4',7,'old-a','personal-a'),
+         ('personal-b','execution','1001','issue-4',9,'old-b','personal-b')",
+        (),
+    ).await.unwrap();
+    let prepared = claim::prepare_candidate(
+        app.resource_lookup(),
+        &candidate,
+        coordinator,
+        &runner,
+        &command,
+    )
+    .await
+    .unwrap()
+    .unwrap();
 
     mysql
         .execute("UPDATE users SET is_active=false WHERE id=7", ())
@@ -305,12 +321,26 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
         .await
         .unwrap()
     );
+    let claimed_issue = crate::background_jobs::project::store::get(&mysql, "task", "issue-4")
+        .await
+        .unwrap()
+        .unwrap();
+    let bound =
+        crate::background_jobs::project::runner_recovery::issue_binding(&claimed_issue.metadata.0)
+            .unwrap();
+    assert_eq!(
+        bound.as_deref(),
+        Some("2002"),
+        "{:?}",
+        claimed_issue.metadata.0
+    );
     let reserved = unconfirmed_claim(&app.mysql, &command)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(reserved.id, candidate.id);
     assert_eq!(reserved.runtime_task_id, prepared.runtime_task_id);
+    verify_device_model_execution(&app, &reserved).await;
     let (title,): (String,) = mysql.fetch_one(
         "SELECT task_title FROM loop_items WHERE resource_type='execution' AND loop_item_id='issue-4' AND task_id=?",
         (reserved.runtime_task_id.as_str(),),
@@ -319,6 +349,289 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
     verify_cleanup_intents(&app).await;
     crate::background_jobs::robot::ready::verify_window(app.redis.as_ref().unwrap()).await;
     verify_group_device_claim(&mysql, &candidate).await;
+}
+
+async fn verify_device_model_execution(app: &AppState, row: &Execution) {
+    use wegent_identity::runtime_model_auth::DeviceExecution;
+    let binding = DeviceExecution {
+        id: row.id,
+        claim: row.intent()["model_claim"].as_i64().unwrap(),
+        owner: 7,
+        actor: 7,
+        runner: 2002,
+        device: "runner".into(),
+        instance: "runtime".into(),
+        task: row.runtime_task_id.clone(),
+        project: row.cloud_project_id.clone(),
+        issue: row.loop_item_id.clone(),
+        resume: None,
+        turn: None,
+    };
+    let allowed = async |run: &DeviceExecution, task: Option<&str>| {
+        app.mysql
+            .with_transaction(async |tx| {
+                super::super::device_model::check(
+                    tx,
+                    &wegent_identity::runtime_model_auth::DeviceModelBinding {
+                        execution: run.clone(),
+                        model_kind_id: 15,
+                        model_user_id: 7,
+                        model_user_name: "runner-owner".into(),
+                        project_model_grant: None,
+                    },
+                    if task.is_some() {
+                        None
+                    } else {
+                        app.redis.as_ref()
+                    },
+                    task,
+                )
+                .await
+            })
+            .await
+            .unwrap()
+    };
+    let permitted = async |run: &DeviceExecution| allowed(run, None).await;
+    let personal = async |run: &DeviceExecution| allowed(run, Some(run.task.as_str())).await;
+    assert!(permitted(&binding).await);
+    assert!(!personal(&binding).await);
+    for other in [
+        DeviceExecution {
+            owner: 8,
+            ..binding.clone()
+        },
+        DeviceExecution {
+            actor: 8,
+            ..binding.clone()
+        },
+        DeviceExecution {
+            device: "other".into(),
+            ..binding.clone()
+        },
+        DeviceExecution {
+            instance: "other".into(),
+            ..binding.clone()
+        },
+        DeviceExecution {
+            task: "other".into(),
+            ..binding.clone()
+        },
+        DeviceExecution {
+            issue: "other".into(),
+            ..binding.clone()
+        },
+        DeviceExecution {
+            project: "other".into(),
+            ..binding.clone()
+        },
+        DeviceExecution {
+            runner: 2003,
+            ..binding.clone()
+        },
+    ] {
+        assert!(!permitted(&other).await);
+    }
+    app.mysql.execute("UPDATE loop_item_executions SET status='running',claimed_at=UTC_TIMESTAMP()-INTERVAL 2 HOUR WHERE id=?", (row.id,)).await.unwrap();
+    assert!(permitted(&binding).await);
+    app.mysql
+        .execute("UPDATE kinds SET is_active=false WHERE id=2002", ())
+        .await
+        .unwrap();
+    assert!(!permitted(&binding).await);
+    app.mysql
+        .execute("UPDATE kinds SET is_active=true WHERE id=2002", ())
+        .await
+        .unwrap();
+    // The dispatch task and the registered manager conversation are distinct.
+    app.mysql.execute("CREATE TABLE project_chat_messages (id BIGINT PRIMARY KEY,
+        message_id VARCHAR(128) UNIQUE, project_id VARCHAR(64), task_id VARCHAR(64), agent_id VARCHAR(64),
+        runtime_task_id VARCHAR(255), sender_type VARCHAR(32), status VARCHAR(32), deleted_at DATETIME)",()).await.unwrap();
+    app.mysql
+        .execute(
+            "INSERT INTO project_chat_messages VALUES
+        (1,'round','1001','issue-4','101','manager-task','agent','pending',NULL)",
+            (),
+        )
+        .await
+        .unwrap();
+    let resumed = DeviceExecution {
+        resume: Some(wegent_identity::runtime_model_auth::ManagerActivity {
+            message: "round".into(),
+            task: "manager-task".into(),
+        }),
+        ..binding.clone()
+    };
+    assert!(permitted(&resumed).await);
+    app.mysql
+        .execute(
+            "UPDATE project_chat_messages SET status='completed' WHERE id=1",
+            (),
+        )
+        .await
+        .unwrap();
+    assert!(!permitted(&resumed).await);
+    // A member keeps the same claim throughout group, assignment and binding changes.
+    for sql in [
+        "INSERT INTO kinds (id,user_id,name,kind,namespace,is_active,json) VALUES (8010,7,'team','CollaborationGroup','projects/1001',true,JSON_OBJECT())",
+        "INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,role) VALUES ('CollaborationGroup',8010,'project','1001','approved','Developer')",
+        "UPDATE loop_items SET metadata=JSON_SET(COALESCE(metadata,JSON_OBJECT()),'$.collaboration_group',JSON_OBJECT('id',8010),'$.collaboration_group_assignment_key','key') WHERE id='issue-4'",
+        "UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.origin_context',JSON_OBJECT('dispatch_protocol_version',2,'dispatch_kind','collaboration_group','dispatch_role','member','dispatch_id','collaboration-group:8010:key')) WHERE id=4",
+    ] {
+        app.mysql.execute(sql, ()).await.unwrap();
+    }
+    assert!(permitted(&binding).await);
+    use super::super::device_model::turn;
+    use wegent_identity::runtime_model_auth::DeviceTurn;
+    let redis = app.redis.as_ref().unwrap();
+    // Automatic manager turns still have mutually exclusive, revocable leases.
+    app.mysql.execute("UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.origin_context.dispatch_role','manager') WHERE id=4",()).await.unwrap();
+    // Unlike members, managers must carry a matching group snapshot and key.
+    assert!(!permitted(&binding).await);
+    app.mysql
+        .execute(
+            "UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,
+        '$.origin_context.collaboration_group',JSON_OBJECT('id',8010),
+        '$.origin_context.collaboration_group_id',8010,
+        '$.origin_context.assignment_key','key') WHERE id=4",
+            (),
+        )
+        .await
+        .unwrap();
+    let manager = |nonce: &str| DeviceExecution {
+        turn: Some(DeviceTurn {
+            task: format!("{}-manager-initial", binding.task),
+            nonce: nonce.into(),
+        }),
+        ..binding.clone()
+    };
+    let manager_task = format!("{}-manager-initial", binding.task);
+    assert!(!permitted(&binding).await);
+    assert!(allowed(&binding, Some(&manager_task)).await);
+    let old = manager("old");
+    let current = manager("current");
+    for run in [&old, &current] {
+        let turn = run.turn.as_ref().unwrap();
+        turn::open(redis, run, turn).await.unwrap();
+        assert!(permitted(run).await);
+        assert!(!personal(run).await);
+    }
+    assert!(!permitted(&old).await);
+    for refresh in [true, false] {
+        assert!(
+            !turn::update(redis, &old, old.turn.as_ref().unwrap(), refresh)
+                .await
+                .unwrap()
+        );
+    }
+    for refresh in [true, false] {
+        assert!(
+            turn::update(redis, &current, current.turn.as_ref().unwrap(), refresh)
+                .await
+                .unwrap()
+        );
+    }
+    assert!(!permitted(&current).await);
+    assert!(!permitted(&binding).await);
+    assert!(allowed(&binding, Some(&manager_task)).await);
+    app.mysql.execute("UPDATE loop_item_executions SET execution_payload=JSON_SET(JSON_REMOVE(execution_payload,'$.origin_context.collaboration_group','$.origin_context.collaboration_group_id','$.origin_context.assignment_key'),'$.origin_context.dispatch_role','member') WHERE id=4",()).await.unwrap();
+    app.mysql
+        .execute(
+            "UPDATE loop_item_executions SET status='completed' WHERE id=4",
+            (),
+        )
+        .await
+        .unwrap();
+    assert!(!permitted(&binding).await);
+    // Personal continuations and predictions have no Redis turn or grant.
+    assert!(personal(&binding).await);
+    assert!(!allowed(&binding, Some("another-task")).await);
+    assert!(
+        !personal(&DeviceExecution {
+            claim: binding.claim + 1,
+            ..binding.clone()
+        })
+        .await
+    );
+    assert!(
+        !personal(&DeviceExecution {
+            owner: 8,
+            ..binding.clone()
+        })
+        .await
+    );
+    app.mysql
+        .execute(
+            "UPDATE loop_item_executions SET status='cancel_requested' WHERE id=4",
+            (),
+        )
+        .await
+        .unwrap();
+    assert!(!personal(&binding).await);
+    app.mysql
+        .execute(
+            "UPDATE loop_item_executions SET status='running' WHERE id=4",
+            (),
+        )
+        .await
+        .unwrap();
+    app.mysql
+        .execute(
+            "UPDATE resource_members SET role='Viewer' WHERE resource_id=8010",
+            (),
+        )
+        .await
+        .unwrap();
+    assert!(!permitted(&binding).await);
+    assert!(!personal(&binding).await);
+    app.mysql
+        .execute(
+            "UPDATE resource_members SET role='Developer' WHERE resource_id=8010",
+            (),
+        )
+        .await
+        .unwrap();
+    app.mysql.execute("UPDATE kinds SET json=JSON_OBJECT('metadata',JSON_OBJECT('personalTeamSource',JSON_OBJECT('agents',JSON_OBJECT('worker',JSON_OBJECT('id','101','teamId',902))))) WHERE id=8010",()).await.unwrap();
+    assert!(!permitted(&binding).await);
+    app.mysql
+        .execute(
+            "UPDATE loop_items SET metadata=JSON_SET(metadata,'$.teamRef',902) WHERE id='101'",
+            (),
+        )
+        .await
+        .unwrap();
+    assert!(permitted(&binding).await);
+    app.mysql.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.collaboration_group_assignment_key','next') WHERE id='issue-4'",()).await.unwrap();
+    assert!(!permitted(&binding).await);
+    assert!(!personal(&binding).await);
+    app.mysql
+        .execute(
+            "UPDATE loop_item_executions SET execution_payload=? WHERE id=?",
+            (row.execution_payload.as_str(), row.id),
+        )
+        .await
+        .unwrap();
+    app.mysql.execute("UPDATE loop_items SET metadata=JSON_REMOVE(metadata,'$.collaboration_group','$.collaboration_group_assignment_key','$.teamRef') WHERE id IN ('issue-4','101')",()).await.unwrap();
+
+    // An identical task re-claimed on the same device invalidates the prior scope.
+    let next = DeviceExecution {
+        claim: binding.claim + 1,
+        ..binding.clone()
+    };
+    assert!(!permitted(&next).await);
+    app.mysql.execute("UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.model_claim',?) WHERE id=?", (next.claim,row.id)).await.unwrap();
+    assert!(!permitted(&binding).await);
+    assert!(permitted(&next).await);
+    for status in ["cancel_requested", "completed", "failed", "cancelled"] {
+        app.mysql
+            .execute(
+                "UPDATE loop_item_executions SET status=? WHERE id=?",
+                (status, row.id),
+            )
+            .await
+            .unwrap();
+        assert!(!permitted(&next).await);
+    }
+    app.mysql.execute("UPDATE loop_item_executions SET status='claimed',claimed_at=UTC_TIMESTAMP() WHERE id=?", (row.id,)).await.unwrap();
 }
 
 async fn verify_group_device_claim(mysql: &MysqlService, candidate: &Execution) {

@@ -26,12 +26,13 @@ from wegent_plugin_auth import (  # noqa: E402
     SourceChanged,
 )
 from wegent_plugin_auth import adapter as adapter_module  # noqa: E402
-from wegent_plugin_auth import (  # noqa: E402
+from wegent_plugin_auth import (
     authorization_context,
     emit_diagnostic,
     error_result,
     local_configuration,
     managed_binding,
+    require_login,
 )
 from wegent_plugin_auth.transport import (  # noqa: E402
     MAX_FRAME_BYTES,
@@ -79,6 +80,38 @@ def frame(payload):
 
 
 class SDKTests(unittest.TestCase):
+    def test_only_business_callback_can_report_login_without_provider_details(self):
+        def expired(*_args):
+            require_login(reason_code="future_provider_error", message=SECRET)
+
+        for stage in ("run", "export"):
+            with self.subTest(stage=stage):
+                output, diagnostics = io.StringIO(), io.StringIO()
+                with (
+                    contextlib.redirect_stdout(output),
+                    contextlib.redirect_stderr(diagnostics),
+                    patch.object(
+                        adapter_module, "open_pipe", return_value=frame(envelope())
+                    ),
+                ):
+                    adapter = make_adapter(execute=expired, export=expired)
+                    args = ["run", "read"] if stage == "run" else ["export"]
+                    self.assertEqual(adapter.main(args), 1)
+                failure = json.loads(output.getvalue())
+                if stage == "run":
+                    self.assertEqual(
+                        failure,
+                        {
+                            "status": "error",
+                            "code": "connector_auth_required",
+                            "stage": "run",
+                            "credentialEffect": "none",
+                        },
+                    )
+                else:
+                    self.assertEqual(failure["code"], "plugin_auth_adapter_failed")
+                self.assertNotIn(SECRET, output.getvalue() + diagnostics.getvalue())
+
     def test_windows_root_projection_matches_host_keys(self):
         # These fixed vectors also cover the Rust Host projection contract.
         vectors = (
@@ -507,8 +540,7 @@ class PackageTests(unittest.TestCase):
             root = Path(directory)
             plugin = tool.scaffold(root / "source", "sample", "password")
             # A synthetic provider exercises the public extension surface in a child.
-            (plugin / "scripts/auth_provider.py").write_text(
-                """
+            (plugin / "scripts/auth_provider.py").write_text("""
 import json
 import sys
 ALLOWED_COMMANDS = ("read", "fail")
@@ -525,8 +557,7 @@ def execute(value, arguments):
         raise RuntimeError(value["password"])
     print(json.dumps({"account": value["username"], "command": arguments[0]}))
     return 0
-"""
-            )
+""")
             archive = root / "plugin.zip"
             with zipfile.ZipFile(archive, "w") as output:
                 for source in plugin.rglob("*"):

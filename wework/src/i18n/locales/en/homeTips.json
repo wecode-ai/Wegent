@@ -285,7 +285,7 @@
     {
       "id": "inbox",
       "module": "workbench",
-      "text": "Choose + → Needs your input in the top tab bar to see AI questions and project issues waiting for you."
+      "text": "On desktop, select a private question in Pending → Stand-in to reply in a popover beside the row. Press Esc to close it and leave the question pending."
     },
     {
       "id": "browserLogin",
@@ -763,6 +763,11 @@
       "text": "To remove your comment from an issue discussion, click Delete below it and confirm. Replies stay visible, but deletion is permanent."
     },
     {
+      "id": "avatar-motion",
+      "module": "settings",
+      "text": "Open Theme packs next to Subagent avatars in Appearance. Select Download animated template, then use Import ZIP in the same menu to preview it. After importing, select Citrus Cats Motion to see working cats type."
+    },
+    {
       "id": "theme",
       "module": "settings",
       "text": "Under Appearance → Theme, select System so Wework follows your computer’s light and dark modes."
@@ -1180,7 +1185,7 @@
     {
       "id": "nameAssistant",
       "module": "assistants",
-      "text": "In My assistants, try “Ask my Weekly Report assistant for this week’s update.” Track progress and read the summary in the same chat."
+      "text": "In Assistants → Delegate work, select the default assistant and send “Ask my Weekly Report assistant for this week’s update.” Track progress and read the summary in the same chat."
     },
     {
       "id": "branch",
@@ -1255,7 +1260,7 @@
     {
       "id": "groupProjectsByDevice",
       "module": "sidebar",
-      "text": "Open … next to Tasks or Project spaces in the sidebar to toggle “Group by device” separately for each list. The option appears when the list includes multiple devices."
+      "text": "Use + beside a device under Tasks to start a standalone task there. If you turn off Group by device under …, use + beside Tasks to choose the device."
     },
     {
       "id": "issueTeamQuestion",
@@ -1291,6 +1296,16 @@
       "id": "assistantCommandApproval",
       "module": "assistants",
       "text": "In Manage assistant → Execution environment → Default task permissions, choose Full access to select human or AI review. If you confirm automatic execution, external events can also trigger commands without review."
+    },
+    {
+      "id": "copySidebarTaskInfo",
+      "module": "sidebar",
+      "text": "Hover over a task in the left sidebar. When the preview shows a device name, copy the full ID from the separate ID row if it differs from the name, or copy the name if they match."
+    },
+    {
+      "id": "pluginChatAuthorization",
+      "module": "plugins",
+      "text": "When a plugin authorization card appears in chat, follow its instructions to sign in. The current task resumes automatically without resending your message."
     }
   ]
 }

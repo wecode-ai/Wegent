@@ -29,14 +29,23 @@ use crate::jwt_compat::{TaskTokenValidationError, decode_task_with_key_index};
 /// `verify_task_token`'s required `type` claim value.
 const TASK_TOKEN_TYPE: &str = "task_token";
 
+// Align renewal to the verified login, so a wall-clock hour boundary cannot
+// invalidate the shell and MCP context mid-session. Longer logins still use
+// hourly windows and the runtime credential keeps its 23–24 hour lifetime.
+fn personal_runtime_expiry(now: i64, login_expires_at: i64) -> i64 {
+    const HOUR: i64 = 3600;
+    let elapsed = (now - login_expires_at.rem_euclid(HOUR)).rem_euclid(HOUR);
+    now - elapsed + 24 * HOUR
+}
+
 pub fn create_personal_runtime_token(
     config: &AuthConfig,
     user_id: i64,
     user_name: &str,
+    login_expires_at: i64,
 ) -> Result<String, crate::http_compat::FastApiError> {
     let now = chrono::Utc::now().timestamp();
-    let hour = 60 * 60;
-    let expires_at = now - now.rem_euclid(hour) + 24 * hour;
+    let expires_at = personal_runtime_expiry(now, login_expires_at);
     crate::wework_auth_tokens::create_token(
         &config.jwt_key,
         &config.algorithm,
@@ -209,9 +218,23 @@ mod tests {
     }
 
     #[test]
+    fn personal_runtime_expiry_follows_login_windows_across_the_hour() {
+        let hour = 3600;
+        let login = 21 * hour + 59 * 60 + 48;
+        let end = login + hour;
+        let expiry = login + 24 * hour;
+        for now in [login, 22 * hour - 4, 22 * hour, end - 1] {
+            assert_eq!(personal_runtime_expiry(now, end), expiry);
+            assert_eq!(personal_runtime_expiry(now, end + hour), expiry);
+        }
+        assert_eq!(personal_runtime_expiry(end, end + hour), expiry + hour);
+    }
+
+    #[test]
     fn personal_runtime_token_uses_the_verified_account_without_task_delegation() {
         let config = config();
-        let token = create_personal_runtime_token(&config, 42, "account").unwrap();
+        let end = chrono::Utc::now().timestamp() + 3600;
+        let token = create_personal_runtime_token(&config, 42, "account", end).unwrap();
         let identity = verify(&config, Some(&format!("Bearer {token}"))).unwrap();
         assert_eq!(identity.user_id, 42);
         assert_eq!(identity.user_name, "account");

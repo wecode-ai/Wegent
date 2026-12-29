@@ -72,7 +72,7 @@ impl Effects {
             tx,
             callbacks,
             runs,
-            "Issue was archived while the Run was active",
+            wegent_project_coordination::project_execution::stop_reason::ARCHIVED,
         )
         .await
     }
@@ -488,7 +488,7 @@ pub(super) async fn cancel_reassigned(
         tx,
         callbacks,
         id,
-        "Assignee changed before the run finished",
+        wegent_project_coordination::project_execution::stop_reason::REASSIGNED,
     )
     .await
 }

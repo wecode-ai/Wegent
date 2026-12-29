@@ -201,7 +201,11 @@ pub(super) async fn deliver(
                 execution.id,
                 owner,
                 execution.status_or_empty(),
-                &effects.detail,
+                wegent_project_notifications::notification_detail(
+                    execution.status_or_empty(),
+                    execution.execution_note.as_deref().unwrap_or_default(),
+                    &effects.detail,
+                ),
             )
             .await
         })

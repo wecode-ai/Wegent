@@ -27,7 +27,7 @@ async fn catalog(
         .fetch_all(
             "SELECT id,name,CAST(json->>'$.spec.clientType' AS CHAR) client_type,
   (is_active=1 AND COALESCE(json->'$.spec.enabled'=true,1)) is_active
-  FROM kinds FORCE INDEX(idx_kinds_owner_page) WHERE user_id=? AND kind='OAuthClient'
+  FROM kinds WHERE user_id=? AND kind='OAuthClient'
   AND namespace='system' AND id<? ORDER BY id DESC LIMIT 26",
             (user.0.id, before.unwrap_or(i32::MAX)),
         )

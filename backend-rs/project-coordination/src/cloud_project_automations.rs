@@ -175,7 +175,7 @@ struct Run {
 
 // Each branch can stop after 20 reverse index reads, before hiding workflow children.
 const RECENT_RUNS: &str = "SELECT parent_id,status,JSON_EXTRACT(metadata,'$.workflow_parent_run_id') AS workflow_parent,created_at,sort_order,id \
-     FROM loop_items FORCE INDEX (idx_loop_items_parent_type_created) \
+     FROM loop_items \
      WHERE parent_id=? AND resource_type='automation_run' \
      ORDER BY created_at DESC,sort_order DESC,id DESC LIMIT 20";
 

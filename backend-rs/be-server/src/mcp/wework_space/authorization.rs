@@ -15,6 +15,8 @@ pub(super) struct Identity {
     pub subtask_id: i64,
     #[serde(default)]
     pub project_group_execution: bool,
+    #[serde(default)]
+    pub manager_comment_event: bool,
     pub device_manager_execution_id: Option<i64>,
     dispatch_id: Option<String>,
     dispatch_role: Option<String>,

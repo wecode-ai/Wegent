@@ -48,7 +48,7 @@ pub(super) async fn retry_due(queue: &QueueContext) -> Result<usize> {
     let mut processed = 0;
     for environment in ["local", "cloud"] {
         let rows: Vec<(i64,)> = queue.mysql.fetch_all(
-            format!("SELECT id FROM loop_item_executions FORCE INDEX (idx_exec_dispatch_due) \
+            format!("SELECT id FROM loop_item_executions \
                 WHERE status='queued' AND execution_environment=? AND next_dispatch_at<=UTC_TIMESTAMP(6) \
                 ORDER BY next_dispatch_at,id LIMIT {BATCH_PER_ENVIRONMENT}"), (environment,),
         ).await?;
@@ -319,7 +319,7 @@ async fn select_target(
         {
             continue;
         }
-        if let Some(reason) = claim::claim_blocker(
+        if let claim::Eligibility::Blocked(reason) = claim::eligibility(
             lookup,
             auth_config,
             device.user_id,

@@ -35,6 +35,8 @@ export interface BaseWorkbenchProcessingBlock {
 
 export interface WorkbenchToolBlock extends BaseWorkbenchProcessingBlock {
   type: 'tool'
+  /** A message or turn timestamp can order a question but cannot prove it predates closure. */
+  createdAtInferred?: true
   toolName: string
   mcpServer?: string
   toolInput?: Record<string, unknown>
@@ -66,6 +68,8 @@ export interface WorkbenchSubagentBlock<
 > extends BaseWorkbenchProcessingBlock {
   type: 'subagent'
   anchorBlockId?: string
+  assignmentIndex?: number
+  assignmentGroup?: string
   toolName?: string
   agentType?: string
   agentId?: string
@@ -107,6 +111,7 @@ export interface WorkbenchMessage<
   role: WorkbenchMessageRole
   content: string
   status: WorkbenchMessageStatus
+  connectorAuth?: import('./api-types').ConnectorAuthRequest
   error?: string
   errorType?: string
   errorInfo?: import('./api-types').ChatErrorInfo
@@ -197,6 +202,7 @@ export type WorkbenchMessageAction<
   | { type: 'assistant_items_discarded'; subtaskId: string; itemIds: string[] }
   | {
       type: 'assistant_done'
+      connectorAuth?: import('./api-types').ConnectorAuthRequest
       messageId?: string
       subtaskId?: string
       turnId?: string
@@ -223,6 +229,7 @@ export type WorkbenchMessageAction<
     }
   | {
       type: 'assistant_error'
+      connectorAuth?: import('./api-types').ConnectorAuthRequest
       messageId?: string
       itemId?: string
       subtaskId?: string
@@ -381,6 +388,7 @@ export function reduceWorkbenchMessages<
               turnId: action.turnId,
               content: action.content ?? '',
               status: 'done',
+              connectorAuth: action.connectorAuth,
               blocks: finalizeProcessingBlocks(action.blocks, 'done'),
               fileChanges: action.fileChanges
             })
@@ -391,6 +399,7 @@ export function reduceWorkbenchMessages<
         index === messageIndex
           ? limitWorkbenchMessage({
               ...clearMessageError(message),
+              connectorAuth: action.connectorAuth,
               subtaskId: action.turnId ?? message.subtaskId,
               turnId: action.turnId ?? message.turnId,
               content: action.content ?? message.content,
@@ -475,6 +484,7 @@ export function reduceWorkbenchMessages<
               messageId: action.messageId,
               subtaskId: action.subtaskId,
               status: 'failed',
+              connectorAuth: action.connectorAuth,
               error: action.error,
               errorType: action.errorType,
               errorInfo: action.errorInfo,
@@ -488,6 +498,7 @@ export function reduceWorkbenchMessages<
           ? limitWorkbenchMessage({
               ...message,
               status: 'failed' as const,
+              connectorAuth: action.connectorAuth,
               streamingThinkingContent: undefined,
               error:
                 message.error && isGenericTaskStatusError(action.error)
@@ -776,28 +787,33 @@ export function nestWorkbenchProcessingBlocks<TFileChanges>(
     childIdsByParent.set(parentId, childIds)
   })
 
-  const build = (
-    blockId: string,
+  const buildSiblings = (
+    ids: string[],
     ancestors: ReadonlySet<string>
-  ): WorkbenchProcessingBlock<TFileChanges> => {
-    const block = blockMap.get(blockId)!
-    if (block.type !== 'subagent' || ancestors.has(blockId)) return block
-    const nextAncestors = new Set(ancestors)
-    nextAncestors.add(blockId)
-    return {
-      ...block,
-      children: (childIdsByParent.get(blockId) ?? []).map(childId =>
-        build(childId, nextAncestors)
-      )
-    }
+  ): WorkbenchProcessingBlock<TFileChanges>[] => {
+    // Keep sibling identities independent of nested work and later status grouping.
+    let assignmentIndex = 0
+    let assignmentGroup: string | undefined
+    return ids.map(blockId => {
+      const block = blockMap.get(blockId)!
+      if (block.type !== 'subagent' || ancestors.has(blockId)) return block
+      const nextAncestors = new Set(ancestors)
+      nextAncestors.add(blockId)
+      assignmentGroup ??= block.anchorBlockId ?? block.id
+      return {
+        ...block,
+        assignmentGroup,
+        assignmentIndex: assignmentIndex++,
+        children: buildSiblings(childIdsByParent.get(blockId) ?? [], nextAncestors)
+      }
+    })
   }
 
-  return blockOrder
-    .filter(blockId => {
-      const parentId = parentIds.get(blockId)
-      return !parentId || blockMap.get(parentId)?.type !== 'subagent'
-    })
-    .map(blockId => build(blockId, new Set()))
+  const roots = blockOrder.filter(blockId => {
+    const parentId = parentIds.get(blockId)
+    return !parentId || blockMap.get(parentId)?.type !== 'subagent'
+  })
+  return buildSiblings(roots, new Set())
 }
 
 function sortProcessingBlocksByCreatedAt<TFileChanges>(
@@ -1048,6 +1064,7 @@ function createAssistantMessage<TAttachment, TFileChanges>({
   status = 'streaming',
   blocks = [],
   fileChanges,
+  connectorAuth,
   error,
   errorType,
   errorInfo,
@@ -1064,6 +1081,7 @@ function createAssistantMessage<TAttachment, TFileChanges>({
   status?: WorkbenchMessageStatus
   blocks?: WorkbenchProcessingBlock<TFileChanges>[]
   fileChanges?: TFileChanges
+  connectorAuth?: import('./api-types').ConnectorAuthRequest
   error?: string
   errorType?: string
   errorInfo?: import('./api-types').ChatErrorInfo
@@ -1082,6 +1100,7 @@ function createAssistantMessage<TAttachment, TFileChanges>({
     status,
     blocks,
     fileChanges,
+    connectorAuth,
     error,
     errorType,
     errorInfo,

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 
 import { dragBoardCard, waitForBoardValue } from '../modules/collaboration-board-flows.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
@@ -229,7 +230,7 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
     async verify(control) {
       const [a, b, c] = issues
       await ensureExperimentalFeaturesEnabled(control)
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await selectDesktopView(control, 'board', uiTimeoutMs)
       await selectCollaborationDomain(control, CONTENT, 'cloud')
       await openBoard(control)
       await control.command('waitFor', 'body', { text: developerName, timeoutMs: uiTimeoutMs })

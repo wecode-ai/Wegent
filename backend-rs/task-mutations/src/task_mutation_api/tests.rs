@@ -194,7 +194,6 @@ fn cleanup_targets_deduplicate_repeated_executors() {
     let row = |namespace: Option<&str>, name: Option<&str>| SubtaskExecutorRow {
         executor_namespace: namespace.map(str::to_owned),
         executor_name: name.map(str::to_owned),
-        executor_deleted_at: 0,
     };
     let (executors, devices) = collect_cleanup_targets(vec![
         row(None, Some("device-abc")),
@@ -213,4 +212,32 @@ fn cleanup_targets_deduplicate_repeated_executors() {
             ("default".to_owned(), "exec-2".to_owned()),
         ]
     );
+}
+
+#[tokio::test]
+async fn bulk_delete_overlaps_distinct_tasks_and_serializes_repeat_attempts() {
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashSet;
+
+    let active = RefCell::new(HashSet::new());
+    let peak = Cell::new(0);
+    let attempts = Cell::new(0);
+    let count = delete_task::run_bulk_deletes(&[1, 1, 2, 3, 4, 5], |id| {
+        let active = &active;
+        let peak = &peak;
+        let attempts = &attempts;
+        async move {
+            assert!(active.borrow_mut().insert(id), "duplicate in flight");
+            peak.set(peak.get().max(active.borrow().len()));
+            tokio::task::yield_now().await;
+            attempts.set(attempts.get() + 1);
+            active.borrow_mut().remove(&id);
+            id != 2
+        }
+    })
+    .await;
+
+    assert_eq!(peak.get(), 4);
+    assert_eq!(attempts.get(), 6);
+    assert_eq!(count, 5);
 }

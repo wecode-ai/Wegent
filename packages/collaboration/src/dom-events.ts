@@ -1411,3 +1411,24 @@ export function useHorizontalScrollFade(
     };
   }, [element, enabled]);
 }
+
+const animationObservers = new WeakMap<Document, IntersectionObserver>()
+
+/** Share visibility tracking across looping animations within each window. */
+export function observeAnimationVisibility(element: HTMLElement | null) {
+  if (!element || typeof IntersectionObserver === 'undefined') return
+  const owner = element.ownerDocument
+  let observer = animationObservers.get(owner)
+  if (!observer) {
+    observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        entry.target.toggleAttribute('data-offscreen', !entry.isIntersecting)
+      }
+    })
+    animationObservers.set(owner, observer)
+  }
+  observer.observe(element)
+  return () => {
+    observer.unobserve(element)
+  }
+}

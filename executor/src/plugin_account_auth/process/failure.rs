@@ -57,7 +57,18 @@ pub(super) fn parse(bytes: &[u8]) -> Option<AdapterFailure> {
     if result.status != "error" {
         return None;
     }
-    let error = public_code(&result.code)?;
+    // Only the SDK's exact business rejection can request a chat login. In
+    // particular the adapter cannot supply a plugin, account or connector.
+    let error = if result.code == super::super::broker::chat::AUTH_REQUIRED {
+        if result.stage.as_deref() != Some("run")
+            || result.credential_effect.as_deref() != Some("none")
+        {
+            return None;
+        }
+        AuthError(super::super::broker::chat::AUTH_REQUIRED)
+    } else {
+        public_code(&result.code)?
+    };
     let stage = match result.stage.as_deref() {
         Some("source_probe") => "source_probe",
         Some("source_read") => "source_read",
@@ -212,6 +223,13 @@ mod tests {
 
     #[test]
     fn accepts_fixed_failures_and_defaults_old_or_unknown_effects_to_unknown() {
+        let login = br#"{"status":"error","code":"connector_auth_required","stage":"run","credentialEffect":"none"}"#;
+        assert_eq!(
+            parse(login).unwrap().error,
+            AuthError("connector_auth_required")
+        );
+        assert!(parse(br#"{"status":"error","code":"connector_auth_required","stage":"run","credentialEffect":"none","connectorSlug":"other"}"#).is_none());
+        assert!(parse(br#"{"status":"error","code":"connector_auth_required","stage":"refresh","credentialEffect":"none"}"#).is_none());
         let failure = parse(br#"{"status":"error","code":"plugin_auth_oauth_source_unavailable","stage":"export","credentialEffect":"none"}"#).unwrap();
         assert_eq!(failure.error.0, "plugin_auth_oauth_source_unavailable");
         assert_eq!(failure.credential_effect, CredentialEffect::None);

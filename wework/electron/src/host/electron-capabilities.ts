@@ -1,3 +1,4 @@
+import { AvatarThemeStore } from './avatar-theme-store.js'
 import { handleWorkbenchService } from './workbench-service-request.js'
 import { publishPreferences } from './workbench-settings.js'
 import type { BrowserDataRange, BrowserRule } from '../shared/browser-profile.js'
@@ -1426,6 +1427,19 @@ export function createElectronCapabilityRouter(
     else target.maximize()
   })
   router.register('window.close', params => callerWindow(params).close())
+  const avatarThemes = new AvatarThemeStore(app.getPath('userData'))
+  router.register('avatarThemes.list', () => avatarThemes.list())
+  router.register('avatarThemes.read', params => avatarThemes.read(stringParam(params, 'name')))
+  router.register('avatarThemes.save', params =>
+    avatarThemes.save(
+      stringParam(params, 'name'),
+      stringParam(params, 'image'),
+      params.overwrite === true,
+      params.clips,
+      params.monochrome === true
+    )
+  )
+  router.register('avatarThemes.remove', params => avatarThemes.remove(stringParam(params, 'name')))
   router.register('dialog.open', params => {
     const override = e2eOpenDialogOverride()
     return override ?? dialog.showOpenDialog(requiredWindow(window), openDialogOptions(params))

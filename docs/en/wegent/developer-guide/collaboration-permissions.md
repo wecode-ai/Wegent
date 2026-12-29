@@ -168,6 +168,12 @@ Resumed group managers publish their Issue activity and exact Runtime binding be
 
 The device owner can request refreshed model configuration with their login session when reporting a resumed manager. Backend checks that the dispatch remains active and the round has not been superseded, rechecks execution authorization, and recompiles as the original execution actor used at claim. Credentials are returned only to the requesting Executor with caching disabled and are excluded from the Issue activity.
 
+For a new top-level comment, the backend locks the Issue and checks the current group dispatch, leader and original device. Only a matching active manager can continue in that session. Ordinary comments cannot answer a pending question on behalf of its recipients or grant authority to delegate another round.
+
+When a cloud manager subscribes to connection events, the Executor records the project, Issue, dispatch, conversation and decision turn. On wake, the backend verifies these bindings and execution rights over the original device connection and returns only a task callback credential. Delivery keeps its own operation ID while collaboration tools retain the verified decision turn. Reassignment, revocation, a superseded turn or a pending question prevents the old subscription from recovering manager authority. CP15 and CP16 remain unchanged.
+
+A top-level comment may register a wait only during its signed execution. The backend records the observed batch. After completion, only a separately signed event for that registered wait may continue the status decision. The write rechecks the comment author's authority, dispatch, latest continuation and batch. The original comment token cannot be replayed and events cannot grant delegation. Reusing a subscription key in another decision creates a separate wait.
+
 With a device key, the cloud Executor registers the resumed activity first and requests configuration for that task over the authenticated original dispatch connection. Before and after compilation, the backend verifies the connection, device ownership, current dispatch and round, registered manager task, terminal member outcomes and execution authority. Reassignment, revocation or a superseded round blocks delivery. A transient disconnect retries only the configuration request.
 
 My Work reuses the Issue list/detail response projector, loading names, executions, human task bindings and visibility once for the whole page. Each Issue uses only its own project's current effective role and security policy; another project's access cannot grant authority. Responses normalize timestamps to UTC while retaining raw database pagination cursors and external-provider boundaries. API field parity, mixed-project permissions and constant cross-project query-count regressions protect this read path. CP01–CP20 remain unchanged.
@@ -345,7 +351,7 @@ Space owners and administrators always administer child projects. For other user
 
 ## Protected contracts
 
-The Sites department-sharing transaction commits the revision, active production access snapshot, idempotency receipt, and audit together. Site owners and collaborators use existing project permissions to edit policies. The public version follows plugin sharing rules for new department grants. The actor must own the department or be an approved direct member. Visitors qualify through active membership in the granted department or its descendants. A department grant is scoped to site visits. Requests depending on department membership fail when the directory is unavailable. CP01–CP20 continue to apply.
+The Sites department-sharing transaction commits the revision, active production access snapshot, idempotency receipt, and audit together. Site owners and collaborators use existing project permissions to edit policies. The public version validates every submitted department against the plugin sharing rules. The actor must own the namespace or be an approved direct member. External org_department grants require a registered resolver and use ResourceAccess for visits. Saving individual grants requires active accounts. Visitors qualify through active membership in the granted department or its descendants. A department grant is scoped to site visits. Requests depending on department membership fail when the directory is unavailable. The internal directory lookup keeps legacy namespace compatibility while using typed targets for external departments. CP01–CP20 continue to apply.
 
 Project permission queries compare project identities as bytes across direct, inherited and public grants. This prevents valid requests from failing when historical tables and connections use different utf8mb4 collations. Role precedence, the unique parent, current membership and CP01–CP20 are unchanged. The metric receipt regression uses the migrated schema and covers first writes, concurrent replay from existing snapshots and one persisted receipt. Receipt reads under the Issue lock use a current locking read so an older consistent snapshot cannot duplicate a receipt.
 
@@ -410,6 +416,38 @@ The `stand-in-workspace` desktop E2E uses real Codex, shell and GitHub CLI to ve
 GitHub/GitLab personal and repository sources use a stricter native boundary: local analysis and edits inherit `:workspace`, while model Shell network access is denied by default. Account-bound read-only MCP tools run on the host; each external write requires native one-time human approval. Role confirmation settings cannot relax this boundary. Merges require explicit delegation and the reviewed head SHA. Inbox reads, acknowledgments and takeovers check the user and device generation; Webhook verification grants no execution authority. CP01–CP20 remain unchanged. Executor Git permission contract tests cover networking, reviewer and tool approval; the `stand-in-git` CI scenario covers real internal service protocol boundaries without claiming live provider login verification.
 
 ## Resources and execution
+
+### Cloud model authorization during device execution
+
+Ordinary conversations keep the selected model’s existing personal authentication. In Codex collaboration tasks on supported devices, manual follow-ups, reply predictions and manual context compaction also use the current account's model permissions. For cloud models the Executor checks the account, backend and gateway before using the current device key. Only automated dispatch can use a project model grant. Callbacks retain the scoped task JWT. Executors without this capability keep their short-lived model credential. Redelivery preserves the claim scope. A new claim invalidates the previous scope even on the same device.
+
+```mermaid
+sequenceDiagram
+    participant E as Executor
+    participant G as Model gateway
+    participant D as Database
+    alt Ordinary conversation
+        E->>G: Current account credential
+    else Manual follow-up, reply prediction or context compaction
+        E->>G: Current account credential plus separate dispatch scope and task ID
+        G->>D: Check device ownership, assignment and project permissions
+    else Automated dispatch
+        E->>G: Device key and signed execution scope
+        G->>D: Check assignment, actor and granted model
+    end
+    G->>D: Check model access in the same transaction
+    G-->>E: Call the model only after all checks pass
+```
+
+A key rotation for the same account and backend preserves an active run's original model principal and resource. A manager continuation also requires a live root dispatch and the registered activity for that round. Cancellation, revocation, account changes or device instance mismatches block subsequent requests. CP15 and CP16 checks at claim, runtime and termination remain in force.
+
+Automatic manager inference requires a registered turn. A claim alone cannot authorize it. After a manager submits a final decision, only an already open turn matching that decision receipt may generate its closing text. A receipt cannot start a new automatic turn.
+
+For each cloud inference during manual follow-up, reply prediction and context compaction, the gateway consumes the task restriction locally. It verifies the signed assignment, task, device owner, current project execution rights and Issue visibility of the owner and assigner, group assignment and resource grants. The restriction never grants model access. The caller can use only a model available to their own account. Personal login and tool credentials stay out of collaboration callbacks. Each project operation retains its own authorization. Ordinary conversations skip all collaboration reads.
+
+For native providers the backend validates the same task scope before launch. The Executor resolves the model from its own device catalog. Cloud image descriptions retain the task restriction and may send device credentials only to the same trusted gateway. Coordination device IDs must agree at preflight and inside the claim transaction. Each inference checks the bound record, owner and current project binding generation.
+
+Manual messages, predictions and context compaction register no server turn and send no heartbeat. Only automatic manager turns register to authorize final decision completion. A running manager turn signals liveness every three minutes and closes on completion. Redis collects abandoned records after fifteen minutes without a signal. Signals cannot renew a JWT, reopen a closed turn or replace per-request authorization. A delayed close cannot affect a newer turn.
 
 Assignments to Wegent Agents store the project binding ID. Discovery and assignment check the runtime of every Bot, including those in previously authorized Teams. At each Chat pipeline handoff the server verifies the execution, Task ownership and current grants before connecting to the board with the new stage’s credentials. CP01–CP20 remain unchanged.
 
@@ -569,7 +607,7 @@ The tool returns a task after a bounded wait. If it is pending, resume with `nex
 
 - An ordinary agent uses its current `teamId` and `instanceId`. It runs the authorized definition on the requester's device. A single agent may receive up to eight `peers`, choose a subset for one more hop and summarize their replies. For joint work with designated participants, the sender sets `requireAllPeers: true` with a nonempty `peers` list. The lead writes one question per participant. The runtime validates the complete plan before dispatch and collects every reply before synthesis. A direct answer, an omission or a duplicate cannot complete the request. Follow-ups reuse the same participation mode and roster. This flag grants no additional read or disclosure permissions. Results include `answer` and any actual `delegations`.
 - External services require project registration and current access. Each external target or peer must match a complete target object on its own line in the current direct owner message, including `kind=external`, `projectId`, `agentId` and `approvedText`. Keep `projectId` as the original positive decimal string throughout. Converting it to a JavaScript number can lose precision. The executor verifies the active command and uncanceled owner turn. Native approvals still apply. The service receives only the approved business text and protocol metadata. Cards, model replies and earlier turns cannot authorize delivery.
-- A primary assistant target requires a Group, member, address, single source and half-open time interval. The server checks Group ownership, membership, visibility and the requester's source access and rechecks before returning results. The model on the member's device can select references only from independently published, authorized work. The server projects these indices into `items` and `truncated`. This flow never opens the member's private chat or returns free-form model claims as evidence.
+- A primary assistant target requires a Group, member, address, single source and half-open time interval. The server checks Group ownership, membership, visibility and the requester's source access and rechecks before returning results. The receiving executor resolves the team policy, saved model and defaults through the ordinary assistant flow. The sender cannot supply a model, gateway or credential. Inference requires a tool-free text interface and leaves the private workspace closed. The model on the member's device can select references only from independently published, authorized work. The server projects these indices into `items` and `truncated`. This flow never opens the member's private chat or returns free-form model claims as evidence.
 
 - Knowledge bases enforce the requester's direct access policy. References cover enabled files and text created by the member in that knowledge base. Uploading a document does not establish authorship.
 - GitHub queries use the requester's GitHub account for the named repository. Returned PR authors must match a verified github.com account ID of the member. The query never uses the member's token.

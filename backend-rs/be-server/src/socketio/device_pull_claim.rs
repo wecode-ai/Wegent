@@ -70,7 +70,7 @@ pub(super) struct ClaimPreparation {
     pub(super) runtime_turn_id: String,
     pub(super) intent: Value,
     pub(super) profile: Option<Value>,
-    runner: Option<i64>,
+    pub(super) runner: Option<i64>,
 }
 
 impl ClaimPreparation {
@@ -105,8 +105,9 @@ impl ClaimPreparation {
 pub(super) async fn prepare_candidate(
     mut lookup: ResourceLookup<'_>,
     execution: &model::Execution,
+    coordinator: Option<i64>,
     runner: &DeviceKindRow,
-    runtime_device_id: &str,
+    command: &super::device_pull::PullCommand<'_>,
 ) -> anyhow::Result<Option<ClaimPreparation>> {
     let mut intent = execution.intent();
     let route = model::runtime_selection(&intent);
@@ -140,7 +141,31 @@ pub(super) async fn prepare_candidate(
         } else {
             intent.clone()
         };
-        bind_model(&mut intent, route, selected, runner.id, runtime_device_id);
+        bind_model(
+            &mut intent,
+            route,
+            selected,
+            runner.id,
+            command.runtime_device_id,
+        );
+    }
+    // The reservation CAS advances this version once. Redelivery reads the
+    // persisted marker, while reclaiming even on the same runner replaces it.
+    if let Some(fields) = intent.as_object_mut() {
+        fields.remove("model_coordinator");
+    }
+    if command.device_model_auth {
+        if let Some(device) = coordinator {
+            intent["model_coordinator"] = json!(device);
+        }
+        intent["model_claim"] = json!(
+            execution
+                .version
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("Invalid execution version"))?
+        );
+    } else if let Some(fields) = intent.as_object_mut() {
+        fields.remove("model_claim");
     }
     Ok(Some(claim_preparation(
         execution.id,
@@ -256,22 +281,24 @@ pub(super) async fn reserve(
         if runner.json["spec"]["runtimeInstanceId"].as_str() != Some(command.runtime_instance_id) {
             return Ok(Some("instance_changed"));
         }
-        if !robot_authority::authorized_for_claim_on(
+        let Some(grant) = robot_authority::authorized_for_claim_on(
             lookup,
             query,
             &row,
             &issue,
             robot_authority::ClaimingDevice { owner_id: command.owner_user_id, record: &runner },
-        ).await.map_err(claim_error)? {
+        ).await.map_err(claim_error)? else {
             return Ok(Some("authorization"));
+        };
+        if command.device_model_auth && grant.coordinator != prepared.intent["model_coordinator"].as_i64() {
+            return Ok(Some("coordinator_changed"));
         }
         if !runner_recovery::session_matches_on(&mut query, &row, runner.id).await.map_err(claim_error)? {
             return Ok(Some("session"));
         }
         let runner_id = runner.id.to_string();
-        let binding = match routing::issue_binding_on(&mut query, &issue).await {
+        let binding = match runner_recovery::issue_binding(&issue.metadata.0) {
             Ok(binding) => binding,
-            Err(error) if robot_authority::infrastructure(&error) => return Err(claim_error(error)),
             Err(_) => return Ok(Some("binding_unavailable")),
         };
         if let Some(bound) = binding.as_ref()
@@ -333,12 +360,15 @@ pub(super) async fn reserve(
             store::save_execution_data(tx,&row.cloud_project_id,&row.loop_item_id,
                 &format!("execution-profile-{}",row.id),"execution_profile",profile).await?;
         }
-        if !runner_recovery::original_session(&row)
+        let agent_work = !row.agent_id.is_empty()
+            || row.team_id > 0
+            || selection["executor_kind"] == "collaboration_group_dispatch";
+        if agent_work && !runner_recovery::original_session(&row)
             && binding.as_ref() != Some(&runner_id)
         {
             tx.execute(
                 "UPDATE loop_items SET metadata=JSON_SET(
-                   IF(JSON_TYPE(metadata)='OBJECT',metadata,JSON_OBJECT()),
+                   JSON_REMOVE(IF(JSON_TYPE(metadata)='OBJECT',metadata,JSON_OBJECT()), '$.runner_binding_conflict'),
                    '$.runner_binding', JSON_OBJECT('environment_id', ?))
                  WHERE id=?",
                 (runner_id, issue.id.as_str()),
@@ -646,7 +676,7 @@ fn queue_sql(placeholders: &str) -> String {
 }
 
 mod eligibility;
-pub(crate) use eligibility::claim_blocker;
+pub(crate) use eligibility::{Eligibility, eligibility};
 
 #[derive(Clone, Copy)]
 pub(crate) enum CandidateSource {
@@ -665,7 +695,7 @@ pub(super) async fn select_claimable(
     runner: Option<&DeviceKindRow>,
     rows: Vec<QueueExecutionRow>,
     source: CandidateSource,
-) -> anyhow::Result<Option<model::Execution>> {
+) -> anyhow::Result<Option<(model::Execution, Option<i64>)>> {
     let Some(runner) = runner else {
         return Ok(None);
     };
@@ -693,7 +723,7 @@ pub(super) async fn select_claimable(
         let reads = project_reads
             .entry(execution.cloud_project_id.clone())
             .or_default();
-        let blocker = claim_blocker(
+        let eligibility = eligibility(
             lookup,
             auth_config,
             owner_user_id,
@@ -704,19 +734,20 @@ pub(super) async fn select_claimable(
             source,
         )
         .await?;
-        let reason = match blocker {
-            Some(reason) => reason,
-            None if !super::device_pull::workday::eligible(
-                lookup.mysql,
-                lookup.redis,
-                issue_im_recipient,
-                &execution,
-            )
-            .await? =>
+        let reason = match eligibility {
+            Eligibility::Blocked(reason) => reason,
+            Eligibility::Ready { .. }
+                if !super::device_pull::workday::eligible(
+                    lookup.mysql,
+                    lookup.redis,
+                    issue_im_recipient,
+                    &execution,
+                )
+                .await? =>
             {
                 "workday"
             }
-            None => return Ok(Some(execution)),
+            Eligibility::Ready { coordinator } => return Ok(Some((execution, coordinator))),
         };
         tracing::debug!(
             execution_id = execution.id,
@@ -728,8 +759,6 @@ pub(super) async fn select_claimable(
     Ok(None)
 }
 
-/// `_matches_issue_device_affinity` (`service.py:436-470`): an Issue keeps
-/// running on its bound Runner, else on the device that claimed it last.
 async fn matches_issue_device_affinity(
     mut mysql: &MysqlService,
     owner_user_id: i64,
@@ -751,25 +780,9 @@ async fn matches_issue_device_affinity(
         Err(error) if robot_authority::infrastructure(&error) => return Err(error),
         Err(_) => return Ok(false),
     };
-    if let Some(bound) = bound {
-        return Ok(runner.id.to_string() == bound);
-    }
-    let affinity_device_id =
-        issue_runtime_device(mysql, &execution.loop_item_id, execution.id).await?;
-    if affinity_device_id.is_empty() {
-        return Ok(true);
-    }
-    same_runtime_device(
-        mysql,
-        owner_user_id,
-        &affinity_device_id,
-        execution_target_id,
-    )
-    .await
+    Ok(bound.is_none_or(|id| id == runner.id.to_string()))
 }
 
-/// `runner_routing.issue_binding` (`runner_routing.py:211-216`): the Issue
-/// row's historical Runner binding, when one exists.
 async fn load_issue_binding(
     mysql: &MysqlService,
     loop_item_id: &str,
@@ -777,29 +790,7 @@ async fn load_issue_binding(
     let Some(issue) = store::get(mysql, "task", loop_item_id).await? else {
         return Ok(None);
     };
-    routing::issue_binding(mysql, &issue).await
-}
-
-/// `_issue_runtime_device` (`service.py:414-433`): the latest device that
-/// claimed this Issue, excluding the row under test.
-async fn issue_runtime_device(
-    mysql: &MysqlService,
-    loop_item_id: &str,
-    exclude_execution_id: i64,
-) -> MysqlResult<String> {
-    let row: Option<(String,)> = mysql
-        .fetch_optional(
-            "SELECT runtime_device_id \
-                 FROM loop_item_executions \
-                 WHERE loop_item_executions.loop_item_id = ? \
-                 AND loop_item_executions.id != ? \
-                 AND loop_item_executions.runtime_device_id != '' \
-                 ORDER BY loop_item_executions.id DESC \
-                 LIMIT 1",
-            (loop_item_id, exclude_execution_id),
-        )
-        .await?;
-    Ok(row.map(|(device,)| device).unwrap_or_default())
+    runner_recovery::issue_binding(&issue.metadata.0)
 }
 
 /// `_same_runtime_device` (`service.py:164-187`): the two Runtime identities

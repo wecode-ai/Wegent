@@ -1,3 +1,4 @@
+import { AvatarThemeProvider } from './AvatarThemeProvider'
 import { useWorkerPool } from '@pierre/diffs/react'
 import type { useCodeTheme } from './useCodeTheme'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -265,7 +266,11 @@ export function AppearanceProvider({
     [state, setAppearance, resetAppearance]
   )
 
-  return <AppearanceContext.Provider value={value}>{children}</AppearanceContext.Provider>
+  return (
+    <AppearanceContext.Provider value={value}>
+      <AvatarThemeProvider style={state.appearance.subagentAvatar}>{children}</AvatarThemeProvider>
+    </AppearanceContext.Provider>
+  )
 }
 
 export function CodeAppearanceSync({ theme }: { theme: ReturnType<typeof useCodeTheme> }) {

@@ -9,12 +9,12 @@ const shellQuote = value => `'${value.replaceAll("'", "'\\''")}'`
 
 export function createCodexProtocolGate({ resultDir, kind = 'model-list' }) {
   const directory = join(resultDir, `codex-${kind}-gate`)
-  const arm = async () => {
+  const arm = async ({ threadId, turnId } = {}) => {
     // Reuse a completed barrier without admitting its previous release marker.
     await Promise.all(
       ['released', 'held.json', 'claimed'].map(name => rm(join(directory, name), { force: true }))
     )
-    await writeFile(join(directory, 'armed.tmp'), JSON.stringify({ kind }))
+    await writeFile(join(directory, 'armed.tmp'), JSON.stringify({ kind, threadId, turnId }))
     await rename(join(directory, 'armed.tmp'), join(directory, 'armed'))
   }
   const release = () => writeFile(join(directory, 'released'), '')
@@ -34,6 +34,13 @@ export function createCodexProtocolGate({ resultDir, kind = 'model-list' }) {
     arm,
     wait,
     release,
+    trackAppServer() {
+      return writeFile(join(directory, 'track-pid'), '')
+    },
+    async appServerPid(turnId) {
+      await rm(join(directory, 'track-pid'))
+      return Number(await readFile(join(directory, encodeURIComponent(turnId) + '.pid'), 'utf8'))
+    },
     async prepareApp({ appEnvironment }) {
       await mkdir(directory, { recursive: true })
       const relay = fileURLToPath(new URL('./codex-stdio-gate-process.mjs', import.meta.url))

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { attachWhenConnected } from './attachWhenConnected'
 import { act, useRef, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -786,5 +787,30 @@ test('keeps the notification anchor readable when content above it grows in a fi
     stop()
     vi.unstubAllGlobals()
     requestFrame.mockRestore()
+  }
+})
+
+test('initializes detached portal content only after connection and cancels stale refs', () => {
+  const callbacks: ResizeObserverCallback[] = []
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: ResizeObserverCallback) { callbacks.push(callback) }
+    observe() {}
+    disconnect() {}
+  })
+  try {
+    const layer = document.createElement('div')
+    const destroy = vi.fn()
+    const attach = vi.fn(() => destroy)
+    const stale = attachWhenConnected(layer, attach)
+    stale?.()
+    const release = attachWhenConnected(layer, attach)
+    expect(attach).not.toHaveBeenCalled()
+    container.append(layer)
+    for (const notify of callbacks) notify([], {} as ResizeObserver)
+    expect(attach).toHaveBeenCalledExactlyOnceWith(layer)
+    release?.()
+    expect(destroy).toHaveBeenCalledOnce()
+  } finally {
+    vi.unstubAllGlobals()
   }
 })

@@ -1,3 +1,4 @@
+import { startTaskFromStandIn } from '../modules/stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
 import { createDesktopScenario as createSessions } from './stand-in-sessions.scenario.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -370,7 +371,7 @@ export function createNativeChatStory(options, sessions) {
         // Establish that all foreground replies have been read before leaving the conversation.
         await control.command('focusMainWindow', 'body')
         await control.command('waitFor', badge, { visible: false })
-        await control.command('click', '[data-testid="new-chat-button"]')
+        await startTaskFromStandIn(control)
         await control.command('closeMainWindowToTray', 'body')
         releaseChild()
         await control.command('waitFor', badge, {
@@ -509,7 +510,7 @@ export function createNativeChatStory(options, sessions) {
         } finally {
           await control.command('setReducedMotion', 'body', { value: 'system' })
         }
-        await control.command('click', '[data-testid="new-chat-button"]')
+        await startTaskFromStandIn(control)
         await control.command('closeMainWindowToTray', 'body')
         const acknowledgement = assistantMessage('收到，正在核对。')
         acknowledgement.item.phase = 'commentary'

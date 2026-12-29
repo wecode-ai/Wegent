@@ -1302,6 +1302,9 @@ function ProjectSendProbe({
           ? `${paneSession.browserAnnotationCommand.sequence}:${paneSession.browserAnnotationCommand.reason}`
           : 'none'}
       </span>
+      <button data-testid="dismiss-trial" onClick={workbench.projectChat.dismissTrialGuide}>
+        Dismiss
+      </button>
       <span data-testid="trial-plugin-app">
         {workbench.projectChat.trialPluginApp?.pluginKey ?? 'none'}
       </span>
@@ -1417,6 +1420,9 @@ function ProjectSendProbe({
       </button>
       <button type="button" onClick={() => workbench.startNewProjectChat(7)}>
         start new project chat
+      </button>
+      <button type="button" onClick={() => workbench.startStandaloneChat('device-cloud')}>
+        start cloud standalone chat
       </button>
       <button type="button" onClick={() => workbench.startStandaloneChat()}>
         start standalone chat
@@ -10094,6 +10100,30 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
   })
 
+  test('sends an explicitly targeted standalone draft to the cloud after refresh', async () => {
+    const devices = [
+      createDevice({ device_id: 'device-local', device_type: 'local' }),
+      createDevice({ id: 21, device_id: 'device-cloud', device_type: 'cloud' }),
+    ]
+    const runtimeWorkApi = createRuntimeWorkApiMock()
+    const services = createWorkbenchServices({
+      deviceApi: {
+        listDevices: vi.fn().mockResolvedValue(devices),
+      } as WorkbenchServices['deviceApi'],
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+    })
+    renderWorkbench(<ProjectSendProbe />, services)
+    await userEvent.click(await screen.findByText('start cloud standalone chat'))
+    await userEvent.click(screen.getByText('refresh work lists'))
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('send'))
+    await waitFor(() =>
+      expect(runtimeWorkApi.createRuntimeTask.mock.calls[0]?.[0]).toMatchObject({
+        deviceId: 'device-cloud',
+      })
+    )
+  })
+
   test('keeps the opened cloud standalone workspace device after a work list refresh', async () => {
     const cloudDevice = createDevice({
       id: 21,
@@ -13987,33 +14017,49 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('composer-input')).toHaveTextContent('')
   })
 
-  test('hydrates queued plugin trial input into a fresh standalone chat', async () => {
-    sessionStorage.setItem(
-      'wework:pending-plugin-trial',
-      JSON.stringify({
-        input: '[$Documents](plugin://documents@OpenAI Bundled) ',
-        pluginName: 'Documents',
-        app: {
-          id: 'plugin:documents',
-          name: 'Documents',
-          pluginKey: 'documents',
-        },
-        templates: [
-          {
-            name: 'Draft a document',
-            path: 'draft-document',
-            description: 'Draft a document from the current context',
+  test('hydrates a queued plugin trial independently in each tab’s first standalone chat', async () => {
+    for (const workspaceTabId of ['trial-first', 'trial-second']) {
+      sessionStorage.setItem(
+        'wework:pending-plugin-trial',
+        JSON.stringify({
+          input: '[$Documents](plugin://documents@OpenAI Bundled) ',
+          pluginName: 'Documents',
+          app: {
+            id: 'plugin:documents',
+            name: 'Documents',
+            pluginKey: 'documents',
           },
-        ],
-      })
-    )
+          templates: [
+            {
+              name: 'Draft a document',
+              path: 'draft-document',
+              description: 'Draft a document from the current context',
+            },
+          ],
+        })
+      )
 
-    renderWorkbench(<ProjectSendProbe />)
+      const view = render(
+        <WorkbenchProvider
+          taskRouteActive
+          workspaceTabId={workspaceTabId}
+          user={{ id: 1, user_name: 'alice', email: 'a@b.c' }}
+          services={createWorkbenchServices()}
+        >
+          <WorkbenchProbeSessionProvider>
+            <ProjectSendProbe />
+          </WorkbenchProbeSessionProvider>
+        </WorkbenchProvider>
+      )
 
-    await waitFor(() => expect(screen.getByTestId('standalone-chat-key')).toHaveTextContent('1'))
-    expect(screen.getByTestId('composer-input')).toHaveTextContent('Documents')
-    expect(screen.getByTestId('trial-plugin-app')).toHaveTextContent('documents')
-    expect(sessionStorage.getItem('wework:pending-plugin-trial')).toBeNull()
+      await waitFor(() => expect(screen.getByTestId('standalone-chat-key')).toHaveTextContent('1'))
+      expect(screen.getByTestId('composer-input')).toHaveTextContent('Documents')
+      expect(screen.getByTestId('trial-plugin-app')).toHaveTextContent('documents')
+      expect(sessionStorage.getItem('wework:pending-plugin-trial')).toBeNull()
+      await userEvent.click(screen.getByTestId('dismiss-trial'))
+      expect(screen.getByTestId('trial-plugin-app')).toHaveTextContent('none')
+      view.unmount()
+    }
   })
 
   test('lets only the active workspace tab consume a queued plugin trial', async () => {

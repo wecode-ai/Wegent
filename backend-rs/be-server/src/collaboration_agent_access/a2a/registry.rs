@@ -124,7 +124,6 @@ pub(super) async fn source_page(mysql: &MysqlService, actor: i32, cursor: i64) -
     let grants = |kind: &str| {
         format!(
             "(SELECT id,resource_id,resource_type,`role` FROM resource_members
-          FORCE INDEX(idx_resource_members_entity_lookup)
           WHERE entity_type='user' AND entity_id='{actor}' AND status='approved'
             AND resource_type='{kind}' AND id>{cursor} ORDER BY id LIMIT {LIMIT})"
         )
@@ -136,7 +135,7 @@ pub(super) async fn source_page(mysql: &MysqlService, actor: i32, cursor: i64) -
             COALESCE(NULLIF(kinds.json->>'$.spec.name',''),kinds.name) name,
             CAST(kinds.json->>'$.spec.directAccessRequirement' AS CHAR CHARACTER SET utf8mb4) requirement
          FROM ({} UNION ALL {} ORDER BY id LIMIT {LIMIT}) g
-         LEFT JOIN resource_members other FORCE INDEX(uniq_resource_members_entity)
+         LEFT JOIN resource_members other
             ON other.resource_type=IF(g.resource_type='KnowledgeBase','KNOWLEDGE_BASE','KnowledgeBase')
             AND other.resource_id=g.resource_id AND other.entity_type='user'
             AND other.entity_id='{actor}' AND other.status='approved'
@@ -203,7 +202,7 @@ fn owned(actor: i32, position: i64) -> String {
     };
     format!(
         "(SELECT 0 scope_id,k.id pos,k.id,k.namespace ns,k.is_active active_flag
-        FROM kinds k FORCE INDEX(ix_kinds_user_kind_ns_active) {seek}
+        FROM kinds k {seek}
         WHERE k.user_id={actor} AND k.kind='Team'
         ORDER BY k.namespace,k.is_active,k.id LIMIT {LIMIT})"
     )
@@ -224,7 +223,7 @@ fn resume_group(actor: i32, scope: i64, position: i64) -> String {
     };
     format!(
         "(SELECT {scope} scope_id,g.id pos,g.resource_id id,NULL ns,NULL active_flag
-        FROM resource_members g FORCE INDEX(idx_resource_members_entity_lookup) {anchor}
+        FROM resource_members g {anchor}
         WHERE g.entity_type='namespace'
             AND g.entity_id=CAST(n.id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci
             AND g.status='approved' AND g.resource_type='CollaborationAgent' AND g.id>{position}
@@ -239,17 +238,17 @@ fn groups(actor: i32, scope: i64) -> String {
     // owner may also have a membership row. Use only the ownership range.
     format!("(SELECT s.scope_id,COALESCE(p.id,0) pos,p.resource_id id,NULL ns,NULL active_flag
         FROM (
-            (SELECT 2*n.id scope_id,n.id group_id FROM namespace n FORCE INDEX(ix_namespace_owner_user_id)
+            (SELECT 2*n.id scope_id,n.id group_id FROM namespace n
              WHERE n.owner_user_id={actor} AND n.id>={owner} ORDER BY n.id LIMIT {LIMIT})
             UNION ALL
             (SELECT 2*m.id+1 scope_id,n.id group_id
-             FROM resource_members m FORCE INDEX(idx_resource_members_entity_lookup)
+             FROM resource_members m
              LEFT JOIN namespace n ON n.id=m.resource_id AND n.owner_user_id<>{actor}
              WHERE m.entity_type='user' AND m.entity_id='{actor}' AND m.status='approved'
                  AND m.resource_type='Namespace' AND m.id>={member} ORDER BY m.id LIMIT {LIMIT})
             ORDER BY scope_id LIMIT {LIMIT}
         ) s LEFT JOIN LATERAL (
-            SELECT g.id,g.resource_id FROM resource_members g FORCE INDEX(idx_resource_members_entity_lookup)
+            SELECT g.id,g.resource_id FROM resource_members g
             WHERE g.entity_type='namespace'
                 AND g.entity_id=CAST(s.group_id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci
                 AND g.status='approved' AND g.resource_type='CollaborationAgent'
@@ -269,7 +268,7 @@ fn candidates(actor: i32, cursor: i64) -> String {
         for (kind, id) in [("user", actor.to_string()), ("everyone", "all".into())] {
             ranges.push(format!(
                 "(SELECT 1 scope_id,g.id pos,g.resource_id id,NULL ns,NULL active_flag
-                FROM resource_members g FORCE INDEX(idx_resource_members_entity_lookup)
+                FROM resource_members g
                 WHERE g.entity_type='{kind}' AND g.entity_id='{id}' AND g.status='approved'
                     AND g.resource_type='CollaborationAgent' AND g.id>{after}
                 ORDER BY g.id LIMIT {LIMIT})"
@@ -292,7 +291,7 @@ fn first_grant(actor: i32) -> String {
     };
     let grant = |recipient: &str| {
         format!(
-            "(SELECT g.id FROM resource_members g FORCE INDEX(uniq_resource_members_entity)
+            "(SELECT g.id FROM resource_members g
         WHERE g.resource_id=k.id AND {APPROVED_GRANT} AND g.invited_by_user_id=k.user_id
             AND {USE_ROLE} AND {recipient} ORDER BY g.entity_id LIMIT 1 FOR SHARE)"
         )

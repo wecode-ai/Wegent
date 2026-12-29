@@ -75,6 +75,7 @@ ctrlc = { version = "3.4", features = ["termination"], optional = true }
 dirs = "5"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream"] }
 regex = "1.11"
+ring = "0.17"
 futures-util = "0.3"
 flate2 = "1.0"
 getrandom = "0.3"

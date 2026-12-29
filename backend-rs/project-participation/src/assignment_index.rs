@@ -88,7 +88,7 @@ pub async fn refresh_active_index<T: MysqlTransaction>(
     let required = loop_node_storage::required_columns(tx).await?;
     let (marker_insert, assignment_insert) = index_insert_statements(&required);
     tx.execute(
-        "DELETE /*+ JOIN_INDEX(loop_items idx_loop_items_parent_type) */ FROM loop_items WHERE parent_id = ? AND resource_type = 'assignment_index'",
+        "DELETE FROM loop_items WHERE parent_id = ? AND resource_type = 'assignment_index'",
         (item_id,),
     )
     .await?;

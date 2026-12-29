@@ -64,15 +64,11 @@ pub async fn owned_device_aliases_on<T: MysqlTransaction>(
 }
 
 const LIVE: &str = "(loop_items.deleted_at IS NULL OR loop_items.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
-// Match the functional index, including both legacy DATETIME sentinels.
-// An explicit cast prevents MySQL from rewriting numeric sentinels as charset-specific strings when rebuilding the index.
-pub(super) const LINKED: &str = "IF(loop_items.unlinked_at IS NULL OR CAST(loop_items.unlinked_at AS UNSIGNED) IN (19700101000000,19700101000001),1,0)=1";
+pub(super) const LINKED: &str = "(loop_items.unlinked_at IS NULL OR loop_items.unlinked_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
 
 // Restrict the selection itself, so a revoked project cannot hide a usable
 // older link or become the default after another Issue is removed.
 pub(super) fn project_access(user: i32) -> String {
-    // A scalar lookup keeps the ordered index scan. MySQL flattens EXISTS
-    // into a semijoin that sorts every matching execution before LIMIT 1.
     let readable = crate::cloud_projects::collaboration_access::readable_project_ids(user);
     format!(
         "(SELECT 1 FROM ({readable}) readable WHERE readable.project_id = loop_items.cloud_project_id LIMIT 1)=1"

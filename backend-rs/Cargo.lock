@@ -5095,6 +5095,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "brz-mysql",
+ "semver",
  "serde",
  "serde_json",
  "sha1 0.10.7",
@@ -5483,6 +5484,7 @@ dependencies = [
  "wegent-backend-test-support",
  "wegent-crypto",
  "wegent-http-compat",
+ "wegent-protocol",
 ]
 
 [[package]]
@@ -6406,12 +6408,14 @@ dependencies = [
  "brz-http",
  "brz-http-server",
  "brz-json",
+ "brz-mysql",
  "chrono",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
  "url",
+ "wegent-access",
  "wegent-backend-config",
  "wegent-http-compat",
  "wegent-identity",
@@ -6453,6 +6457,8 @@ dependencies = [
  "wegent-access",
  "wegent-backend-config",
  "wegent-backend-persistence",
+ "wegent-backend-test-support",
+ "wegent-database-migrations",
  "wegent-http-compat",
  "wegent-identity",
  "wegent-plugin-package",
@@ -6572,6 +6578,7 @@ dependencies = [
  "brz-mysql",
  "brz-redis",
  "chrono",
+ "futures-util",
  "serde",
  "serde_json",
  "tokio",

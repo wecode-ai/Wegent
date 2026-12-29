@@ -36,6 +36,7 @@ import {
   verifyReleasedHistoryPosition,
 } from '../modules/history-read-cancellation.mjs'
 import { verifyRuntimeReceiptRecovery } from '../modules/runtime-receipt-recovery.mjs'
+import { verifyBrowserWindowOwnership } from '../modules/browser-window-ownership.mjs'
 import {
   LEGACY_PROMPT,
   LEGACY_ATTACHMENT_PREVIEW,
@@ -626,7 +627,8 @@ export function createDesktopScenario({
       await captureScreenshot(control, 'running-conversation-history-00-double-click.png', 'body')
       await captureScreenshot(conversationWindow, 'running-conversation-history-00-compact.png')
       await verifyConversationWindowExpansion(conversationWindow, taskId, captureScreenshot)
-      await control.command('waitFor', '[data-testid="workspace-tab-strip"]', { visible: true })
+      await verifyBrowserWindowOwnership(control, conversationWindow, executorHome, taskId)
+      await control.command('waitFor', '[data-testid="desktop-views"]', { visible: true })
       await control.command('waitFor', taskRow, { visible: true })
 
       const moved = await verifyMoveToProject(control, {

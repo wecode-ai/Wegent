@@ -238,7 +238,7 @@ mod tests {
     fn checked_in_graph_preserves_all_legacy_revisions() {
         let graph = Graph::load().unwrap();
         assert_eq!(graph.revisions.len(), 85);
-        assert_eq!(graph.head, "ae20cd31f94b");
+        assert_eq!(graph.head, "ab581e36f7c2");
         assert_eq!(
             graph
                 .revisions
@@ -333,7 +333,7 @@ mod tests {
                 "c4f29d1e803b",
                 "bf523619da80",
                 "f6b93ce284a1",
-                "ae20cd31f94b"
+                "ab581e36f7c2"
             ],
         );
         let from_providers = graph
@@ -361,7 +361,7 @@ mod tests {
                 "c4f29d1e803b",
                 "bf523619da80",
                 "f6b93ce284a1",
-                "ae20cd31f94b"
+                "ab581e36f7c2"
             ],
         );
     }

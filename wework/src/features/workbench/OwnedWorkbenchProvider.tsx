@@ -175,6 +175,7 @@ export function OwnedWorkbenchProvider({
   const tabsSession = useContext(WorkspaceTabsSessionContext)
   const notificationRegistry = useContext(NotificationTaskRegistryContext)
   const {
+    storageScope,
     draftStore,
     goalDraftActiveByScope,
     setGoalDraftActiveForScope,
@@ -370,6 +371,7 @@ export function OwnedWorkbenchProvider({
   const setComposerErrorForScope = useSetComposerErrorForScope({ setComposerErrorByScope })
   const setComposerError = useSetComposerError({ setComposerErrorForScope, projectChatScopeKey })
   const dismissTrialGuideForScope = useDismissTrialGuideForScope({
+    storageScope,
     trialPluginName,
     projectChatScopeKey,
     setTrialTemplatesByScope,
@@ -377,6 +379,7 @@ export function OwnedWorkbenchProvider({
     setTrialPluginAppByScope,
   })
   const applyQueuedPluginTrial = useApplyQueuedPluginTrial({
+    storageScope,
     setDraftInputForScope,
     setTrialPluginNameByScope,
     setTrialTemplatesByScope,

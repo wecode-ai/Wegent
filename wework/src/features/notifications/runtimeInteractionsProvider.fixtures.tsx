@@ -51,7 +51,8 @@ vi.mock('@/desktop/localStoragePersistence', () => ({
   commitLocalStorageValue: (...args: unknown[]) => harness.commitStorage(...args),
 }))
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: harness.t }) }))
-vi.mock('@/features/workspace-tabs/workspaceTabsContextValue', () => ({
+vi.mock('@/features/workspace-tabs/workspaceTabsContextValue', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/features/workspace-tabs/workspaceTabsContextValue')>()),
   useWorkspaceTabs: () => harness.tabs,
 }))
 vi.mock('@/desktop/windowFocus', () => ({

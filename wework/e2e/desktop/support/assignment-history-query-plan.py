@@ -14,29 +14,23 @@ def compare_plans(db, issue_ids: list[str]) -> dict:
     # Mirror assignment_query in project-coordination/src/loop_tasks/loop_repository.rs.
     narrow = "id, resource_type, loop_item_id, description, created_by_user_id, metadata, created_at, updated_at"
 
-    def plan(columns, hint=""):
-        query = text(
-            f"""
-            EXPLAIN FORMAT=JSON SELECT {hint} {columns} FROM loop_items
+    def plan(columns):
+        query = text(f"""
+            EXPLAIN FORMAT=JSON SELECT {columns} FROM loop_items
             WHERE loop_item_id IN :ids AND {UNSET}
               AND CASE JSON_EXTRACT(metadata, '$."event_type"') WHEN 'null' THEN NULL
                   ELSE JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."event_type"')) END = 'assignment'
               AND resource_type IN ('comment')
             ORDER BY created_at, id
-        """
-        ).bindparams(bindparam("ids", expanding=True))
+        """).bindparams(bindparam("ids", expanding=True))
         return json.loads(db.execute(query, {"ids": issue_ids}).scalar_one())
 
-    hint = (
-        "/*+ JOIN_INDEX(loop_items ix_loop_items_loop_item_id) */"
-        if len(issue_ids) > 1
-        else ""
-    )
+    current = plan(narrow)
     return {
         "issueCount": len(issue_ids),
         "fullProjection": plan("*"),
-        "narrowProjection": plan(narrow),
-        "currentQuery": plan(narrow, hint),
+        "narrowProjection": current,
+        "currentQuery": current,
     }
 
 
@@ -59,13 +53,11 @@ def main() -> None:
             dict(id=project_id),
         ).first()
         candidates = db.execute(
-            text(
-                f"""
+            text(f"""
             SELECT id, metadata FROM loop_items
             WHERE resource_type='task' AND cloud_project_id=:id AND assignee_user_id=:user AND {UNSET}
             ORDER BY created_at, id LIMIT 100
-        """
-            ),
+        """),
             dict(id=project_id, user=int(user_id_arg)),
         ).all()
 

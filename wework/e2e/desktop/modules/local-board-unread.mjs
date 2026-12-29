@@ -57,11 +57,11 @@ async function assertLocalTerminalPreserved(control, sessionId, stage) {
   )
 }
 
-export async function verifyLocalBoardUnread(control, taskTabTestId) {
+export async function verifyLocalBoardUnread(control, taskTabSelector) {
   const boardButtonSelector = '[data-testid="runtime-priority-filter-button"][aria-label="看板"]'
   const boardSurfaceSelector = '[data-testid="task-view-board-transition"]'
-  await control.command('click', `[data-testid="${taskTabTestId}"]`, { visible: true })
-  await control.command('waitFor', `[data-testid="${taskTabTestId}"][aria-selected="true"]`)
+  await control.command('click', taskTabSelector, { visible: true })
+  await control.command('waitFor', `${taskTabSelector}[aria-selected="true"]`)
   await ensureLocalTerminalOpen(control)
   const terminalSessionId = await control.command('getAttribute', LOCAL_TERMINAL_SELECTOR, {
     value: 'data-session-id',
