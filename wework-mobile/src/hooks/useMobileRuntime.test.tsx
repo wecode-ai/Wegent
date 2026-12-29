@@ -1708,7 +1708,7 @@ describe('creating a conversation on the only computer', () => {
     expect(state.selectedWorkspace).toBeNull()
   })
 
-  it.each(['uncached', 'stale', 'interrupted'])(
+  it.each(['uncached', 'stale', 'refreshing', 'interrupted'])(
     'loads a missing overview project once (%s)',
     async scenario => {
       const deviceId = socketDevice.device_id
@@ -1727,6 +1727,11 @@ describe('creating a conversation on the only computer', () => {
       mocks.listWork.mockImplementation(async (id: string) => workFor(id))
       await mount()
       if (scenario === 'stale') await act(() => state.selectDevice(deviceId))
+      const earlier = deferred<RuntimeWorkListResponse>()
+      if (scenario === 'refreshing') {
+        mocks.listWork.mockReturnValueOnce(earlier.promise)
+        await act(() => state.selectDevice(deviceId))
+      }
       const pending = deferred<RuntimeWorkListResponse>()
       mocks.listWork.mockClear()
       mocks.listWork.mockImplementation((id: string) =>
@@ -1739,6 +1744,10 @@ describe('creating a conversation on the only computer', () => {
       if (scenario === 'interrupted') await act(() => state.startNewConversation())
       await act(async () => pending.resolve(work))
       expect(state.selectedProject).toEqual(scenario === 'interrupted' ? null : project)
+      if (scenario === 'refreshing') {
+        await act(async () => earlier.resolve(workFor(deviceId)))
+        expect(state.selectedProject).toEqual(project)
+      }
       await act(() => state.openConversation(item))
       expect(state.selectedProject).toEqual(project)
       expect(mocks.listWork).toHaveBeenCalledTimes(1)

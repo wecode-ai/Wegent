@@ -52,7 +52,7 @@ export function useRuntimeWorkLists({
   clearFailure,
   emptyWork: EMPTY_WORK,
 }: RuntimeWorkListOptions) {
-  const pendingReads = useRef(new Map<string, number>())
+  const pendingLookups = useRef(new Map<string, { taskId: string; revision: number }>())
   const nextWorkRevision = useCallback((deviceId: string) => {
     const next = (workRequestRevisionRef.current.get(deviceId) ?? 0) + 1
     workRequestRevisionRef.current.set(deviceId, next)
@@ -84,11 +84,14 @@ export function useRuntimeWorkLists({
   )
 
   const reloadWork = useCallback(
-    async function loadWork(requestedDeviceId?: string | null): Promise<RuntimeWorkListResponse> {
+    async function loadWork(
+      requestedDeviceId?: string | null,
+      missingTaskId?: string
+    ): Promise<RuntimeWorkListResponse> {
       const deviceId = requestedDeviceId ?? selectedDeviceIdRef.current
       if (!deviceId) return EMPTY_WORK
       const revision = nextWorkRevision(deviceId)
-      pendingReads.current.set(deviceId, revision)
+      if (missingTaskId) pendingLookups.current.set(deviceId, { taskId: missingTaskId, revision })
       const diagnostic = beginMobileDiagnostic(
         'work-publish',
         local?.ownsDevice(deviceId) ? 'phone' : 'cloud'
@@ -126,7 +129,8 @@ export function useRuntimeWorkLists({
         }
         throw cause
       } finally {
-        if (pendingReads.current.get(deviceId) === revision) pendingReads.current.delete(deviceId)
+        if (missingTaskId && pendingLookups.current.get(deviceId)?.revision === revision)
+          pendingLookups.current.delete(deviceId)
         if (
           workRequestRevisionRef.current.get(deviceId) === revision &&
           selectedDeviceIdRef.current === deviceId
@@ -157,10 +161,15 @@ export function useRuntimeWorkLists({
   )
 
   const loadMissingWork = useCallback(
-    (deviceId: string) => {
-      const pending = pendingReads.current.get(deviceId)
-      if (pending != null && pending === workRequestRevisionRef.current.get(deviceId)) return
-      return reloadWork(deviceId)
+    (deviceId: string, taskId: string) => {
+      // A refresh started before the overview observed this task can predate it.
+      const pending = pendingLookups.current.get(deviceId)
+      if (
+        pending?.taskId === taskId &&
+        pending.revision === workRequestRevisionRef.current.get(deviceId)
+      )
+        return
+      return reloadWork(deviceId, taskId)
     },
     [reloadWork, workRequestRevisionRef]
   )

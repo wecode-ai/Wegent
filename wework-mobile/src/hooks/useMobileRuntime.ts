@@ -776,7 +776,7 @@ export function useMobileRuntime(
       (cloudConnectedRef.current || local?.ownsDevice(deviceId)) &&
       devicesRef.current.some(device => device.device_id === deviceId)
     )
-      void loadMissingWork(deviceId)?.catch(readFailureRecorded)
+      void loadMissingWork(deviceId, address.taskId)?.catch(readFailureRecorded)
   }, [workspaceSource, loadMissingWork, local])
 
   const startNewConversation = useCallback(
