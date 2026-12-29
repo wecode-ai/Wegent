@@ -207,6 +207,7 @@ cd "$PROJECT_ROOT/frontend"
 # Set runtime environment variables for frontend (can be changed without rebuilding)
 export RUNTIME_INTERNAL_API_URL="http://localhost:8000"
 export RUNTIME_SOCKET_DIRECT_URL="http://localhost:8000"
+export RUNTIME_DEVICE_IDE_PROXY_ORIGIN="${RUNTIME_DEVICE_IDE_PROXY_ORIGIN:-https://proxy.example.org}"
 
 # Install dependencies if needed
 if [ ! -d "$PROJECT_ROOT/node_modules" ] || [ ! -d "node_modules" ]; then

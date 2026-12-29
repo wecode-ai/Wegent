@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+mod ide;
+
 use std::{
     collections::HashMap,
     env,
@@ -49,7 +51,7 @@ const SESSION_PROBE_QUERY_KEY: &str = "__wegent_probe";
 struct GatewayState {
     session_handler: Arc<Mutex<LocalSessionHandler>>,
     client: reqwest::Client,
-    code_server_logins: Arc<tokio::sync::Mutex<HashMap<String, Option<String>>>>,
+    ide_proxy: Option<Arc<ide::IdeProxy>>,
 }
 
 pub struct SessionGatewayHandle {
@@ -99,14 +101,16 @@ pub async fn start_session_gateway(
     // The reported port must be the one that is actually listening, so the
     // backend never has to guess what an overriding environment requested.
     update_public_base_url_port(&session_handler, local_addr.port())?;
+    // Both login and upstream HTTP target the local code-server on loopback.
     let client = reqwest::Client::builder()
+        .no_proxy()
         .redirect(Policy::none())
         .build()
         .map_err(|error| format!("Failed to create session gateway HTTP client: {error}"))?;
     let state = GatewayState {
         session_handler,
         client,
-        code_server_logins: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        ide_proxy: ide::IdeProxy::configured().map(Arc::new),
     };
     let app = Router::new()
         .fallback(any(handle_gateway_request))
@@ -146,8 +150,8 @@ async fn handle_gateway_request(
     State(state): State<GatewayState>,
     request: Request<Body>,
 ) -> Response<Body> {
-    let gateway_request = build_gateway_request(request.uri(), request.headers());
-    let session = match resolve_session(&state, &gateway_request) {
+    let mut gateway_request = build_gateway_request(request.uri(), request.headers());
+    let session = match resolve_session(&state, &mut gateway_request, request.method()) {
         Ok(session) => session,
         Err(response) => return *response,
     };
@@ -176,7 +180,7 @@ async fn handle_gateway_request(
                 return session_error(StatusCode::BAD_GATEWAY, &error);
             }
         }
-        return upgrade_websocket(state, websocket_upgrade, gateway_request, session).await;
+        return upgrade_websocket(websocket_upgrade, gateway_request, session).await;
     }
 
     if should_redirect_authenticated_request(&gateway_request, &session) {
@@ -185,26 +189,31 @@ async fn handle_gateway_request(
     proxy_http(state, request, gateway_request, session).await
 }
 
+fn lock_sessions(
+    state: &GatewayState,
+) -> Result<std::sync::MutexGuard<'_, LocalSessionHandler>, Box<Response<Body>>> {
+    state.session_handler.lock().map_err(|_| {
+        Box::new(session_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Session state is unavailable",
+        ))
+    })
+}
+
 fn resolve_session(
     state: &GatewayState,
-    request: &GatewayRequest,
+    request: &mut GatewayRequest,
+    method: &axum::http::Method,
 ) -> Result<GatewaySessionSnapshot, Box<Response<Body>>> {
-    let session = state
-        .session_handler
-        .lock()
-        .map_err(|_| {
-            Box::new(session_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Session state is unavailable",
-            ))
-        })?
-        .gateway_session(request)
-        .ok_or_else(|| {
-            Box::new(session_error(
-                StatusCode::NOT_FOUND,
+    if let Some(result) = ide::route(state, request, method) {
+        return result;
+    }
+    let session = lock_sessions(state)?.gateway_session(request).ok_or_else(|| {
+        Box::new(session_error(
+            StatusCode::NOT_FOUND,
             "This terminal, IDE, or desktop session is no longer available. Return to Wegent and open it again from the workspace tools.",
-            ))
-        })?;
+        ))
+    })?;
     if !is_authorized(request, &session) {
         return Err(Box::new(session_error(
             StatusCode::UNAUTHORIZED,
@@ -301,7 +310,7 @@ async fn proxy_http(
             upstream_request = upstream_request.header(key, value);
         }
     }
-    if let Some(cookie) = code_server_cookie(&state, &session.session_id).await {
+    if let Some(Some(cookie)) = session.login.get() {
         upstream_request = upstream_request.header(header::COOKIE, cookie);
     }
     let upstream = match upstream_request.body(body).send().await {
@@ -332,7 +341,6 @@ async fn proxy_http(
 }
 
 async fn upgrade_websocket(
-    state: GatewayState,
     websocket_upgrade: WebSocketUpgrade,
     gateway_request: GatewayRequest,
     session: GatewaySessionSnapshot,
@@ -342,7 +350,7 @@ async fn upgrade_websocket(
     let protocols = utility.websocket_protocols(&gateway_request);
     let upstream_url = utility.build_upstream_url(&gateway_request, &utility_session, "ws");
     let proxy_headers = utility.proxy_headers(&gateway_request, Some(&utility_session));
-    let cookie = code_server_cookie(&state, &session.session_id).await;
+    let cookie = session.login.get().cloned().flatten();
     websocket_upgrade
         .protocols(protocols.clone())
         .on_upgrade(move |socket| async move {
@@ -452,20 +460,20 @@ async fn ensure_code_server_login(
     state: &GatewayState,
     session: &GatewaySessionSnapshot,
 ) -> Result<(), String> {
-    if state
-        .code_server_logins
-        .lock()
+    session
+        .login
+        .get_or_try_init(|| login_code_server(state, session.port))
         .await
-        .contains_key(&session.session_id)
-    {
-        return Ok(());
-    }
+        .map(|_| ())
+}
+
+async fn login_code_server(state: &GatewayState, port: u16) -> Result<Option<String>, String> {
     let password = env::var("CODE_SERVER_PASSWORD")
         .or_else(|_| env::var("PASSWORD"))
         .unwrap_or_else(|_| "wegent".to_owned());
     let response = state
         .client
-        .post(format!("http://127.0.0.1:{}/login", session.port))
+        .post(format!("http://127.0.0.1:{port}/login"))
         .form(&[("password", password)])
         .header(header::ACCEPT_ENCODING, "identity")
         .send()
@@ -487,21 +495,7 @@ async fn ensure_code_server_login(
         .filter(|value| !value.is_empty())
         .collect::<Vec<_>>()
         .join("; ");
-    state.code_server_logins.lock().await.insert(
-        session.session_id.clone(),
-        (!cookie.is_empty()).then_some(cookie),
-    );
-    Ok(())
-}
-
-async fn code_server_cookie(state: &GatewayState, session_id: &str) -> Option<String> {
-    state
-        .code_server_logins
-        .lock()
-        .await
-        .get(session_id)
-        .cloned()
-        .flatten()
+    Ok((!cookie.is_empty()).then_some(cookie))
 }
 
 fn utility_session(session: &GatewaySessionSnapshot) -> LocalSession {

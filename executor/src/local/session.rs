@@ -178,6 +178,7 @@ pub struct LocalSession {
     terminal_delivery_retry_not_before: Option<Instant>,
     pub expires_at: u64,
     pub code_server_authenticated: bool,
+    login: std::sync::OnceLock<Arc<tokio::sync::OnceCell<Option<String>>>>,
 }
 
 #[derive(Debug, Default)]
@@ -233,6 +234,7 @@ impl LocalSession {
             terminal_delivery_retry_not_before: None,
             expires_at,
             code_server_authenticated: false,
+            login: Default::default(),
         }
     }
 
@@ -270,6 +272,7 @@ impl LocalSession {
             terminal_delivery_retry_not_before: None,
             expires_at,
             code_server_authenticated: false,
+            login: Default::default(),
         }
     }
 }
@@ -336,13 +339,27 @@ pub struct GatewayResponse {
     pub body: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct GatewaySessionSnapshot {
+    pub login: Arc<tokio::sync::OnceCell<Option<String>>>,
     pub session_id: String,
     pub session_type: SessionType,
     pub access_token: String,
     pub port: u16,
     pub expires_at: u64,
+}
+
+impl From<&LocalSession> for GatewaySessionSnapshot {
+    fn from(session: &LocalSession) -> Self {
+        Self {
+            login: session.login.get_or_init(Default::default).clone(),
+            session_id: session.session_id.clone(),
+            session_type: session.session_type,
+            access_token: session.access_token.clone(),
+            port: session.port,
+            expires_at: session.expires_at,
+        }
+    }
 }
 
 pub trait CodeServerLoginClient {
@@ -661,13 +678,7 @@ impl LocalSessionHandler {
     ) -> Option<GatewaySessionSnapshot> {
         let session_id = request_session_id(request)?;
         let session = self.sessions.get(&session_id)?;
-        Some(GatewaySessionSnapshot {
-            session_id: session.session_id.clone(),
-            session_type: session.session_type,
-            access_token: session.access_token.clone(),
-            port: session.port,
-            expires_at: session.expires_at,
-        })
+        Some(session.into())
     }
 
     fn start_code_server_session(

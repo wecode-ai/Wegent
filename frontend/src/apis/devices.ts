@@ -134,8 +134,9 @@ export const deviceApis = {
     return apiClient.get('/devices/online')
   },
 
-  async startCodeServer(deviceId: string): Promise<{ url: string }> {
-    return apiClient.post(`/devices/${encodeURIComponent(deviceId)}/code-server`)
+  async startCodeServer(deviceId: string, path?: string): Promise<{ url: string }> {
+    const endpoint = `/devices/${encodeURIComponent(deviceId)}/code-server`
+    return path ? apiClient.post(endpoint, { path }) : apiClient.post(endpoint)
   },
 
   /**
