@@ -116,6 +116,7 @@ import {
   EMBEDDED_BROWSER_ROUTE_PARTITION_PREFIX,
   EmbeddedBrowserManager,
 } from './host/embedded-browser-manager.js'
+import { BrowserPasswords } from './host/browser-passwords.js'
 import { EmbeddedBrowserBridge } from './host/embedded-browser-bridge.js'
 import { LiveProcessDiagnostics } from './host/live-process-diagnostics.js'
 import { LiveRendererDiagnostics } from './host/live-renderer-diagnostics.js'
@@ -3107,6 +3108,31 @@ async function configureDesktopRuntime(): Promise<void> {
     (label, next) =>
       next ? browserAnnotations?.moveLabel(label, next) : browserAnnotations?.closeLabel(label)
   )
+  const trustedPasswordWindow = (owner: Electron.WebContents) =>
+    !!desktopRuntime &&
+    !owner.isDestroyed() &&
+    dshWindowLabels.has(owner.id) &&
+    new URL(owner.getURL()).origin === new URL(desktopRuntime.coreDshUrl()).origin
+  new BrowserPasswords(
+    embeddedBrowser,
+    app.getPath('userData'),
+    async () => {
+      if (portableCredentialWrites || !rendererStorage) throw new Error('Account is changing')
+      const connection = (await readCloudConnection(rendererStorage)) as {
+        apiBaseUrl: string
+      } | null
+      if (!connection) return 'local'
+      return (await weworkSync.accountScope(connection.apiBaseUrl)).accountScope
+    },
+    trustedPasswordWindow,
+    event => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (trustedPasswordWindow(window.webContents))
+          window.webContents.send('browser-password:event', event)
+      }
+    },
+    async () => (await readNativeDialogCopy(nativeDialogLanguage)).browser_password_auth_reason
+  )
   const browserSession = session.fromPartition(EMBEDDED_BROWSER_PARTITION)
   installDevicePermissions(
     browserSession,
@@ -4572,6 +4598,7 @@ function requiredCloudCredentials(): CloudCredentialService {
 
 async function invalidatePortableAccount() {
   portableAccountEpoch++
+  embeddedBrowser?.passwordGuard?.reset()
   await desktopRuntime?.invalidatePortableAccount()
 }
 

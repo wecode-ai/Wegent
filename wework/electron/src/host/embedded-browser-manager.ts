@@ -276,6 +276,21 @@ export const EMBEDDED_BROWSER_ROUTE_PARTITION_PREFIX = 'persist:wework-browser-a
 export const EMBEDDED_BROWSER_ROUTE_HOST_SEPARATOR = ':host:'
 
 export class EmbeddedBrowserManager {
+  passwordGuard?: import('./browser-passwords.js').BrowserPasswords
+
+  passwordTarget(label: string, guest: WebContents) {
+    const entry = this.entries.get(label)
+    return entry?.contents === guest && entry.visible && !guest.isDestroyed()
+  }
+
+  resumeAgent(label: string) {
+    const entry = this.required(label)
+    const resume = () => this.setAgentControlPaused(label, false)
+    if (entry.handoff && this.passwordGuard && /^https?:/.test(entry.contents.getURL()))
+      return this.passwordGuard.resume(label, entry.contents, resume)
+    resume()
+  }
+
   private readonly entries = new Map<string, BrowserEntry>()
   private readonly attachedContents = new Map<string, WebContents>()
   private readonly attachmentWaiters = new Map<
@@ -2358,7 +2373,10 @@ export class EmbeddedBrowserManager {
         entry.navigationRevision++
         this.emitPageState(entry)
         entry.privacyRevision = (entry.privacyRevision ?? 0) + 1
-      } else if (cancelHandoff) entry.handoff.status = 'cancelled'
+      } else if (cancelHandoff) {
+        this.passwordGuard?.release(entry.contents)
+        entry.handoff.status = 'cancelled'
+      }
     }
     if (paused) this.agentControlPaused.add(normalizedLabel)
     else this.agentControlPaused.delete(normalizedLabel)
@@ -2937,6 +2955,7 @@ export class EmbeddedBrowserManager {
   stop(): Promise<void> {
     const downloads = this.downloads.stop()
     this.extensions.stop()
+    this.passwordGuard?.reset()
     const profile = this.profile.close()
     for (const id of [...this.backgroundPages.keys()]) this.closeBackgroundPage(id)
     this.requestHeaderRules.clear()

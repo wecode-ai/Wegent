@@ -22,6 +22,20 @@ contextBridge.exposeInMainWorld('weworkElectronFiles', {
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 })
 
+// Keep password operations off the executor-accessible desktop capability router.
+contextBridge.exposeInMainWorld('weworkBrowserPasswords', {
+  request: (input: { action: string }) => {
+    if (input.action !== 'list' && !navigator.userActivation.isActive)
+      return Promise.resolve({ error: 'failed' })
+    return ipcRenderer.invoke('browser-password:request', input)
+  },
+  subscribe: (listener: (data: unknown) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: unknown) => listener(data)
+    ipcRenderer.on('browser-password:event', handler)
+    return () => ipcRenderer.off('browser-password:event', handler)
+  },
+})
+
 contextBridge.exposeInMainWorld('weworkElectronClipboard', {
   writeText: (text: string) => ipcRenderer.invoke('clipboard:write-text', text),
 })

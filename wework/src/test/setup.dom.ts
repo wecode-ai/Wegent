@@ -258,7 +258,9 @@ const testSettings = [
   ...(id === 'connections' ? { module: 'plugins/wework-ui-connections-settings.js' } : {}),
   ...settingsGroups[group as keyof typeof settingsGroups],
   ...(id === 'model-settings' ? { aliases: ['/settings/personal'] } : {}),
-  ...(id === 'browser' ? { aliases: ['/settings/browser/history'] } : {}),
+  ...(id === 'browser'
+    ? { aliases: ['/settings/browser/history', '/settings/browser/passwords'] }
+    : {}),
   ...(id === 'keyboard-shortcuts' || id === 'appshots' ? { desktopOnly: true } : {}),
 }))
 

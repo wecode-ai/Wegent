@@ -1,0 +1,191 @@
+import { EventEmitter } from 'node:events'
+import { mkdtemp, rm, readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import type { WebContents } from 'electron'
+import { test, expect, vi, afterEach } from 'vitest'
+import type { PasswordEvent, PasswordRequest, PasswordReply } from '../shared/browser-passwords.js'
+import { BrowserPasswordStore, DuplicateAccount, StaleAccount } from './browser-password-store.js'
+import { BrowserPasswords } from './browser-passwords.js'
+import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
+
+const ipc = vi.hoisted(() => ({ on: vi.fn(), handle: vi.fn() }))
+vi.mock('electron', () => ({
+  ipcMain: ipc,
+  clipboard: {},
+  systemPreferences: { canPromptTouchID: () => false },
+  safeStorage: {
+    isAsyncEncryptionAvailable: async () => true,
+    getSelectedStorageBackend: () => 'gnome_libsecret',
+    encryptStringAsync: async (value: string) => Buffer.from('test:' + value),
+    decryptStringAsync: async (value: Buffer) => ({
+      result: value.toString().slice(5),
+      shouldReEncrypt: false,
+    }),
+  },
+}))
+const origin = 'http://example.test:6060'
+const login = { username: 'synthetic-user', password: 'fixture-only-123' }
+const directories: string[] = []
+async function temp() {
+  const path = await mkdtemp(join(tmpdir(), 'wework-password-test-'))
+  directories.push(path)
+  return path
+}
+afterEach(async () => {
+  for (const directory of directories.splice(0))
+    await rm(directory, { recursive: true, force: true })
+  vi.clearAllMocks()
+})
+
+test('isolates accounts, rejects stale or duplicate replacements and matches exact origins after reopen', async () => {
+  const directory = await temp()
+  const a = new BrowserPasswordStore(directory, 'a')
+  const id = await a.write(origin + '/login', login)
+  await expect(a.write(origin, login)).rejects.toThrow(DuplicateAccount)
+  const first = await a.match(origin, login)
+  expect(first?.same).toBe(true)
+  const changed = { ...login, password: 'updated-fixture' }
+  await a.write(origin, changed, id, first?.revision)
+  await expect(a.write(origin, login, id, first?.revision)).rejects.toThrow(StaleAccount)
+  await expect(a.login(id, 'http://example.test:6061')).rejects.toThrow(StaleAccount)
+  await expect(a.login(id, 'https://example.test:6060')).rejects.toThrow(StaleAccount)
+  a.exclude(origin, true)
+  a.close()
+  const b = new BrowserPasswordStore(directory, 'b')
+  expect(b.canSave(origin)).toBe(true)
+  expect((await b.accounts()).accounts).toEqual([])
+  await expect(b.login(id)).rejects.toThrow(StaleAccount)
+  b.clear()
+  b.close()
+  const reopened = new BrowserPasswordStore(directory, 'a')
+  expect(reopened.canSave(origin)).toBe(false)
+  expect(await reopened.login(id, origin)).toEqual(changed)
+  const file = await readFile(join(directory, 'browser-passwords.sqlite'))
+  expect(file.includes(login.username)).toBe(false)
+  expect(file.includes(changed.password)).toBe(false)
+  reopened.close()
+})
+
+test('keeps decryption bounded per page and serves search across cursors', async () => {
+  const store = new BrowserPasswordStore(await temp(), 'a')
+  for (let i = 0; i < 23; i++) await store.write(origin, { ...login, username: 'login' + i })
+  const first = await store.accounts(origin)
+  const second = await store.accounts(origin, first.next)
+  expect(first.accounts).toHaveLength(20)
+  expect(new Set([...first.accounts, ...second.accounts].map(a => a.id)).size).toBe(23)
+  expect(second.next).toBeUndefined()
+  expect(
+    (await store.accounts(undefined, undefined, 'LOGIN21')).accounts.map(a => a.username)
+  ).toEqual(['login21'])
+  await expect(store.accounts(origin, undefined, '', () => false)).rejects.toThrow(StaleAccount)
+  store.close()
+})
+
+test('refuses subframes, stale prompts, unconfirmed HTTP fills and resume with a populated password', async () => {
+  const host = { mainFrame: {}, isDestroyed: () => false, send: vi.fn() }
+  const frame = { send: vi.fn(), ipc: new EventEmitter() }
+  let canResume = false
+  frame.send.mockImplementation((channel, nonce) => {
+    if (channel === 'browser-password:check')
+      frame.ipc.emit('browser-password:checked:' + nonce, { senderFrame: frame }, canResume)
+  })
+  let url = origin
+  const guest = Object.assign(new EventEmitter(), {
+    mainFrame: frame,
+    hostWebContents: host,
+    getURL: () => url,
+    isLoadingMainFrame: () => false,
+    isDestroyed: () => false,
+    send: vi.fn(),
+  })
+  let privateStep = false
+  const browser = {
+    labelForContentsId: () => 'tab',
+    passwordTarget: () => true,
+    handoff: () => (privateStep ? 'waiting' : undefined),
+    startHandoff: () => {
+      privateStep = true
+    },
+    privacyRevision: () => 1,
+  }
+  const guard = new BrowserPasswords(
+    browser as unknown as EmbeddedBrowserManager,
+    await temp(),
+    async () => 'a',
+    owner => owner === (host as unknown as WebContents),
+    () => {},
+    async () => 'test'
+  )
+  const handle = ipc.handle.mock.calls[0][1]
+  const request = (input: PasswordRequest, senderFrame = host.mainFrame): Promise<PasswordReply> =>
+    handle({ sender: host, senderFrame }, input)
+  const send = (input: object) =>
+    ipc.on.mock.calls[0][1]({ sender: guest, senderFrame: frame }, input)
+  const events = () => host.send.mock.calls.map(([, value]) => value as PasswordEvent)
+  expect(await request({ action: 'list' }, {})).toEqual({ error: 'failed' })
+  expect(await request({ action: 'write', origin, login })).toEqual({})
+  send({
+    kind: 'select',
+    documentKey: 'doc',
+    selection: 1,
+    anchor: { x: 0, y: 0, width: 1, height: 1 },
+  })
+  await vi.waitFor(() => expect(events().some(event => 'accounts' in event)).toBe(true))
+  expect(privateStep).toBe(true)
+  const prompt = events().find(event => 'accounts' in event)!
+  if (!('accounts' in prompt)) throw new Error('Missing selection')
+  const id = prompt.accounts![0].id
+  const fill = { action: 'fill' as const, token: prompt.token, id, confirmed: false }
+  expect(await request(fill)).toEqual({ error: 'stale' })
+  expect(frame.send).not.toHaveBeenCalled()
+  expect(await request({ ...fill, confirmed: true })).toEqual({})
+  expect(frame.send).toHaveBeenCalledWith(
+    'browser-password:command',
+    expect.objectContaining({ login, documentKey: 'doc', selection: 1 })
+  )
+  send({ kind: 'filled', documentKey: 'doc' })
+  const resume = vi.fn()
+  await guard.resume('tab', guest as unknown as WebContents, resume)
+  expect(resume).not.toHaveBeenCalled()
+  expect(events()).toContainEqual({ blocked: 'tab' })
+  expect(await request({ action: 'reveal', id })).toEqual({ error: 'authentication' })
+  const replacement = { ...login, password: 'replacement-fixture' }
+  send({ kind: 'submit', documentKey: 'doc', ...replacement })
+  send({ kind: 'failure', documentKey: 'doc' })
+  expect(await request({ action: 'save', token: prompt.token, username: login.username })).toEqual({
+    error: 'stale',
+  })
+  send({
+    kind: 'select',
+    documentKey: 'retry',
+    selection: 2,
+    anchor: { x: 0, y: 0, width: 1, height: 1 },
+  })
+  await vi.waitFor(() => expect(events().filter(event => 'accounts' in event)).toHaveLength(2))
+  send({ kind: 'submit', documentKey: 'retry', ...replacement })
+  guest.emit('did-navigate', {}, origin + '/dashboard', 200)
+  send({ kind: 'success', documentKey: 'next' })
+  await vi.waitFor(() =>
+    expect(events().some(event => 'candidate' in event && event.candidate?.automatic)).toBe(true)
+  )
+  const candidate = events().find(event => 'candidate' in event && event.candidate?.automatic)
+  if (!candidate || !('candidate' in candidate)) throw new Error('Missing update')
+  expect(candidate.candidate?.update).toBe(true)
+  expect(JSON.stringify(events())).not.toContain(replacement.password)
+  expect(
+    await request({ action: 'save', token: candidate.token, username: login.username })
+  ).toEqual({})
+  const persisted = new BrowserPasswordStore(directories[0], 'a')
+  expect(await persisted.login(id, origin)).toEqual(replacement)
+  persisted.close()
+  url = 'https://other.test'
+  guest.emit('did-navigate', {}, url, 200)
+  expect(await request({ ...fill, confirmed: true })).toEqual({ error: 'stale' })
+  canResume = true
+  await guard.resume('tab', guest as unknown as WebContents, resume)
+  expect(resume).toHaveBeenCalledOnce()
+  expect(frame.ipc.eventNames()).toEqual([])
+  expect(JSON.stringify(events())).not.toContain(login.password)
+  guard.reset()
+})

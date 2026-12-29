@@ -22,6 +22,8 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { History, Loader2, Trash2 } from 'lucide-react'
 import { useRef, useState, useSyncExternalStore } from 'react'
 import { BrowserLibrary } from './BrowserLibrary'
+import { passwordPath, usePasswordScope } from '@/features/browser-tabs/browserPasswords'
+import { PasswordSettings } from './PasswordSettings'
 import { BrowserHistoryPage } from './BrowserHistoryPage'
 import { ClearBrowserDataDialog, type BrowserClearSelected } from './ClearBrowserDataDialog'
 import {
@@ -34,8 +36,8 @@ import {
 
 export const BROWSER_HISTORY_SETTINGS_PATH = '/settings/browser/history'
 
-function isBrowserHistoryPath() {
-  return stripAppBasePath(window.location.pathname) === BROWSER_HISTORY_SETTINGS_PATH
+function browserPath() {
+  return stripAppBasePath(window.location.pathname)
 }
 
 function LinkTargetSelect({
@@ -72,9 +74,11 @@ function LinkTargetSelect({
 
 export default function BrowserSettingsPage() {
   const browserAvailable = canUseEmbeddedBrowser()
-  const [historyView, setHistoryView] = useState(() => isBrowserHistoryPath())
-  useWindowEvent('popstate', () => setHistoryView(isBrowserHistoryPath()))
-  return historyView ? (
+  const [path, setPath] = useState(browserPath)
+  const scope = usePasswordScope()
+  useWindowEvent('popstate', () => setPath(browserPath()))
+  if (path === passwordPath) return <PasswordSettings key={scope} />
+  return path === BROWSER_HISTORY_SETTINGS_PATH ? (
     <BrowserHistoryPage />
   ) : (
     <BrowserPreferencesSettings browserAvailable={browserAvailable} />
@@ -184,6 +188,21 @@ function BrowserPreferencesSettings({ browserAvailable }: { browserAvailable: bo
                 disabled={controlsDisabled}
                 onChange={value => void savePreferences({ browserLocalLinkTarget: value })}
               />
+            }
+          />
+          <SettingsRow
+            label={t('workbench.browser_password_title')}
+            description={t('workbench.browser_password_subtitle')}
+            children={
+              <ControlButton
+                variant="outline"
+                size="sm"
+                data-testid="browser-password-settings"
+                disabled={!window.weworkBrowserPasswords}
+                onClick={() => navigateTo(passwordPath)}
+              >
+                {t('workbench.browser_settings_history_manage')}
+              </ControlButton>
             }
           />
           <SettingsRow

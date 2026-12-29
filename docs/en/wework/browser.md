@@ -135,6 +135,16 @@ Late search or pagination responses do not replace current results. Failed refre
 | Browser settings      | … → browser settings                                                                                                                                                                                                                                        | Opens the settings controls below                                                                                                                                                                                                    |
 | Downloads             | Toolbar → Downloads, or … → Downloads                                                                                                                                                                                                                       | Shows download progress and completed records                                                                                                                                                                                        |
 
+<a id="browser-passwords"></a>
+
+## Password manager
+
+In the desktop browser, click a username or password field and choose a saved account. Submit the form yourself. The scheme, host and port must match. HTTP sends passwords in clear text and requires an extra confirmation. Only recognized sign-in forms in the main page are supported.
+
+After submitting a new password, look for a save or update prompt when the browser recognizes a successful sign-in. If the outcome is uncertain, check that you signed in before clicking the key within one minute. **Not now** discards the pending login. You can undo **Never** in Password manager. Finish signing in or clear sensitive fields before returning control to AI. Browser AI tools have no password vault access.
+
+Open **… → Password manager** or **Settings → Browser → Password manager → Manage** to search by site or username, add, edit or delete logins, and manage save and fill preferences. Showing or copying a password requires Touch ID on a supported Mac. Passwords are stored encrypted on this device. Clearing browsing data removes them only when you select **Saved passwords** for all time.
+
 <a id="browser-download-controls"></a>
 
 When a download finishes, use the notification to open the file or show it in its folder. The folder button at the top of the list opens your downloads folder. Select a completed file's name to open it or its folder button to reveal it. Choose **… → Remove from list** to remove the record and keep the file. You can pause, resume, or delete an unfinished download according to its status.

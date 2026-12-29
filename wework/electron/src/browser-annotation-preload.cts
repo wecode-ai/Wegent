@@ -13,6 +13,7 @@ import {
   type MarkerMovement,
 } from './browser-annotation/marker-scroll.js'
 import { ipcRenderer } from 'electron'
+import { installBrowserPasswords } from './browser-password-preload.js'
 import {
   AnnotationPreview,
   DESIGN_ATTRIBUTE,
@@ -718,6 +719,7 @@ function selectElement(element: Element, point?: { x: number; y: number }) {
 }
 
 if (window.top === window) {
+  installBrowserPasswords()
   document.addEventListener(
     'keydown',
     event => {

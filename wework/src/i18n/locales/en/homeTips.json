@@ -1316,6 +1316,11 @@
       "id": "openPendingPreview",
       "module": "workbench",
       "text": "Select Pending in the sidebar to see questions and issues waiting for you. Click the preview beside the sidebar toggle to open the conversation or issue."
+    },
+    {
+      "id": "manageBrowserPasswords",
+      "module": "browser",
+      "text": "In the built-in browser, open More → Password manager to search, edit or delete logins saved on this device."
     }
   ]
 }
