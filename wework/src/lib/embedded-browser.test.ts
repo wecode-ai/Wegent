@@ -4,6 +4,10 @@ import { createBrowserAgentApprovalSource } from '@/features/notifications/brows
 import { createWorkspaceBrowserSession } from '@/components/layout/workspace-panels/workspaceBrowserSession'
 import { createDesktopWorkbenchWorkspaceSource } from '@/components/layout/desktopWorkbenchWorkspaceSource'
 import { BrowserOpenTargets } from '../../electron/src/host/browser-open-targets'
+import {
+  createPasswordFieldGuard,
+  hasPopulatedPassword,
+} from '../../electron/src/browser-password-fields'
 import type { BrowserSessionOptions } from '@/components/layout/workspace-panels/workspaceBrowserSessionTypes'
 
 type HostEvent = { type: string; sequence: number; payload: Record<string, unknown> }
@@ -45,6 +49,39 @@ import {
   listenEmbeddedBrowserFindRequests,
   listenEmbeddedBrowserTabEvents,
 } from './embedded-browser'
+
+test('handoff checks revealed fields moved into open shadow trees and same-origin frames', () => {
+  const guard = createPasswordFieldGuard()
+  const host = document.createElement('div')
+  const frame = document.createElement('iframe')
+  document.body.append(host, frame)
+  try {
+    const input = document.createElement('input')
+    input.type = 'password'
+    input.value = 'synthetic-only'
+    host.append(input)
+    guard.remember(input)
+    input.type = 'text'
+    const nested = document.createElement('span')
+    host.attachShadow({ mode: 'open' }).append(nested)
+    nested.attachShadow({ mode: 'open' }).append(input)
+    expect(hasPopulatedPassword(document, guard)).toBe(true)
+    frame.contentDocument!.body.append(input)
+    expect(hasPopulatedPassword(document, guard)).toBe(true)
+    input.value = ''
+    expect(hasPopulatedPassword(document, guard)).toBe(false)
+    const otp = frame.contentDocument!.createElement('input')
+    otp.autocomplete = 'one-time-code'
+    otp.value = '123456'
+    frame.contentDocument!.body.attachShadow({ mode: 'open' }).append(otp)
+    expect(hasPopulatedPassword(document, guard)).toBe(true)
+    otp.remove()
+    expect(hasPopulatedPassword(document, guard)).toBe(false)
+  } finally {
+    host.remove()
+    frame.remove()
+  }
+})
 
 test('routes shared task requests once even when another window also knows the task', async () => {
   host.reset()

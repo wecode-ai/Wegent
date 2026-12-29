@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict'
+import {
+  activateLinuxMainWindow,
+  moveLinuxWindowPointer,
+} from '../modules/native-download-dialogs.mjs'
 import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 
@@ -47,6 +51,7 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
     ).ok,
     true
   )
+  const linuxWindow = process.platform === 'linux' ? await activateLinuxMainWindow(control) : null
   await withProjectRenderer(async (client, host) => {
     const target = (await client({ action: 'targets' })).find(item => item.url === url)?.id
     assert.ok(target, 'Expected the sign-in webview')
@@ -59,6 +64,7 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
     const wait = (target, expression, reason) =>
       waitForValue(() => read(target, expression), Boolean, reason, timeout)
     const click = async (target, selector) => {
+      let previous
       const point = await waitForValue(
         () =>
           read(
@@ -78,10 +84,19 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
         return el.contains(document.elementFromPoint(x,y)) ? {x,y} : {covered:true}
       })()`
           ),
-        value => Number.isFinite(value?.x) && Number.isFinite(value?.y),
+        value => {
+          const stable =
+            Number.isFinite(value?.x) &&
+            Number.isFinite(value?.y) &&
+            (target !== host || (previous?.x === value.x && previous.y === value.y))
+          previous = value
+          return stable
+        },
         'Cannot click ' + selector,
         timeout
       )
+      // Host popovers overlap the guest. Use the compositor's hit testing on X11.
+      if (target === host && linuxWindow) return moveLinuxWindowPointer(linuxWindow, point, 1)
       for (const type of ['mousePressed', 'mouseReleased'])
         await send(target, 'Input.dispatchMouseEvent', {
           type,
@@ -118,10 +133,20 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
       }
       await submit()
       await click(host, '[data-testid="browser-password-save"]')
-      await wait(
-        host,
-        '!document.querySelector(\'[data-testid="browser-password-key"]\')',
-        'Save did not close'
+      await waitForValue(
+        () =>
+          read(
+            host,
+            `({
+          key: !!document.querySelector('[data-testid="browser-password-key"]'),
+          save: !!document.querySelector('[data-testid="browser-password-save"]'),
+          busy: !!document.querySelector('[data-testid="browser-password-save"]:disabled'),
+          alert: !!document.querySelector('[data-testid="browser-password-prompt"] [role="alert"]')
+        })`
+          ),
+        state => !state.key && !state.save,
+        'Save did not close',
+        timeout
       )
       await click(target, '#logout')
       await waitForValue(

@@ -10,6 +10,7 @@ import {
   readEditorFixtureState,
   verifyBrowserFullControl,
 } from '../modules/browser-full-control.mjs'
+import { disconnectDesktopCloud } from '../modules/desktop-cloud-login.mjs'
 import { createSetupRenderingEvidence } from '../modules/setup-rendering-evidence.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
@@ -1983,17 +1984,9 @@ export function createDesktopScenario({
 
   return {
     electronLaunchArguments: ['--use-fake-device-for-media-stream'],
-    // The vault verifies the native account owner. A renderer-only cloud fixture
-    // has no corresponding desktop credential, so use a local profile in Core.
     requiresNativeCloudAuthorization: CLOUD_ONLY,
     appEnvironment: {
       WEWORK_E2E_DOWNLOADS_DIR: downloadsPath,
-      ...(!CLOUD_ONLY && {
-        WEWORK_E2E_CLOUD_BACKEND_URL: '',
-        VITE_WEWORK_E2E_CLOUD_BACKEND_URL: '',
-        WEWORK_E2E_CLOUD_TOKEN: '',
-        VITE_WEWORK_E2E_CLOUD_TOKEN: '',
-      }),
     },
     setExecutorBinary(path) {
       desktopScenarioExecutorBinary = path
@@ -2050,6 +2043,14 @@ export function createDesktopScenario({
     },
 
     async verify(control) {
+      // Core needs its renderer-only cloud session for startup checks. Switch to
+      // the local vault afterwards, including when the runner reseeds on restart.
+      const prepareBrowserProfile = async () => {
+        if (CLOUD_ONLY) return
+        await disconnectDesktopCloud(control)
+        await control.command('clickWhenEnabled', '[data-testid="settings-back-button"]')
+      }
+      await prepareBrowserProfile()
       await ensureExperimentalFeaturesEnabled(control)
       await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
       const fixtureUrl = `${control.url}${FIXTURE_PATH}`
@@ -2137,6 +2138,7 @@ export function createDesktopScenario({
       const restartBrowser = async url => {
         const previousPid = control.applicationProcessId
         await restartDesktopApp()
+        await prepareBrowserProfile()
         assert.notEqual(control.applicationProcessId, previousPid, 'The download host must restart')
         await control.command(
           'clickWhenEnabled',
