@@ -27,6 +27,7 @@ import {
   TaskBoardView,
   WeworkCollaborationPlatform,
 } from '@/features/workspace-tabs/WorkspaceViews'
+import { WorkspaceViewStatus } from '@/features/workspace-tabs/WorkspaceViewStatus'
 import { LOCAL_USER } from '@/api/local/localSession'
 import { projectSpaceRef } from '@/features/todo/projectSpaceSelection'
 import {
@@ -510,12 +511,14 @@ export function DesktopWorkbenchLayoutView({
                 />
               )
             ) : (
-              <div
-                data-testid="cloud-board-loading"
-                className="flex h-full flex-1 items-center justify-center text-sm text-text-muted"
-              >
-                {t('workbench.cloud_board_loading', '正在加载云端看板…')}
-              </div>
+              <WorkspaceViewStatus view="board" active={routeActive && !settingsOpen}>
+                <div
+                  data-testid="cloud-board-loading"
+                  className="flex h-full flex-1 items-center justify-center text-sm text-text-muted"
+                >
+                  {t('workbench.cloud_board_loading', '正在加载云端看板…')}
+                </div>
+              </WorkspaceViewStatus>
             ))}
           {!routeWorkItemsOpen || standInRetention.visited ? (
             <div

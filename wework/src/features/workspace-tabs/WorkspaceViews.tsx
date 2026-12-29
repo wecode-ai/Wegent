@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react'
 import { reportRendererReady } from '@/desktop/rendererStartup'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
+import { WorkspaceViewStatus } from './WorkspaceViewStatus'
 import { WorkspaceStatusDialog } from './WorkspaceStatusDialog'
 import { lazyWorkspaceView, workspaceView } from './lazyWorkspaceView'
 import { workspaceViewModules } from './workspaceViewModules'
@@ -24,14 +25,33 @@ function startupStatus(
   )
 }
 
+function boardStatus(
+  props: { startupActive?: boolean; workspaceActive?: boolean },
+  feedback: ReactElement,
+  failed: boolean
+) {
+  return (
+    <WorkspaceViewStatus view="board" active={props.workspaceActive !== false}>
+      {startupStatus(props, feedback, failed)}
+    </WorkspaceViewStatus>
+  )
+}
+
 export const PersonalStandInWorkspace = workspaceView(workspaceViewModules.assistant, startupStatus)
-export const WeworkCollaborationPlatform = workspaceView(workspaceViewModules.board, startupStatus)
-export const RuntimeInteractionsPage = workspaceView(workspaceViewModules.pending)
+export const WeworkCollaborationPlatform = workspaceView(workspaceViewModules.board, boardStatus)
+export const RuntimeInteractionsPage = workspaceView(
+  workspaceViewModules.pending,
+  (props, feedback) => (
+    <WorkspaceViewStatus view="pending" active={props.active !== false}>
+      {feedback}
+    </WorkspaceViewStatus>
+  )
+)
 
 export const CloudTodoWorkspace = lazyWorkspaceView(
   'project-workspace',
   async () => (await import('@/features/todo/CloudTodoWorkspace')).CloudTodoWorkspace,
-  startupStatus
+  boardStatus
 )
 export const TaskBoardView = lazyWorkspaceView(
   'task-board',
