@@ -1303,10 +1303,11 @@ export async function createDesktopScenario({
       )
       await captureScreenshot(control, 'remote-group-coordinate-05-manager-reply.png', 'body')
 
+      // Later turns reuse the task title. Locate the turn that received the first result.
       const memberTitle = await waitForTestIdByText(
         control,
         CONTENT,
-        'cloud-task-activity-task-title-',
+        `cloud-task-activity-task-title-${memberFinal.reply_to_comment_id}`,
         FIRST_TASK,
         uiTimeoutMs
       )
