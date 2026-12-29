@@ -117,7 +117,7 @@ pub async fn delete_task(
         task_id,
         task.user_id,
         origin,
-        |current, now| mark_task_deleted_payload(current, now),
+        mark_task_deleted_payload,
     );
     // Python schedules device notifications on the event loop while the
     // request worker deletes the task. Keep both futures in this request.
