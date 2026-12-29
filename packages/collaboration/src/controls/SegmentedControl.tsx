@@ -2,7 +2,7 @@ import {
   SegmentedControlItem,
   SegmentedControl as UiSegmentedControl,
 } from '@ui-sdk/react/segmented-control'
-import type { ReactNode } from 'react'
+import type { ReactNode, Ref } from 'react'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { Tooltip } from './Tooltip'
 
@@ -18,6 +18,8 @@ export function SegmentedControl<T extends string>({
   label,
   value,
   options,
+  indicatorRef,
+  loop,
   disabled,
   onChange,
   className,
@@ -25,6 +27,8 @@ export function SegmentedControl<T extends string>({
   label: string
   value: T
   options: readonly SegmentOption<T>[]
+  indicatorRef?: Ref<HTMLSpanElement>
+  loop?: boolean
   disabled?: boolean
   onChange(value: T): void
   className?: string
@@ -49,6 +53,7 @@ export function SegmentedControl<T extends string>({
     <UiSegmentedControl
       aria-label={label}
       value={value}
+      loop={loop}
       disabled={disabled}
       onValueChange={next => {
         if (next !== null) onChange(next)
@@ -61,7 +66,8 @@ export function SegmentedControl<T extends string>({
       {selectedIndex >= 0 && (
         <span aria-hidden className="pointer-events-none absolute inset-[3px] -z-10">
           <span
-            className="block h-full rounded-[9px] bg-background shadow-sm ring-1 ring-black/[0.08] transition-transform duration-300 ease-[cubic-bezier(0.32,0,0.2,1)] motion-reduce:transition-none dark:bg-white/[0.14] dark:ring-white/10"
+            ref={indicatorRef}
+            className="block h-full rounded-[9px] bg-background shadow-sm ring-1 ring-black/[0.08] transition-[transform,translate] duration-300 ease-[cubic-bezier(0.32,0,0.2,1)] motion-reduce:transition-none dark:bg-white/[0.14] dark:ring-white/10"
             style={{
               width: `${100 / options.length}%`,
               transform: `translateX(${selectedIndex * 100}%)`,

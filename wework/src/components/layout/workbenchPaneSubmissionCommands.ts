@@ -1,4 +1,4 @@
-import { resolveRuntimeProvider } from '@/providers'
+import { resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { formatOperationError } from '@/lib/operation-error'
 import { reduceWorkbenchMessages } from '@wegent/chat-core'
 import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
@@ -12,6 +12,7 @@ import {
   enqueueSequenceFollower,
   readSequenceAdmission,
 } from '@/features/workbench/runtimeMessageSequenceAdmission'
+import { hasPendingRuntimeMessageSequence } from '@/features/workbench/runtimeMessageSequenceStore'
 import { hasWaitingSequenceFollowers } from '@/features/workbench/runtimeConversationCache'
 import { getRuntimeConversationQueueController } from '@/features/workbench/runtimeConversationQueueController'
 import { runtimeTaskLifecycleTransitionChanged } from '@/features/workbench/runtimeTaskLifecycle'
@@ -282,7 +283,27 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       paneBusy: paneIsBusy,
     })
 
-    if (goalDraftActive && !standalone) {
+    // Compaction always addresses the bound session, even with a pending Goal or tool switch.
+    const compact = submittedInput === '/compact'
+    const handoff = compact ? undefined : options.handoff
+    if (
+      handoff &&
+      (readSequenceAdmission(draftStore, inputScopeKey) ||
+        (currentRuntimeTask && hasPendingRuntimeMessageSequence(currentRuntimeTask)))
+    ) {
+      setError(i18n.t('workbench.handoff_sequence_pending'))
+      return false
+    }
+    if (!compact && goalDraftActive && !standalone) {
+      const goalRuntime =
+        handoff?.target.runtime ??
+        (currentRuntimeTask
+          ? (sessionOwner.frame.taskLifecycle?.task?.runtime ?? sessionOwner.frame.currentRuntime)
+          : options.runtime)
+      if (goalRuntime && !supportsRuntimeCapability(goalRuntime, 'supportsGoal')) {
+        setError(i18n.t('todo.automation_goal_provider_unavailable'))
+        return false
+      }
       if (!submittedInput) {
         setError(i18n.t('workbench.goal_objective_required'))
         return false
@@ -326,12 +347,12 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           return true
         }
         if (!currentRuntimeTask) return false
-        if (followsSequence) {
+        if (!handoff && followsSequence) {
           setGoalDraftActive(false)
           setQueuedMessages(messages => [...messages, { ...queuedMessage, sequenceFollower: true }])
           return true
         }
-        if (paneIsBusy && options.guideWhenBusy) {
+        if (!handoff && paneIsBusy && options.guideWhenBusy) {
           setQueuedMessages(messages => [...messages, { ...baseMessage, status: 'sending' }])
           const response = await setRuntimeGoal({
             address: currentRuntimeTask,
@@ -356,7 +377,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           return true
         }
 
-        if (paneIsBusy) {
+        if (!handoff && paneIsBusy) {
           syncRuntimeGoal(lifecycleStore, currentRuntimeTask, draftGoal)
           setGoalDraftActive(false)
           setQueuedMessages(messages => [...messages, queuedMessage])
@@ -366,6 +387,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         let sendError: string | null = null
         const result = await sendRuntimeMessage(queuedMessage, {
           initialGoal,
+          handoff,
           onError: nextError => {
             sendError = nextError
           },
@@ -517,7 +539,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       return Boolean(sent)
     }
 
-    if (submittedInput === '/compact') {
+    if (compact) {
       if (!currentRuntimeTask) {
         setError(i18n.t('workbench.compact_context_not_ready'))
         return false
@@ -530,9 +552,8 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         setError('/compact 不能和附件或代码评论一起发送')
         return false
       }
-      if (
-        resolveRuntimeProvider(currentRuntimeTask.runtime).conversationPolicy.compactMode === 'rpc'
-      ) {
+      const { compactMode } = resolveRuntimeProvider(currentRuntimeTask.runtime).conversationPolicy
+      if (compactMode === 'rpc') {
         const compacted = await compactRuntimePaneTask(currentRuntimeTask, {
           onError: setError,
         })
@@ -829,7 +850,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
 
     resetAttachments()
     clearSubmittedInput()
-    if (paneIsBusy || followsSequence) {
+    if (!handoff && (paneIsBusy || followsSequence)) {
       if (paneIsBusy && options.interruptWhenBusy) {
         const sent = await interruptAndSendQueuedMessage(queuedMessage)
         if (!sent) {
@@ -856,6 +877,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       ? lifecycleStore.getTask(currentRuntimeTask)
       : null
     const result = await sendRuntimeMessage(queuedMessage, {
+      handoff,
       onError: nextError => {
         sendError = nextError
       },
@@ -865,7 +887,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
     }
     if (result.accepted) {
       clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
-    } else if (isRuntimeTaskBusyError(sendError)) {
+    } else if (!handoff && isRuntimeTaskBusyError(sendError)) {
       const lifecycleAfterSend = currentRuntimeTask
         ? lifecycleStore.getTask(currentRuntimeTask)
         : null
@@ -881,7 +903,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       restoreAttachments(inputScopeKey, currentAttachments)
       setErrorForScope(inputScopeKey, sendError ?? i18n.t('workbench.project_chat_send_failed'))
     }
-    return result.accepted || isRuntimeTaskBusyError(sendError)
+    return result.accepted || (!handoff && isRuntimeTaskBusyError(sendError))
   }
 
   return { send }

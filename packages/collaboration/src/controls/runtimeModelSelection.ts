@@ -1,4 +1,4 @@
-import { providerModelIdentityOptions, providerModelSelectionName } from "@wegent/chat-core/runtime-model-selection";
+import { modelRunnerRuntime, providerModelIdentityOptions, providerModelSelectionName } from "@wegent/chat-core/runtime-model-selection";
 import type { ModelSelectionConfig } from "@wegent/chat-core/runtime-stream-types";
 import type { RuntimeSendRequest } from "@wegent/chat-core/runtime-task-api-types";
 import {
@@ -142,8 +142,12 @@ export function modelSelectionIdentityOptions(
   selectedOptions?: ModelOptions,
 ): ModelOptions {
   const options: ModelOptions = {};
-  if (model.runtime?.family === "claude_code") {
-    options.runnerModelRuntime = model.runtime.family;
+  const runtime = modelRunnerRuntime(model);
+  if (runtime === "claude_code" || runtime === "codex") {
+    options.runnerModelRuntime = runtime;
+  }
+  if (runtime === "claude_code" && model.runtime?.provider && modelKind(model) !== "model-interface") {
+    options.runnerModelProvider = model.runtime.provider;
   }
   Object.assign(options, providerModelIdentityOptions(model, selectedOptions));
   const antigravityModel = getRawStringConfigValue(model.config, "weworkAntigravityModel");
@@ -235,6 +239,22 @@ export function inferRuntimeName(
   return "claude_code";
 }
 
+/** Reset only the old model's routing identity, leaving mode and permissions intact. */
+export function clearModelRoutingOptions(options: ModelOptions): void {
+  delete options.runnerModelRuntime;
+  delete options.runnerModelProvider;
+  delete options.codexProviderId;
+  delete options.codexProviderName;
+  delete options.codexProviderType;
+  delete options.codex_model_provider;
+  delete options.codex_provider_name;
+  delete options.codex_provider_type;
+  delete options.providerInstanceId;
+  delete options.nativeModelId;
+  delete options[CLOUD_MODEL_NAMESPACE_OPTION];
+  delete options[CLOUD_MODEL_RESOURCE_USER_ID_OPTION];
+}
+
 export function selectedModelExecutionFields(
   selectedModel: UnifiedModel | null,
   selectedModelOptions: ModelOptions,
@@ -250,6 +270,12 @@ export function selectedModelExecutionFields(
     return { modelOptions };
   }
   const identityOptions = modelSelectionIdentityOptions(selectedModel, modelOptions);
+  if (
+    (modelOptions.runnerModelRuntime && modelOptions.runnerModelRuntime !== identityOptions.runnerModelRuntime) ||
+    (identityOptions.runnerModelRuntime === "claude_code" && (modelOptions.codexProviderId || modelOptions.codex_model_provider))
+  ) {
+    clearModelRoutingOptions(modelOptions);
+  }
   const codexProviderId = getRawStringConfigValue(
     selectedModel.config,
     "codexProviderId",

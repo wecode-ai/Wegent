@@ -70,7 +70,7 @@ export function PermissionModeSelector({
   density = 'compact',
   onChange,
 }: PermissionModeSelectorProps) {
-  const supportedModes = restrictedRuntimePermissionModes(model) ?? allowedModes
+  const modelModes = restrictedRuntimePermissionModes(model)
   const onCommandApprovalChange = supportedCommandApprovals.length ? changeApproval : undefined
   const [confirmation, setConfirmation] = useState<'full-access' | 'automatic' | null>(null)
   const triggerContainerRef = useRef<HTMLDivElement>(null)
@@ -120,7 +120,8 @@ export function PermissionModeSelector({
   const protectedMode = (mode: RuntimePermissionMode) =>
     mode !== 'full-access' && protectedModes?.includes(mode)
   const modeAvailable = (mode: RuntimePermissionMode) =>
-    protectedMode(mode) || (supportedModes?.includes(mode) ?? true)
+    protectedMode(mode) ||
+    ((modelModes?.includes(mode) ?? true) && (allowedModes?.includes(mode) ?? true))
   const choose = (mode: RuntimePermissionMode) => {
     if (!modeAvailable(mode)) return
     if (protectedMode(mode)) return onChange(mode, 'manual')

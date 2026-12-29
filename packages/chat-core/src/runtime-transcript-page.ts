@@ -42,6 +42,7 @@ export interface LoadedTranscriptRange {
 }
 export interface RuntimePaneTranscript {
   acceptedClientUserMessageIds?: string[];
+  handoffSegments?: import("./runtime-task-api-types").HandoffSegmentRecord[];
   supersededTurnIds?: string[];
   threadId?: string | null;
   historyUnavailable?: boolean;
@@ -103,6 +104,9 @@ export function projectRuntimePaneTranscript(
       ? {
           acceptedClientUserMessageIds: transcript.acceptedClientUserMessageIds,
         }
+      : {}),
+    ...(Array.isArray(transcript.handoffSegments)
+      ? { handoffSegments: transcript.handoffSegments }
       : {}),
     supersededTurnIds: transcript.supersededTurnIds ?? [],
     threadId: transcript.threadId,

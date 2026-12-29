@@ -58,6 +58,9 @@ export function useDesktopConversationMessageActions(
   const { scopeKey, transcript, retryFailedMessage, clearError, setError } = model.paneSession
   const { getSelectedModel, getSelectedModelOptions, selectedModel, selectedModelOptions } =
     model.paneModelChat
+  // Both ordinary retry actions send a follow-up. Only handoff recovery can
+  // open the unbound segment with the original input and conversation context.
+  const canRetryMessage = !issueExecutionReadOnly && !model.recoverableHandoffSegment
   const runtimeTaskTitle = model.runtimeTaskSummary?.title
   const taskKey = currentRuntimeTask ? runtimeTaskLoadAddressKey(currentRuntimeTask) : null
   const sourceKey = currentRuntimeConversationSource
@@ -148,8 +151,8 @@ export function useDesktopConversationMessageActions(
   return {
     onContinueInNewConversation:
       !issueExecutionReadOnly && currentRuntimeTask ? continueInNewConversation : undefined,
-    onRetryFailedMessage: issueExecutionReadOnly ? undefined : retry,
-    onSwitchModelForFailedMessage: issueExecutionReadOnly ? undefined : switchModel,
+    onRetryFailedMessage: canRetryMessage ? retry : undefined,
+    onSwitchModelForFailedMessage: canRetryMessage ? switchModel : undefined,
     onLoadFileChangesDiff: loadDiff,
     onRevertFileChanges: issueExecutionReadOnly ? undefined : revert,
     onOpenFileChangesReview: openReview,

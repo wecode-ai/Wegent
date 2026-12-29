@@ -459,13 +459,14 @@ describe('native turn content settlement', () => {
       status: 'done',
       createdAt: 1000,
     }
-    let turns = runtimeTranscriptTurnsToConversationTurns([
+    const delivered = runtimeTranscriptTurnsToConversationTurns([
       {
         id: 'queued',
         status: 'done',
         items: [{ id: user.id, type: 'user_message', message: user }],
       },
     ])
+    let turns = delivered
     const connect = () =>
       createRuntimeTaskStreamHandlers(address, {
         getTurns: () => turns,
@@ -480,6 +481,9 @@ describe('native turn content settlement', () => {
     }
     const handlers = connect()
     handlers.onChatStart?.(start)
+    expect(turns[0].status).toBe('streaming')
+    expect(hydrateRuntimeConversationTurns(delivered, turns, [])[0].status).toBe('streaming')
+    turns = hydrateRuntimeConversationTurns(turns, delivered, [])
     expect(turns[0].status).toBe('streaming')
     handlers.onChatChunk?.({ ...identity, itemId: 'reply', content: 'Applied' })
     handlers.onChatDone?.({ ...identity, result: { turnId: 'queued' } })

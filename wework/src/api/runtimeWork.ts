@@ -1,4 +1,8 @@
-import { runtimeRequestParams } from './runtimeRequest'
+import {
+  runtimeRequestParams,
+  runtimeTaskCreateParams,
+  supervisorRequestParams,
+} from './runtimeRequest'
 import type {
   RuntimeMessageSequenceRequest,
   RuntimeMessageSequenceResult,
@@ -31,12 +35,15 @@ import type {
   RuntimeSupervisorResponse,
   RuntimeSupervisorRunNowRequest,
   RuntimeSupervisorSetRequest,
+  RuntimeHandoffRetryRequest,
+  RuntimeHandoffSegmentsResponse,
   RuntimeIMNotificationSettingsResponse,
   RuntimeArchiveProjectConversationsRequest,
   RuntimeArchivedConversationBulkRequest,
   RuntimeArchivedConversationBulkResponse,
   RuntimeArchivedConversationCleanupResponse,
   RuntimeCompactRequest,
+  RuntimeSendRequest,
   RuntimeSendResponse,
   RuntimeTaskAddress,
   RuntimeTaskSummary,
@@ -89,6 +96,11 @@ import type { HttpClient, HttpRequestOptions } from './http'
 import type { KeybindingOverride } from '@/lib/keybindings'
 
 export const REMOTE_TEAM_BACKEND_UNSUPPORTED = 'REMOTE_TEAM_BACKEND_UNSUPPORTED'
+
+export interface HandoffSegmentReadOptions {
+  activeOnly?: boolean
+  segmentSeqs?: readonly number[]
+}
 
 export interface ArchiveReadOptions {
   forceRefresh?: boolean
@@ -149,12 +161,57 @@ export function createProjectRuntimeTaskSnapshotReader(client: HttpClient) {
   }
 }
 
+export async function resolveSupervisorSuggestion(
+  api: Pick<ReturnType<typeof createRuntimeWorkApi>, 'resolveRuntimeSupervisor'>,
+  address: RuntimeTaskAddress,
+  suggestionId: string,
+  status: 'accepted' | 'dismissed'
+): Promise<void> {
+  // Older executors silently ignore a send flag on an ordinary "accepted" resolution.
+  const response = await api.resolveRuntimeSupervisor({
+    address,
+    suggestionId,
+    ...(status === 'accepted'
+      ? {
+          status: 'accept_and_send' as const,
+          clientUserMessageId: `supervisor-accept-${suggestionId}`,
+        }
+      : { status }),
+  })
+  if (response.accepted !== true) {
+    throw Object.assign(new Error(response.error || 'Supervisor resolution failed'), {
+      code: response.code,
+    })
+  }
+  if (status === 'accepted' && response.sendReceipt?.accepted !== true) {
+    throw Object.assign(new Error('Supervisor delivery is unconfirmed'), {
+      code: 'command_recovery_required',
+    })
+  }
+}
+
 export function createRuntimeWorkApi(client: HttpClient) {
+  const conversation = createRuntimeConversationApi(client)
+  const remoteSend =
+    (send: typeof conversation.sendRuntimeMessage) =>
+    (data: RuntimeSendRequest): Promise<RuntimeSendResponse> =>
+      data.handoffTarget
+        ? Promise.resolve({
+            accepted: false,
+            taskId: data.address.taskId,
+            code: 'remote_control_disabled',
+          })
+        : send(data)
   const requireBackendSidebarTarget = (options?: LocalRuntimeSidebarOptions) => {
     if (options?.localSidebarIdentity) throw new Error('local-sidebar-ipc-required')
   }
   return {
-    ...createRuntimeConversationApi(client),
+    ...conversation,
+    createRuntimeTask(data: RuntimeTaskCreateRequest, beforeDispatch?: () => Promise<void>) {
+      return conversation.createRuntimeTask(runtimeTaskCreateParams(data), beforeDispatch)
+    },
+    sendRuntimeMessage: remoteSend(conversation.sendRuntimeMessage),
+    interruptAndSendRuntimeMessage: remoteSend(conversation.interruptAndSendRuntimeMessage),
     prepareRuntimeModel(data: RuntimeModelPrepareRequest): Promise<boolean> {
       void data
       return Promise.resolve(true)
@@ -247,7 +304,7 @@ export function createRuntimeWorkApi(client: HttpClient) {
       verifyTarget?: (deviceId: string) => Promise<void>
     ): Promise<RuntimeSupervisorResponse> {
       if (verifyTarget) throw new Error('Supervisor control requires a local device')
-      return client.post('/runtime-work/supervisor/set', data)
+      return client.post('/runtime-work/supervisor/set', supervisorRequestParams(data))
     },
     clearRuntimeSupervisor(
       data: RuntimeSupervisorClearRequest
@@ -265,6 +322,25 @@ export function createRuntimeWorkApi(client: HttpClient) {
       data: RuntimeSupervisorResolveRequest
     ): Promise<RuntimeSupervisorResponse> {
       return client.post('/runtime-work/supervisor/resolve', data)
+    },
+    listHandoffSegments(
+      address: RuntimeTaskAddress,
+      options?: HandoffSegmentReadOptions
+    ): Promise<RuntimeHandoffSegmentsResponse> {
+      void options
+      return Promise.resolve({
+        success: true,
+        taskId: address.taskId,
+        activeSegmentId: null,
+        segments: [],
+      })
+    },
+    retryHandoffSegment(data: RuntimeHandoffRetryRequest): Promise<RuntimeSendResponse> {
+      return Promise.resolve({
+        accepted: false,
+        taskId: data.address.taskId,
+        code: 'remote_control_disabled',
+      })
     },
     openRuntimeWorkspace(data: RuntimeWorkspaceOpenRequest): Promise<RuntimeWorkspaceOpenResponse> {
       return client.post('/runtime-work/workspaces/open', data)
@@ -438,7 +514,7 @@ export function createRuntimeWorkApi(client: HttpClient) {
     materializeRuntimeTask(
       data: RuntimeTaskCreateRequest
     ): Promise<RuntimeTaskMaterializeResponse> {
-      return client.post('/runtime-work/materialize', data)
+      return client.post('/runtime-work/materialize', runtimeTaskCreateParams(data))
     },
     forkRuntimeTask(data: RuntimeTaskForkRequest): Promise<RuntimeTaskForkResponse> {
       return client.post('/runtime-work/fork', data)

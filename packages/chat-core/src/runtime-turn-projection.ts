@@ -134,6 +134,32 @@ function needsHierarchy(turn: RuntimeConversationTurn) {
   )
 }
 
+// When a retry retires one failed row, reuse its rendered prefix even if
+// an older page arrives before the next render. Hierarchies need recomputing.
+export function retainProjectionForRemoval(
+  before: RuntimeConversationTurn[],
+  after: RuntimeConversationTurn[],
+  removed: number
+) {
+  const view = views.get(before)
+  if (!view || !('messages' in view) || view.hierarchical || after.length < 2) return
+  const row = flatTurnProjections.get(before[removed])
+  if (!row) return
+  let end = view.messages.length
+  for (let i = before.length - 1; i > removed; i--) {
+    const later = flatTurnProjections.get(before[i])
+    if (!later) return
+    end -= later.messages.length
+  }
+  const first = flatTurnProjections.get(before[0])
+  if (!first) return
+  const prefix = historyPrefix(view.messages, end - row.messages.length, first.messages)
+  views.set(after, {
+    messages: appendHistory(prefix, view.messages.slice(end)),
+    hierarchical: false,
+  })
+}
+
 export function retainProjectionForPrepend(
   before: RuntimeConversationTurn[],
   after: RuntimeConversationTurn[],

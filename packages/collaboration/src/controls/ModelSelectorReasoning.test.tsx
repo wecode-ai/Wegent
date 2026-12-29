@@ -207,6 +207,47 @@ describe("Catalog reasoning and independent recommended presets", () => {
     expect(element('model-control-reasoning-track').getAttribute('aria-valuetext')).toBe('Ultra')
   })
 
+  it('keeps persistent mode visible on showModelNameOnly triggers while hiding normal effort labels', () => {
+    act(() =>
+      root.render(
+        <ModelSelector
+          translate={createCollaborationTranslator('zh-CN')}
+          isMobile={false}
+          models={[astra]}
+          selectedModel={astra}
+          selectedModelOptions={{ reasoning: 'high', modelSelection: 'model' }}
+          disabled={false}
+          persistentModeEnabled
+          showModelNameOnly
+          onSelectModel={vi.fn()}
+          onSelectModelOption={vi.fn()}
+          onOpenModelSettings={vi.fn()}
+        />
+      )
+    )
+    expect(element('model-selector-button').textContent).toBe('gpt-6.3-astra')
+    expect(element('model-selector-button').textContent).not.toContain('高')
+
+    act(() =>
+      root.render(
+        <ModelSelector
+          translate={createCollaborationTranslator('zh-CN')}
+          isMobile={false}
+          models={[astra]}
+          selectedModel={astra}
+          selectedModelOptions={{ reasoning: 'persistent', modelSelection: 'model' }}
+          disabled={false}
+          persistentModeEnabled
+          showModelNameOnly
+          onSelectModel={vi.fn()}
+          onSelectModelOption={vi.fn()}
+          onOpenModelSettings={vi.fn()}
+        />
+      )
+    )
+    expect(element('model-selector-button').textContent).toBe('gpt-6.3-astra 持续')
+  })
+
   it.each(['high', 'ultra'])(
     'pulls directly from %s and commits only after holding and releasing',
     reasoning => {

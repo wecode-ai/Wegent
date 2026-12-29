@@ -17,6 +17,7 @@ import {
   getConversationScrollSnapshot,
   getConversationVirtualMeasurements,
   getRuntimeConversationCacheStats,
+  getRuntimeConversationMessageStructureRevision,
   getRuntimeConversationMetadata,
   getRuntimeConversationMessages,
   getRuntimeConversationMessagesForLogicalAddress,
@@ -2258,5 +2259,47 @@ describe('runtimeConversationCache', () => {
     expect(getConversationScrollSnapshot('device-1:task-1')).toBeUndefined()
     expect(getConversationVirtualMeasurements('device-1:task-1')).toBeUndefined()
     expect(takeInterruptedRuntimeConversationGuidance(address, 'client-guidance-1')).toBe(false)
+  })
+
+  test('message structure revision stays constant on streaming deltas and bumps on structural changes', () => {
+    applyRuntimeConversationAction(address, {
+      type: 'user_added',
+      message: {
+        id: 'u-1',
+        role: 'user',
+        content: 'hello',
+        status: 'done',
+        createdAt: '2026-07-27T00:00:00.000Z',
+      },
+    })
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_started',
+      taskId: address.taskId,
+      subtaskId: 'turn-1',
+    })
+    const revAfterStart = getRuntimeConversationMessageStructureRevision(address)
+    expect(revAfterStart).toBeGreaterThan(0)
+
+    for (let i = 0; i < 20; i += 1) {
+      applyRuntimeConversationAction(address, {
+        type: 'assistant_chunk',
+        taskId: address.taskId,
+        subtaskId: 'turn-1',
+        itemId: 'item-1',
+        content: `delta-${i} `,
+      })
+    }
+    const streamed = getRuntimeConversationMessages(address).find(m => m.role === 'assistant')
+    expect(streamed?.content).toContain('delta-0')
+    expect(streamed?.content).toContain('delta-19')
+    expect(getRuntimeConversationMessageStructureRevision(address)).toBe(revAfterStart)
+
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_done',
+      taskId: address.taskId,
+      subtaskId: 'turn-1',
+      content: 'final reply',
+    })
+    expect(getRuntimeConversationMessageStructureRevision(address)).toBeGreaterThan(revAfterStart)
   })
 })

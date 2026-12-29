@@ -12,7 +12,9 @@ import {
   cacheRuntimeConversationQueuedMessages,
   clearRuntimeConversationCacheForTests,
   completeRuntimeConversationHydration,
+  evictRuntimeConversation,
   getConversationScrollSnapshot,
+  getRuntimeConversationHandoffSegments,
   getRuntimeConversationCacheStats,
   getRuntimeConversationMessages,
   getRuntimeConversationMetadata,
@@ -21,9 +23,11 @@ import {
   replaceRuntimeConversationSnapshot,
   runtimeConversationKey,
   setRuntimeConversationGoal,
+  setRuntimeConversationHandoffSegments,
   subscribeRuntimeConversation,
   syncRuntimeConversationDeviceAliases,
 } from './runtimeConversationCache'
+import { synchronizeRuntimeConversation } from './runtimeConversationSynchronization'
 
 const canonical = { deviceId: 'electron-local', taskId: 'task-1' }
 const alias = { ...canonical, deviceId: 'app-record-65' }
@@ -69,6 +73,215 @@ describe('runtime conversation identity synchronization', () => {
     syncRuntimeConversationDeviceAliases([device])
     applyRuntimeConversationAction(current, { type: 'assistant_started', subtaskId: 'next' })
     expect(getRuntimeConversationTurns(canonical).map(turn => turn.id)).toEqual(['next'])
+  })
+
+  it('retains only the latest handoff attempt when device aliases converge', () => {
+    const failed = {
+      taskId: canonical.taskId,
+      segmentSeq: 1,
+      segmentId: 'segment',
+      runtime: 'claude_code' as const,
+      modelLabel: 'Example',
+      handoffReason: 'provider_switch',
+      startedAt: 1,
+      firstTurnId: 'turn-1',
+      executionState: 'failed' as const,
+    }
+    setRuntimeConversationHandoffSegments(alias, [failed])
+    replaceRuntimeConversationSnapshot(alias, turns('Failed', 'done'))
+    setRuntimeConversationHandoffSegments(canonical, [
+      {
+        ...failed,
+        firstTurnId: 'turn-2',
+        handoffMeta: { retryAttempt: 1 },
+        executionState: 'completed',
+      },
+    ])
+    replaceRuntimeConversationSnapshot(canonical, [{ ...turns('Retry', 'done')[0], id: 'turn-2' }])
+    syncRuntimeConversationDeviceAliases([device])
+    expect(getRuntimeConversationMessages(canonical).map(message => message.content)).toEqual([
+      'Retry',
+    ])
+  })
+
+  it.each([alias, canonical])('retains late retry markers from either device alias %o', source => {
+    const segment = {
+      taskId: canonical.taskId,
+      segmentSeq: 1,
+      segmentId: 'segment',
+      runtime: 'claude_code' as const,
+      modelLabel: 'Example',
+      handoffReason: 'provider_switch',
+      startedAt: 1,
+      executionState: 'failed' as const,
+      sourceClientMessageId: 'original',
+    }
+    const attempt = (n: number) => ({
+      ...segment,
+      firstTurnId: 'turn-' + n,
+      handoffMeta: { retryAttempt: n, retryClientMessageId: 'retry-' + n },
+    })
+    setRuntimeConversationHandoffSegments(source, [
+      { ...segment, firstTurnId: 'turn-0' },
+      attempt(1),
+      attempt(2),
+    ])
+    setRuntimeConversationHandoffSegments(source === alias ? canonical : alias, [attempt(2)])
+    syncRuntimeConversationDeviceAliases([device])
+    const index = getRuntimeConversationMetadata(canonical).handoffSegments
+    for (const id of ['original', 'retry-1']) {
+      expect(
+        index.reconcileNavigation([
+          { id, turnIndex: 2, messageIndex: 4, promptPreview: 'Review' },
+        ])[0].turnId
+      ).toBe('turn-2')
+    }
+  })
+
+  it('keeps the edited Claude divider and session when earlier attempts and revisions arrive late', async () => {
+    const claude = { ...canonical, runtime: 'claude_code' as const }
+    const response = (content: string) => ({
+      runtime: claude.runtime,
+      workspacePath: '/workspace',
+      messages: [],
+      running: true,
+      turns: [{ ...turns(content)[0], id: 'turn', position: 10 }],
+    })
+    const base = {
+      taskId: canonical.taskId,
+      modelLabel: 'Example',
+      executionState: 'completed' as const,
+      handoffReason: 'provider_switch',
+      startedAt: 1,
+    }
+    const prior = {
+      ...base,
+      runtime: 'codex' as const,
+      segmentId: 'start',
+      segmentSeq: 0,
+      endedAt: 1,
+    }
+    const original = {
+      ...base,
+      segmentSeq: 1,
+      segmentId: 'handoff',
+      runtime: claude.runtime,
+      sourceClientMessageId: 'initial',
+      nativeSessionId: 'retry-session',
+      firstTurnId: 'turn',
+      handoffMeta: { retryAttempt: 1, retryClientMessageId: 'retry' },
+    }
+    const edit = (generation: number) => ({
+      ...original,
+      nativeSessionId: 'session-' + generation,
+      firstTurnId: 'edit:client-' + generation,
+      handoffMeta: {
+        ...original.handoffMeta,
+        shellRevisionGeneration: generation,
+        shellRevisionClientMessageId: 'client-' + generation,
+      },
+    })
+    const index = () => getRuntimeConversationHandoffSegments(claude)
+    setRuntimeConversationHandoffSegments(claude, [prior, { ...original, nativeSessionId: null }])
+    await synchronizeRuntimeConversation(async request => {
+      expect(request.knownCompletedHandoffSegmentId).toBeUndefined()
+      return {
+        ...response('Initial'),
+        threadId: original.nativeSessionId,
+        handoffSegments: [original],
+      }
+    }, claude)
+    const page = [
+      {
+        id: 'retry',
+        turnIndex: 1,
+        messageIndex: 2,
+        promptPreview: 'Previous',
+        responsePreview: 'Old',
+      },
+    ]
+    let previous = original
+    for (const generation of [1, 2]) {
+      const current = edit(generation)
+      await synchronizeRuntimeConversation(
+        async request => {
+          expect(request.knownCompletedHandoffSegmentId).toBe(original.segmentId)
+          expect(request.knownCompletedHandoffSessionId).toBe(previous.nativeSessionId)
+          return {
+            ...response('Updated'),
+            threadId: current.nativeSessionId,
+            turns: [{ ...response('Updated').turns[0], id: current.firstTurnId }],
+            supersededTurnIds: [previous.firstTurnId],
+            handoffSegments: [current],
+          }
+        },
+        claude,
+        { refresh: true, refreshAfterTurnId: current.firstTurnId }
+      )
+      const committed = index()
+      setRuntimeConversationHandoffSegments(claude, [
+        previous,
+        original,
+        current,
+        { ...current, nativeSessionId: 'different-session', firstTurnId: 'unrelated' },
+        { ...edit(generation + 1), runtime: prior.runtime },
+        { ...edit(generation + 1), sourceClientMessageId: 'different-launch' },
+      ])
+      expect(index()).toBe(committed)
+      expect(index().active).toEqual(current)
+      expect(index().byTurn.has(previous.firstTurnId)).toBe(false)
+      expect(index().byTurn.get(current.firstTurnId)?.[0].segment).toEqual(current)
+      expect([...index().byMessage.keys()]).toEqual(['client-' + generation])
+      expect(index().reconcileNavigation(page)[0]).toMatchObject({
+        turnId: current.firstTurnId,
+        userMessageId: 'client-' + generation,
+      })
+      applyRuntimeConversationAction(claude, {
+        type: 'assistant_started',
+        subtaskId: previous.firstTurnId,
+      })
+      expect(getRuntimeConversationTurns(claude).map(turn => turn.id)).toEqual([
+        current.firstTurnId,
+      ])
+      previous = current
+    }
+    const latest = {
+      ...edit(2),
+      nativeSessionId: 'session-3',
+      handoffMeta: {
+        ...edit(2).handoffMeta,
+        shellRevisionGeneration: 3,
+      },
+    }
+    const next = {
+      ...base,
+      runtime: prior.runtime,
+      segmentSeq: 2,
+      segmentId: 'next',
+      firstTurnId: 'next-turn',
+    }
+    // A reconnect may deliver the new turn before the previous edit and switch.
+    const codex = { ...canonical, runtime: next.runtime }
+    setRuntimeConversationHandoffSegments(codex, [next])
+    const beforeRefresh = index()
+    expect(beforeRefresh.currentBySequence(1)).toBeUndefined()
+    const snapshot = { ...response('Switched'), runtime: next.runtime, threadId: 'new-thread' }
+    await synchronizeRuntimeConversation(async request => {
+      expect(request.knownCompletedHandoffSegmentId).toBeUndefined()
+      return { ...snapshot, handoffSegments: [{ ...latest, endedAt: 5 }, next] }
+    }, codex)
+    setRuntimeConversationHandoffSegments(codex, [latest, edit(2), { ...latest, endedAt: 5 }])
+    await synchronizeRuntimeConversation(async request => {
+      expect(request.knownCompletedHandoffSegmentId).toBe(next.segmentId)
+      return snapshot
+    }, codex)
+    expect(beforeRefresh.currentBySequence(1)).toBeUndefined()
+    expect(index().byTurn.get('next-turn')?.[0].previousSessionId).toBe('session-3')
+    expect(index().at(1)?.endedAt).toBe(5)
+    evictRuntimeConversation(claude)
+    setRuntimeConversationHandoffSegments(claude, [latest])
+    expect([...index().byMessage.keys()]).toEqual(['client-2'])
+    expect(index().byTurn.get('edit:client-2')?.[0].segment).toEqual(latest)
   })
 
   it('does not merge old native thread positions when device aliases converge', () => {

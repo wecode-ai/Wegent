@@ -63,6 +63,8 @@ export interface QueuedWorkbenchMessage {
 }
 
 export interface RuntimePaneQueuedMessage extends QueuedWorkbenchMessage {
+  /** Display only. The executor owns the original retry prompt and attachments. */
+  handoffRetry?: { segmentId: string; firstTurnId: string }
   sequenceFollower?: boolean
   interactionId?: string
   attachments?: Attachment[]

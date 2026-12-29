@@ -25,6 +25,7 @@ import {
 import { logRuntimeQueueStage } from './runtimeQueueDiagnostics'
 import {
   createRuntimeQueuedUserMessage,
+  isPendingHandoffRetry,
   retainRuntimeQueuedMessage,
   sendRuntimeQueuedMessage,
   type RuntimeQueuedMessageSenderDependencies,
@@ -397,6 +398,12 @@ class RuntimeConversationQueueController {
     const messages = this.messages()
     let remaining: RuntimePaneQueuedMessage[] | undefined
     for (const [index, message] of messages.entries()) {
+      // Never write a retry label to history or resubmit it as a failed prompt.
+      if (message.handoffRetry) {
+        if (isPendingHandoffRetry(this.address, message, lifecycle)) remaining?.push(message)
+        else remaining ??= messages.slice(0, index)
+        continue
+      }
       const awaiting =
         message.status === 'sending' &&
         message.deliveryMode === 'message' &&

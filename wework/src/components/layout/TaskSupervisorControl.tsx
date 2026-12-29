@@ -1,21 +1,25 @@
-import { listRuntimeProviders } from '@/providers'
+import { runtimeModelSelectionIndex } from '@/features/workbench/runtimeContextUsage'
 import { formatOperationError } from '@/lib/operation-error'
 import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
-import { getDefaultModelOptions } from '@/lib/model-ui'
+import { getDefaultModelOptions, modelSelectionKey } from '@/lib/model-ui'
 import {
   isSelectableSupervisorModel,
+  supervisorModelKey,
   supervisorModelSelection,
-  modelSelectionKey,
+  supervisorModelSupportsDeepMode,
 } from '@/lib/supervisor-model-selection'
 import { cn } from '@/lib/utils'
 import type {
   ModelOptions,
   ModelSelectionConfig,
   RuntimeSupervisorMode,
+  RuntimeSupervisorReviewMode,
+  RuntimeSupervisorReviewTargets,
   RuntimeSupervisorState,
   RuntimeSupervisorSuggestion,
+  RuntimeSupervisorTriggerMode,
   UnifiedModel,
 } from '@/types/api'
 import { useClock } from '@wegent/collaboration/clock'
@@ -27,10 +31,21 @@ import {
   SelectTrigger,
 } from '@wegent/collaboration/controls/SelectParts'
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
+import { clearModelRoutingOptions } from '@wegent/collaboration/controls/runtimeModelSelection'
+import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { AlertCircle, Check, Loader2, MessageSquareText, Play, ShieldCheck, X } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import {
+  AlertCircle,
+  Check,
+  Loader2,
+  MessageSquareText,
+  PencilLine,
+  Play,
+  ShieldCheck,
+  X,
+} from 'lucide-react'
+import { memo, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Tooltip } from '@/components/ui/tooltip'
 
@@ -39,7 +54,21 @@ export interface TaskSupervisorConfig {
   instructions: string
   modelSelection: ModelSelectionConfig | null
   intervalSeconds: number
+  reviewMode?: RuntimeSupervisorReviewMode
+  triggerMode?: RuntimeSupervisorTriggerMode
+  reviewTargets?: RuntimeSupervisorReviewTargets | null
+  maxAutoCorrectionsPerUserTurn?: number
+  dataEgressAcknowledged?: boolean
 }
+
+type TaskSupervisorExtraConfig = Pick<
+  TaskSupervisorConfig,
+  | 'reviewMode'
+  | 'triggerMode'
+  | 'reviewTargets'
+  | 'maxAutoCorrectionsPerUserTurn'
+  | 'dataEgressAcknowledged'
+>
 
 interface TaskSupervisorControlProps {
   open: boolean
@@ -54,7 +83,8 @@ interface TaskSupervisorControlProps {
     mode: RuntimeSupervisorMode,
     instructions: string,
     modelSelection: ModelSelectionConfig | null,
-    intervalSeconds: number
+    intervalSeconds: number,
+    extra?: TaskSupervisorExtraConfig
   ) => Promise<RuntimeSupervisorState | null>
   onClear: () => Promise<void>
   onRunNow?: () => Promise<RuntimeSupervisorState | null>
@@ -76,10 +106,20 @@ export function TaskSupervisorControl({
   className,
 }: TaskSupervisorControlProps) {
   if (!open) return null
+  const selection =
+    supervisor?.modelSelection ?? initialConfig?.modelSelection ?? defaultModelSelection
 
   return (
     <TaskSupervisorDialogContent
-      key={`${supervisor?.mode ?? initialConfig?.mode ?? 'disabled'}:${supervisor?.modelSelection?.modelName ?? initialConfig?.modelSelection?.modelName ?? defaultModelSelection?.modelName ?? ''}:${supervisor?.intervalSeconds ?? initialConfig?.intervalSeconds ?? defaultIntervalSeconds}`}
+      key={JSON.stringify([
+        supervisor?.mode ?? initialConfig?.mode,
+        selection?.modelType,
+        selection?.modelName,
+        selection?.options?.runnerModelRuntime,
+        selection?.options?.runnerModelProvider,
+        selection?.options?.codexProviderId,
+        supervisor?.intervalSeconds ?? initialConfig?.intervalSeconds ?? defaultIntervalSeconds,
+      ])}
       supervisor={supervisor}
       initialConfig={initialConfig}
       defaultModelSelection={defaultModelSelection}
@@ -118,24 +158,35 @@ export function TaskSupervisorStatusButton({
   )
   const latestCheckFoundNoCorrection =
     Boolean(supervisor.lastEvaluatedAt) && latestSuggestionAt < (supervisor.lastEvaluatedAt ?? 0)
-  const statusLabel =
-    supervisor.status === 'checking'
+  const needsApproval = supervisor.status === 'disabled'
+  const statusLabel = needsApproval
+    ? t('workbench.supervisor_approval_required')
+    : supervisor.status === 'checking'
       ? t('workbench.supervisor_checking')
       : supervisor.status === 'error'
         ? t('workbench.supervisor_error')
         : latestCheckFoundNoCorrection
           ? t('workbench.supervisor_aligned')
           : t('workbench.supervisor_active')
-  const nextCheckAt = supervisor.lastEvaluatedAt
-    ? supervisor.lastEvaluatedAt + (supervisor.intervalSeconds ?? 30) * 1_000
-    : null
+  const triggerMode = supervisor.triggerMode ?? 'interval'
+  const isIntervalTrigger = triggerMode === 'interval'
+  const nextCheckAt =
+    !needsApproval && isIntervalTrigger && supervisor.lastEvaluatedAt
+      ? supervisor.lastEvaluatedAt + (supervisor.intervalSeconds ?? 60) * 1_000
+      : null
   const now = useClock(Boolean(nextCheckAt), { until: nextCheckAt ?? undefined })
 
-  const nextCheckLabel = nextCheckAt
-    ? t('workbench.supervisor_next_check', {
-        time: formatCountdown(Math.max(0, nextCheckAt - now)),
-      })
-    : t('workbench.supervisor_waiting_first_check')
+  const nextCheckLabel = needsApproval
+    ? statusLabel
+    : isIntervalTrigger
+      ? nextCheckAt
+        ? t('workbench.supervisor_next_check', {
+            time: formatCountdown(Math.max(0, nextCheckAt - now)),
+          })
+        : t('workbench.supervisor_waiting_first_check')
+      : triggerMode === 'manual'
+        ? t('workbench.supervisor_trigger_manual')
+        : t('workbench.supervisor_trigger_on_turn_complete')
 
   const runNow = async () => {
     if (!onRunNow) return
@@ -169,7 +220,7 @@ export function TaskSupervisorStatusButton({
               aria-label={statusLabel}
               className="flex h-[18px] w-[18px] shrink-0 items-center justify-center text-text-secondary"
             >
-              {supervisor.status === 'error' ? (
+              {needsApproval || supervisor.status === 'error' ? (
                 <AlertCircle className="h-[18px] w-[18px] text-warning wework:text-amber-600" />
               ) : supervisor.status === 'checking' ? (
                 <Loader2 className="h-[18px] w-[18px] animate-spin" />
@@ -193,7 +244,7 @@ export function TaskSupervisorStatusButton({
             </span>
           )}
         </ControlButton>
-        {onRunNow && (
+        {onRunNow && !needsApproval && (
           <ControlButton
             variant="unstyled"
             type="button"
@@ -236,7 +287,7 @@ function TaskSupervisorDialogContent({
     supervisor?.modelSelection ?? initialConfig?.modelSelection ?? defaultModelSelection
   const { selectableModels, configuredModel, modelsByKey } = useMemo(() => {
     const selectableModels = models.filter(isSelectableSupervisorModel)
-    const configured = models.find(model => modelMatchesSelection(model, configuredModelSelection))
+    const configured = runtimeModelSelectionIndex(models).find(configuredModelSelection)
     const configuredModel = configured
       ? isSelectableSupervisorModel(configured)
         ? configured
@@ -262,21 +313,49 @@ function TaskSupervisorDialogContent({
   const [selectedModelOptions, setSelectedModelOptions] = useState<ModelOptions>(
     configuredModelSelection?.options ?? getDefaultModelOptions(selectedModel)
   )
-  const modelKey = modelSelectionKey(selectedModel ?? undefined)
-  const [intervalSeconds, setIntervalSeconds] = useState(
-    supervisor?.intervalSeconds ?? initialConfig?.intervalSeconds ?? defaultIntervalSeconds
+  const modelKey = supervisorModelKey(selectedModel)
+  const supportsDeepMode = supervisorModelSupportsDeepMode(selectedModel)
+  const [triggerMode, setTriggerMode] = useState<RuntimeSupervisorTriggerMode>(
+    supervisor?.triggerMode ?? initialConfig?.triggerMode ?? 'interval'
   )
+  const [reviewMode, setReviewMode] = useState<RuntimeSupervisorReviewMode>(
+    supervisor?.reviewMode ?? initialConfig?.reviewMode ?? 'fast'
+  )
+  const [intervalSeconds, setIntervalSeconds] = useState(() => {
+    const initial =
+      supervisor?.intervalSeconds ?? initialConfig?.intervalSeconds ?? defaultIntervalSeconds
+    const initialTrigger = supervisor?.triggerMode ?? initialConfig?.triggerMode ?? 'interval'
+    return initialTrigger === 'interval' && initial < 60 ? 60 : initial
+  })
+  const [maxAutoCorrections, setMaxAutoCorrections] = useState<number>(
+    supervisor?.maxAutoCorrectionsPerUserTurn ?? initialConfig?.maxAutoCorrectionsPerUserTurn ?? 3
+  )
+  const configuredTargets = (supervisor ?? initialConfig)?.reviewTargets
+  const includeUntracked = configuredTargets?.includeUntracked
+  const [targetPathsText, setTargetPathsText] = useState<string>(
+    () => configuredTargets?.filePaths?.join('\n') ?? ''
+  )
+  const [targetCommitRange, setTargetCommitRange] = useState<string>(
+    configuredTargets?.commitRange ?? ''
+  )
+  const effectiveReviewMode: RuntimeSupervisorReviewMode =
+    triggerMode === 'interval' || !supportsDeepMode ? 'fast' : reviewMode
+  const effectiveIntervalSeconds =
+    triggerMode === 'interval' && intervalSeconds < 60 ? 60 : intervalSeconds
   const [saving, setSaving] = useState(false)
   const [runningNow, setRunningNow] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const lastCheckedAt = supervisor?.lastEvaluatedAt
     ? formatCheckTime(supervisor.lastEvaluatedAt)
     : null
-  const nextCheckAt = supervisor?.lastEvaluatedAt
-    ? formatCheckTime(
-        supervisor.lastEvaluatedAt + (supervisor.intervalSeconds ?? intervalSeconds) * 1_000
-      )
-    : null
+  const needsApproval = supervisor?.status === 'disabled'
+  const nextCheckAt =
+    !needsApproval && supervisor?.lastEvaluatedAt && triggerMode === 'interval'
+      ? formatCheckTime(
+          supervisor.lastEvaluatedAt +
+            (supervisor.intervalSeconds ?? effectiveIntervalSeconds) * 1_000
+        )
+      : null
 
   const save = async () => {
     if (!selectedModel) return
@@ -284,7 +363,26 @@ function TaskSupervisorDialogContent({
     setError(null)
     try {
       const modelSelection = supervisorModelSelection(selectedModel, selectedModelOptions)
-      await onSet(mode, instructions, modelSelection, intervalSeconds)
+      const parsedPaths = targetPathsText
+        .split('\n')
+        .map(item => item.trim())
+        .filter(Boolean)
+      const trimmedRange = targetCommitRange.trim()
+      const reviewTargets: RuntimeSupervisorReviewTargets | null =
+        parsedPaths.length > 0 || trimmedRange || includeUntracked
+          ? {
+              ...(parsedPaths.length > 0 ? { filePaths: parsedPaths } : {}),
+              ...(trimmedRange ? { commitRange: trimmedRange } : {}),
+              ...(includeUntracked !== undefined ? { includeUntracked } : {}),
+            }
+          : null
+      await onSet(mode, instructions, modelSelection, effectiveIntervalSeconds, {
+        reviewMode: effectiveReviewMode,
+        triggerMode,
+        reviewTargets,
+        maxAutoCorrectionsPerUserTurn: Math.min(10, Math.max(1, Math.round(maxAutoCorrections))),
+        dataEgressAcknowledged: true,
+      })
       onOpenChange(false)
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : String(saveError))
@@ -375,11 +473,13 @@ function TaskSupervisorDialogContent({
           >
             <div className="min-w-0">
               <p>
-                {supervisor.status === 'checking'
-                  ? t('workbench.supervisor_checking_detail')
-                  : lastCheckedAt
-                    ? t('workbench.supervisor_last_checked', { time: lastCheckedAt })
-                    : t('workbench.supervisor_waiting_first_check')}
+                {needsApproval
+                  ? t('workbench.supervisor_approval_detail')
+                  : supervisor.status === 'checking'
+                    ? t('workbench.supervisor_checking_detail')
+                    : lastCheckedAt
+                      ? t('workbench.supervisor_last_checked', { time: lastCheckedAt })
+                      : t('workbench.supervisor_waiting_first_check')}
               </p>
               {supervisor.status !== 'checking' && nextCheckAt && (
                 <p data-testid="task-supervisor-next-check" className="text-text-muted">
@@ -387,7 +487,7 @@ function TaskSupervisorDialogContent({
                 </p>
               )}
             </div>
-            {onRunNow && (
+            {onRunNow && !needsApproval && (
               <Button
                 type="button"
                 variant="ghost"
@@ -449,7 +549,14 @@ function TaskSupervisorDialogContent({
                   }}
                   onSelectModelAndOptions={(model, options) => {
                     setSelectedModelKey(modelSelectionKey(model))
-                    setSelectedModelOptions(options)
+                    const nextOptions = { ...options }
+                    if (
+                      !selectedModel ||
+                      modelSelectionKey(model) !== modelSelectionKey(selectedModel)
+                    ) {
+                      clearModelRoutingOptions(nextOptions)
+                    }
+                    setSelectedModelOptions(nextOptions)
                   }}
                   onSelectModelOption={(optionId, value) =>
                     setSelectedModelOptions(current => ({ ...current, [optionId]: value }))
@@ -466,9 +573,46 @@ function TaskSupervisorDialogContent({
               )}
             </label>
             <label className="block text-xs font-medium text-text-secondary">
+              {t('workbench.supervisor_trigger_mode')}
+              <SelectRoot
+                value={triggerMode}
+                onValueChange={selectedValue => {
+                  if (
+                    selectedValue === 'on_turn_complete' ||
+                    selectedValue === 'interval' ||
+                    selectedValue === 'manual'
+                  ) {
+                    setTriggerMode(selectedValue)
+                    if (selectedValue === 'interval') {
+                      setReviewMode('fast')
+                      setIntervalSeconds(prev => (prev < 60 ? 60 : prev))
+                    }
+                  }
+                }}
+              >
+                <SelectTrigger
+                  density="compact"
+                  data-testid="task-supervisor-trigger-mode"
+                  className="mt-1 w-full"
+                />
+                <SelectContent>
+                  <SelectItem value="on_turn_complete">
+                    {t('workbench.supervisor_trigger_on_turn_complete')}
+                  </SelectItem>
+                  <SelectItem value="interval">
+                    {t('workbench.supervisor_trigger_interval')}
+                  </SelectItem>
+                  <SelectItem value="manual">{t('workbench.supervisor_trigger_manual')}</SelectItem>
+                </SelectContent>
+              </SelectRoot>
+            </label>
+          </div>
+
+          {triggerMode === 'interval' && (
+            <label className="mt-3 block text-xs font-medium text-text-secondary">
               {t('workbench.supervisor_frequency')}
               <SelectRoot
-                value={normalizeSelectValue(intervalSeconds)}
+                value={normalizeSelectValue(effectiveIntervalSeconds)}
                 onValueChange={selectedValue => {
                   if (selectedValue !== null) return setIntervalSeconds(Number(selectedValue))
                 }}
@@ -479,13 +623,105 @@ function TaskSupervisorDialogContent({
                   className="mt-1 w-full"
                 />
                 <SelectContent>
-                  {[10, 30, 60, 300].map(seconds => (
+                  {[60, 300].map(seconds => (
                     <SelectItem key={seconds} value={String(seconds)}>
                       {t(`workbench.supervisor_frequency_${seconds}`)}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </SelectRoot>
+            </label>
+          )}
+
+          <div className="mt-3">
+            <label className="block text-xs font-medium text-text-secondary">
+              {t('workbench.supervisor_review_mode')}
+            </label>
+            <div className="mt-1 grid grid-cols-2 gap-1">
+              {(['fast', 'deep'] as const).map(option => {
+                const disabled = option === 'deep' && !supportsDeepMode
+                return (
+                  <ControlButton
+                    variant="unstyled"
+                    key={option}
+                    type="button"
+                    disabled={disabled}
+                    data-testid={`task-supervisor-review-mode-${option}`}
+                    className={cn(
+                      'rounded-md border px-2 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-45',
+                      effectiveReviewMode === option
+                        ? 'border-text-primary bg-text-primary text-background'
+                        : 'border-border bg-background text-text-secondary hover:bg-surface'
+                    )}
+                    onClick={() => {
+                      setReviewMode(option)
+                      if (option === 'deep' && triggerMode === 'interval') {
+                        setTriggerMode('on_turn_complete')
+                      }
+                    }}
+                  >
+                    {t(`workbench.supervisor_review_mode_${option}`)}
+                  </ControlButton>
+                )
+              })}
+            </div>
+            <p className="mt-1 text-xs leading-4 text-text-muted">
+              {effectiveReviewMode === 'deep'
+                ? t('workbench.supervisor_review_mode_deep_hint')
+                : !supportsDeepMode
+                  ? t('workbench.supervisor_review_mode_deep_requires_cli')
+                  : t('workbench.supervisor_review_mode_fast_hint')}
+            </p>
+          </div>
+
+          {mode === 'auto' && (
+            <label className="mt-3 block text-xs font-medium text-text-secondary">
+              {t('workbench.supervisor_max_auto_corrections')}
+              <SelectRoot
+                value={String(maxAutoCorrections)}
+                onValueChange={selectedValue => {
+                  if (selectedValue !== null) setMaxAutoCorrections(Number(selectedValue))
+                }}
+              >
+                <SelectTrigger
+                  density="compact"
+                  data-testid="task-supervisor-max-auto-corrections"
+                  className="mt-1 w-full"
+                />
+                <SelectContent>
+                  {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(cap => (
+                    <SelectItem key={cap} value={String(cap)}>
+                      {t('workbench.supervisor_max_auto_corrections_option', { count: cap })}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </SelectRoot>
+            </label>
+          )}
+
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <label className="block text-xs font-medium text-text-secondary">
+              {t('workbench.supervisor_focus_paths')}
+              <ControlTextarea
+                rows={2}
+                data-testid="task-supervisor-focus-paths"
+                value={targetPathsText}
+                onChange={event => setTargetPathsText(event.target.value)}
+                placeholder={t('workbench.supervisor_focus_paths_placeholder')}
+                className="mt-1 min-h-11 resize-y rounded-md px-2 py-1.5 text-xs md:min-h-11"
+              />
+            </label>
+            <label className="block text-xs font-medium text-text-secondary">
+              {t('workbench.supervisor_commit_range')}
+              <ControlInput
+                type="text"
+                density="compact"
+                data-testid="task-supervisor-commit-range"
+                value={targetCommitRange}
+                onChange={event => setTargetCommitRange(event.target.value)}
+                placeholder="HEAD~1..HEAD"
+                className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs text-text-primary outline-none placeholder:text-text-muted keyboard:focus:border-primary"
+              />
             </label>
           </div>
 
@@ -504,7 +740,16 @@ function TaskSupervisorDialogContent({
             className="mt-1 min-h-24 w-full resize-y rounded-md border border-border bg-background px-2.5 py-2 text-sm text-text-primary outline-none placeholder:text-text-muted keyboard:focus:border-primary"
           />
 
-          {supervisor?.lastError && (
+          <p
+            data-testid="task-supervisor-egress-notice"
+            className="mt-2 rounded-md bg-surface px-2.5 py-1.5 text-xs leading-4 text-text-muted"
+          >
+            {includeUntracked
+              ? t('workbench.supervisor_egress_notice_untracked')
+              : t('workbench.supervisor_egress_notice')}
+          </p>
+
+          {supervisor?.lastError && !needsApproval && (
             <p className="mt-2 text-xs text-warning wework:text-amber-700">
               {supervisor.lastError}
             </p>
@@ -543,25 +788,6 @@ function TaskSupervisorDialogContent({
     </div>,
     document.body
   )
-}
-
-function modelMatchesSelection(
-  model: UnifiedModel,
-  selection: ModelSelectionConfig | null | undefined
-): boolean {
-  if (!selection || model.name !== selection.modelName) return false
-  if (selection.modelType && model.type !== selection.modelType) return false
-  let selectionProviderId: string | undefined
-  let modelProviderId: string | undefined
-  for (const provider of listRuntimeProviders()) {
-    selectionProviderId ??= provider.modelPolicy.resolveOptionProviderId?.(selection.options)
-    modelProviderId ??= provider.modelPolicy.resolveModelProviderId?.(model)
-  }
-  if (selectionProviderId && modelProviderId !== selectionProviderId) return false
-  const namespace = selection.options?.weworkCloudModelNamespace
-  if (namespace && model.namespace !== namespace) return false
-  const resourceUserId = selection.options?.weworkCloudModelResourceUserId
-  return !resourceUserId || String(model.resourceUserId) === resourceUserId
 }
 
 function cloudModelFromSelection(
@@ -610,78 +836,122 @@ interface SupervisorSuggestionCardsProps {
   suggestions: RuntimeSupervisorSuggestion[]
   onAccept: (suggestion: RuntimeSupervisorSuggestion) => Promise<void>
   onDismiss: (suggestion: RuntimeSupervisorSuggestion) => Promise<void>
+  onFillDraft?: (suggestion: RuntimeSupervisorSuggestion) => void
 }
 
-export function SupervisorSuggestionCards({
+export const SupervisorSuggestionCards = memo(function SupervisorSuggestionCards({
   suggestions,
   onAccept,
   onDismiss,
+  onFillDraft,
 }: SupervisorSuggestionCardsProps) {
-  const { t } = useTranslation('common')
-  const [resolvingId, setResolvingId] = useState<string | null>(null)
-  const visible = suggestions.filter(suggestion => suggestion.status === 'pending').slice(-2)
+  const visible = useMemo(
+    () => suggestions.filter(suggestion => suggestion.status === 'pending').slice(-2),
+    [suggestions]
+  )
   if (visible.length === 0) return null
-
-  const resolve = async (
-    suggestion: RuntimeSupervisorSuggestion,
-    action: (suggestion: RuntimeSupervisorSuggestion) => Promise<void>
-  ) => {
-    setResolvingId(suggestion.id)
-    try {
-      await action(suggestion)
-    } finally {
-      setResolvingId(null)
-    }
-  }
-
   return (
     <div data-testid="task-supervisor-suggestions" className="mb-2 space-y-2">
       {visible.map(suggestion => (
-        <div
+        <SupervisorSuggestionCard
           key={suggestion.id}
-          data-testid="task-supervisor-suggestion"
-          className="rounded-lg border border-border/80 bg-surface px-3 py-2.5 shadow-sm"
-        >
-          <div className="flex items-start gap-2">
-            <MessageSquareText className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-medium text-text-secondary">
-                {t('workbench.supervisor_suggestion')}
-              </div>
-              <p className="mt-1 whitespace-pre-wrap text-sm leading-5 text-text-primary">
-                {suggestion.message}
-              </p>
-              {suggestion.rationale && (
-                <p className="mt-1 text-xs leading-5 text-text-muted">{suggestion.rationale}</p>
-              )}
-            </div>
-          </div>
-          <div className="mt-2 flex justify-end gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              data-testid="task-supervisor-dismiss-suggestion"
-              disabled={resolvingId === suggestion.id}
-              onClick={() => void resolve(suggestion, onDismiss)}
-            >
-              <X />
-              {t('workbench.supervisor_dismiss')}
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              data-testid="task-supervisor-accept-suggestion"
-              disabled={resolvingId === suggestion.id}
-              onClick={() => void resolve(suggestion, onAccept)}
-            >
-              <Check />
-              {t('workbench.supervisor_send_correction')}
-            </Button>
-          </div>
-        </div>
+          suggestion={suggestion}
+          onAccept={onAccept}
+          onDismiss={onDismiss}
+          onFillDraft={onFillDraft}
+        />
       ))}
+    </div>
+  )
+})
+
+function SupervisorSuggestionCard({
+  suggestion,
+  onAccept,
+  onDismiss,
+  onFillDraft,
+}: Omit<SupervisorSuggestionCardsProps, 'suggestions'> & {
+  suggestion: RuntimeSupervisorSuggestion
+}) {
+  const { t } = useTranslation('common')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const resolve = async (action: SupervisorSuggestionCardsProps['onAccept']) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await action(suggestion)
+    } catch (cause) {
+      setError(formatOperationError(cause, t('workbench.supervisor_resolve_failed')))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div
+      data-testid="task-supervisor-suggestion"
+      className="rounded-lg border border-border/80 bg-surface px-3 py-2.5 shadow-sm"
+    >
+      <div className="flex items-start gap-2">
+        <MessageSquareText className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+        <div className="min-w-0 flex-1">
+          <div className="text-xs font-medium text-text-secondary">
+            {t('workbench.supervisor_suggestion')}
+          </div>
+          <p className="mt-1 whitespace-pre-wrap text-sm leading-5 text-text-primary">
+            {suggestion.message}
+          </p>
+          {suggestion.rationale && (
+            <p className="mt-1 text-xs leading-5 text-text-muted">{suggestion.rationale}</p>
+          )}
+        </div>
+      </div>
+      {error && (
+        <p
+          role="alert"
+          data-testid="task-supervisor-suggestion-error"
+          className="mt-1 text-xs text-destructive"
+        >
+          {error}
+        </p>
+      )}
+      <div className="mt-2 flex justify-end gap-1">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-testid="task-supervisor-dismiss-suggestion"
+          disabled={busy}
+          onClick={() => void resolve(onDismiss)}
+        >
+          <X />
+          {t('workbench.supervisor_dismiss')}
+        </Button>
+        {onFillDraft && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="task-supervisor-fill-draft-suggestion"
+            disabled={busy}
+            onClick={() => onFillDraft(suggestion)}
+          >
+            <PencilLine />
+            {t('workbench.supervisor_fill_draft')}
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant="primary"
+          size="sm"
+          data-testid="task-supervisor-accept-suggestion"
+          disabled={busy}
+          onClick={() => void resolve(onAccept)}
+        >
+          <Check />
+          {t('workbench.supervisor_send_correction')}
+        </Button>
+      </div>
     </div>
   )
 }

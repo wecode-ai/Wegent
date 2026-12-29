@@ -416,6 +416,16 @@ test('desktop input uses the private Owner service after sync admission and neve
       if (capability === 'weworkSync.createPersonalTask') {
         throw new ElectronHostError('invalid_sync_admission', 'Not enrolled')
       }
+      if (capability === 'weworkSync.sendPersonalMessage') {
+        const resolution = input.sendParams.supervisorResolution
+        if (resolution.suggestionId === 'interrupted') {
+          throw new ElectronHostError('executor_disconnected', 'Unknown delivery')
+        }
+        if (resolution.suggestionId === 'local') {
+          throw new ElectronHostError('invalid_sync_continuation', 'Not enrolled')
+        }
+        return { accepted: true, sendReceipt: { accepted: true, id: resolution.suggestionId } }
+      }
       assert.equal(capability, 'runtime.submitTaskInput')
       requests.push(input.method)
       if (input.method === 'runtime.tasks.send') {
@@ -455,6 +465,25 @@ test('desktop input uses the private Owner service after sync admission and neve
     details: { taskId: 'project-task' },
   })
   assert.deepEqual((await rpc('runtime.tasks.list')).result, { clientMethod: 'runtime.tasks.list' })
+  const method = 'runtime.tasks.supervisor.resolve'
+  const resolution = {
+    address: { taskId: 'personal' },
+    status: 'accept_and_send',
+    suggestionId: 'suggestion',
+  }
+  assert.deepEqual((await rpc(method, resolution)).result, {
+    accepted: true,
+    sendReceipt: { accepted: true, id: 'suggestion' },
+  })
+  assert.equal(
+    (await rpc(method, { ...resolution, suggestionId: 'interrupted' })).error.code,
+    'executor_disconnected'
+  )
+  for (const override of [{ status: 'dismissed' }, { suggestionId: 'local' }]) {
+    assert.deepEqual((await rpc(method, { ...resolution, ...override })).result, {
+      clientMethod: method,
+    })
+  }
   assert.deepEqual(requests, [
     'runtime.tasks.create',
     'runtime.tasks.rollback',

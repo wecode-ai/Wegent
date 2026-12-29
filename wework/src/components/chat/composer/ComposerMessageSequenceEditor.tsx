@@ -62,7 +62,7 @@ export function ComposerMessageSequenceEditor({
   onSave,
   onSubmit,
   valid,
-  hasUnsupportedMode = false,
+  submitDisabledReason,
   disabled = false,
   busy = false,
   editorContext,
@@ -75,7 +75,7 @@ export function ComposerMessageSequenceEditor({
   readStep: ReadSequenceStep
   getStepEditors: () => SequenceStepEditors | undefined
   valid: boolean
-  hasUnsupportedMode?: boolean
+  submitDisabledReason?: 'pendingHandoff' | 'normalOnly'
   editorContext?: SequenceEditorContext
   projectPhrases?: QuickPhrase[]
   busy?: boolean
@@ -143,9 +143,11 @@ export function ComposerMessageSequenceEditor({
           </ol>
         </ComposerPredictionPendingContext.Provider>
       </ComposerPredictionContext.Provider>
-      {hasUnsupportedMode && (
+      {submitDisabledReason && (
         <p role="status" className="px-1 text-sm text-text-secondary">
-          {t('workbench.message_sequence_normal_only')}
+          {submitDisabledReason === 'pendingHandoff'
+            ? t('workbench.message_sequence_pending_handoff')
+            : t('workbench.message_sequence_normal_only')}
         </p>
       )}
       <div className="flex flex-wrap items-center gap-1">
@@ -177,7 +179,7 @@ export function ComposerMessageSequenceEditor({
           size="sm"
           className={composerActionDensity + ' ml-auto'}
           data-testid="sequence-submit"
-          disabled={!valid || disabled || busy || hasUnsupportedMode}
+          disabled={!valid || disabled || busy || Boolean(submitDisabledReason)}
           onClick={onSubmit}
         >
           {t('workbench.message_sequence_submit')}

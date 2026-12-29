@@ -255,6 +255,40 @@ describe('emitResponseApiEvent', () => {
     })
   })
 
+  test('dispatches runtime.task.handoff with segment and task snapshot', () => {
+    const onRuntimeTaskHandoff = vi.fn()
+    const segment = {
+      taskId: 'task-1',
+      segmentSeq: 1,
+      segmentId: 'seg-1',
+      runtime: 'claude_code',
+      modelLabel: 'Claude Code',
+      executionState: 'pending_launch',
+      handoffReason: 'provider_switch',
+      startedAt: 1000,
+    }
+    const task = {
+      taskId: 'task-1',
+      runtime: 'claude_code',
+      activeSegmentId: 'seg-1',
+      handoffCount: 1,
+    }
+
+    emitResponseApiEvent(
+      { onRuntimeTaskHandoff },
+      'runtime.task.handoff',
+      { taskId: 'task-1', subtaskId: 'handoff-seg-1', data: { segment, task } },
+      createResponseApiStreamState()
+    )
+
+    expect(onRuntimeTaskHandoff).toHaveBeenCalledWith({
+      taskId: 'task-1',
+      subtaskId: 'handoff-seg-1',
+      segment,
+      task,
+    })
+  })
+
   test('carries a generated supervisor user message on response start', () => {
     const onChatStart = vi.fn()
 

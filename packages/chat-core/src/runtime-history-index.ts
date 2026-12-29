@@ -1,6 +1,7 @@
 import { compareNativePositions } from './runtime-conversation'
-import { lastHistoryIndex } from './runtime-history-pages'
-import { isUnsettledTurnStatus } from './runtime-turn-merge'
+import { appendHistory, historyPrefix, lastHistoryIndex } from './runtime-history-pages'
+import { retainProjectionForRemoval } from './runtime-turn-projection'
+import { isUnsettledTurnStatus, isUserDeliveryOnly } from './runtime-turn-merge'
 import { EmptyBTree } from 'sorted-btree'
 import type BTree from 'sorted-btree'
 import type {
@@ -75,18 +76,28 @@ function hasAssistantAlias(item: Item) {
   )
 }
 
+// Native item IDs only identify aliases inside their session. All frozen
+// segments share an offset, so use their durable turn identity as well.
+function assistantScope(turn: Turn) {
+  const offset = turn.sessionOffset ?? 0
+  return offset < 0 && turn.id != null
+    ? `f:${offset}:${turn.id.length}:${turn.id}:`
+    : `a:${offset}:`
+}
+
 function aliases(turn: Turn): Aliases {
   const cached = identities.get(turn)
   if (cached) return cached
   const users = new Set<string>()
   const assistants: string[] = []
+  const scope = assistantScope(turn)
   if (turn.clientUserMessageId) users.add(turn.clientUserMessageId)
   for (const item of turn.items) {
     if (item.type === 'user_message') {
       users.add(item.id)
       users.add(item.message.id)
     } else if (hasAssistantAlias(item)) {
-      assistants.push(item.id)
+      assistants.push(scope + item.id)
     }
   }
   const ids = { users: Array.from(users), userSet: users, assistants }
@@ -112,7 +123,7 @@ export function runtimeConversationTurnClientUserMessageIds(turn: Turn) {
   return aliases(turn).users
 }
 
-export function runtimeConversationTurnAssistantItemIds(turn: Turn) {
+export function runtimeConversationTurnAssistantKeys(turn: Turn) {
   return aliases(turn).assistants
 }
 
@@ -181,8 +192,13 @@ export class TurnAliasChanges {
   processingStart = Infinity
   private deltas?: Map<string, number>
   private userChanged = false
+  private readonly scope: string
   private guidanceDeltas?: Map<string, number>
   private sleepUpdates?: Map<string, ToolBlock | null>
+
+  constructor(turn: Turn) {
+    this.scope = assistantScope(turn)
+  }
 
   get unchanged() {
     // A zero net count can still reorder IDs. Only share an untouched list.
@@ -232,8 +248,8 @@ export class TurnAliasChanges {
     const removed = before && hasAssistantAlias(before) ? before.id : undefined
     const added = after && hasAssistantAlias(after) ? after.id : undefined
     if (removed === added) return
-    if (removed !== undefined) this.change(removed, -1)
-    if (added !== undefined) this.change(added, 1)
+    if (removed !== undefined) this.change(this.scope + removed, -1)
+    if (added !== undefined) this.change(this.scope + added, 1)
   }
 
   propagateGuidance(before: Turn, after: Turn) {
@@ -293,11 +309,14 @@ export class TurnAliasChanges {
   static between(before: Turn, after: Turn, edits?: TurnAliasChanges) {
     // User aliases are deduplicated across the client ID and user messages.
     // Only whole snapshots and user edits need to compare the materialized IDs.
-    if (edits && !edits.userChanged && before.clientUserMessageId === after.clientUserMessageId)
-      return edits.deltas
+    if (
+      edits && !edits.userChanged &&
+      before.clientUserMessageId === after.clientUserMessageId &&
+      edits.scope === assistantScope(after)
+    ) return edits.deltas
     const a = aliases(before)
     const b = aliases(after)
-    const changes = new TurnAliasChanges()
+    const changes = new TurnAliasChanges(after)
     changes.compare(a.users, b.users)
     changes.compare(a.assistants, b.assistants)
     return changes.deltas
@@ -353,11 +372,11 @@ class Counts {
     this.counts.set(id, count || undefined)
   }
 
-  addTurn(turn: Turn) {
+  addTurn(turn: Turn, delta = 1) {
     const ids = aliases(turn)
-    if (turn.id) this.change(turn.id, 1)
-    for (const id of ids.users) this.change(id, 1)
-    for (const id of ids.assistants) this.change(id, 1)
+    if (turn.id) this.change(turn.id, delta)
+    for (const id of ids.users) this.change(id, delta)
+    for (const id of ids.assistants) this.change(id, delta)
   }
 
   apply(deltas: ReadonlyMap<string, number>) {
@@ -457,11 +476,13 @@ export function hasHistoryUserMessage(turns: Turn[], id: string): boolean {
 export function hasStartedTurnForMessage(turns: Turn[], id: string): boolean {
   const started = (turn: Turn) =>
     turn.id !== null &&
+    !turn.orderOnly &&
     turn.status !== 'pending' &&
     (turn.clientUserMessageId === id ||
       turn.items.some(
         item => item.type === 'user_message' && item.id === id && !item.message.runtimeGuidance
-      ))
+      )) &&
+    !isUserDeliveryOnly(turn)
   // A shared alias may refer to a pending turn and a later accepted turn.
   const index = locations.get(turns)?.find('u:' + id)
   return index === undefined ? turns.some(started) : index >= 0 && started(turns[index])
@@ -526,6 +547,36 @@ export function retainHistoryForAppend(before: Turn[], after: Turn[], turn: Turn
   locations.set(after, next)
 }
 
+// A failed launch is normally the last turn or immediately before its retry.
+// Share older pages and update just the positions shifted by its removal.
+export function removeHistoryTurn(before: Turn[], id: string): Turn[] {
+  const index = locations.get(before)
+  const removed = index?.find('t:' + id)
+  if (removed === undefined || !index) {
+    const after = before.filter(turn => turn.id !== id)
+    indexRuntimeHistorySnapshot(after)
+    return after
+  }
+  if (removed < 0) return before
+  const after = appendHistory(historyPrefix(before, removed), before.slice(removed + 1))
+  const next = index.fork()
+  next.updateTurn(before[removed])
+  for (let i = removed; i < after.length; i++) {
+    next.updateTurn(after[i])
+    next.updateTurn(after[i], i)
+  }
+  locations.set(after, next)
+  const tail = tails.get(before)
+  if (tail && after.length > 1) {
+    const remaining = tail.fork()
+    // The first row is outside the tail. Removing it promotes the second.
+    remaining.addTurn(before[Math.max(1, removed)], -1)
+    tails.set(after, remaining)
+  }
+  retainProjectionForRemoval(before, after, removed)
+  return after
+}
+
 export function retainHistoryForMerge(before: Turn[], after: Turn[], target: number, removed: number) {
   const next = locations.get(before)?.fork()
   if (!next) return indexRuntimeHistorySnapshot(after)
@@ -581,6 +632,7 @@ export function retainHistoryForReplacement(
   // The first turn and unpositioned histories still cache aliases for hydration.
   const unchanged =
     old.clientUserMessageId === turn.clientUserMessageId &&
+    assistantScope(old) === assistantScope(turn) &&
     (old.items === turn.items || edits?.unchanged)
   if (unchanged) retainTurnAliases(old, turn)
   if (old.items === turn.items) {

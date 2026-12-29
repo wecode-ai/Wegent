@@ -392,7 +392,7 @@ export function updateTurn(
   if (index < 0) return turns;
   const turn = turns[index];
   if (turn.status === "cancelled" && !allowCancelled) return turns;
-  const edits = new TurnAliasChanges()
+  const edits = new TurnAliasChanges(turn)
   const updated = update(turn, edits)
   if (turn === updated) return turns;
   const next = replaceTurn(turns, index, updated, edits)
@@ -412,7 +412,7 @@ export function updateFailedTurn(
   const existingIndex = addressedTurnIndex(turns, turnId)
   if (existingIndex >= 0) {
     if (turns[existingIndex].status === "cancelled") return turns;
-    const edits = new TurnAliasChanges()
+    const edits = new TurnAliasChanges(turns[existingIndex])
     return replaceTurn(turns, existingIndex, update(turns[existingIndex], edits), edits)
   }
   const optimisticIndex = findLastIndex(

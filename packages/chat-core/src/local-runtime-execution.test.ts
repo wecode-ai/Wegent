@@ -5,6 +5,7 @@ import {
   createRuntimeTurnSeed,
   type LocalRuntimeExecutionInput,
 } from "./local-runtime-execution";
+import { runtimePermissionModeFromProfile } from "./runtime-permission";
 
 const input: LocalRuntimeExecutionInput = {
   runtime: "codex",
@@ -62,14 +63,31 @@ describe("local executor request contract", () => {
       newSession: false,
       turnSeed: 43,
     });
-    expect([first.task_id, followup.task_id, next.task_id]).toEqual([
+    const handoffNext = buildLocalRuntimeExecutionRequest({
+      ...input,
+      taskId: "conversation",
+      newSession: true,
+      turnSeed: 44,
+    });
+    expect([
+      first.task_id,
+      followup.task_id,
+      next.task_id,
+      handoffNext.task_id,
+    ]).toEqual([
+      "conversation",
       "conversation",
       "conversation",
       "conversation",
     ]);
     expect(
-      new Set([first.subtask_id, followup.subtask_id, next.subtask_id]).size,
-    ).toBe(3);
+      new Set([
+        first.subtask_id,
+        followup.subtask_id,
+        next.subtask_id,
+        handoffNext.subtask_id,
+      ]).size,
+    ).toBe(4);
   });
 
   it("preserves cloud model credentials, workspace ownership and permissions on local execution", () => {
@@ -234,5 +252,17 @@ describe("local executor request contract", () => {
     });
     expect(result.prompt).toContain("[project]\nClaude project reference");
     expect(String(result.prompt).endsWith(input.message)).toBe(true);
+  });
+
+  it("maps persisted runtimePermissionProfile values back to runtime permission modes", () => {
+    expect(runtimePermissionModeFromProfile(":read-only")).toBe("read-only");
+    expect(runtimePermissionModeFromProfile(":workspace")).toBe(
+      "workspace-write",
+    );
+    expect(runtimePermissionModeFromProfile(":danger-full-access")).toBe(
+      "full-access",
+    );
+    expect(runtimePermissionModeFromProfile("unknown")).toBeNull();
+    expect(runtimePermissionModeFromProfile(undefined)).toBeNull();
   });
 });

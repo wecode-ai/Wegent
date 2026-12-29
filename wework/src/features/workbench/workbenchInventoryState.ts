@@ -1,5 +1,8 @@
-import { findRuntimeProjectWorkByUiId } from '@wegent/chat-core/runtime-task-lookup'
-import { taskAddressRuntimeField } from '@/providers'
+import {
+  findRuntimeProjectWorkByUiId,
+  findRuntimeTask,
+} from '@wegent/chat-core/runtime-task-lookup'
+import { getDefaultRuntimeProvider, taskAddressRuntimeField } from '@/providers'
 import { dequal } from 'dequal'
 import type {
   DeviceWorkspaceResponse,
@@ -275,9 +278,12 @@ function mergeRuntimeTaskListState(
   current: RuntimeTaskSummary,
   next: RuntimeTaskSummary
 ): RuntimeTaskSummary {
+  const merged = mergeRuntimeTaskSnapshotMetadata(current, next)
+  // An older list can still carry the native thread from before the handoff.
+  const sameSegment = !merged.activeSegmentId || merged.activeSegmentId === next.activeSegmentId
   return {
-    ...mergeRuntimeTaskSnapshotMetadata(current, next),
-    ...(next.threadId ? { threadId: next.threadId } : {}),
+    ...merged,
+    ...(sameSegment && next.threadId ? { threadId: next.threadId } : {}),
     ...(next.pinned === undefined ? {} : { pinned: next.pinned }),
     ...(next.pinnedOrder === undefined ? {} : { pinnedOrder: next.pinnedOrder }),
     ...(next.sidebarOrder === undefined ? {} : { sidebarOrder: next.sidebarOrder }),
@@ -497,39 +503,6 @@ export function removeOptimisticRuntimeTask(
   }
 }
 
-function findRuntimeTaskAddressByTaskId(
-  runtimeWork: RuntimeWorkListResponse | null | undefined,
-  taskId: string,
-  deviceId: string
-): RuntimeTaskAddress | null {
-  if (!runtimeWork) return null
-
-  let match: RuntimeTaskAddress | null = null
-  const workspaces = [
-    ...runtimeWork.projects.flatMap(project => project.deviceWorkspaces),
-    ...runtimeWork.chats,
-  ]
-
-  for (const workspace of workspaces) {
-    if (workspace.deviceId !== deviceId) continue
-    const task = workspace.tasks.find(task => task.taskId === taskId)
-    if (!task) continue
-
-    const address = {
-      deviceId: workspace.deviceId,
-      taskId,
-      ...taskAddressRuntimeField(task.runtime),
-      ...(task.workspacePath ? { workspacePath: task.workspacePath } : {}),
-      ...(task.taskId ? { taskId: task.taskId } : {}),
-      ...(task.threadId ? { threadId: task.threadId } : {}),
-      ...(task.runtimeHandle ? { runtimeHandle: task.runtimeHandle } : {}),
-    }
-    match = address
-  }
-
-  return match
-}
-
 export function reconcileCurrentRuntimeTaskAddress(
   currentRuntimeTask: RuntimeTaskAddress | null,
   devices: DeviceInfo[],
@@ -539,26 +512,88 @@ export function reconcileCurrentRuntimeTaskAddress(
   const deviceId =
     findWorkbenchDevice(devices, currentRuntimeTask.deviceId)?.device_id ??
     currentRuntimeTask.deviceId
-  const hydratedTask = findRuntimeTaskAddressByTaskId(
-    runtimeWork,
-    currentRuntimeTask.taskId,
-    deviceId
-  )
+  const hydratedTask = findRuntimeTask(runtimeWork, { deviceId, taskId: currentRuntimeTask.taskId })
   if (!hydratedTask) return currentRuntimeTask
+  return reconcileRuntimeTaskAddress(currentRuntimeTask, hydratedTask, {
+    deviceId,
+    ...taskAddressRuntimeField(hydratedTask.runtime),
+  })
+}
+
+// Inventory may omit the default runtime. A live pane needs it explicitly so
+// command capabilities cannot fall back to the outgoing runtime in a stale list.
+export function reconcileRuntimeTaskAddress(
+  currentRuntimeTask: RuntimeTaskAddress,
+  hydratedTask: RuntimeTaskSummary,
+  destination: Pick<RuntimeTaskAddress, 'deviceId' | 'runtime'> = {
+    deviceId: currentRuntimeTask.deviceId,
+    runtime: hydratedTask.runtime,
+  }
+): RuntimeTaskAddress {
+  const currentRuntime =
+    currentRuntimeTask.runtime ??
+    currentRuntimeTask.runtimeHandle?.runtime ??
+    getDefaultRuntimeProvider().id
+  const runtimeSwitched = Boolean(hydratedTask.runtime && hydratedTask.runtime !== currentRuntime)
+  const currentProviderInstance =
+    typeof currentRuntimeTask.runtimeHandle?.providerInstanceId === 'string'
+      ? currentRuntimeTask.runtimeHandle.providerInstanceId
+      : null
+  const hydratedProviderInstance =
+    typeof hydratedTask.runtimeHandle?.providerInstanceId === 'string'
+      ? hydratedTask.runtimeHandle.providerInstanceId
+      : null
+  const instanceSwitched = Boolean(
+    currentProviderInstance &&
+    hydratedProviderInstance &&
+    currentProviderInstance !== hydratedProviderInstance
+  )
+  const segmentSwitched = Boolean(
+    (hydratedTask.handoffCount ?? 0) > 0 && !hydratedTask.threadId && currentRuntimeTask.threadId
+  )
+  const handoffSwitched = runtimeSwitched || instanceSwitched || segmentSwitched
   const runtimeHandle = mergeRuntimeTaskHandles(
     currentRuntimeTask.runtimeHandle,
     hydratedTask.runtimeHandle
   )
-  return reuseSnapshot(currentRuntimeTask, {
+  if (handoffSwitched && runtimeHandle) {
+    for (const staleKey of [
+      'runtime',
+      'executionRequest',
+      'execution_request',
+      'threadId',
+      'thread_id',
+      'sessionId',
+      'session_id',
+      'conversationId',
+      'conversation_id',
+      'threadPath',
+      'modelProviderRouting',
+      'providerInstanceId',
+      'providerRevision',
+      'executorSession',
+      'runtimePermissionProfile',
+      'claudePermissionMode',
+      'modelSelection',
+      'model_selection',
+    ]) {
+      if (!Object.hasOwn(hydratedTask.runtimeHandle ?? {}, staleKey)) {
+        delete runtimeHandle[staleKey]
+      }
+    }
+  }
+  const nextAddress: RuntimeTaskAddress = {
     ...currentRuntimeTask,
-    ...(!currentRuntimeTask.runtime && hydratedTask.runtime
-      ? { runtime: hydratedTask.runtime }
-      : {}),
-    deviceId,
-    workspacePath: hydratedTask.workspacePath,
+    ...destination,
+    workspacePath: hydratedTask.workspacePath || undefined,
     ...(hydratedTask.threadId ? { threadId: hydratedTask.threadId } : {}),
     ...(runtimeHandle ? { runtimeHandle } : {}),
-  })
+  }
+  if (runtimeSwitched && !destination.runtime) delete nextAddress.runtime
+  if (handoffSwitched && !hydratedTask.threadId) {
+    delete nextAddress.threadId
+  }
+  return reuseSnapshot(currentRuntimeTask, nextAddress)
 }
 
 export function resolveCurrentProjectAfterRefresh(

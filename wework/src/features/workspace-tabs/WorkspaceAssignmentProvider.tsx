@@ -21,14 +21,14 @@ export function WorkspaceAssignmentProvider({
 export function IssueAssignmentBadge() {
   const count = useContext(AssignmentCountContext)
   const { t } = useTranslation('common')
-  if (count == null || count === 0) return null
+  if (count == null) return null
   const title = t('workbench.collaboration_assignment_count', {
     title: t('workbench.workspace_tab_board'),
     count,
   })
   return (
     <WorkspaceTabText
-      exposure="assignment_visible"
+      exposure={count === 0 ? undefined : 'assignment_visible'}
       title={title}
       aria-label={title}
       data-testid="workspace-tab-issue-assignment-count"

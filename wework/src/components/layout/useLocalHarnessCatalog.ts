@@ -23,9 +23,16 @@ export function useLocalHarnessCatalog(
   const resource = useMemo(() => {
     const executableOverrides: Partial<Record<LocalHarnessId, string | null>> =
       JSON.parse(executableOverridesKey)
+    // Closing the picker unsubscribes, but the executor probe continues.
+    let pending: ReturnType<typeof listLocalHarnesses> | undefined
     return createAsyncResource(
       executableOverridesKey,
-      () => listLocalHarnesses(executableOverrides),
+      () => {
+        pending ??= listLocalHarnesses(executableOverrides).finally(() => {
+          pending = undefined
+        })
+        return pending
+      },
       {
         failure: error => console.error('Failed to detect local harnesses:', error),
       }

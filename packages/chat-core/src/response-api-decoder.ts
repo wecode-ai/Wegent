@@ -41,6 +41,7 @@ const responseEventHandlers = {
   'runtime.goal.cleared': ['onRuntimeGoalCleared'],
   'runtime.turn.updated': ['onRuntimeTurnUpdated'],
   'runtime.supervisor.updated': ['onRuntimeSupervisorUpdated'],
+  'runtime.task.handoff': ['onRuntimeTaskHandoff'],
   'runtime.plan.updated': ['onRuntimePlanUpdated'],
   'thread/tokenUsage/updated': ['onChatChunk'],
   'thread.tokenUsage.updated': ['onChatChunk'],

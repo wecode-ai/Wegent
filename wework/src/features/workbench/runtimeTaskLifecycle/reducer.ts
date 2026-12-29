@@ -1,6 +1,8 @@
 import { dequal } from 'dequal'
 import { isOtherRuntimeTurn, runtimeSnapshotTurnPhase } from '@wegent/chat-core/conversation-queue'
 import {
+  advancesHandoffSegment,
+  isNewerRuntimeTaskSnapshotRevision,
   isRuntimeGoalExecutionActive,
   isRuntimeTaskAuthoritativeCompletion,
   isRuntimeTaskConfirmedActive,
@@ -13,10 +15,11 @@ import type { RuntimeTaskLifecycleEvent, RuntimeTaskLifecycleState } from './typ
 
 function reduceNativeSnapshot(
   state: RuntimeTaskLifecycleState,
-  event: Extract<RuntimeTaskLifecycleEvent, { type: 'executor_snapshot_received' }>
+  event: Extract<RuntimeTaskLifecycleEvent, { type: 'executor_snapshot_received' }>,
+  handoffAddress: RuntimeTaskLifecycleState['address'] | null
 ): RuntimeTaskLifecycleState {
   const incoming = event.task.executionState
-  const previous = state.task?.executionState
+  const previous = handoffAddress ? undefined : state.task?.executionState
   const advances = incoming && (!previous || BigInt(incoming.revision) > BigInt(previous.revision))
   const task = !state.task
     ? event.task
@@ -51,9 +54,10 @@ function reduceNativeSnapshot(
     // Keep the first snapshot detached from its caller. Subsequent turn events
     // reuse the indexed address without rewriting the active-turn and task ID indexes.
     address:
-      previous && state.address === event.address
+      handoffAddress ??
+      (previous && state.address === event.address
         ? state.address
-        : mergeAddress(state.address, event.address),
+        : mergeAddress(state.address, event.address)),
     task,
     executionPhase: pendingAdmission ? state.executionPhase : execution.phase,
     turnPhase: pendingAdmission ? state.turnPhase : runtimeSnapshotTurnPhase(execution),
@@ -120,8 +124,17 @@ export function reduceRuntimeTaskLifecycle(
               runtimeHandle: { ...event.task.runtimeHandle, origin: previousOrigin },
             }
           : event.task
-      if (event.task.executionState || state.task?.executionState) {
-        return reduceNativeSnapshot(state, { ...event, task })
+      const handoffAddress = advancesHandoffSegment(state.task, task)
+        ? {
+            ...state.address,
+            ...event.address,
+            runtime: task.runtime,
+            threadId: task.threadId ?? null,
+            runtimeHandle: task.runtimeHandle,
+          }
+        : null
+      if (task.executionState || (state.task?.executionState && !handoffAddress)) {
+        return reduceNativeSnapshot(state, { ...event, task }, handoffAddress)
       }
       const goalExecutionActive = isRuntimeGoalExecutionActive(event.task)
       const snapshotRunning =
@@ -134,6 +147,27 @@ export function reduceRuntimeTaskLifecycle(
       const hasIdentifiedActiveTurn = state.turnPhase === 'streaming' && state.activeTurnId !== null
       const terminalStatus = isTerminalTaskStatus(event.task.status)
       const queuedStatus = isQueuedTaskStatus(event.task.status)
+      // The commit precedes scheduling. Its idle fields belong to the outgoing
+      // turn, so adopt the new binding without settling the local admission.
+      if (
+        task.activeSegmentId &&
+        !snapshotRunning &&
+        !queuedStatus &&
+        (state.turnPhase === 'submitting' ||
+          state.turnPhase === 'awaiting' ||
+          state.executionPhase === 'queued') &&
+        !isStartupFailureFor(task, state.requestedMessageId)
+      ) {
+        if (handoffAddress) return { ...state, address: handoffAddress, task }
+        // An admission receipt can precede a replay of the same commit.
+        if (
+          state.task?.activeSegmentId === task.activeSegmentId &&
+          state.task.snapshotRevision &&
+          task.snapshotRevision &&
+          !isNewerRuntimeTaskSnapshotRevision(task.snapshotRevision, state.task.snapshotRevision)
+        )
+          return state
+      }
       const completionAdvanced =
         isRuntimeTaskAuthoritativeCompletion(event.task) &&
         event.task.completedAt !== state.task?.completedAt
@@ -230,7 +264,7 @@ export function reduceRuntimeTaskLifecycle(
 
       const nextState: RuntimeTaskLifecycleState = {
         ...state,
-        address: mergeAddress(state.address, event.address),
+        address: handoffAddress ?? mergeAddress(state.address, event.address),
         task,
         executionPhase,
         turnPhase,

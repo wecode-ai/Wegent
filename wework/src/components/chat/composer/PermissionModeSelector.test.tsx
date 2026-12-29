@@ -65,6 +65,33 @@ describe('PermissionModeSelector', () => {
     expect(onChange).toHaveBeenCalledWith('read-only', 'manual')
   })
 
+  test('keeps both the handoff and model permission limits', async () => {
+    const user = userEvent.setup()
+    render(
+      <PermissionModeSelector
+        value="full-access"
+        supportedModes={['workspace-write', 'full-access']}
+        model={{
+          name: 'sample',
+          type: 'runtime',
+          runtime: { family: 'acp' },
+          config: { supportedPermissionModes: ['read-only', 'full-access'] },
+        }}
+        onChange={vi.fn()}
+      />
+    )
+    await user.click(screen.getByTestId('permission-mode-menu-button'))
+    expect(screen.getByTestId('permission-mode-read-only')).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByTestId('permission-mode-workspace-write')).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    )
+    expect(screen.getByTestId('permission-mode-full-access')).not.toHaveAttribute(
+      'aria-disabled',
+      'true'
+    )
+  })
+
   test('explains and disables permission modes the execution tool cannot enforce', async () => {
     const user = userEvent.setup()
     const onChange = vi.fn()

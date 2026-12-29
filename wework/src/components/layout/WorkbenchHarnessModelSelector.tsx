@@ -1,10 +1,19 @@
 import { modelFieldCatalog } from '@wegent/collaboration/controls/model-selector-utils'
+import { composerContextAction } from '@wegent/collaboration/controls/recipes'
 import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
 import type { LocalHarnessId } from '@/lib/local-harness'
 
 type Option = LocalHarnessModelOption
+
+export interface HarnessModelSelection {
+  harnessId: LocalHarnessId
+  models: Option[]
+  selectedModel: Option | null
+  onModelChange: (model: Option | null) => void
+}
+
 function indexOptions(options: Option[]) {
   return modelFieldCatalog(
     options,
@@ -26,6 +35,7 @@ export function HarnessModelField({
   defaultLabel,
   optionPrefix,
   className,
+  compact,
 }: {
   options: Option[]
   value: string
@@ -36,6 +46,7 @@ export function HarnessModelField({
   defaultLabel?: string
   optionPrefix?: string
   className?: string
+  compact?: boolean
 }) {
   const { t } = useTranslation('common')
   let catalog = catalogs.get(options)
@@ -53,7 +64,8 @@ export function HarnessModelField({
       buttonTestId={testId}
       buttonAriaLabel={label}
       buttonClassName={className}
-      menuPlacement="below"
+      showModelNameOnly={compact}
+      menuPlacement={compact ? 'above' : 'below'}
       field={{
         value,
         getValue,
@@ -71,17 +83,15 @@ export function HarnessModelField({
 }
 
 export function WorkbenchHarnessModelSelector({
+  compact,
   harnessId,
   models,
   selectedModel,
   onModelChange,
   testId = 'workbench-harness-model-selector',
   optionTestIdPrefix = 'workbench-harness-model-option',
-}: {
-  harnessId: LocalHarnessId
-  models: Option[]
-  selectedModel: Option | null
-  onModelChange: (model: Option | null) => void
+}: HarnessModelSelection & {
+  compact?: boolean
   testId?: string
   optionTestIdPrefix?: string
 }) {
@@ -95,7 +105,8 @@ export function WorkbenchHarnessModelSelector({
       label={t('workbench.harness_model_selector', '选择编码工具模型')}
       defaultLabel={t('workbench.harness_model_unspecified', '不指定模型')}
       optionPrefix={optionTestIdPrefix + '-' + harnessId + '-'}
-      className="max-w-56"
+      compact={compact}
+      className={compact ? `${composerContextAction} max-w-full` : 'max-w-56'}
     />
   )
 }

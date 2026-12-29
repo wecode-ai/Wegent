@@ -2,6 +2,7 @@ import {
   persistentTurnTiming,
   type PersistentTurnTiming,
 } from '@/features/workbench/runtimePaneStatus'
+import { hasPendingRuntimeMessageSequence } from '@/features/workbench/runtimeMessageSequenceStore'
 import type { PaneSessionExternal, PaneSessionFrame } from './workbenchPaneSessionFrame'
 import type { PaneCommands } from './workbenchPaneCommandContext'
 import { equalExcept } from './workbenchPaneConversationPresentation'
@@ -105,6 +106,9 @@ export function createPaneSessionView(
     messages,
     turns,
     queuedMessages,
+    hasPendingMessageSequence: Boolean(
+      frame.currentRuntimeTask && hasPendingRuntimeMessageSequence(frame.currentRuntimeTask)
+    ),
     queuedMessagesPaused,
     guidanceMessages,
     codeCommentContexts,

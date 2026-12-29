@@ -326,6 +326,35 @@ describe("shared runtime execution session", () => {
     expect(session.getSnapshot().messages.at(-1)?.status).toBe("done");
     session.stop();
   });
+  it("keeps a partial frozen reply separate from a live thread reusing its item ID", async () => {
+    const { session, client } = setup();
+    const active = { ...turn("active", 0), messageIndex: undefined, position: 0 };
+    const frozen = turn("frozen", 49);
+    const snapshot = { ...page(), turns: [active] };
+    vi.mocked(client.getTranscript).mockResolvedValue(snapshot);
+    session.start();
+    try {
+      await session.reload();
+      vi.mocked(client.getTranscript).mockResolvedValueOnce({
+        ...page(0, 50),
+        turns: [
+          {
+            ...frozen,
+            sessionOffset: -1,
+            items: [{ ...frozen.items[1], id: active.items[1].id }],
+          },
+        ],
+      });
+      await session.loadMoreBefore();
+      const rendered = () => session.getSnapshot().messages.map(row => row.content);
+      const expected = ["Answer frozen", "Question active", "Answer active"];
+      expect(rendered()).toEqual(expected);
+      await session.reload();
+      expect(rendered()).toEqual(expected);
+    } finally {
+      session.stop();
+    }
+  });
   it("merges older pages without resetting the reading history or oldest cursor on refresh", async () => {
     const { session, client } = setup();
     session.start();

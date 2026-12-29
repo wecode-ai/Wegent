@@ -225,7 +225,7 @@ test('one Antigravity row switches billing directly and remembers the configured
         catalogDeviceId: null,
         models,
         hasSelectionForScope: () => false,
-        getSelectedModelForScope: () => null,
+        getScopedSelection: () => undefined,
         getSelectedModelOptionsForScope: () => ({}),
         setSelectionForScope: vi.fn(),
         setSelectedModelForScope: vi.fn(),

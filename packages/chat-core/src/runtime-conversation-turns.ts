@@ -22,6 +22,8 @@ export {
 export {
   SnapshotMap,
   findHistoryTurn,
+  findClientUserTurn,
+  removeHistoryTurn,
   hasStartedTurnForMessage,
   hasUnsettledHistory,
   indexRuntimeHistorySnapshot,

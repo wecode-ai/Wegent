@@ -50,6 +50,7 @@ export interface ScopedModelSelection {
   model?: UnifiedModel | null
   options?: ModelOptions
   restoredKey?: string
+  permissionEdited?: boolean
   localReplacement?: boolean
   transientLookupFailure?: boolean
   revision?: number
@@ -180,7 +181,7 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
     listeners.forEach(listener => listener())
   }
   const writeSelection = (scope: string, model: UnifiedModel | null, options: ModelOptions) => {
-    patchSelection(scope, { model, options })
+    patchSelection(scope, { model, options, permissionEdited: false })
     patch({ selectionRevision: snapshot.selectionRevision + 1 })
   }
   const restore = async (request: WorkbenchModelInput, cancelled: () => boolean) => {
@@ -483,26 +484,46 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
       }
     },
     select(scope: string, model: UnifiedModel | null, options: ModelOptions, replacement: boolean) {
-      patchSelection(scope, { model, options, localReplacement: replacement }, true)
+      const before = getScopedSelection(scope)
+      const permissionEdited = Boolean(
+        before?.permissionEdited && before.options?.permissionMode === options.permissionMode
+      )
+      patchSelection(
+        scope,
+        { model, options, localReplacement: replacement, permissionEdited },
+        true
+      )
       patch({ selectionRevision: snapshot.selectionRevision + 1 })
       emit()
       scheduleSync()
     },
-    option(scope: string, options: ModelOptions) {
-      patchSelection(scope, { options }, true)
+    option(scope: string, options: ModelOptions, optionId: string) {
+      patchSelection(
+        scope,
+        { options, ...(optionId === 'permissionMode' ? { permissionEdited: true } : {}) },
+        true
+      )
       patch({ selectionRevision: snapshot.selectionRevision + 1 })
       emit()
       scheduleSync()
     },
     seed(scope: string, model: UnifiedModel | null, options: ModelOptions, key: string) {
-      patchSelection(scope, { model, options, restoredKey: key }, true)
+      patchSelection(scope, { model, options, restoredKey: key, permissionEdited: false }, true)
       patch({ selectionRevision: snapshot.selectionRevision + 1 })
       emit()
       scheduleSync()
     },
     getSelectedModelForScope: (scope: string) => getScopedSelection(scope)?.model ?? null,
-    getSelectedModelOptionsForScope: (scope: string) =>
-      getScopedSelection(scope)?.options ?? EMPTY_MODEL_OPTIONS,
+    getSelectedModelOptionsForScope: (scope: string, sessionPermission?: string) => {
+      const selection = getScopedSelection(scope)
+      const options = selection?.options ?? EMPTY_MODEL_OPTIONS
+      // An automatic selection can predate a newer lifecycle snapshot.
+      return sessionPermission &&
+        !selection?.permissionEdited &&
+        options.permissionMode !== sessionPermission
+        ? { ...options, permissionMode: sessionPermission }
+        : options
+    },
     hasSelectionForScope: (scope: string) => selections.get(scope)?.model !== undefined,
   }
 }
