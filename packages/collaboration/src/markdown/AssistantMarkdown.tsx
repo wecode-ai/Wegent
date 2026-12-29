@@ -361,7 +361,8 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
       plugins.push([remarkAssistantAnnotations, { isStreaming: annotationsStreaming }])
     if (extraRemarkPlugins?.length) plugins.push(...extraRemarkPlugins)
     if (preserveLineBreaks) plugins.push(remarkBreaks)
-    if (streamdownMode === 'static' && !sourceLineAnchors) plugins.push(remarkPlainProse)
+    if (streamdownMode === 'static' && !sourceLineAnchors && !extraRemarkPlugins?.length)
+      plugins.push(remarkPlainProse)
     return plugins
   }, [variant, annotationsStreaming, extraRemarkPlugins, preserveLineBreaks, sourceLineAnchors, streamdownMode])
   const windowMarkdown = Boolean(services.windowMarkdown) && variant === 'default'
