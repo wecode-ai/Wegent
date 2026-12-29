@@ -40,8 +40,9 @@ function botSkillRefs(spec: UnifiedAgentSpec): Record<string, unknown> {
   )
 }
 
-export function botCapabilityPayload(spec: UnifiedAgentSpec): Record<string, unknown> {
+export function botCapabilityPayload(spec: UnifiedAgentSpec, rebindModel = false): Record<string, unknown> {
   return {
+    ...(rebindModel ? { rebind_model: true } : {}),
     shell_name: spec.runtime,
     capability_mode: spec.capabilityMode,
     execution_policy: spec.executionPolicy,

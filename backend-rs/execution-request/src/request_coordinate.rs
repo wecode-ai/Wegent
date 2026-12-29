@@ -195,7 +195,7 @@ async fn member_model(
     let override_name = labels["modelId"].as_str();
     let empty_config = Value::Object(Map::new());
     let raw = spec.get("agent_config").unwrap_or(&empty_config);
-    let resolved = match super::resolve_model_name(spec, force_override, override_name)
+    let resolved = match super::request_model_name(spec, force_override, override_name)
         .filter(|_| !inline_agent_config_ready(raw, force_override, override_name))
     {
         Some(name) => resolve_model_for_bot_with_override(

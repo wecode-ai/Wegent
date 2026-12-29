@@ -247,6 +247,46 @@ describe('useModelSelection', () => {
     expect(result.current.forceOverride).toBe(false)
   })
 
+  it('keeps a fixed cloud default server-side even with an unrelated catalog model', async () => {
+    const selectedTeam: TeamWithBotDetails = {
+      ...mockTeam,
+      bots: [
+        {
+          bot_id: 1,
+          bot_prompt: '',
+          bot: {
+            execution_policy: { mode: 'user_select' },
+            model_policy: {
+              mode: 'fixed',
+              model: {
+                runtime: 'codex',
+                source: 'cloud',
+                provider: 'openai',
+                model_id: 'chat',
+                cloud_model: {
+                  type: 'group',
+                  namespace: 'team',
+                  resource_user_id: 42,
+                  name: 'chosen',
+                },
+              },
+            },
+          },
+        },
+      ],
+    }
+    ;(modelApis.getUnifiedModels as jest.Mock).mockResolvedValueOnce({ data: [mockModel] })
+    const { result } = renderHook(() =>
+      useModelSelection({ teamId: 1, taskId: null, selectedTeam })
+    )
+    await waitFor(() => expect(result.current.isLoading).toBe(false))
+    expect(result.current.showDefaultOption).toBe(true)
+    expect(result.current.isModelRequired).toBe(false)
+    expect(result.current.selectedModel?.name).toBe(DEFAULT_MODEL_NAME)
+    expect(result.current.getDisplayText()).toBe('chosen')
+    expect(result.current.forceOverride).toBe(false)
+  })
+
   it('resolves the concrete bot preset model from bot config', async () => {
     ;(getModelFromConfig as jest.Mock).mockReturnValue(mockAdvancedModel.name)
     ;(getModelTypeFromConfig as jest.Mock).mockReturnValue(mockAdvancedModel.type)

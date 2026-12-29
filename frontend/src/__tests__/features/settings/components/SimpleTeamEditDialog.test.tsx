@@ -689,6 +689,70 @@ describe('Simple TeamEditDialog', () => {
     })
   })
 
+  it.each([false, true])(
+    'changes a conflicting route only on explicit rebind (%s)',
+    async rebind => {
+      const team = makeTeam()
+      const bot = makeBot({
+        shell_name: 'ClaudeCode',
+        shell_type: 'ClaudeCode',
+        agent_config: { bind_model: 'legacy-model', bind_model_type: 'public' },
+        execution_policy: { mode: 'fixed', environment_id: '7' },
+        model_policy: {
+          mode: 'fixed',
+          model: {
+            runtime: 'claude_code',
+            source: 'cloud',
+            provider: 'claude',
+            model_id: 'retired-id',
+            cloud_model: {
+              name: 'saved-model',
+              namespace: 'default',
+              type: 'public',
+              resource_user_id: 0,
+            },
+          },
+        },
+      })
+      render(
+        <TeamEditDialog
+          open
+          onClose={jest.fn()}
+          teams={[team]}
+          setTeams={jest.fn()}
+          editingTeamId={team.id}
+          bots={[bot]}
+          setBots={jest.fn()}
+          toast={jest.fn()}
+        />
+      )
+      expect(await screen.findByText('saved-model')).toBeVisible()
+      if (rebind) fireEvent.click(screen.getByTestId('simple-model-select-use-policy'))
+      fireEvent.change(screen.getByTestId('simple-prompt-textarea'), {
+        target: { value: 'Edited prompt' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(mockedUpdateBot).toHaveBeenCalled())
+      const [id, payload] = mockedUpdateBot.mock.calls[0]
+      expect(id).toBe(bot.id)
+      expect(payload.system_prompt).toBe('Edited prompt')
+      for (const field of ['agent_config', 'model_id', 'shell_name']) {
+        expect(payload).not.toHaveProperty(field)
+      }
+      if (rebind) {
+        expect(payload).toMatchObject({
+          rebind_model: true,
+          execution_policy: bot.execution_policy,
+          model_policy: bot.model_policy,
+        })
+      } else {
+        for (const field of ['rebind_model', 'execution_policy', 'model_policy']) {
+          expect(payload).not.toHaveProperty(field)
+        }
+      }
+    }
+  )
+
   it('shows an unavailable existing model but blocks saving its binding', async () => {
     const toast = jest.fn()
     const team = makeTeam()

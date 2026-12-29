@@ -35,6 +35,138 @@ pub struct RecordedModel<'a> {
     pub owner_id: Option<i64>,
 }
 
+pub struct FixedCloudBinding<'a> {
+    pub name: &'a str,
+    namespace: &'a str,
+    owner_id: i64,
+}
+
+/// Only a complete fixed cloud identity can supply an ordinary request default.
+/// Never turn a partial policy into a name lookup.
+pub fn fixed_cloud_binding(spec: &Value) -> Option<FixedCloudBinding<'_>> {
+    let policy = &spec["model_policy"];
+    let model = &policy["model"];
+    let cloud = &model["cloud_model"];
+    if !spec["modelRef"].is_null()
+        || spec["agent_config"]["bind_model"]
+            .as_str()
+            .is_some_and(|name| !name.trim().is_empty())
+        || policy["mode"] != "fixed"
+        || model["source"] != "cloud"
+        || !matches!(model["runtime"].as_str(), Some("codex" | "claude_code"))
+        || !matches!(
+            spec["execution_policy"]["mode"].as_str(),
+            Some("fixed" | "project_pool" | "user_select")
+        )
+    {
+        return None;
+    }
+    if model["provider"].as_str()?.trim().is_empty()
+        || model["model_id"].as_str()?.trim().is_empty()
+        || (spec["execution_policy"]["mode"] == "fixed"
+            && spec["execution_policy"]["environment_id"]
+                .as_str()?
+                .trim()
+                .is_empty())
+    {
+        return None;
+    }
+    let name = cloud["name"].as_str()?.trim();
+    let namespace = cloud["namespace"].as_str()?.trim();
+    let owner = cloud["resource_user_id"].as_i64()?;
+    let kind = match (owner, namespace) {
+        (0, "default") => "public",
+        (1.., "default") => "user",
+        (1.., _) => "group",
+        _ => return None,
+    };
+    if name.is_empty() || namespace.is_empty() || cloud["type"] != kind {
+        return None;
+    }
+    Some(FixedCloudBinding {
+        name,
+        namespace,
+        owner_id: owner,
+    })
+}
+
+pub fn request_model_name(spec: &Value, force: bool, explicit: Option<&str>) -> Option<String> {
+    super::resolve_model_name(spec, force, explicit)
+        .or_else(|| fixed_cloud_binding(spec).map(|binding| binding.name.to_owned()))
+}
+
+impl FixedCloudBinding<'_> {
+    async fn resolve<R: Redis>(
+        &self,
+        mysql: &MysqlService,
+        resolvers: &EntityResolvers<R>,
+        redis: Option<&R>,
+        user_id: i64,
+    ) -> MysqlResult<Option<KindRow>> {
+        let row: Option<KindRow> = mysql.fetch_optional(format!(
+            "SELECT {} FROM kinds WHERE kinds.kind='Model' AND kinds.name=? AND kinds.namespace=? AND kinds.user_id=? AND kinds.is_active IS true LIMIT 1",
+            super::KIND_COLUMNS), (self.name, self.namespace, self.owner_id)).await?;
+        let Some(row) = row else { return Ok(None) };
+        let spec = &row.json.0["spec"];
+        if row.name != self.name
+            || row.namespace != self.namespace
+            || spec["isWeworkAvailable"] != true
+            || crate::model_selection::model_category(Some(spec)) != "llm"
+            || bind_model_pointer(&row).is_some()
+        {
+            return Ok(None);
+        }
+        let allowed = if self.owner_id == 0 {
+            let user = match crate::subscription::session_name(user_id) {
+                Some(name) => Some(name),
+                None => super::scan_model::user_name(mysql, user_id).await?,
+            };
+            wegent_access::public_models::allowed_for_user_name(
+                &row.json.0.clone().into(),
+                user.as_deref(),
+            )
+        } else if self.namespace == "default" && self.owner_id == user_id {
+            true
+        } else {
+            self.shared_with(mysql, resolvers, redis, user_id, row.id)
+                .await?
+        };
+        Ok(allowed.then_some(row))
+    }
+
+    // Restrict grant and group checks to this exact resource, even when a
+    // personal or shared model shadows a public model of the same name.
+    async fn shared_with<R: Redis>(
+        &self,
+        mysql: &MysqlService,
+        resolvers: &EntityResolvers<R>,
+        redis: Option<&R>,
+        user_id: i64,
+        id: i64,
+    ) -> MysqlResult<bool> {
+        let direct: Option<(i64,)> = mysql.fetch_optional(
+            "SELECT resource_id FROM resource_members WHERE resource_type='Model' AND resource_id=? AND status='approved' AND entity_type='user' AND entity_id=? LIMIT 1",
+            (id, user_id.to_string())).await?;
+        if direct.is_some() {
+            return Ok(true);
+        }
+        let rows: Vec<(String,)> = mysql.fetch_all(
+            "SELECT name FROM namespace WHERE name=? AND name!='default' AND is_active IS true
+             UNION SELECT n.name FROM resource_members r JOIN namespace n ON n.id=CAST(r.entity_id AS UNSIGNED) AND r.entity_id=CAST(n.id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci
+             WHERE r.resource_type='Model' AND r.resource_id=? AND r.status='approved' AND r.entity_type='namespace' AND n.is_active IS true",
+            (self.namespace, id)).await?;
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        let names = rows.into_iter().map(|(name,)| name).collect::<Vec<_>>();
+        let allowed = super::scan_model::authorized_model_namespaces(
+            mysql, resolvers, redis, user_id, &names,
+        )
+        .await?;
+        Ok(!allowed.is_empty())
+    }
+}
+
 /// Recheck visibility while selecting the provider already recorded by a job.
 pub async fn resolve_recorded_model<R: Redis>(
     mysql: &MysqlService,
@@ -108,6 +240,11 @@ pub async fn resolve_model_for_bot_with_override<R: Redis>(
         override_model_name,
     )
     .await?;
+    if override_model_name.is_none_or(str::is_empty)
+        && let Some(binding) = fixed_cloud_binding(bot_spec)
+    {
+        return Ok(binding.resolve(mysql, resolvers, redis, user_id).await?);
+    }
     resolve_execution_model(mysql, resolvers, redis, user_id, name).await
 }
 
@@ -155,4 +292,33 @@ where
         model = Some(next);
     }
     Ok(model)
+}
+
+#[test]
+fn request_defaults_to_an_exact_fixed_cloud_model_only() {
+    use serde_json::json;
+    let mut spec = json!({"execution_policy":{"mode":"user_select"},
+        "model_policy":{"mode":"fixed","model":{"source":"cloud","runtime":"codex","provider":"openai","model_id":"m",
+        "cloud_model":{"type":"group","namespace":"team","name":"chosen","resource_user_id":42}}}});
+    let binding = fixed_cloud_binding(&spec).unwrap();
+    assert_eq!((binding.namespace, binding.owner_id), ("team", 42));
+    assert_eq!(
+        request_model_name(&spec, false, None).as_deref(),
+        Some("chosen")
+    );
+    assert_eq!(
+        request_model_name(&spec, false, Some("other")).as_deref(),
+        Some("other")
+    );
+    spec["modelRef"] = json!({"name":"legacy"});
+    assert_eq!(
+        request_model_name(&spec, false, None).as_deref(),
+        Some("legacy")
+    );
+    assert!(fixed_cloud_binding(&spec).is_none());
+    spec["modelRef"] = Value::Null;
+    spec["model_policy"]["model"]["cloud_model"]["resource_user_id"] = Value::Null;
+    assert!(request_model_name(&spec, false, None).is_none());
+    spec["model_policy"] = json!({"mode":"user_select"});
+    assert!(request_model_name(&spec, false, None).is_none());
 }
