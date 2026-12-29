@@ -1242,10 +1242,12 @@ export async function createDesktopScenario({
         'body'
       )
 
-      const managerConclusionCard = await waitForTestIdByText(
+      // A standalone reply can repeat the conclusion without owning its task link.
+      const summaryPrefix = 'cloud-task-activity-task-summary-'
+      const managerSummary = await waitForTestIdByText(
         control,
         CONTENT,
-        'cloud-task-activity-card-',
+        summaryPrefix,
         updateStatusArguments().comment,
         uiTimeoutMs
       )
@@ -1257,7 +1259,7 @@ export async function createDesktopScenario({
       )
       await replyToManagerConclusion(
         control,
-        managerConclusionCard,
+        `cloud-task-activity-card-${managerSummary.slice(summaryPrefix.length)}`,
         MANAGER_REPLY,
         modelResponseTimeoutMs
       )
