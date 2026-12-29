@@ -302,13 +302,16 @@ async fn wait_for_task_release(handler: &RuntimeWorkRpcHandler, task_id: &str) {
 
 #[test]
 fn task_creation_rechecks_the_selected_project_even_when_another_shares_its_path() {
-    use crate::runtime_work::handler::tests::isolated_runtime_work_handler_for_device;
+    use crate::runtime_work::handler::tests::{
+        initialize_test_repository, isolated_runtime_work_handler_for_device,
+    };
 
     crate::test_env::run_with_executor_home(async {
         let home = tempfile::tempdir().unwrap();
         let handler = isolated_runtime_work_handler_for_device(home.path(), "creation-device");
-        let root = home.path().canonicalize().unwrap();
-        let moved = root.join("moved");
+        let root = home.path().canonicalize().unwrap().join("source");
+        initialize_test_repository(&root);
+        let moved = root.with_file_name("moved");
         fs::create_dir(&moved).unwrap();
         let mut input = intent();
         input["workspacePath"] = json!(root);
@@ -326,6 +329,23 @@ fn task_creation_rechecks_the_selected_project_even_when_another_shares_its_path
         };
         save("selected", json!([root])).await.unwrap();
         save("other", json!([root])).await.unwrap();
+        handler
+            .worktrees
+            .update_settings(WorktreeSettingsPatch {
+                worktree_root: Some(home.path().join("worktrees").display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut worktree = input.clone();
+        worktree["executionRequest"]["workspace_source"] = json!("git_worktree");
+        worktree["execution"] = json!({"workspace":{"source":"git_worktree"}});
+        let mut planning = handler.dispatch_method("runtime.tasks.create", worktree);
+        assert!(futures_util::poll!(planning.as_mut()).is_pending());
+        save("selected", json!([moved])).await.unwrap();
+        assert_eq!(planning.await.unwrap_err().code, "invalid_creation_options");
+        assert!(handler.store.task_overview("new-task").is_none());
+        save("selected", json!([root])).await.unwrap();
+
         let mut conflicting = input.clone();
         conflicting["executionRequest"]["runtime_project_key"] = json!("other");
         let error = handler

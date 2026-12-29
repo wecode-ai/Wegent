@@ -927,15 +927,15 @@ impl RuntimeWorkRpcHandler {
                 );
                 AppIpcError::new("bad_request", "workspacePath is required")
             })?;
-        if schema_version == 2
+        let project_source = (schema_version == 2
             && is_codex_runtime(&runtime)
             && !deferred_environment
             && workspace_source_task.is_none()
             && side_source.is_none()
-        {
-            super::creation::validate_project_reference(&payload, &request, &source_workspace_path)
-                .await?;
-        }
+            && request.runtime_project_key.is_some()
+            && request.runtime_project_name.is_none()
+            && !request.runtime_workspace_roots.is_empty())
+        .then(|| source_workspace_path.clone());
         if request.project_workspace_path.as_deref() != Some(source_workspace_path.as_str()) {
             request.project_workspace_path = Some(source_workspace_path.clone());
         }
@@ -1266,6 +1266,11 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
+        // Worktree planning and supervisor setup can suspend. Check the original
+        // selection against the live registry just before the first write.
+        if let Some(path) = project_source {
+            super::creation::validate_project_reference(&payload, &request, &path).await?;
+        }
         let initial_sequence_attempt = initial_sequence.as_ref().map(|batch| batch.id.clone());
         if let Some(batch) = initial_sequence {
             self.persist_initial_message_sequence(&local_task_id, batch)

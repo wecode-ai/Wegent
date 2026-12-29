@@ -425,15 +425,13 @@ pub(super) async fn validate_project_reference(
     request: &ExecutionRequest,
     workspace_path: &str,
 ) -> Result<(), AppIpcError> {
-    let Some(key) = request.runtime_project_key.as_deref() else {
-        return Ok(());
-    };
-    if request.runtime_project_name.is_some()
-        || request.runtime_workspace_roots.is_empty()
-        || request.extra.get("origin").is_some_and(is_stand_in_origin)
-    {
+    if request.extra.get("origin").is_some_and(is_stand_in_origin) {
         return Ok(());
     }
+    let key = request
+        .runtime_project_key
+        .as_deref()
+        .ok_or_else(|| creation_error("Missing code project key"))?;
     // A cache miss can read the project registry and rebuild its thread index.
     let index = tokio::task::spawn_blocking(CodexGlobalProjectIndex::load_shared)
         .await
