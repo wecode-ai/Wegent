@@ -22,9 +22,30 @@ use crate::request_sql::RequestSql;
 const CONVERSATION_TTL: u64 = 7 * 24 * 60 * 60;
 const UPDATE_LEASE_TTL: u64 = 60;
 
-const RESET_PRIVATE: &str = "
-redis.call('set', KEYS[3], ARGV[1])
-return redis.call('del', KEYS[1], KEYS[2])
+// A missing primary is also a valid snapshot. Give it an identity so a
+// reset between two empty reads still invalidates the earlier writer.
+const READ_MAPPING: &str = "
+local generation = redis.call('get', KEYS[2])
+if not generation then
+    generation = ARGV[1]
+    redis.call('set', KEYS[2], generation, 'EX', ARGV[2])
+else
+    redis.call('expire', KEYS[2], ARGV[2])
+end
+return {generation, redis.call('get', KEYS[1]) or ''}
+";
+
+const RESET_MAPPING: &str = "
+if KEYS[4] then redis.call('set', KEYS[4], ARGV[1]) end
+return redis.call('del', KEYS[1], KEYS[2], KEYS[3])
+";
+
+const PUBLISH_MAPPING: &str = "
+if redis.call('get', KEYS[2]) ~= ARGV[1] then return 0 end
+if (redis.call('get', KEYS[1]) or '') ~= ARGV[2] then return 0 end
+redis.call('set', KEYS[1], ARGV[3], 'EX', ARGV[4])
+if KEYS[3] then redis.call('set', KEYS[3], ARGV[3]) end
+return 1
 ";
 
 const STAGE_RECOVERY: &str = "
@@ -38,26 +59,25 @@ const REPLACE_MAPPING: &str = "
 if redis.call('get', KEYS[2]) ~= ARGV[1] then return 0 end
 if (redis.call('get', KEYS[1]) or '') ~= ARGV[2] then return 0 end
 redis.call('set', KEYS[1], ARGV[3], 'EX', ARGV[4])
+if KEYS[4] then redis.call('set', KEYS[4], ARGV[3]) end
 redis.call('del', KEYS[3])
 return 1
-";
-
-const CLEAR_NO_RESTORE: &str = "
-if (redis.call('get', KEYS[1]) or '') ~= ARGV[1] then return 0 end
-return redis.call('del', KEYS[2])
 ";
 
 // A Python-locked session must finish its read/modify/write first. Compare the
 // stored bytes to preserve concurrent updates and keep integer IDs out of Lua's
 // floating-point JSON decoder.
 const REMEMBER_SESSION: &str = "
-if KEYS[4] and (redis.call('exists', KEYS[4]) ~= 0 or redis.call('get', KEYS[5]) ~= ARGV[5]) then
-    return -1
+if KEYS[4] then
+    local fence = redis.call('get', KEYS[4])
+    if (redis.call('get', KEYS[5]) or '') ~= ARGV[5] then return -1 end
+    if fence ~= ARGV[6] then return -1 end
 end
 if redis.call('exists', KEYS[2]) ~= 0 then return 0 end
 if (redis.call('get', KEYS[1]) or '') ~= ARGV[1] then return 0 end
 redis.call('set', KEYS[1], ARGV[2])
 redis.call('zadd', KEYS[3], ARGV[3], ARGV[4])
+if KEYS[4] then redis.call('del', KEYS[4]) end
 return 1
 ";
 
@@ -73,9 +93,8 @@ pub(super) struct Conversation<'a> {
 
 enum SessionUpdate {
     Touch,
-    Forget,
+    Forget(String),
     Remember(i64),
-    Recover(i64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,6 +102,12 @@ pub(super) enum Candidate {
     New,
     Cached(i64),
     Mirrored(i64),
+}
+
+pub(super) struct Snapshot {
+    pub candidate: Candidate,
+    generation: String,
+    previous: String,
 }
 
 impl<'a> Conversation<'a> {
@@ -110,24 +135,44 @@ impl<'a> Conversation<'a> {
         ))
     }
 
-    pub(super) async fn candidate(&self, redis: &RedisService) -> Result<Candidate> {
-        let Some(conversation_id) = self.conversation_id else {
-            return Ok(Candidate::New);
+    pub(super) async fn snapshot(&self, redis: &RedisService) -> Result<Snapshot> {
+        let Some(id) = self.conversation_id else {
+            return Ok(Snapshot {
+                candidate: Candidate::New,
+                generation: String::new(),
+                previous: String::new(),
+            });
         };
-        let cached = cache_value(redis, &self.conversation_key(conversation_id)).await?;
-        if !cached.is_null() {
-            return Ok(Candidate::Cached(
-                task_id(&cached).context("Invalid cached DingTalk task")?,
-            ));
-        }
-        if python_truthy(&cache_value(redis, &self.no_restore_key(conversation_id)).await?) {
-            return Ok(Candidate::New);
-        }
-        let Some(session_key) = self.session_key() else {
-            return Ok(Candidate::New);
+        let key = self.conversation_key(id);
+        let values: Vec<String> = redis
+            .eval(
+                READ_MAPPING,
+                [&key, &format!("{key}:generation")],
+                (lock_token(), CONVERSATION_TTL),
+            )
+            .await?;
+        let [generation, previous] = <[String; 2]>::try_from(values)
+            .map_err(|_| anyhow::anyhow!("Invalid DingTalk mapping snapshot"))?;
+        let cached = if previous.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&previous)?
         };
-        let session = self.load_session(redis, &session_key).await?;
-        Ok(task_id(&session["chat_task_id"]).map_or(Candidate::New, Candidate::Mirrored))
+        let candidate = if !cached.is_null() {
+            Candidate::Cached(task_id(&cached).context("Invalid cached DingTalk task")?)
+        } else if let Some(session_key) = self.session_key()
+            && !python_truthy(&cache_value(redis, &self.no_restore_key(id)).await?)
+        {
+            let session = self.load_session(redis, &session_key).await?;
+            task_id(&session["chat_task_id"]).map_or(Candidate::New, Candidate::Mirrored)
+        } else {
+            Candidate::New
+        };
+        Ok(Snapshot {
+            candidate,
+            generation,
+            previous,
+        })
     }
 
     pub(super) async fn remember(
@@ -135,51 +180,43 @@ impl<'a> Conversation<'a> {
         redis: &RedisService,
         task_id: i64,
         now: NaiveDateTime,
+        snapshot: &Snapshot,
         recovery: Option<&RecoveryLease>,
     ) -> Result<()> {
         let Some(conversation_id) = self.conversation_id else {
             return Ok(());
         };
         let key = self.conversation_key(conversation_id);
-        let update = if let Some(recovery) = recovery {
-            if !recovery.write(REPLACE_MAPPING, task_id).await? {
-                return Ok(());
-            }
-            SessionUpdate::Recover(task_id)
+        let published = if let Some(recovery) = recovery {
+            recovery.write(REPLACE_MAPPING, task_id).await?
         } else {
-            let options =
-                SetOptions::default().with_expiration(SetExpiration::Seconds(CONVERSATION_TTL));
-            ensure!(
-                redis.set_with(key, task_id.to_string(), options).await?,
-                "DingTalk conversation address was not saved"
-            );
-            SessionUpdate::Remember(task_id)
-        };
-        if let Some(session_key) = self.session_key()
-            && let Err(error) = self
-                .save_session(redis, conversation_id, &session_key, update, now)
-                .await
-        {
-            let _ = redis
-                .set_with(
-                    self.no_restore_key(conversation_id),
-                    "true",
-                    SetOptions::default(),
-                )
-                .await;
-            return Err(error);
-        }
-        if matches!(update, SessionUpdate::Remember(_)) && self.session_key().is_some() {
-            let _: i64 = redis
+            let mut keys = vec![key.clone(), format!("{key}:generation")];
+            if !self.is_group {
+                keys.push(self.no_restore_key(conversation_id));
+            }
+            let saved: i64 = redis
                 .eval(
-                    CLEAR_NO_RESTORE,
-                    [
-                        self.conversation_key(conversation_id).as_str(),
-                        self.no_restore_key(conversation_id).as_str(),
-                    ],
-                    (task_id.to_string(),),
+                    PUBLISH_MAPPING,
+                    keys,
+                    (
+                        &snapshot.generation,
+                        &snapshot.previous,
+                        task_id.to_string(),
+                        CONVERSATION_TTL,
+                    ),
                 )
                 .await?;
+            saved == 1
+        };
+        if published && let Some(session_key) = self.session_key() {
+            self.save_session(
+                redis,
+                conversation_id,
+                &session_key,
+                SessionUpdate::Remember(task_id),
+                now,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -206,6 +243,7 @@ impl<'a> Conversation<'a> {
             .if_absent();
         let mut lease = RecoveryLease {
             redis: redis.clone(),
+            fence: (!self.is_group).then(|| self.no_restore_key(conversation)),
             pending_key: format!("{key}:recovery:{prior}"),
             key: key.clone(),
             ownership: Some((lease_key.clone(), token.clone())),
@@ -220,7 +258,7 @@ impl<'a> Conversation<'a> {
             (Some(raw), Candidate::Cached(id)) => {
                 task_id(&serde_json::from_slice(raw.as_ref())?) == Some(id)
             }
-            (None, Candidate::Mirrored(_)) => self.candidate(redis).await? == candidate,
+            (None, Candidate::Mirrored(_)) => self.snapshot(redis).await?.candidate == candidate,
             _ => false,
         };
         ensure!(unchanged, "DingTalk conversation changed during recovery");
@@ -266,29 +304,24 @@ impl<'a> Conversation<'a> {
         };
         let key = self.conversation_key(conversation);
         let lease = format!("{key}:recovery-lease");
-        let Some(session) = self.session_key() else {
-            redis.del_many([lease, key]).await?;
-            return Ok(());
-        };
-        // Do not restore the old mirror while /new waits for its write lock.
-        let fence = self.no_restore_key(conversation);
         let token = serde_json::to_string(&lock_token())?;
-        let _: i64 = redis
-            .eval(RESET_PRIVATE, [&key, &lease, &fence], (&token,))
-            .await?;
-        if let Err(error) = self
-            .save_session(
-                redis,
-                conversation,
-                &session,
-                SessionUpdate::Forget,
-                chrono::Local::now().naive_local(),
-            )
-            .await
+        let mut keys = vec![key.clone(), lease, format!("{key}:generation")];
+        if !self.is_group {
+            keys.push(self.no_restore_key(conversation));
+        }
+        let _: i64 = redis.eval(RESET_MAPPING, keys, [&token]).await?;
+        if let Some(session) = self.session_key()
+            && let Err(error) = self
+                .save_session(
+                    redis,
+                    conversation,
+                    &session,
+                    SessionUpdate::Forget(token),
+                    chrono::Local::now().naive_local(),
+                )
+                .await
         {
             tracing::warn!(%error, "Could not clear DingTalk private chat mirror");
-        } else {
-            release_recovery(redis, &fence, &token).await;
         }
         Ok(())
     }
@@ -352,10 +385,10 @@ impl<'a> Conversation<'a> {
                 }
             }
             match update {
-                SessionUpdate::Remember(id) | SessionUpdate::Recover(id) => {
+                SessionUpdate::Remember(id) => {
                     previous["chat_task_id"] = json!(id);
                 }
-                SessionUpdate::Forget => previous["chat_task_id"] = Value::Null,
+                SessionUpdate::Forget(_) => previous["chat_task_id"] = Value::Null,
                 SessionUpdate::Touch => {}
             }
             let prior = raw
@@ -364,37 +397,27 @@ impl<'a> Conversation<'a> {
                 .transpose()?
                 .unwrap_or_default();
             let body = previous.to_string();
-            // Check the reset fence and the exact published ID in the same
-            // operation as the mirror write. A superseded recovery must stop.
-            let saved: i64 = if let SessionUpdate::Recover(id) = update {
-                redis
-                    .eval(
-                        REMEMBER_SESSION,
-                        [
-                            &key,
-                            &lock,
-                            &index,
-                            &self.no_restore_key(conversation_id),
-                            &self.conversation_key(conversation_id),
-                        ],
-                        [
-                            prior,
-                            body.as_str(),
-                            &score.to_string(),
-                            session_key,
-                            &id.to_string(),
-                        ],
-                    )
-                    .await?
-            } else {
-                redis
-                    .eval(
-                        REMEMBER_SESSION,
-                        [&key, &lock, &index],
-                        (prior, body.as_str(), score, session_key),
-                    )
-                    .await?
-            };
+            // A reset owns its token until the old mirror is cleared. A new
+            // publication replaces that token with the exact decimal task ID.
+            let mut keys = vec![key.as_str(), lock.as_str(), index.as_str()];
+            let score = score.to_string();
+            let mut args = vec![prior, body.as_str(), score.as_str(), session_key];
+            let primary = self.conversation_key(conversation_id);
+            let fence = self.no_restore_key(conversation_id);
+            let task;
+            match &update {
+                SessionUpdate::Touch => {}
+                SessionUpdate::Forget(token) => {
+                    keys.extend([fence.as_str(), primary.as_str()]);
+                    args.extend(["", token.as_str()]);
+                }
+                SessionUpdate::Remember(id) => {
+                    task = id.to_string();
+                    keys.extend([fence.as_str(), primary.as_str()]);
+                    args.extend([task.as_str(), task.as_str()]);
+                }
+            }
+            let saved: i64 = redis.eval(REMEMBER_SESSION, keys, args).await?;
             match saved {
                 -1 | 1 => return Ok(()),
                 0 if tokio::time::Instant::now() < deadline => {
@@ -424,6 +447,7 @@ pub(super) struct RecoveryLease {
     redis: RedisService,
     key: String,
     pending_key: String,
+    fence: Option<String>,
     ownership: Option<(String, String)>,
     previous: Option<RedisBytes>,
 }
@@ -432,11 +456,13 @@ impl RecoveryLease {
     async fn write(&self, script: &str, id: i64) -> Result<bool> {
         let (lock, token) = self.ownership.as_ref().context("Inactive recovery lease")?;
         let previous = self.previous.as_ref().map_or(&[][..], |raw| raw.as_ref());
+        let mut keys = vec![&self.key, lock, &self.pending_key];
+        keys.extend(self.fence.iter());
         let changed: i64 = self
             .redis
             .eval(
                 script,
-                [&self.key, lock, &self.pending_key],
+                keys,
                 (token.as_str(), previous, id.to_string(), CONVERSATION_TTL),
             )
             .await?;

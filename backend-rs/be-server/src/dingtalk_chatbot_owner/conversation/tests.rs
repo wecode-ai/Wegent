@@ -43,25 +43,33 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
 
     let task_id = 9_007_199_254_740_993;
     let now = NaiveDateTime::parse_from_str("2026-11-23T18:00:01.234567", "%Y-%m-%dT%H:%M:%S%.f")?;
-    conversation.remember(&redis, task_id, now, None).await?;
+    conversation
+        .remember(
+            &redis,
+            task_id,
+            now,
+            &conversation.snapshot(&redis).await?,
+            None,
+        )
+        .await?;
     let session = conversation.load_session(&redis, &session_key).await?;
     assert_eq!(session["chat_task_id"], task_id);
     assert_eq!(session["created_at"], "2026-11-23T18:00:01.234567");
     assert!(
-        matches!(conversation.candidate(&redis).await?, Candidate::Cached(id) if id == task_id)
+        matches!(conversation.snapshot(&redis).await?.candidate, Candidate::Cached(id) if id == task_id)
     );
 
     redis
         .del(conversation.conversation_key("offline-dingtalk-conversation"))
         .await?;
     assert!(
-        matches!(conversation.candidate(&redis).await?, Candidate::Mirrored(id) if id == task_id)
+        matches!(conversation.snapshot(&redis).await?.candidate, Candidate::Mirrored(id) if id == task_id)
     );
     let mode = format!("channel:private_session_mode:79531:{session_key}");
     redis.set(mode.as_str(), r#""stand_in""#).await?;
     conversation.touch(&redis).await?;
     assert!(
-        matches!(conversation.candidate(&redis).await?, Candidate::Mirrored(id) if id == task_id)
+        matches!(conversation.snapshot(&redis).await?.candidate, Candidate::Mirrored(id) if id == task_id)
     );
     let mirrored = Candidate::Mirrored(task_id);
     let lease = conversation.claim_recovery(&redis, mirrored).await?;
@@ -74,29 +82,49 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
     conversation.forget(&redis).await?;
     assert!(lease.stage(124).await.is_err());
     conversation
-        .remember(&redis, task_id + 1, now, Some(&lease))
+        .remember(
+            &redis,
+            task_id + 1,
+            now,
+            &conversation.snapshot(&redis).await?,
+            Some(&lease),
+        )
         .await?;
     lease.release().await;
     assert!(matches!(
-        conversation.candidate(&redis).await?,
+        conversation.snapshot(&redis).await?.candidate,
         Candidate::New
     ));
     assert_eq!(cache_value(&redis, &mode).await?, "stand_in");
 
     // With only the mirror left, publishing must also recreate the primary.
-    conversation.remember(&redis, task_id, now, None).await?;
+    conversation
+        .remember(
+            &redis,
+            task_id,
+            now,
+            &conversation.snapshot(&redis).await?,
+            None,
+        )
+        .await?;
     redis
         .del(conversation.conversation_key("offline-dingtalk-conversation"))
         .await?;
     let lease = conversation.claim_recovery(&redis, mirrored).await?;
     lease.stage(125).await?;
     conversation
-        .remember(&redis, task_id + 1, now, Some(&lease))
+        .remember(
+            &redis,
+            task_id + 1,
+            now,
+            &conversation.snapshot(&redis).await?,
+            Some(&lease),
+        )
         .await?;
     assert_eq!(redis.get::<_, i64>(lease.pending_key.as_str()).await?, None);
     lease.release().await;
     assert!(
-        matches!(conversation.candidate(&redis).await?, Candidate::Cached(id) if id == task_id + 1)
+        matches!(conversation.snapshot(&redis).await?.candidate, Candidate::Cached(id) if id == task_id + 1)
     );
     assert_eq!(
         conversation.load_session(&redis, &session_key).await?["chat_task_id"],
@@ -117,7 +145,13 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
         .await?;
     let replacement = task_id + 1;
     conversation
-        .remember(&redis, replacement, now, Some(&recovery))
+        .remember(
+            &redis,
+            replacement,
+            now,
+            &conversation.snapshot(&redis).await?,
+            Some(&recovery),
+        )
         .await?;
     recovery.release().await;
     let session = conversation.load_session(&redis, &session_key).await?;
@@ -129,7 +163,7 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
             &redis,
             conversation_id,
             &session_key,
-            SessionUpdate::Recover(replacement),
+            SessionUpdate::Remember(replacement),
             now,
         )
         .await?;
@@ -150,7 +184,7 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
             &redis,
             conversation_id,
             &session_key,
-            SessionUpdate::Recover(replacement),
+            SessionUpdate::Remember(replacement),
             now,
         )
         .await?;
@@ -158,7 +192,15 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
         conversation.load_session(&redis, &session_key).await?["chat_task_id"],
         Value::Null
     );
-    conversation.remember(&redis, task_id, now, None).await?;
+    conversation
+        .remember(
+            &redis,
+            task_id,
+            now,
+            &conversation.snapshot(&redis).await?,
+            None,
+        )
+        .await?;
     assert_eq!(
         conversation.load_session(&redis, &session_key).await?["chat_task_id"],
         task_id
@@ -186,7 +228,15 @@ async fn failed_reset_keeps_the_no_restore_fence_until_a_new_turn_succeeds() -> 
     let session_key = conversation.session_key().context("session key")?;
     let now = NaiveDateTime::parse_from_str("2026-11-23T18:00:01.234567", "%Y-%m-%dT%H:%M:%S%.f")?;
     let task_id = 9_007_199_254_740_993;
-    conversation.remember(&redis, task_id, now, None).await?;
+    conversation
+        .remember(
+            &redis,
+            task_id,
+            now,
+            &conversation.snapshot(&redis).await?,
+            None,
+        )
+        .await?;
 
     let session = private_session_key(&session_key);
     redis
@@ -199,19 +249,93 @@ async fn failed_reset_keeps_the_no_restore_fence_until_a_new_turn_succeeds() -> 
     let ttl: i64 = redis.command(ttl).await?;
     assert_eq!(ttl, -1);
     assert!(matches!(
-        conversation.candidate(&redis).await?,
+        conversation.snapshot(&redis).await?.candidate,
         Candidate::New
     ));
 
-    redis.del(session.as_str()).await?;
+    let restored = json!({"session_key":session_key,"channel_id":84241,"user_id":79531,"channel_type":"dingtalk","conversation_id":conversation.conversation_id,"chat_task_id":task_id});
+    redis.set(session.as_str(), restored.to_string()).await?;
+    assert!(matches!(
+        conversation.snapshot(&redis).await?.candidate,
+        Candidate::New
+    ));
     conversation
-        .remember(&redis, task_id + 1, now, None)
+        .remember(
+            &redis,
+            task_id + 1,
+            now,
+            &conversation.snapshot(&redis).await?,
+            None,
+        )
         .await?;
     assert_eq!(redis.get::<_, String>(fence.as_str()).await?, None);
     assert!(matches!(
-        conversation.candidate(&redis).await?,
+        conversation.snapshot(&redis).await?.candidate,
         Candidate::Cached(id) if id == task_id + 1
     ));
     conversation.forget(&redis).await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires explicit disposable WEGENT_TEST_REDIS_ADDRESS"]
+async fn reset_invalidates_inflight_group_and_private_turns() -> Result<()> {
+    let address: std::net::SocketAddr = std::env::var("WEGENT_TEST_REDIS_ADDRESS")?.parse()?;
+    assert!(address.ip().is_loopback());
+    let redis = RedisService::single(address.to_string()).await?;
+    let now = chrono::Local::now().naive_local();
+    for (id, is_group) in [("reset-group", true), ("reset-private", false)] {
+        let chat = Conversation {
+            channel_id: 84241,
+            user_id: 79531,
+            conversation_id: Some(id),
+            sender_id: "sender",
+            sender_staff_id: "staff",
+            sender_name: "sender",
+            is_group,
+        };
+        chat.forget(&redis).await?;
+        let empty = chat.snapshot(&redis).await?;
+        chat.remember(&redis, 101, now, &empty, None).await?;
+        let cached = chat.snapshot(&redis).await?;
+        assert!(matches!(cached.candidate, Candidate::Cached(101)));
+        redis.del(chat.conversation_key(id)).await?;
+        let mirrored = chat.snapshot(&redis).await?;
+        if !is_group {
+            assert!(matches!(mirrored.candidate, Candidate::Mirrored(101)));
+        }
+        chat.forget(&redis).await?;
+        for stale in [&empty, &cached, &mirrored] {
+            chat.remember(&redis, 101, now, stale, None).await?;
+            assert!(matches!(
+                chat.snapshot(&redis).await?.candidate,
+                Candidate::New
+            ));
+        }
+        let fresh = chat.snapshot(&redis).await?;
+        chat.remember(&redis, 102, now, &fresh, None).await?;
+        chat.remember(&redis, 101, now, &cached, None).await?;
+        assert!(matches!(
+            chat.snapshot(&redis).await?.candidate,
+            Candidate::Cached(102)
+        ));
+        if let Some(session) = chat.session_key() {
+            chat.save_session(&redis, id, &session, SessionUpdate::Remember(101), now)
+                .await?;
+            chat.save_session(
+                &redis,
+                id,
+                &session,
+                SessionUpdate::Forget("stale".into()),
+                now,
+            )
+            .await?;
+            assert_eq!(
+                chat.load_session(&redis, &session).await?["chat_task_id"],
+                102
+            );
+        }
+        chat.forget(&redis).await?;
+    }
     Ok(())
 }

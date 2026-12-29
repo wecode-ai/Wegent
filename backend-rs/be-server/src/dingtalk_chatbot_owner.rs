@@ -191,6 +191,7 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
                 .await;
         }
         let now = chrono::Local::now().naive_local();
+        let snapshot = conversation.snapshot(self.redis).await?;
         let ids = media
             .persist(
                 &self.state.requests.mysql,
@@ -200,6 +201,7 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
             )
             .await;
         let options = TurnOptions {
+            candidate: snapshot.candidate,
             now,
             image_turn: media.is_image_turn(),
             task_mode: device.is_some(),
@@ -219,7 +221,7 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
             .await;
         if let Ok(Some((task_id, _, _))) = result
             && let Err(error) = conversation
-                .remember(self.redis, task_id, now, recovery.as_ref())
+                .remember(self.redis, task_id, now, &snapshot, recovery.as_ref())
                 .await
         {
             tracing::warn!(task_id, %error, "DingTalk conversation address update failed");
@@ -265,7 +267,7 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
     ) -> Result<Option<(i64, bool, i64)>> {
         let now = options.now;
         let timestamp = now.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
-        let candidate = conversation.candidate(self.redis).await?;
+        let candidate = options.candidate;
         transaction_outcome::run(
             &self.state.requests.mysql,
             async |tx| {
@@ -380,6 +382,7 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
 }
 
 struct TurnOptions<'a> {
+    candidate: conversation::Candidate,
     now: chrono::NaiveDateTime,
     image_turn: bool,
     task_mode: bool,
