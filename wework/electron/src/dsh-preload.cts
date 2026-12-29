@@ -25,7 +25,10 @@ contextBridge.exposeInMainWorld('weworkElectronFiles', {
 // Keep password operations off the executor-accessible desktop capability router.
 contextBridge.exposeInMainWorld('weworkBrowserPasswords', {
   request: (input: { action: string }) => {
-    if (input.action !== 'list' && !navigator.userActivation.isActive)
+    if (
+      !['list', 'excluded', 'cancel-search'].includes(input.action) &&
+      !navigator.userActivation.isActive
+    )
       return Promise.resolve({ error: 'failed' })
     return ipcRenderer.invoke('browser-password:request', input)
   },

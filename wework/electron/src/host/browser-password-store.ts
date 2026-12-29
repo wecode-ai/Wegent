@@ -90,14 +90,17 @@ export class BrowserPasswordStore {
         .get(this.profile, origin)
     )
   }
-  excluded() {
-    return this.db
-      .prepare('SELECT origin FROM excluded WHERE profile=? ORDER BY origin')
-      .all(this.profile)
+  excluded(after = '') {
+    const sites = this.db
+      .prepare('SELECT origin FROM excluded WHERE profile=? AND origin>? ORDER BY origin LIMIT 21')
+      .all(this.profile, after)
       .map(row => String(row.origin))
+    const next = sites.length > 20 ? sites[19] : undefined
+    return { sites: sites.slice(0, 20), next, paged: !!after }
   }
-  remove(id: string) {
-    const origin = this.row(id).origin
+  remove(id: string, expected: string) {
+    const { origin, revision } = this.row(id)
+    if (revision !== expected) throw new StaleAccount()
     if (
       !this.db.prepare('DELETE FROM credentials WHERE profile=? AND id=?').run(this.profile, id)
         .changes
@@ -175,10 +178,10 @@ export class BrowserPasswordStore {
     const accounts: SavedAccount[] = []
     const query = origin
       ? this.db.prepare(
-          'SELECT id,origin,login,used FROM credentials WHERE profile=? AND origin=? AND (used,id)<(?,?) ORDER BY used DESC,id DESC LIMIT 21'
+          'SELECT id,origin,login,revision,used FROM credentials WHERE profile=? AND origin=? AND (used,id)<(?,?) ORDER BY used DESC,id DESC LIMIT 21'
         )
       : this.db.prepare(
-          'SELECT id,origin,login,used FROM credentials WHERE profile=? AND (origin,id)>(?,?) ORDER BY origin,id LIMIT 21'
+          'SELECT id,origin,login,revision,used FROM credentials WHERE profile=? AND (origin,id)>(?,?) ORDER BY origin,id LIMIT 21'
         )
     let cursor = after
     while (valid()) {
@@ -197,14 +200,15 @@ export class BrowserPasswordStore {
           row.origin.toLowerCase().includes(needle) ||
           username.toLowerCase().includes(needle)
         )
-          accounts.push({ id: row.id, origin: row.origin, username })
+          accounts.push({ id: row.id, revision: row.revision, origin: row.origin, username })
       }
       if (rows.length <= limit) return { accounts }
     }
     throw new StaleAccount()
   }
-  async login(id: string, origin?: string) {
+  async login(id: string, origin?: string, expected?: string) {
     const row = this.row(id)
+    if (expected && expected !== row.revision) throw new StaleAccount()
     if (origin !== undefined && row.origin !== origin) throw new StaleAccount()
     const username = await this.unseal(row, 'login')
     const password = await this.unseal(row, 'secret')
@@ -235,7 +239,7 @@ export class BrowserPasswordStore {
     const origin = passwordOrigin(site)
     const id = existing ?? randomUUID()
     const revision = existing ? this.row(id).revision : undefined
-    if (expected && revision !== expected) throw new StaleAccount()
+    if (revision !== expected) throw new StaleAccount()
     const hash = await this.index(origin, login.username)
     const seal = (kind: string, value: string) =>
       this.protection.encrypt(JSON.stringify([this.profile, origin, id, kind, value]))

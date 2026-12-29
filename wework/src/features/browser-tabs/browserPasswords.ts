@@ -38,12 +38,20 @@ export function loadPasswords(term: string, next?: AccountCursor) {
   after = next
   void vault.reload()
 }
+let requestSequence = 0
 const resource = createAsyncResource(
   'browser/passwords',
-  async () => {
-    const { view } = await passwordRequest({ action: 'list', search, after })
-    if (!view) throw new Error('Password manager unavailable')
-    return view
+  async signal => {
+    const requestId = ++requestSequence
+    const cancel = () => void passwordRequest({ action: 'cancel-search', requestId })
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      const { view } = await passwordRequest({ action: 'list', requestId, search, after })
+      if (!view) throw new Error('Password manager unavailable')
+      return view
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
   },
   { release: () => {}, refreshOnSubscribe: true }
 )
@@ -53,9 +61,24 @@ export const vault = {
     if (!resource.hasSubscribers()) {
       search = ''
       after = undefined
+      excludedAfter = undefined
     }
     return resource.subscribe(listener)
   },
+}
+let excludedAfter: string | undefined
+export const exclusions = createAsyncResource(
+  'browser/password-exclusions',
+  async () => {
+    const { excluded } = await passwordRequest({ action: 'excluded', after: excludedAfter })
+    if (!excluded) throw new Error('Password exclusions unavailable')
+    return excluded
+  },
+  { release: () => {} }
+)
+export function loadExclusions(cursor?: string) {
+  excludedAfter = cursor
+  void exclusions.reload()
 }
 const prompts = new Map<string, PasswordPrompt>()
 const listeners = new Map<string, Set<() => void>>()
@@ -71,8 +94,14 @@ function connect() {
       for (const group of listeners.values()) for (const listener of group) listener()
       search = ''
       after = undefined
+      excludedAfter = undefined
+      exclusions.update(() => undefined)
       vault.update(() => undefined)
       for (const listener of changes) listener()
+      return
+    }
+    if ('exclusionsChanged' in event) {
+      if (exclusions.hasSubscribers()) loadExclusions()
       return
     }
     if ('changed' in event) {

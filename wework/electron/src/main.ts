@@ -3112,6 +3112,7 @@ async function configureDesktopRuntime(): Promise<void> {
     !!desktopRuntime &&
     !owner.isDestroyed() &&
     dshWindowLabels.has(owner.id) &&
+    URL.canParse(owner.getURL()) &&
     new URL(owner.getURL()).origin === new URL(desktopRuntime.coreDshUrl()).origin
   new BrowserPasswords(
     embeddedBrowser,

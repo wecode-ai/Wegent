@@ -28,9 +28,13 @@ function fields(input: HTMLInputElement) {
     try {
       if (
         new URL(form.action || location.href, location.href).origin !== location.origin ||
-        (form.hasAttribute('action') && form.method === 'get') ||
-        Array.from(form.querySelectorAll<HTMLButtonElement>('[formaction]')).some(
-          button => new URL(button.formAction).origin !== location.origin
+        form.method !== 'post' ||
+        Array.from(form.elements).some(
+          control =>
+            (control instanceof HTMLButtonElement || control instanceof HTMLInputElement) &&
+            ((control.hasAttribute('formaction') &&
+              new URL(control.formAction).origin !== location.origin) ||
+              (control.hasAttribute('formmethod') && control.formMethod !== 'post'))
         )
       )
         return
@@ -40,9 +44,10 @@ function fields(input: HTMLInputElement) {
   }
   const passwords = scope.querySelectorAll<HTMLInputElement>('input[type=password]')
   const password = passwords[0]
-  if (passwords.length !== 1 || !usable(password)) return
+  if (passwords.length !== 1 || password.form !== form || !usable(password)) return
   const candidates = Array.from(scope.querySelectorAll<HTMLInputElement>('input')).filter(
     field =>
+      field.form === form &&
       ['email', 'text', 'tel'].includes(field.type) &&
       usable(field) &&
       !!(field.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING)
@@ -79,6 +84,12 @@ export function installBrowserPasswords() {
   })
   let active: ReturnType<typeof fields>
   let selection = 0
+  let hidden = false
+  const hide = () => {
+    if (hidden) return
+    hidden = true
+    send('hide')
+  }
   let edited = false
   let submitted = false
   let enabled = false
@@ -105,6 +116,7 @@ export function installBrowserPasswords() {
     if (!next) return
     if (active?.password !== next.password) reset()
     active = next
+    hidden = false
     sensitive.add(next.password)
     const rect = input.getBoundingClientRect()
     send('select', {
@@ -127,7 +139,7 @@ export function installBrowserPasswords() {
         ['text', 'email', 'tel', 'password'].includes(target.type)
       )
         select(target)
-      else if (active && !submitted) send('hide')
+      else if (active && !submitted) hide()
     },
     true
   )
@@ -166,10 +178,10 @@ export function installBrowserPasswords() {
         select(event.target)
       if (event.target === active?.username && submitted) {
         submitted = false
-        send('hide')
+        hide()
       }
       if (event.target === active?.password) {
-        if (!edited || submitted) send('hide')
+        hide()
         edited = true
         submitted = false
       }
@@ -181,6 +193,7 @@ export function installBrowserPasswords() {
     const { username, password } = active
     if (!username.value.trim() || !password.value || fields(password)?.username !== username) return
     submitted = true
+    hidden = false
     send('submit', { username: username.value, password: password.value })
     observe()
   }
@@ -320,6 +333,7 @@ export function installBrowserPasswords() {
       setValue(password, message.login.password)
       edited = true
       submitted = false
+      hidden = true
       send('filled')
     }
   )

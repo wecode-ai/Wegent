@@ -139,7 +139,7 @@ Late search or pagination responses do not replace current results. Failed refre
 
 ## Password manager
 
-In the desktop browser, click a username or password field and choose a saved account. Submit the form yourself. The scheme, host and port must match. HTTP sends passwords in clear text and requires an extra confirmation. Only recognized sign-in forms in the main page are supported.
+In the desktop browser, click a username or password field and choose a saved account. Submit the form yourself. The scheme, host and port must match. HTTP sends passwords in clear text and requires an extra confirmation. Only recognized sign-in forms on the main page are supported. HTML forms must submit by POST to the same origin, so the password stays out of the URL.
 
 After submitting a new password, look for a save or update prompt when the browser recognizes a successful sign-in. If the outcome is uncertain, check that you signed in before clicking the key within one minute. **Not now** discards the pending login. You can undo **Never** in Password manager. Finish signing in or clear sensitive fields before returning control to AI. Browser AI tools have no password vault access.
 

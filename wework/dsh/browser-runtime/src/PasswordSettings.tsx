@@ -13,6 +13,8 @@ import {
 import { BrowserDialog } from '@/features/browser-tabs/BrowserDialog'
 import {
   loadPasswords,
+  exclusions,
+  loadExclusions,
   vault,
   passwordRequest,
   type PasswordRequest,
@@ -26,10 +28,11 @@ function useCopy() {
   const { t } = useTranslation('common')
   return (key: string) => t('workbench.browser_password_' + key)
 }
-const blank = { id: '', origin: '', username: '' }
+const blank = { id: '', revision: '', origin: '', username: '' }
 export function PasswordSettings() {
   const copy = useCopy()
   const { status, data } = useSyncExternalStore(vault.subscribe, vault.getSnapshot)
+  const excluded = useSyncExternalStore(exclusions.subscribe, exclusions.getSnapshot)
   const [editing, setEditing] = useState<SavedAccount>()
   const [search, setSearch] = useState('')
   const [error, setError] = useState('')
@@ -59,7 +62,7 @@ export function PasswordSettings() {
         {copy('back')}
       </Button>
       <SettingsPageHeader title={copy('title')} description={copy('subtitle')} />
-      {(error || status === 'error') && (
+      {(error || status === 'error' || excluded.status === 'error') && (
         <p role="alert">
           {copy(error || 'failed')}{' '}
           <Button
@@ -69,6 +72,7 @@ export function PasswordSettings() {
             onClick={() => {
               setError('')
               void vault.reload()
+              if (excluded.status === 'error') void exclusions.reload()
             }}
           >
             {copy('retry')}
@@ -178,11 +182,11 @@ export function PasswordSettings() {
             )}
             {status === 'loading' && <span role="status">{copy('loading')}</span>}
           </div>
-          {!!data.excluded.length && (
+          {!!excluded.data?.sites.length && (
             <>
               <h2 className="mb-2 mt-5 text-sm font-semibold">{copy('excluded')}</h2>
               <SettingsGroup>
-                {data.excluded.map(origin => (
+                {excluded.data.sites.map(origin => (
                   <SettingsRow
                     key={origin}
                     label={origin}
@@ -200,6 +204,28 @@ export function PasswordSettings() {
                   />
                 ))}
               </SettingsGroup>
+              <div className="flex justify-end gap-2">
+                {excluded.data.paged && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    data-testid="browser-password-excluded-first"
+                    onClick={() => loadExclusions()}
+                  >
+                    {copy('first')}
+                  </Button>
+                )}
+                {excluded.data.next && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    data-testid="browser-password-excluded-next"
+                    onClick={() => loadExclusions(excluded.data?.next)}
+                  >
+                    {copy('next')}
+                  </Button>
+                )}
+              </div>
             </>
           )}
           {editing && <PasswordEditor account={editing} close={() => setEditing(undefined)} />}
@@ -219,7 +245,7 @@ function PasswordEditor({ account, close }: { account: SavedAccount; close: () =
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState('')
   const [failure, setFailure] = useState('')
-  const id = account.id
+  const { id, revision } = account
   const dirty = !!password || username !== account.username || origin !== account.origin
   useWindowEvent('blur', () => setRevealed(''))
   async function act(request: PasswordRequest) {
@@ -268,7 +294,9 @@ function PasswordEditor({ account, close }: { account: SavedAccount; close: () =
               size="sm"
               disabled={busy}
               data-testid="browser-password-confirm"
-              onClick={() => (confirm === 'delete' ? void act({ action: 'delete', id }) : close())}
+              onClick={() =>
+                confirm === 'delete' ? void act({ action: 'delete', id, revision }) : close()
+              }
             >
               {copy(confirm)}
             </Button>
@@ -283,6 +311,7 @@ function PasswordEditor({ account, close }: { account: SavedAccount; close: () =
             void act({
               action: 'write',
               id: id || undefined,
+              revision: revision || undefined,
               origin,
               login: { username, password },
             })
@@ -336,7 +365,9 @@ function PasswordEditor({ account, close }: { account: SavedAccount; close: () =
                 variant="ghost"
                 disabled={busy}
                 data-testid="browser-password-reveal"
-                onClick={() => (revealed ? setRevealed('') : void act({ action: 'reveal', id }))}
+                onClick={() =>
+                  revealed ? setRevealed('') : void act({ action: 'reveal', id, revision })
+                }
               >
                 {copy(revealed ? 'hide' : 'reveal')}
               </Button>
@@ -346,7 +377,7 @@ function PasswordEditor({ account, close }: { account: SavedAccount; close: () =
                 variant="ghost"
                 disabled={busy}
                 data-testid="browser-password-copy"
-                onClick={() => void act({ action: 'copy', id })}
+                onClick={() => void act({ action: 'copy', id, revision })}
               >
                 {copy('copy')}
               </Button>

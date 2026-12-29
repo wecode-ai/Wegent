@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict'
+import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
+import { waitForValue } from '../modules/wait.mjs'
+
+const path = '/embedded-browser-passwords'
+const username = 'fixture-user'
+const password = 'fixture-value'
+const timeout = 5000
+
+export async function handlePasswordFixture(request, response, url) {
+  if (url.pathname !== path) return false
+  if (request.method === 'POST') {
+    let body = ''
+    for await (const chunk of request) body += chunk
+    const form = new URLSearchParams(body)
+    const valid = form.get('name') === username && form.get('password') === password
+    response.writeHead(303, { location: path + (valid ? '?success' : '?error') })
+    response.end()
+    return true
+  }
+  response.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+  })
+  response.end(
+    url.searchParams.has('success')
+      ? '<!doctype html><a href="?logout" id="logout">Sign out</a>'
+      : `<!doctype html><form method="post" action="${path}">
+       <input name="name" autocomplete="username" id="name">
+       <input name="password" type="password" autocomplete="current-password" id="password">
+       <button id="submit">Sign in</button></form>
+       ${url.searchParams.has('error') ? '<p role="alert">Failed</p>' : ''}`
+  )
+  return true
+}
+
+export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
+  const url = control.url + path
+  assert.equal((await bridgeCall({ action: 'open', url, timeoutMs: 8000 })).ok, true)
+  assert.equal(
+    (
+      await bridgeCall({
+        action: 'waitFor',
+        options: { condition: { selectorVisible: '#password' } },
+        timeoutMs: timeout,
+      })
+    ).ok,
+    true
+  )
+  await withProjectRenderer(async (client, host) => {
+    const target = (await client({ action: 'targets' })).find(item => item.url === url)?.id
+    assert.ok(target, 'Expected the sign-in webview')
+    const send = (target, method, params) => client({ action: 'command', target, method, params })
+    const read = async (target, expression) => {
+      const reply = await send(target, 'Runtime.evaluate', { expression, returnByValue: true })
+      assert.ok(!reply.exceptionDetails, 'Could not inspect the synthetic sign-in fixture')
+      return reply.result.value
+    }
+    const wait = (target, expression, reason) =>
+      waitForValue(() => read(target, expression), Boolean, reason, timeout)
+    const click = async (target, selector) => {
+      const point = await wait(
+        target,
+        `(() => {
+        const el = document.querySelector(${JSON.stringify(selector)})
+        if (!el || el.disabled || !el.checkVisibility({checkOpacity:true})) return
+        const rect = el.getBoundingClientRect()
+        const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
+        if (el.contains(document.elementFromPoint(x,y))) return {x,y}
+      })()`,
+        'Cannot click ' + selector
+      )
+      for (const type of ['mousePressed', 'mouseReleased'])
+        await send(target, 'Input.dispatchMouseEvent', {
+          type,
+          ...point,
+          button: 'left',
+          clickCount: 1,
+        })
+    }
+    const submit = async () => {
+      await click(target, '#submit')
+      await waitForValue(
+        async () =>
+          (await client({ action: 'targets' })).some(
+            item => item.id === target && item.url === url + '?success'
+          ),
+        Boolean,
+        'Fixture did not accept the submitted login',
+        timeout
+      )
+      await wait(
+        target,
+        '!!document.querySelector("#logout") && document.readyState === "complete"',
+        'Signed-in page did not load'
+      )
+    }
+    try {
+      for (const [id, text] of [
+        ['name', username],
+        ['password', password],
+      ]) {
+        await click(target, '#' + id)
+        await wait(target, `document.activeElement.id === "${id}"`, 'Missing focus on ' + id)
+        await send(target, 'Input.insertText', { text })
+      }
+      await submit()
+      await click(host, '[data-testid="browser-password-save"]')
+      await wait(
+        host,
+        '!document.querySelector(\'[data-testid="browser-password-key"]\')',
+        'Save did not close'
+      )
+      await click(target, '#logout')
+      await waitForValue(
+        async () =>
+          (await client({ action: 'targets' })).some(
+            item => item.id === target && item.url === url + '?logout'
+          ),
+        Boolean,
+        'Sign-out did not return to the form',
+        timeout
+      )
+      await click(target, '#name')
+      const account = '[data-testid^="browser-password-fill-"]'
+      await click(host, account)
+      await wait(
+        host,
+        `document.querySelector('${account}')?.textContent.includes('••••••') === false`,
+        'Missing HTTP confirmation'
+      )
+      assert.equal(
+        await read(
+          target,
+          '!document.querySelector("#password").value && !document.querySelector("#name").value'
+        ),
+        true
+      )
+      await click(host, account)
+      await wait(
+        target,
+        `document.querySelector("#name")?.value === "${username}" &&
+        document.querySelector("#password")?.value === "${password}"`,
+        'The selected login did not fill both fields'
+      )
+      await click(host, resume)
+      await wait(
+        host,
+        '!!document.querySelector(\'[data-testid="browser-password-prompt"] [role="alert"]\')',
+        'Expected private step to block AI'
+      )
+      const blocked = await bridgeCall({ action: 'inspect' })
+      assert.equal(blocked.ok, false)
+      assert.equal(blocked.handoff, 'waiting')
+      await submit()
+      await click(host, resume)
+      await wait(
+        host,
+        `!document.querySelector('${resume}')`,
+        'Could not return control after login'
+      )
+      assert.equal((await bridgeCall({ action: 'inspect' })).ok, true)
+    } finally {
+      await client({ action: 'detach', target })
+    }
+  })
+}

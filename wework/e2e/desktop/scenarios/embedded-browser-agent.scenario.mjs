@@ -15,6 +15,7 @@ import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automa
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 import { verifyBrowserAnnotationWorkflow } from './browser-annotation-regression.mjs'
+import { handlePasswordFixture, verifyBrowserPasswords } from './browser-passwords.mjs'
 import { verifyBrowserChromeFocus } from './browser-chrome-focus.mjs'
 import { verifyBrowserDocumentExports } from './browser-document-exports.mjs'
 import {
@@ -1990,6 +1991,7 @@ export function createDesktopScenario({
     async handleHttp(request, response, url) {
       if (await handleBrowserHistoryModelRequest(request, response, url)) return true
       if (await handleBrowserDownloadHttp(request, response, url)) return true
+      if (await handlePasswordFixture(request, response, url)) return true
       if (handleBrowserBoundaryHttp(request, response, url)) return true
       if (request.method === 'GET' && url.pathname === REDIRECT_PATH) {
         response.writeHead(302, { location: FIXTURE_PATH })
@@ -3874,6 +3876,7 @@ export function createDesktopScenario({
 
       await verifyTaskSwitchDuringClick()
       await verifyChromeFocus()
+      await verifyBrowserPasswords({ control, bridgeCall, resume: BROWSER_AGENT_RESUME_SELECTOR })
       await verifyBrowserAnnotationWorkflow({
         control,
         bridgeCall,

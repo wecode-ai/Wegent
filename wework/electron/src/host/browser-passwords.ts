@@ -43,7 +43,7 @@ export class BrowserPasswords {
   private states = new Map<WebContents, State>()
   private tokens = new Map<string, State>()
   private sites = new Map<string, Set<State>>()
-  private searches = new WeakMap<WebContents, symbol>()
+  private searches = new WeakMap<WebContents, number>()
   private observed = new WeakSet<WebContents>()
 
   constructor(
@@ -72,6 +72,11 @@ export class BrowserPasswords {
         const owner = event.sender
         if (event.senderFrame !== owner.mainFrame || !this.trusted(owner))
           return { error: 'failed' }
+        if (input.action === 'cancel-search') {
+          if (this.searches.get(owner) === input.requestId) this.searches.delete(owner)
+          return {}
+        }
+        if (input.action === 'list') this.searches.set(owner, input.requestId)
         try {
           const store = await this.open()
           const result = await this.request(store, owner, input)
@@ -150,7 +155,10 @@ export class BrowserPasswords {
   }
   private fail(guest: WebContents) {
     const s = this.states.get(guest)
-    if (s) s.page = undefined
+    if (s) {
+      s.page = undefined
+      s.filling = undefined
+    }
     if (s && this.valid(s))
       this.emit(s, { ...s.prompt, accounts: undefined, candidate: undefined, error: true })
   }
@@ -320,13 +328,14 @@ export class BrowserPasswords {
       return
     }
     if (input.action === 'fill') {
+      const account = prompt.accounts?.find(item => item.id === input.id)
       if (
         !store.preferences().fill ||
-        !prompt.accounts?.some(account => account.id === input.id) ||
+        !account ||
         (prompt.origin.startsWith('http:') && input.confirmed !== true)
       )
         throw new StaleAccount()
-      const login = await store.login(input.id, prompt.origin)
+      const login = await store.login(input.id, prompt.origin, account.revision)
       if (
         !this.valid(state) ||
         !prompt.accounts ||
@@ -359,8 +368,11 @@ export class BrowserPasswords {
       )
     }
     this.release(guest)
-    if (input.action === 'save') this.invalidate(prompt.origin)
-    if (input.action !== 'dismiss') this.notify({ changed: true })
+    if (input.action === 'save') {
+      this.invalidate(prompt.origin)
+      this.notify({ changed: true })
+    }
+    if (input.action === 'never') this.notify({ exclusionsChanged: true })
   }
 
   private async request(
@@ -373,19 +385,21 @@ export class BrowserPasswords {
       return {}
     }
     switch (input.action) {
+      case 'excluded':
+        return { excluded: store.excluded(input.after) }
       case 'list': {
-        const request = Symbol()
-        this.searches.set(owner, request)
         const page = await store.accounts(
           undefined,
           input.after,
           input.search,
-          () => this.store === store && !owner.isDestroyed() && this.searches.get(owner) === request
+          () =>
+            this.store === store &&
+            !owner.isDestroyed() &&
+            this.searches.get(owner) === input.requestId
         )
         return {
           view: {
             ...store.preferences(),
-            excluded: store.excluded(),
             paged: !!input.after,
             ...page,
           },
@@ -398,18 +412,21 @@ export class BrowserPasswords {
         return {}
       case 'allow':
         store.exclude(input.origin, false)
-        break
+        this.notify({ exclusionsChanged: true })
+        return {}
       case 'clear':
         store.clear()
         break
       case 'delete':
-        this.invalidate(store.remove(input.id))
+        this.invalidate(store.remove(input.id, input.revision))
         break
       case 'write': {
         const login = { ...input.login }
         if (input.id && !login.password)
-          login.password = (await store.login(input.id, passwordOrigin(input.origin))).password
-        await store.write(input.origin, login, input.id)
+          login.password = (
+            await store.login(input.id, passwordOrigin(input.origin), input.revision)
+          ).password
+        await store.write(input.origin, login, input.id, input.revision)
         this.invalidate(passwordOrigin(input.origin))
         break
       }
@@ -420,7 +437,7 @@ export class BrowserPasswords {
         await systemPreferences.promptTouchID(await this.reason()).catch(() => {
           throw new AuthenticationError()
         })
-        const login = await store.login(input.id)
+        const login = await store.login(input.id, undefined, input.revision)
         if (store !== this.store || !this.trusted(owner)) throw new StaleAccount()
         if (input.action === 'reveal') return { password: login.password }
         clipboard.writeText(login.password)

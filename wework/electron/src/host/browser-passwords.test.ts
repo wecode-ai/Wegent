@@ -48,6 +48,8 @@ test('isolates accounts, rejects stale or duplicate replacements and matches exa
   const changed = { ...login, password: 'updated-fixture' }
   await a.write(origin, changed, id, first?.revision)
   await expect(a.write(origin, login, id, first?.revision)).rejects.toThrow(StaleAccount)
+  expect(() => a.remove(id, first!.revision)).toThrow(StaleAccount)
+  await expect(a.login(id, origin, first!.revision)).rejects.toThrow(StaleAccount)
   await expect(a.login(id, 'http://example.test:6061')).rejects.toThrow(StaleAccount)
   await expect(a.login(id, 'https://example.test:6060')).rejects.toThrow(StaleAccount)
   a.exclude(origin, true)
@@ -70,6 +72,12 @@ test('isolates accounts, rejects stale or duplicate replacements and matches exa
 test('keeps decryption bounded per page and serves search across cursors', async () => {
   const store = new BrowserPasswordStore(await temp(), 'a')
   for (let i = 0; i < 23; i++) await store.write(origin, { ...login, username: 'login' + i })
+  for (let i = 0; i < 21; i++) store.exclude('https://site' + i + '.test', true)
+  const excluded = store.excluded()
+  expect(excluded.sites).toHaveLength(20)
+  const rest = store.excluded(excluded.next)
+  expect(new Set([...excluded.sites, ...rest.sites]).size).toBe(21)
+  expect(rest.next).toBeUndefined()
   const first = await store.accounts(origin)
   const second = await store.accounts(origin, first.next)
   expect(first.accounts).toHaveLength(20)
@@ -123,8 +131,11 @@ test('refuses subframes, stale prompts, unconfirmed HTTP fills and resume with a
   const send = (input: object) =>
     ipc.on.mock.calls[0][1]({ sender: guest, senderFrame: frame }, input)
   const events = () => host.send.mock.calls.map(([, value]) => value as PasswordEvent)
-  expect(await request({ action: 'list' }, {})).toEqual({ error: 'failed' })
+  expect(await request({ action: 'list', requestId: 1 }, {})).toEqual({ error: 'failed' })
   expect(await request({ action: 'write', origin, login })).toEqual({})
+  const search = request({ action: 'list', requestId: 2, search: 'unmatched' })
+  expect(await request({ action: 'cancel-search', requestId: 2 })).toEqual({})
+  expect(await search).toEqual({ error: 'stale' })
   send({
     kind: 'select',
     documentKey: 'doc',
@@ -135,7 +146,7 @@ test('refuses subframes, stale prompts, unconfirmed HTTP fills and resume with a
   expect(privateStep).toBe(true)
   const prompt = events().find(event => 'accounts' in event)!
   if (!('accounts' in prompt)) throw new Error('Missing selection')
-  const id = prompt.accounts![0].id
+  const { id, revision } = prompt.accounts![0]
   const fill = { action: 'fill' as const, token: prompt.token, id, confirmed: false }
   expect(await request(fill)).toEqual({ error: 'stale' })
   expect(frame.send).not.toHaveBeenCalled()
@@ -149,7 +160,9 @@ test('refuses subframes, stale prompts, unconfirmed HTTP fills and resume with a
   await guard.resume('tab', guest as unknown as WebContents, resume)
   expect(resume).not.toHaveBeenCalled()
   expect(events()).toContainEqual({ blocked: 'tab' })
-  expect(await request({ action: 'reveal', id })).toEqual({ error: 'authentication' })
+  expect(await request({ action: 'reveal', id, revision })).toEqual({
+    error: 'authentication',
+  })
   const replacement = { ...login, password: 'replacement-fixture' }
   send({ kind: 'submit', documentKey: 'doc', ...replacement })
   send({ kind: 'failure', documentKey: 'doc' })
