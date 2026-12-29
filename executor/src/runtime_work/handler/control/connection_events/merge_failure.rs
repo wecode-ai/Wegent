@@ -11,10 +11,11 @@ fn key(
     task: &str,
     session: &Value,
     binding: Option<&Value>,
+    manager: Option<&Value>,
     source: &Value,
     topic: &Value,
 ) -> String {
-    let identity = json!([
+    let mut identity = json!([
         task,
         session,
         binding,
@@ -23,6 +24,10 @@ fn key(
         source["id"],
         topic
     ]);
+    // Preserve existing personal and CI keys when there is no manager decision.
+    if let Some(manager) = manager {
+        identity.as_array_mut().unwrap().push(manager.clone());
+    }
     format!("{:x}", Sha256::digest(canonical_json(&identity)))
 }
 
@@ -51,6 +56,7 @@ pub(super) fn record_key(record: &Value) -> Option<String> {
         record["task_id"].as_str()?,
         &record["session"],
         record.get("ci_binding"),
+        record.get("manager_binding"),
         &record["source"],
         &record["match"]["/topicId"],
     ))
@@ -88,6 +94,7 @@ pub(super) fn renew(
     handler: &RuntimeWorkRpcHandler,
     link: &RuntimeTaskLink,
     binding: Option<&Value>,
+    manager: Option<&Value>,
     source: &Value,
     filter: &mut Value,
 ) -> Result<(), AppIpcError> {
@@ -99,6 +106,7 @@ pub(super) fn renew(
             &link.local_task_id,
             &session::binding(link)?,
             binding,
+            manager,
             source,
             &filter["/topicId"],
         );

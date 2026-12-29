@@ -26,6 +26,7 @@ struct MessageSendContext {
     activity: bool,
     owner_message: Option<OwnerMessage>,
     from_event: bool,
+    manager_callback: Option<super::manager_event::Callback>,
     prepared: Option<PreparedQuestionReply>,
     portable_scope: Option<(String, String)>,
     stand_in_admission: Option<StandInSendAdmission>,
@@ -1505,9 +1506,18 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
+        self.send_connection_event(payload, None).await
+    }
+
+    pub(super) async fn send_connection_event(
+        &self,
+        payload: Value,
+        manager_callback: Option<super::manager_event::Callback>,
+    ) -> Result<Value, AppIpcError> {
         self.send_message_with_task_gate(
             payload,
             MessageSendContext {
+                manager_callback,
                 from_event: true,
                 ..Default::default()
             },
@@ -2052,6 +2062,7 @@ impl RuntimeWorkRpcHandler {
             activity,
             owner_message,
             from_event,
+            manager_callback,
             prepared,
             portable_scope,
             stand_in_admission,
@@ -2429,6 +2440,10 @@ impl RuntimeWorkRpcHandler {
             restore_cloud_project_id(&mut request, &link.runtime_handle);
             restore_origin(&mut request, &link.runtime_handle);
             super::group_model_turn::prepare_followup(link, &payload, &mut request);
+            request.extra.remove("manager_event_turn");
+            if let Some(callback) = manager_callback {
+                self.apply_manager_callback(link, callback, &mut request)?;
+            }
             request.extra.remove("standInHandoff");
             if handoff {
                 if let Some(report) = link

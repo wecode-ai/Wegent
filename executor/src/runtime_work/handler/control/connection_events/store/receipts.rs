@@ -260,6 +260,20 @@ mod tests {
             assert!(!exists());
         }
 
+        let mut manager_failure = failure.clone();
+        manager_failure["manager_binding"] = json!({"event_turn":"first"});
+        set("manager", manager_failure.clone());
+        assert!(
+            !exists(),
+            "A manager receipt must not suppress a personal wait"
+        );
+        manager_failure["manager_binding"]["event_turn"] = json!("second");
+        let next = merge_failure::record_key(&manager_failure).unwrap();
+        assert!(read(&path, Scope::MergeReceipt(&next, now_ms()), |s| {
+            Ok(s[SECTION].get(&next).is_none())
+        })
+        .unwrap());
+
         set("latest", failure.clone());
         for cycle in 0..2 {
             let mut wait = failure.clone();

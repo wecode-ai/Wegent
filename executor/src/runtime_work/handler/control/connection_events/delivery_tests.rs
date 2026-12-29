@@ -42,7 +42,7 @@ fn repeated_event_reuses_guidance_receipt_after_the_conversation_is_idle() {
             }).unwrap();
 
             assert!(!handler.is_busy_local_task("caller"));
-            handler.collect_conversation_subscription(&subscription_id, pending, None).await.unwrap();
+            handler.collect_conversation_subscription(&subscription_id, pending, None, &mut None).await.unwrap();
 
             let saved = event_store::read(
                 &handler.event_subscription_path(),
@@ -124,7 +124,7 @@ fn verify_queued_event_cancellation(stand_in_issue: bool) {
             state["observations"]["observation"] = json!({"events":[{"key":key,"sequence":1,"event":event}]}); Ok(())
         }).unwrap();
         assert!(handler.is_busy_local_task("caller"));
-        handler.collect_conversation_subscription(id,record,None).await.unwrap();
+        handler.collect_conversation_subscription(id,record,None, &mut None).await.unwrap();
         let saved = event_store::transact(&handler.event_subscription_path(),|state|Ok(state["operations"][id].clone())).unwrap();
         assert_eq!(saved["status"], "delivered", "{saved}");
         let receipt = handler.control_get_operation(&context("caller"),&json!({"operation_id":operation})).await.unwrap();
@@ -132,7 +132,7 @@ fn verify_queued_event_cancellation(stand_in_issue: bool) {
         let queued = handler.turn_scheduler.lock().unwrap().queued_turns.snapshot();
         assert_eq!(queued.len(),1);
         assert_eq!(queued[0].request.extra["resource_event_keys"],json!([key]));
-        handler.collect_conversation_subscription(id,saved,None).await.unwrap();
+        handler.collect_conversation_subscription(id,saved,None, &mut None).await.unwrap();
         assert_eq!(handler.turn_scheduler.lock().unwrap().queued_turns.snapshot().len(),1,"The accepted event must not be enqueued twice");
         let unrelated = handler.control_continue(
             &context("caller"), link, json!({
@@ -2477,7 +2477,7 @@ fn merge_subscription_replaces_legacy_heads_and_reuses_the_pr_wait() {
             request.as_object_mut().unwrap().remove("settled_ci_sha");
             request["continuation"] = json!("Report results without merging");
             let updated = handler.control_operation(
-                &context("caller"), "subscribe_connection_events", request
+                &context("caller"), "subscribe_connection_events", request.clone()
             ).await.unwrap();
             assert_eq!(updated["subscription"]["continuation"], "Report results without merging");
             assert_eq!(updated["subscription"]["status"], "armed");
@@ -2495,6 +2495,26 @@ fn merge_subscription_replaces_legacy_heads_and_reuses_the_pr_wait() {
                 assert_eq!(retired["cloud_cancel_pending"], true);
             }
             assert_eq!(states[&handler.subscription_id("caller", "checks")]["status"], "armed");
+
+            // The same PR and session can be used in two distinct manager decisions.
+            let mut manager = link.clone();
+            manager.runtime_handle["collaborationDispatchTaskId"] = json!("codex-queue-1");
+            manager.runtime_handle["origin"] = json!({"dispatchRole":"manager","dispatch_kind":"collaboration_group",
+                "dispatch_protocol_version":2,"cloudProjectId":"7","loopItemId":"issue","dispatchId":"d"});
+            let mut caller = context("caller");
+            for (turn,key) in [("caller-initial","first"),("caller-execution-783","second")] {
+                caller.request.subtask_id = turn.to_owned();
+                let waits = event_store::read(&handler.event_subscription_path(), event_store::Scope::Task("caller"),
+                    |state| Ok(state["operations"].as_object().unwrap().clone())).unwrap();
+                let wait = handler.arm_event_subscription(&caller,&manager,&waits,&request,key,
+                    conditions::resolve(&request).unwrap()).await.unwrap();
+                assert_eq!(wait["subscription_key"],key);
+                assert_eq!(wait["status"],"armed");
+                let id = handler.subscription_id("caller",key);
+                let saved = event_store::read(&handler.event_subscription_path(),event_store::Scope::Row("operations",&id),
+                    |state| Ok(state["operations"][&id]["manager_binding"]["event_turn"].clone())).unwrap();
+                assert_eq!(saved,turn);
+            }
             server.abort();
         });
 }
