@@ -63,7 +63,6 @@ export interface DesktopPaneBrowserInput {
   workspaceTabId?: string
   sourceBrowserLabel: string
   initialBlankWorkspaceState: WorkbenchPaneWorkspaceState | null
-  currentTaskKey: string | null
   pendingBrowserOpenRequest: EmbeddedBrowserOpenRequest | null
   services: WorkbenchServices
   routeBrowserOpenRequest(request: EmbeddedBrowserOpenRequest, assignedToPane?: boolean): void
@@ -197,10 +196,8 @@ export function createDesktopPaneBrowserService(
           })
         })
       }
-      const transferKey =
-        next.initialBlankWorkspaceState && next.currentTaskKey
-          ? JSON.stringify([next.currentTaskKey, next.sourceBrowserLabel])
-          : null
+      // Thread discovery enriches the task address without changing the destination pane.
+      const transferKey = next.initialBlankWorkspaceState ? next.paneKey : null
       if (transferKey !== migrationKey) {
         migration?.abort()
         migration = null

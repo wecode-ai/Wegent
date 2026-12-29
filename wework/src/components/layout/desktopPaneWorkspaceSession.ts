@@ -487,11 +487,10 @@ export function createDesktopPaneWorkspaceSession(
       }
     }
     if (observers) subagents.reconcile(input)
-    browserService.reconcile({
-      ...input.browser,
-      active: input.browser.active && workspaceTabActive,
-      visible: input.browser.visible && workspaceTabActive,
-    })
+    const browser = input.browser
+    browserService.reconcile(
+      workspaceTabActive ? browser : { ...browser, active: false, visible: false }
+    )
   }
   return {
     resources,

@@ -289,9 +289,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
         workspaceTabId: paneContext.workspaceTabId,
         sourceBrowserLabel: paneContext.defaultEmbeddedBrowserLabel,
         initialBlankWorkspaceState: paneContext.initialBlankWorkspaceState,
-        currentTaskKey: paneContext.currentRuntimeTask
-          ? JSON.stringify(paneContext.currentRuntimeTask)
-          : null,
         pendingBrowserOpenRequest: props.pendingBrowserOpenRequest,
         services: paneContext.services,
         routeBrowserOpenRequest: browserActions.routeEmbeddedBrowserOpenRequest,
