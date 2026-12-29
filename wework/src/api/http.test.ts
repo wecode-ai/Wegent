@@ -277,6 +277,29 @@ describe('createHttpClient', () => {
     }
   })
 
+  test('verification uses the renewed credentials of the same owner', async () => {
+    const task = { deviceId: 'device', taskId: 'refresh' }
+    const project = { projectStore: 'backend', projectId: '42' } as const
+    let token = 'before'
+    const api = createDeliveryApi(createHttpClient({ baseUrl: '/api', getToken: () => token }))
+    fetchMock
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(Response.json({ current: null }))
+    setProjectSelectionOwner('first')
+    try {
+      await expect(unlinkProjectTaskContext(api, task, project, 'A')).rejects.toThrow(
+        'Missing cloud unlink receipt'
+      )
+      token = 'after'
+      await verifyCloudUnlink(task, api)
+      expect(needsCloudUnlinkVerification(task)).toBe(false)
+      expect(fetchMock.mock.calls.map(call => call[1].method)).toEqual(['DELETE', 'GET'])
+    } finally {
+      clearTaskProjectSelection(task)
+      setProjectSelectionOwner(undefined)
+    }
+  })
+
   test('deleting a task discards its uncertain and outstanding receipts', async () => {
     const task = { deviceId: 'device', taskId: 'removed' }
     const project = { projectStore: 'backend', projectId: '42' } as const

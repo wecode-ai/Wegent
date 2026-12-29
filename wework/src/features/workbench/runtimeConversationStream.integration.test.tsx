@@ -253,10 +253,7 @@ test('a committed unlink clears the composer without a fallback and lost receipt
   const local = { projectStore: 'local', projectId: 'local' } as const
   let cloudItem = 'B'
   const unbindCloudContext = vi.fn().mockResolvedValue(null)
-  const verifyCloudSelection = vi
-    .fn()
-    .mockRejectedValueOnce(new Error('still offline'))
-    .mockResolvedValue(null)
+  const verifyCloudSelection = vi.fn()
   const readIssue = vi.fn(async () => ({ id: cloudItem, cloud_project_id: 'cloud' }))
   const readCloud = vi.fn(async () => ({
     project: context(cloud).project,
@@ -267,7 +264,7 @@ test('a committed unlink clears the composer without a fallback and lost receipt
     project: { id: ref.projectId, project_store: ref.projectStore, name: 'Project' },
     loop_item: { id: 'A', cloud_project_id: ref.projectId },
   })
-  const readLocal = vi.fn(async () => context(local))
+  const readLocal = vi.fn(async () => ({ ...context(local), linked_at: '2026-01-01T00:00:00Z' }))
   const bindTask = vi.fn<() => Promise<void>>()
   const input = {
     active: true,
@@ -364,12 +361,14 @@ test('a committed unlink clears the composer without a fallback and lost receipt
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce({ current: { cloud_project_id: 'cloud' } })
       .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('still offline'))
       .mockResolvedValueOnce({ current: null })
     const deadline = new AbortController()
     deadline.abort(new DOMException('expired', 'TimeoutError'))
     const remove = vi.fn().mockRejectedValue(deadline.signal.reason)
     const api = createDeliveryApi({ get, delete: remove } as unknown as HttpClient)
     unbindCloudContext.mockImplementation(api.unbindCloudContext)
+    verifyCloudSelection.mockImplementation(api.verifyCloudSelection)
     vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
     source.removeCloudProjectContext()
     await waitFor(() =>
@@ -420,8 +419,8 @@ test('a committed unlink clears the composer without a fallback and lost receipt
     expect(readLocal).not.toHaveBeenCalled()
     expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
     expect(remove).toHaveBeenCalledTimes(2)
-    expect(get).toHaveBeenCalledTimes(3)
-    expect(verifyCloudSelection).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenCalledTimes(5)
+    expect(verifyCloudSelection).toHaveBeenCalledTimes(3)
     expect(needsCloudUnlinkVerification(task)).toBe(false)
 
     // The offline local writer cannot deselect D on the server.
@@ -458,11 +457,10 @@ test('a committed unlink clears the composer without a fallback and lost receipt
       expect(source.prepareSubmission('still cleared').origin).toBeUndefined()
       expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
     }
-    // There was no comparable local writer revision. Do not query that store.
-    expect(readLocal).not.toHaveBeenCalled()
+    expect(readLocal).toHaveBeenCalledTimes(2)
     expect(readCloud).toHaveBeenCalledTimes(2)
     // An explicit cloud selection made while the renderer was closed wins
-    // without relying on the renderer clock.
+    // even when the stale local lookup finishes first.
     release()
     await Promise.resolve()
     clearSessionProjectSelections()
@@ -510,12 +508,34 @@ test('a committed unlink clears the composer without a fallback and lost receipt
     await current.promise
     expect(projectSpaceForRuntimeTask(task)).toEqual(local)
     expect(source.prepareSubmission('reselected').origin?.loopItemId).toBe('A')
-    await act(async () => oldLookup.resolve(context(local)))
+    await act(async () =>
+      oldLookup.resolve({ ...context(local), linked_at: '2026-01-01T00:00:00Z' })
+    )
     expect(source.prepareSubmission('after stale read').origin?.loopItemId).toBe('A')
-    await act(async () => refresh.resolve(context(local)))
+    await act(async () => refresh.resolve({ ...context(local), linked_at: '2026-01-01T00:00:01Z' }))
     cloudItem = 'D'
     publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: cloud, itemId: 'D' })
     await waitFor(() => expect(source.prepareSubmission('explicit').origin?.loopItemId).toBe('D'))
+    // A bind from an Issue detail while the pane is closed supersedes D.
+    // The newer E still predates the subsequent local selection and its clear.
+    release()
+    await Promise.resolve()
+    cloudItem = 'E'
+    publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: cloud, itemId: 'E' })
+    publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: local, itemId: 'A' })
+    publishProjectSpaceTaskBindingChanged({ type: 'unbound', task, project: local, itemId: 'A' })
+    readCloud.mockResolvedValueOnce({
+      project: context(cloud).project,
+      issueId: 'E',
+      linkedAt: '2099-01-01T00:00:00.000003',
+    })
+    readCloud.mockClear()
+    source = createSource()
+    await act(async () => {
+      release = source.subscribe(input, vi.fn())
+    })
+    expect(source.prepareSubmission('cleared after E').origin).toBeUndefined()
+    expect(readCloud).not.toHaveBeenCalled()
   } finally {
     vi.restoreAllMocks()
     unsubscribe()

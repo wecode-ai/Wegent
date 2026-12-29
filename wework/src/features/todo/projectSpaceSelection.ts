@@ -24,6 +24,7 @@ import {
   setSelectionCleared,
   isSelectionCleared,
   selectionRevision,
+  forgetSelectionRevision,
   pendingVerification,
   stageUnlink,
   forgetUnlink,
@@ -318,9 +319,9 @@ export async function verifyCloudUnlink(task: RuntimeTaskAddress, api?: ProjectT
   if (!pending) return
   if (pending.retry) return pending.retry
   const recover = async () => {
-    const verification = pending.uncertain
-      ? pending.uncertain.verify()
-      : api?.verifyCloudSelection?.(task)
+    const verification = api?.verifyCloudSelection
+      ? api.verifyCloudSelection(task)
+      : pending.uncertain?.verify()
     if (!verification) throw new ProjectSpaceTaskContextUnavailableError('backend')
     const surviving = await verification
     if (uncertainUnlinks.get(key) !== pending) return
@@ -398,9 +399,15 @@ export function unlinkProjectTaskContext(
   return request
 }
 
-export function publishProjectSpaceTaskBindingChanged(change: ProjectSpaceTaskBindingChange) {
+export function publishProjectSpaceTaskBindingChanged(
+  change: ProjectSpaceTaskBindingChange,
+  source: 'write' | 'lookup' = 'write'
+) {
   // Only a selection confirmed outside this queue can supersede queued receipts.
-  cancelPendingUnlinks(runtimeTaskKey(change.task))
+  const key = runtimeTaskKey(change.task)
+  if (source === 'write' && change.type === 'bound')
+    forgetSelectionRevision(key, change.project.projectStore)
+  cancelPendingUnlinks(key)
   applyBindingChange(change)
 }
 

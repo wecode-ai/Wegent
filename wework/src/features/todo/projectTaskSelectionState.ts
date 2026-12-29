@@ -41,10 +41,8 @@ export function clearTaskProjectSelection(task: RuntimeTaskAddress) {
   cancelPendingUnlinks(key)
   forgetUnlink(key)
   setSelectionCleared(key, false)
-  if (owner) {
-    for (const store of ['local', 'backend'] as const)
-      localStorage.removeItem(revisionKey(key, store, owner))
-  }
+  forgetSelectionRevision(key, 'local')
+  forgetSelectionRevision(key, 'backend')
   projectSpaceByRuntimeTask.delete(key)
 }
 
@@ -105,6 +103,19 @@ type Store = RuntimeProjectSpaceRef['projectStore']
 
 function revisionKey(key: string, store: Store, scope: string) {
   return 'wework:selection-revision:' + JSON.stringify([scope, key, store])
+}
+
+// An explicit bind can arrive with no open pane and no linked_at. The last
+// read then predates this write and can no longer establish a lower bound.
+export function forgetSelectionRevision(key: string, store: Store) {
+  if (!owner) return
+  try {
+    localStorage.removeItem(revisionKey(key, store, owner))
+    if (store === 'local' && reconnectOwner)
+      localStorage.removeItem(revisionKey(key, store, reconnectOwner))
+  } catch (error) {
+    console.warn('[Wework] Could not discard the previous selection revision', error)
+  }
 }
 
 // Both writers emit UTC. Preserve sub-millisecond precision and compare only

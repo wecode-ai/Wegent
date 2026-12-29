@@ -1331,7 +1331,9 @@ export interface WeworkWorkspaceRuntimePort {
   ): Promise<WorkspaceRuntimeTaskAddress | void>
   unbindTask(issueId: string, task: WorkspaceRuntimeTaskAddress): Promise<void>;
   /** Read the writer's current selection without repeating a deletion. */
-  verifyCloudSelection(task: WorkspaceRuntimeTaskAddress): Promise<string | null>;
+  verifyCloudSelection(
+    task: WorkspaceRuntimeTaskAddress,
+  ): Promise<string | null>;
   /** The writer returns the selected project ID, or null if none is selected. */
   unbindCloudContext(
     task: WorkspaceRuntimeTaskAddress,

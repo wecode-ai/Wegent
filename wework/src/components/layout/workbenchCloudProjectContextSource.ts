@@ -186,7 +186,7 @@ export function createWorkbenchCloudProjectContextSource(
     }
     publication = change
     try {
-      publishProjectSpaceTaskBindingChanged(change)
+      publishProjectSpaceTaskBindingChanged(change, 'lookup')
     } finally {
       publication = null
     }
