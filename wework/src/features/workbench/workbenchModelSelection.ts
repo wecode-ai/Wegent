@@ -13,11 +13,6 @@ import {
   modelSelectionIdentityOptions,
   providerModelSelectionName,
 } from './runtimeModelSelection'
-import {
-  modelSelectionIdentityDiagnostics,
-  modelSelectionScopeFingerprint,
-  type ModelSelectionDiagnostics,
-} from './modelSelectionDiagnostics'
 import type {
   ModelCompatibilityDisabledReason,
   ModelOptions,
@@ -163,7 +158,6 @@ export function deriveWorkbenchModelSelection(
   {
     enabled = true,
     selectionReady = true,
-    scopeKey = DEFAULT_MODEL_SCOPE_KEY,
     persistSelection = true,
     selectionConfig,
     defaultSelectionConfig,
@@ -228,16 +222,6 @@ export function deriveWorkbenchModelSelection(
     !(snapshot.deviceCatalogLoading && !configuredModelAvailable) &&
     !configuredModelUnavailable &&
     (selection?.restoredKey === selectionKey || selectionMatchesConfig)
-  const modelSelectionDiagnostics: ModelSelectionDiagnostics = {
-    scopeFingerprint: modelSelectionScopeFingerprint(scopeKey),
-    configured: modelSelectionIdentityDiagnostics(selectionConfig),
-    effective: modelSelectionIdentityDiagnostics(effectiveSelectionConfig),
-    selected: modelSelectionIdentityDiagnostics(
-      selectedModel ? toSelectionConfig(selectedModel, selectedModelOptions) : null
-    ),
-    catalogReady: enabled && snapshot.hasCompletedModelLoad,
-    selectionReady: isSelectionReady,
-  }
   return {
     selectedModel,
     selectedModelOptions,
@@ -246,6 +230,5 @@ export function deriveWorkbenchModelSelection(
     selectedModelAvailable,
     configuredModelUnavailable,
     isSelectionReady,
-    modelSelectionDiagnostics,
   }
 }
