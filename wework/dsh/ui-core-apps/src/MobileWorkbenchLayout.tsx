@@ -786,26 +786,27 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
         onOpenRuntimeTask={onOpenRuntimeTask}
         onRefreshWorkLists={onRefreshWorkLists}
       />
-      <TaskForkDialog
-        key={forkDialogOpen ? `open-${currentRuntimeTask?.taskId ?? 'none'}` : 'closed'}
-        open={forkDialogOpen}
-        source={currentRuntimeTask}
-        runtimeWork={state.runtimeWork}
-        currentProject={activeConversationProject}
-        devices={state.devices}
-        requiresStop={paneIsBusy}
-        onOpenChange={setForkDialogOpen}
-        onStopCurrentResponse={() => paneSession.pauseCurrentResponse()}
-        onPrepareDeviceWorkspace={onPrepareDeviceWorkspace}
-        onDeleteDeviceWorkspace={onDeleteDeviceWorkspace}
-        onGetDeviceHomeDirectory={onGetDeviceHomeDirectory}
-        onGetProjectWorkspaceRoot={onGetProjectWorkspaceRoot}
-        onListDeviceDirectories={onListDeviceDirectories}
-        onCreateDeviceDirectory={onCreateDeviceDirectory}
-        onFork={async target => {
-          await forkCurrentRuntimeTask(target)
-        }}
-      />
+      {forkDialogOpen && currentRuntimeTask && (
+        <TaskForkDialog
+          key={currentRuntimeTask.taskId}
+          source={currentRuntimeTask}
+          runtimeWork={state.runtimeWork}
+          currentProject={activeConversationProject}
+          devices={state.devices}
+          requiresStop={paneIsBusy}
+          onOpenChange={setForkDialogOpen}
+          onStopCurrentResponse={() => paneSession.pauseCurrentResponse()}
+          onPrepareDeviceWorkspace={onPrepareDeviceWorkspace}
+          onDeleteDeviceWorkspace={onDeleteDeviceWorkspace}
+          onGetDeviceHomeDirectory={onGetDeviceHomeDirectory}
+          onGetProjectWorkspaceRoot={onGetProjectWorkspaceRoot}
+          onListDeviceDirectories={onListDeviceDirectories}
+          onCreateDeviceDirectory={onCreateDeviceDirectory}
+          onFork={async target => {
+            await forkCurrentRuntimeTask(target)
+          }}
+        />
+      )}
     </div>
   )
 })
