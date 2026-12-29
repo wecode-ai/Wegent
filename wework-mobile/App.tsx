@@ -1,4 +1,7 @@
-import { runtimeProjectUiId } from '../packages/chat-core/src/runtime-project'
+import {
+  runtimeProjectUiId,
+  runtimeProjectWorkKey,
+} from '../packages/chat-core/src/runtime-project'
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 import { ArchivedConversationsScreen } from '@/components/ArchivedConversationsScreen'
 import { taskAddress } from '@/domain/work'
@@ -226,7 +229,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
   )
   const isNewConversation = !runtime.currentAddress && runtime.messages.length === 0
   const pinTarget = runtime.currentPinTarget
-  const selectedProject = useMemo(
+  const selectedProjectWork = useMemo(
     () =>
       workspaces.find(
         item =>
@@ -235,11 +238,10 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
               item.projectWork.project.stateDeviceId === runtime.selectedProject.stateDeviceId)) &&
           item.workspace.deviceId === runtime.selectedWorkspace?.deviceId &&
           item.workspace.workspacePath === runtime.selectedWorkspace.workspacePath
-      )?.projectWork.project ??
-      runtime.selectedProject ??
-      null,
+      )?.projectWork,
     [runtime.selectedProject, runtime.selectedWorkspace, workspaces]
   )
+  const selectedProject = selectedProjectWork?.project ?? runtime.selectedProject
   const handleBrowseProjectDirectories = useCallback(
     (deviceId: string, path?: string, showHidden?: boolean) =>
       runtime.api.browseProjectDirectories(deviceId, path, showHidden),
@@ -526,6 +528,9 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                     selectedDeviceId={runtime.selectedDeviceId}
                     selectedProjectName={selectedProject?.name ?? null}
                     selectedProjectId={selectedProject ? runtimeProjectUiId(selectedProject) : null}
+                    selectedProjectWorkKey={
+                      selectedProjectWork ? runtimeProjectWorkKey(selectedProjectWork) : null
+                    }
                     backendSession={config ? `${config.apiBaseUrl}\0${userId}` : null}
                     selectedWorkspace={runtime.selectedWorkspace}
                     sending={runtime.sending}

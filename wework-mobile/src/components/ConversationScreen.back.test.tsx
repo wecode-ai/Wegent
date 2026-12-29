@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useRuntimePermissionPreference } from '@/hooks/useRuntimePermissionPreference'
 import { ConversationScreen } from './ConversationScreen'
+import { runtimeProjectWorkKey } from '../../../packages/chat-core/src/runtime-project'
 import {
   worktreeCapability,
   worktreeDevice,
@@ -229,13 +230,19 @@ describe('conversation keyboard layout and model navigation', () => {
     const workspaces = [6, 7].map(id => ({
       projectName: 'Project ' + id,
       projectWork: {
-        project: { id, key: 'project-' + id, name: 'Project ' + id },
+        project: { id: 7, key: 'project-' + id, name: 'Project ' + id },
         deviceWorkspaces: [handlers.selectedWorkspace],
       },
       workspace: handlers.selectedWorkspace,
     }))
     await act(() => {
-      renderer = create(<ConversationScreen {...handlers} workspaces={workspaces} />)
+      renderer = create(
+        <ConversationScreen
+          {...handlers}
+          selectedProjectWorkKey={runtimeProjectWorkKey(workspaces[1]!.projectWork)}
+          workspaces={workspaces}
+        />
+      )
     })
     await press('new-chat-project')
     const rows = renderer.root.findAll(

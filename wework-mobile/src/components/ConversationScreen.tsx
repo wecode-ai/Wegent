@@ -1,8 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import {
-  runtimeProjectUiId,
-  runtimeProjectWorkKey,
-} from '../../../packages/chat-core/src/runtime-project'
+import { runtimeProjectWorkKey } from '../../../packages/chat-core/src/runtime-project'
 import { useKeyboardChatComposerInset } from '@legendapp/list/keyboard'
 import type { LegendListRef } from '@legendapp/list/react-native'
 import { useFocusEffect, useIsFocused, useNavigation } from '@react-navigation/native'
@@ -125,6 +122,7 @@ interface ConversationScreenProps {
   selectedDeviceId: string | null
   selectedProjectName: string | null
   selectedProjectId: number | null
+  selectedProjectWorkKey?: string | null
   backendSession: string | null
   selectedWorkspace: RuntimeDeviceWorkspace | null
   running: boolean
@@ -306,22 +304,20 @@ export function ConversationScreen(props: ConversationScreenProps) {
                   item.workspace.available &&
                   worktreeWorkspaceDeviceId(item.workspace) === configurationDevice?.device_id
               )
-              .map(item => ({
-                id: JSON.stringify([
-                  item.projectWork && runtimeProjectWorkKey(item.projectWork),
-                  item.workspace.deviceId,
-                  item.workspace.workspacePath,
-                ]),
-                label: item.projectName,
-                detail: item.workspace.workspacePath,
-                icon: 'folder-outline' as const,
-                selected:
-                  (!item.projectWork ||
-                    runtimeProjectUiId(item.projectWork.project) === props.selectedProjectId) &&
-                  item.workspace.workspacePath === props.selectedWorkspace?.workspacePath &&
-                  item.workspace.deviceId === props.selectedWorkspace.deviceId,
-                onPress: () => props.onSelectWorkspace(item.workspace, item.projectWork?.project),
-              })),
+              .map(item => {
+                const key = item.projectWork && runtimeProjectWorkKey(item.projectWork)
+                return {
+                  id: JSON.stringify([key, item.workspace.deviceId, item.workspace.workspacePath]),
+                  label: item.projectName,
+                  detail: item.workspace.workspacePath,
+                  icon: 'folder-outline' as const,
+                  selected:
+                    key === (props.selectedProjectWorkKey ?? undefined) &&
+                    item.workspace.workspacePath === props.selectedWorkspace?.workspacePath &&
+                    item.workspace.deviceId === props.selectedWorkspace.deviceId,
+                  onPress: () => props.onSelectWorkspace(item.workspace, item.projectWork?.project),
+                }
+              }),
           ]
         : selector === 'workMode'
           ? [
