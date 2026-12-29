@@ -121,7 +121,7 @@ export function createWorkbenchSessionState(
       receivedRuntimeWork ||
       (!inventoryOnly && previous && previous.runtimeWork !== state.runtimeWork)
     )
-      pendingInventoryVersion = sharedLifecycleStore.getSnapshot().version
+      pendingInventoryVersion ??= sharedLifecycleStore.getSnapshot().version
     if (pendingInventoryVersion !== undefined && alive && lifecycleEnabled) {
       pendingInventoryVersion = undefined
       lifecycleStore.syncRuntimeWork(state.runtimeWork)
