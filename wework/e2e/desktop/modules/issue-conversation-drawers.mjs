@@ -272,8 +272,8 @@ async function verifyWorkspaceTabSwitchPreservesIssueDraft(control, scope, timeo
   const save = scope('[data-testid="cloud-todo-save"]')
   const cancel = scope('[data-testid="cloud-todo-cancel-content-edit"]')
   const editDescription = scope('[data-testid="issue-description-edit"]')
-  const boardTab = '[data-testid="workspace-tab-select-fixed-board"]'
-  const taskTab = '[data-testid="workspace-tab-select-fixed-task"]'
+  const boardTab = scope('[data-testid="workspace-tab-select-fixed-board"]')
+  const taskTab = scope('[data-testid="workspace-tab-select-fixed-task"]')
   const originalDescription = await control.command('getText', description)
   const originalTitle = await control.command('getValue', title)
   const draft = `Unsaved Issue draft ${process.pid}`

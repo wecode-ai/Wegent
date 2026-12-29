@@ -99,7 +99,10 @@ export function primaryDshBounds({ width, height }: WindowContentSize): WindowVi
   }
 }
 
+const MAC_WINDOW_BUTTON_SIZE = 14
+
 export function desktopWindowFrameOptions(
+  titleBarHeight: number,
   platform: NodeJS.Platform = process.platform
 ): Pick<
   BrowserWindowConstructorOptions,
@@ -110,7 +113,7 @@ export function desktopWindowFrameOptions(
       acceptFirstMouse: true,
       frame: true,
       titleBarStyle: 'hiddenInset',
-      trafficLightPosition: { x: 14, y: 12 },
+      trafficLightPosition: { x: 14, y: (titleBarHeight - MAC_WINDOW_BUTTON_SIZE) / 2 },
     }
   }
 

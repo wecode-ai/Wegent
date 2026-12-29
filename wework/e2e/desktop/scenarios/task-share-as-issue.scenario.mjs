@@ -1044,8 +1044,12 @@ export function createDesktopScenario({
       })
       await captureScreenshot(control, '11-assignee-collaboration-tab.png')
       await click(control, selector('workspace-tab-select-fixed-board'))
-      await click(control, selector('collaboration-primary-issues-assigned'))
-      await wait(control, 'body', { text: revoked.title })
+      await click(control, selector('personal-home-scope-assigned'))
+      await wait(control, '[data-testid="personal-home-scope-assigned"][aria-pressed="true"]')
+      await wait(control, '[data-testid="personal-home-items-region"][aria-busy="false"]', {
+        text: revoked.title,
+        visible: true,
+      })
       const deadline = Date.now() + Math.min(modelResponseTimeoutMs, 45000)
       const commentsPath = `/v1/personal-issues/${issue.id}/comments`
       let published = []

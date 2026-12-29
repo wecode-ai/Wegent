@@ -1159,9 +1159,13 @@ projectTest(
   }
 )
 
-test('removes My Work and Run Center from navigation and their former URLs', async ({ page }) => {
-  await page.goto('/collaboration')
+test('keeps the legacy My Work and Run Center links and routes retired', async ({ page }) => {
+  await page.goto('/collaboration/created')
   await expect(page.getByTestId('collaboration-platform-root')).toBeVisible()
+  await expect(page.getByTestId('collaboration-primary-issues-created')).toHaveAttribute(
+    'aria-current',
+    'page'
+  )
   const assigned = page.getByTestId('collaboration-primary-issues-assigned')
   await expect(assigned).toBeVisible()
   await assigned.click()

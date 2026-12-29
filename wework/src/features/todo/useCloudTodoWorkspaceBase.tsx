@@ -43,7 +43,7 @@ import {
   projectSpaceRef,
   projectSupportsRobotAutomation,
 } from './projectSpaceSelection'
-import { createLocalWorkspaceApi } from './WeworkCollaborationPlatform'
+import { createLocalWorkspaceApi } from './localWorkspaceApi'
 export function useCloudTodoWorkspaceBase({
   user,
   localProjects,

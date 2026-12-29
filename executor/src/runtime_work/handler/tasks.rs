@@ -1185,12 +1185,6 @@ impl RuntimeWorkRpcHandler {
         ) {
             runtime_handle.insert("origin".to_owned(), origin.clone());
         }
-        if !super::project_preparation::request_needs_preparation(&request) {
-            use super::control::connection_events::ci;
-            if let Some(keys) = ci::workspace_repositories(&request).await? {
-                link.runtime_handle[ci::REPOSITORIES] = keys;
-            }
-        }
         if super::super::conversation_sessions::is_identity_conversation(&link)
             && link.runtime_handle["origin"]["type"] == "issue_dispatch"
             && side_source.is_none()
@@ -1228,6 +1222,14 @@ impl RuntimeWorkRpcHandler {
             link.execution_backend = previous.execution_backend.clone();
         }
         self.preserve_failed_start_context(&mut link);
+        use super::control::connection_events::ci;
+        if link.runtime_handle.get(ci::REPOSITORIES).is_none()
+            && !super::project_preparation::request_needs_preparation(&request)
+        {
+            if let Some(keys) = ci::workspace_repositories(&request).await? {
+                link.runtime_handle[ci::REPOSITORIES] = keys;
+            }
+        }
         let has_saved_permissions = permissions.is_some()
             && super::stand_in_task_permissions::task_permissions(&link).is_some();
         let initial_supervisor_model = if let Some(supervisor) = payload
