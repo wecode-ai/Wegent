@@ -1275,7 +1275,7 @@
     {
       "id": "focusedTaskWindow",
       "module": "sidebar",
-      "text": "Double-click a conversation in the sidebar to open a focused window. Click Full workspace in its title bar to show the sidebar and tabs."
+      "text": "Right-click a task conversation in the sidebar and choose Open in new window to view two chats side by side. Click Full workspace in the new window’s title bar to show the sidebar and tabs."
     },
     {
       "id": "appConnectionCredentials",
