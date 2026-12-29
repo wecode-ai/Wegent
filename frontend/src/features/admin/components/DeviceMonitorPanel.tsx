@@ -877,6 +877,9 @@ export function DeviceMonitorPanel() {
             <SelectItem value="all">{t('device_monitor.filters.all_device_type')}</SelectItem>
             <SelectItem value="local">{t('device_monitor.device_type.local')}</SelectItem>
             <SelectItem value="cloud">{t('device_monitor.device_type.cloud')}</SelectItem>
+            <SelectItem value="remote" data-testid="device-type-filter-remote">
+              {t('device_monitor.device_type.remote')}
+            </SelectItem>
           </SelectContent>
         </Select>
         <Select
