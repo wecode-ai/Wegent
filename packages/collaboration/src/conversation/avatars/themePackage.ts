@@ -1,4 +1,10 @@
-import { spriteCellSize, spriteLayout, type SpriteSheet } from './spriteLayout'
+import {
+  maxSpriteBase64Length,
+  maxSpriteHeight,
+  maxSpritePixels,
+  spriteLayout,
+  type SpriteSheet,
+} from './spriteLayout'
 import { builtInThemes } from './builtInThemes'
 import cat from './cat/manifest.json'
 import JSZip from 'jszip'
@@ -110,7 +116,13 @@ function checkRaster(bytes: Uint8Array, extension: string, maxHeight: number) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const tag = (offset: number) => String.fromCharCode(...bytes.subarray(offset, offset + 4))
   const size = (width: number, height: number) =>
-    check(width > 0 && height > 0 && width <= 2048 && height <= maxHeight)
+    check(
+      width > 0 &&
+        height > 0 &&
+        width <= 2048 &&
+        height <= maxHeight &&
+        width * height <= maxSpritePixels
+    )
   if (extension === 'png') {
     check(view.getUint32(0) === 0x89504e47 && tag(12) === 'IHDR')
     return size(view.getUint32(16), view.getUint32(20))
@@ -165,7 +177,8 @@ async function loadImage(path: string, bytes: Uint8Array, maxHeight = 2048) {
       image.naturalWidth > 0 &&
         image.naturalHeight > 0 &&
         image.naturalWidth <= 2048 &&
-        image.naturalHeight <= maxHeight
+        image.naturalHeight <= maxHeight &&
+        image.naturalWidth * image.naturalHeight <= maxSpritePixels
     )
     return image
   } finally {
@@ -185,43 +198,48 @@ function encodePng(canvas: HTMLCanvasElement) {
   })
 }
 
-// Read the entire normalized grid once, then stop at the first opaque pixel per frame.
+// Finish drawing before readback. Bound each temporary RGBA buffer to 4 MiB.
 function verifyFrames(
   canvas: HTMLCanvasElement,
   context: CanvasRenderingContext2D,
   clips: SpriteSheet['clips']
 ) {
   const { width, height } = canvas
-  const { data } = context.getImageData(0, 0, width, height)
   const size = width / 8
-  for (let row = 0; row < height / size; row++) {
-    const { frames } = clips[row % clips.length]
-    frame: for (let col = 0; col < frames; col++) {
-      for (let y = row * size; y < (row + 1) * size; y++) {
-        const start = (y * width + col * size) * 4 + 3
-        for (let p = start; p < start + size * 4; p += 4) if (data[p]) continue frame
+  const batchHeight = Math.floor((1024 * 1024) / (width * size)) * size
+  for (let top = 0; top < height; top += batchHeight) {
+    const rows = Math.min(height - top, batchHeight) / size
+    const { data } = context.getImageData(0, top, width, rows * size)
+    for (let row = 0; row < rows; row++) {
+      const { frames } = clips[(top / size + row) % clips.length]
+      frame: for (let col = 0; col < frames; col++) {
+        for (let y = row * size; y < (row + 1) * size; y++) {
+          const start = (y * width + col * size) * 4 + 3
+          for (let p = start; p < start + size * 4; p += 4) if (data[p]) continue frame
+        }
+        throw new Error('Empty avatar frame')
       }
-      throw new Error('Empty avatar frame')
     }
   }
 }
 
-async function prepareSprites(
-  source: Extract<Awaited<ReturnType<typeof readAvatarPackage>>, { version: 2 }>
-): Promise<SpriteSheet> {
-  const { manifest, path, files } = source
-  const image = await loadImage(path, files.get(path)!, 2288)
-  const { cellWidth, cellHeight, clips, variants, rows, monochrome } = spriteLayout(
-    manifest,
-    image.naturalWidth,
-    image.naturalHeight
-  )
-  const size = spriteCellSize(variants)
-  const canvas = document.createElement('canvas')
-  canvas.width = 8 * size
-  canvas.height = canvas.width * variants
-  const context = canvas.getContext('2d', { willReadFrequently: true })
-  check(context)
+function drawSprites(
+  context: CanvasRenderingContext2D,
+  image: HTMLImageElement,
+  { cellWidth, cellHeight, clips, variants, rows, size }: ReturnType<typeof spriteLayout>
+) {
+  const { canvas } = context
+  if (
+    image.naturalWidth === canvas.width &&
+    image.naturalHeight === canvas.height &&
+    rows === clips.length &&
+    cellWidth === size &&
+    clips.every(({ row, frames }, i) => row === i && frames === 8)
+  ) {
+    context.drawImage(image, 0, 0)
+    return
+  }
+  context.imageSmoothingQuality = 'high'
   const scale = size / Math.max(cellWidth, cellHeight)
   const w = cellWidth * scale
   const h = cellHeight * scale
@@ -244,11 +262,39 @@ async function prepareSprites(
       }
     }
   }
+}
+
+async function prepareSprites(
+  source: Extract<Awaited<ReturnType<typeof readAvatarPackage>>, { version: 2 }>
+) {
+  const { manifest, path, files } = source
+  const image = await loadImage(path, files.get(path)!, maxSpriteHeight)
+  const layout = spriteLayout(manifest, image.naturalWidth, image.naturalHeight)
+  const { clips, variants, monochrome, size } = layout
+  const canvas = document.createElement('canvas')
+  canvas.width = 8 * size
+  canvas.height = canvas.width * variants
+  const context = canvas.getContext('2d', { willReadFrequently: true })
+  check(context)
+  drawSprites(context, image, layout)
   verifyFrames(canvas, context, clips)
+  const imageData = await encodePng(canvas)
+  check(imageData.length <= maxSpriteBase64Length)
+  // The settings preview only shows the leader and the first member.
+  let previewImage: string | undefined
+  if (variants > 1) {
+    const preview = document.createElement('canvas')
+    preview.width = preview.height = canvas.width
+    const target = preview.getContext('2d')
+    check(target)
+    target.drawImage(canvas, 0, 0)
+    previewImage = await encodePng(preview)
+  }
   return {
     variants,
     monochrome,
-    image: await encodePng(canvas),
+    previewImage,
+    image: imageData,
     clips: clips.map(({ frames, fps }) => ({ frames, fps })),
   }
 }

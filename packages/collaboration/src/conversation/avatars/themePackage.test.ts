@@ -122,27 +122,38 @@ it('splits complete member variants without changing single-sheet or Work Pets l
     cellHeight: 48,
   })
   expect(() => spriteLayout(manifest, 384, 392)).toThrow()
-  expect(() => spriteLayout({ ...manifest, variants: 4 }, 384, 1536)).toThrow()
+  expect(spriteLayout({ ...manifest, variants: 4 }, 384, 1536).size).toBe(48)
   expect(spriteLayout({ ...manifest, variants: 8 }, 224, 1792)).toMatchObject({
     variants: 8,
     cellWidth: 28,
     cellHeight: 28,
   })
-  expect(() => spriteLayout({ ...manifest, variants: 9 }, 128, 1152)).toThrow()
+  expect(spriteLayout({ ...manifest, variants: 16 }, 768, 12288)).toMatchObject({
+    variants: 16,
+    size: 96,
+  })
+  expect(spriteLayout({ ...manifest, variants: 32 }, 512, 16384).size).toBe(64)
+  expect(() => spriteLayout({ ...manifest, variants: 16 }, 1024, 16384)).toThrow()
+  expect(() => spriteLayout({ ...manifest, variants: 32 }, 256, 16640)).toThrow()
+  expect(() => spriteLayout({ ...manifest, variants: 9.5 }, 128, 1216)).toThrow()
+  expect(() => spriteLayout({ ...manifest, variants: 0 }, 128, 128)).toThrow()
   expect(() => spriteLayout({ ...manifest, layout: 'work-pets' }, 1536, 2288)).toThrow()
   expect(() => spriteLayout({ ...manifest, monochrome: 'true' }, 384, 1152)).toThrow()
 })
 
-it('deals every duck once per batch and preserves its look across display order changes', () => {
-  const deal = (group: string, start = 0) =>
-    Array.from({ length: 8 }, (_, i) => memberVariant(8, start + i, group))
-  const first = deal('spawn-a')
-  const second = deal('spawn-a', 8)
-  for (const batch of [first, second]) {
-    expect([...batch].sort()).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+it.each([8, 9, 16, 257])(
+  'deals each of %i looks once per batch across display order changes',
+  count => {
+    const deal = (group: string, start = 0) =>
+      Array.from({ length: count }, (_, i) => memberVariant(count, start + i, group))
+    const first = deal('spawn-a')
+    const second = deal('spawn-a', count)
+    for (const batch of [first, second]) {
+      expect([...batch].sort((a, b) => a - b)).toEqual(Array.from({ length: count }, (_, i) => i))
+    }
+    expect(second).not.toEqual(first)
+    expect(deal('spawn-b')).not.toEqual(first)
+    for (const i of [count - 1, 0, 3]) expect(memberVariant(count, i, 'spawn-a')).toBe(first[i])
+    expect(memberVariant(3, 5, 'spawn-a')).toBe(2)
   }
-  expect(second).not.toEqual(first)
-  expect(deal('spawn-b')).not.toEqual(first)
-  for (const i of [6, 0, 3]) expect(memberVariant(8, i, 'spawn-a')).toBe(first[i])
-  expect(memberVariant(3, 5, 'spawn-a')).toBe(2)
-})
+)
