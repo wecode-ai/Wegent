@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react'
 import type { HarnessAppInstallation } from '@/api/local/harnessApps'
 
 export interface HarnessAppLaunchState {
-  status: 'starting' | 'failed'
+  status: 'starting' | 'failed' | 'stopped'
   error: string | null
   retry: () => void
 }
@@ -40,6 +40,34 @@ export function beginHarnessAppLaunch(installationId: string, retry: () => void)
       retry,
     },
   })
+}
+
+// Stopping an installation leaves pinned tabs in place. They must not start the
+// runtime again when a sibling closes or the model catalog refreshes.
+export function stopHarnessAppTabs(installationId: string): void {
+  const stopped: HarnessAppLaunchState = {
+    status: 'stopped',
+    error: null,
+    retry: () => {
+      if (getHarnessAppTabState(installationId).launch === stopped) {
+        updateHarnessAppTabState(installationId, { launch: null, installation: null })
+      }
+    },
+  }
+  updateHarnessAppTabState(installationId, {
+    launch: listeners.has(installationId) ? stopped : null,
+    installation: null,
+  })
+}
+
+export function resumeHarnessAppTab(contentRoute: string): void {
+  if (!contentRoute.startsWith('/app/harness-')) return
+  const id = harnessAppInstallationIdFromPath(
+    new URL(contentRoute, window.location.origin).pathname
+  )
+  if (!id) return
+  const { launch } = getHarnessAppTabState(id)
+  if (launch?.status === 'stopped') launch.retry()
 }
 
 export function failHarnessAppLaunch(installationId: string, error: string): void {

@@ -7593,6 +7593,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       openTab: vi.fn(),
       selectTab: vi.fn(),
       closeTab: vi.fn(),
+      closeTabs: vi.fn(),
       closeOtherTabs: vi.fn(),
       restoreClosedTab: vi.fn(),
       moveTab: vi.fn(),

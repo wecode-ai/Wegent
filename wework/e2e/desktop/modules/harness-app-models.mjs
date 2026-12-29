@@ -10,6 +10,7 @@ import {
   setExperimentalFeatures,
 } from './harness-app-fixture.mjs'
 import { LOCAL_MODEL_CASES } from './shared.mjs'
+import { waitForEmbeddedBrowserVisibility } from './embedded-browser-visibility.mjs'
 import { verifySplitFrame, waitForElementWidth } from './layout-metrics.mjs'
 import { runtimeTransportGates } from './runtime-transport-gates.mjs'
 import { fetchLocalRuntime } from './runtime-request.mjs'
@@ -80,6 +81,7 @@ export async function verifyHarnessAppModels(
     INSTALLED_APP_ID,
     30_000
   )
+  const remainingGuest = await verifyIndependentHarnessTabs(control, installation, uiTimeoutMs)
   const instanceDirectory = join(
     electronUserDataDirectory,
     'harness-apps',
@@ -172,9 +174,11 @@ export async function verifyHarnessAppModels(
   // the route used by the selected model.
   const appTabId = await harnessAppTabId(control, INSTALLED_APP_ID)
   await closeHarnessAppTab(control, appTabId, INSTALLED_APP_ID, uiTimeoutMs)
+  await waitForSelectorGone(control, remainingGuest, uiTimeoutMs)
   await waitForReleasedRoutes([defaultRoute, extraRoute], 60_000)
 
   const reopened = await startInstalledHarnessApp(control, INSTALLED_APP_ID, {
+    gates,
     uiTimeoutMs,
     electronUserDataDirectory,
   })
@@ -653,22 +657,171 @@ async function waitForSelectorGone(control, selector, timeoutMs) {
   throw new Error(`Timed out waiting for "${selector}" to disappear`)
 }
 
+async function openAdditionalHarnessTab(control, installationId, originalId) {
+  await control.command('clickWhenEnabled', '[data-testid="workspace-tab-add"]')
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid="workspace-tab-add-menu"] [data-testid="workspace-tab-add-smart-app-${installationId}"]`
+  )
+  const selected = `[data-testid="workspace-tab-strip"] [data-testid^="workspace-tab-select-"][aria-selected="true"]:not([data-tab-id="${originalId}"])`
+  await control.command('waitFor', selected, { visible: true })
+  const id = await control.command('getAttribute', selected, { value: 'data-tab-id' })
+  assert.ok(id, 'The launcher did not select a new Smart app tab')
+  await control.command(
+    'waitFor',
+    `[data-testid="workspace-tab-select-${originalId}"][aria-selected="false"]`
+  )
+  return id
+}
+
+async function visibleHarnessPage(control, installation, id, timeoutMs) {
+  const surface = `[data-testid="app-iframe-harness-${installation.id}"][data-workspace-tab-id="${id}"]`
+  await control.command('waitFor', surface, { visible: true })
+  const label = await control.command('getAttribute', surface, {
+    value: 'data-embedded-browser-label',
+  })
+  assert.ok(label, 'The Smart app tab did not expose a WebView')
+  const guest = `[data-wework-browser-webview="${label}"]`
+  await control.command('waitFor', `${guest}:not([aria-hidden="true"]) webview`, { visible: true })
+  const state = await waitForEmbeddedBrowserVisibility(
+    control,
+    label,
+    true,
+    timeoutMs,
+    `Smart app guest ${label} did not become active`
+  )
+  assert.equal(new URL(state.url).origin, new URL(installation.webUrl).origin)
+  return { label, guest }
+}
+
+async function verifyIndependentHarnessTabs(control, installation, timeoutMs) {
+  const key = '__harnessTabMarker'
+  const markTab = async id => {
+    const { label, guest } = await visibleHarnessPage(control, installation, id, timeoutMs)
+    const marker = { value: JSON.stringify({ label, key, value: id }) }
+    await control.command('setEmbeddedBrowserWindowValue', 'body', marker)
+    return { id, label, guest, marker }
+  }
+  const checkTab = async tab => {
+    await control.command('waitFor', `${tab.guest}:not([aria-hidden="true"]) webview`, {
+      visible: true,
+    })
+    assert.equal(
+      await control.command('getEmbeddedBrowserWindowValue', 'body', tab.marker),
+      tab.id,
+      'The Smart app tab lost or shared its document state'
+    )
+  }
+  const first = await markTab(await harnessAppTabId(control, installation.id))
+  const firstLocation = new URL(JSON.parse(await control.command('snapshot', 'body')).location)
+  assert.equal(firstLocation.searchParams.get('workspaceTab'), first.id)
+  const storageKey = '__harnessSharedStorage'
+  await control.command('setEmbeddedBrowserLocalStorageItem', 'body', {
+    value: JSON.stringify({ label: first.label, key: storageKey, value: first.id }),
+  })
+  const second = await markTab(await openAdditionalHarnessTab(control, installation.id, first.id))
+  assert.notEqual(first.guest, second.guest)
+  const firstTab = `[data-testid="workspace-tab-select-${first.id}"]`
+  const secondTab = `[data-testid="workspace-tab-select-${second.id}"]`
+  const originalTitle = await control.command('getText', secondTab)
+  const rename = '[data-testid="workspace-tab-rename"]'
+  const title = '[data-testid="workspace-tab-title"]'
+  const save = '[data-testid="workspace-tab-save-name"]'
+  await control.command('contextMenu', firstTab)
+  await control.command('clickWhenEnabled', rename)
+  await control.command('fill', title, { value: '   ' })
+  await control.command('waitFor', `${save}:disabled`)
+  await control.command('fill', title, { value: '  Canvas A  ' })
+  await control.command('clickWhenEnabled', save)
+  await control.command('waitFor', `${firstTab}[aria-selected="false"]`, { text: 'Canvas A' })
+  assert.equal(await control.command('getText', secondTab), originalTitle)
+  await control.command('contextMenu', secondTab)
+  await control.command('clickWhenEnabled', rename)
+  await control.command('fill', title, { value: 'Discarded' })
+  await control.command('click', '[data-testid="workspace-tab-title-cancel-button"]')
+  assert.equal(await control.command('getText', secondTab), originalTitle)
+  await control.command('navigate', 'body', { value: '/settings/general' })
+  await control.command('clickWhenEnabled', '[data-testid="settings-back-button"]')
+  await control.command('waitFor', `${secondTab}[aria-selected="true"]`, { text: originalTitle })
+  await checkTab(second)
+  assert.equal(
+    await control.command('getEmbeddedBrowserLocalStorageItem', 'body', {
+      value: JSON.stringify({ label: second.label, key: storageKey }),
+    }),
+    first.id,
+    'The second tab did not share same-origin storage with the first'
+  )
+  // Replay the original navigation entry, including its stale title.
+  await control.command('navigate', 'body', {
+    value: `/app/harness-${encodeURIComponent(installation.id)}${firstLocation.search}`,
+  })
+  await control.command('waitFor', `${firstTab}[aria-selected="true"]`, { text: 'Canvas A' })
+  await checkTab(first)
+  await control.command('waitFor', `${second.guest}[aria-hidden="true"] webview`)
+  for (const tab of [second, first, second]) {
+    await control.command('click', `[data-testid="workspace-tab-select-${tab.id}"]`)
+    await checkTab(tab)
+    const other = tab === first ? second : first
+    await control.command('waitFor', `${other.guest}[aria-hidden="true"] webview`)
+  }
+  assert.equal(await control.command('getText', firstTab), 'Canvas A')
+  await control.command('click', `[data-testid="workspace-tab-close-${first.id}"]`)
+  await waitForSelectorGone(control, first.guest, timeoutMs)
+  await checkTab(second)
+  return second.guest
+}
+
 async function startInstalledHarnessApp(
   control,
   installationId,
-  { uiTimeoutMs, electronUserDataDirectory }
+  { gates, uiTimeoutMs, electronUserDataDirectory }
 ) {
   await openOwnedApps(control, uiTimeoutMs)
-  await control.command('clickWhenEnabled', `[data-testid="harness-app-start-${installationId}"]`, {
-    timeoutMs: 60_000,
-  })
-  await control.command('waitFor', `[data-testid="harness-app-launch-${installationId}"]`, {
-    timeoutMs: 60_000,
-  })
+  // Hold the existing restart at the real host response, then close its initiating tab.
+  const gate = 'shared-start'
+  const launch = `[data-testid="harness-app-launch-${installationId}"]`
+  let startedUrl
+  let second
+  try {
+    await armHostResponse(gates, gate, 'smartApps.start')
+    await control.command(
+      'clickWhenEnabled',
+      `[data-testid="harness-app-start-${installationId}"]`,
+      {
+        timeoutMs: 60_000,
+      }
+    )
+    await control.command('waitFor', launch, { timeoutMs: 60_000 })
+    const start = await gates.wait(gate, undefined, 600_000)
+    startedUrl = start.value.result.webUrl
+    const first = await control.command(
+      'getAttribute',
+      `[data-workspace-tab-content]:has(${launch})`,
+      {
+        value: 'data-workspace-tab-content',
+      }
+    )
+    assert.ok(first, 'The starting Smart app was missing its tab')
+    second = await openAdditionalHarnessTab(control, installationId, first)
+    const pending = `[data-workspace-tab-content="${second}"] ${launch}`
+    await control.command('waitFor', pending, { visible: true })
+    await control.command('click', `[data-testid="workspace-tab-close-${first}"]`)
+    await waitForSelectorGone(control, `[data-workspace-tab-content="${first}"]`, uiTimeoutMs)
+    await control.command('waitFor', pending, { visible: true })
+  } finally {
+    await gates.reset()
+  }
   await control.command('waitFor', `[data-testid="app-iframe-harness-${installationId}"]`, {
     timeoutMs: 600_000,
   })
-  return waitForRunningInstallation(electronUserDataDirectory, installationId, 30_000)
+  const running = await waitForRunningInstallation(
+    electronUserDataDirectory,
+    installationId,
+    30_000
+  )
+  assert.equal(running.webUrl, startedUrl, 'Closing the first tab restarted the shared runtime')
+  await visibleHarnessPage(control, running, second, uiTimeoutMs)
+  return running
 }
 
 async function exerciseModelRoutes(

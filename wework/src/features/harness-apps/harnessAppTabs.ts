@@ -1,5 +1,6 @@
 import type { HarnessAppInstallation } from '@/api/local/harnessApps'
 import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import { workspaceTabForRoute } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 
 import { getHarnessAppTabState, updateHarnessAppTabState } from './harnessAppLaunchState'
@@ -16,6 +17,7 @@ export function registerHarnessAppTab(installation: HarnessAppInstallation): str
   const key = harnessAppKey(installation.id)
   if (!installation.webUrl) throw new Error('Harness app is not running')
   const { launch } = getHarnessAppTabState(installation.id)
+  if (launch?.status === 'stopped') return key
   updateHarnessAppTabState(installation.id, {
     installation,
     launch: installation.state === 'running' && launch?.status === 'failed' ? null : launch,
@@ -36,19 +38,11 @@ export function openHarnessAppTab(
   workspaceTabs: WorkspaceTabsContextValue,
   installation: HarnessAppInstallation
 ): void {
-  const route = harnessAppRoute(installation.id)
-  const existing = workspaceTabs.tabs.find(tab => tab.contentRoute === route)
-  if (existing) {
-    workspaceTabs.selectTab(existing.id, {
-      title: installation.manifest.displayName,
-      contentRoute: route,
-    })
-    return
-  }
-  workspaceTabs.openTab('auxiliary', {
-    title: installation.manifest.displayName,
-    contentRoute: route,
-  })
+  const contentRoute = harnessAppRoute(installation.id)
+  const existing = workspaceTabForRoute(workspaceTabs.tabs, contentRoute)
+  if (existing) workspaceTabs.selectTab(existing.id)
+  else
+    workspaceTabs.openTab('auxiliary', { title: installation.manifest.displayName, contentRoute })
 }
 
 export function takeHarnessAppProxyToken(installationId: string): Promise<string | null> {

@@ -83,9 +83,9 @@ On Windows and Linux, the mobile layout places workspace tabs below the window a
 
 To keep the current page open separately in **Task**, **Assistants** or **Collaboration**, choose **More tools → Open in new tab**. Select the new tab above the right pane to return to that page. Select **Main window** to return to the main views.
 
-Select **Workbenches** at the upper left to [open or manage custom workbenches on this computer](./plugins-and-skills.md#smart-apps). When the sidebar is collapsed, the button moves beside the sidebar toggle.
+Select **Workbenches** at the upper left to [open or manage custom workbenches on this computer](./plugins-and-skills.md#smart-apps). Choosing an open workbench returns you to its existing tab. When the sidebar is collapsed, the button moves beside the sidebar toggle.
 
-To open another page, click **+** (Open new tab) in the top bar. Choose **Task**, **Collaboration**, **Wegent**, **Needs your input** or an available tool or extension page. In a detached window, use **+** to open a local workbench as well.
+Click **+** (Open new tab) in the top bar to choose **Task**, **Collaboration**, **Wegent**, **Needs your input**, or an available tool or extension page. In both the main window and detached windows, you can also choose a local workbench from the **+** menu. Select the same workbench again to [open its home page in a new tab](./plugins-and-skills.md#smart-app-tabs).
 
 With only the main workspace open, the right pane shows the current title. Opening an additional page shows the **Main window** tab and the additional page in that same row, alongside the page actions. Tabs fit their labels. The tab strip starts in the same place when you switch tabs or collapse the sidebar. Select a tab to switch pages or click **×** to close an unpinned tab. Closing the last extra tab restores the title. A pin marks a fixed tab.
 

@@ -193,10 +193,20 @@ export class SmartAppManager {
   // Pickers need the last committed names, not runtime state or linked package validation.
   listSummaries() {
     return this.serial(async () => {
-      this.summaries ??= (await this.readRegistry()).map(({ id, manifest }) => ({
-        id,
-        displayName: manifest.displayName,
-      }))
+      this.summaries ??= (await this.readRegistry()).flatMap(entry => {
+        const id = entry?.id
+        const displayName = entry?.manifest?.displayName
+        if (
+          typeof id !== 'string' ||
+          !id.trim() ||
+          typeof displayName !== 'string' ||
+          !displayName.trim()
+        ) {
+          console.warn('[smart-apps] Skipping workbench summary without a valid ID or title')
+          return []
+        }
+        return { id, displayName }
+      })
       return this.summaries
     })
   }

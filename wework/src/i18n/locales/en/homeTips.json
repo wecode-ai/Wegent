@@ -1323,6 +1323,11 @@
       "text": "Select Pending in the main window’s sidebar to answer questions or work on issues in a popover without leaving your workspace. If a preview appears in the upper left, click it to open that item directly."
     },
     {
+      "id": "openAnotherSmartAppTab",
+      "module": "workbench",
+      "text": "Select + in the top bar and choose the same Smart app again to open it in a new tab. Right-click the tab and choose Rename tab to change only its name."
+    },
+    {
       "id": "openCustomWorkbench",
       "module": "workbench",
       "text": "Select Workbenches next to WeWork at the upper left of the main window. Choose a local workbench or select Manage workbenches at the bottom to open the marketplace."

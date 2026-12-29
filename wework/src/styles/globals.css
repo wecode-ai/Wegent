@@ -2544,6 +2544,28 @@ button.plugin-market-card-menu:active {
   display: none;
 }
 
+/* Keep the tab controls clear of the native window buttons without remounting the tab list. */
+@media (width < 45rem) {
+  .workspace-split-header:has([data-unified-header='tabs']) {
+    height: 6rem;
+    padding-bottom: 3rem;
+  }
+
+  .workspace-split-header:has([data-unified-header='tabs']) > .workspace-rail-expanded {
+    flex-shrink: 1;
+  }
+
+  .workspace-split-header > :has(> [data-unified-header='tabs']) {
+    display: contents;
+  }
+
+  [data-unified-header='tabs'] [data-testid='workspace-tab-strip-container'] {
+    position: absolute;
+    inset: auto 0 0;
+    height: 3rem;
+  }
+}
+
 /* Extend the rail color behind the rounded corner without moving the divider. */
 .workspace-split-header {
   --workspace-corner-radius: 12px;

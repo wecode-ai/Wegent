@@ -59,6 +59,7 @@ import { PopoutWorkbenchPage } from '@/pages/PopoutWorkbenchPage'
 import { stripAppBasePath } from '@/config/runtime'
 import { AppIframe } from '@/components/topnav/AppIframe'
 import { HarnessAppLaunchSurface } from '@/features/harness-apps/HarnessAppLaunchSurface'
+import { useHarnessAppView } from '@/features/harness-apps/harnessAppViews'
 import {
   harnessAppInstallationIdFromPath,
   useHarnessAppTabState,
@@ -111,7 +112,8 @@ function workspaceTabPath(tab: WorkspaceTab): string {
 function workspaceTabIframe(
   tab: WorkspaceTab,
   wegentUrl: string | null | undefined,
-  harnessApp: HarnessAppInstallation | null
+  harnessApp: HarnessAppInstallation | null,
+  browserLabel: string | undefined
 ): {
   appKey: string
   embeddedBrowserLabel?: string
@@ -139,10 +141,10 @@ function workspaceTabIframe(
       ? { appKey: app.id, embeddedWorkbench: app.embeddedWorkbench, src, title: app.label }
       : null
   }
-  return harnessApp?.webUrl
+  return harnessApp?.webUrl && browserLabel
     ? {
         appKey: appId,
-        embeddedBrowserLabel: `smart-app:${harnessApp.id}`,
+        embeddedBrowserLabel: browserLabel,
         src: harnessApp.webUrl,
         title: harnessApp.manifest.displayName,
       }
@@ -318,9 +320,11 @@ interface WorkspaceTabSurfaceProps {
   cloudWebUrl: string | null | undefined
   lifecycleStore: RuntimeTaskLifecycleStore
   nativeWorkbenchKind?: 'task' | 'board'
+  harnessAppViews?: ReturnType<typeof createAppRouteSession>['harnessAppViews']
   onOpenWeworkForAppshot?: () => void
   onWorkbenchStartupReadyChange?: (ready: boolean) => void
   services: WorkbenchServices
+  settingsRoute?: string
   tab: WorkspaceTab
   user: User
 }
@@ -331,21 +335,30 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   cloudWebUrl,
   lifecycleStore,
   nativeWorkbenchKind,
+  harnessAppViews,
   onOpenWeworkForAppshot,
   onWorkbenchStartupReadyChange,
   services,
-  tab,
+  settingsRoute,
+  tab: ownerTab,
   user,
 }: WorkspaceTabSurfaceProps) {
   const apps = useDshSlotEntries<WeworkDshApp>(WEWORK_DSH_SLOTS.app)
   const routes = useAvailableDshRoutes()
+  // Settings temporarily covers this tab without taking ownership of its WebView.
+  const tab = settingsRoute ? { ...ownerTab, contentRoute: settingsRoute } : ownerTab
   const tabPath = workspaceTabPath(tab)
   const tabSearch = new URL(tab.contentRoute, window.location.origin).search
   const dshWorkspaceTabId = dshWorkspaceTabIdFromPath(tabPath)
   const dshWorkspaceTabActive = Boolean(dshWorkspaceTabId)
-  const harnessAppInstallationId = harnessAppInstallationIdFromPath(tabPath)
-  const { launch: harnessAppLaunch, installation } = useHarnessAppTabState(harnessAppInstallationId)
-  const iframe = workspaceTabIframe(tab, cloudWebUrl, installation)
+  const harnessAppInstallationId = harnessAppInstallationIdFromPath(
+    settingsRoute ? workspaceTabPath(ownerTab) : tabPath
+  )
+  const { launch, installation } = useHarnessAppTabState(harnessAppInstallationId)
+  const harnessAppLaunch = settingsRoute ? null : launch
+  const stopped = launch?.status === 'stopped'
+  const appView = useHarnessAppView(harnessAppViews, stopped ? null : harnessAppInstallationId)
+  const iframe = workspaceTabIframe(tab, cloudWebUrl, installation, appView?.browserLabel)
   const projectRequested = useProjectProviderRequested(active && Boolean(iframe))
   const auxiliaryRoute = routes.find(route => route.path === tabPath) ?? null
   const inferredNativeKind = inferWorkspaceTabKind(tabPath)
@@ -360,7 +373,8 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   )
   const auxiliaryActive = Boolean(auxiliaryRoute || surfaceDshApp) || dshWorkspaceTabActive
   const harnessAppLaunchActive = Boolean(harnessAppLaunch)
-  const harnessAppRouteActive = Boolean(harnessAppInstallationId)
+  const ownsHarnessApp = Boolean(harnessAppViews && harnessAppInstallationId)
+  const harnessAppRouteActive = !settingsRoute && ownsHarnessApp
   const embeddedApp = Boolean(iframe || harnessAppRouteActive || harnessAppLaunchActive)
   // Pages with their own workbench already provide navigation.
   const appLayout =
@@ -384,20 +398,34 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
     !auxiliaryActive &&
     !harnessAppLaunchActive &&
     !harnessAppRouteActive
+  // A surviving page needs a fresh catalog only if launch still needs input.
+  // Running pages and accepted launches already have everything they need.
+  const needsProvider = ownsHarnessApp
+    ? Boolean(
+        appView?.launch &&
+        (!appView.promoted || (!installation?.webUrl && launch?.status !== 'starting'))
+      )
+    : !iframe
   const [surfaceHistory, setSurfaceHistory] = useState(() => ({
     iframe,
-    hasMountedProvider: !iframe,
+    hasMountedProvider: needsProvider,
     hasMountedWorkbench: nativeWorkbenchActive,
   }))
+  // A pinned app can outlive its launcher. Release the catalog on stop, but
+  // preserve any native workbench session that already owns this tab.
+  const appOnly = ownsHarnessApp && !surfaceHistory.hasMountedWorkbench
   const nextIframe =
     iframe &&
     surfaceHistory.iframe?.src === iframe.src &&
+    surfaceHistory.iframe.embeddedWorkbench === iframe.embeddedWorkbench &&
+    surfaceHistory.iframe.embeddedBrowserLabel === iframe.embeddedBrowserLabel &&
     surfaceHistory.iframe.title === iframe.title
       ? surfaceHistory.iframe
-      : (iframe ?? surfaceHistory.iframe)
+      : (iframe ?? (stopped ? null : surfaceHistory.iframe))
   const nextSurfaceHistory = {
     iframe: nextIframe,
-    hasMountedProvider: surfaceHistory.hasMountedProvider || !iframe || harnessAppRouteActive,
+    hasMountedProvider:
+      needsProvider || (surfaceHistory.hasMountedProvider && !(appOnly && stopped)),
     hasMountedWorkbench: surfaceHistory.hasMountedWorkbench || nativeWorkbenchActive,
   }
   if (
@@ -408,9 +436,11 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
     setSurfaceHistory(nextSurfaceHistory)
   }
 
-  const renderedIframe = iframe ?? surfaceHistory.iframe
+  const renderedIframe = nextSurfaceHistory.iframe
+  // Settings can borrow a provider without keeping its subscriptions on every background page.
+  const loadTaskComposerCatalogs = nextSurfaceHistory.hasMountedProvider || Boolean(settingsRoute)
   // A sidebar alone needs the task list, but does not own remote project synchronization.
-  const workbenchRequested = projectRequested || nextSurfaceHistory.hasMountedProvider
+  const workbenchRequested = projectRequested || loadTaskComposerCatalogs
   const providerActive = workbenchRequested || appSidebarVisible
   const renderProvider = providerActive || appSidebarMounted
   const renderWorkbench = surfaceHistory.hasMountedWorkbench || nativeWorkbenchActive
@@ -532,19 +562,17 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
               services={services}
               user={user}
               onStartupReadyChange={active && !iframe ? onWorkbenchStartupReadyChange : undefined}
-              harnessAppLaunch={
-                harnessAppInstallationId
-                  ? {
-                      installationId: harnessAppInstallationId,
-                    }
-                  : undefined
-              }
+              harnessAppLaunch={nextSurfaceHistory.hasMountedProvider ? appView?.launch : undefined}
               workspaceTabId={tab.id}
               composerAppsSourceActive={active && !iframe}
               debugSnapshotEnabled={active && nativeWorkbenchActive}
               consumePluginTrials={taskRouteActive}
-              temporaryProjectSession={!nextSurfaceHistory.hasMountedProvider && !appSidebarMounted}
-              loadTaskComposerCatalogs={nextSurfaceHistory.hasMountedProvider}
+              temporaryProjectSession={
+                appOnly
+                  ? appSidebarExpanded === undefined
+                  : !nextSurfaceHistory.hasMountedProvider && !appSidebarMounted
+              }
+              loadTaskComposerCatalogs={loadTaskComposerCatalogs}
               publishDebugSnapshots={active && !iframe}
               syncCoreDshModels={
                 tab.fixed &&
@@ -561,7 +589,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
         )}
         {renderedIframe || embeddedApp ? (
           <WorkspaceAppContent collapsed={appSidebarCollapsed} hidden={!embeddedApp}>
-            {harnessAppInstallationId && (harnessAppLaunch || !iframe) ? (
+            {harnessAppRouteActive && harnessAppInstallationId && (harnessAppLaunch || !iframe) ? (
               <HarnessAppLaunchSurface
                 installationId={harnessAppInstallationId}
                 title={tab.title}
@@ -899,13 +927,15 @@ export function AppRoutes({
                 active={tab.id === workspaceTabs.activeTabId}
                 lifecycleStore={lifecycleStore}
                 nativeWorkbenchKind={nextNativeWorkbenchKinds.get(tab.id)}
+                harnessAppViews={routeSession.harnessAppViews}
                 services={services}
                 cloudWebUrl={cloudWebUrl}
                 onWorkbenchStartupReadyChange={onWorkbenchStartupReadyChange}
-                tab={
+                tab={tab}
+                settingsRoute={
                   tab.id === workspaceTabs.activeTabId && isSettingsRoute(path)
-                    ? { ...tab, contentRoute: `${path}${search}` }
-                    : tab
+                    ? `${path}${search}`
+                    : undefined
                 }
                 user={user}
               />

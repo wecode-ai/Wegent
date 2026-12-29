@@ -474,6 +474,29 @@ describe('SmartAppManager', () => {
     )
   })
 
+  test('isolates missing workbench titles until the next valid registry update', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'smart-app-summaries-'))
+    roots.push(root)
+    const manager = createManager(root)
+    const input = { parentPath: root, description: 'Summary fixture', template: 'web' }
+    const first = await manager.createDirectory({ ...input, name: 'first', displayName: 'First' })
+    const second = { id: 'second', displayName: 'Second' }
+    await manager.createDirectory({ ...input, name: second.id, displayName: second.displayName })
+    const updateTitle = async (displayName?: string) => {
+      const path = join(first.packagePath, 'plugin-manifest.json')
+      await writeFile(path, JSON.stringify({ ...first.manifest, displayName }))
+      await manager.list(first.id)
+    }
+
+    await updateTitle()
+    await expect(manager.listSummaries()).resolves.toEqual([second])
+    await updateTitle('Restored')
+    await expect(manager.listSummaries()).resolves.toEqual([
+      { id: first.id, displayName: 'Restored' },
+      second,
+    ])
+  })
+
   test('refreshes linked package metadata through the shared validator', async () => {
     const root = await mkdtemp(join(tmpdir(), 'wework-smart-app-refresh-'))
     roots.push(root)

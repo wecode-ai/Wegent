@@ -3,6 +3,7 @@ import {
   beginHarnessAppLaunch,
   completeHarnessAppLaunch,
   failHarnessAppLaunch,
+  getHarnessAppTabState,
 } from '@/features/harness-apps/harnessAppLaunchState'
 import {
   harnessAppDecisionScope,
@@ -24,31 +25,26 @@ import type { useTranslation } from '@/hooks/useTranslation'
 import { getSmartAppErrorMessage } from '@/lib/smart-app-error-message'
 import { observeHarnessAppLaunchCatalog } from '@/e2e/harness-app-launch-diagnostics'
 
-interface LaunchLifetime {
-  closed: boolean
-}
-const launches = new Map<string, LaunchLifetime>()
 export interface HarnessAppLaunchRequest {
-  installationId: string
+  observe(input: LaunchInput): void
 }
-interface LaunchInput extends HarnessAppLaunchRequest {
+interface LaunchInput {
   services: WorkbenchContextValue['services']
   projectChat: Pick<WorkbenchContextValue['projectChat'], 'isModelCatalogReady'>
   modelOptions: ReturnType<typeof listLocalHarnessModelOptions>
   t: ReturnType<typeof useTranslation>['t']
 }
-/** The actual retained tab owns accepted launches and their route cleanup. */
-export function createHarnessAppLaunchActor() {
+
+/** One retained launch per installation, independent of which tab supplies the catalog. */
+export function createHarnessAppLaunchActor(installationId: string) {
   let current: LaunchInput | undefined
-  let activeLifetime: LaunchLifetime = { closed: false }
+  let closed = false
+  let pending = false
+  const stopped = () => closed || getHarnessAppTabState(installationId).launch?.status === 'stopped'
   let releaseDiagnostics: (() => void) | undefined
-  let prior: LaunchInput | undefined
   const run = () => {
-    if (!current || activeLifetime.closed) return
-    const lifetime = activeLifetime
-    const { installationId, services, projectChat, t } = current
-    const existingLaunch = launches.get(installationId)
-    if (existingLaunch && !existingLaunch.closed) return
+    if (!current || stopped() || pending) return
+    const { services, projectChat, t, modelOptions } = current
 
     const retry = () => run()
     const modelApi = services.localHarnessModelApi
@@ -62,11 +58,11 @@ export function createHarnessAppLaunchActor() {
     if (!projectChat.isModelCatalogReady) return
     if (!registered) beginHarnessAppLaunch(installationId, retry)
 
-    launches.set(installationId, lifetime)
+    pending = true
     void runHarnessAppRuntimeOperation(installationId, async () => {
-      if (lifetime.closed) return
+      if (stopped()) return
       const [installation] = await harnessAppsApi.list(installationId)
-      if (lifetime.closed) return
+      if (closed) return
       if (!installation) {
         unregisterHarnessAppTab(installationId)
         if (registered) beginHarnessAppLaunch(installationId, retry)
@@ -82,9 +78,11 @@ export function createHarnessAppLaunchActor() {
         })
         return
       }
-      // A reopen can wait behind old route cleanup while its catalog loads.
-      // Select once from committed state; later refreshes cannot mix providers.
-      const launchModelOptions = current!.modelOptions
+      // A sibling may still be loading its catalog when the first tab closes.
+      // Use only a ready catalog for the already accepted launch.
+      const launchModelOptions = current?.projectChat.isModelCatalogReady
+        ? current.modelOptions
+        : modelOptions
       const model = launchModelOptions.find(option => option.key === installation.modelKey)
       unregisterHarnessAppTab(installationId)
       if (registered) beginHarnessAppLaunch(installationId, retry)
@@ -105,7 +103,7 @@ export function createHarnessAppLaunchActor() {
       let started = false
       let stage = 'default-model-route'
       const assertOpen = () => {
-        if (lifetime.closed) throw new Error('Smart app tab closed during launch')
+        if (closed) throw new Error('Smart app closed during launch')
       }
       try {
         const launch = await modelApi.resolveLaunch('opencode', model)
@@ -156,7 +154,7 @@ export function createHarnessAppLaunchActor() {
           decisionProtocolVersion: decision?.protocolVersion ?? null,
         })
         started = true
-        // The tab can close while the runtime is starting; stop and release
+        // The last tab can close while the runtime is starting; stop and release
         // through the normal failure path instead of leaking the new routes.
         assertOpen()
         if (!running.webUrl) {
@@ -206,7 +204,7 @@ export function createHarnessAppLaunchActor() {
           contextToken,
           decisionToken,
         })
-        if (!lifetime.closed) {
+        if (!closed) {
           failHarnessAppLaunch(
             installationId,
             getSmartAppErrorMessage(
@@ -219,7 +217,7 @@ export function createHarnessAppLaunchActor() {
       }
     })
       .catch(error => {
-        if (!lifetime.closed) {
+        if (!closed) {
           if (registered) beginHarnessAppLaunch(installationId, retry)
           failHarnessAppLaunch(
             installationId,
@@ -232,26 +230,19 @@ export function createHarnessAppLaunchActor() {
         }
       })
       .finally(() => {
-        if (launches.get(installationId) === lifetime) launches.delete(installationId)
+        pending = false
       })
   }
-  const dispose = () => {
-    activeLifetime.closed = true
+  const close = () => {
+    closed = true
     releaseDiagnostics?.()
-    releaseDiagnostics = undefined
     current = undefined
-    prior = undefined
   }
   return {
-    observe(input: LaunchInput | null) {
-      if (!input) {
-        dispose()
-        return
-      }
-      if (current?.installationId !== input.installationId || activeLifetime.closed) {
-        dispose()
-        activeLifetime = { closed: false }
-      }
+    dispose: close,
+    observe(input: LaunchInput) {
+      if (closed) return
+      const prior = current
       const changed =
         !prior ||
         prior.modelOptions !== input.modelOptions ||
@@ -264,14 +255,12 @@ export function createHarnessAppLaunchActor() {
         releaseDiagnostics = undefined
         if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true')
           releaseDiagnostics = observeHarnessAppLaunchCatalog(
-            input.installationId,
+            installationId,
             input.modelOptions.map(option => option.label)
           )
       }
       current = input
-      prior = input
       if (changed) run()
     },
-    dispose,
   }
 }

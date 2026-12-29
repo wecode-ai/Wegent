@@ -9,28 +9,13 @@ import {
   registerHarnessAppTab,
   unregisterHarnessAppTab,
 } from './harnessAppTabs'
-import { updateHarnessAppTabState } from './harnessAppLaunchState'
+import { harnessAppInstallationIdFromPath, stopHarnessAppTabs } from './harnessAppLaunchState'
 import { releaseHarnessAppRoutes } from './harnessAppRoutes'
 import {
   isHarnessAppRuntimeOperationPending,
   runHarnessAppRuntimeOperation,
 } from './harnessAppRuntimeOperations'
 
-const closeHarnessAppTabs = (workspaceTabs: WorkspaceTabsContextValue, installationId: string) => {
-  const route = harnessAppRoute(installationId)
-  const mountedTabIds = Array.from(
-    document.querySelectorAll<HTMLElement>(
-      `[data-testid="app-iframe-harness-${CSS.escape(installationId)}"]`
-    )
-  )
-    .map(element => element.dataset.workspaceTabId)
-    .filter((tabId): tabId is string => Boolean(tabId))
-  const tabIds = new Set([
-    ...workspaceTabs.tabs.filter(tab => tab.contentRoute === route).map(tab => tab.id),
-    ...mountedTabIds,
-  ])
-  tabIds.forEach(tabId => workspaceTabs.closeTab(tabId))
-}
 export interface HarnessAppManagementOptions {
   installations: HarnessAppInstallation[]
   onBusyChange: (installationId: string | null) => void
@@ -139,20 +124,19 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
     operation?: () => Promise<import('@/api/local/harnessApps').HarnessAppRouteTokens | undefined>
   ): Promise<boolean> => {
     const owner = generation
-    const request = input
-    const { services, t } = request
+    const { services, t, workspaceTabs } = input
     const { onBusyChange, onError, onRefresh } = operationCallbacks(owner)
-    const closeAppTabs = (id: string) => {
-      closeHarnessAppTabs(request.workspaceTabs, id)
-    }
     onBusyChange(installation.id)
     onError(null)
     try {
       await runHarnessAppRuntimeOperation(installation.id, async () => {
         const retained = await operation?.()
         if (!operation) await harnessAppsApi.stop(installation.id)
-        updateHarnessAppTabState(installation.id, { installation: null, launch: null })
-        closeAppTabs(installation.id)
+        stopHarnessAppTabs(installation.id)
+        workspaceTabs.closeTabs(tab => {
+          const path = new URL(tab.contentRoute, window.location.origin).pathname
+          return harnessAppInstallationIdFromPath(path) === installation.id
+        })
         await releaseHarnessAppRoutes(
           installation.id,
           services.localHarnessModelApi,

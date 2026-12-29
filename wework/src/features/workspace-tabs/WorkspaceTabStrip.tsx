@@ -1,5 +1,9 @@
 import { WorkspaceTabContextMenu } from './WorkspaceTabContextMenu'
-import { DEFAULT_AVAILABLE_KINDS, workspaceContentTab } from './workspaceDisplayTabs'
+import {
+  DEFAULT_AVAILABLE_KINDS,
+  showUnifiedTabStrip,
+  workspaceContentTab,
+} from './workspaceDisplayTabs'
 import { NewTabMenu, WorkspaceConnectionDialog } from './NewTabMenu'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
@@ -263,6 +267,8 @@ function WorkspaceTabButton({
           }}
           className={cn(
             'flex h-11 w-11 shrink-0 items-center justify-center rounded outline-none transition-[background-color,color,opacity] hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:mr-1.5 md:h-6 md:w-6 wework:hover:bg-black/[0.06] wework:dark:hover:bg-white/[0.08]',
+            // Content-sized tabs can end a fraction past the last scrollable pixel.
+            unified && 'max-md:mr-px',
             active || unified
               ? 'text-text-secondary'
               : 'text-text-secondary md:opacity-0 group-hover:opacity-100 group-hover:text-text-secondary group-focus-within:opacity-100'
@@ -315,6 +321,7 @@ export function WorkspaceTabStrip({
   const visibleActiveTabId = positions.has(content.id) ? content.id : availableActiveTabId
   const rovingTabId =
     focusedTabId && positions.has(focusedTabId) ? focusedTabId : visibleActiveTabId
+  const showTabs = !unified || showUnifiedTabStrip(visibleTabs)
   const revealTabIndex = positions.get(rovingTabId) ?? -1
   const bindTabStrip = useCallback(
     (strip: HTMLDivElement | null) => {
@@ -323,9 +330,11 @@ export function WorkspaceTabStrip({
         const width = strip.clientWidth
         if (!width) return
         strip.style.setProperty('--workspace-tab-viewport-width', `${width}px`)
-        const element = strip.children[revealTabIndex]?.querySelector<HTMLElement>('[role="tab"]')
-        const active = element?.parentElement
-        if (!active || element.dataset.tabId !== rovingTabId) return
+        const slot = strip.children[revealTabIndex]
+        const element = slot?.querySelector<HTMLElement>('[role="tab"]')
+        // Measure the full slot while the Smart app button scales into view.
+        const active = unified ? slot : element?.parentElement
+        if (!active || element?.dataset.tabId !== rovingTabId) return
         const viewport = strip.getBoundingClientRect()
         const tab = active.getBoundingClientRect()
         if (tab.left < viewport.left) strip.scrollLeft += tab.left - viewport.left
@@ -336,7 +345,7 @@ export function WorkspaceTabStrip({
       observer.observe(strip)
       return () => observer.disconnect()
     },
-    [revealTabIndex, rovingTabId]
+    [revealTabIndex, rovingTabId, unified]
   )
 
   const platform = getPlatform()
@@ -394,7 +403,7 @@ export function WorkspaceTabStrip({
         className={cn('flex h-full min-w-0 flex-1 items-center px-2', className)}
       >
         <div id={WORKSPACE_TAB_LIST_ID} className="contents">
-          {(!unified || visibleTabs.length > 1) && (
+          {showTabs && (
             <TabsRoot
               value={visibleActiveTabId}
               activation="manual"
@@ -418,6 +427,7 @@ export function WorkspaceTabStrip({
                 aria-label={t('workbench.workspace_tabs', '工作区标签页')}
                 className={cn(
                   'workspace-tab-strip-scrollbar flex h-full min-w-0 max-w-[calc(100%-3rem)] flex-none items-center gap-0.5 overflow-x-auto overflow-y-hidden md:max-w-[calc(100%-2rem)]',
+                  unified && 'flex-initial max-w-full md:max-w-full',
                   visibleTabs.length > 1 && 'max-md:w-full'
                 )}
                 onFocusCapture={event => {

@@ -56,10 +56,10 @@ type WorkspaceTabsAction =
   | { type: 'receive'; tab: WorkspaceTab }
   | { type: 'close'; tabId: string; fallback: WorkspaceTab; neighborId?: string }
   | { type: 'detach'; tabId: string; fallback: WorkspaceTab; neighborId?: string }
-  | { type: 'closeOthers'; tabId: string; closeTabIds: string[] }
+  | { type: 'closeTabs'; activeTab: WorkspaceTab; closingIds: ReadonlySet<string> }
   | { type: 'restoreClosed'; restored: WorkspaceTab; originalTabId: string }
   | { type: 'move'; sourceId: string; targetId: string }
-  | { type: 'syncFixed'; tabs: WorkspaceTab[] }
+  | { type: 'syncFixed'; tabs: WorkspaceTab[]; previousTabs: WorkspaceTab[] }
   | {
       type: 'update'
       tabId: string
@@ -240,10 +240,14 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
       if (isSettingsRoute(action.pathname)) return state
       const location = parseWorkspaceLocation(action.pathname, action.search)
       const kind = inferWorkspaceTabKind(action.pathname)
+      const smartApp = action.pathname.startsWith('/app/harness-')
       const requested = location.tabId ? workspaceTabForId(state.tabs, location.tabId) : undefined
       if (requested) {
+        // History entries may still contain the title from before a background rename.
         const title =
-          location.tabTitle ?? workspaceTabTitle(kind, location.contentRoute, action.labels)
+          smartApp && requested.contentRoute === location.contentRoute
+            ? requested.title
+            : (location.tabTitle ?? workspaceTabTitle(kind, location.contentRoute, action.labels))
         if (
           state.activeTabId === requested.id &&
           requested.kind === kind &&
@@ -268,7 +272,7 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
         const activeTab = workspaceTabForId(state.tabs, state.activeTabId)
         if (activeTab) {
           const title =
-            state.focused && activeTab.contentRoute === location.contentRoute
+            (state.focused || smartApp) && activeTab.contentRoute === location.contentRoute
               ? activeTab.title
               : workspaceTabTitle(kind, location.contentRoute, action.labels)
           if (
@@ -335,16 +339,17 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
             : [closingTab, ...state.closedTabs].slice(0, 10),
       }
     }
-    case 'closeOthers': {
-      const tab = state.tabs.find(candidate => candidate.id === action.tabId)
-      if (!tab) return state
-      const closingIds = new Set(action.closeTabIds)
-      const retainedTabs = state.tabs.filter(candidate => !closingIds.has(candidate.id))
-      const closedTabs = state.tabs.filter(candidate => closingIds.has(candidate.id)).reverse()
+    case 'closeTabs': {
+      const retainedTabs: WorkspaceTab[] = []
+      const closedTabs: WorkspaceTab[] = []
+      for (const tab of state.tabs) {
+        if (action.closingIds.has(tab.id)) closedTabs.push(tab)
+        else retainedTabs.push(tab)
+      }
       return {
-        tabs: retainedTabs,
-        activeTabId: tab.id,
-        closedTabs: [...closedTabs, ...state.closedTabs].slice(0, 10),
+        tabs: retainedTabs.length ? retainedTabs : [action.activeTab],
+        activeTabId: action.activeTab.id,
+        closedTabs: [...closedTabs.reverse(), ...state.closedTabs].slice(0, 10),
       }
     }
     case 'restoreClosed': {
@@ -385,7 +390,15 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
       }
       const syncedFixedTabs = action.tabs.map(tab => {
         const current = currentById.get(tab.id)
-        if (current && !tab.contentRoute.startsWith('/app/harness-')) {
+        if (current && tab.contentRoute.startsWith('/app/harness-')) {
+          // Keep a session rename only while the pinned app and its configured title are unchanged.
+          if (current.contentRoute !== tab.contentRoute || current.title === tab.title) return tab
+          const previous = workspaceTabForId(action.previousTabs, tab.id)
+          return previous?.contentRoute === tab.contentRoute && previous.title === tab.title
+            ? { ...tab, title: current.title }
+            : tab
+        }
+        if (current) {
           return {
             ...tab,
             kind: current.kind,
@@ -452,7 +465,11 @@ function projectSession(
     const fixedTabs = (options.fixedTabs ?? EMPTY_FIXED_TABS).map(tab =>
       normalizePersistedTab(tab, labels)
     )
-    next = workspaceTabsReducer(next, { type: 'syncFixed', tabs: fixedTabs })
+    next = workspaceTabsReducer(next, {
+      type: 'syncFixed',
+      tabs: fixedTabs,
+      previousTabs: previous?.fixedTabs ?? EMPTY_FIXED_TABS,
+    })
   }
   if (
     !previous ||

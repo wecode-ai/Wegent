@@ -15,6 +15,7 @@ import {
 import { retainRuntimeTaskSystemSleep } from '@/features/workbench/runtimeTaskSystemSleep'
 import type { createWorkspaceTabsSession } from '@/features/workspace-tabs/workspaceTabsSession'
 import { workspaceTabForId } from '@/features/workspace-tabs/workspaceDisplayTabs'
+import { createHarnessAppViews } from '@/features/harness-apps/harnessAppViews'
 import type { WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { retainWorkbenchServiceConnections } from '@/features/workbench/workbenchServiceConnections'
@@ -87,6 +88,7 @@ export function createAppRouteSession({
     listeners.forEach(listener => listener())
   }
   return {
+    harnessAppViews: createHarnessAppViews(),
     getSnapshot: () => snapshot,
     subscribe(
       listener: () => void,

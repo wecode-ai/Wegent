@@ -7,6 +7,10 @@ import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
 
 export const DEFAULT_AVAILABLE_KINDS: WorkspaceTabKind[] = ['task', 'board', 'agent', 'auxiliary']
 
+export function showUnifiedTabStrip(tabs: readonly WorkspaceTab[]) {
+  return tabs.length > 1 || Boolean(tabs[0]?.contentRoute.startsWith('/app/harness-'))
+}
+
 function isTaskView(route: string) {
   const path = route.split('?', 1)[0]
   return path === '/' || path === '/runtime-tasks'
