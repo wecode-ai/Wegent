@@ -1,5 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { memo, useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from 'react'
+import { memo, useEffect, useMemo, type Dispatch, type SetStateAction } from 'react'
 import {
   ActivityIndicator,
   Animated,
@@ -30,6 +30,7 @@ export const ConversationListRow = memo(function ConversationListRow({
   showSeparator = false,
   pinned = false,
   revealIndex,
+  revealSignal,
 }: {
   conversation: ConversationItem
   selected: boolean
@@ -42,6 +43,7 @@ export const ConversationListRow = memo(function ConversationListRow({
   showSeparator?: boolean
   pinned?: boolean
   revealIndex?: number
+  revealSignal?: AbortSignal
 }) {
   const actions = conversationActions?.(conversation)
   const onClose = () => setOpenSwipeKey(current => (current === swipeKey ? null : current))
@@ -49,26 +51,30 @@ export const ConversationListRow = memo(function ConversationListRow({
   const tokens = mobileTokens(theme.dark)
   const isChild = conversation.projectName !== null && !pinned
   const grouped = Boolean(cardPosition)
-  const shouldReveal = revealIndex !== undefined
-  const revealOpacity = useRef(new Animated.Value(shouldReveal ? 0 : 1)).current
-  const revealTranslateY = useRef(new Animated.Value(shouldReveal ? -12 : 0)).current
+  const shouldReveal = revealIndex !== undefined && revealSignal !== undefined
+  const reveal = useMemo(
+    () =>
+      shouldReveal ? { opacity: new Animated.Value(0), translateY: new Animated.Value(-12) } : null,
+    [shouldReveal]
+  )
 
   useEffect(() => {
-    if (revealIndex === undefined) {
-      revealOpacity.setValue(1)
-      revealTranslateY.setValue(0)
-      return
+    if (!reveal || revealIndex === undefined || !revealSignal) return
+    const settle = () => {
+      reveal.opacity.setValue(1)
+      reveal.translateY.setValue(0)
     }
+    if (revealSignal.aborted) return settle()
     const delay = Math.min(revealIndex, 7) * 24
     const animation = Animated.parallel([
-      Animated.timing(revealOpacity, {
+      Animated.timing(reveal.opacity, {
         toValue: 1,
         duration: 210,
         delay,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
-      Animated.timing(revealTranslateY, {
+      Animated.timing(reveal.translateY, {
         toValue: 0,
         duration: 230,
         delay,
@@ -76,9 +82,19 @@ export const ConversationListRow = memo(function ConversationListRow({
         useNativeDriver: true,
       }),
     ])
-    animation.start()
-    return () => animation.stop()
-  }, [revealIndex, revealOpacity, revealTranslateY])
+    // Scrolling can retain this cell without another render.
+    const interrupt = () => {
+      animation.stop()
+      settle()
+    }
+    const detach = () => revealSignal.removeEventListener('abort', interrupt)
+    revealSignal.addEventListener('abort', interrupt)
+    animation.start(detach)
+    return () => {
+      detach()
+      if (!revealSignal.aborted) animation.stop()
+    }
+  }, [revealIndex, reveal, revealSignal])
   const styles = useMemo(
     () =>
       StyleSheet.create({
@@ -187,9 +203,9 @@ export const ConversationListRow = memo(function ConversationListRow({
       style={[
         styles.rowOuter,
         isChild && styles.projectRow,
-        shouldReveal && {
-          opacity: revealOpacity,
-          transform: [{ translateY: revealTranslateY }],
+        reveal && {
+          opacity: reveal.opacity,
+          transform: [{ translateY: reveal.translateY }],
         },
       ]}
     >

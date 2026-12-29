@@ -223,7 +223,7 @@ pub(crate) async fn resolve(
     let mut source = policy["mode"].as_str().unwrap_or("").to_owned();
     let binding = match session_environment_id {
         Some(environment) => Some(environment.to_owned()),
-        None => issue_binding(lookup.mysql, issue).await?,
+        None => super::runner_recovery::issue_binding(&issue.metadata.0)?,
     };
     let offers = if authority::integer(&config["wegent_team_id"]).is_some_and(|id| id > 0)
         && (source == "user_select" || config["model_policy"]["mode"] == "user_select")
@@ -635,15 +635,6 @@ async fn cloud_model_selection(
         "account_label": format!("cloud_gateway:user:{user_id}"),
     }))
 }
-
-pub(crate) async fn issue_binding(
-    mut mysql: &MysqlService,
-    issue: &Node,
-) -> Result<Option<String>> {
-    issue_binding_on(&mut mysql, issue).await
-}
-
-pub(crate) use super::runner_recovery::issue_binding_on;
 
 #[cfg(test)]
 #[path = "project_routing/tests.rs"]

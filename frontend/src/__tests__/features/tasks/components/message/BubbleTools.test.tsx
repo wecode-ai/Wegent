@@ -9,11 +9,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import BubbleTools from '@/features/tasks/components/message/BubbleTools'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 describe('BubbleTools', () => {
   it('renders the re-edit button with the same compact size as the other message action buttons', () => {

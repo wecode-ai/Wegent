@@ -7,6 +7,12 @@ pub struct IssueHumanRequestScope<'a> {
     pub issue_id: &'a str,
 }
 
+#[derive(serde::Serialize)]
+pub struct IssueHumanRequestSnapshot {
+    items: Vec<Value>,
+    issue: Value,
+}
+
 impl LocalTaskStore {
     pub fn has_pending_issue_human_requests(
         &self,
@@ -223,11 +229,44 @@ impl LocalTaskStore {
         project: &str,
         issue: &str,
     ) -> Result<Vec<Value>, TaskRuntimeError> {
-        let issue = self.get_task(project, issue)?;
-        Ok(issue.metadata["human_requests"]
+        Ok(self.issue_human_request_snapshot(project, issue)?.items)
+    }
+
+    pub fn issue_human_request_snapshot(
+        &self,
+        project: &str,
+        issue: &str,
+    ) -> Result<IssueHumanRequestSnapshot, TaskRuntimeError> {
+        let mut row = {
+            let db = self.connection()?;
+            projections::get_item_fields(&db, issue, "task")?
+                .filter(|row| row.cloud_project_id.as_deref() == Some(project))
+                .ok_or(TaskRuntimeError::TaskNotFound)?
+        };
+        let items = row
+            .metadata
+            .get_mut("human_requests")
+            .and_then(Value::as_array_mut)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        let status = row.status.as_deref().unwrap_or_default();
+        // Ignore stale transitions and unrelated edits when dating the current status.
+        let changed_at = row.metadata["status_history"]
             .as_array()
-            .cloned()
-            .unwrap_or_default())
+            .and_then(|history| history.last())
+            .filter(|entry| !status.is_empty() && entry["to_status"] == status)
+            .filter(|entry| entry["from_status"] != status)
+            .and_then(|entry| entry["at"].as_str())
+            .filter(|at| DateTime::parse_from_rfc3339(at).is_ok());
+        Ok(IssueHumanRequestSnapshot {
+            items,
+            issue: json!({
+                "project_id": project,
+                "issue_id": row.id,
+                "status": status,
+                "status_changed_at": changed_at,
+            }),
+        })
     }
 
     pub fn assign_issue_human_request(
@@ -550,6 +589,35 @@ mod tests {
             })
             .unwrap();
         (directory, store, project, issue, root)
+    }
+
+    #[test]
+    fn human_request_snapshot_dates_only_the_current_transition() {
+        let (_directory, store, project, issue, _) = fixture();
+        let read = || store.issue_human_request_snapshot(&project.id, &issue.id);
+        let snapshot = || sqlite_budget::check(&store, "question snapshot", 1, 0, read).unwrap();
+        let update = |sql: &str| {
+            let db = store.connection().unwrap();
+            db.execute(sql, [&issue.id]).unwrap();
+        };
+        update("UPDATE loop_items SET status='completed', updated_at='2026-12-01T10:00:00+08:00' WHERE id=?1");
+        update("UPDATE loop_items SET updated_at='2026-12-02T11:00:00+08:00' WHERE id=?1");
+        assert_eq!(
+            serde_json::to_value(snapshot()).unwrap(),
+            json!({
+                "items": [],
+                "issue": {"project_id": project.id, "issue_id": issue.id,
+                          "status": "completed", "status_changed_at": "2026-12-01T10:00:00+08:00"}
+            })
+        );
+        update("UPDATE loop_items SET metadata=json_set(metadata, '$.status_history[#-1].from_status', 'completed') WHERE id=?1");
+        assert_eq!(snapshot().issue["status_changed_at"], Value::Null);
+        update("UPDATE loop_items SET metadata=json_set(metadata, '$.status_history[#-1].to_status', 'pending') WHERE id=?1");
+        assert_eq!(snapshot().issue["status_changed_at"], Value::Null);
+        assert!(matches!(
+            store.issue_human_request_snapshot("wrong", &issue.id),
+            Err(TaskRuntimeError::TaskNotFound)
+        ));
     }
 
     #[test]

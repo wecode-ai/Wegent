@@ -285,7 +285,7 @@
     {
       "id": "inbox",
       "module": "workbench",
-      "text": "Select Pending in the sidebar to see questions and issues waiting for you. Select the item below the switcher to open its context."
+      "text": "On desktop, select a private question in Pending → Stand-in to reply in a popover beside the row. Press Esc to close it and leave the question pending."
     },
     {
       "id": "browserLogin",

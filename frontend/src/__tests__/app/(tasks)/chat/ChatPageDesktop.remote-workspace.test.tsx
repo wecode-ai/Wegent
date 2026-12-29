@@ -141,11 +141,7 @@ jest.mock('@/features/tasks/components/message', () => ({
   WelcomeMessage: () => <div data-testid="welcome-message">Welcome</div>,
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/features/tasks/components/remote-workspace', () => ({
   RemoteWorkspaceEntry: ({

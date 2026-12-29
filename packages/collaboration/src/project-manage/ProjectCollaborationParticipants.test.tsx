@@ -5,8 +5,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { describe, expect, it } from 'vitest'
 
 import { CollaborationParticipantsTabs } from './ProjectCollaborationParticipants'
 import { createProjectParticipantSections, projectAiSettingsGroup } from './projectSettingsSections'
@@ -16,24 +16,12 @@ import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import { ProjectAgentConfiguration } from '../project-agent-config/ProjectAgentConfiguration'
 
 describe('CollaborationParticipantsTabs', () => {
-  let container: HTMLDivElement
-  let root: Root
 
-  beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
-  })
-
-  afterEach(async () => {
-    await act(async () => root.unmount())
-    container.remove()
-  })
+  const view = setupTestRoot()
 
   async function renderTabs() {
     await act(async () => {
-      root.render(
+      view.root.render(
         <CollaborationParticipantsTabs
           agentsContent={<div>Agents content</div>}
           agentsLabel="智能体"
@@ -48,7 +36,7 @@ describe('CollaborationParticipantsTabs', () => {
   }
 
   function tab(id: 'agents' | 'members' | 'groups') {
-    return container.querySelector<HTMLButtonElement>(
+    return view.container.querySelector<HTMLButtonElement>(
       `[data-testid="collaboration-participants-tab-${id}"]`
     )!
   }
@@ -165,22 +153,22 @@ describe('CollaborationParticipantsTabs', () => {
     ]
     const render = (id?: string) =>
       act(async () => {
-        root.render(
+        view.root.render(
           <ProjectSettingsShell ariaLabel="项目设置" sections={sections} selectedSectionId={id} />
         )
       })
     await render()
-    expect(Array.from(container.querySelectorAll('aside h2'), node => node.textContent)).toEqual([
+    expect(Array.from(view.container.querySelectorAll('aside h2'), node => node.textContent)).toEqual([
       '项目设置',
     ])
     expect(
-      Array.from(container.querySelectorAll('aside nav button'), node => node.textContent)
+      Array.from(view.container.querySelectorAll('aside nav button'), node => node.textContent)
     ).toEqual(['基本信息', '项目成员', '运行安排'])
     const button = (id: string) =>
-      container.querySelector<HTMLButtonElement>('[data-testid="project-settings-' + id + '"]')!
+      view.container.querySelector<HTMLButtonElement>('[data-testid="project-settings-' + id + '"]')!
     await act(async () => button('members').click())
     expect(button('members').getAttribute('aria-current')).toBe('page')
-    const main = container.querySelector('main')!
+    const main = view.container.querySelector('main')!
     expect(main.querySelector('h1')).toBeNull()
     expect(main.querySelector('header [data-testid="project-agent-add"]')?.textContent).toBe(
       '邀请智能体'

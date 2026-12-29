@@ -357,6 +357,22 @@ function makeTeam(overrides: Partial<Team> = {}): Team {
   }
 }
 
+function renderTeamEditDialog(props: Partial<React.ComponentProps<typeof TeamEditDialog>> = {}) {
+  return render(
+    <TeamEditDialog
+      open
+      onClose={jest.fn()}
+      teams={[]}
+      setTeams={jest.fn()}
+      editingTeamId={0}
+      bots={[]}
+      setBots={jest.fn()}
+      toast={jest.fn()}
+      {...props}
+    />
+  )
+}
+
 describe('Simple TeamEditDialog', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -411,18 +427,7 @@ describe('Simple TeamEditDialog', () => {
   })
 
   it('defaults new agents to chat, code, and device locations', async () => {
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog()
 
     expect(await screen.findByRole('radio', { name: /complex/i })).toBeChecked()
     expect(screen.queryByTestId('select-mode-radio-solo')).not.toBeInTheDocument()
@@ -446,18 +451,7 @@ describe('Simple TeamEditDialog', () => {
   })
 
   it('allows switching the default complex use case to everyday questions', async () => {
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog()
 
     const everydayOption = await screen.findByTestId('simple-executor-simple-card')
     fireEvent.click(everydayOption)
@@ -486,18 +480,11 @@ describe('Simple TeamEditDialog', () => {
     mockedGetUnifiedShells.mockResolvedValue({ data: [...publicShells, shell] })
     mockedCreateBot.mockResolvedValue({ ...bot, id: 42 })
     mockedUpdateBot.mockResolvedValue(bot)
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={editing ? [team] : []}
-        setTeams={jest.fn()}
-        editingTeamId={editing ? team.id : 0}
-        bots={editing ? [bot] : []}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog({
+      teams: editing ? [team] : [],
+      editingTeamId: editing ? team.id : 0,
+      bots: editing ? [bot] : [],
+    })
 
     const useCases = screen.getByRole('radiogroup', { name: 'Executor' })
     const engines = screen.getByRole('radiogroup', { name: 'Execution engine' })
@@ -614,18 +601,7 @@ describe('Simple TeamEditDialog', () => {
   it('keeps custom available without custom shells and requires a selection before saving', async () => {
     const user = userEvent.setup()
     const toast = jest.fn()
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={toast}
-      />
-    )
+    renderTeamEditDialog({ toast })
 
     await user.click(await screen.findByTestId('simple-executor-custom-card'))
     expect(screen.getByTestId('simple-custom-shell-select')).toHaveTextContent(
@@ -645,18 +621,7 @@ describe('Simple TeamEditDialog', () => {
   })
 
   it('shows example conversations when a new agent is first published to marketplace', async () => {
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog()
 
     fireEvent.click(await screen.findByTestId('capability-scope-marketplace'))
 
@@ -665,18 +630,7 @@ describe('Simple TeamEditDialog', () => {
   })
 
   it('loads LLM models for the default coding executor', async () => {
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog()
 
     await waitFor(() => {
       expect(mockedGetUnifiedModels).toHaveBeenCalledWith(
@@ -764,18 +718,7 @@ describe('Simple TeamEditDialog', () => {
       },
     })
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[hiddenModelBot]}
-        setBots={jest.fn()}
-        toast={toast}
-      />
-    )
+    renderTeamEditDialog({ teams: [team], editingTeamId: team.id, bots: [hiddenModelBot], toast })
 
     await waitFor(() => {
       expect(mockedGetUnifiedModels).toHaveBeenCalled()
@@ -813,18 +756,7 @@ describe('Simple TeamEditDialog', () => {
       data: shellName === 'ClaudeCode' ? [claude] : [gpt, claude],
     }))
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[bot]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog({ teams: [team], editingTeamId: team.id, bots: [bot] })
 
     await waitFor(() => {
       expect(mockedGetUnifiedModels).toHaveBeenCalledWith(
@@ -882,18 +814,7 @@ describe('Simple TeamEditDialog', () => {
       data: [{ name: 'model-b', type: 'public', namespace: 'default' }],
     })
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[bot]}
-        setBots={jest.fn()}
-        toast={toast}
-      />
-    )
+    renderTeamEditDialog({ teams: [team], editingTeamId: team.id, bots: [bot], toast })
     await waitFor(() => {
       expect(mockedGetUnifiedModels).toHaveBeenCalledWith(
         'ClaudeCode',
@@ -916,18 +837,7 @@ describe('Simple TeamEditDialog', () => {
     { mode: 'image', category: 'image' },
     { mode: 'video', category: 'video' },
   ])('loads $category models for a $mode-only agent', async ({ mode, category }) => {
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog()
 
     await waitFor(() => {
       expect(mockedGetUnifiedModels).toHaveBeenCalledWith(
@@ -958,20 +868,7 @@ describe('Simple TeamEditDialog', () => {
   })
 
   it('loads personal and target-team skills when creating a team agent', async () => {
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-        scope="group"
-        groupName="engineering"
-      />
-    )
+    renderTeamEditDialog({ scope: 'group', groupName: 'engineering' })
 
     await waitFor(() => {
       expect(mockedFetchUnifiedSkillsList).toHaveBeenCalledWith({
@@ -981,18 +878,7 @@ describe('Simple TeamEditDialog', () => {
   })
 
   it('retains the skill selector during refresh failure and supports retry', async () => {
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog()
     await waitFor(() => expect(mockedFetchUnifiedSkillsList).toHaveBeenCalled())
     fireEvent.click(screen.getByTestId('simple-additional-capabilities-toggle'))
     expect(await screen.findByRole('button', { name: 'Add skill' })).toBeInTheDocument()
@@ -1019,18 +905,7 @@ describe('Simple TeamEditDialog', () => {
   })
 
   it('does not load team-only skills for a personal agent', async () => {
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog()
 
     await waitFor(() => {
       expect(mockedFetchUnifiedSkillsList).toHaveBeenCalledWith({
@@ -1046,18 +921,7 @@ describe('Simple TeamEditDialog', () => {
   })
 
   it('uses settings-scoped text for the simple requires repository hint', async () => {
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog()
 
     fireEvent.click(await screen.findByTestId('simple-section-advanced-trigger'))
 
@@ -1066,18 +930,7 @@ describe('Simple TeamEditDialog', () => {
   })
 
   it('keeps the basic settings visible as the primary creation flow', async () => {
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog()
 
     expect(await screen.findByLabelText('Display name')).toBeInTheDocument()
     expect(screen.getByTestId('simple-section-basic-content')).toBeInTheDocument()
@@ -1091,18 +944,7 @@ describe('Simple TeamEditDialog', () => {
         resolveShells = resolve
       })
     )
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog()
     fireEvent.change(await screen.findByLabelText('Display name'), {
       target: { value: 'Delayed engine catalog' },
     })
@@ -1123,19 +965,7 @@ describe('Simple TeamEditDialog', () => {
   it('saves a new simple solo agent through bot and team payloads', async () => {
     const onSaved = jest.fn().mockResolvedValue(undefined)
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-        onSaved={onSaved}
-      />
-    )
+    renderTeamEditDialog({ onSaved })
 
     await waitFor(() => expect(mockedGetUnifiedModels).toHaveBeenCalled())
 
@@ -1186,18 +1016,7 @@ describe('Simple TeamEditDialog', () => {
   })
 
   it('saves all default display locations for the default complex executor', async () => {
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog()
 
     await waitFor(() => expect(mockedGetUnifiedModels).toHaveBeenCalled())
     fireEvent.change(await screen.findByLabelText('Display name'), {
@@ -1221,18 +1040,7 @@ describe('Simple TeamEditDialog', () => {
   })
 
   it('saves exactly the modules explicitly selected in advanced settings', async () => {
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog()
 
     await waitFor(() => expect(mockedGetUnifiedModels).toHaveBeenCalled())
     fireEvent.change(await screen.findByLabelText('Display name'), {
@@ -1264,18 +1072,7 @@ describe('Simple TeamEditDialog', () => {
       shell_type: 'ClaudeCode',
     })
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[codingBot]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog({ teams: [team], editingTeamId: team.id, bots: [codingBot] })
 
     expect(await screen.findByTestId('simple-bind-mode-summary')).toHaveTextContent(
       'Custom entry points · Code'
@@ -1302,18 +1099,7 @@ describe('Simple TeamEditDialog', () => {
   it('shows a persisted default module combination as automatic when reopened', async () => {
     const team = makeTeam({ bind_mode: ['chat'] })
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot()]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog({ teams: [team], editingTeamId: team.id, bots: [makeBot()] })
 
     expect(await screen.findByTestId('simple-bind-mode-summary')).toHaveTextContent(
       'Default entry points · Chat'
@@ -1332,19 +1118,12 @@ describe('Simple TeamEditDialog', () => {
       } as Group,
     ]
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot()]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-        writableGroups={writableGroups}
-      />
-    )
+    renderTeamEditDialog({
+      teams: [team],
+      editingTeamId: team.id,
+      bots: [makeBot()],
+      writableGroups,
+    })
 
     fireEvent.click(await screen.findByTestId('capability-scope-team'))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -1383,18 +1162,7 @@ describe('Simple TeamEditDialog', () => {
       ],
     })
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot()]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog({ teams: [team], editingTeamId: team.id, bots: [makeBot()] })
 
     fireEvent.click(await screen.findByTestId('capability-scope-team'))
     expect(await screen.findByTestId('capability-scope-group-engineering')).toBeInTheDocument()
@@ -1423,19 +1191,7 @@ describe('Simple TeamEditDialog', () => {
       } as Group,
     ]
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-        writableGroups={writableGroups}
-      />
-    )
+    renderTeamEditDialog({ writableGroups })
 
     fireEvent.change(await screen.findByLabelText('Display name'), {
       target: { value: 'New group agent' },
@@ -1510,18 +1266,7 @@ describe('Simple TeamEditDialog', () => {
       group_names: ['engineering'],
     })
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot()]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog({ teams: [team], editingTeamId: team.id, bots: [makeBot()] })
 
     await waitFor(() => {
       expect(screen.getByTestId('capability-scope-team')).toHaveAttribute('aria-pressed', 'true')
@@ -1536,19 +1281,7 @@ describe('Simple TeamEditDialog', () => {
   })
 
   it('skips writable group loading when the create target is fixed', async () => {
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-        fixedCreateTargetLabel="Engineering"
-      />
-    )
+    renderTeamEditDialog({ fixedCreateTargetLabel: 'Engineering' })
 
     expect(await screen.findByTestId('team-fixed-create-target')).toBeInTheDocument()
     expect(listGroups).not.toHaveBeenCalled()
@@ -1623,18 +1356,7 @@ describe('Simple TeamEditDialog', () => {
       group_names: ['engineering'],
     })
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot()]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog({ teams: [team], editingTeamId: team.id, bots: [makeBot()] })
 
     await waitFor(() => {
       expect(screen.getByTestId('capability-scope-team')).toHaveAttribute('aria-pressed', 'true')
@@ -1676,19 +1398,12 @@ describe('Simple TeamEditDialog', () => {
       group_names: ['engineering', 'research'],
     })
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot()]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-        writableGroups={writableGroups}
-      />
-    )
+    renderTeamEditDialog({
+      teams: [team],
+      editingTeamId: team.id,
+      bots: [makeBot()],
+      writableGroups,
+    })
 
     await waitFor(() => {
       expect(screen.getByTestId('capability-scope-group-research')).toBeChecked()
@@ -1711,18 +1426,7 @@ describe('Simple TeamEditDialog', () => {
   it('locks the technical name until forced and confirms a rename', async () => {
     const team = makeTeam()
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot()]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog({ teams: [team], editingTeamId: team.id, bots: [makeBot()] })
 
     const nameInput = await screen.findByTestId('team-technical-name-input')
     expect(nameInput).toBeDisabled()
@@ -1776,18 +1480,7 @@ describe('Simple TeamEditDialog', () => {
   it('toggles the technical name lock and discards an unconfirmed rename', async () => {
     const team = makeTeam()
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot()]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog({ teams: [team], editingTeamId: team.id, bots: [makeBot()] })
 
     const nameInput = await screen.findByTestId('team-technical-name-input')
     const lockButton = screen.getByTestId('enable-team-technical-name-edit')
@@ -1818,19 +1511,12 @@ describe('Simple TeamEditDialog', () => {
       } as Group,
     ]
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot()]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-        writableGroups={writableGroups}
-      />
-    )
+    renderTeamEditDialog({
+      teams: [team],
+      editingTeamId: team.id,
+      bots: [makeBot()],
+      writableGroups,
+    })
 
     fireEvent.click(await screen.findByTestId('capability-scope-team'))
     fireEvent.click(screen.getByTestId('capability-scope-group-research'))
@@ -1857,18 +1543,11 @@ describe('Simple TeamEditDialog', () => {
       group_names: ['engineering'],
     })
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot({ namespace: 'default' })]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog({
+      teams: [team],
+      editingTeamId: team.id,
+      bots: [makeBot({ namespace: 'default' })],
+    })
 
     fireEvent.change(await screen.findByLabelText('Display name'), {
       target: { value: 'Group editable agent' },
@@ -1905,19 +1584,12 @@ describe('Simple TeamEditDialog', () => {
       group_names: ['engineering', 'research'],
     })
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot({ namespace: 'default' })]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-        writableGroups={writableGroups}
-      />
-    )
+    renderTeamEditDialog({
+      teams: [team],
+      editingTeamId: team.id,
+      bots: [makeBot({ namespace: 'default' })],
+      writableGroups,
+    })
 
     await waitFor(() => {
       expect(screen.getByTestId('capability-scope-team')).toHaveAttribute('aria-pressed', 'true')
@@ -1940,33 +1612,26 @@ describe('Simple TeamEditDialog', () => {
       group_names: ['engineering'],
     })
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[
-          makeBot({
-            skills: ['h52wbox-cloud'],
-            skill_refs: {
-              'h52wbox-cloud': personalSkillRef,
-            },
-          }),
-        ]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-        writableGroups={[
-          {
-            id: 7,
-            name: 'engineering',
-            display_name: 'Engineering',
-            my_role: 'Developer',
-          } as Group,
-        ]}
-      />
-    )
+    renderTeamEditDialog({
+      teams: [team],
+      editingTeamId: team.id,
+      bots: [
+        makeBot({
+          skills: ['h52wbox-cloud'],
+          skill_refs: {
+            'h52wbox-cloud': personalSkillRef,
+          },
+        }),
+      ],
+      writableGroups: [
+        {
+          id: 7,
+          name: 'engineering',
+          display_name: 'Engineering',
+          my_role: 'Developer',
+        } as Group,
+      ],
+    })
 
     fireEvent.click(await screen.findByTestId('simple-additional-capabilities-toggle'))
     await waitFor(() => {
@@ -1995,18 +1660,7 @@ describe('Simple TeamEditDialog', () => {
   it('lets an existing personal agent be published to the marketplace', async () => {
     const team = makeTeam()
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot()]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog({ teams: [team], editingTeamId: team.id, bots: [makeBot()] })
 
     fireEvent.click(await screen.findByTestId('capability-scope-marketplace'))
     fireEvent.click(screen.getByTestId('team-marketplace-example-conversations-add'))
@@ -2042,21 +1696,16 @@ describe('Simple TeamEditDialog', () => {
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined)
     mockedCreateListing.mockRejectedValueOnce(new Error('Publication unavailable'))
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={onClose}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot()]}
-        setBots={jest.fn()}
-        toast={toast}
-        onSaved={() => {
-          toast({ title: 'Saved' })
-        }}
-      />
-    )
+    renderTeamEditDialog({
+      onClose,
+      teams: [team],
+      editingTeamId: team.id,
+      bots: [makeBot()],
+      toast,
+      onSaved: () => {
+        toast({ title: 'Saved' })
+      },
+    })
 
     fireEvent.click(await screen.findByTestId('capability-scope-marketplace'))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -2078,18 +1727,11 @@ describe('Simple TeamEditDialog', () => {
     const team = makeTeam({ namespace: 'engineering', publication_status: 'published' })
     mockedUpdateTeam.mockResolvedValueOnce({ ...team, namespace: 'default' })
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot({ namespace: 'engineering' })]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog({
+      teams: [team],
+      editingTeamId: team.id,
+      bots: [makeBot({ namespace: 'engineering' })],
+    })
 
     fireEvent.click(await screen.findByTestId('capability-scope-personal'))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -2121,18 +1763,11 @@ describe('Simple TeamEditDialog', () => {
     const team = makeTeam({ namespace: 'engineering' })
     mockedUpdateTeam.mockResolvedValueOnce(team)
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot({ namespace: 'engineering' })]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog({
+      teams: [team],
+      editingTeamId: team.id,
+      bots: [makeBot({ namespace: 'engineering' })],
+    })
 
     fireEvent.click(await screen.findByTestId('capability-scope-marketplace'))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -2149,18 +1784,7 @@ describe('Simple TeamEditDialog', () => {
   })
 
   it('saves preload skills when the simple form uses the Claude Code executor', async () => {
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog()
 
     await waitFor(() => expect(mockedGetUnifiedModels).toHaveBeenCalled())
 
@@ -2193,18 +1817,7 @@ describe('Simple TeamEditDialog', () => {
   })
 
   it('keeps Claude Code as the default execution engine', async () => {
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[]}
-        setTeams={jest.fn()}
-        editingTeamId={0}
-        bots={[]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog()
 
     await waitFor(() => expect(mockedGetUnifiedModels).toHaveBeenCalled())
 
@@ -2226,18 +1839,7 @@ describe('Simple TeamEditDialog', () => {
   it('opens non-solo existing agents in the advanced path', async () => {
     const team = makeTeam({ workflow: { mode: 'pipeline' } })
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot()]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeamEditDialog({ teams: [team], editingTeamId: team.id, bots: [makeBot()] })
 
     expect(await screen.findByTestId('select-mode-radio-pipeline')).toBeChecked()
     expect(screen.queryByTestId('simple-section-model')).not.toBeInTheDocument()

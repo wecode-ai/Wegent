@@ -275,8 +275,12 @@ export class EmbeddedBrowserBridge {
       (!request.tabId || !request.documentId)
     )
       return staleTab()
-    const scope = request.label?.trim() || DEFAULT_LABEL
     // Capture the pane before an approval can switch focus to a different task.
+    const requested = request.label?.trim() || DEFAULT_LABEL
+    const scope =
+      requested === DEFAULT_LABEL
+        ? (this.browser.openTargets.resolve(DEFAULT_LABEL)?.baseLabel ?? requested)
+        : requested
     const scopedTabs = ['newTab', 'tabs', 'finishTabs'].includes(request.action)
     if (request.documentId && !request.tabId) return staleTab()
     const baseLabel: BrowserRoute = request.tabId
@@ -1155,7 +1159,7 @@ export class EmbeddedBrowserBridge {
       if (!background) this.browser.requestPanel(label, true)
     } else {
       if (typeof baseLabel !== 'string') throw new Error('The requested browser tab was closed.')
-      this.browser.requestOpen({
+      const isTargetClosed = this.browser.requestOpen({
         id: `agent-open-${Date.now()}-${randomBytes(6).toString('hex')}`,
         url,
         baseLabel,
@@ -1169,6 +1173,8 @@ export class EmbeddedBrowserBridge {
       })
       await waitFor(
         () => {
+          if (isTargetClosed())
+            throw new Error('The workbench closed before the browser tab opened.')
           if (request.action === 'newTab') return this.browser.has(resolvedLabel)
           const activeLabel = routeLabel(this.browser, baseLabel)
           if (this.browser.has(activeLabel)) {

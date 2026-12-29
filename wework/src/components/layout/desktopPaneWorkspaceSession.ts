@@ -21,6 +21,7 @@ import type { WorkbenchMessage } from '@/types/workbench'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { setEmbeddedBrowserActiveTab } from '@/lib/embedded-browser'
+import type { BrowserOpenTarget } from '../../../electron/src/shared/browser-open-target'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
 import { resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
@@ -145,6 +146,33 @@ export function createDesktopPaneWorkspaceSession(
   let previousOwner: DesktopPaneWorkspaceInput | null = null
   let previousRetained = false
   let previousActiveBrowser: string | null = null
+  let browserTargetId: string | undefined
+  let browserTarget: BrowserOpenTarget | undefined
+  function syncBrowserTarget(
+    owner: DesktopPaneWorkspaceInput | null,
+    active = false,
+    visible = false
+  ) {
+    const send = window.weworkElectronLifecycle?.setBrowserOpenTarget
+    if (!send) return
+    if (!owner) {
+      if (browserTargetId && browserTarget) send(browserTargetId, null)
+      browserTarget = undefined
+      return
+    }
+    const surfaceId = owner.workspaceSource.browserSurfaceId
+    const baseLabel = owner.sourceBrowserLabel
+    if (
+      browserTarget?.surfaceId === surfaceId &&
+      browserTarget.baseLabel === baseLabel &&
+      browserTarget.active === active &&
+      browserTarget.visible === visible
+    )
+      return
+    browserTargetId ??= crypto.randomUUID()
+    browserTarget = { surfaceId, baseLabel, active, visible }
+    send(browserTargetId, browserTarget)
+  }
   let harnessServices: WorkbenchServices | null = null
   let previousHarnessScope: string | null = null
   const scopeSignature = (value: DesktopPaneWorkspaceInput) =>
@@ -244,6 +272,7 @@ export function createDesktopPaneWorkspaceSession(
   function retire(releaseResources: boolean) {
     if (retired) return
     retired = true
+    syncBrowserTarget(null)
     state.retire()
     resources.centralHarnessRequestIdRef.current += 1
     resources.reviewRequestSequence.current += 1
@@ -418,6 +447,11 @@ export function createDesktopPaneWorkspaceSession(
       input.tabs.getSessionSnapshot().state.activeTabId === input.workspaceTabId
     const active =
       input.paneActive && input.paneVisible && input.workbenchVisible && workspaceTabActive
+    syncBrowserTarget(
+      observers ? input : null,
+      active,
+      input.paneVisible && input.workbenchVisible && workspaceTabActive
+    )
     if (observers) sidebarService.reconcile({ ...input.sidebar, active })
     else sidebarService.suspend()
     canRegisterView = active && observers > 0
@@ -609,6 +643,7 @@ export function createDesktopPaneWorkspaceSession(
             const closed = ++version
             queueMicrotask(() => {
               if (closed !== version || observers) return
+              syncBrowserTarget(null)
               subagents.suspend()
               canRegisterView = false
               reconcileInteractionView()

@@ -48,9 +48,16 @@ pub fn task_projection(table: &str) -> String {
 /// (`app/services/adapters/collaboration_strategy.py:418`) issues this read on
 /// every terminal status update.
 pub fn regular_active_task_statement(table: &str) -> String {
+    regular_active_projection(table, &task_projection(table))
+}
+
+pub fn regular_active_task_owner_statement(table: &str) -> String {
+    regular_active_projection(table, "user_id")
+}
+
+fn regular_active_projection(table: &str, projection: &str) -> String {
     format!(
-        "SELECT {} FROM {table} WHERE {table}.id = ? AND {table}.kind = 'Task' AND {table}.namespace != 'system' AND {table}.is_active = 1 LIMIT 1",
-        task_projection(table)
+        "SELECT {projection} FROM {table} WHERE {table}.id = ? AND {table}.kind = 'Task' AND {table}.namespace != 'system' AND {table}.is_active = 1 LIMIT 1"
     )
 }
 

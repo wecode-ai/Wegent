@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createRef, useImperativeHandle, type Ref } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { expect, test, vi } from 'vitest'
 import type { RuntimeTaskAddress } from '@wegent/chat-core/runtime'
 import type { RuntimeWorkListResponse } from '@wegent/chat-core/runtime-task-api-types'
 import type { SharedWorkspaceRuntimeApi } from '../ports/SharedWorkspaceApi'
@@ -12,8 +12,6 @@ type Viewer = ReturnType<typeof useBrowserRuntimeConversation>
 const translate = createCollaborationTranslator('zh-CN')
 const address = { deviceId: 'device', taskId: 'first' }
 const result = createRef<Viewer>()
-let root: Root
-let container: HTMLDivElement
 function work(taskId = 'first', title = taskId): RuntimeWorkListResponse {
   return {
     totalTasks: 1,
@@ -63,23 +61,14 @@ function Harness({
   useImperativeHandle(ref, () => viewer, [viewer])
   return null
 }
-beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
-})
+const view = setupTestRoot()
 
 test('equivalent addresses reuse metadata and explicit reload refreshes both sources', async () => {
   const f = fixture()
-  await act(async () => root.render(<Harness runtime={f.runtime} ref={result} />))
+  await act(async () => view.root.render(<Harness runtime={f.runtime} ref={result} />))
   expect(result.current?.task?.title).toBe('first')
   await act(async () =>
-    root.render(<Harness runtime={f.runtime} target={{ ...address }} ref={result} />)
+    view.root.render(<Harness runtime={f.runtime} target={{ ...address }} ref={result} />)
   )
   expect(f.listRuntimeWork).toHaveBeenCalledTimes(1)
   const transcriptReads = f.getTranscript.mock.calls.length
@@ -96,10 +85,10 @@ test('task changes abort old metadata and ignore a transport that completes afte
   const f = fixture(),
     pending = deferred()
   f.listRuntimeWork.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(work('second'))
-  await act(async () => root.render(<Harness runtime={f.runtime} ref={result} />))
+  await act(async () => view.root.render(<Harness runtime={f.runtime} ref={result} />))
   const signal = f.listRuntimeWork.mock.calls[0][0]?.signal
   await act(async () =>
-    root.render(
+    view.root.render(
       <Harness runtime={f.runtime} target={{ ...address, taskId: 'second' }} ref={result} />
     )
   )
@@ -116,8 +105,8 @@ test('runtime ownership isolates a late response for an identical task address',
     pending = deferred()
   old.listRuntimeWork.mockReturnValueOnce(pending.promise)
   next.listRuntimeWork.mockResolvedValueOnce(work('first', 'New owner'))
-  await act(async () => root.render(<Harness runtime={old.runtime} ref={result} />))
-  await act(async () => root.render(<Harness runtime={next.runtime} ref={result} />))
+  await act(async () => view.root.render(<Harness runtime={old.runtime} ref={result} />))
+  await act(async () => view.root.render(<Harness runtime={next.runtime} ref={result} />))
   await act(async () => pending.resolve(work('first', 'Old owner')))
   expect(result.current?.task?.title).toBe('New owner')
 })
@@ -125,7 +114,7 @@ test('runtime ownership isolates a late response for an identical task address',
 test('metadata errors preserve the conversation and retry only on explicit refresh', async () => {
   const f = fixture()
   f.listRuntimeWork.mockRejectedValueOnce(new Error('Work offline'))
-  await act(async () => root.render(<Harness runtime={f.runtime} ref={result} />))
+  await act(async () => view.root.render(<Harness runtime={f.runtime} ref={result} />))
   expect(result.current?.metadataError).toBe('Work offline')
   expect(result.current?.task).toBeNull()
   expect(result.current?.state.loading).toBe(false)
@@ -142,11 +131,11 @@ test('detaching a pending viewer aborts metadata and a fresh viewer can load', a
   const f = fixture(),
     pending = deferred()
   f.listRuntimeWork.mockReturnValueOnce(pending.promise)
-  await act(async () => root.render(<Harness runtime={f.runtime} ref={result} />))
+  await act(async () => view.root.render(<Harness runtime={f.runtime} ref={result} />))
   const signal = f.listRuntimeWork.mock.calls[0][0]?.signal
-  await act(async () => root.render(null))
+  await act(async () => view.root.render(null))
   expect(signal?.aborted).toBe(true)
   await act(async () => pending.resolve(work('first', 'Detached')))
-  await act(async () => root.render(<Harness runtime={f.runtime} ref={result} />))
+  await act(async () => view.root.render(<Harness runtime={f.runtime} ref={result} />))
   expect(result.current?.task?.title).toBe('first')
 })

@@ -106,9 +106,7 @@ jest.mock('@/features/devices/hooks', () => ({
     handleEditAlias: jest.fn(),
   }),
 }))
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 jest.mock('@/features/devices/components', () => {
   const actual = jest.requireActual('@/features/devices/components')
   return {

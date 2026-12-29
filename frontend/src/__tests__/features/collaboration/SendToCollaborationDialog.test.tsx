@@ -18,11 +18,7 @@ jest.mock('@/features/collaboration/shared-api', () => ({
   }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('sonner', () => ({
   toast: {

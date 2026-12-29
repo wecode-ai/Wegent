@@ -28,6 +28,7 @@ wegent-backend-persistence.workspace = true
 wegent-execution-preparation.workspace = true
 wegent-execution-request.workspace = true
 wegent-execution-runtime.workspace = true
+wegent-http-compat.workspace = true
 wegent-identity.workspace = true
 wegent-mcp-transport.workspace = true
 wegent-models.workspace = true

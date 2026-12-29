@@ -134,43 +134,39 @@ mod tests {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         let _lock = crate::test_env::lock();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let address = listener.local_addr().unwrap();
-                let server = tokio::spawn(async move {
-                    for _ in 0..2 {
-                        let (mut stream, _) = listener.accept().await.unwrap();
-                        let mut buffer = vec![0; 1024];
-                        let _ = stream.read(&mut buffer).await.unwrap();
-                        let mut response = std::io::Cursor::new(Vec::<u8>::new());
-                        write!(
-                            response,
-                            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
-                        )
-                        .unwrap();
-                        stream.write_all(&response.into_inner()).await.unwrap();
-                    }
-                });
-                // A proxy variable inherited from the user's login shell must
-                // not divert backend traffic; the listener is on loopback and
-                // the configured proxy address is not listening at all.
-                let _proxy = EnvGuard::set("HTTP_PROXY", "http://127.0.0.1:1");
-                let _upper = EnvGuard::set("HTTPS_PROXY", "http://127.0.0.1:1");
-                let _all = EnvGuard::set("ALL_PROXY", "http://127.0.0.1:1");
-
-                let client = backend_http_client().expect("backend client");
-                let response = client
-                    .get(format!("http://{address}/api/health"))
-                    .send()
-                    .await
-                    .expect("backend request must reach the configured backend URL");
-                assert_eq!(response.status(), 200);
-
-                drop(server);
+        crate::test_env::runtime().block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                for _ in 0..2 {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut buffer = vec![0; 1024];
+                    let _ = stream.read(&mut buffer).await.unwrap();
+                    let mut response = std::io::Cursor::new(Vec::<u8>::new());
+                    write!(
+                        response,
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    )
+                    .unwrap();
+                    stream.write_all(&response.into_inner()).await.unwrap();
+                }
             });
+            // A proxy variable inherited from the user's login shell must
+            // not divert backend traffic; the listener is on loopback and
+            // the configured proxy address is not listening at all.
+            let _proxy = EnvGuard::set("HTTP_PROXY", "http://127.0.0.1:1");
+            let _upper = EnvGuard::set("HTTPS_PROXY", "http://127.0.0.1:1");
+            let _all = EnvGuard::set("ALL_PROXY", "http://127.0.0.1:1");
+
+            let client = backend_http_client().expect("backend client");
+            let response = client
+                .get(format!("http://{address}/api/health"))
+                .send()
+                .await
+                .expect("backend request must reach the configured backend URL");
+            assert_eq!(response.status(), 200);
+
+            drop(server);
+        });
     }
 }

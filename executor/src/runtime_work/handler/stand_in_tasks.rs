@@ -1540,10 +1540,7 @@ mod operation_tests {
             "WEGENT_WORKBENCH_HOME",
             root.path().join("workbench").to_str().unwrap(),
         );
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
+        crate::test_env::runtime()
             .block_on(async {
                 let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
                 handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));

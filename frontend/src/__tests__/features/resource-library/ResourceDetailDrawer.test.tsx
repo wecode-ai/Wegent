@@ -8,9 +8,7 @@ import { render, screen } from '@testing-library/react'
 import { ResourceDetailDrawer } from '@/features/resource-library/components/ResourceDetailDrawer'
 import type { ResourceLibraryListing } from '@/features/resource-library/types'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 const listing: ResourceLibraryListing = {
   id: 11,

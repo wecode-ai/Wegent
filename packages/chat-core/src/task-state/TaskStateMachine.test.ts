@@ -3,20 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it, vi } from 'vitest'
-import { TaskStateMachine, type TaskStateMachineDeps } from '..'
+import { TaskStateMachine } from '..'
+import { createRuntimeActions, historySubtask } from './taskStateFixtures'
 
-function createRuntimeActions(overrides: Partial<TaskStateMachineDeps> = {}): TaskStateMachineDeps {
-  return {
-    joinTask: vi.fn().mockResolvedValue({ subtasks: [] }),
-    pullRuntime: vi.fn().mockResolvedValue({
-      task_id: 42,
-      task_status: 'COMPLETED',
-      status_updated_at: '2026-06-01T10:00:00',
-      active_stream: null,
-    }),
-    isConnected: vi.fn(() => true),
-    ...overrides,
-  }
+function createConnectedMachine() {
+  return new TaskStateMachine(100, { joinTask: vi.fn(), isConnected: () => true })
 }
 
 describe('TaskStateMachine', () => {
@@ -44,55 +35,60 @@ describe('TaskStateMachine', () => {
     })
   })
 
-  it.each([false, true])('backfills a reconnect gap with a failed first attempt=%s', async failed => {
-    const subtask = (id: number, value = 'History') => ({
-      id,
-      message_id: id,
-      role: 'ASSISTANT',
-      status: 'COMPLETED',
-      created_at: '2026-01-01T00:00:00',
-      result: { value },
-    })
-    const initial = Array.from({ length: 100 }, (_, index) => subtask(index + 3))
-    const latest = Array.from({ length: 100 }, (_, index) => subtask(index + 205, 'Full snapshot'))
-    const catchUp = Array.from({ length: 203 }, (_, index) => subtask(index + 103))
-    const joinTask = vi
-      .fn()
-      .mockResolvedValueOnce({ subtasks: initial })
-      .mockResolvedValueOnce({ subtasks: latest })
-    if (failed) {
-      joinTask
-        .mockResolvedValueOnce({ error: 'Socket disconnected' })
-        .mockResolvedValueOnce({ subtasks: latest })
-    }
-    joinTask.mockResolvedValueOnce({ subtasks: catchUp })
-    const machine = new TaskStateMachine(42, createRuntimeActions({ joinTask }))
-    await machine.recover({ force: true })
-    const before = machine.getState().historyBefore
-
-    await machine.recover({ force: true, reason: 'websocket-reconnect' })
-    if (failed) {
-      expect(machine.getState().error).toBe('Socket disconnected')
-      machine.addUserMessage({
-        id: 'live-user',
-        subtaskId: 306,
-        messageId: 306,
-        timestamp: Date.now(),
-        type: 'user',
-        status: 'completed',
-        content: 'A newer message arrived before retrying',
+  it.each([false, true])(
+    'backfills a reconnect gap with a failed first attempt=%s',
+    async failed => {
+      const subtask = (id: number, value = 'History') => ({
+        id,
+        message_id: id,
+        role: 'ASSISTANT',
+        status: 'COMPLETED',
+        created_at: '2026-01-01T00:00:00',
+        result: { value },
       })
+      const initial = Array.from({ length: 100 }, (_, index) => subtask(index + 3))
+      const latest = Array.from({ length: 100 }, (_, index) =>
+        subtask(index + 205, 'Full snapshot')
+      )
+      const catchUp = Array.from({ length: 203 }, (_, index) => subtask(index + 103))
+      const joinTask = vi
+        .fn()
+        .mockResolvedValueOnce({ subtasks: initial })
+        .mockResolvedValueOnce({ subtasks: latest })
+      if (failed) {
+        joinTask
+          .mockResolvedValueOnce({ error: 'Socket disconnected' })
+          .mockResolvedValueOnce({ subtasks: latest })
+      }
+      joinTask.mockResolvedValueOnce({ subtasks: catchUp })
+      const machine = new TaskStateMachine(42, createRuntimeActions({ joinTask }))
       await machine.recover({ force: true })
-    }
+      const before = machine.getState().historyBefore
 
-    expect(joinTask).toHaveBeenLastCalledWith(42, { forceRefresh: true, afterMessageId: 102 })
-    const snapshot = machine.getState()
-    expect(new Set(Array.from(snapshot.messages.values(), message => message.subtaskId))).toEqual(
-      new Set(Array.from({ length: failed ? 304 : 303 }, (_, index) => index + 3))
-    )
-    expect(snapshot.messages.get('ai-205')?.content).toBe('Full snapshot')
-    expect(snapshot.historyBefore).toBe(before)
-  })
+      await machine.recover({ force: true, reason: 'websocket-reconnect' })
+      if (failed) {
+        expect(machine.getState().error).toBe('Socket disconnected')
+        machine.addUserMessage({
+          id: 'live-user',
+          subtaskId: 306,
+          messageId: 306,
+          timestamp: Date.now(),
+          type: 'user',
+          status: 'completed',
+          content: 'A newer message arrived before retrying',
+        })
+        await machine.recover({ force: true })
+      }
+
+      expect(joinTask).toHaveBeenLastCalledWith(42, { forceRefresh: true, afterMessageId: 102 })
+      const snapshot = machine.getState()
+      expect(new Set(Array.from(snapshot.messages.values(), message => message.subtaskId))).toEqual(
+        new Set(Array.from({ length: failed ? 304 : 303 }, (_, index) => index + 3))
+      )
+      expect(snapshot.messages.get('ai-205')?.content).toBe('Full snapshot')
+      expect(snapshot.historyBefore).toBe(before)
+    }
+  )
 
   it('retains older messages through reconnect and ignores retired history cursors', async () => {
     const subtask = (id: number) => ({
@@ -367,10 +363,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('stores reasoning chunks as chronological thinking blocks', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleChatStart(42, 'Chat', 7)
     machine.handleChatChunk(42, '', { reasoning_chunk: 'First thought. ' })
@@ -424,10 +417,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('stores the bot name from chat start events on streaming AI messages', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleChatStart(42, 'Chat', 7, 'Planner Bot')
 
@@ -435,10 +425,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('nests child agent blocks under their parent subagent block', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleChatStart(42, 'ClaudeCode', 7)
     machine.handleChatChunk(42, '', {
@@ -500,57 +487,42 @@ describe('TaskStateMachine', () => {
   })
 
   it('nests subagent blocks recursively by parent tool use id', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
     machine.handleChatStart(42, 'ClaudeCode', 7)
 
-    machine.handleChatChunk(
-      42,
-      '',
-      {
-        blocks: [
-          {
-            id: 'Agent_0',
-            type: 'subagent',
-            tool_use_id: 'Agent_0',
-            status: 'pending',
-          },
-        ],
-      }
-    )
-    machine.handleChatChunk(
-      42,
-      '',
-      {
-        blocks: [
-          {
-            id: 'Agent_1',
-            type: 'subagent',
-            tool_use_id: 'Agent_1',
-            parent_tool_use_id: 'Agent_0',
-            status: 'pending',
-          },
-        ],
-      }
-    )
-    machine.handleChatChunk(
-      42,
-      '',
-      {
-        blocks: [
-          {
-            id: 'child-tool',
-            type: 'tool',
-            tool_use_id: 'child-tool',
-            tool_name: 'Read',
-            parent_tool_use_id: 'Agent_1',
-            status: 'done',
-          },
-        ],
-      }
-    )
+    machine.handleChatChunk(42, '', {
+      blocks: [
+        {
+          id: 'Agent_0',
+          type: 'subagent',
+          tool_use_id: 'Agent_0',
+          status: 'pending',
+        },
+      ],
+    })
+    machine.handleChatChunk(42, '', {
+      blocks: [
+        {
+          id: 'Agent_1',
+          type: 'subagent',
+          tool_use_id: 'Agent_1',
+          parent_tool_use_id: 'Agent_0',
+          status: 'pending',
+        },
+      ],
+    })
+    machine.handleChatChunk(42, '', {
+      blocks: [
+        {
+          id: 'child-tool',
+          type: 'tool',
+          tool_use_id: 'child-tool',
+          tool_name: 'Read',
+          parent_tool_use_id: 'Agent_1',
+          status: 'done',
+        },
+      ],
+    })
 
     const blocks = machine.getState().messages.get('ai-42')?.result?.blocks || []
     expect(blocks).toHaveLength(1)
@@ -566,10 +538,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('preserves new done text blocks when inline thinking blocks exist', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleChatStart(42, 'Chat', 7)
     machine.handleChatChunk(42, '', { reasoning_chunk: 'Thought.' })
@@ -602,10 +571,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('does not duplicate completed thinking blocks when chat done replays backend blocks', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleChatStart(42, 'Chat', 7)
     machine.handleChatChunk(42, '', { reasoning_chunk: 'Thought.' })
@@ -638,10 +604,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('does not duplicate done text blocks after unicode offset streaming', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
     const finalContent = '看起来您在继续发数字 🤔\n\n不过目前'
 
     machine.handleChatStart(42, 'Chat', 7)
@@ -681,10 +644,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('finalizes streaming blocks on chat done without event result', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleChatStart(42, 'Chat', 7)
     machine.handleChatChunk(42, '', { reasoning_chunk: 'Thought.' })
@@ -767,21 +727,14 @@ describe('TaskStateMachine', () => {
     const consoleInfoSpy = vi.spyOn(console, 'info').mockImplementation(() => {})
     const joinTask = vi.fn().mockResolvedValue({
       subtasks: [
-        {
+        historySubtask({
           id: 42,
           task_id: 100,
-          team_id: 1,
           title: 'video card',
-          bot_ids: [],
           role: 'ASSISTANT',
           message_id: 7,
-          parent_id: 1,
-          prompt: '',
-          executor_namespace: '',
-          executor_name: '',
           status: 'COMPLETED',
           progress: 100,
-          batch: 0,
           result: {
             value: 'Working',
             blocks: [
@@ -797,13 +750,10 @@ describe('TaskStateMachine', () => {
               },
             ],
           },
-          error_message: '',
-          user_id: 1,
           created_at: '2026-06-01T10:00:00.000Z',
           updated_at: '2026-06-01T10:00:10.000Z',
           completed_at: '2026-06-01T10:00:01.000Z',
-          bots: [],
-        },
+        }),
       ],
     })
     const pullRuntime = vi.fn().mockResolvedValue({
@@ -907,10 +857,7 @@ describe('TaskStateMachine', () => {
   it('refreshes timestamp when the same AI message receives a new chat:error event', () => {
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValueOnce(1000).mockReturnValueOnce(2000)
 
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleChatStart(42, 'Chat', 7)
 
@@ -929,10 +876,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('enters running runtime phase and requests room join for active task status', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING', '2026-05-31T10:00:00.000Z')
 
@@ -953,10 +897,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('marks runtime as streaming when chat starts for an active task', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING')
     machine.handleChatStart(42, 'Chat', 7)
@@ -969,10 +910,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('marks runtime as running when a send is accepted before chat start', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.markSendAccepted('2026-05-31T10:00:00.000Z')
 
@@ -992,10 +930,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('send accepted clears old terminal markers for follow-up sends', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('COMPLETED', '2026-05-31T10:00:00.000Z')
     machine.markSendAccepted('2026-05-31T10:01:00.000Z')
@@ -1014,10 +949,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('terminal task status clears streaming runtime and unblocks queued dispatch', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1047,29 +979,20 @@ describe('TaskStateMachine', () => {
     const consoleInfoSpy = vi.spyOn(console, 'info').mockImplementation(() => {})
     const joinTask = vi.fn().mockResolvedValue({
       subtasks: [
-        {
+        historySubtask({
           id: 42,
           task_id: 100,
-          team_id: 1,
           title: 'done',
-          bot_ids: [],
           role: 'TEAM',
           message_id: 7,
           parent_id: 0,
-          prompt: '',
-          executor_namespace: '',
-          executor_name: '',
           status: 'COMPLETED',
           progress: 100,
-          batch: 0,
           result: { value: 'done' },
-          error_message: '',
-          user_id: 1,
           created_at: '2026-05-31T10:00:00.000Z',
           updated_at: '2026-05-31T10:00:00.000Z',
           completed_at: '2026-05-31T10:00:00.000Z',
-          bots: [],
-        },
+        }),
       ],
     })
     const machine = new TaskStateMachine(100, {
@@ -1122,29 +1045,20 @@ describe('TaskStateMachine', () => {
 
     resolveJoin({
       subtasks: [
-        {
+        historySubtask({
           id: 42,
           task_id: 100,
-          team_id: 1,
           title: 'done',
-          bot_ids: [],
           role: 'TEAM',
           message_id: 7,
           parent_id: 0,
-          prompt: '',
-          executor_namespace: '',
-          executor_name: '',
           status: 'COMPLETED',
           progress: 100,
-          batch: 0,
           result: { value: 'done' },
-          error_message: '',
-          user_id: 1,
           created_at: '2026-05-31T10:00:00.000Z',
           updated_at: '2026-05-31T10:00:00.000Z',
           completed_at: '2026-05-31T10:01:00.000Z',
-          bots: [],
-        },
+        }),
       ],
     })
 
@@ -1160,10 +1074,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('ignores stale lifecycle updates after a newer terminal status', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('COMPLETED', '2026-05-31T10:01:00.000Z')
     machine.syncTaskDetail({
@@ -1179,10 +1090,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('ignores active lifecycle snapshots after an untimestamped terminal status', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('COMPLETED')
     machine.syncTaskDetail({
@@ -1198,10 +1106,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('uses later chat done content when terminal status arrived first', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1217,10 +1122,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('keeps failed terminal status authoritative when chat done arrives late', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1234,10 +1136,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('keeps completed terminal status authoritative when chat error arrives late', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1252,10 +1151,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('keeps completed terminal status authoritative when chat cancelled arrives late', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1272,29 +1168,20 @@ describe('TaskStateMachine', () => {
     const consoleInfoSpy = vi.spyOn(console, 'info').mockImplementation(() => {})
     const joinTask = vi.fn().mockResolvedValue({
       subtasks: [
-        {
+        historySubtask({
           id: 42,
           task_id: 100,
-          team_id: 1,
           title: 'done',
-          bot_ids: [],
           role: 'TEAM',
           message_id: 7,
           parent_id: 0,
-          prompt: '',
-          executor_namespace: '',
-          executor_name: '',
           status: 'COMPLETED',
           progress: 100,
-          batch: 0,
           result: { value: 'partial final from backend' },
-          error_message: '',
-          user_id: 1,
           created_at: '2026-05-31T10:00:00.000Z',
           updated_at: '2026-05-31T10:00:00.000Z',
           completed_at: '2026-05-31T10:00:00.000Z',
-          bots: [],
-        },
+        }),
       ],
     })
     const machine = new TaskStateMachine(100, {
@@ -1319,29 +1206,20 @@ describe('TaskStateMachine', () => {
     const consoleInfoSpy = vi.spyOn(console, 'info').mockImplementation(() => {})
     const joinTask = vi.fn().mockResolvedValue({
       subtasks: [
-        {
+        historySubtask({
           id: 42,
           task_id: 100,
-          team_id: 1,
           title: 'pending',
-          bot_ids: [],
           role: 'TEAM',
           message_id: 7,
           parent_id: 0,
-          prompt: '',
-          executor_namespace: '',
-          executor_name: '',
           status: 'PENDING',
           progress: 0,
-          batch: 0,
           result: {},
-          error_message: '',
-          user_id: 1,
           created_at: '2026-05-31T10:00:00.000Z',
           updated_at: '2026-05-31T10:00:00.000Z',
           completed_at: '',
-          bots: [],
-        },
+        }),
       ],
     })
     const machine = new TaskStateMachine(100, {
@@ -1369,10 +1247,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('ignores duplicate chat start for an already finalized terminal message', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1391,10 +1266,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('reopens a failed same-id subtask when retry emits chat start', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1436,10 +1308,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('allows a new chat start after terminal lifecycle status for follow-up sends', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('COMPLETED', '2026-05-31T10:01:00.000Z')
     machine.handleChatStart(43, 'Chat', 8)
@@ -1456,10 +1325,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('ignores old terminal snapshots after a follow-up chat start', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('COMPLETED', '2026-05-31T10:01:00.000Z')
     machine.handleChatStart(43, 'Chat', 8)
@@ -1477,10 +1343,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('ignores old terminal snapshots after an untimestamped terminal and follow-up chat start', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('COMPLETED')
     machine.handleChatStart(43, 'Chat', 8)
@@ -1498,10 +1361,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('applies deferred terminal snapshot when the active follow-up stream ends', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('COMPLETED')
     machine.handleChatStart(43, 'Chat', 8)
@@ -1521,10 +1381,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('applies deferred terminal snapshot when the active follow-up stream errors', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('COMPLETED')
     machine.handleChatStart(43, 'Chat', 8)
@@ -1544,10 +1401,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('applies deferred terminal snapshot when the active follow-up stream is cancelled', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('COMPLETED')
     machine.handleChatStart(43, 'Chat', 8)
@@ -1567,10 +1421,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('keeps follow-up stream active when old chat done arrives late', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1587,10 +1438,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('keeps old failed message immutable when chat done arrives after follow-up starts', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1604,10 +1452,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('keeps old completed message immutable when late chat done reports an error after follow-up starts', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1622,10 +1467,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('applies equal-timestamp terminal status for the current active stream', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING', '2026-05-31T10:01:00.000Z')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1639,10 +1481,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('keeps follow-up stream active when old chat error arrives late', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1659,10 +1498,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('keeps follow-up stream active when old chat cancelled arrives late', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1679,10 +1515,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('chat done ends the active stream and completes the task runtime', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1697,10 +1530,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('chat error ends the active stream and fails the task runtime', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1718,10 +1548,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('chat cancelled ends the active stream and cancels the task runtime', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1739,10 +1566,7 @@ describe('TaskStateMachine', () => {
   })
 
   it('ignores stale running snapshots after chat done completed the runtime', () => {
-    const machine = new TaskStateMachine(100, {
-      joinTask: vi.fn(),
-      isConnected: () => true,
-    })
+    const machine = createConnectedMachine()
 
     machine.handleTaskStatus('RUNNING', '2026-05-31T10:00:00.000Z')
     machine.handleChatStart(42, 'Chat', 7)
@@ -1866,29 +1690,19 @@ describe('TaskStateMachine', () => {
       }),
       joinTask: vi.fn().mockResolvedValue({
         subtasks: [
-          {
+          historySubtask({
             id: 77,
             task_id: 42,
-            team_id: 1,
             title: 'done',
-            bot_ids: [],
             role: 'TEAM',
             message_id: 2,
-            parent_id: 1,
-            prompt: '',
-            executor_namespace: '',
-            executor_name: '',
             status: 'COMPLETED',
             progress: 100,
-            batch: 0,
             result: { value: 'synced answer' },
-            error_message: '',
-            user_id: 1,
             created_at: '2026-06-01T10:00:05.000Z',
             updated_at: '2026-06-01T10:00:10.000Z',
             completed_at: '2026-06-01T10:00:10.000Z',
-            bots: [],
-          },
+          }),
         ],
       }),
     })
@@ -1924,21 +1738,14 @@ describe('TaskStateMachine', () => {
       }),
       joinTask: vi.fn().mockResolvedValue({
         subtasks: [
-          {
+          historySubtask({
             id: 77,
             task_id: 42,
-            team_id: 1,
             title: 'waiting',
-            bot_ids: [],
             role: 'TEAM',
             message_id: 2,
-            parent_id: 1,
-            prompt: '',
-            executor_namespace: '',
-            executor_name: '',
             status: 'COMPLETED',
             progress: 100,
-            batch: 0,
             result: {
               value: '请回答上面的几个问题',
               deferred_user_input: true,
@@ -1978,13 +1785,10 @@ describe('TaskStateMachine', () => {
                 },
               ],
             },
-            error_message: '',
-            user_id: 1,
             created_at: '2026-06-01T10:00:05.000Z',
             updated_at: '2026-06-01T10:00:10.000Z',
             completed_at: '2026-06-01T10:00:10.000Z',
-            bots: [],
-          },
+          }),
         ],
       }),
     })
@@ -2017,21 +1821,15 @@ describe('TaskStateMachine', () => {
       }),
       joinTask: vi.fn().mockResolvedValue({
         subtasks: [
-          {
+          historySubtask({
             id: 1266,
             task_id: 793,
             team_id: 31,
             title: 'Assistant response',
-            bot_ids: [],
             role: 'ASSISTANT',
             message_id: 2,
-            parent_id: 1,
-            prompt: '',
-            executor_namespace: '',
-            executor_name: '',
             status: 'COMPLETED',
             progress: 100,
-            batch: 0,
             result: {
               value: '我已经发出了第一个澄清表单，请回答这些问题',
               blocks: [
@@ -2092,13 +1890,10 @@ describe('TaskStateMachine', () => {
                 },
               ],
             },
-            error_message: '',
-            user_id: 1,
             created_at: '2026-06-03T20:34:40.000Z',
             updated_at: '2026-06-03T20:34:56.000Z',
             completed_at: '2026-06-03T20:34:56.000Z',
-            bots: [],
-          },
+          }),
         ],
       }),
     })
@@ -2131,29 +1926,19 @@ describe('TaskStateMachine', () => {
 
   it('checkHealth resyncs the active stream message when chat done was missed', async () => {
     const consoleInfoSpy = vi.spyOn(console, 'info').mockImplementation(() => {})
-    const finalAssistantSubtask = {
+    const finalAssistantSubtask = historySubtask({
       id: 77,
       task_id: 42,
-      team_id: 1,
       title: 'done',
-      bot_ids: [],
       role: 'TEAM',
       message_id: 2,
-      parent_id: 1,
-      prompt: '',
-      executor_namespace: '',
-      executor_name: '',
       status: 'COMPLETED',
       progress: 100,
-      batch: 0,
       result: { value: 'partial final answer' },
-      error_message: '',
-      user_id: 1,
       created_at: '2026-06-01T10:00:05.000Z',
       updated_at: '2026-06-01T10:00:10.000Z',
       completed_at: '2026-06-01T10:00:10.000Z',
-      bots: [],
-    }
+    })
     const actions = createRuntimeActions({
       pullRuntime: vi.fn().mockResolvedValue({
         task_id: 42,
@@ -2197,21 +1982,14 @@ describe('TaskStateMachine', () => {
 
   it('resyncs a completed video placeholder when reconnect lost the active stream id', async () => {
     const consoleInfoSpy = vi.spyOn(console, 'info').mockImplementation(() => {})
-    const finalAssistantSubtask = {
+    const finalAssistantSubtask = historySubtask({
       id: 77,
       task_id: 42,
-      team_id: 1,
       title: 'done',
-      bot_ids: [],
       role: 'TEAM',
       message_id: 2,
-      parent_id: 1,
-      prompt: '',
-      executor_namespace: '',
-      executor_name: '',
       status: 'COMPLETED',
       progress: 100,
-      batch: 0,
       result: {
         value: 'Video generation completed',
         blocks: [
@@ -2224,13 +2002,10 @@ describe('TaskStateMachine', () => {
           },
         ],
       },
-      error_message: '',
-      user_id: 1,
       created_at: '2026-06-01T10:00:05.000Z',
       updated_at: '2026-06-01T10:00:10.000Z',
       completed_at: '2026-06-01T10:00:10.000Z',
-      bots: [],
-    }
+    })
     const actions = createRuntimeActions({
       pullRuntime: vi.fn().mockResolvedValue({
         task_id: 42,
