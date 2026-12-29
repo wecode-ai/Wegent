@@ -2,7 +2,7 @@ import { type QuestionDiscussionTab } from '@/features/notifications/questionDis
 import { type McpAppPanelTab } from '@/features/mcp-apps/workspacePanels'
 
 import type { ReactNode, Ref } from 'react'
-import { type FileChangesReviewViewOption } from '@/components/chat/FileChangesReviewPanel'
+import type { FileChangesReviewViewOption } from '@/components/chat/FileChangesReviewPanel'
 
 import type { LocalHarnessWorkbenchSession } from '@/components/layout/localHarnessWorkbench'
 

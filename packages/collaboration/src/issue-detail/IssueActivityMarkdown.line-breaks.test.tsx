@@ -105,6 +105,10 @@ it('keeps streamed list rows mounted when inline Markdown arrives', async () => 
   expect(first.querySelector('p')?.textContent).toBe('First item')
   expect(second.querySelector('p')?.textContent).toBe('Second item')
 
+  const listParses = parses.length
+  await render('- First item\n\n- Second item extended')
+  expect(second.querySelector('p')?.textContent).toBe('Second item extended')
+  expect(parses).toHaveLength(listParses)
   await render('- First item\n\n- Second item **continued**')
   expect(container.querySelectorAll('li')[0]).toBe(first)
   expect(container.querySelectorAll('li')[1]).toBe(second)
@@ -112,6 +116,8 @@ it('keeps streamed list rows mounted when inline Markdown arrives', async () => 
 
   await render('- First item\n- Second item')
   expect(first.querySelector('p')).toBeNull()
+  await render('- First item\n- Second item extended')
+  expect(second.textContent).toBe('Second item extended')
   await render('- First item\n\n- Second item')
   expect(first.querySelector('p')?.textContent).toBe('First item')
   await render('- First item\n\n- Revised item')

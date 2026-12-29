@@ -13,7 +13,7 @@ import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 import { projectStoreLocation, type ProjectSpaceApi } from './projectSpaceSelection'
-import { TodoEditor } from './TodoEditor'
+import { TodoEditor } from './IssueEditorViews'
 
 interface WorkItemContextPanelProps {
   api: ProjectSpaceApi

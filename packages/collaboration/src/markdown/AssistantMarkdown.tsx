@@ -4,7 +4,7 @@ import type { Element } from 'hast'
 import 'katex/dist/katex.min.css'
 import { FileReferenceIcon } from '../composer/FileReferenceIcon'
 import { MarkdownLinkScope } from './markdownLinkScope'
-import { Fragment, createContext, memo, useContext, useMemo, useState } from 'react'
+import { Fragment, createContext, memo, use, useContext, useMemo, useState } from 'react'
 import type { HTMLAttributes, OlHTMLAttributes, ReactNode } from 'react'
 import { Folder, Link2 } from 'lucide-react'
 import {
@@ -53,7 +53,7 @@ import { getRecognizedLink } from './link-preview'
 import { createTableMarkdownRehypePlugins } from './markdownTableSource'
 import { preprocessCjkEmphasis } from './preprocessCjkEmphasis'
 import { normalizeMathDelimiters, remarkMathDelimiters } from './remarkMathDelimiters'
-import { isPlainMarkdownProse, remarkPlainProse } from './remarkPlainProse'
+import { createPlainBlockProjection, isPlainMarkdownProse, remarkPlainProse } from './remarkPlainProse'
 import { useBufferedStreamingText } from './useBufferedStreamingText'
 
 const ASSISTANT_MARKDOWN_LINK_CLASS = [
@@ -116,20 +116,29 @@ const markdownPlugins = { math }
 const plainRemarkPlugins = [remarkPlainProse]
 const plainRehypePlugins: NonNullable<StreamdownProps['rehypePlugins']> = []
 
+const PlainListTail = createContext<string | undefined>(undefined)
+
 const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props: BlockProps) {
   // Plain prose cannot contain URLs. Omit the transform so Streamdown skips
   // walking the entire list for links on every append.
   // Use the same Block and element components so streaming preserves row identity.
   const sourceLineAnchors = useContext(MarkdownSourceLinesContext)
-  return !sourceLineAnchors && isPlainMarkdownProse(props.content) ? (
-    <Block
-      {...props}
-      remarkPlugins={plainRemarkPlugins}
-      rehypePlugins={plainRehypePlugins}
-      urlTransform={undefined}
-    />
-  ) : (
-    <Block {...props} />
+  const project = useMemo(() => createPlainBlockProjection(), [])
+  const plain = !sourceLineAnchors && project(props.content)
+  return (
+    <PlainListTail.Provider value={plain ? plain.tail : undefined}>
+      {plain ? (
+        <Block
+          {...props}
+          content={plain.content}
+          remarkPlugins={plainRemarkPlugins}
+          rehypePlugins={plainRehypePlugins}
+          urlTransform={undefined}
+        />
+      ) : (
+        <Block {...props} />
+      )}
+    </PlainListTail.Provider>
   )
 })
 // Math nodes can originate in delimiters, raw HTML or a language-math fence.
@@ -151,7 +160,15 @@ function listParagraphText(node: Element | undefined) {
   if (text.type === 'text') return text.value
 }
 
+function useListText(node: Element | undefined, children: ReactNode) {
+  return node?.properties.dataPlainListTail && typeof children === 'string'
+    ? (use(PlainListTail) ?? children)
+    : children
+}
+
 function sameListText(previous: ListItemProps, next: ListItemProps) {
+  if (previous.node?.properties.dataPlainListTail !== next.node?.properties.dataPlainListTail)
+    return false
   if (typeof previous.children === 'string') return previous.children === next.children
   const text = listParagraphText(previous.node)
   return text !== undefined && text === listParagraphText(next.node)
@@ -365,15 +382,17 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   const components = useMemo(
     () => ({
       ...headings,
-      p: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <p
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={`${variant === 'process' ? 'mb-1.5' : variant === 'user' ? 'mb-2 whitespace-pre-wrap' : 'mb-3'} min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'}`}
-        >
-          {children}
-        </p>
-      ),
+      p: function MarkdownParagraph({ children, node }: ListItemProps) {
+        return (
+          <p
+            data-scroll-anchor
+            {...sourceLineData(node, sourceLineAnchors)}
+            className={`${variant === 'process' ? 'mb-1.5' : variant === 'user' ? 'mb-2 whitespace-pre-wrap' : 'mb-3'} min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'}`}
+          >
+            {useListText(node, children)}
+          </p>
+        )
+      },
       ul: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
         <ul
           {...sourceLineData(node, sourceLineAnchors)}
@@ -399,7 +418,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
               {...sourceLineData(node, sourceLineAnchors)}
               className={`min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'} ${variant === 'process' ? '' : 'pl-1'}`}
             >
-              {children}
+              {useListText(node, children)}
             </li>
           )
         },

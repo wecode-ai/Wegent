@@ -1,5 +1,5 @@
 import { ActiveIssuePage } from './DesktopCollaborationShell'
-import { IndependentIssueDialog } from './IndependentIssueDialog'
+import { IndependentIssueDialog } from './IssueEditorViews'
 import { RightPanelResizeHandle } from '@/components/layout/workspace-panels/RightPanelResizeHandle'
 import {
   RIGHT_SPLIT_MAIN_MIN_WIDTH,

@@ -1,7 +1,7 @@
 import { useTranslation } from '@/hooks/useTranslation'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { SquareTerminal, X } from 'lucide-react'
-import { EmbeddedLocalTerminal } from './workspace-panels/EmbeddedLocalTerminal'
+import { EmbeddedLocalTerminal } from './workspace-panels/WorkspacePanelViews'
 
 interface CentralHarnessTerminalProps {
   sessionId: string

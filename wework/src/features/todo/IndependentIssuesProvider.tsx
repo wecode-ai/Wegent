@@ -3,7 +3,7 @@ import { useState, type ReactNode, type Ref } from 'react'
 import type { SharedWorkspaceApi } from '@wegent/collaboration'
 import type { PersonalIssuesApi } from '@/api/personalIssues'
 import { IndependentIssuesContext } from './independentIssuesContext'
-import { IndependentIssueDialog } from './IndependentIssueDialog'
+import { IndependentIssueDialog } from './IssueEditorViews'
 
 export function IndependentIssuesProvider({
   api,

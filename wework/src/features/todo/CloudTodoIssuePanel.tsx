@@ -28,7 +28,7 @@ import {
   sameProjectSpace,
 } from './projectSpaceSelection'
 import { issueExecutionAddress } from './weworkCollaborationRuntime'
-import { TodoEditor } from './TodoEditor'
+import { TodoEditor } from './IssueEditorViews'
 import { columnDotClasses } from './todoShared'
 import { AiChatModal } from './AiChatModal'
 import { workItemComposerReference } from './workItemTaskInput'
