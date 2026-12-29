@@ -186,17 +186,36 @@ function findConfiguredModel(models: Model[], config: Record<string, unknown>): 
   if (!modelName) return undefined
   const modelType = getModelTypeFromConfig(config)
   const modelNamespace = getModelNamespaceFromConfig(config)
-  return (
-    models.find(model => modelMatchesConfiguredRef(model, modelName, modelType, modelNamespace)) ??
+  let fallback: Model | undefined
+  for (const model of models) {
+    if (model.name !== modelName && model.displayName !== modelName) continue
+    if (modelMatchesConfiguredRef(model, modelName, modelType, modelNamespace)) {
+      return model
+    }
     // Older task-detail payloads can report a public model as bind_model_type
     // "user"; still honor the configured reference by name when the strict
     // type match is unavailable.
-    models.find(
-      model =>
-        (model.name === modelName || model.displayName === modelName) &&
-        (!modelNamespace || modelNamespace === 'default' || model.namespace === modelNamespace)
-    )
-  )
+    if (
+      !fallback &&
+      (!modelNamespace || modelNamespace === 'default' || model.namespace === modelNamespace)
+    ) {
+      fallback = model
+    }
+  }
+  return fallback
+}
+
+function findTaskModel(
+  models: Model[],
+  team: TeamWithBotDetails | null | undefined,
+  taskModelId: string
+): Model | undefined {
+  const boundConfig = team?.bots?.[0]?.bot?.agent_config as Record<string, unknown> | undefined
+  const boundModel =
+    boundConfig && getModelFromConfig(boundConfig) === taskModelId
+      ? findConfiguredModel(models, boundConfig)
+      : undefined
+  return boundModel ?? models.find(m => m.name === taskModelId || m.displayName === taskModelId)
 }
 
 function isTransientNetworkError(error: unknown): boolean {
@@ -441,7 +460,7 @@ export function useModelSelection({
       // admin. Keep it selected so the existing task can continue; the backend
       // still resolves persisted references by name.
       if (taskModelId && taskModelId !== DEFAULT_MODEL_NAME) {
-        const foundModel = models.find(m => m.name === taskModelId || m.displayName === taskModelId)
+        const foundModel = findTaskModel(models, selectedTeam, taskModelId)
         if (foundModel) {
           restoredModel = foundModel
         } else {
@@ -526,7 +545,7 @@ export function useModelSelection({
       // the real model so its type and capability metadata become available.
       const recordedModel =
         taskModelId && selectedModel.name === taskModelId && !selectedModel.type
-          ? models.find(m => m.name === taskModelId || m.displayName === taskModelId)
+          ? findTaskModel(models, selectedTeam, taskModelId)
           : undefined
       if (recordedModel) {
         isRestoringRef.current = true

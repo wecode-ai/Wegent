@@ -120,34 +120,119 @@ fn provider_failure_budget_spent(poll: &Poll) -> bool {
     poll.provider_failures >= super::maximum_provider_failures()
 }
 
+/// A provider request failure reduced to a fixed description and a retryable
+/// flag. Provider response bodies are never included, so logging or returning
+/// the error cannot leak provider-supplied content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProviderRequestError {
+    message: String,
+    retryable: bool,
+}
+
+impl ProviderRequestError {
+    fn transient(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retryable: true,
+        }
+    }
+
+    fn permanent(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retryable: false,
+        }
+    }
+}
+
+impl std::fmt::Display for ProviderRequestError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+fn provider_http_error(status: brz_http::StatusCode) -> ProviderRequestError {
+    let message = format!("Video provider returned HTTP {}", status.as_u16());
+    if matches!(status.as_u16(), 408 | 425 | 429) || status.is_server_error() {
+        ProviderRequestError::transient(message)
+    } else {
+        ProviderRequestError::permanent(message)
+    }
+}
+
+fn provider_transport_error(error: brz_http::Error) -> ProviderRequestError {
+    if error.is_timeout() {
+        ProviderRequestError::transient("Video provider request timed out")
+    } else if error.is_connect() {
+        ProviderRequestError::transient("Video provider connection failed")
+    } else if error.is_request() || error.is_body() || error.is_decode() {
+        ProviderRequestError::transient("Video provider request was interrupted")
+    } else {
+        ProviderRequestError::permanent("Video provider request could not be created")
+    }
+}
+
+fn provider_body_error(error: anyhow::Error) -> ProviderRequestError {
+    if error
+        .downcast_ref::<wegent_network_policy::public_download::ResponseTooLarge>()
+        .is_some()
+    {
+        ProviderRequestError::permanent("Video provider response exceeded the size limit")
+    } else {
+        ProviderRequestError::transient("Video provider response was interrupted")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderFailureAction {
+    Retry,
+    Timeout,
+    Fail,
+}
+
+fn provider_failure_action(poll: &Poll, error: &ProviderRequestError) -> ProviderFailureAction {
+    if !error.retryable {
+        return ProviderFailureAction::Fail;
+    }
+    if poll.poll_count >= super::maximum() {
+        return ProviderFailureAction::Timeout;
+    }
+    if provider_failure_budget_spent(poll) {
+        return ProviderFailureAction::Fail;
+    }
+    ProviderFailureAction::Retry
+}
+
 async fn provider_request_failed(
     state: &Arc<VideoJobs>,
     poll: &mut Poll,
-    error: anyhow::Error,
+    error: ProviderRequestError,
 ) -> Result<Completion> {
-    poll.provider_failures = poll.provider_failures.saturating_add(1);
+    if error.retryable {
+        poll.provider_failures = poll.provider_failures.saturating_add(1);
+    }
     tracing::warn!(
-        %error,
+        reason = %error,
+        retryable = error.retryable,
         subtask_id = poll.subtask_id,
         job_id = %poll.job_id,
         failures = poll.provider_failures,
         "Video provider request failed"
     );
-    if poll.poll_count >= super::maximum() {
-        return terminal(
-            state,
-            poll,
-            "FAILED",
-            Some("Video generation timed out"),
-            None,
-        )
-        .await;
+    match provider_failure_action(poll, &error) {
+        ProviderFailureAction::Retry => continuation(poll),
+        ProviderFailureAction::Timeout => {
+            terminal(
+                state,
+                poll,
+                "FAILED",
+                Some("Video generation timed out"),
+                None,
+            )
+            .await
+        }
+        ProviderFailureAction::Fail => fail_provider(state, poll).await,
     }
-    if provider_failure_budget_spent(poll) {
-        let message = format!("Video provider request failed: {error}");
-        return terminal(state, poll, "FAILED", Some(&message), None).await;
-    }
-    continuation(poll)
 }
 
 async fn fail_provider(state: &Arc<VideoJobs>, poll: &Poll) -> Result<Completion> {
@@ -223,28 +308,34 @@ fn provider_status_url(base: &str, job_id: &str) -> Result<url::Url> {
     Ok(url)
 }
 
-async fn request(poll: &Poll) -> Result<Value> {
+async fn request(poll: &Poll) -> std::result::Result<Value, ProviderRequestError> {
     request_with_timeout(poll, Duration::from_secs(10)).await
 }
 
 /// The finished-result fetch gets the source's wider 30s budget: the provider
 /// can take 11-29 seconds to return fresh signed URLs.
-async fn request_result(poll: &Poll) -> Result<Value> {
+async fn request_result(poll: &Poll) -> std::result::Result<Value, ProviderRequestError> {
     request_with_timeout(poll, Duration::from_secs(30)).await
 }
 
-async fn request_with_timeout(poll: &Poll, timeout: Duration) -> Result<Value> {
+async fn request_with_timeout(
+    poll: &Poll,
+    timeout: Duration,
+) -> std::result::Result<Value, ProviderRequestError> {
     let url = provider_status_url(
         poll.model_config["base_url"].as_str().unwrap_or(""),
         &poll.job_id,
-    )?;
+    )
+    .map_err(|_| ProviderRequestError::permanent("Video provider configuration is invalid"))?;
     let http = brz_http::Client::builder()
         .connect_timeout(timeout)
         .read_timeout(timeout)
         .configure(|b| b.redirect(brz_http::reqwest::redirect::Policy::none()))
-        .build()?;
+        .build()
+        .map_err(|_| ProviderRequestError::permanent("Video provider client is invalid"))?;
     let mut request = http
-        .get(url)?
+        .get(url)
+        .map_err(|_| ProviderRequestError::permanent("Video provider URL is invalid"))?
         .bearer_auth(poll.model_config["api_key"].as_str().unwrap_or(""))
         .header("Content-Type", "application/json");
     if let Some(headers) = poll.model_config["default_headers"].as_object() {
@@ -254,30 +345,22 @@ async fn request_with_timeout(poll: &Poll, timeout: Duration) -> Result<Value> {
             }
         }
     }
-    let response = request.send().await?.into_reqwest();
+    let response = request
+        .send()
+        .await
+        .map_err(provider_transport_error)?
+        .into_reqwest();
     let status = response.status();
     if !status.is_success() {
-        let preview = match tokio::time::timeout(
-            Duration::from_secs(2),
-            wegent_network_policy::public_download::bounded_body(response, 64 * 1024),
-        )
-        .await
-        {
-            Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).chars().take(300).collect(),
-            _ => String::new(),
-        };
-        if preview.is_empty() {
-            bail!("Video provider returned HTTP {}", status.as_u16());
-        }
-        bail!(
-            "Video provider returned HTTP {}: {}",
-            status.as_u16(),
-            preview
-        );
+        // Never read or surface the provider's error body: it can contain
+        // sensitive request details and would leak into logs or user errors.
+        return Err(provider_http_error(status));
     }
-    let bytes =
-        wegent_network_policy::public_download::bounded_body(response, 10 * 1024 * 1024).await?;
-    Ok(serde_json::from_slice(&bytes)?)
+    let bytes = wegent_network_policy::public_download::bounded_body(response, 10 * 1024 * 1024)
+        .await
+        .map_err(provider_body_error)?;
+    serde_json::from_slice(&bytes)
+        .map_err(|_| ProviderRequestError::permanent("Video provider returned an invalid response"))
 }
 
 fn error_message(value: &Value) -> Option<String> {

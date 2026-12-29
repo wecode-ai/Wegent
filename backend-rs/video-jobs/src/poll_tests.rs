@@ -185,3 +185,108 @@ fn legacy_poll_payloads_default_provider_failures_to_zero() {
     .unwrap();
     assert_eq!(decoded.provider_failures, 0);
 }
+
+#[test]
+fn provider_http_errors_retry_only_transient_failures() {
+    let status = |code: u16| brz_http::StatusCode::from_u16(code).unwrap();
+    for code in [408, 425, 429, 500, 502, 503, 504] {
+        let error = provider_http_error(status(code));
+        assert!(error.retryable, "HTTP {code} should be retried");
+        assert_eq!(
+            error.to_string(),
+            format!("Video provider returned HTTP {code}")
+        );
+    }
+    for code in [400, 401, 403, 404, 409, 422] {
+        let error = provider_http_error(status(code));
+        assert!(!error.retryable, "HTTP {code} should not be retried");
+        assert_eq!(
+            error.to_string(),
+            format!("Video provider returned HTTP {code}")
+        );
+    }
+}
+
+#[test]
+fn permanent_provider_failures_stop_immediately_and_transient_failures_respect_budget() {
+    let mut poll = input();
+    poll.provider_failures = 0;
+    let unauthorized = ProviderRequestError::permanent("Video provider returned HTTP 401");
+    assert_eq!(
+        provider_failure_action(&poll, &unauthorized),
+        ProviderFailureAction::Fail
+    );
+
+    let transient = ProviderRequestError::transient("Video provider returned HTTP 503");
+    poll.provider_failures = 1;
+    assert_eq!(
+        provider_failure_action(&poll, &transient),
+        ProviderFailureAction::Retry
+    );
+    poll.provider_failures = super::super::maximum_provider_failures();
+    assert_eq!(
+        provider_failure_action(&poll, &transient),
+        ProviderFailureAction::Fail
+    );
+    poll.poll_count = super::super::maximum();
+    assert_eq!(
+        provider_failure_action(&poll, &transient),
+        ProviderFailureAction::Timeout
+    );
+}
+
+fn spawn_provider_response(status_line: &str, body: &str) -> (String, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let response = format!(
+        "HTTP/1.1 {status_line}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let handle = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() >= deadline {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => return,
+            }
+        };
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut request = [0_u8; 1024];
+        let _ = std::io::Read::read(&mut stream, &mut request);
+        let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+    });
+    (format!("http://{address}"), handle)
+}
+
+#[tokio::test]
+async fn provider_error_bodies_are_never_logged_or_returned() {
+    let sensitive_body = "denied for api-key-sensitive-provider-token";
+    for (status_line, expected_code, retryable) in [
+        ("503 Service Unavailable", 503, true),
+        ("429 Too Many Requests", 429, true),
+        ("401 Unauthorized", 401, false),
+        ("403 Forbidden", 403, false),
+    ] {
+        let (base_url, server) = spawn_provider_response(status_line, sensitive_body);
+        let mut poll = input();
+        poll.model_config = json!({"base_url": base_url, "api_key": "test-key"});
+        let error = request_with_timeout(&poll, Duration::from_secs(5))
+            .await
+            .expect_err("non-success status must fail");
+        server.join().unwrap();
+        assert_eq!(error.retryable, retryable, "{status_line}");
+        assert_eq!(
+            error.to_string(),
+            format!("Video provider returned HTTP {expected_code}")
+        );
+        assert!(!error.to_string().contains(sensitive_body));
+    }
+}
