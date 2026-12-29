@@ -40,7 +40,14 @@ export function useIssueActivityExecutionStatus(
     observation?.getSnapshot ?? getEmpty,
     observation?.getSnapshot ?? getEmpty
   )
-  const snapshot = receipt ? undefined : viewerSnapshot ?? cached
+  // Only reconcile a captured running receipt once the open viewer settles.
+  // Streaming deltas must not repeatedly scan the shared conversation.
+  const latestStatus = viewerSnapshot?.turns.at(-1)?.status
+  const settledViewer =
+    receipt === 'streaming' &&
+    (viewerSnapshot?.running === false ||
+      (latestStatus && ['done', 'completed', 'failed', 'cancelled', 'interrupted'].includes(latestStatus)))
+  const snapshot = !receipt ? viewerSnapshot ?? cached : settledViewer ? viewerSnapshot : undefined
   const [binding, setBinding] = useState<{
     key: string
     turnId: string
@@ -50,7 +57,7 @@ export function useIssueActivityExecutionStatus(
     message,
     snapshot,
     scope ? scope.getActivityTurnId(key) : binding?.key === key ? binding.turnId : undefined,
-    singleExecution
+    !receipt && singleExecution
   )
   if (!scope && turn?.id && (binding?.key !== key || binding.turnId !== turn.id)) {
     setBinding({ key, turnId: turn.id })
@@ -63,6 +70,9 @@ export function useIssueActivityExecutionStatus(
   )
   return {
     turn,
-    status: receipt ?? reconcileExecutionStatus(persistedStatus, observedStatus),
+    status:
+      receipt === 'streaming' && turn
+        ? turn.status
+        : receipt ?? reconcileExecutionStatus(persistedStatus, observedStatus),
   }
 }

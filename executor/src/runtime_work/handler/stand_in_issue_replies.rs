@@ -509,6 +509,14 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Option<String>, AppIpcError> {
         let origin = &report["origin"];
         if is_cloud_collaboration_issue_origin(origin) {
+            // A permanently rejected start has no server record to settle.
+            // This also covers a terminal queued before the rejection arrived.
+            if report["phase"] == "terminal" && !report["startId"].is_string() {
+                return Err(AppIpcError::new(
+                    "public_reply_rejected",
+                    "Cannot settle an unacknowledged Issue turn",
+                ));
+            }
             let public_turn = &report["publicTurn"];
             let trigger = &public_turn["triggerCommentId"];
             let has_other_targets = public_turn["guidanceCommentIds"]

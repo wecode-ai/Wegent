@@ -3,7 +3,7 @@ use super::*;
 
 pub(crate) const PUBLIC_REPLIES: &str = "standInIssueReplies";
 pub(crate) const HUMAN_REQUESTS: &str = "issueHumanRequestOutbox";
-pub(super) const PENDING_REPLIES: &str = "pendingPublicReplyIds";
+pub(super) const PENDING_REPLIES: &str = "pendingPublicReplyHeap";
 const REPLY_COUNT: &str = "standInIssueReplyPendingCount";
 const QUESTION_COUNT: &str = "issueHumanRequestPendingCount";
 
@@ -23,6 +23,9 @@ pub(crate) fn settle_turn(link: &mut RuntimeTaskLink, turn: &str, outcome: &str,
         "cancelled" => "cancelled",
         _ => return,
     };
+    if link.runtime_handle[PUBLIC_REPLIES][turn]["rejected"] == true {
+        return;
+    }
     let mut receipt = current.clone();
     receipt["triggerCommentId"] = Value::Null;
     receipt["terminalStatus"] = serde_json::json!(status);
@@ -75,7 +78,21 @@ fn priority(report: &Value) -> (u64, u64, u8) {
     )
 }
 
-// Keep a min-heap of pending IDs in the same durable handle as their reports.
+// Capture priority before acknowledgements replace or remove the report.
+// An in-flight reply can move below the root while new replies arrive.
+fn heap_entry(id: &str, report: &Value) -> Value {
+    let (generation, sequence, phase) = priority(report);
+    serde_json::json!([id, generation, sequence, phase])
+}
+
+fn heap_rank(entry: &Value) -> (u64, u64, u64) {
+    (
+        entry[1].as_u64().unwrap_or_default(),
+        entry[2].as_u64().unwrap_or_default(),
+        entry[3].as_u64().unwrap_or_default(),
+    )
+}
+
 // Taking the array avoids cloning or decoding the backlog on every delivery.
 fn index_reply(handle: &mut Value, id: &str, enqueue: bool) {
     let mut heap = match handle[PENDING_REPLIES].take() {
@@ -83,11 +100,10 @@ fn index_reply(handle: &mut Value, id: &str, enqueue: bool) {
         _ => Vec::new(),
     };
     let reports = &handle[PUBLIC_REPLIES];
-    let rank = |key: &Value| priority(&reports[key.as_str().unwrap_or_default()]);
     if enqueue {
         let mut pos = heap.len();
-        heap.push(Value::String(id.to_owned()));
-        while pos > 0 && rank(&heap[pos]) < rank(&heap[(pos - 1) / 2]) {
+        heap.push(heap_entry(id, &reports[id]));
+        while pos > 0 && heap_rank(&heap[pos]) < heap_rank(&heap[(pos - 1) / 2]) {
             heap.swap(pos, (pos - 1) / 2);
             pos = (pos - 1) / 2;
         }
@@ -95,17 +111,17 @@ fn index_reply(handle: &mut Value, id: &str, enqueue: bool) {
         // A higher-priority reply can arrive while the current send is in flight.
         while heap
             .first()
-            .and_then(Value::as_str)
+            .and_then(|entry| entry[0].as_str())
             .is_some_and(|key| !pending(PUBLIC_REPLIES, &reports[key]))
         {
             heap.swap_remove(0);
             let mut pos = 0;
             while 2 * pos + 1 < heap.len() {
                 let mut child = 2 * pos + 1;
-                if child + 1 < heap.len() && rank(&heap[child + 1]) < rank(&heap[child]) {
+                if child + 1 < heap.len() && heap_rank(&heap[child + 1]) < heap_rank(&heap[child]) {
                     child += 1;
                 }
-                if rank(&heap[pos]) <= rank(&heap[child]) {
+                if heap_rank(&heap[pos]) <= heap_rank(&heap[child]) {
                     break;
                 }
                 heap.swap(pos, child);
@@ -130,7 +146,7 @@ pub(super) fn seed_counts(handle: &mut Value) {
         let count = ids.len();
         let heap = Value::Array(
             ids.into_iter()
-                .map(|id| Value::String(id.to_owned()))
+                .map(|id| heap_entry(id, &reports[id]))
                 .collect(),
         );
         handle[REPLY_COUNT] = serde_json::json!(count);
@@ -159,7 +175,7 @@ pub(crate) fn next_reply(link: &RuntimeTaskLink) -> Option<(String, Value)> {
     }
     let handle = &link.runtime_handle;
     let key = if let Some(heap) = handle[PENDING_REPLIES].as_array() {
-        heap.first()?.as_str()?
+        heap.first()?[0].as_str()?
     } else {
         // A pre-index SQLite row may be read before the first write seeds it.
         handle[PUBLIC_REPLIES]
@@ -172,8 +188,12 @@ pub(crate) fn next_reply(link: &RuntimeTaskLink) -> Option<(String, Value)> {
     };
     let mut report = handle[PUBLIC_REPLIES][key].clone();
     if report["phase"] == "terminal" {
-        report["startId"] =
-            handle[PUBLIC_REPLIES][report["messageId"].as_str()?]["startId"].clone();
+        let turn = report["messageId"].as_str()?;
+        let start = &handle[PUBLIC_REPLIES][turn];
+        if pending(PUBLIC_REPLIES, start) {
+            return Some((turn.to_owned(), start.clone()));
+        }
+        report["startId"] = start["startId"].clone();
     }
     Some((key.to_owned(), report))
 }
@@ -323,6 +343,44 @@ mod tests {
     }
 
     #[test]
+    fn acknowledgement_below_the_root_preserves_priority() {
+        let mut link = RuntimeTaskLink {
+            runtime_handle: json!({}),
+            ..Default::default()
+        };
+        for seq in [15, 30, 40, 50, 10, 1, 12, 9] {
+            update(
+                &mut link.runtime_handle,
+                PUBLIC_REPLIES,
+                &seq.to_string(),
+                Some(json!({"sequence":seq})),
+                true,
+            );
+        }
+        acknowledge(
+            &mut link.runtime_handle,
+            "15",
+            &json!({"sequence":15}),
+            None,
+        );
+        for seq in [2, 3, 4, 5, 6, 7, 8] {
+            update(
+                &mut link.runtime_handle,
+                PUBLIC_REPLIES,
+                &seq.to_string(),
+                Some(json!({"sequence":seq})),
+                true,
+            );
+        }
+        for seq in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 30, 40, 50] {
+            let (key, report) = next_reply(&link).unwrap();
+            assert_eq!(key, seq.to_string());
+            acknowledge(&mut link.runtime_handle, &key, &report, None);
+        }
+        assert!(next_reply(&link).is_none());
+    }
+
+    #[test]
     fn terminal_receipts_are_bound_to_the_started_turn() {
         for (outcome, expected) in [
             ("succeeded", "completed"),
@@ -338,7 +396,7 @@ mod tests {
                 &mut link.runtime_handle,
                 PUBLIC_REPLIES,
                 "t",
-                Some(json!({"phase":"start"})),
+                Some(json!({"phase":"start","sequence":3})),
                 true,
             );
             settle_turn(&mut link, "other", outcome, 1);
@@ -396,7 +454,7 @@ mod tests {
                     persisted_runtime_handle(&link.runtime_handle, &link.runtime)
                 })
                 .unwrap();
-            assert_eq!(persisted[PENDING_REPLIES], json!(["reply"]));
+            assert_eq!(persisted[PENDING_REPLIES], json!([["reply", 0, 0, 1]]));
             drop(store);
             let reopened = open();
             let page = reopened.pending_issue_publications().unwrap();
