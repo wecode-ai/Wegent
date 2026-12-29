@@ -58,7 +58,7 @@ async fn cards(
         if group_id.is_some() && groups == Some(true) {
             return Err(invalid());
         }
-        let mut page = directory::page(
+        return directory::page(
             mysql,
             user.id,
             group_id
@@ -67,13 +67,7 @@ async fn cards(
                 .transpose()?,
             cursor,
         )
-        .await?;
-        // Group addresses and knowledge base IDs are independent. Include
-        // one bounded source page after checking ownership, never per member.
-        if group_id.is_some() && cursor == 0 {
-            page["sharedSources"] = source_page(mysql, user.id, 0).await?;
-        }
-        return Ok(page);
+        .await;
     }
     if cursor != 0 {
         return agent_page(mysql, user.id, cursor).await;
@@ -338,12 +332,51 @@ async fn teams(mysql: &MysqlService, actor: i32, selection: Selection) -> Result
         .map_err(internal_error)
 }
 
-#[derive(Clone, Serialize, PartialEq)]
-pub(super) struct Recipient {
-    pub name: String,
-    pub description: String,
-    pub items: Vec<Value>,
-    pub truncated: bool,
+// Group by the complete authorization scope. Plain messages only read the
+// live directory, irrespective of how many members share an address book.
+async fn resolve_members(
+    lookup: ResourceLookup<'_>,
+    decision_http: &brz_http::Client,
+    actor: &RuntimeAccount,
+    route: &Route,
+) -> Result<BTreeMap<String, Recipient>> {
+    let mut batches: BTreeMap<_, members::Targets<'_>> = BTreeMap::new();
+    for target in route.targets.iter().chain(&route.peers) {
+        if let Target::Assistant {
+            group_id,
+            user_id,
+            address,
+            capability,
+        } = target
+        {
+            let group = directory::positive_id(group_id)?;
+            let id = user_id.parse::<i32>().map_err(|_| invalid())?;
+            batches
+                .entry((group, capability))
+                .or_default()
+                .insert(id, address);
+        }
+    }
+    use futures_util::{StreamExt, TryStreamExt};
+    let mut reads = Vec::with_capacity(batches.len());
+    for ((group, capability), targets) in &batches {
+        reads.push(capability.resolve(lookup, decision_http, actor, *group, targets));
+    }
+    let mut pending = futures_util::stream::iter(reads).buffer_unordered(8);
+    let mut recipients = BTreeMap::new();
+    while let Some((names, mut evidence)) = pending.try_next().await? {
+        for (id, name) in names {
+            let policy = match &mut evidence {
+                Some((items, truncated)) => ReplyPolicy::PublishedReferences {
+                    items: items.remove(&id).unwrap_or_default(),
+                    truncated: *truncated,
+                },
+                None => ReplyPolicy::Message,
+            };
+            recipients.insert(id.to_string(), Recipient::member(name, policy));
+        }
+    }
+    Ok(recipients)
 }
 
 pub(super) async fn resolve(
@@ -372,62 +405,10 @@ pub(super) async fn resolve(
             .map(|c| (c.team_id, c))
             .collect()
     };
-    let mut windows: BTreeMap<evidence::Window, evidence::Targets<'_>> = BTreeMap::new();
+    let mut members = resolve_members(lookup, decision_http, actor, route).await?;
+    let mut out = Vec::with_capacity(route.targets.len() + route.peers.len());
     for t in all() {
-        if let Target::Assistant {
-            group_id,
-            user_id,
-            address,
-            source,
-            start,
-            end,
-        } = t
-        {
-            let window = evidence::Window {
-                group_id: group_id.clone(),
-                source: source.clone(),
-                start: *start,
-                end: *end,
-            };
-            let id = user_id.parse::<i32>().map_err(|_| invalid())?;
-            windows
-                .entry(window)
-                .or_default()
-                .insert(id, address.as_str());
-        }
-    }
-    let mut refs = BTreeMap::new();
-    let mut windows = windows.into_iter();
-    loop {
-        let mut pending = Vec::new();
-        for (window, targets) in windows.by_ref().take(8) {
-            pending.push(async move {
-                let (names, items, truncated) =
-                    window.read(lookup, decision_http, actor, &targets).await?;
-                Ok::<_, FastApiError>((names, items, truncated))
-            });
-        }
-        if pending.is_empty() {
-            break;
-        }
-        for (names, mut items, truncated) in futures_util::future::try_join_all(pending).await? {
-            for (id, name) in names {
-                refs.insert(
-                    id.to_string(),
-                    (name, items.remove(&id).unwrap_or_default(), truncated),
-                );
-            }
-        }
-    }
-    let mut out = Vec::new();
-    for t in all() {
-        let mut item = Recipient {
-            name: String::new(),
-            description: String::new(),
-            items: Vec::new(),
-            truncated: false,
-        };
-        match t {
+        let item = match t {
             Target::Agent {
                 team_id,
                 instance_id,
@@ -436,21 +417,19 @@ pub(super) async fn resolve(
                 if c.instance_id.as_ref() != Some(instance_id) {
                     return Err(unavailable());
                 }
-                item.name = c.name.ok_or_else(unavailable)?;
-                item.description = c.description.unwrap_or_default();
+                Recipient {
+                    name: c.name.ok_or_else(unavailable)?,
+                    description: c.description.unwrap_or_default(),
+                    policy: ReplyPolicy::Message,
+                }
             }
-            Target::Assistant { user_id, .. } => {
-                item.description =
-                    "Member's default assistant. Selects requester-readable references.".into();
-                (item.name, item.items, item.truncated) =
-                    refs.remove(user_id).ok_or_else(unavailable)?;
-            }
+            Target::Assistant { user_id, .. } => members.remove(user_id).ok_or_else(unavailable)?,
             Target::External {
                 project_id,
                 agent_id,
                 ..
             } => {
-                item.name = crate::external_agents::a2a::recipient(
+                let name = crate::external_agents::a2a::recipient(
                     lookup.mysql,
                     auth_config,
                     actor.id,
@@ -459,10 +438,14 @@ pub(super) async fn resolve(
                 )
                 .await?
                 .0;
-                item.description =
-                    "Project A2A service. Only the authorized message will be sent.".into();
+                Recipient {
+                    name,
+                    description: "Project A2A service. Only the authorized message will be sent."
+                        .into(),
+                    policy: ReplyPolicy::Message,
+                }
             }
-        }
+        };
         out.push(item)
     }
     Ok(out)

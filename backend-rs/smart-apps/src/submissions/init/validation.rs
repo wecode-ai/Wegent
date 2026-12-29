@@ -52,6 +52,29 @@ fn size(value: &mut Value) -> Result<(), Issue> {
         .context(json!({"le":52428800}))),
     }
 }
+const SCOPE: wegent_http_compat::validation::Rule = Literal(&["private", "restricted", "public"]);
+const TARGETS: wegent_http_compat::validation::Field = defaulted(
+    "targets",
+    List(&Model(&[
+        required(
+            "entityType",
+            Literal(&["user", "namespace", "org_department"]),
+        ),
+        required("entityId", After(&Text, length::<1, 100>)),
+        defaulted("displayName", Text),
+    ])),
+);
+
+pub(in crate::submissions) fn access(id: &str, raw: &[u8]) -> Result<(i64, Value), FastApiError> {
+    let (id, body) = wegent_http_compat::validation::path_id_and_body(
+        "smart_app_id",
+        id,
+        Some((raw, &[required("scope", SCOPE), TARGETS])),
+    )?;
+    sharing(&body, false)?;
+    Ok((id, body))
+}
+
 pub(super) fn fields(body: &mut Value) -> Result<(), FastApiError> {
     const FIELDS: &[wegent_http_compat::validation::Field] = &[
         optional("smartAppId", Integer),
@@ -69,21 +92,14 @@ pub(super) fn fields(body: &mut Value) -> Result<(), FastApiError> {
         defaulted("releaseNotes", Short(4096)),
         defaulted("extensions", Dict),
         defaulted("releaseExtensions", Dict),
-        optional("scope", Literal(&["private", "restricted", "public"])),
-        defaulted(
-            "targets",
-            List(&Model(&[
-                required(
-                    "entityType",
-                    Literal(&["user", "namespace", "org_department"]),
-                ),
-                required("entityId", After(&Text, length::<1, 100>)),
-                defaulted("displayName", Text),
-            ])),
-        ),
+        optional("scope", SCOPE),
+        TARGETS,
     ];
     validate(body, FIELDS)?;
-    let new = body["smartAppId"].is_null();
+    sharing(body, body["smartAppId"].is_null())
+}
+
+fn sharing(body: &Value, new: bool) -> Result<(), FastApiError> {
     let scope = body["scope"].as_str();
     let targets = body["targets"].as_array().is_some_and(|a| !a.is_empty());
     let error = match scope {
@@ -109,4 +125,23 @@ fn rejects_empty_icon_and_too_many_tags() {
     body["iconDataUrl"] = json!("x");
     body["tags"] = json!(["a", "b", "c", "d"]);
     assert!(fields(&mut body).is_err());
+}
+
+#[test]
+fn access_requires_scope_and_matching_targets() {
+    for (body, location) in [
+        (r#"{}"#, json!(["body", "scope"])),
+        (r#"{"scope":"restricted"}"#, json!(["body"])),
+        (
+            r#"{"scope":"public","targets":[{"entityType":"user","entityId":"8"}]}"#,
+            json!(["body"]),
+        ),
+        (
+            r#"{"scope":"restricted","targets":[{"entityType":"user","entityId":""}]}"#,
+            json!(["body", "targets", 0, "entityId"]),
+        ),
+    ] {
+        let err = access("12", body.as_bytes()).unwrap_err();
+        assert_eq!(err.body_json()["errors"][0]["loc"], location);
+    }
 }
