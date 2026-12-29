@@ -17,6 +17,7 @@ import { getPlatform } from '@/lib/platform'
 import {
   WORKBENCH_LAUNCHER_PORTAL_ID,
   WORKBENCH_MAIN_HEADER_PORTAL_ID,
+  WORKSPACE_RAIL_ACTIONS_PORTAL_ID,
   WORKBENCH_SIDE_HEADER_PORTAL_ID,
   TITLEBAR_ACTIONS_PORTAL_ID,
   TITLEBAR_RIGHT_PANEL_PORTAL_ID,
@@ -265,6 +266,8 @@ function WorkspaceTitlebar({
 
 function WorkspaceRailHeader({ children }: { children: ReactNode }) {
   const width = useSidebarWidth()
+  const multiple = useWorkspaceDisplayTabs().length > 1
+  const actions = usePortalTargetRef(WORKSPACE_RAIL_ACTIONS_PORTAL_ID)
   const { activeTabId } = useWorkspaceTabs()
   const launcherTarget = usePortalTarget(
     getWorkspaceTabPortalTargetId(WORKBENCH_LAUNCHER_PORTAL_ID, activeTabId),
@@ -277,14 +280,16 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
       false
     )
   )
+  // Keep the tab strip anchored to the split even when the selected view hides its sidebar.
+  const reserveRail = multiple || !sidebarCollapsed
   return (
     <div
       className={cn(
-        'flex h-full min-w-0 shrink-0 items-center gap-1 pr-1 md:w-[var(--rail-width)]',
+        'workspace-rail-header flex h-full min-w-0 shrink-0 items-center gap-1 pr-1 md:w-[var(--rail-width)]',
         !sidebarCollapsed && 'workspace-rail-expanded bg-[rgb(var(--color-sidebar))]'
       )}
       data-testid="workspace-rail-header"
-      style={{ '--rail-width': sidebarCollapsed ? 'auto' : `${width}px` } as CSSProperties}
+      style={{ '--rail-width': reserveRail ? `${width}px` : 'auto' } as CSSProperties}
     >
       {children}
       <DesktopWindowControls
@@ -294,9 +299,16 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
           if (!requestDesktopSidebarToggle()) setSidebarCollapsed(!sidebarCollapsed)
         }}
       />
-      <WorkbenchLauncher triggerTarget={sidebarCollapsed ? null : launcherTarget} />
+      <WorkbenchLauncher
+        triggerTarget={sidebarCollapsed ? null : launcherTarget}
+        compact={multiple && (sidebarCollapsed || !launcherTarget)}
+      />
       <MacOSTitleBarDragRegion className="h-full min-w-2 flex-1" />
-      {!sidebarCollapsed && activeTabId !== INTERACTIONS_TAB_ID && <PendingPreview />}
+      {reserveRail && activeTabId !== INTERACTIONS_TAB_ID && (
+        <PendingPreview>
+          {sidebarCollapsed && <div ref={actions} className="flex shrink-0 items-center gap-1" />}
+        </PendingPreview>
+      )}
     </div>
   )
 }
@@ -352,7 +364,7 @@ function WorkspaceTitle({ multiple }: { multiple: boolean }) {
         )}
       />
       {!multiple && (
-        <div className="electron-titlebar-drag-region col-span-full hidden min-w-0 flex-1 items-center self-stretch px-1 text-base font-medium peer-empty:flex max-[480px]:peer-empty:empty:hidden sm:px-3">
+        <div className="electron-titlebar-drag-region col-span-full hidden min-w-0 flex-1 items-center self-stretch px-1 text-base font-medium peer-empty:flex max-[560px]:peer-empty:empty:hidden sm:px-3">
           {activeTab.kind !== 'board' && (
             <span className="truncate">
               {activeTab.contentRoute.split('?')[0] === '/stand-in'

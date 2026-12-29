@@ -4,16 +4,20 @@ import { useRef, type ReactElement } from 'react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 
-export function EditorStatusDialog({
+export function WorkspaceStatusDialog({
+  labelKey,
+  closeTestId,
   onClose,
   children,
 }: {
+  labelKey: string
+  closeTestId: string
   onClose(): void
   children: ReactElement
 }) {
   const { t } = useTranslation('common')
   const panel = useRef<HTMLDivElement>(null)
-  useOwnedFocusTarget(panel, '[data-testid="issue-editor-load-close"]')
+  useOwnedFocusTarget(panel, `[data-testid="${closeTestId}"]`)
   return (
     <DialogSurface
       inline={false}
@@ -21,13 +25,13 @@ export function EditorStatusDialog({
       render={
         <div
           ref={panel}
-          aria-label={t('todo.quick_start_issue')}
+          aria-label={t(labelKey)}
           className="z-modal flex w-fit max-w-full items-center gap-3 rounded-xl border border-border bg-popover p-4 text-text-primary shadow-lg"
         />
       }
     >
       {children}
-      <Button variant="ghost" size="sm" data-testid="issue-editor-load-close" onClick={onClose}>
+      <Button variant="ghost" size="sm" data-testid={closeTestId} onClick={onClose}>
         {t('common.close')}
       </Button>
     </DialogSurface>

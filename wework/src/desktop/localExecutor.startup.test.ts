@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { BackgroundQueueTimeoutError } from '@/api/dsh/backgroundRequests'
 import {
   DshExecutorTransportError,
   describeDshExecutor,
@@ -146,22 +147,24 @@ describe('local Codex startup admission', () => {
     )
   })
 
-  test.each(['request_timeout', 'request_cancelled', 'runtime_read_busy'])(
-    'keeps runtime readiness after an operation fails with %s',
-    async code => {
-      await ensureLocalExecutorStarted()
-      await ensureBundledPluginInstalled('smart-app-builder')
-      requestMock.mockRejectedValueOnce(new DshExecutorTransportError(code, code, true))
-      await expect(
-        requestLocalExecutor('runtime.tasks.transcript', { taskId: 'task-1' })
-      ).rejects.toThrow(code)
-      await ensureLocalExecutorStarted()
-      expect(describeDshExecutor).toHaveBeenCalledOnce()
-      expect(
-        requestMock.mock.calls.filter(([method]) => method === 'runtime.codex.ensure_started')
-      ).toHaveLength(1)
-    }
-  )
+  test.each([
+    ...['request_timeout', 'request_cancelled', 'runtime_read_busy'].map(
+      code => new DshExecutorTransportError(code, code, true)
+    ),
+    new BackgroundQueueTimeoutError(new DOMException('queue expired', 'TimeoutError')),
+  ])('keeps runtime readiness after an operation fails with $code', async error => {
+    await ensureLocalExecutorStarted()
+    await ensureBundledPluginInstalled('smart-app-builder')
+    requestMock.mockRejectedValueOnce(error)
+    await expect(
+      requestLocalExecutor('runtime.tasks.transcript', { taskId: 'task-1' })
+    ).rejects.toBe(error)
+    await ensureLocalExecutorStarted()
+    expect(describeDshExecutor).toHaveBeenCalledOnce()
+    expect(
+      requestMock.mock.calls.filter(([method]) => method === 'runtime.codex.ensure_started')
+    ).toHaveLength(1)
+  })
 
   test('skips transcript IPC when the read was already cancelled', async () => {
     await ensureLocalExecutorStarted()

@@ -351,7 +351,7 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   0% {
     opacity: 0;
     transform: translateY(5px) scale(0.82);
-    width: 28px;
+    clip-path: inset(0 calc(100% - 28px) 0 0 round 8px);
   }
   62% {
     opacity: 1;
@@ -360,7 +360,7 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   100% {
     opacity: 1;
     transform: translateY(0) scale(1);
-    width: 144px;
+    clip-path: inset(0 round 8px);
   }
 }
 
@@ -2546,7 +2546,7 @@ button.plugin-market-card-menu:active {
   }
 }
 
-@media (width < 480px) {
+@media (width < 560px) {
   .workspace-window-actions,
   [data-unified-header] {
     display: contents;
@@ -2556,6 +2556,22 @@ button.plugin-market-card-menu:active {
     grid-area: 2 / 2;
     justify-self: end;
     padding-right: 0.5rem;
+  }
+}
+
+/* A collapsed rail can hold five independent touch targets alongside the frame. */
+@media (width < 420px) {
+  .workspace-rail-header {
+    gap: 0;
+    padding-right: 0;
+  }
+
+  .workspace-rail-header > .electron-titlebar-drag-region {
+    min-width: 0;
+  }
+
+  .workspace-rail-header [data-testid='application-menu-button'] {
+    margin-inline: 0;
   }
 }
 
