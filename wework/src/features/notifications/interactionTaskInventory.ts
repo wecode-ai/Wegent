@@ -82,3 +82,32 @@ export async function readInteractionTaskInventory(source: TaskSource): Promise<
     localIssueQuestionsPending,
   }
 }
+
+function discoveryTimestamp(value: RuntimeTaskReminderItem['task']['updatedAt']) {
+  return typeof value === 'number' && !Number.isFinite(value) ? null : (value ?? null)
+}
+
+export function sameDiscoveryItems(
+  previous: TaskSource['items'] | undefined,
+  next: TaskSource['items'] | undefined
+): boolean {
+  if (previous === next) return true
+  if (!previous || !next || previous.length !== next.length) return false
+  return previous.every((item, index) => {
+    const candidate = next[index]
+    if (item === candidate) return true
+    const turn = item.lifecycle?.turn
+    const candidateTurn = candidate.lifecycle?.turn
+    return (
+      item.key === candidate.key &&
+      (item.task.status ?? null) === (candidate.task.status ?? null) &&
+      (item.lifecycle?.interactionStatus ?? null) ===
+        (candidate.lifecycle?.interactionStatus ?? null) &&
+      (item.task.interactionStatus ?? null) === (candidate.task.interactionStatus ?? null) &&
+      discoveryTimestamp(item.task.updatedAt) === discoveryTimestamp(candidate.task.updatedAt) &&
+      (turn?.id ?? null) === (candidateTurn?.id ?? null) &&
+      (turn?.latestId ?? null) === (candidateTurn?.latestId ?? null) &&
+      (turn?.phase ?? null) === (candidateTurn?.phase ?? null)
+    )
+  })
+}

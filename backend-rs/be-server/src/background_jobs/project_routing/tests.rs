@@ -291,6 +291,7 @@ async fn resolve_sends_the_device_candidate_statement_to_mysql() {
         error.downcast_ref::<DeferredChoice>().unwrap().devices,
         vec![273190]
     );
+    issue.metadata.0["runner_binding_conflict"] = json!(true);
     let (route, ids) = resolve(
         state.resource_lookup(),
         &deferred,
@@ -340,6 +341,12 @@ async fn resolve_sends_the_device_candidate_statement_to_mysql() {
         database.queries()
     );
 
+    assert!(
+        database
+            .queries()
+            .iter()
+            .all(|q| !q.contains("loop_item_executions"))
+    );
     issue.metadata.0["runner_binding"] = json!({"environment_id":"273190"});
     let error = resolve(
         state.resource_lookup(),

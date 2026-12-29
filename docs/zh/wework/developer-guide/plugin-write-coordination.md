@@ -80,7 +80,7 @@ Executor 对同一次前台操作最多发出三次 HTTP 请求，争用重试�
 
 登录触发的登记有独立调度容量。会话或 Socket 恢复可用时立即唤醒前台调度，发现失败的目标仍按其原定时间重试。普通巡检最多同时执行四个插件的登记，运行时准备在取得登记名额前进行。同一插件中新加入的连接器也可独立准备，实际写入仍串行。临时发现失败保留该目标的前台登记预约。账号切换后，旧任务的结果不写入新会话的预约或退避状态。巡检沿用现有退避并重新读取状态。Socket 请求沿用原有协议。
 
-排查 Native 授权的争用、503 或慢请求时，用 `api.log` 的请求 ID 在 Rust `info.log` 中找 `Native plugin authorization finished`。预期争用记录为 `outcome=lock_busy_before_write`，在启用业务响应后仍可单独统计。按 `operation`、`failure_stage` 和 `outcome` 核对前置 MySQL 查询、Redis 取锁、授权事务、事务内 Redis 所有权校验、解锁及通知的耗时。标为 `mixed` 的阶段包含 MySQL 和 Redis 调用，事务内所有权校验的耗时是事务耗时的子集。依赖故障用 `failure_dependency` 标记，可用 `mysql_error_kind` 和数字 `mysql_errno` 区分已识别的 MySQL 错误。租约升级失败同时记录 `redis_error_kind`；已识别的脚本非确定性写入限制记录为 `redis_error_reason=write_after_nondeterministic`，不输出可能包含 token 或凭证参数的原始 Redis 错误。
+排查 Native 授权的争用、503 或慢请求时，用 `api.log` 的请求 ID 查找 `Native plugin authorization finished`。503 计时事件写入 Rust `warn.log`，其余仍写入 `info.log`。写任务未能启动或异常退出时，按时间在 `warn.log` 中查找 `Native plugin authorization task failed`，用 `failure_stage` 区分新旧写入路径。预期争用记录为 `outcome=lock_busy_before_write`，在启用业务响应后仍可单独统计。按 `operation`、`failure_stage` 和 `outcome` 核对前置 MySQL 查询、Redis 取锁、授权事务、事务内 Redis 所有权校验、解锁及通知的耗时。标为 `mixed` 的阶段包含 MySQL 和 Redis 调用，事务内所有权校验的耗时是事务耗时的子集。依赖故障用 `failure_dependency` 标记，可用 `mysql_error_kind` 和数字 `mysql_errno` 区分已识别的 MySQL 错误。租约升级失败同时记录 `redis_error_kind`；已识别的脚本非确定性写入限制记录为 `redis_error_reason=write_after_nondeterministic`，不输出可能包含 token 或凭证参数的原始 Redis 错误。
 
 ## 部署与已有开发库
 

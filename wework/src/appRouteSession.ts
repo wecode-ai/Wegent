@@ -14,6 +14,8 @@ import {
 } from '@/features/notifications/routeNotificationEvents'
 import { retainRuntimeTaskSystemSleep } from '@/features/workbench/runtimeTaskSystemSleep'
 import type { createWorkspaceTabsSession } from '@/features/workspace-tabs/workspaceTabsSession'
+import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
+import { workspaceTabForId } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import type { WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { retainWorkbenchServiceConnections } from '@/features/workbench/workbenchServiceConnections'
@@ -29,6 +31,7 @@ import { track } from '@/telemetry/client'
 type AppRouteConnections = Pick<WorkbenchServices, 'socketClient' | 'projectChatClient'>
 
 interface MountedTabsSnapshot {
+  lastWorkspaceId?: string
   ids: Set<string>
   nativeWorkbenchKinds: Map<string, 'task' | 'board'>
 }
@@ -41,14 +44,22 @@ function projectMountedTabs(previous: MountedTabsSnapshot, tabs: WorkspaceTab[],
   )
   for (const tab of tabs)
     if (tab.kind === 'task' || tab.kind === 'board') nativeWorkbenchKinds.set(tab.id, tab.kind)
+  // The inbox can also be opened from the tab menu, with no return route.
+  const current = workspaceTabForId(tabs, activeId)
+  const lastWorkspaceId = current?.contentRoute.startsWith(INTERACTIONS_PATH)
+    ? previous.lastWorkspaceId && ids.has(previous.lastWorkspaceId)
+      ? previous.lastWorkspaceId
+      : undefined
+    : current?.id
   if (
+    lastWorkspaceId === previous.lastWorkspaceId &&
     ids.size === previous.ids.size &&
     [...ids].every(id => previous.ids.has(id)) &&
     nativeWorkbenchKinds.size === previous.nativeWorkbenchKinds.size &&
     [...nativeWorkbenchKinds].every(([id, kind]) => previous.nativeWorkbenchKinds.get(id) === kind)
   )
     return previous
-  return { ids, nativeWorkbenchKinds }
+  return { ids, nativeWorkbenchKinds, lastWorkspaceId }
 }
 /** The window/account route owner retains mounted surfaces and their runtime services. */
 export function createAppRouteSession({

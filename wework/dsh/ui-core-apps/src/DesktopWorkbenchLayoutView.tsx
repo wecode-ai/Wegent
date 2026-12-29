@@ -287,6 +287,9 @@ export function DesktopWorkbenchLayoutView({
     <div className="relative flex h-full overflow-hidden bg-transparent text-text-primary">
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {!routeWorkItemsOpen && <WorkbenchBackground />}
+        {!routeActive && !routeWorkItemsOpen && !effectiveSidebarCollapsed && !focused && (
+          <div aria-hidden="true" className="shrink-0" style={{ width: sidebarWidth }} />
+        )}
         {showSidebar && renderDesktopSidebar({ collapsed: effectiveSidebarCollapsed })}
         {showSidebar && effectiveSidebarCollapsed && (
           <>
@@ -517,7 +520,7 @@ export function DesktopWorkbenchLayoutView({
                 assistantSurface={
                   standInRetention.visited
                     ? {
-                        active: standInActive,
+                        active: standInOpen,
                         render: rightWorkspaceAction => (
                           <div
                             ref={standInSurface}

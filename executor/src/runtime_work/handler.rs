@@ -176,6 +176,7 @@ mod history_inventory;
 mod history_maintenance;
 mod hooks;
 pub(super) mod lifecycle;
+mod manager_event;
 mod mcp_app_source;
 mod mcp_approval_context;
 mod mcp_apps;
@@ -725,6 +726,7 @@ pub struct RuntimeWorkRpcHandler {
     connection_event_recovery_deferred: Arc<AtomicBool>,
     ci_turn_released: broadcast::Sender<String>,
     connection_subscribers: Arc<Mutex<stand_in_ingress::ConnectionSubscribers>>,
+    timer_schedule_changed: Arc<tokio::sync::Notify>,
     connection_observation_wakeup: Arc<tokio::sync::Notify>,
 }
 
@@ -1428,6 +1430,7 @@ impl RuntimeWorkRpcHandler {
             connection_event_recovery_deferred: Arc::new(AtomicBool::new(false)),
             ci_turn_released: broadcast::channel(64).0,
             connection_subscribers: Arc::new(Mutex::new(Default::default())),
+            timer_schedule_changed: Arc::new(tokio::sync::Notify::new()),
             connection_observation_wakeup: Arc::new(tokio::sync::Notify::new()),
         };
         let queued = handler

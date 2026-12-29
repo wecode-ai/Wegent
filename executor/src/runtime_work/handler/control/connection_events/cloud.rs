@@ -364,7 +364,7 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(delivery_error)?
             .to_owned();
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
-        let _guard = gate.lock().await;
+        let mut guard = Some(gate.lock_owned().await);
         let found = self.cloud_subscription_record(cloud_id)?;
         if let Some((id, record)) = &found {
             if record["device_id"] == self.device_id
@@ -425,7 +425,7 @@ impl RuntimeWorkRpcHandler {
         if !signal["deliveryId"].is_null()
             && matches!(record["status"].as_str(), Some("pending" | "resuming_goal"))
         {
-            self.collect_or_cancel_subscription(&id, record, None)
+            self.collect_or_cancel_subscription(&id, record, None, &mut guard)
                 .await?;
         }
         let record = event_store::read(

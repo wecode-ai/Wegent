@@ -104,6 +104,24 @@ impl std::fmt::Display for McpError {
     }
 }
 
+/// Preserve the failure phase and typed timeout signal without exposing the
+/// endpoint or arbitrary method names to logs and credential classification.
+pub(super) fn send_error(method: &str, error: brz_http::Error) -> McpError {
+    let phase = match method {
+        "initialize" | "notifications/initialized" | "tools/list" | "tools/call" | "sse/open" => {
+            method
+        }
+        _ => "JSON-RPC",
+    };
+    let reason = match (error.is_timeout(), error.is_connect()) {
+        (true, true) => "connection timed out",
+        (true, false) => "request timed out",
+        (false, true) => "ConnectError",
+        (false, false) => return McpError::Transport(format!("{phase}: {}", error.without_url())),
+    };
+    McpError::Transport(format!("{phase}: {reason}"))
+}
+
 /// Classify a non-success status: an authorization answer means the stored
 /// credential was rejected, every other status is a transport failure.
 pub(super) fn status_error(status: u16) -> McpError {
@@ -227,7 +245,7 @@ impl StreamableSession {
             initialize_request
                 .send()
                 .await
-                .map_err(|error| McpError::Transport(error.to_string()))?,
+                .map_err(|error| send_error("initialize", error))?,
             Some(&json!(0)),
         )
         .await?;
@@ -261,7 +279,7 @@ impl StreamableSession {
         let notification_response = notification_request
             .send()
             .await
-            .map_err(|error| McpError::Transport(error.to_string()))?;
+            .map_err(|error| send_error("notifications/initialized", error))?;
         super::admission::observe(&notification_response);
         let notification_status = notification_response.status();
         // A 202 with an empty body completes the notification; the body is
@@ -300,7 +318,7 @@ impl StreamableSession {
             request
                 .send()
                 .await
-                .map_err(|error| McpError::Transport(error.to_string()))?,
+                .map_err(|error| send_error(method, error))?,
             Some(&json!(id)),
         )
         .await?;

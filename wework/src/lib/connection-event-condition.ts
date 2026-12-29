@@ -45,6 +45,7 @@ export function connectionEventCondition(match: unknown, t: Translate): string {
     completed: t('workbench.event_condition_completed', '已完成'),
     cancelled: t('workbench.event_condition_cancelled', '已取消'),
     'tracked.status': t('workbench.event_condition_change', '资源状态变化'),
+    'tracked.checks': t('workbench.event_condition_check_change', 'CI 检查状态变化'),
     'tracked.workflow_run': t('workbench.event_condition_workflow', '工作流状态变化'),
     'tracked.workflow_run_pr_conflict': t('workbench.event_condition_conflicts', '合并冲突'),
     'tracked.review_feedback': t('workbench.event_condition_review_feedback', '审查意见更新'),
@@ -85,6 +86,9 @@ export function connectionEventCondition(match: unknown, t: Translate): string {
     : []
   const any = alternatives
     .map(branch => {
+      const size = Object.keys(branch).length
+      const summary = gitWaitSummary(branch, size, t)
+      if (summary) return summary
       const excluded =
         branch.$not && typeof branch.$not === 'object'
           ? describe(branch.$not as Record<string, unknown>)
@@ -95,7 +99,7 @@ export function connectionEventCondition(match: unknown, t: Translate): string {
       ]
         .filter(Boolean)
         .join(t('workbench.event_condition_and', ' 且 '))
-      return Object.keys(branch).length > 1 ? `(${text})` : text
+      return size > 1 ? `(${text})` : text
     })
     .filter(Boolean)
     .join(t('workbench.event_condition_or', ' 或 '))
@@ -104,4 +108,47 @@ export function connectionEventCondition(match: unknown, t: Translate): string {
     [any && `(${any})`, common].filter(Boolean).join(t('workbench.event_condition_and', ' 且 ')) ||
     t('workbench.event_condition_any', '来源中的任意新事件')
   )
+}
+
+// Only summarize exact preset branches so additional custom predicates stay visible.
+function gitWaitSummary(
+  branch: Record<string, unknown>,
+  size: number,
+  t: Translate
+): string | undefined {
+  const event = branch['/external/eventType']
+  if (
+    event === 'tracked.checks' &&
+    size === 3 &&
+    branch['/external/payload/status'] === 'completed'
+  ) {
+    switch (branch['/external/payload/conclusion']) {
+      case 'failure':
+        return t('workbench.event_condition_check_failed', 'CI 检查失败')
+      case 'timed_out':
+        return t('workbench.event_condition_check_timed_out', 'CI 检查超时')
+      case 'action_required':
+        return t('workbench.event_condition_check_action_required', 'CI 检查需要人工操作')
+      case 'startup_failure':
+        return t('workbench.event_condition_check_startup_failure', 'CI 检查启动失败')
+    }
+  }
+  const excluded = branch.$not
+  const identity = '/external/payload/ciFailureIdentity'
+  if (
+    event === 'tracked.status' &&
+    size === 2 &&
+    excluded &&
+    typeof excluded === 'object' &&
+    identity in excluded &&
+    Object.keys(excluded).length === 1 &&
+    typeof excluded[identity] === 'string' &&
+    /^[a-f0-9]{64}$/i.test(excluded[identity])
+  ) {
+    return t(
+      'workbench.event_condition_ignore_handled_failure',
+      'CI 状态变化（忽略已处理的 CI 失败）'
+    )
+  }
+  return undefined
 }
