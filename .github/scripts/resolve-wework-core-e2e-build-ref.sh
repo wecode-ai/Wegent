@@ -30,6 +30,7 @@ git -c "safe.directory=$PWD" ls-files -s -- \
   packages/chat-core \
   packages/collaboration \
   packages/process-explorer \
+  packages/wework-worker \
   examples/project-integrations/weibo-editor \
   examples/project-workbench/customer-service \
   examples/project-workbench/weibo-hot-editor \
@@ -41,7 +42,8 @@ git -c "safe.directory=$PWD" ls-files -s -- \
   pnpm-lock.yaml \
   pnpm-workspace.yaml \
   wework-mobile/package.json \
-  wework-mobile/src \
+  wework-mobile/src/domain \
+  wework-mobile/src/services \
   ':(exclude,glob)wework-mobile/src/**/*.test.*' \
   ':(exclude,glob)wework-mobile/src/**/*.spec.*' \
   ':(exclude,glob)wework-mobile/src/**/__tests__/**' \

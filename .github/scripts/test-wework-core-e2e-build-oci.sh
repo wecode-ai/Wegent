@@ -130,7 +130,10 @@ resolve_reference() {
 
 reference_before="$(resolve_reference)"
 printf 'changed scenario\n' >"$repo/wework/e2e/scenario.mjs"
-(cd "$repo" && git add wework/e2e/scenario.mjs)
+mkdir -p "$repo/wework-mobile/src/"{testing,domain}
+printf 'test fixture\n' >"$repo/wework-mobile/src/testing/worktreeFixtures.ts"
+printf 'test case\n' >"$repo/wework-mobile/src/domain/chatReducer.test.ts"
+(cd "$repo" && git add wework/e2e/scenario.mjs wework-mobile)
 reference_after_e2e="$(resolve_reference)"
 test "$reference_before" = "$reference_after_e2e"
 
@@ -165,6 +168,7 @@ source_inputs=(
   wework-mobile/src/services/projectWorkPreferences.ts
   wework/e2e/desktop/modules/mobile-local-payload-builders.mjs
   packages/process-explorer/src/contract.ts
+  packages/wework-worker/index.js
   patches/@xterm__xterm@6.0.0.patch
   shared/assets/codex-models/kimi.json
   shared/data/collaboration-templates.json

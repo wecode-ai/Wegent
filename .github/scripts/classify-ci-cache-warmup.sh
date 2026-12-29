@@ -9,6 +9,7 @@ declare -A changed=(
   [node]=false
   [python]=false
   [wework_target]=false
+  [wework_client]=false
 )
 
 mark_all() {
@@ -115,8 +116,11 @@ classify_path() {
       wework-mobile/src/__tests__/* | wework-mobile/src/*/__tests__/*)
       ;;
     wework/e2e/desktop/modules/mobile-local-payload-builders.mjs | \
-      wework-mobile/package.json | wework-mobile/src/* | \
-      docs/en/wework/* | docs/zh/wework/* | \
+      wework-mobile/package.json | wework-mobile/src/domain/* | wework-mobile/src/services/*)
+      # Only Linux and Windows ship the mobile client bundle.
+      changed[wework_client]=true
+      ;;
+    docs/en/wework/* | docs/zh/wework/* | \
       shared/data/builtin-connector-apps.json | shared/data/collaboration-team.sql)
       changed[wework_target]=true
       ;;
@@ -169,6 +173,6 @@ else
 fi
 
 output_file="${GITHUB_OUTPUT:-/dev/stdout}"
-for key in docker executor_rust backend_rs_rust node python wework_target; do
+for key in docker executor_rust backend_rs_rust node python wework_target wework_client; do
   printf '%s=%s\n' "$key" "${changed[$key]}" >> "$output_file"
 done

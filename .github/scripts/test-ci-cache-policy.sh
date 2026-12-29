@@ -65,6 +65,7 @@ backend_rs_rust=false
 node=false
 python=false
 wework_target=false
+wework_client=false
 EOF
 )
 warmup_all_true="${warmup_all_false//false/true}"
@@ -98,8 +99,6 @@ assert_warmup_case "Wework source" \
 for build_input in wework/electron/src/main.ts wework/vite.config.ts \
   docs/en/wework/guide.md docs/zh/wework/guide.md \
   shared/data/builtin-connector-apps.json shared/data/collaboration-team.sql \
-  wework-mobile/src/domain/chatReducer.ts wework-mobile/src/services/projectWorkPreferences.ts \
-  wework/e2e/desktop/modules/mobile-local-payload-builders.mjs \
   wework/public/icon.svg wework/resources/plugins/skills/SKILL.md \
   wework/harness-runtime/core.ts .github/scripts/wework-windows-e2e-build-key.mjs \
   .github/scripts/wework-core-e2e-transport.mjs \
@@ -109,8 +108,17 @@ for build_input in wework/electron/src/main.ts wework/vite.config.ts \
 done
 assert_warmup_case "Desktop E2E selection does not rebuild packages" \
   "$warmup_all_false" "wework/e2e/desktop/checkpoints.mjs"
-assert_warmup_case "Mobile tests do not rebuild desktop packages" \
-  "$warmup_all_false" "wework-mobile/src/components/ChatComposer.test.tsx"
+client_only="${warmup_all_false/wework_client=false/wework_client=true}"
+for mobile_input in wework-mobile/src/domain/chatReducer.ts wework-mobile/src/services/projectWorkPreferences.ts \
+  wework/e2e/desktop/modules/mobile-local-payload-builders.mjs; do
+  assert_warmup_case "Desktop client only: $mobile_input" "$client_only" "$mobile_input"
+done
+assert_warmup_case "Mobile and desktop changes retain all consumers" \
+  "${client_only/wework_target=false/wework_target=true}" \
+  wework-mobile/src/domain/chatReducer.ts wework/src/main.ts
+assert_warmup_case "Mobile tests do not rebuild desktop packages" "$warmup_all_false" \
+  wework-mobile/src/components/ChatComposer.test.tsx wework-mobile/src/domain/chatReducer.test.ts \
+  wework-mobile/src/hooks/mobileRuntimeTestFixtures.ts wework-mobile/src/testing/worktreeFixtures.ts
 assert_warmup_case "Wework runtime artifact downloader" \
   "${warmup_all_false/wework_target=false/wework_target=true}" \
   ".github/scripts/download-actions-artifact.sh"
