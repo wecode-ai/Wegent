@@ -4,7 +4,7 @@ import { Button } from '@wegent/collaboration/markdown/Button'
 import { DshSurfaceLoading } from '@/features/dsh-runtime/DshSurfaceLoading'
 import { useTranslation } from '@/hooks/useTranslation'
 
-type RenderStatus<P> = (props: P, feedback: ReactElement) => ReactElement | null
+type RenderStatus<P> = (props: P, feedback: ReactElement, failed: boolean) => ReactElement | null
 
 export function workspaceView<P extends object>(
   resource: ReturnType<typeof createAsyncResource<ComponentType<P>>>,
@@ -33,7 +33,7 @@ export function workspaceView<P extends object>(
       ) : (
         <DshSurfaceLoading testId={`workspace-view-loading-${resource.key}`} />
       )
-    return renderStatus ? renderStatus(props, feedback) : feedback
+    return renderStatus ? renderStatus(props, feedback, status === 'error') : feedback
   }
 }
 

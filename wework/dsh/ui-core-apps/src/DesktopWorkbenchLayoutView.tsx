@@ -19,12 +19,12 @@ import { TransientNotice } from '@/components/common/TransientNotice'
 import { DesktopWorkbenchMain } from '@/components/layout/DesktopWorkbenchMain'
 import { WorkbenchSearchDialog } from '@/components/layout/WorkbenchSearchDialog'
 import { ConnectionsSettingsPage } from '@/components/settings/ConnectionsSettingsPage'
-import { CloudTodoWorkspace } from '@/features/todo/CloudTodoWorkspace'
-import { TaskBoardView } from '@/features/todo/TaskBoardView'
 import { DesktopWindowControls } from '@/components/layout/DesktopWindowControls'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import {
+  CloudTodoWorkspace,
   PersonalStandInWorkspace,
+  TaskBoardView,
   WeworkCollaborationPlatform,
 } from '@/features/workspace-tabs/WorkspaceViews'
 import { LOCAL_USER } from '@/api/local/localSession'
