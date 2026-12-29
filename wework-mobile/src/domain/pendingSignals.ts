@@ -1,14 +1,16 @@
 import type { RuntimeTaskAddress, RequestUserInputResponse } from '@/types/runtime'
+import type { RuntimeTaskLifecycleProjection } from './runtimeTaskLifecycle'
 import { requestUserInputResponseKey } from '../../../packages/chat-core/src/runtime-user-input'
 
-export type PendingEvent = 'running' | 'terminal' | 'changed' | 'question' | 'answered'
+export type PendingEvent = 'terminal' | 'changed' | 'question' | 'answered'
 type Listener = (address: RuntimeTaskAddress, event: PendingEvent, acceptedId?: string) => void
 
 // One runtime session owns both the conversation card and the pending surface.
-export function createPendingSignals() {
+export function createPendingSignals(lifecycle: RuntimeTaskLifecycleProjection) {
   const active = new Set<string>()
   const listeners = new Set<Listener>()
   return {
+    subscribeRunning: lifecycle.subscribeRunning,
     subscribe(listener: Listener) {
       listeners.add(listener)
       return () => {

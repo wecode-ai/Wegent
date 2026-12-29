@@ -144,7 +144,7 @@ export function useMobileRuntime(
     [backendIdentity, target.permissionDeviceId, target.isPhoneLocal]
   )
   const permissionPreference = useRuntimePermissionPreference(permissionScope)
-  const pendingSignals = useMemo(createPendingSignals, [cache])
+  const pendingSignals = useMemo(() => createPendingSignals(lifecycle), [cache, lifecycle])
   const { tasks, items, issueTasks } = useMemo(() => indexConversations(work), [work])
   const conversations = useMemo(
     () => projectConversationStatus(items, taskRunningByKey),

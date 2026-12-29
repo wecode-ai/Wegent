@@ -75,7 +75,6 @@ export function useRuntimeLifecycleEvents({
         }
         if (pendingSignals) {
           if (terminal) pendingSignals.changed(address, 'terminal')
-          else if (running) pendingSignals.changed(address, 'running')
           else if (event.name === 'runtime.work.changed') pendingSignals.changed(address)
           else if (
             event.name === 'response.block.created' ||

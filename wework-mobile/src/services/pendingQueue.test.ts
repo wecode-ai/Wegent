@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createPendingSignals } from '@/domain/pendingSignals'
 import type { PendingEntry } from '@/domain/pendingWork'
+import { RuntimeTaskLifecycleProjection, runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
 import type { Collaboration } from './collaboration'
 import { createPendingQueue, type PendingQueue, type PendingRuntime } from './pendingQueue'
 import { readPendingConversation, readPendingRuntime, answerPendingRuntime } from './pendingRuntime'
@@ -76,12 +77,13 @@ let user = 0
 function setup(backendScope = 'user-' + ++user, ids = ['mac']) {
   let revoke!: (ids: string[]) => void
   const receipt = vi.fn()
+  const lifecycle = new RuntimeTaskLifecycleProjection()
   const runtime = {
     api: {},
     devices: ids.map(device_id => ({ device_id, status: 'online' })),
     cloudConnected: true,
     captureReceipt: () => receipt,
-    pendingSignals: createPendingSignals(),
+    pendingSignals: createPendingSignals(lifecycle),
     subscribeRevocations: (listener: typeof revoke) => {
       revoke = listener
       return () => {}
@@ -96,7 +98,8 @@ function setup(backendScope = 'user-' + ++user, ids = ['mac']) {
     return () => {}
   }
   const detail = vi.fn()
-  const pendingWork = vi.fn(() => async () => ({ items: [], nextCursor: null }))
+  const assignments: unknown[] = []
+  const pendingWork = vi.fn(() => async () => ({ items: assignments, nextCursor: null }))
   const list = vi.fn()
   const assignPending = vi.fn()
   const thread = vi.fn()
@@ -116,6 +119,8 @@ function setup(backendScope = 'user-' + ++user, ids = ['mac']) {
   return {
     queue,
     runtime,
+    lifecycle,
+    assignments,
     receipt,
     report,
     inbox,
@@ -319,19 +324,74 @@ it('does not report a shared reply as handled until the project confirms resolut
   expect(queue.getSnapshot().history[0]?.answeredAt).toBe(Date.parse('2026-01-02T00:00:00Z'))
 })
 
+const issue = {
+  id: 'issue',
+  cloud_project_id: 'project',
+  status: 'open',
+  assignee_user_id: 7,
+  title: 'Review changes',
+  project_name: 'Mobile',
+  updated_at: '2026-12-29T10:00:00Z',
+}
+
+it('restores an assignment when transcripts confirm the last task stopped without a terminal event', async () => {
+  vi.mocked(readPendingRuntime).mockResolvedValue([])
+  const { queue, runtime, lifecycle, assignments, pendingWork } = setup()
+  assignments.push(issue)
+  await until(queue)
+  expect(queue.getSnapshot().pending).toMatchObject([
+    { title: issue.project_name, issue: { issueId: issue.id } },
+  ])
+  const other = { ...address, taskId: 'two' }
+  const issueTasks = new Map(
+    [address, other].map(task => [
+      runtimeTaskKey(task),
+      {
+        taskId: task.taskId,
+        runtime: 'codex',
+        title: 'Issue',
+        workspacePath: '/work',
+        running: true,
+        runtimeHandle: { origin: { cloudProjectId: issue.cloud_project_id, loopItemId: issue.id } },
+      },
+    ])
+  )
+  const sync = (active = true) =>
+    queue.configure(
+      { ...runtime, issueTasks, taskRunningByKey: lifecycle.snapshot() },
+      active,
+      false
+    )
+  sync()
+  expect(queue.getSnapshot().pending).toEqual([])
+  lifecycle.transcriptReceived(lifecycle.transcriptRequested(address), false)
+  sync()
+  expect(queue.getSnapshot().pending).toEqual([])
+  const stale = lifecycle.transcriptRequested(other)
+  lifecycle.executorStarted(other)
+  lifecycle.transcriptReceived(stale, false)
+  sync()
+  expect(queue.getSnapshot().pending).toEqual([])
+  lifecycle.transcriptReceived(lifecycle.transcriptRequested(other), false)
+  sync()
+  const restored = queue.getSnapshot().pending
+  expect(restored).toMatchObject([{ title: issue.project_name, issue: { issueId: issue.id } }])
+  sync(false)
+  const send = lifecycle.sendRequested(address)
+  sync(false)
+  lifecycle.sendRejected(send)
+  sync()
+  expect(queue.getSnapshot().pending).toBe(restored)
+  expect(pendingWork).toHaveBeenCalledOnce()
+  expect(readPendingRuntime).toHaveBeenCalledOnce()
+  expect(readPendingConversation).not.toHaveBeenCalled()
+})
+
 it('coalesces live notifications for one issue without reloading work pages or unaffected devices', async () => {
   vi.useFakeTimers()
   const { queue, notify, detail, pendingWork } = setup()
   await until(queue)
-  detail.mockResolvedValue({
-    id: 'issue',
-    cloud_project_id: 'project',
-    status: 'open',
-    assignee_user_id: 7,
-    title: 'Review changes',
-    project_name: 'Mobile',
-    updated_at: '2026-12-29T10:00:00Z',
-  })
+  detail.mockResolvedValue(issue)
   const event = { projectId: 'project', itemId: 'issue', reason: 'runtime_status', version: 1 }
   notify('backend', event)
   notify('backend', { ...event, version: 2 })

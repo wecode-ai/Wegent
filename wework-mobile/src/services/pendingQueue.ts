@@ -85,6 +85,7 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
   const activity = pendingIssueActivity()
   let history = new Map<string, PendingEntry>()
   const projectItems = new Set<string>()
+  const changedActivity = new Set<string>()
   const notifications = new Map<string, PendingIssue>()
   let notifyTimer: ReturnType<typeof setTimeout> | undefined
   let partialTimer: ReturnType<typeof setTimeout> | undefined
@@ -95,7 +96,6 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
   let stopProjects: (() => void) | undefined
   let subscriptionError: unknown
   let initialized = false
-  let activityChanged = false
   let reading = false
   let visible = false
   const dirty = new Set<string>()
@@ -113,6 +113,7 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
     const runtime = [...runtimeBatches.values()].flatMap(b => b.rows)
     const projects = [...projectBatches.values()].flatMap(b => b.rows)
     projectItems.clear()
+    changedActivity.clear()
     for (const row of projects)
       if (row.issue && row.projectItem && !row.hasPendingIssueInput)
         projectItems.add(projectIssueKey(row.issue))
@@ -428,9 +429,8 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
     }
     if (sending?.device && !allowed(sending.device)) sending.controller.abort()
     if (active || opened) {
-      if (activity.sync(runtime.issueTasks, runtime.taskRunningByKey) || activityChanged)
+      if (activity.sync(runtime.issueTasks, runtime.taskRunningByKey) || changedActivity.size)
         changed = true
-      activityChanged = false
     }
     if (changed) project()
     if (!initialized) {
@@ -469,18 +469,17 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
     ).then(() => {
       if (!signal.aborted) project()
     })
+    // Apply accepted changes by key, then publish once when configure receives the snapshot.
+    const stopRunning = runtime.pendingSignals.subscribeRunning((key, running) => {
+      const affected = activity.update(key, running)
+      if (!affected || !projectItems.has(affected)) return
+      // Each transition flips visibility. Pairs cancel before the next render (e.g. rejected sends).
+      if (!changedActivity.delete(affected)) changedActivity.add(affected)
+    })
     const off = runtime.pendingSignals.subscribe((address, event, id) => {
       const device = address.deviceId
       if (!devices.has(device) || revoked.has(device)) return
       const key = runtimeTaskKey(address)
-      if (event === 'running' || event === 'terminal') {
-        const affected = activity.update(key, event === 'running')
-        if (affected && projectItems.has(affected)) {
-          if (visible) project()
-          else activityChanged = true
-        }
-        if (event === 'running') return
-      }
       const item = conversations.get(key)
       if (item) changedTasks.set(key, item)
       else if (event === 'question') dirty.add(device)
@@ -506,6 +505,7 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
       lifetime.abort()
       sending?.controller.abort()
       stopProjects?.()
+      stopRunning()
       off()
       stop()
       clearTimeout(alarm)
