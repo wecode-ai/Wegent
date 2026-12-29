@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { DialogLaunch } from '@wegent/collaboration/controls/DialogSurface'
 import { Search, SquarePen } from 'lucide-react'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from '@/components/layout/paneHeaderStyles'
@@ -49,12 +50,14 @@ export function WorkspaceRailActions({ services }: { services: WorkbenchServices
         </Button>
       </WorkbenchPaneHeaderActionsPortal>
       {client && (
-        <WorkspaceSearchDialog
-          open
-          onClose={() => setSearchOpen(false)}
-          onSearchRuntimeWork={client.runtime.searchRuntimeWork}
-          onOpenRuntimeTask={address => openTask().openRuntimeTask(address)}
-        />
+        <DialogLaunch>
+          <WorkspaceSearchDialog
+            open
+            onClose={() => setSearchOpen(false)}
+            onSearchRuntimeWork={client.runtime.searchRuntimeWork}
+            onOpenRuntimeTask={address => openTask().openRuntimeTask(address)}
+          />
+        </DialogLaunch>
       )}
     </>
   )

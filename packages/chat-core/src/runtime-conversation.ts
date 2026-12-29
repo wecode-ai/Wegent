@@ -102,15 +102,28 @@ export type RuntimeAssistantDisplayItem =
       type: "block";
     };
 
-type NativePosition = Pick<RuntimeConversationTurn, "sessionOffset" | "position">
+type NativePosition = Pick<
+  RuntimeConversationTurn,
+  'sessionOffset' | 'position' | 'runtimeMessageIndex'
+>
+
+// Cached and frozen pages share task-wide indexes. A partial frozen page
+// cannot relabel the earlier cached rows when native positions restart.
+export function nativePositionSession(entry: NativePosition, unindexedSession = 0): number {
+  return entry.sessionOffset ?? (entry.runtimeMessageIndex === undefined ? unindexedSession : -1)
+}
+
+export function nativePositionValue(entry: NativePosition): number | undefined {
+  return entry.runtimeMessageIndex ?? entry.position
+}
 
 export function compareNativePositions(
   left: NativePosition,
   right: NativePosition,
 ): number {
   return (
-    (left.sessionOffset ?? 0) - (right.sessionOffset ?? 0) ||
-    (left.position ?? Infinity) - (right.position ?? Infinity) ||
+    nativePositionSession(left) - nativePositionSession(right) ||
+    (nativePositionValue(left) ?? Infinity) - (nativePositionValue(right) ?? Infinity) ||
     0
   );
 }

@@ -391,6 +391,13 @@ test('refreshes an offline relay on demand and reuses the recovered route', asyn
       accepted: true,
     })
   }
+  await expect(
+    runtimeWorkApi!.sendRuntimeMessage({
+      address,
+      message: 'Transfer',
+      handoffTarget: { runtime: 'codex' },
+    })
+  ).resolves.toMatchObject({ accepted: false, code: 'handoff_not_allowed' })
 
   expect(devices).toHaveBeenCalledTimes(2)
   expect(

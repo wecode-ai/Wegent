@@ -15,14 +15,16 @@ def compare_plans(db, issue_ids: list[str]) -> dict:
     narrow = "id, resource_type, loop_item_id, description, created_by_user_id, metadata, created_at, updated_at"
 
     def plan(columns):
-        query = text(f"""
+        query = text(
+            f"""
             EXPLAIN FORMAT=JSON SELECT {columns} FROM loop_items
             WHERE loop_item_id IN :ids AND {UNSET}
               AND CASE JSON_EXTRACT(metadata, '$."event_type"') WHEN 'null' THEN NULL
                   ELSE JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."event_type"')) END = 'assignment'
               AND resource_type IN ('comment')
             ORDER BY created_at, id
-        """).bindparams(bindparam("ids", expanding=True))
+        """
+        ).bindparams(bindparam("ids", expanding=True))
         return json.loads(db.execute(query, {"ids": issue_ids}).scalar_one())
 
     current = plan(narrow)
@@ -53,11 +55,13 @@ def main() -> None:
             dict(id=project_id),
         ).first()
         candidates = db.execute(
-            text(f"""
+            text(
+                f"""
             SELECT id, metadata FROM loop_items
             WHERE resource_type='task' AND cloud_project_id=:id AND assignee_user_id=:user AND {UNSET}
             ORDER BY created_at, id LIMIT 100
-        """),
+        """
+            ),
             dict(id=project_id, user=int(user_id_arg)),
         ).all()
 

@@ -381,13 +381,10 @@ export function createWorkbenchSession(
       canNavigate()
     )
   }
-  /** Committed child readers hold the same native owner as the Provider state observer. */
-  function acquire(next: WorkbenchSessionInput) {
+  function activateInput(next: WorkbenchSessionInput) {
     const previous = input
     input = next
     claimAccount()
-    observers += 1
-    observerVersion += 1
     if (!stopTabs && tabs) stopTabs = tabs.subscribeSession(reconcile)
     if (
       previous &&
@@ -404,6 +401,12 @@ export function createWorkbenchSession(
     if (running) source.observe(options)
     diagnostics.update(isHeld() ? next.debugSnapshot : null)
     updateNotificationSource()
+  }
+  /** Provider and child readers share one activation but hold independent leases. */
+  function acquire(next: WorkbenchSessionInput) {
+    observers += 1
+    observerVersion += 1
+    if (observers === 1 || input !== next || !running) activateInput(next)
     let released = false
     return () => {
       if (released) return

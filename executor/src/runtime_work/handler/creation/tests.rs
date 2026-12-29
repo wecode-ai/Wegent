@@ -148,9 +148,11 @@ fn creation_compiles_independent_supervisor_on_claude_code() {
             .unwrap();
         let mut input = intent();
         input["runtime"] = json!("claude_code");
+        input["workspacePath"] = json!(root.path());
         input["runtimePermissionMode"] = json!("plan");
         input["initialSupervisor"] = json!({
-            "mode":"suggest",
+            "mode":"v2_suggest",
+            "triggerMode":"manual",
             "intervalSeconds":30,
             "modelSelection":{"modelName":model,"modelType":"runtime"},
             "modelConfig":{"api_key":"untrusted","base_url":"https://untrusted.invalid"}
@@ -175,6 +177,21 @@ fn creation_compiles_independent_supervisor_on_claude_code() {
             .creation_profile_catalog()
             .iter()
             .all(|profile| profile["runtime"] != "text"));
+        handler.turn_scheduler.lock().unwrap().settings = RuntimeSettings::uniform(0);
+        let created = handler
+            .dispatch_method("runtime.tasks.create", output)
+            .await
+            .unwrap();
+        assert_eq!(created["status"], "queued");
+        let review = handler
+            .store
+            .get_task("new-task")
+            .unwrap()
+            .supervisor
+            .unwrap();
+        assert_eq!(review.mode, "suggest");
+        assert_eq!(review.trigger_mode, "manual");
+        assert!(handler.scan_due_supervised_task_ids(now_ms()).is_empty());
     });
 }
 
@@ -264,6 +281,105 @@ fn creation_preserves_backend_proxy_policy_for_primary_and_supervisor() {
                 "low"
             );
         });
+}
+
+#[test]
+fn supervisor_tracks_commits_from_the_prepared_workspace() {
+    use crate::runtime_work::{
+        handler::tests::{
+            initialize_test_repository, isolated_runtime_work_handler_for_device, run_test_git,
+        },
+        supervisor_review::{
+            diff_collector::collect_bounded_diff, ReviewTargets, FAST_DIFF_BUDGET_BYTES,
+        },
+    };
+    crate::test_env::run_with_executor_home(async {
+        let home = tempfile::tempdir().unwrap();
+        let repo = home.path().join("source");
+        initialize_test_repository(&repo);
+        run_test_git(&repo, &["branch", "review-start"]);
+        fs::write(repo.join("tracked.txt"), "unrelated-branch-only\n").unwrap();
+        run_test_git(&repo, &["commit", "-am", "other changes"]);
+        let mut handler = isolated_runtime_work_handler_for_device(home.path(), "creation-device");
+        let open = || {
+            RuntimeWorkStore::open_device(
+                home.path().join("index.json"),
+                &home.path().join("tasks.sqlite"),
+                true,
+            )
+        };
+        handler.store = open();
+        handler
+            .worktrees
+            .update_settings(WorktreeSettingsPatch {
+                worktree_root: Some(home.path().join("worktrees").display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        handler
+            .sync_creation_model_profiles(
+                json!({"profiles":[profile("codex","model-a"),supervisor_profile("model-b")]}),
+            )
+            .unwrap();
+        let mut diffs = Vec::new();
+        for source in ["git_worktree", "local_path"] {
+            let mut input = intent();
+            input["taskId"] = json!(source);
+            input["workspacePath"] = json!(repo);
+            input["execution"] = json!({"workspace":{"source":source,"branch":"review-start"}});
+            input["initialSupervisor"] = json!({"mode":"v2_suggest","triggerMode":"manual","intervalSeconds":60,
+                "dataEgressAcknowledged":true, "instructions":"Check progress",
+                "modelSelection":{"modelName":"model-b","modelType":"runtime","options":{}}});
+            let created = handler
+                .dispatch_method("runtime.tasks.create_from_intent", input)
+                .await
+                .unwrap();
+            assert_eq!(created["accepted"], true, "{created}");
+            // The isolated provider exits without writing files. Keep its
+            // workspace alive until the detached launch has released the task.
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while handler
+                    .turn_scheduler
+                    .lock()
+                    .unwrap()
+                    .active_task_ids
+                    .contains_key(source)
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("Prepared task did not settle");
+            let link = open().task_overview(source).unwrap();
+            let checkout = Path::new(&link.workspace_path);
+            assert_eq!(
+                checkout.canonicalize().unwrap() != repo.canonicalize().unwrap(),
+                source == "git_worktree"
+            );
+            assert_eq!(
+                fs::read_to_string(checkout.join("tracked.txt")).unwrap(),
+                "base\n"
+            );
+            fs::write(checkout.join("progress.txt"), "post-launch-change\n").unwrap();
+            run_test_git(checkout, &["add", "progress.txt"]);
+            run_test_git(checkout, &["commit", "-m", "progress"]);
+            let diff = collect_bounded_diff(
+                checkout,
+                link.supervisor.unwrap().baseline_commit_oid.as_deref(),
+                &ReviewTargets::default(),
+                FAST_DIFF_BUDGET_BYTES,
+            )
+            .unwrap();
+            diffs.push((source, diff.diff));
+        }
+        assert!(
+            diffs
+                .iter()
+                .all(|(_, diff)| diff.contains("post-launch-change")
+                    && !diff.contains("unrelated-branch-only")),
+            "{diffs:?}"
+        );
+    });
 }
 
 #[test]

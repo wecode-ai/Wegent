@@ -46,6 +46,35 @@ describe("runtime task model identity", () => {
     );
   });
 
+  it("keeps a named runner and its provider when models share a name", () => {
+    const codex: UnifiedModel = {
+      type: "runtime",
+      name: "shared",
+      runtime: { family: "openai.openai-responses", provider: "local" },
+      config: { weworkModelKind: "codex-official", codexProviderId: "account" },
+    };
+    const claude: UnifiedModel = {
+      type: "runtime",
+      name: "shared",
+      runtime: { family: "claude_code", provider: "account" },
+    };
+    const selection = {
+      modelName: "shared",
+      modelType: "runtime" as const,
+      options: { runnerModelRuntime: "claude_code", runnerModelProvider: "account" },
+    };
+    const models = [codex, claude];
+    const index = createModelSelectionIndex(models);
+    expect(findModelForSelection(models, selection)).toBe(claude);
+    expect(index.find(selection)).toBe(claude);
+    expect(index.find({ modelName: "shared" })).toBe(codex);
+    expect(index.find({ ...selection, options: { runnerModelRuntime: "claude_code" } })).toBe(claude);
+    expect(findModelForSelection([codex], selection)).toBeNull();
+    expect(createModelSelectionIndex([codex]).find(selection)).toBeNull();
+    expect(modelFromTaskSnapshot(selection)?.runtime).toEqual(claude.runtime);
+    expect(modelFromTaskSnapshot(selection)?.config?.codexProviderId).toBeUndefined();
+  });
+
   it("retains ACP execution identity when the device catalog is unavailable", () => {
     const selection = {
       modelName: "acp-model",

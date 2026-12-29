@@ -165,6 +165,9 @@ export function createDesktopWorkbenchPaneChrome(
       docked={environmentInfoDocked || environmentInfoPanelVisible}
       open={environmentInfoOpen || environmentInfoPanelVisible}
       onOpenChange={setEnvironmentInfoOpen}
+      handoffSegments={model.handoffSegments}
+      loadHandoffSegments={model.refreshHandoffSegments}
+      handoffTaskKey={JSON.stringify([currentRuntimeTask.deviceId, currentRuntimeTask.taskId])}
       footer={
         subagentOverview.total > 0 || runningBackgroundTerminals.length > 0 ? (
           <div className="flex flex-col gap-3">
@@ -182,7 +185,13 @@ export function createDesktopWorkbenchPaneChrome(
         ) : undefined
       }
       devices={devices}
-      onRefresh={refreshEnvironmentInfo}
+      onRefresh={
+        (model.runtimeTaskSummary?.handoffCount ?? 0) > 0 || model.handoffSegments.length > 0
+          ? async () => {
+              await Promise.all([refreshEnvironmentInfo?.(), model.refreshHandoffSegments()])
+            }
+          : refreshEnvironmentInfo
+      }
       onCommitChanges={commitEnvironmentChanges}
       onCommitAndPushChanges={commitAndPushEnvironmentChanges}
       onPushChanges={pushEnvironmentChanges}

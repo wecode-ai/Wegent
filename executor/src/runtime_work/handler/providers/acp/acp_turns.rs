@@ -99,6 +99,8 @@ impl RuntimeWorkRpcHandler {
                         "Invalid ACP side session binding",
                     ));
                 }
+                let native_session =
+                    native_session.filter(|_| !turn.request.new_session || side_scope.is_some());
                 let personal_antigravity = cfg!(target_os = "macos")
                     && stage.is_none()
                     && matches!(
@@ -182,6 +184,22 @@ impl RuntimeWorkRpcHandler {
                 async move {
                     let mut cancel = cancel;
                     if startup.as_ref().is_some_and(|gate| !gate.try_activate()) {
+                        if request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                            == Some(&Value::Bool(true))
+                        {
+                            if let (Some(seg_id), Some(tok)) = (
+                                request
+                                    .extra
+                                    .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
+                                    .and_then(Value::as_str),
+                                request
+                                    .extra
+                                    .get("handoffLaunchToken")
+                                    .and_then(Value::as_str),
+                            ) {
+                                handler.fail_handoff_launch(&id, seg_id, tok);
+                            }
+                        }
                         return;
                     }
                     let model = protected
@@ -569,9 +587,17 @@ impl RuntimeWorkRpcHandler {
                 return ExecutionOutcome::Failed { message };
             }
         }
-        let initial_commands =
-            super::providers::native_commands_from_metadata(session.session_metadata());
-        let mut current_stage = false;
+        let handoff_first_turn =
+            request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA) == Some(&Value::Bool(true));
+        let session_binding = |session: &AcpSession| {
+            json!({
+                "sessionId": session.session_id(),
+                // A resumed session can reuse both client and command IDs.
+                "turnGeneration": uuid::Uuid::new_v4().to_string(),
+                "modelId": model,
+                "availableCommands": super::providers::native_commands_from_metadata(session.session_metadata()),
+            })
+        };
         let mut boundary_receipt = None;
         if let Some(billing) = billing.filter(|_| session_id.is_none()) {
             if let Err(message) = billing.share(session.session_id(), true).await {
@@ -583,40 +609,54 @@ impl RuntimeWorkRpcHandler {
         if scope_changed() {
             return source_changed();
         }
-        let saved = self
-            .with_current_local_task_execution(id, execution_id, || {
-                self.store.update_task_metadata(id, |task| {
-                    current_stage = if protected_broker.is_some() {
-                        task.runtime_handle[protected::SESSION_KEY] = json!(session.session_id());
-                        true
-                    } else {
-                        let previous = &task.runtime_handle["executorSession"];
-                        let pending_boundary = matches!(start, SessionStart::Fork { .. })
-                            || (task.ephemeral
-                                && previous["sessionId"] == session.session_id()
-                                && previous["pendingSideBoundary"].is_string());
-                        let mut binding = json!({
-                            "sessionId": session.session_id(),
-                            // A resumed session can reuse both client and command IDs.
-                            "turnGeneration": uuid::Uuid::new_v4().to_string(),
-                            "modelId": model,
-                            "availableCommands": initial_commands,
-                        });
-                        boundary_receipt =
-                            pending_boundary.then(|| uuid::Uuid::new_v4().to_string());
-                        if let Some(receipt) = &boundary_receipt {
-                            binding["pendingSideBoundary"] = json!(receipt);
-                            binding["pendingSideScope"] = json!(side_scope);
-                        }
-                        update_acp_stage_session(task, request, binding)
-                    };
-                })
-            })
-            .flatten();
-        if !current_stage || saved.is_none() {
-            return ExecutionOutcome::Failed {
-                message: "Could not persist the ACP session".to_owned(),
+        // A handoff must leave no resumable session behind if its first prompt fails.
+        if handoff_first_turn {
+            let Some((segment, _)) = super::providers::handoff_launch(request) else {
+                return cancelled();
             };
+            if protected_broker.is_some()
+                || !self.is_current_local_task_execution(id, execution_id)
+                || self.store.read_task(id, |task| {
+                    task.active_segment_id.as_deref() == Some(segment)
+                        && task.runtime_handle["providerInstanceId"] == portable_provider.0
+                        && task.runtime_handle["providerRevision"] == portable_provider.1
+                        && acp_stage(task, request).is_ok()
+                }) != Some(true)
+            {
+                return cancelled();
+            }
+        } else {
+            let mut current_stage = false;
+            let saved = self
+                .with_current_local_task_execution(id, execution_id, || {
+                    self.store.update_task_metadata(id, |task| {
+                        current_stage = if protected_broker.is_some() {
+                            task.runtime_handle[protected::SESSION_KEY] =
+                                json!(session.session_id());
+                            true
+                        } else {
+                            let previous = &task.runtime_handle["executorSession"];
+                            let pending_boundary = matches!(start, SessionStart::Fork { .. })
+                                || (task.ephemeral
+                                    && previous["sessionId"] == session.session_id()
+                                    && previous["pendingSideBoundary"].is_string());
+                            let mut binding = session_binding(&session);
+                            boundary_receipt =
+                                pending_boundary.then(|| uuid::Uuid::new_v4().to_string());
+                            if let Some(receipt) = &boundary_receipt {
+                                binding["pendingSideBoundary"] = json!(receipt);
+                                binding["pendingSideScope"] = json!(side_scope);
+                            }
+                            update_acp_stage_session(task, request, binding)
+                        };
+                    })
+                })
+                .flatten();
+            if !current_stage || saved.is_none() {
+                return ExecutionOutcome::Failed {
+                    message: "Could not persist the ACP session".to_owned(),
+                };
+            }
         }
 
         let request = tokio::select! {
@@ -627,6 +667,11 @@ impl RuntimeWorkRpcHandler {
         let text = prompt_text(&request.prompt);
         let text = match &skills {
             Some(skills) => format!("{}\n\n{text}", skills.context),
+            None => text,
+        };
+        let text = match crate::runtime_work::api_context::portable_handoff_context(&request.extra)
+        {
+            Some(handoff_context) => format!("{handoff_context}\n\n{text}"),
             None => text,
         };
         let text = if request.system_prompt.is_empty() {
@@ -659,6 +704,14 @@ impl RuntimeWorkRpcHandler {
         }
         let actual_session = session.session_id();
         let lineage = json!([portable_provider.0, portable_provider.1, actual_session]).to_string();
+        // Defer binding `native_session_id` and portable lineage on handoff Turn 1 until
+        // the prompt completes (or waits for user input), using the `pending_first_turn`
+        // continuation path (`session = None`) so failed/cancelled Turn 1 stays recoverable.
+        let delivery_session = if handoff_first_turn {
+            None
+        } else {
+            (session_id == Some(actual_session)).then_some(lineage.as_str())
+        };
         if super::automatic_turns::is_automatic_input(&request) {
             if protected_broker.is_some() {
                 if let Err(error) =
@@ -684,11 +737,7 @@ impl RuntimeWorkRpcHandler {
                 .store
                 .bind_initial_portable_session(id, &request.subtask_id, &lineage)
                 .and_then(|()| {
-                    self.deliver_portable_shell_input(
-                        id,
-                        &request.subtask_id,
-                        (session_id == Some(actual_session)).then_some(lineage.as_str()),
-                    )
+                    self.deliver_portable_shell_input(id, &request.subtask_id, delivery_session)
                 })
                 .is_err()
         {
@@ -935,7 +984,16 @@ impl RuntimeWorkRpcHandler {
                 };
             }
         }
-        if protected_broker.is_none() && commands_updated {
+        let session_ready = self.is_current_local_task_execution(id, execution_id)
+            && matches!(
+                outcome,
+                ExecutionOutcome::Completed { .. } | ExecutionOutcome::WaitingForUserInput { .. }
+            );
+        if handoff_first_turn {
+            if session_ready {
+                sink.stage_acp_handoff_session(session_binding(&session), lineage);
+            }
+        } else if protected_broker.is_none() && commands_updated {
             let commands =
                 super::providers::native_commands_from_metadata(session.session_metadata());
             self.with_current_local_task_execution(id, execution_id, || {
@@ -953,7 +1011,7 @@ impl RuntimeWorkRpcHandler {
                 });
             });
         }
-        if can_park && result.is_ok() {
+        if can_park && result.is_ok() && (!handoff_first_turn || session_ready) {
             lease.park_if(id, (session, contexts), || {
                 self.store
                     .read_loaded_task(id, |task| {
