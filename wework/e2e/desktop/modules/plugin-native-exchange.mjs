@@ -35,13 +35,26 @@ export function captureNativeExchange(proxy, matches, faults) {
       method === 'POST' && path === '/api/plugins/native-auth/exchange',
     select: request => {
       if (!matches(request, cursor + 1)) return null
-      const attempt = attempts[cursor++]
+      const enrollment = request.operation === 'plugin.auth.enroll'
+      const attempt = attempts[cursor]
       if (!attempt) return null
+      cursor++
       return {
         fault: attempt.fault,
         ready: entry => {
           if (proxy.jsonRule !== rule) {
             entry.cancel()
+            return
+          }
+          // Enrollment observes the committed response. Logout tests inspect contention itself.
+          if (
+            enrollment &&
+            attempt.fault === 'hold-response' &&
+            entry.readHeldResponse().headers['x-wegent-plugin-auth-contention'] ===
+              'busy-before-write'
+          ) {
+            cursor--
+            void entry.release()
             return
           }
           captured.add(entry)

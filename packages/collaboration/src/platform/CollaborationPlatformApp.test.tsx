@@ -32,6 +32,7 @@ import {
 } from './CollaborationPlatformApp'
 import type { CollaborationPlatformHostAdapter, CollaborationPlatformLocation } from './types'
 import { useCollaborationPlatformController } from './useCollaborationPlatformController'
+import type { IssueHomeTaskComposerProps } from './IssueHomeComposer'
 import { CollaborationTemplateStore } from '../templates/store'
 import { builtinCollaborationTemplates } from '../templates/builtins'
 import type { CollaborationTemplateRemote } from '../templates/types'
@@ -751,6 +752,7 @@ async function change(
 
 function PlatformHarness({
   onInvitedIssueViewed,
+  onProjectCreationStep,
   accountScope = 'backend:account-7',
   templateStore,
   projectTemplateRequest,
@@ -780,6 +782,7 @@ function PlatformHarness({
   capabilities = { automation: false, dingtalkAitable: false },
 }: {
   onInvitedIssueViewed?(): void
+  onProjectCreationStep?: CollaborationPlatformHostAdapter['onProjectCreationStep']
   accountScope?: string
   templateStore?: CollaborationPlatformHostAdapter['templateStore']
   projectTemplateRequest?: CollaborationPlatformHostAdapter['projectTemplateRequest']
@@ -811,6 +814,7 @@ function PlatformHarness({
   const [location, setLocation] = useState(start)
   const host: CollaborationPlatformHostAdapter = {
     onInvitedIssueViewed,
+    onProjectCreationStep,
     accountScope,
     templateStore,
     projectTemplateRequest,
@@ -1543,7 +1547,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(button).not.toBeNull()
     expect(button.textContent).toBe('')
     expect(button.getAttribute('aria-label')).toBe('设置')
-    expect(button.getAttribute('title')).toBe('设置')
+    expect(button.getAttribute('data-tooltip-label')).toBe('设置')
     expect(button.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
     await click(button)
     expect(manageResource).toHaveBeenCalledOnce()
@@ -1567,7 +1571,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     )
     expect(status?.textContent).toBe('可选择')
     expect(status?.getAttribute('data-tone')).toBe('unchecked')
-    expect(status?.getAttribute('title')).toBe('执行时会检查智能体配置及当前权限。')
+    expect(status?.getAttribute('data-tooltip-label')).toBe('执行时会检查智能体配置及当前权限。')
     await click(byTestId(`collaboration-agent-profile-manage-${agent.id}`))
     expect(manageResource).toHaveBeenCalledOnce()
   })
@@ -1664,7 +1668,11 @@ describe('CollaborationPlatformApp real component flow', () => {
   })
   it('creates cloud agents from the local domain independently of workspace navigation', async () => {
     const local = { ...agent, location: 'local' as const }
-    const cloud = { ...availableAgent, owner_type: 'user' as const, owner_id: '7' }
+    const cloud = {
+      ...availableAgent,
+      owner_type: 'user' as const,
+      owner_id: '7',
+    }
     const { api } = createApi({
       initialResources: { agents: [local], execution_environments: [] },
     })
@@ -1685,7 +1693,11 @@ describe('CollaborationPlatformApp real component flow', () => {
       render(
         <PlatformHarness
           api={api}
-          start={{ ...initialLocation, rootView: 'agents', collaborationDomain: 'local' }}
+          start={{
+            ...initialLocation,
+            rootView: 'agents',
+            collaborationDomain: 'local',
+          }}
           cloudAccess={{ authenticated, requestLogin }}
           currentUser={{ id: 7, name: 'Alice' }}
           projectAgentConfiguration={{
@@ -2037,7 +2049,11 @@ describe('CollaborationPlatformApp real component flow', () => {
         initialProjects: [sharedProject],
         initialWorkspaces: role === 'Owner' ? [workspace] : [],
       })
-      const start = { ...initialLocation, workspaceId: workspace.id, projectId: project.id }
+      const start = {
+        ...initialLocation,
+        workspaceId: workspace.id,
+        projectId: project.id,
+      }
       const renderProject = ({ workspace: context }: CollaborationProjectRendererContext) => (
         <output data-testid="project-workspace-role">
           {context && 'access_role' in context ? context.access_role : 'project-only'}
@@ -3815,18 +3831,20 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('shows the project leader once and preserves its coordinated dispatch target', async () => {
     const { api } = createApi()
-    api.projects.listCollaborationGroups = vi.fn(
-      async () => [
-        {
-          ...collaborationGroup,
-          id: 'squad-1',
-          owner_type: 'project' as const,
-          owner_id: project.id,
-          name: '交付小队',
-          leader: { kind: 'agent' as const, id: agent.id, responsibility: 'Review' },
+    api.projects.listCollaborationGroups = vi.fn(async () => [
+      {
+        ...collaborationGroup,
+        id: 'squad-1',
+        owner_type: 'project' as const,
+        owner_id: project.id,
+        name: '交付小队',
+        leader: {
+          kind: 'agent' as const,
+          id: agent.id,
+          responsibility: 'Review',
         },
-      ]
-    )
+      },
+    ])
     await render(<PlatformHarness api={api} />)
     await click(byTestId('collaboration-issue-owner'))
     expect(
@@ -4544,7 +4562,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(header?.textContent).not.toContain('Leader')
     expect(leader?.textContent).toBe('智能体')
     expect(leader?.textContent).not.toContain(unresolvedAgentId)
-    expect(leader?.querySelector('span')?.getAttribute('title')).toBe('智能体')
+    expect(leader?.querySelector('span')?.getAttribute('data-tooltip-label')).toBe('智能体')
 
     await act(async () => failDirectory())
     expect(byTestId('collaboration-teams-settings-group-unresolved-agent')).toBeTruthy()
@@ -4728,13 +4746,22 @@ describe('CollaborationPlatformApp real component flow', () => {
     api.projects.addExecutionEnvironment = vi.fn(async () => {
       throw new Error('Local space does not support cloud grants')
     })
+    api.automations!.create = vi.fn().mockResolvedValue({ enabled: false })
     api.agents.create = vi.fn(async (_projectId, input) => ({
       ...agent,
+      executionPolicy: { mode: 'fixed', environment_id: environment.id },
+      modelPolicy: {
+        mode: 'fixed',
+        model: { runtime: 'codex', provider: 'openai', model_id: 'default' },
+      },
       id: `template-agent-${input.name}`,
       team_id: undefined,
       name: input.name,
     }))
-    api.agents.list = vi.fn(async () => Promise.all(vi.mocked(api.agents.create).mock.results.map(result => result.value)))
+    api.agents.list = vi.fn(async () =>
+      Promise.all(vi.mocked(api.agents.create).mock.results.map(result => result.value))
+    )
+    const onProjectCreationStep = vi.fn()
     const templateStore = new CollaborationTemplateStore({
       scope: 'local-template',
       ownerId: 7,
@@ -4744,6 +4771,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       <PlatformHarness
         api={api}
         templateStore={templateStore}
+        onProjectCreationStep={onProjectCreationStep}
         start={{
           ...initialLocation,
           collaborationDomain: 'local',
@@ -4768,6 +4796,16 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(byTestId('template-use'))
     await click(byTestId('collaboration-project-create-confirm'))
     expect(api.projects.create).toHaveBeenCalledOnce()
+    expect(api.automations!.create).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ enabled: true })
+    )
+    expect(onProjectCreationStep.mock.calls).toEqual([
+      ['local', 'project_started'],
+      ['local', 'template_selected'],
+      ['local', 'template_configured'],
+      ['local', 'routing_disabled'],
+    ])
     expect(api.projects.addExecutionEnvironment).not.toHaveBeenCalled()
     expect(api.workspaces!.addExecutionEnvironment).not.toHaveBeenCalled()
     expect(api.agents.create).toHaveBeenCalledTimes(6)
@@ -4875,6 +4913,7 @@ describe('CollaborationPlatformApp real component flow', () => {
         get: vi.fn(async () => record),
         save: vi.fn(),
         install: vi.fn(),
+        getPublication: vi.fn(async () => 'available' as const),
         publish: vi.fn(),
         delete: vi.fn(),
       }
@@ -5835,7 +5874,10 @@ describe('CollaborationPlatformApp real component flow', () => {
       const intersect = intersections.get(panel)
       expect(intersect).toBeDefined()
       expect(onInvitedIssueViewed).not.toHaveBeenCalled()
-      const entry = { isIntersecting: true, intersectionRatio: 1 } as IntersectionObserverEntry
+      const entry = {
+        isIntersecting: true,
+        intersectionRatio: 1,
+      } as IntersectionObserverEntry
       intersect!([entry], {} as IntersectionObserver)
       intersect!([entry], {} as IntersectionObserver)
       expect(onInvitedIssueViewed).toHaveBeenCalledExactlyOnceWith()
@@ -6337,7 +6379,9 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(byTestId('collaboration-tab-table'))
     expect(byTestId('collaboration-issue-table')).toBeTruthy()
     await click(
-      byTestId(`collaboration-issue-table-row-${issue.id}`).querySelector('button[title]')!
+      byTestId(`collaboration-issue-table-row-${issue.id}`).querySelector(
+        'button[data-tooltip-label]'
+      )!
     )
     expect(byTestId('collaboration-issue-activity')).toBeTruthy()
 
@@ -6470,7 +6514,11 @@ describe('CollaborationPlatformApp real component flow', () => {
     vi.mocked(api.issues.update)
       .mockRejectedValueOnce(new Error('Field save failed'))
       .mockRejectedValueOnce(new Error('Redelivery failed'))
-      .mockResolvedValueOnce({ ...assigned, priority: 'urgent', version: assigned.version + 1 })
+      .mockResolvedValueOnce({
+        ...assigned,
+        priority: 'urgent',
+        version: assigned.version + 1,
+      })
     await render(
       <PlatformHarness
         api={api}
@@ -7158,6 +7206,58 @@ describe('Issue permission separation in the real shared editor', () => {
     expect(onCreateTask).toHaveBeenCalledOnce()
     titleScrollHeight.mockRestore()
   })
+  it('retains pending files while the last writable project is read-only', async () => {
+    const { api, projects } = createApi()
+    let composer!: IssueHomeTaskComposerProps
+    const home = (refreshKey: string, accountScope = 'first') => (
+      <PlatformHarness
+        api={api}
+        accountScope={accountScope}
+        refreshKey={refreshKey}
+        capabilities={{ automation: false, dingtalkAitable: false, projectNavigation: 'projects' }}
+        createIndependentIssue={vi.fn()}
+        renderPersonalHome={({ createIssue }) => createIssue}
+        renderIssueComposer={props => {
+          composer = props
+          return null
+        }}
+      />
+    )
+    projects[0] = { ...project, access_role: 'Developer' }
+    await render(home('start'))
+    const file = new File(['notes'], 'notes.txt')
+    await act(async () => composer.onFileSelect(file))
+    expect(composer.pendingFiles).toEqual([file])
+
+    projects[0] = { ...project, access_role: 'Viewer' }
+    const access = deferred<CollaborationProject[]>()
+    const spaces = deferred<CollaborationWorkspace[]>()
+    vi.mocked(api.projects.list).mockReturnValueOnce(access.promise)
+    vi.mocked(api.workspaces!.list).mockReturnValueOnce(spaces.promise)
+    await render(home('revoked'))
+    expect(composer.selectedProject).toBeUndefined()
+    expect(composer.pendingFiles).toEqual([file])
+    await act(async () => access.resolve([...projects]))
+    expect(composer.selectedProject).toBeUndefined()
+    await act(async () => spaces.resolve([workspace]))
+    expect(composer.projects).toEqual([])
+    expect(composer.selectedProject).toBeUndefined()
+    expect(composer.pendingFiles).toEqual([file])
+    projects.push({ ...project, id: 'another' })
+    await render(home('another-project'))
+    expect(composer.projects.map(item => item.id)).toEqual(['another'])
+    expect(composer.selectedProject).toBeUndefined()
+    expect(await composer.onSubmit('Work')).toBe(false)
+    expect(api.issues.create).not.toHaveBeenCalled()
+
+    projects[0] = { ...project, access_role: 'Developer' }
+    await render(home('restored'))
+    expect(composer.projectId).toBe(project.id)
+    expect(composer.pendingFiles).toEqual([file])
+    await render(home('restored', 'second'))
+    expect(composer.pendingFiles).toEqual([])
+  })
+
   it('preserves a newer host draft when a submission finishes after remount', async () => {
     const { api } = createApi({ initialProjects: [project] })
     const pending = deferred<CollaborationIssue>()

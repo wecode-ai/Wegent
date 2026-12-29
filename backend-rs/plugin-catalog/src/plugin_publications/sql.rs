@@ -6,36 +6,16 @@
 //!
 //! Source models: `app/models/plugin_publication.py` and the `Plugin`/`User`
 //! models. Every projection selects the full SQLAlchemy column list with the
-//! `<table>_<column>` aliases SQLAlchemy renders, so the prepared statement
+//! `<table>_<column>` aliases SQLAlchemy renders, so the statement
 //! matches the recorded exchange for replay.
 
-use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlValue, MysqlValueWriter};
+use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use chrono::NaiveDateTime;
 
 use brz_json::OpaqueJson;
 
 use super::admin::ListParams as AdminListParams;
 use super::user::ListParams as UserListParams;
-
-/// One bound statement value: the page query binds its limit and offset.
-#[derive(Debug, Clone)]
-pub(super) enum SqlArg {
-    Int(i64),
-}
-
-impl MysqlValue for SqlArg {
-    fn write(self, writer: &mut MysqlValueWriter) -> MysqlResult<()> {
-        match self {
-            Self::Int(value) => writer.push(value),
-        }
-    }
-
-    fn encoded_size_hint(&self) -> usize {
-        match self {
-            Self::Int(_) => std::mem::size_of::<i64>(),
-        }
-    }
-}
 
 /// One `plugin_publication_requests` row (`db.query(PluginPublicationRequest)`).
 #[derive(Debug, FromMysqlRow)]
@@ -388,9 +368,43 @@ pub(super) const EFFECTIVE_SUBMITTED_AT: &str = "CASE WHEN (plugin_publication_r
      '1970-01-01 00:00:00') THEN plugin_publication_requests.created_at ELSE \
      plugin_publication_requests.submitted_at END";
 
-/// `is_terminal = aggregate_status.in_(TERMINAL_PUBLICATION_STATUSES)`.
-pub(super) const TERMINAL_PREDICATE: &str =
-    "plugin_publication_requests.aggregate_status IN ('published', 'withdrawn', 'closed')";
+/// CPython can iterate the same set literal in a different order after
+/// loading cached bytecode. Only the ordering is variable, never membership.
+pub(super) struct TerminalOrder(Vec<&'static str>);
+
+impl TerminalOrder {
+    pub(super) fn native() -> Self {
+        Self(
+            wegent_python_compat::py_str_set_order::three_string_literal_order(
+                super::TERMINAL_PUBLICATION_STATUSES,
+            ),
+        )
+    }
+
+    pub(super) fn parse(order: &str) -> MysqlResult<Self> {
+        let invalid = || brz_mysql::MysqlError::InvalidQuery {
+            reason: "invalid plugin publication terminal status order".into(),
+        };
+        let mut remaining = super::TERMINAL_PUBLICATION_STATUSES.to_vec();
+        let mut statuses = Vec::with_capacity(remaining.len());
+        for name in order.split(',') {
+            let index = remaining
+                .iter()
+                .position(|&status| status == name)
+                .ok_or_else(invalid)?;
+            // Render only values drawn from the application's status constants.
+            statuses.push(remaining.swap_remove(index));
+        }
+        if !remaining.is_empty() {
+            return Err(invalid());
+        }
+        Ok(Self(statuses))
+    }
+
+    fn sql(&self) -> String {
+        format!("('{}')", self.0.join("', '"))
+    }
+}
 
 /// The text-filter values resolved by earlier lookups.
 #[derive(Debug, Default)]
@@ -406,8 +420,8 @@ pub(super) async fn count_requests<M: Mysql>(
     params: &AdminListParams,
     filters: &Filters,
 ) -> MysqlResult<i64> {
-    let (statement, args) = count_sql(&admin_conditions(params, filters));
-    let rows: Vec<CountRow> = mysql.fetch_all(statement, args).await?;
+    let statement = count_sql(&admin_conditions(params, filters));
+    let rows: Vec<CountRow> = mysql.fetch_all(statement, ()).await?;
     Ok(rows.first().map_or(0, |row| row.count_1))
 }
 
@@ -417,75 +431,71 @@ pub(super) async fn select_requests<M: Mysql>(
     params: &AdminListParams,
     filters: &Filters,
 ) -> MysqlResult<Vec<RequestRow>> {
-    let (statement, args) = select_sql(
+    let statement = select_sql(
         &admin_conditions(params, filters),
         params.page,
         params.limit,
+        &TerminalOrder::native(),
     );
-    mysql.fetch_all(statement, args).await
+    mysql.fetch_all(statement, ()).await
 }
 
-/// `rows_query.count()` for the submitter variant: the caller's requests.
-pub(super) async fn count_user_requests<M: Mysql>(
+/// Resolve the submitter's status order once so the count, active-only
+/// predicate and all three ordering expressions use the same set.
+pub(super) async fn user_page<M: Mysql>(
     mysql: &M,
     user_id: i32,
     params: &UserListParams,
-) -> MysqlResult<i64> {
-    let (statement, args) = count_sql(&user_conditions(user_id, params));
-    let rows: Vec<CountRow> = mysql.fetch_all(statement, args).await?;
-    Ok(rows.first().map_or(0, |row| row.count_1))
+) -> MysqlResult<(i64, Vec<RequestRow>)> {
+    let sample = TerminalOrder::native().0.join(",");
+    let order = TerminalOrder::parse(&sample)?;
+    let conditions = user_conditions(user_id, params, &order);
+    let counts: Vec<CountRow> = mysql.fetch_all(count_sql(&conditions), ()).await?;
+    let statement = select_sql(&conditions, params.page, params.limit, &order);
+    let items = mysql.fetch_all(statement, ()).await?;
+    Ok((counts.first().map_or(0, |row| row.count_1), items))
 }
 
-/// The paginated, ordered submitter list query.
-pub(super) async fn select_user_requests<M: Mysql>(
-    mysql: &M,
-    user_id: i32,
-    params: &UserListParams,
-) -> MysqlResult<Vec<RequestRow>> {
-    let (statement, args) =
-        select_sql(&user_conditions(user_id, params), params.page, params.limit);
-    mysql.fetch_all(statement, args).await
-}
-
-/// The `count(*)` statement and its bound arguments.
-pub(super) fn count_sql(conditions: &[String]) -> (String, Vec<SqlArg>) {
-    let clause = if conditions.is_empty() {
+fn where_clause(conditions: &[String]) -> String {
+    if conditions.is_empty() {
         String::new()
     } else {
-        format!(" WHERE {}", conditions.join(" AND "))
-    };
-    (
-        format!(
-            "SELECT count(*) AS count_1 FROM (SELECT {REQUEST_COLUMNS} \
-             FROM plugin_publication_requests{clause}) AS anon_1"
-        ),
-        Vec::new(),
+        format!(" \nWHERE {}", conditions.join(" AND "))
+    }
+}
+
+pub(super) fn count_sql(conditions: &[String]) -> String {
+    let clause = where_clause(conditions);
+    format!(
+        "SELECT count(*) AS count_1 \nFROM (SELECT {REQUEST_COLUMNS} \nFROM plugin_publication_requests{clause}) AS anon_1"
     )
 }
 
-/// The paginated, ordered list query.
-pub(super) fn select_sql(conditions: &[String], page: i64, limit: i64) -> (String, Vec<SqlArg>) {
-    let clause = if conditions.is_empty() {
-        String::new()
-    } else {
-        format!(" WHERE {}", conditions.join(" AND "))
-    };
-    let order = order_by();
-    (
-        format!(
-            "SELECT {REQUEST_COLUMNS} FROM plugin_publication_requests{clause} \
-             ORDER BY {order} LIMIT ?, ?"
-        ),
-        vec![SqlArg::Int((page - 1) * limit), SqlArg::Int(limit)],
+/// Use validated numeric pagination in a single text query.
+pub(super) fn select_sql(
+    conditions: &[String],
+    page: i64,
+    limit: i64,
+    statuses: &TerminalOrder,
+) -> String {
+    let clause = where_clause(conditions);
+    let order = order_by(statuses);
+    let offset = i128::from(page - 1) * i128::from(limit);
+    format!(
+        "SELECT {REQUEST_COLUMNS} \nFROM plugin_publication_requests{clause} ORDER BY {order} \n LIMIT {offset}, {limit}"
     )
 }
 
 /// The source `order_by(terminal_rank.asc(), pending.asc(), terminal.desc(), id.asc())`.
-fn order_by() -> String {
+fn order_by(statuses: &TerminalOrder) -> String {
+    let terminal = format!(
+        "plugin_publication_requests.aggregate_status IN {}",
+        statuses.sql()
+    );
     format!(
-        "CASE WHEN ({TERMINAL_PREDICATE}) THEN 1 ELSE 0 END ASC, \
-         CASE WHEN ({TERMINAL_PREDICATE}) THEN NULL ELSE {EFFECTIVE_SUBMITTED_AT} END ASC, \
-         CASE WHEN ({TERMINAL_PREDICATE}) THEN {EFFECTIVE_SUBMITTED_AT} END DESC, \
+        "CASE WHEN ({terminal}) THEN 1 ELSE 0 END ASC, \
+         CASE WHEN ({terminal}) THEN NULL ELSE {EFFECTIVE_SUBMITTED_AT} END ASC, \
+         CASE WHEN ({terminal}) THEN {EFFECTIVE_SUBMITTED_AT} END DESC, \
          plugin_publication_requests.id ASC"
     )
 }
@@ -530,7 +540,11 @@ pub(super) fn admin_conditions(params: &AdminListParams, filters: &Filters) -> V
 
 /// The submitter `WHERE` chain rendered by `list_requests` with
 /// `is_admin=False`: the owner filter first, then the route's own filters.
-pub(super) fn user_conditions(user_id: i32, params: &UserListParams) -> Vec<String> {
+pub(super) fn user_conditions(
+    user_id: i32,
+    params: &UserListParams,
+    statuses: &TerminalOrder,
+) -> Vec<String> {
     let mut conditions = vec![format!(
         "plugin_publication_requests.submitter_user_id = {user_id}"
     )];
@@ -540,10 +554,10 @@ pub(super) fn user_conditions(user_id: i32, params: &UserListParams) -> Vec<Stri
         ));
     }
     if params.active_only {
-        conditions.push(
-            "(plugin_publication_requests.aggregate_status NOT IN ('published', 'withdrawn', 'closed'))"
-                .to_string(),
-        );
+        conditions.push(format!(
+            "(plugin_publication_requests.aggregate_status NOT IN {})",
+            statuses.sql()
+        ));
     }
     if let Some(after) = params.submitted_after {
         conditions.push(format!("{EFFECTIVE_SUBMITTED_AT} >= '{after}'"));
@@ -572,19 +586,6 @@ fn escape_sql_literal(value: &str) -> String {
     value.replace('\'', "''")
 }
 
-/// `db.get(Plugin, request.source_plugin_id)`.
-pub(super) async fn get_plugin<M: Mysql>(
-    mysql: &M,
-    plugin_id: i64,
-) -> MysqlResult<Option<PluginRow>> {
-    mysql
-        .fetch_optional(
-            format!("SELECT {PLUGIN_COLUMNS} FROM plugins WHERE plugins.id = ?"),
-            (plugin_id,),
-        )
-        .await
-}
-
 /// `_current_revision`: the aggregate pointer resolved within its request.
 pub(super) async fn current_revision<M: Mysql>(
     mysql: &M,
@@ -599,16 +600,6 @@ pub(super) async fn current_revision<M: Mysql>(
                  AND plugin_publication_revisions.request_id = ? LIMIT 1"
             ),
             (revision_id, request_id),
-        )
-        .await
-}
-
-/// `db.get(User, request.submitter_user_id)`.
-pub(super) async fn get_user<M: Mysql>(mysql: &M, user_id: i64) -> MysqlResult<Option<UserRow>> {
-    mysql
-        .fetch_optional(
-            format!("SELECT {USER_COLUMNS} FROM users WHERE users.id = ?"),
-            (user_id,),
         )
         .await
 }

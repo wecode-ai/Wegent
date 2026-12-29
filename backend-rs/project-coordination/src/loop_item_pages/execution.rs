@@ -13,9 +13,9 @@
 //! (`loop_item_executions_<column>`), the same convention
 //! `loop_tasks::loop_repository::ExecutionFullRow` uses for the identical
 //! `latest_for_item` statement.
+use brz_mysql::MysqlExecutor;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use crate::loop_tasks::loop_repository::EXECUTION_COLUMNS;
 
@@ -105,13 +105,14 @@ impl ExecutionRow {
     /// full-entity projection with the string `loop_item_id` inlined as a
     /// quoted literal in a COM_QUERY.
     pub(super) async fn latest_for_item(
-        mysql: &mut impl MysqlQuery,
+        mysql: &mut impl MysqlExecutor,
         item_id: &str,
     ) -> Result<Option<Self>, brz_mysql::MysqlError> {
+        let columns = { EXECUTION_COLUMNS.to_owned() };
         mysql
             .fetch_optional(
                 &format!(
-                    "SELECT {EXECUTION_COLUMNS} \nFROM loop_item_executions \n\
+                    "SELECT {columns} \nFROM loop_item_executions \n\
                      WHERE loop_item_executions.loop_item_id = {} \
                      ORDER BY loop_item_executions.id DESC \n LIMIT 1",
                     wegent_backend_persistence::sql_support::quote_sql_literal(item_id)
@@ -125,7 +126,7 @@ impl ExecutionRow {
     /// labeled `loop_items_<column>` entity projection, no `LIMIT`, id inlined
     /// as a quoted literal.
     pub(super) async fn chat_agent(
-        mysql: &mut impl MysqlQuery,
+        mysql: &mut impl MysqlExecutor,
         agent_id: &str,
     ) -> Result<Option<AgentEntityRow>, brz_mysql::MysqlError> {
         mysql
@@ -273,7 +274,7 @@ pub(super) fn execution_display_state(execution: &ExecutionRow) -> String {
 /// Returns `None` for a run awaiting approval. The base view never carries a
 /// cached AI state, so `existing` starts empty on this read path.
 pub(super) async fn execution_ai_state(
-    mysql: &mut impl MysqlQuery,
+    mysql: &mut impl MysqlExecutor,
     execution: &ExecutionRow,
 ) -> Result<Option<Value>, brz_mysql::MysqlError> {
     if execution.status.as_deref() == Some("pending_approval") {
@@ -366,7 +367,7 @@ pub(super) async fn execution_ai_state(
 
 /// `db.get(Kind, id)`: the team's `name` when the row exists.
 pub(super) async fn kind_name(
-    mysql: &mut impl MysqlQuery,
+    mysql: &mut impl MysqlExecutor,
     team_id: i64,
 ) -> Result<Option<String>, brz_mysql::MysqlError> {
     #[derive(Debug, brz_mysql::FromMysqlRow)]

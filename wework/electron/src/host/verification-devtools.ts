@@ -1,4 +1,10 @@
 import type { WebContents } from 'electron'
+import {
+  cancelNativeDialog,
+  noteNativeDialogOpening,
+  observeNativeDialogs,
+  watchNativeDialog,
+} from './browser-debugger-command.js'
 import { acquireDebuggerSession, type DebuggerLease } from './debugger-session.js'
 
 const MAX_EVENT_BYTES = 32 * 1024 * 1024
@@ -22,6 +28,9 @@ interface Connection {
   bytes: number
   sequence: number
   discardedThrough: number
+  runDialogCount: number
+  dialogOpening?: { type: string; message: string; runDialogCount: number }
+  stopNativeDialogObserver: () => void
   onMessage: (event: unknown, method: string, params: unknown, sessionId?: string) => void
   onDetach: (event: unknown, reason: string) => void
 }
@@ -74,14 +83,17 @@ export class VerificationDevtools {
       input.params,
       input.sessionId
     )
-    if (
-      input.method === 'Page.handleJavaScriptDialog' &&
-      input.sessionId === undefined &&
-      !connection.target.isDestroyed()
-    ) {
-      // CDP resolves the renderer's decision, but Electron's dialog manager
-      // leaves its separate native message box open until this event.
-      connection.target.emit('-cancel-dialogs', { resetState: false })
+    if (input.method === 'Page.handleJavaScriptDialog' && input.sessionId === undefined) {
+      const opening = connection.dialogOpening
+      if (!opening || connection.runDialogCount > opening.runDialogCount) {
+        // Without a known dialog identity, or once the native box was already
+        // shown, close it now without arming a late watcher.
+        cancelNativeDialog(connection.target)
+      } else {
+        const watch = watchNativeDialog(connection.target)
+        watch.expect(opening.type, opening.message)
+        watch.handled()
+      }
     }
     return result
   }
@@ -106,10 +118,15 @@ export class VerificationDevtools {
       bytes: 0,
       sequence: 0,
       discardedThrough: 0,
+      runDialogCount: 0,
+      stopNativeDialogObserver: () => {},
       onMessage: (_event, method, params, sessionId) =>
         this.append(connection, method, params, sessionId),
       onDetach: (_event, reason) => this.append(connection, 'Inspector.detached', { reason }),
     }
+    connection.stopNativeDialogObserver = observeNativeDialogs(target, () => {
+      connection.runDialogCount += 1
+    })
     target.debugger.on('message', connection.onMessage)
     target.debugger.on('detach', connection.onDetach)
     this.connections.set(id, connection)
@@ -130,6 +147,15 @@ export class VerificationDevtools {
       sessionId,
     }
     const bytes = Buffer.byteLength(JSON.stringify(event))
+    if (method === 'Page.javascriptDialogOpening' && sessionId === undefined) {
+      noteNativeDialogOpening(connection.target)
+      const params = (event.params ?? {}) as { type?: unknown; message?: unknown }
+      connection.dialogOpening = {
+        type: String(params.type ?? ''),
+        message: String(params.message ?? ''),
+        runDialogCount: connection.runDialogCount,
+      }
+    }
     connection.events.push({ event, bytes })
     connection.bytes += bytes
     while (connection.bytes > MAX_EVENT_BYTES || connection.events.length > MAX_EVENTS) {
@@ -169,6 +195,7 @@ export class VerificationDevtools {
     if (!connection) return
     connection.target.debugger.off('message', connection.onMessage)
     connection.target.debugger.off('detach', connection.onDetach)
+    connection.stopNativeDialogObserver()
     connection.lease.release()
     this.connections.delete(id)
   }

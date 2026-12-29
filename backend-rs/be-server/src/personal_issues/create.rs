@@ -2,55 +2,60 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::sync::Arc;
-
+use crate::background_jobs::project::AutomationGateway;
+use crate::user_reader::UserByIdReader;
 use brz_http_server::{Response, StatusCode};
 use serde_json::{Map, Value};
+use std::sync::Arc;
 
 use super::{CreateLoopIssue, FastApiError, SessionUser, create_loop_issue, invalid};
-use crate::{auth, state::AppState};
+use crate::auth;
 
 #[brz_http_server::post("/api/v1/loop-items", access = public)]
 async fn create(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(automation)] automation: &AutomationGateway,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
+    #[inject(issue_notices)] issue_notices: &crate::cloud_projects::issue_creation::delivery::Queue,
     #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     #[header("authorization")] authorization: Option<&str>,
     #[header("x-api-key")] api_key: Option<&str>,
     body: CreateLoopIssue<Map<String, Value>>,
 ) -> Result<Response, FastApiError> {
+    let queue = &automation.queue;
     if let Some(project_id) = &body.project_id
         && body.request_id.is_none()
         && body.project_status.is_none()
     {
         let project_id = crate::cloud_projects::parse_project_id(project_id)?;
-        let mut headers = std::collections::HashMap::new();
-        if let Some(token) = authorization {
-            headers.insert("authorization".to_owned(), token.to_owned());
-        }
-        if let Some(key) = api_key {
-            headers.insert("x-api-key".to_owned(), key.to_owned());
-        }
-        let user =
-            wegent_identity::flexible_auth::get_current_user(&state.auth, &state.mysql, &headers)
-                .await
-                .map_err(|e| FastApiError::detail(e.status(), e.detail().to_string()))?;
+        let principal = wegent_identity::flexible_auth::DeferredFlexibleUser::from_headers(
+            &queue.auth,
+            &queue.mysql,
+            authorization,
+            api_key,
+        )
+        .await
+        .map_err(|e| FastApiError::detail(e.status(), e.detail().to_string()))?;
         return crate::cloud_projects::issue_creation::create_board(
-            state,
+            automation,
+            user_reader,
+            issue_notices,
             &http,
             project_id,
-            crate::cloud_projects::issue_creation::Creator::User(Arc::new(user)),
+            crate::cloud_projects::issue_creation::Creator::Deferred(principal),
             Value::Object(body.issue),
         )
         .await;
     }
 
-    let user = auth::get_current_user(&state.auth, &state.mysql, authorization)
+    let user = auth::get_current_user(&queue.auth, &queue.mysql, authorization)
         .await
         .map_err(auth::session_auth_error)?;
     let issue = serde_json::from_value(Value::Object(body.issue))
         .map_err(|error| invalid(&error.to_string()))?;
     let created = create_loop_issue(
-        state,
+        &queue.mysql,
+        queue.redis.as_ref(),
+        queue.recipient.as_deref(),
         SessionUser(user),
         CreateLoopIssue {
             issue,

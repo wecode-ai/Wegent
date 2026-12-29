@@ -1,3 +1,4 @@
+import { asyncQuestionReplies } from '@wegent/chat-core/runtime-user-input'
 import { localRuntimeAttachments, remoteAttachmentIds } from '@/lib/runtime-attachments'
 import {
   markRuntimeTerminalAdditionalContextDelivered,
@@ -46,12 +47,17 @@ export interface RuntimeQueuedMessageSendResult {
 export function createRuntimeQueuedUserMessage(
   message: RuntimePaneQueuedMessage
 ): WorkbenchMessage & { role: 'user' } {
-  return createRuntimeUserMessage(message.displayContent ?? message.content, message.attachments, {
-    id: message.id,
-    createdAt: message.createdAt,
-    runtimeGoalRequest: message.runtimeGoalRequest,
-    codeComments: message.codeComments,
-  })
+  const user = createRuntimeUserMessage(
+    message.displayContent ?? message.content,
+    message.attachments,
+    {
+      id: message.id,
+      createdAt: message.createdAt,
+      runtimeGoalRequest: message.runtimeGoalRequest,
+      codeComments: message.codeComments,
+    }
+  )
+  return { ...user, questionReplies: asyncQuestionReplies(message.requestUserInputResponse) }
 }
 
 export async function sendRuntimeQueuedMessage(

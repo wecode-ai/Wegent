@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { CollaborationIssueCard, CollaborationIssueCardContent } from './CollaborationIssueCard'
 import { createIssueBoardCardLabels } from './messages'
 import { createCollaborationTranslator } from '../i18n'
-import type { IssueHumanRequest } from '../issueParticipation'
+import type { IssueHumanRequest, IssueParticipationSource } from '../issueParticipation'
 
 const question = {
   id: 'question',
@@ -19,7 +19,8 @@ function markup(
   locale: 'en' | 'zh-CN' = 'zh-CN',
   execution_state?: string,
   fullCard = false,
-  processing_actor?: { kind: 'agent' | 'stand_in'; name: string }
+  processing_actor?: { kind: 'agent' | 'stand_in'; name: string },
+  coordination?: IssueParticipationSource['coordination']
 ) {
   const Card = fullCard ? CollaborationIssueCard : CollaborationIssueCardContent
   return renderToStaticMarkup(
@@ -39,6 +40,7 @@ function markup(
         created_by_user_id: 4,
         created_by_user_name: '李四',
         processing_actor,
+        coordination,
         created_at: '2026-11-03T00:00:00Z',
         human_requests: requests,
       }}
@@ -54,6 +56,22 @@ function markup(
   )
 }
 describe('Issue participation status', () => {
+  it('shows manager question recipients instead of the creator while the task is running', () => {
+    const html = markup('in_progress', [], 'zh-CN', 'running', true, undefined, {
+      pendingReply: {
+        threadId: 'thread',
+        questionId: 'question',
+        recipients: [
+          { id: 7, name: '张三' },
+          { id: 8, name: '王五' },
+        ],
+        waitingSince: '2026-11-08T02:00:00Z',
+      },
+    })
+    expect(html).toContain('data-processing-kind="human"')
+    expect(html).toContain('aria-label="等待张三、王五处理"')
+    expect(html).not.toContain('李四')
+  })
   it('shows the local creator without an internal id or a conflicting unassigned row', () => {
     const html = renderToStaticMarkup(
       <CollaborationIssueCardContent
@@ -69,7 +87,12 @@ describe('Issue participation status', () => {
           created_at: '2026-11-03',
         }}
         reference="LOCAL-1"
-        display={{ showAssignee: true, showDate: true, showPriority: false, showTags: false }}
+        display={{
+          showAssignee: true,
+          showDate: true,
+          showPriority: false,
+          showTags: false,
+        }}
         labels={createIssueBoardCardLabels(createCollaborationTranslator('zh-CN'))}
       />
     )
@@ -85,7 +108,7 @@ describe('Issue participation status', () => {
     expect(html).toContain('>张三</span>')
     expect(html).toContain('lucide-user-round')
     expect(html).not.toContain('lucide-hourglass')
-    expect(html).toContain('title="等待张三处理"')
+    expect(html).toContain('data-tooltip-label="等待张三处理"')
     expect(html).not.toContain('AI 处理中')
     expect(
       markup('in_progress', [{ ...question, recipient_name: null, recipient_user_id: null }])
@@ -116,13 +139,13 @@ describe('Issue participation status', () => {
       expect(markup('in_review', [], 'zh-CN', undefined, fullCard)).toContain('>李四</span>')
     }
   )
-  it('uses the stand-in icon with the actual role name', () => {
+  it('marks delegated work without revealing the private role from a legacy server', () => {
     const html = markup('in_progress', [], 'zh-CN', 'running', true, {
       kind: 'stand_in',
       name: '研发助理',
     })
     expect(html).toContain('data-processing-kind="stand_in"')
-    expect(html).toContain('>研发助理</span>')
-    expect(html).not.toContain('>助理处理<')
+    expect(html).not.toContain('研发助理')
+    expect(html).toContain('>助理处理<')
   })
 })

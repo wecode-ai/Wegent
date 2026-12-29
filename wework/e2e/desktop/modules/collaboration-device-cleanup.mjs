@@ -105,17 +105,26 @@ export async function verifyCollaborationDeviceCleanup({
   assert.equal(onlineDelete.status, 409, 'The server accepted deletion of a live runner')
   await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
   await control.command('navigate', 'body', { value: '/cloud-work' })
+  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-work-filter-offline"]'))
   const historyCard = scoped(`[data-testid="connection-device-app-record-${historyId}"]`)
   const otherCard = scoped(`[data-testid="connection-device-app-record-${unknownId}"]`)
   const deleteButton = scoped(`[data-testid="connection-delete-button-app-record-${historyId}"]`)
   const dialog = '[data-testid="confirm-delete-device-dialog"]'
   await control.command('waitFor', historyCard)
   await control.command('waitFor', otherCard)
+  await control.command(
+    'clickWhenEnabled',
+    scoped('[data-testid="cloud-work-select-app-record-' + historyId + '"]')
+  )
   await control.command('clickWhenEnabled', deleteButton)
   await control.command('waitFor', dialog)
   await control.command('clickWhenEnabled', '[data-testid="cancel-delete-device-button"]')
   await control.command('waitFor', dialog, { visible: false })
   await control.command('waitFor', historyCard)
+  await control.command(
+    'clickWhenEnabled',
+    scoped('[data-testid="cloud-work-select-app-record-' + historyId + '"]')
+  )
   await control.command('clickWhenEnabled', deleteButton)
   await control.command('clickWhenEnabled', '[data-testid="confirm-delete-device-button"]')
   await control.command('waitFor', historyCard, { visible: false })

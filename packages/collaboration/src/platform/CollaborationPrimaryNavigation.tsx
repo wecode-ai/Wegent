@@ -30,6 +30,7 @@ import type {
   CollaborationPlatformLocation,
   CollaborationPlatformRootView,
 } from './types'
+import { Tooltip } from '../controls/Tooltip'
 
 type NavigationProps = {
   domain: CollaborationDomain
@@ -72,7 +73,10 @@ export function ProjectWorkbench({
   const navigation = useMemo(
     () =>
       enabled
-        ? { projectsLabel, openProjects: () => navigate(rootLocation(domain, 'projects')) }
+        ? {
+            projectsLabel,
+            openProjects: () => navigate(rootLocation(domain, 'projects')),
+          }
         : null,
     [enabled, projectsLabel, navigate, domain]
   )
@@ -83,7 +87,11 @@ export function ProjectWorkbench({
   )
 }
 
-function currentRootView({ workspaceId, projectId, rootView }: CollaborationPlatformLocation) {
+export function currentRootView({
+  workspaceId,
+  projectId,
+  rootView,
+}: CollaborationPlatformLocation) {
   return workspaceId || projectId ? null : (rootView ?? 'home')
 }
 
@@ -150,15 +158,16 @@ function MyWorkNavigation({ host, domain, messages, locale, homeLabel }: Primary
         {active ? (
           <ChevronRight aria-hidden="true" className="size-4 rotate-90 place-self-center" />
         ) : (
-          <CollapsibleTrigger
-            className="collaboration-my-work-toggle"
-            data-testid="collaboration-my-work-toggle"
-            aria-label={toggleLabel}
-            title={toggleLabel}
-          />
+          <Tooltip label={toggleLabel ?? ''} onlyWhenTruncated="not-full">
+            <CollapsibleTrigger
+              className="collaboration-my-work-toggle"
+              data-testid="collaboration-my-work-toggle"
+              aria-label={toggleLabel}
+            />
+          </Tooltip>
         )}
       </div>
-      <CollapsiblePanel>
+      <CollapsiblePanel className="collaboration-my-work-panel">
         <div
           id={menuId}
           role="group"
@@ -184,7 +193,7 @@ export function CollaborationPrimaryNavigation(props: PrimaryNavigationProps) {
   )
   return (
     <nav className="collaboration-primary-navigation" aria-label={messages.collaborationHome}>
-      {host.createIndependentIssue && (
+      {host.createIndependentIssue && !host.SidebarHeader && (
         <Button
           variant="primary"
           size="sm"

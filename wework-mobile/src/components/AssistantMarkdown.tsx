@@ -1,6 +1,14 @@
+import { RestoredPageContext } from '@/hooks/transcriptPresentation'
+import { useMarkdownStyle } from './useMarkdownStyle'
+import { useDiagramParts } from './useDiagramParts'
+import { MermaidDiagram } from './MermaidDiagram'
+import { ErrorNotice } from './errors/ErrorNotice'
+import { useMarkdownImages, useMarkdownSections, type MarkdownSection } from './useMarkdownImages'
+import { mobileTokens } from '@/mobileTokens'
 import { showErrorAlert } from '@/services/errorAlerts'
+import Ionicons from '@expo/vector-icons/Ionicons'
 import * as Clipboard from 'expo-clipboard'
-import { memo, useCallback, useMemo, useRef } from 'react'
+import { memo, use, useCallback, useLayoutEffect, useMemo, useRef } from 'react'
 import {
   EnrichedMarkdownText,
   type AccessibilityLabels,
@@ -10,6 +18,14 @@ import {
 import { Linking, Pressable, StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 import { useMobileFilePreview } from './files/FilePreviewContext'
+import { MobileVisualizationPreview } from './files/MobileVisualizationPreview'
+import { resolveVisualizationPath } from '../../../packages/chat-core/src/inline-visualization'
+import {
+  createStreamingVisualizationSplitter,
+  type CodexInlineVisualization,
+  type CodexInlineVisualizationPart,
+} from '../../../packages/chat-core/src/codex-directives'
+import type { TurnFileChangesSummary } from '../../../packages/chat-core/src/runtime'
 import {
   classifyMarkdownLink,
   extractMarkdownLinks,
@@ -24,6 +40,8 @@ import type { RecordOutputCopy } from '@/telemetry/outputCopyContext'
 
 interface AssistantMarkdownProps {
   children: string
+  galleryPaths?: ReadonlySet<string>
+  fileChanges?: TurnFileChangesSummary
   onOutputCopied?: RecordOutputCopy
   muted?: boolean
   streaming?: boolean
@@ -52,25 +70,79 @@ const SELECTION_MENU: TextSelectionMenuConfig = {
   },
 }
 
+// Directive metadata is not Markdown. Parse each text run independently so
+// brackets in a chart title cannot become part of a later link label.
+function createLinkReader() {
+  let through = 0
+  let anchor: CodexInlineVisualizationPart | undefined
+  let confirmed: ReturnType<typeof extractMarkdownLinks> = []
+  let tail = ''
+  let links = confirmed
+  const complete = (text: string) => text.slice(0, text.lastIndexOf(')') + 1)
+  return (parts: CodexInlineVisualizationPart[]) => {
+    // The splitter reuses confirmed objects only while the entire prefix matches.
+    const last = parts.at(-1)
+    const end = parts.length - (last?.kind === 'markdown' ? 1 : 0)
+    const text = last?.kind === 'markdown' ? last.content : ''
+    const source = complete(text)
+    if (anchor === parts[end - 1] && through === end && source === tail) return links
+    if (through > end || (through && parts[through - 1] !== anchor)) {
+      through = 0
+      confirmed = []
+      links = confirmed
+      tail = ''
+    }
+    const start = through
+    const appended: typeof confirmed = []
+    for (; through < end; through++) {
+      const part = parts[through]!
+      if (part.kind !== 'markdown') continue
+      const prose = complete(part.content)
+      if (through === start && prose === tail) {
+        // The former tail is now sealed by a chart. Reuse the published array.
+        confirmed = links
+        tail = ''
+      } else {
+        for (const link of extractMarkdownLinks(prose)) appended.push(link)
+      }
+    }
+    anchor = parts[end - 1]
+    if (!appended.length && source === tail) return links
+    if (appended.length) confirmed = confirmed.concat(appended)
+    tail = source
+    links = source ? confirmed.concat(extractMarkdownLinks(source)) : confirmed
+    return links
+  }
+}
+
 export const AssistantMarkdown = memo(function AssistantMarkdown({
   children,
+  galleryPaths,
+  fileChanges,
   onOutputCopied,
   muted = false,
   streaming = false,
 }: AssistantMarkdownProps) {
-  const theme = useTheme()
+  const restored = streaming && use(RestoredPageContext)
   const latestContent = useRef(children)
   latestContent.current = children
   const content = useBufferedStreamingText(
     children,
-    streaming,
+    streaming && !restored,
     children.length < 4_000 ? 48 : children.length < 32_000 ? 96 : 160
   )
-  const chunks = useMemo(
-    () =>
-      hasMarkdownReferenceDefinitions(content) ? [content] : splitStaticMarkdownChunks(content),
-    [content]
-  )
+  const hasDefinitions = useMemo(() => hasMarkdownReferenceDefinitions(content), [content])
+  const splitVisualizations = useMemo(createStreamingVisualizationSplitter, [])
+  const readLinks = useMemo(createLinkReader, [])
+  const { chunks, links } = useMemo(() => {
+    const parts = splitVisualizations(content, streaming)
+    const chunks = parts.flatMap<string | CodexInlineVisualization>(part => {
+      if (part.kind === 'visualization') return [part]
+      return hasDefinitions ? [part.content] : splitStaticMarkdownChunks(part.content)
+    })
+    return { chunks, links: readLinks(parts) }
+  }, [content, hasDefinitions, streaming, splitVisualizations, readLinks])
+  const sections = useMarkdownSections(chunks, streaming, hasDefinitions, galleryPaths)
   const copyMessage = useCallback(() => {
     const text = latestContent.current
     void Clipboard.setStringAsync(text).then(
@@ -81,201 +153,193 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     )
   }, [onOutputCopied])
   const copyCode = useCallback(() => onOutputCopied?.('code_block'), [onOutputCopied])
-  const imageFileLinks = useMemo(() => {
+  const { imageFileLinks, githubLinks } = useMemo(() => {
     const images = new Map<string, { href: string; title: string }>()
-    for (const link of extractMarkdownLinks(content)) {
+    const github = new Map<string, { href: string; label: string }>()
+    for (const link of links) {
       const target = classifyMarkdownLink(link.href)
       if (
         target.kind === 'file' &&
         /\.(apng|avif|bmp|gif|ico|jpe?g|png|svg|tiff?|webp)(?:[?#]|$)/i.test(target.path)
-      )
+      ) {
         images.set(link.href, link)
+        continue
+      }
+      const match = link.href.match(
+        /^https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(pull|issues)\/(\d+)(?:[/?#].*)?$/i
+      )
+      if (match) {
+        const kind = match[1]!.toLowerCase() === 'pull' ? 'PR' : 'Issue'
+        const num = match[2]!
+        const label = link.title.trim() || `${kind} #${num}`
+        github.set(link.href, { href: link.href, label })
+      }
     }
-    return [...images.values()]
-  }, [content])
-  const markdownStyle = useMemo<MarkdownStyle>(() => {
-    const textColor = muted ? theme.colors.onSurfaceVariant : theme.colors.onBackground
-    const subtleSurface = theme.colors.elevation.level2
-    return {
-      paragraph: {
-        color: textColor,
-        fontSize: muted ? 15 : 17,
-        lineHeight: muted ? 23 : 27,
-        marginTop: 0,
-        marginBottom: muted ? 8 : 12,
-      },
-      h1: {
-        color: textColor,
-        fontSize: muted ? 18 : 22,
-        lineHeight: muted ? 26 : 30,
-        fontWeight: '600',
-        marginTop: 8,
-        marginBottom: 12,
-      },
-      h2: {
-        color: textColor,
-        fontSize: muted ? 17 : 20,
-        lineHeight: muted ? 25 : 28,
-        fontWeight: '600',
-        marginTop: 8,
-        marginBottom: 10,
-      },
-      h3: {
-        color: textColor,
-        fontSize: muted ? 16 : 18,
-        lineHeight: muted ? 24 : 26,
-        fontWeight: '600',
-        marginTop: 6,
-        marginBottom: 8,
-      },
-      h4: { color: textColor, fontSize: 17, lineHeight: 25, fontWeight: '600' },
-      h5: { color: textColor, fontSize: 16, lineHeight: 24, fontWeight: '600' },
-      h6: {
-        color: theme.colors.onSurfaceVariant,
-        fontSize: 15,
-        lineHeight: 23,
-        fontWeight: '600',
-      },
-      strong: { color: textColor },
-      em: { color: textColor },
-      list: {
-        color: textColor,
-        fontSize: muted ? 15 : 17,
-        lineHeight: muted ? 23 : 27,
-        marginTop: 0,
-        marginBottom: muted ? 8 : 12,
-        marginLeft: 20,
-        markerMinWidth: 16,
-        gapWidth: 8,
-        itemSpacing: muted ? 2 : 6,
-        bulletSize: muted ? 4 : 5,
-        bulletColor: theme.colors.onSurfaceVariant,
-        markerColor: theme.colors.onSurfaceVariant,
-      },
-      code: {
-        color: theme.colors.onSurface,
-        backgroundColor: subtleSurface,
-        borderColor: theme.colors.outlineVariant,
-        fontSize: muted ? 14 : 15,
-      },
-      codeBlock: {
-        color: theme.colors.onSurface,
-        backgroundColor: subtleSurface,
-        borderColor: theme.colors.outlineVariant,
-        borderWidth: StyleSheet.hairlineWidth,
-        borderRadius: 10,
-        padding: 12,
-        fontSize: 14,
-        lineHeight: 21,
-        marginTop: 2,
-        marginBottom: 14,
-        syntaxColors: theme.dark
-          ? {
-              keyword: '#c792ea',
-              string: '#c3e88d',
-              number: '#f78c6c',
-              constant: '#ffcb6b',
-              comment: '#8a9aa9',
-              function: '#82aaff',
-              type: '#ffcb6b',
-              property: '#89ddff',
-              tag: '#f07178',
-              attribute: '#c3e88d',
-            }
-          : {
-              keyword: '#7c3aed',
-              string: '#15803d',
-              number: '#c2410c',
-              constant: '#a16207',
-              comment: '#64748b',
-              function: '#1d4ed8',
-              type: '#a16207',
-              property: '#0369a1',
-              tag: '#be123c',
-              attribute: '#15803d',
-            },
-      },
-      blockquote: {
-        color: theme.colors.onSurfaceVariant,
-        borderColor: theme.colors.outline,
-        borderWidth: 3,
-        gapWidth: 12,
-        backgroundColor: theme.colors.elevation.level1,
-        borderRadius: 8,
-        padding: 10,
-        marginTop: 0,
-        marginBottom: 12,
-        fontSize: muted ? 15 : 17,
-        lineHeight: muted ? 23 : 27,
-      },
-      link: { color: theme.colors.primary, underline: true },
-      thematicBreak: {
-        color: theme.colors.outlineVariant,
-        height: StyleSheet.hairlineWidth,
-        marginTop: 8,
-        marginBottom: 14,
-      },
-      table: {
-        color: textColor,
-        fontSize: 15,
-        lineHeight: 22,
-        headerBackgroundColor: subtleSurface,
-        headerTextColor: textColor,
-        rowEvenBackgroundColor: theme.colors.background,
-        rowOddBackgroundColor: theme.colors.elevation.level1,
-        borderColor: theme.colors.outlineVariant,
-        borderWidth: StyleSheet.hairlineWidth,
-        borderRadius: 8,
-        cellPaddingHorizontal: 10,
-        cellPaddingVertical: 8,
-        marginBottom: 14,
-      },
-      taskList: {
-        checkedColor: theme.colors.primary,
-        borderColor: theme.colors.outline,
-        checkmarkColor: theme.colors.onPrimary,
-        checkedTextColor: theme.colors.onSurfaceVariant,
-        checkboxSize: 17,
-        checkboxBorderRadius: 4,
-      },
-      image: { maxHeight: 320, resizeMode: 'contain', borderRadius: 10, marginBottom: 14 },
-    }
-  }, [muted, theme.colors, theme.dark])
+    return { imageFileLinks: [...images.values()], githubLinks: [...github.values()] }
+  }, [links])
+  const markdownStyle = useMarkdownStyle({ muted, variant: 'conversation' })
 
   return (
     <>
-      {chunks.map((chunk, index) => (
-        <MarkdownChunk
-          key={index}
-          content={chunk}
-          markdownStyle={markdownStyle}
-          streaming={streaming && index === chunks.length - 1}
-          trailingMargin={index < chunks.length - 1}
-          onCopyMessage={copyMessage}
-          onCodeCopied={onOutputCopied && copyCode}
-        />
-      ))}
+      {sections.map((section, index) =>
+        'visualization' in section ? (
+          <InlineVisualization
+            key={section.key}
+            part={section.visualization}
+            fileChanges={fileChanges}
+          />
+        ) : (
+          <MarkdownChunk
+            key={index}
+            {...section}
+            markdownStyle={markdownStyle}
+            streaming={streaming && index === sections.length - 1}
+            trailingMargin={index < sections.length - 1}
+            onCopyMessage={copyMessage}
+            onCodeCopied={onOutputCopied && copyCode}
+          />
+        )
+      )}
+      {githubLinks.length ? <GitHubReferenceChips links={githubLinks} /> : null}
       {imageFileLinks.length ? <ImageFileLinks links={imageFileLinks} /> : null}
     </>
   )
 })
 
+const InlineVisualization = memo(function InlineVisualization({
+  part,
+  fileChanges,
+}: {
+  part: CodexInlineVisualization
+  fileChanges?: TurnFileChangesSummary
+}) {
+  const preview = useMobileFilePreview()
+  const { colors } = useTheme()
+  const title = part.title ?? part.file.split(/[\\/]/).at(-1)!
+  const path = useMemo(
+    () => resolveVisualizationPath(part.file, fileChanges),
+    [part.file, fileChanges]
+  )
+  const target = preview?.target
+  const resourceFor = preview?.visualizationResource
+  const { file, mode } = part
+  const location = useMemo(
+    () =>
+      path && target && resourceFor
+        ? {
+            kind: 'visualization' as const,
+            file,
+            mode,
+            title,
+            target,
+            path,
+            resource: resourceFor(path),
+          }
+        : null,
+    [path, target, resourceFor, title, file, mode]
+  )
+  if (!location || !preview)
+    return (
+      <ErrorNotice
+        testID="markdown-visualization-unavailable"
+        title="无法打开交互预览"
+        error={
+          new Error(
+            !target ? '当前会话尚无可访问的文件目录' : '无法在本次文件变更中找到对应的交互内容。'
+          )
+        }
+      />
+    )
+  return (
+    <View>
+      <MobileVisualizationPreview
+        key={JSON.stringify([
+          location.target.deviceId,
+          location.target.taskId,
+          location.target.path,
+          location.path,
+        ])}
+        location={location}
+        inline
+      />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`全屏打开交互预览，${title}`}
+        testID="markdown-visualization-open"
+        onPress={() => preview.openVisualization(location)}
+        style={({ pressed }) => [styles.expand, pressed && { opacity: 0.55 }]}
+      >
+        <Ionicons name="expand-outline" size={16} color={colors.onSurfaceVariant} />
+        <Text variant="labelMedium" style={{ color: colors.onSurfaceVariant }}>
+          全屏
+        </Text>
+      </Pressable>
+    </View>
+  )
+})
+
 const MarkdownChunk = memo(function MarkdownChunk({
   content,
+  images,
   markdownStyle,
   streaming,
   trailingMargin,
   onCopyMessage,
   onCodeCopied,
-}: {
-  content: string
+}: MarkdownSection & {
   markdownStyle: MarkdownStyle
   streaming: boolean
   trailingMargin: boolean
   onCodeCopied?: () => void
   onCopyMessage: () => void
 }) {
+  const { markdown, failures } = useMarkdownImages({ content, images })
+  const parts = useDiagramParts(markdown, streaming)
+  return (
+    <>
+      {parts.map((part, index) => (
+        <MarkdownPart
+          key={index}
+          {...part}
+          markdownStyle={markdownStyle}
+          trailingMargin={index < parts.length - 1 || trailingMargin}
+          streaming={streaming && index === parts.length - 1 && !part.diagram}
+          onCopyMessage={onCopyMessage}
+          onCodeCopied={onCodeCopied}
+        />
+      ))}
+      {failures.map(({ error, retry }, index) => (
+        <ErrorNotice
+          key={index}
+          error={error}
+          title="无法加载图片"
+          testID={`markdown-image-error-${index}`}
+          onRetry={retry}
+        />
+      ))}
+    </>
+  )
+})
+
+const MarkdownPart = memo(function MarkdownPart({
+  markdown,
+  diagram,
+  markdownStyle,
+  trailingMargin,
+  streaming: live,
+  onCopyMessage,
+  onCodeCopied,
+}: {
+  markdown: string
+  diagram?: string
+  markdownStyle: MarkdownStyle
+  trailingMargin: boolean
+  streaming: boolean
+  onCopyMessage: () => void
+  onCodeCopied?: () => void
+}) {
   const filePreview = useMobileFilePreview()
+  const { dark } = useTheme()
   const menuItems = useMemo(
     () => [{ text: '复制整条消息', onPress: onCopyMessage }],
     [onCopyMessage]
@@ -291,7 +355,17 @@ const MarkdownChunk = memo(function MarkdownChunk({
     },
     [filePreview]
   )
-  return (
+  // Native views animate from zero on mount. Establish a baseline before enabling tail fades.
+  const previousLength = useRef<number | null>(null)
+  const streaming =
+    live &&
+    !use(RestoredPageContext) &&
+    previousLength.current !== null &&
+    markdown.length > previousLength.current
+  useLayoutEffect(() => {
+    previousLength.current = markdown.length
+  }, [markdown.length])
+  const text = (
     <EnrichedMarkdownText
       accessibilityLabels={ACCESSIBILITY_LABELS}
       allowFontScaling
@@ -301,7 +375,7 @@ const MarkdownChunk = memo(function MarkdownChunk({
       enableTaskListItemToggle={false}
       flavor="github"
       lineBreakStrategyIOS="standard"
-      markdown={content}
+      markdown={markdown}
       markdownStyle={markdownStyle}
       md4cFlags={MARKDOWN_FLAGS}
       onCopyPress={onCodeCopied}
@@ -315,7 +389,57 @@ const MarkdownChunk = memo(function MarkdownChunk({
       writingDirection="first-strong"
     />
   )
+  return diagram ? (
+    <MermaidDiagram key={String(dark) + diagram} code={diagram} onCopied={onCodeCopied}>
+      {text}
+    </MermaidDiagram>
+  ) : (
+    text
+  )
 })
+
+const GitHubReferenceChips = memo(
+  function GitHubReferenceChips({ links }: { links: { href: string; label: string }[] }) {
+    const filePreview = useMobileFilePreview()
+    const theme = useTheme()
+    const tokens = mobileTokens(theme.dark)
+    const chipBg = theme.dark ? 'rgba(110, 180, 255, 0.12)' : 'rgba(10, 102, 194, 0.065)'
+    const openUrl = (url: string) => {
+      if (filePreview) return filePreview.openLink(url)
+      void Linking.openURL(url).catch(error => showErrorAlert(error, { title: '无法打开链接' }))
+    }
+    return (
+      <View style={styles.githubChips}>
+        {links.map((link, index) => (
+          <Pressable
+            key={link.href}
+            accessibilityRole="link"
+            accessibilityLabel={`在 GitHub 中打开 ${link.label}`}
+            onPress={() => openUrl(link.href)}
+            style={({ pressed }) => [
+              styles.githubChip,
+              { backgroundColor: chipBg },
+              pressed && styles.githubChipPressed,
+            ]}
+            testID={`markdown-github-link-${index}`}
+          >
+            <Ionicons name="logo-github" size={12} color={tokens.accentInk} />
+            <Text numberOfLines={1} style={[styles.githubChipText, { color: tokens.accentInk }]}>
+              {link.label}
+            </Text>
+            <Ionicons name="open-outline" size={11} color={tokens.accentInk} />
+          </Pressable>
+        ))}
+      </View>
+    )
+  },
+  (before, after) =>
+    before.links === after.links ||
+    (before.links.length === after.links.length &&
+      before.links.every(
+        (link, i) => link.href === after.links[i]?.href && link.label === after.links[i]?.label
+      ))
+)
 
 function ImageFileLinks({ links }: { links: { href: string; title: string }[] }) {
   const filePreview = useMobileFilePreview()
@@ -341,6 +465,32 @@ function ImageFileLinks({ links }: { links: { href: string; title: string }[] })
 
 const styles = StyleSheet.create({
   container: { width: '100%' },
+  githubChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: -2,
+    marginBottom: 8,
+  },
+  githubChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 10,
+    maxWidth: '100%',
+  },
+  githubChipPressed: { opacity: 0.72 },
+  githubChipText: { fontSize: 12, fontWeight: '500', letterSpacing: -0.1, flexShrink: 1 },
+  expand: {
+    alignSelf: 'flex-end',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minHeight: 44,
+    paddingHorizontal: 6,
+  },
   imageLinks: { gap: 8, marginBottom: 12 },
   imageLink: { borderRadius: 10, padding: 12 },
 })

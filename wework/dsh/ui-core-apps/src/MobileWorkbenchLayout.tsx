@@ -485,7 +485,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
               canEditLastUserMessage={canEditLastUserMessage}
               onRequestUserInputSubmit={paneSession.sendRequestUserInputResponse}
               onRequestUserInputIgnore={paneSession.ignoreRequestUserInput}
-              hideRequestUserInputBlocks={Boolean(pendingRequestUserInput)}
+              hideRequestUserInputBlocks
               hiddenRequestUserInputIds={paneSession.answeredRequestUserInputIds}
             />
             {!isCreatingWorktree && (
@@ -609,6 +609,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                         disabledReason={inlineComposerDisabledReason}
                         placeholder={t('workbench.follow_up_placeholder', '要求后续变更')}
                         projectChat={projectChatWithModelSelectorSignal}
+                        runtimeTokenMetricsAddress={currentRuntimeTask ?? null}
                         modelSelectorOverride={null}
                         projectWork={effectiveProjectWork}
                         workspaceTarget={workspaceTarget}
@@ -713,6 +714,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                 disabledReason={inlineComposerDisabledReason}
                 placeholder={t('workbench.mobile_input_placeholder', '询问 Wework')}
                 projectChat={projectChatWithModelSelectorSignal}
+                runtimeTokenMetricsAddress={currentRuntimeTask ?? null}
                 modelSelectorOverride={null}
                 projectWork={effectiveProjectWork}
                 workspaceTarget={workspaceTarget}

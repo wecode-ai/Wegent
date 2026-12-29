@@ -48,7 +48,10 @@ pub(super) const FIELD_EXECUTION_ENVIRONMENT: &str = "execution_environment";
 const FIELD_VERSION: &str = "version";
 
 /// Fields whose presence routes the update through the metadata merge.
-const METADATA_FIELDS: [&str; 11] = [
+const METADATA_FIELDS: [&str; 14] = [
+    "membership_mode",
+    "board_views",
+    "tag_change",
     FIELD_TAGS,
     FIELD_PROVIDER_CONFIG,
     FIELD_CARD_DISPLAY,
@@ -74,6 +77,9 @@ use super::fields::{
 pub(super) struct CloudProjectUpdate {
     /// `model_fields_set`: request keys that were present.
     present: Vec<&'static str>,
+    pub(super) membership_mode: Option<String>,
+    pub(super) board_views: Option<Value>,
+    pub(super) tag_change: Option<(String, Option<String>)>,
     pub(super) name: Option<String>,
     pub(super) description: Option<String>,
     /// Already normalized by the `normalize_tag_list` field validator.
@@ -117,6 +123,9 @@ impl CloudProjectUpdate {
         let mut present = Vec::new();
         let mut update = Self::default();
         for field in [
+            "membership_mode",
+            "board_views",
+            "tag_change",
             FIELD_NAME,
             FIELD_DESCRIPTION,
             FIELD_TAGS,
@@ -137,6 +146,39 @@ impl CloudProjectUpdate {
             }
         }
 
+        if let Some(value) = present_value(object, "membership_mode") {
+            update.membership_mode = Some(literal(
+                "membership_mode",
+                value,
+                &["inherit", "restricted"],
+            )?);
+        }
+        if let Some(value) = present_value(object, "board_views") {
+            update.board_views = Some(super::views::decode(value)?);
+        }
+        if let Some(value) = present_value(object, "tag_change") {
+            if present
+                .iter()
+                .any(|name| !matches!(*name, "tag_change" | "version"))
+            {
+                return Err(value_error(
+                    "Tag changes cannot be combined with other project updates",
+                ));
+            }
+            let name = |v: &Value| {
+                v.as_str()
+                    .filter(|s| super::views::canonical(s))
+                    .map(str::to_owned)
+                    .ok_or_else(|| value_error("Tag names must be nonblank and trimmed"))
+            };
+            let source = name(&value["source"])?;
+            let target = match value.get("target") {
+                None => return Err(value_error("Tag change target is required")),
+                Some(Value::Null) => None,
+                Some(v) => Some(name(v)?),
+            };
+            update.tag_change = Some((source, target));
+        }
         if let Some(value) = present_value(object, FIELD_NAME) {
             update.name = Some(name_value(value)?);
         }
@@ -243,7 +285,7 @@ fn present_value<'a>(object: &'a Map<String, Value>, field: &str) -> Option<&'a 
 
 /// `app.schemas.tagging.normalize_tags`: trim, dedupe, cap. Non-list input
 /// becomes an empty list.
-fn normalize_tags(value: &Value) -> Vec<String> {
+pub(super) fn normalize_tags(value: &Value) -> Vec<String> {
     let Value::Array(items) = value else {
         return Vec::new();
     };

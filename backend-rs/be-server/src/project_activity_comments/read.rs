@@ -2,10 +2,12 @@
 
 //! Read comments after authorizing a specific Issue.
 
+use crate::config::AuthConfig;
 use brz_http_server::{Query, StatusCode};
+use brz_mysql::MysqlExecutor;
+use brz_mysql::MysqlService;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_identity::auth::UserRow;
 use wegent_identity::flexible_auth::{
     DeferredFlexibleUser, DeferredUserError, deferred_user_in_transaction,
@@ -23,7 +25,7 @@ use super::read_repository::{CommentPage, issue_scope, load_messages, suppress_p
 use super::read_view::CommentViews;
 use super::repository::{access_point_on, project_access_details_on, record_sources_on};
 use super::{activity_comment_response, internal_error};
-use crate::{http_compat::FastApiError, state::AppState};
+use crate::http_compat::FastApiError;
 
 #[derive(Deserialize)]
 struct ReadQuery {
@@ -122,15 +124,15 @@ fn query_error(
 
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id/loop-items/:item_id/activity-comments")]
 async fn list_activity_comments(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(auth_config)] auth_config: &AuthConfig,
     #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     project_id: &str,
     item_id: &str,
     #[auth] principal: DeferredFlexibleUser,
     query: Query<ReadQuery>,
 ) -> Result<Vec<Value>, FastApiError> {
-    state
-        .mysql
+    mysql
         .with_transaction(async |transaction| {
             let user = match deferred_user_in_transaction(&mut *transaction, principal).await {
                 Ok(user) => user,
@@ -148,7 +150,7 @@ async fn list_activity_comments(
             // Auth, Issue access and the comment read use the same request session.
             Ok(read_on(
                 &mut &mut *transaction,
-                state,
+                auth_config,
                 &http,
                 project_id,
                 item_id,
@@ -162,8 +164,8 @@ async fn list_activity_comments(
 }
 
 async fn read_on(
-    query: &mut impl MysqlQuery,
-    state: &AppState,
+    query: &mut impl MysqlExecutor,
+    auth_config: &AuthConfig,
     http: &brz_http::RequestHttp<'_>,
     project_id: &str,
     item_id: &str,
@@ -171,9 +173,9 @@ async fn read_on(
     page: CommentPage<'_>,
 ) -> Result<Vec<Value>, FastApiError> {
     let project_number = project_id.parse().map_err(|_| cloud_project_not_found())?;
-    authorize(
+    authorize_comments(
         query,
-        state,
+        auth_config,
         http,
         project_number,
         project_id,
@@ -194,15 +196,25 @@ async fn read_on(
     Ok(views.iter().map(activity_comment_response).collect())
 }
 
-async fn authorize(
-    query: &mut impl MysqlQuery,
-    state: &AppState,
+pub(super) enum CommentBadges {
+    Native(super::read_repository::IssueScope),
+    External { may_have_badges: bool },
+}
+
+pub(super) struct CommentAccess {
+    pub(super) maintainer: bool,
+    pub(super) badges: CommentBadges,
+}
+
+pub(super) async fn authorize_comments(
+    query: &mut impl MysqlExecutor,
+    auth_config: &AuthConfig,
     http: &brz_http::RequestHttp<'_>,
     project_number: i64,
     project_id: &str,
     item_id: &str,
     user: &UserRow,
-) -> Result<(), FastApiError> {
+) -> Result<CommentAccess, FastApiError> {
     let point = access_point_on(query, project_number, user.id)
         .await
         .map_err(internal_error)?;
@@ -218,7 +230,10 @@ async fn authorize(
             .await
             .map_err(internal_error)?
         {
-            Ok(())
+            Ok(CommentAccess {
+                maintainer: false,
+                badges: CommentBadges::Native(item),
+            })
         } else {
             Err(cloud_project_not_found())
         };
@@ -231,7 +246,7 @@ async fn authorize(
         .await
         .map_err(internal_error)?
         .ok_or_else(cloud_project_not_found)?;
-    viewer_role(point.priority)?;
+    let project_role = viewer_role(point.priority)?;
     let project_metadata = project
         .metadata
         .as_ref()
@@ -240,7 +255,7 @@ async fn authorize(
     if matches!(provider, Some("gitlab" | "github")) {
         return visible_external(
             query,
-            state,
+            auth_config,
             http,
             project_id,
             item_id,
@@ -248,7 +263,13 @@ async fn authorize(
             Some(&user.user_name),
         )
         .await
-        .map(|_| ());
+        .map(|issue| CommentAccess {
+            maintainer: members::has_permission(project_role, "Maintainer"),
+            badges: CommentBadges::External {
+                // Invitation-only access can hide the stored badge list.
+                may_have_badges: !issue.can_view_detail || !issue.badges.is_empty(),
+            },
+        });
     }
 
     let item = issue_scope(query, item_id, Some(project_id))
@@ -266,7 +287,10 @@ async fn authorize(
             .await
             .map_err(internal_error)?
     {
-        return Ok(());
+        return Ok(CommentAccess {
+            maintainer: false,
+            badges: CommentBadges::Native(item),
+        });
     }
     let security = item
         .metadata
@@ -283,17 +307,47 @@ async fn authorize(
     {
         return Err(todo_not_found());
     }
-    Ok(())
+    Ok(CommentAccess {
+        maintainer: members::has_permission(role, "Maintainer"),
+        badges: CommentBadges::Native(item),
+    })
 }
 
 pub(super) async fn visible_external(
-    query: &mut impl MysqlQuery,
-    state: &AppState,
+    query: &mut impl MysqlExecutor,
+    auth_config: &AuthConfig,
     http: &brz_http::RequestHttp<'_>,
     project_id: &str,
     item_id: &str,
     user_id: i32,
     user_name: Option<&str>,
+) -> Result<wegent_project_coordination::loop_tasks::item_response::LoopItemResponse, FastApiError>
+{
+    visible_external_on(
+        query,
+        auth_config,
+        http,
+        project_id,
+        item_id,
+        user_id,
+        user_name,
+        &mut None,
+    )
+    .await
+}
+
+// A comment can have multiple recipients. Share the provider's raw response
+// only within that comment and project it independently for every reader.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn visible_external_on(
+    query: &mut impl MysqlExecutor,
+    auth_config: &AuthConfig,
+    http: &brz_http::RequestHttp<'_>,
+    project_id: &str,
+    item_id: &str,
+    user_id: i32,
+    user_name: Option<&str>,
+    provider_issue: &mut Option<wegent_project_coordination::loop_item_pages::PageIssue>,
 ) -> Result<wegent_project_coordination::loop_tasks::item_response::LoopItemResponse, FastApiError>
 {
     let (_, number) = split_external_item_id(item_id).ok_or_else(todo_not_found)?;
@@ -313,9 +367,18 @@ pub(super) async fn visible_external(
         .map_err(internal_error)?
         .ok_or_else(cloud_project_not_found)?;
     let role = viewer_role(access.priority)?;
-    let issue =
-        crate::loop_item_pages::get_issue(http, &state.auth.jwt_key, &provider_project, number)
-            .await?;
+    let issue = match provider_issue {
+        Some(issue) => issue,
+        None => provider_issue.insert(
+            crate::loop_item_pages::get_issue(
+                http,
+                &auth_config.jwt_key,
+                &provider_project,
+                number,
+            )
+            .await?,
+        ),
+    };
     if issue.number() != number {
         return Err(todo_not_found());
     }
@@ -324,7 +387,7 @@ pub(super) async fn visible_external(
         &provider_project,
         role,
         user_id,
-        &issue,
+        issue,
         true,
         true,
         user_name.map(|name| (user_id, name)),
@@ -353,6 +416,35 @@ fn todo_not_found() -> FastApiError {
 
 fn project_task_not_found() -> FastApiError {
     FastApiError::detail(StatusCode::NOT_FOUND, "Project task not found")
+}
+
+/// MCP reads share the HTTP endpoint's Issue access and redaction policy.
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
+pub(crate) async fn board_comments(
+    mut mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    attachment_http: &brz_http::Client,
+    user: &UserRow,
+    project_id: &str,
+    item_id: &str,
+    after_sequence: i64,
+    limit: i64,
+) -> Result<Vec<Value>, FastApiError> {
+    let context = brz_http_server::Context::current();
+    let http = attachment_http.with_context(&context);
+    read_on(
+        &mut mysql,
+        auth_config,
+        &http,
+        project_id,
+        item_id,
+        user,
+        CommentPage::Window {
+            after_sequence,
+            limit,
+        },
+    )
+    .await
 }
 
 #[cfg(test)]

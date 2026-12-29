@@ -303,6 +303,7 @@ fn project_preparation_runs_for_restored_and_force_started_turns() {
                     .await
                     .unwrap();
                 assert_eq!(response["accepted"], true);
+                assert_eq!(response["started"], false);
             }
             tokio::time::timeout(Duration::from_secs(5), async {
                 while handler.local_task_link("pending").unwrap().status != "failed" {
@@ -331,6 +332,72 @@ fn project_preparation_runs_for_restored_and_force_started_turns() {
             assert!(link.runtime_handle["executionRequest"][DEFERRED_ENVIRONMENT].is_object());
             fs::remove_dir_all(root).unwrap();
         }
+    });
+}
+
+#[test]
+fn force_start_deferred_environment_waits_and_returns_false_when_archived_during_preparation() {
+    let _lock = crate::test_env::lock();
+    let temp = tempfile::tempdir().unwrap();
+    let _env = ScalarEnv::set("WORKSPACE_ROOT", temp.path().to_str().unwrap());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (handler, root) = isolated_runtime_work_handler("force-start-deferred-archive");
+        let turn = turn_with_setup(
+            "deferred-archive",
+            "printf started > started && while :; do sleep 1; done",
+        );
+        let path = PathBuf::from(turn.request.cwd().unwrap());
+        let mut link = RuntimeTaskLink::new_pending(
+            "deferred-archive".into(),
+            path.display().to_string(),
+            "Deferred archive".into(),
+        );
+        store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
+        handler.upsert_local_task(link);
+        handler.turn_scheduler.lock().unwrap().enqueue_queued(turn);
+
+        let force_handler = handler.clone();
+        let force_task = tokio::spawn(async move {
+            force_handler
+                .force_start_task(json!({"taskId": "deferred-archive"}))
+                .await
+        });
+
+        let started = path.join("started");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !started.is_file() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("deferred setup should begin while force_start_task is awaiting");
+        assert!(
+            !force_task.is_finished(),
+            "force_start_task must not report started before deferred preparation finishes"
+        );
+
+        let archived = handler
+            .archive_task(json!({
+                "taskId": "deferred-archive",
+                "workspacePath": path.display().to_string(),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(archived["accepted"], true, "{archived}");
+
+        let response = tokio::time::timeout(Duration::from_secs(5), force_task)
+            .await
+            .expect("force_start_task should settle after archival cancels deferred preparation")
+            .unwrap()
+            .unwrap();
+        assert_eq!(response["accepted"], false, "{response}");
+        assert_eq!(response["started"], false, "{response}");
+        assert!(!handler.is_active_local_task("deferred-archive"));
+        let _ = fs::remove_dir_all(root);
     });
 }
 

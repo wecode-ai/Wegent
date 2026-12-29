@@ -72,6 +72,7 @@ interface SkillUploadModalProps {
   open: boolean
   onClose: (saved: boolean, skillId?: number) => void
   skill?: Skill | UnifiedSkill | null
+  runGitUpdate?: (update: () => Promise<unknown>) => Promise<boolean>
   namespace?: string // Namespace for the skill (default: 'default', group name for group skills)
   isPublic?: boolean // Whether this is for public skill management (admin)
   createTarget?: ResourceCreateTarget
@@ -113,8 +114,8 @@ function getSkillId(skill: Skill | UnifiedSkill | null | undefined): number {
 }
 
 function getSkillSource(skill: Skill | UnifiedSkill | null | undefined) {
-  if (!skill || 'metadata' in skill) return undefined
-  return skill.source
+  if (!skill) return undefined
+  return 'metadata' in skill ? (skill.spec.source ?? undefined) : skill.source
 }
 
 function getInitialUpdateTab(skill: Skill | UnifiedSkill | null | undefined): 'upload' | 'git' {
@@ -129,6 +130,7 @@ export default function SkillUploadModal({
   open,
   onClose,
   skill,
+  runGitUpdate,
   namespace: propNamespace,
   isPublic = false,
   createTarget = { scope: 'personal' },
@@ -481,6 +483,12 @@ export default function SkillUploadModal({
     setSelectedSkillPaths(newSelected)
   }
 
+  const applyGitUpdate = async (update: () => Promise<unknown>) => {
+    if (runGitUpdate) return runGitUpdate(update)
+    await update()
+    return true
+  }
+
   const handleImportSkills = async () => {
     if (selectedSkillPaths.size === 0) return
     if (!isEditMode && publishTarget === 'team' && targetGroupNames.length === 0) {
@@ -506,8 +514,11 @@ export default function SkillUploadModal({
     try {
       if (isEditMode && skill) {
         const [skillPath] = Array.from(selectedSkillPaths)
-        await updateSkillFromGitRepository(getSkillId(skill), gitUrl.trim(), skillPath)
-        onClose(true, getSkillId(skill))
+        const skillId = getSkillId(skill)
+        const updated = await applyGitUpdate(() =>
+          updateSkillFromGitRepository(skillId, gitUrl.trim(), skillPath)
+        )
+        if (updated) onClose(true, skillId)
         return
       }
 
@@ -612,14 +623,15 @@ export default function SkillUploadModal({
   }
 
   const handleUpdateFromOriginalGit = async (repoUrl: string, skillPath: string) => {
-    if (!skill || getSkillSource(skill)?.type !== 'git') return
+    const source = getSkillSource(skill)
+    if (!skill || source?.type !== 'git') return
 
     setUpdatingFromOriginalGit(true)
     setGitError(null)
     try {
       const skillId = getSkillId(skill)
-      await updateSkillFromGitRepository(skillId, repoUrl, skillPath)
-      onClose(true, skillId)
+      const update = () => updateSkillFromGitRepository(skillId, repoUrl, skillPath)
+      if (await applyGitUpdate(update)) onClose(true, skillId)
     } catch (err) {
       setGitError(err instanceof Error ? err.message : t('skills.failed_update_from_git'))
     } finally {

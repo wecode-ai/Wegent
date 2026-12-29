@@ -180,7 +180,8 @@ impl RuntimeWorkRpcHandler {
                     presentation["ensureVisible"] = json!(false);
                 }
             }
-            if thread["timeline"] == true {
+            // Live Codex items can precede the first persisted timeline page.
+            if thread["timeline"] == true || link.runtime == "codex" {
                 bind_native_user_presentations(&mut messages, &presentations);
             }
             attach_user_message_presentations_for_page(

@@ -51,21 +51,23 @@ if (
   console.log('[FilePreview] Bundle is current')
   process.exit(0)
 }
-const result = spawnSync(
-  'pnpm',
-  [
-    '--dir',
-    path.join(repository, 'wework'),
-    'exec',
-    'vite',
-    'build',
-    '--config',
-    path.join(mobile, 'preview/vite.config.mjs'),
-  ],
-  { stdio: 'inherit', cwd: repository }
-)
-if (result.error) throw result.error
-if (result.status !== 0) process.exit(result.status ?? 1)
+for (const config of ['vite.config.mjs', 'diagram.config.mjs']) {
+  const result = spawnSync(
+    'pnpm',
+    [
+      '--dir',
+      path.join(repository, 'wework'),
+      'exec',
+      'vite',
+      'build',
+      '--config',
+      path.join(mobile, 'preview', config),
+    ],
+    { stdio: 'inherit', cwd: repository }
+  )
+  if (result.error) throw result.error
+  if (result.status !== 0) process.exit(result.status ?? 1)
+}
 // The upstream diagnostic manifest contains host paths and timestamps; ship our reproducible manifest.
 rmSync(path.join(output, 'flyfish-viewer-assets.json'), { force: true })
 const files = filesIn(output)
@@ -74,6 +76,7 @@ const files = filesIn(output)
   .sort((a, b) => a.path.localeCompare(b.path))
 for (const required of [
   'index.html',
+  'diagram.html',
   'vendor/pdf/pdf.worker.mjs',
   'vendor/docx/docx.worker.js',
   'vendor/pptx/pptx.worker.js',

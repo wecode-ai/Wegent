@@ -115,7 +115,10 @@ pub fn inbound_rpc_job(message: Value) -> Option<RuntimeRpcCall> {
         return None;
     }
     if message.get("local_dispatch") == Some(&Value::Bool(true))
-        && message.get("host_id").and_then(Value::as_str) == Some(socketio_emit::host_id())
+        && message
+            .get("host_id")
+            .and_then(Value::as_str)
+            .is_some_and(socketio_emit::is_local_host)
     {
         return None;
     }
@@ -279,7 +282,11 @@ pub fn adapter_emit_job(message: Value) -> Option<AdapterEmit> {
     if message.get("method").and_then(Value::as_str) != Some("emit") {
         return None;
     }
-    if message.get("host_id").and_then(Value::as_str) == Some(socketio_emit::host_id()) {
+    if message
+        .get("host_id")
+        .and_then(Value::as_str)
+        .is_some_and(socketio_emit::is_local_host)
+    {
         return None;
     }
     if message

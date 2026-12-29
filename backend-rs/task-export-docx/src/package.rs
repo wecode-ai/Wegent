@@ -4,7 +4,7 @@
 
 //! Minimal ZIP writer reproducing CPython `zipfile`'s output for the DOCX
 //! package: deflate streams from the real zlib backend at the default level,
-//! shared entry timestamps, `0o600 << 16` external attributes, and the
+//! per-entry local timestamps, `0o600 << 16` external attributes, and the
 //! central-directory layout `ZipFile.writestr` produces.
 
 use std::io::Write as _;
@@ -27,28 +27,22 @@ struct Entry {
 /// writes `writestr(name, data)` calls.
 pub(crate) struct ZipPackage {
     entries: Vec<Entry>,
-    dos_time: u16,
-    dos_date: u16,
     buffer: Vec<u8>,
 }
 
 impl ZipPackage {
-    /// `date_time` is the shared `time.localtime(time.time())[:6]` used for
-    /// every entry created in the same save.
-    pub(crate) fn new(date_time: chrono::NaiveDateTime) -> Self {
-        let (year, month, day) = (date_time.year(), date_time.month(), date_time.day());
-        let (hour, minute, second) = (date_time.hour(), date_time.minute(), date_time.second());
+    pub(crate) fn new() -> Self {
         Self {
             entries: Vec::new(),
-            dos_time: ((hour << 11) | (minute << 5) | (second / 2)) as u16,
-            dos_date: (((year - 1980) << 9) | ((month as i32) << 5) | day as i32) as u16,
             buffer: Vec::new(),
         }
     }
 
     /// Write one entry: raw-deflate at zlib's default level (6), exactly as
     /// CPython's `_ZipWriteFile` compresses with `zlib.compressobj(-1, ...)`.
-    pub(crate) fn add(&mut self, name: &str, data: &[u8]) {
+    pub(crate) fn add(&mut self, name: &str, data: &[u8], date_time: chrono::NaiveDateTime) {
+        let (year, month, day) = (date_time.year(), date_time.month(), date_time.day());
+        let (hour, minute, second) = (date_time.hour(), date_time.minute(), date_time.second());
         let mut compressor =
             flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
         compressor.write_all(data).expect("in-memory deflate");
@@ -61,8 +55,8 @@ impl ZipPackage {
             compressed,
             uncompressed_size: data.len() as u32,
             method: 8,
-            dos_time: self.dos_time,
-            dos_date: self.dos_date,
+            dos_time: ((hour << 11) | (minute << 5) | (second / 2)) as u16,
+            dos_date: (((year - 1980) << 9) | ((month as i32) << 5) | day as i32) as u16,
             offset,
         };
         // Local file header (PK\x03\x04), version 20, no flags.
@@ -162,18 +156,20 @@ mod tests {
 
     #[test]
     fn package_round_trips_through_zip_reader() {
-        let mut package = ZipPackage::new(
-            chrono::NaiveDate::from_ymd_opt(2026, 9, 11)
-                .unwrap()
-                .and_hms_opt(16, 43, 50)
-                .unwrap(),
-        );
-        package.add("a.txt", b"hello world hello world");
+        let mut package = ZipPackage::new();
+        let stamp = chrono::NaiveDate::from_ymd_opt(2026, 9, 11)
+            .unwrap()
+            .and_hms_opt(16, 43, 50)
+            .unwrap();
+        package.add("a.txt", b"hello world hello world", stamp);
+        package.add("b.txt", b"test", stamp + chrono::Duration::seconds(2));
         let bytes = package.finish();
         // Local header sanity: signature, method 8, name.
         assert_eq!(&bytes[..4], &[0x50, 0x4b, 0x03, 0x04]);
         assert_eq!(u16::from_le_bytes([bytes[8], bytes[9]]), 8);
         assert_eq!(&bytes[30..35], b"a.txt");
+        let second = 35 + u32::from_le_bytes(bytes[18..22].try_into().unwrap()) as usize;
+        assert_eq!(bytes[second + 10], bytes[10] + 1);
         // EOCD present.
         assert!(
             bytes

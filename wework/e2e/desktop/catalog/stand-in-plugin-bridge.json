@@ -18,6 +18,12 @@
   "order": 46000,
   "scenario": "./scenarios/stand-in-plugin-bridge.scenario.mjs",
   "scenarioOnly": true,
+  "paths": [
+    "wework/e2e/desktop/modules/stand-in-resource-scope-flows.mjs",
+    "wework/e2e/desktop/fixtures/connection-source/**",
+    "wework/src/features/todo/StandInSourceConnections.tsx",
+    "wework/src/features/todo/sourceConnectionsModel.ts"
+  ],
   "ci": {
     "cloud": {
       "order": 35000,

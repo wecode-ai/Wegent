@@ -234,9 +234,7 @@ pub fn effective_roles(
 /// callers.
 ///
 /// Short-circuits for the team owner or a `default`-namespace team; otherwise
-/// it resolves the user's effective group roles (`get_user_group_roles`) and
-/// then the restricted-analyst namespace checks. The caller maps the
-/// dependency error into its own response error.
+/// check the team's own namespace and all approved active shares together.
 pub async fn should_redact_team_for_user<M, R: brz_redis::Redis>(
     mysql: &M,
     erp: &ErpContext<'_, R>,
@@ -252,82 +250,37 @@ where
     if team_user_id == user_id || team_namespace == "default" {
         return Ok(false);
     }
-    // `get_user_group_roles`: active namespace names, then
-    // `get_effective_roles_in_groups` (direct + entity memberships).
-    let resolved = user_group_memberships(mysql, erp, resolvers, user_id).await?;
-    let roles = effective_roles(&resolved.memberships, &resolved.active_names);
-    let restricted: Vec<&str> = roles
-        .iter()
-        .filter(|(_, role)| role.as_str() == "RestrictedAnalyst")
-        .map(|(name, _)| name.as_str())
-        .collect();
-    if restricted.contains(&team_namespace) {
-        return Ok(true);
+    #[derive(brz_mysql::FromMysqlRow)]
+    struct Shared {
+        namespace_name: String,
     }
-    if restricted.is_empty() {
-        return Ok(false);
-    }
-    // Restricted namespaces' active ids (`Namespace.id.in_(names)`).
-    let mut sorted: Vec<String> = restricted.iter().map(|name| name.to_string()).collect();
-    sorted.sort();
-    let namespace_ids = repo::namespace_ids_by_names(mysql, &sorted).await?;
-    if namespace_ids.is_empty() {
-        return Ok(false);
-    }
-    // Approved team member rows bound to those namespaces.
-    Ok(
-        team_member_bound_to_namespaces(mysql, team_id, &namespace_ids)
-            .await?
-            .is_some(),
+    let shared: Vec<Shared> = mysql.fetch_all(shared_team_namespaces(team_id), ()).await?;
+    let mut names = vec![team_namespace.to_owned()];
+    names.extend(shared.into_iter().map(|row| row.namespace_name));
+    let roles = crate::permissions::effective_roles_for_names(
+        mysql, resolvers, erp.redis, user_id, &names, true,
+    )
+    .await?;
+    Ok(roles.iter().any(|(_, role)| role == "RestrictedAnalyst"))
+}
+
+fn shared_team_namespaces(team_id: i64) -> String {
+    format!(
+        "SELECT namespace.name AS namespace_name \
+         FROM namespace INNER JOIN resource_members ON resource_members.entity_id = CAST(namespace.id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci \
+         WHERE namespace.is_active IS true AND resource_members.resource_id = {team_id} \
+         AND resource_members.resource_type IN ('Team', 'TEAM') AND resource_members.entity_type = 'namespace' \
+         AND resource_members.status IN ('approved', 'APPROVED')"
     )
 }
 
-/// The `should_redact_team_for_user` tail query: one approved
-/// `resource_members` row of the team bound to a restricted namespace.
-async fn team_member_bound_to_namespaces<M>(
-    mysql: &M,
-    team_id: i64,
-    namespace_ids: &[i64],
-) -> Result<Option<i64>, brz_mysql::MysqlError>
-where
-    M: Mysql,
-{
-    if namespace_ids.is_empty() {
-        return Ok(None);
-    }
-    let placeholders = vec!["?"; namespace_ids.len()].join(", ");
-    #[derive(brz_mysql::FromMysqlRow)]
-    struct Row {
-        resource_members_id: i64,
-    }
-    let mut args: Vec<repo::BindingArg> = Vec::with_capacity(namespace_ids.len() + 3);
-    args.push(repo::BindingArg::Int(team_id));
-    args.push(repo::BindingArg::Str("Team".to_owned()));
-    args.push(repo::BindingArg::Str("TEAM".to_owned()));
-    args.push(repo::BindingArg::Str("namespace".to_owned()));
-    args.extend(
-        namespace_ids
-            .iter()
-            .map(|id| repo::BindingArg::Str(id.to_string())),
-    );
-    args.push(repo::BindingArg::Str("approved".to_owned()));
-    args.push(repo::BindingArg::Str("APPROVED".to_owned()));
-    let row: Option<Row> = mysql
-        .fetch_optional(
-            &format!(
-                "SELECT resource_members.id AS resource_members_id \
-                 FROM resource_members \
-                 WHERE resource_members.resource_id = ? \
-                 AND resource_members.resource_type IN (?, ?) \
-                 AND resource_members.entity_type = ? \
-                 AND resource_members.entity_id IN ({placeholders}) \
-                 AND resource_members.status IN (?, ?) \
-                 LIMIT 1"
-            ),
-            args,
-        )
-        .await?;
-    Ok(row.map(|row| row.resource_members_id))
+#[test]
+fn redaction_uses_only_active_approved_team_shares() {
+    let sql = shared_team_namespaces(72);
+    assert!(sql.contains("namespace.is_active IS true AND resource_members.resource_id = 72 "));
+    assert!(sql.contains("resource_members.resource_type IN ('Team', 'TEAM')"));
+    assert!(sql.contains("entity_type = 'namespace'"));
+    assert!(sql.contains("status IN ('approved', 'APPROVED')"));
 }
 
 #[cfg(test)]

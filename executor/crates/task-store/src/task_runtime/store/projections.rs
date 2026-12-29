@@ -98,12 +98,27 @@ pub(crate) fn refresh_runtime_projection_additional_context(
     let Some(mut task) = load_runtime_projection_task(connection, task_id)? else {
         return Ok(());
     };
+    if !update_projection_context(connection, task_id, &mut task)? {
+        return Ok(());
+    }
+    connection.execute(
+        "UPDATE loop_items SET metadata = ?1 WHERE id = ?2 AND resource_type = 'task'",
+        params![task.metadata.to_string(), task_id],
+    )?;
+    Ok(())
+}
+
+pub(super) fn update_projection_context(
+    connection: &Connection,
+    task_id: &str,
+    task: &mut RuntimeProjectionTask,
+) -> Result<bool, TaskRuntimeError> {
     let Some(projection) = task
         .metadata
         .get(RUNTIME_PROJECTION_METADATA_KEY)
         .and_then(Value::as_object)
     else {
-        return Ok(());
+        return Ok(false);
     };
     let source_title = projection
         .get("source_title")
@@ -114,7 +129,7 @@ pub(crate) fn refresh_runtime_projection_additional_context(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let has_additional_context =
-        projection_has_intrinsic_context(&task, source_title, source_description)
+        projection_has_intrinsic_context(task, source_title, source_description)
             || projection_has_related_context(connection, task_id)?;
     if task
         .metadata
@@ -122,14 +137,10 @@ pub(crate) fn refresh_runtime_projection_additional_context(
         .and_then(Value::as_bool)
         == Some(has_additional_context)
     {
-        return Ok(());
+        return Ok(false);
     }
     task.metadata["has_additional_context"] = json!(has_additional_context);
-    connection.execute(
-        "UPDATE loop_items SET metadata = ?1 WHERE id = ?2 AND resource_type = 'task'",
-        params![task.metadata.to_string(), task_id],
-    )?;
-    Ok(())
+    Ok(true)
 }
 
 const ITEM_BY_ID: &str = "SELECT id, resource_type, project_space, cloud_project_id, parent_id,

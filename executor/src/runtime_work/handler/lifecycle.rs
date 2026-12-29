@@ -11,7 +11,7 @@ use crate::runtime_work::{
 use crate::runtime_work::lifecycle::*;
 use wegent_protocol::chat_errors::error_info;
 
-fn clear_preparation_failure(link: &mut RuntimeTaskLink) {
+pub(super) fn clear_preparation_failure(link: &mut RuntimeTaskLink) {
     if let Some(handle) = link.runtime_handle.as_object_mut() {
         if handle.remove("startupFailure").is_some() {
             handle.remove("lastError");
@@ -80,7 +80,21 @@ impl RuntimeWorkRpcHandler {
         task_id: &str,
         state: &NativeExecutionState,
     ) {
-        if state.phase != NativeExecutionPhase::Idle || self.is_active_local_task(task_id) {
+        if state.phase != NativeExecutionPhase::Idle {
+            return;
+        }
+        // Native settlement can precede local cleanup or have no scheduler slot.
+        // Drop the registry lock before waking waiters or dropping the gate.
+        let gate = self
+            .task_send_gates
+            .lock()
+            .expect("task send gate map lock should not be poisoned")
+            .get(task_id)
+            .and_then(Weak::upgrade);
+        if let Some(gate) = gate {
+            gate.native_settled.notify_waiters();
+        }
+        if self.is_active_local_task(task_id) {
             return;
         }
         if !self
@@ -128,13 +142,11 @@ impl RuntimeWorkRpcHandler {
         turn_id: &str,
     ) {
         let mut changed = false;
-        let link = self.store.update_task(task_id, |link| {
+        let link = self.update_current_execution_task(task_id, execution_id, |link| {
             let Some(mut state) = native_execution_state(link) else {
                 return;
             };
-            if !self.is_current_local_task_execution(task_id, execution_id)
-                || link.thread_id.as_deref() != Some(thread_id)
-            {
+            if link.thread_id.as_deref() != Some(thread_id) {
                 return;
             }
             let starting = state.phase == NativeExecutionPhase::Starting && state.turn_id.is_none();
@@ -266,7 +278,12 @@ impl RuntimeWorkRpcHandler {
         request: &ExecutionRequest,
         mut data: Value,
     ) {
-        if let Some(link) = self.local_task_link(task_id) {
+        let link = if event == "response.created" {
+            self.store.get_task_summary(task_id)
+        } else {
+            self.local_task_link(task_id)
+        };
+        if let Some(link) = link {
             data["task"] = self.local_task_json_with_permissions(link);
         }
         emit_response_event(
@@ -411,8 +428,19 @@ impl RuntimeWorkRpcHandler {
         let thread_id = codex_notification_thread_id(message);
         let started = notification.method == "turn/started";
         let before = self
-            .local_task_link(task_id)
-            .and_then(|link| native_execution_state(&link));
+            .store
+            .read_task(task_id, native_execution_state)
+            .flatten();
+        let opening_client_id = if started {
+            self.active_local_executions
+                .lock()
+                .expect("active execution lock")
+                .get(task_id)
+                .and_then(|execution| execution.pending_generated_codex_input(request))
+                .map(|(id, _)| id)
+        } else {
+            None
+        };
         let owned_turn =
             before.as_ref().and_then(|state| state.turn_id.as_deref()) == Some(turn_id.as_str());
         log_executor_event(
@@ -444,7 +472,12 @@ impl RuntimeWorkRpcHandler {
         );
         let mut changed = false;
         let mut goal_recovered = false;
-        let updated = self.store.update_task(task_id, |link| {
+        let settling_execution_id = (!started)
+            .then(|| self.active_local_execution_id(task_id))
+            .flatten();
+        let apply = |link: &mut RuntimeTaskLink| {
+            changed = false;
+            goal_recovered = false;
             if thread_id.is_some() && thread_id != link.thread_id {
                 return;
             }
@@ -536,6 +569,19 @@ impl RuntimeWorkRpcHandler {
             };
             if started {
                 clear_preparation_failure(link);
+                // A refresh can see the native user item before turn/start returns.
+                // Bind it in the same transaction that accepts the first native turn.
+                if let Some(id) = opening_client_id
+                    .as_deref()
+                    .filter(|_| state.request_turn_id.as_deref() == Some(turn_id.as_str()))
+                {
+                    bind_runtime_handle_user_message_presentation_to_turn(
+                        &mut link.runtime_handle,
+                        id,
+                        &turn_id,
+                        link.thread_id.as_deref(),
+                    );
+                }
             }
             if started
                 && link.goal_status.as_deref() == Some("active")
@@ -559,7 +605,13 @@ impl RuntimeWorkRpcHandler {
                 );
             }
             changed = true;
-        });
+        };
+        let updated = self.store.update_native_prompt(
+            task_id,
+            opening_client_id.as_deref(),
+            apply,
+            Clone::clone,
+        );
         let Some(link) = updated.filter(|_| changed) else {
             return;
         };
@@ -575,12 +627,43 @@ impl RuntimeWorkRpcHandler {
         if goal_recovered {
             self.persist_active_goal_thread(task_id);
         }
-        let terminal_snapshot = owned_turn.then(|| link.clone());
+        // Capture the exact turn before publishing idle permits the next admission.
+        let terminal_snapshot = (owned_turn && result.is_some()).then(|| {
+            let delivery = link.thread_id.as_ref().and_then(|thread| {
+                let mut routing = self
+                    .thread_event_routing
+                    .lock()
+                    .expect("thread event routing lock");
+                let route = routing.routes.get_mut(thread)?;
+                if route.nested || route.local_task_id != task_id {
+                    return None;
+                }
+                route
+                    .chat_delivery
+                    .take_if(|delivery| delivery.matches(&turn_id))
+            });
+            (link.clone(), delivery)
+        });
+        if let Some(execution_id) = settling_execution_id.filter(|_| {
+            native_execution_state(&link).is_some_and(|state| {
+                state.phase == NativeExecutionPhase::Idle
+                    && state.execution_outcome.as_deref() == Some("succeeded")
+            })
+        }) {
+            self.mark_active_local_execution_native_turn_settled(task_id, execution_id);
+        }
         self.publish_native_execution(task_id, request, link);
-        if let (Some(result), Some(snapshot)) = (result, terminal_snapshot) {
+        if let (Some(result), Some((snapshot, delivery))) = (result, terminal_snapshot) {
             self.persist_portable_codex_completion(&snapshot, &turn_id, &result);
             let event_request = self.request_for_codex_event(task_id, request, Some(&turn_id));
-            self.publish_native_turn_result(task_id, &event_request, &turn_id, snapshot, result);
+            self.publish_native_turn_result(
+                task_id,
+                &event_request,
+                &turn_id,
+                snapshot,
+                result,
+                delivery,
+            );
         }
     }
 
@@ -591,6 +674,7 @@ impl RuntimeWorkRpcHandler {
         turn_id: &str,
         snapshot: RuntimeTaskLink,
         result: crate::agents::CodexAppServerTurn,
+        delivery: Option<crate::plugin_account_auth::broker::chat::Delivery>,
     ) {
         let mut data = json!({"turnId": turn_id, "itemId": result.response_item_id,
             "startedAt": result.started_at_ms, "completedAt": result.completed_at_ms,
@@ -621,10 +705,14 @@ impl RuntimeWorkRpcHandler {
             }
             _ => return,
         };
+        if let Some(delivery) = delivery {
+            delivery.finish(turn_id, event, &mut data);
+        }
         data["task"] = self.local_task_json_with_permissions(snapshot);
-        emit_response_event(
+        crate::runtime_work::events::broadcast_shell_response_event(
             &self.event_tx,
             &self.device_id,
+            "codex",
             event,
             task_id,
             request,
@@ -758,7 +846,7 @@ mod publication_tests {
                 }]
             }),
         );
-        handler.publish_native_turn_result("task", &request, "turn", snapshot, result);
+        handler.publish_native_turn_result("task", &request, "turn", snapshot, result, None);
         let event = receiver.try_recv().unwrap();
         assert_eq!(event["payload"]["subtaskId"], "turn");
         assert_eq!(

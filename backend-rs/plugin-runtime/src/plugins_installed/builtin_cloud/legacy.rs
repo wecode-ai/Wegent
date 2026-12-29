@@ -1,6 +1,7 @@
 //! Exact legacy catalog identities retained across default publication.
 
 use super::*;
+use crate::sql_support::ID_BATCH;
 
 /// Match InstalledPluginService._safe_kind_name for earlier package installs.
 pub(super) fn kind_name(value: &str) -> String {
@@ -89,7 +90,7 @@ fn modern_key<'a>(document: &'a Value, plugins: &[PluginRow]) -> Option<&'a str>
 }
 
 /// A surviving different catalog identity must stay independent of official defaults.
-pub(super) async fn existing_modern_catalogs<Q: MysqlQuery>(
+pub(super) async fn existing_modern_catalogs<Q: MysqlExecutor>(
     query: &mut Q,
     plugins: &[PluginRow],
     rows: &[InstalledKindRow],
@@ -146,11 +147,12 @@ pub(super) async fn existing_modern_catalogs<Q: MysqlQuery>(
     struct CatalogId {
         id: i64,
     }
-    let marks = vec!["?"; ids.len()].join(",");
     let found: Vec<CatalogId> = query
         .fetch_all(
-            format!("SELECT id FROM plugins FORCE INDEX(PRIMARY) WHERE id IN ({marks})"),
-            ids.into_iter().map(Int).collect::<Vec<_>>(),
+            format!(
+                "SELECT id FROM {ID_BATCH} STRAIGHT_JOIN plugins ON plugins.id=targets.target_id"
+            ),
+            (brz_mysql::Json(ids),),
         )
         .await?;
     Ok(found.into_iter().map(|row| row.id).collect())
@@ -255,7 +257,7 @@ fn manual_candidate(row: &InstalledKindRow) -> Option<ManualCandidate> {
 }
 
 /// A name-only catalog repair must not replace an explicitly retained old package.
-pub(in crate::plugins_installed) async fn manual_installations_on<Q: MysqlQuery>(
+pub(in crate::plugins_installed) async fn manual_installations_on<Q: MysqlExecutor>(
     query: &mut Q,
     rows: &[InstalledKindRow],
 ) -> MysqlResult<BTreeSet<i64>> {
@@ -282,7 +284,7 @@ pub(in crate::plugins_installed) async fn manual_installations_on<Q: MysqlQuery>
 }
 
 /// Resolve only the system catalog IDs actually cited by candidate installation rows.
-pub(super) async fn referenced_catalogs<Q: MysqlQuery>(
+pub(super) async fn referenced_catalogs<Q: MysqlExecutor>(
     query: &mut Q,
     rows: &[InstalledKindRow],
 ) -> MysqlResult<Vec<InstalledKindRow>> {
@@ -308,13 +310,12 @@ pub(super) async fn referenced_catalogs<Q: MysqlQuery>(
     referenced_catalog_ids(query, ids).await
 }
 
-async fn referenced_catalog_ids<Q: MysqlQuery>(
+async fn referenced_catalog_ids<Q: MysqlExecutor>(
     query: &mut Q,
     ids: BTreeSet<i64>,
 ) -> MysqlResult<Vec<InstalledKindRow>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let marks = vec!["?"; ids.len()].join(",");
-    query.fetch_all(format!("SELECT {KIND_COLUMNS} FROM kinds FORCE INDEX(PRIMARY) WHERE id IN ({marks}) AND user_id=0 AND kind='PluginMarketplaceItem' AND namespace='default' ORDER BY id"),ids.into_iter().map(Int).collect::<Vec<_>>()).await
+    query.fetch_all(format!("SELECT {KIND_COLUMNS} FROM {ID_BATCH} STRAIGHT_JOIN kinds ON kinds.id=targets.target_id WHERE user_id=0 AND kind='PluginMarketplaceItem' AND namespace='default' ORDER BY id"),(brz_mysql::Json(ids),)).await
 }

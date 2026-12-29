@@ -2,46 +2,10 @@ import { useCallback, useSyncExternalStore } from 'react'
 import type { RuntimeTaskAddress } from '@/types/api'
 import {
   EMPTY_RUNTIME_CONVERSATION_SNAPSHOT,
-  EMPTY_RUNTIME_CONVERSATION_METADATA,
-  EMPTY_RUNTIME_QUEUED_MESSAGES,
-  getRuntimeConversationMetadata,
-  getRuntimeConversationQueuedMessages,
-  getRuntimeConversationQueuePaused,
   getRuntimeConversationSnapshot,
+  isLocalComposerAction,
   subscribeRuntimeConversation,
 } from './runtimeConversationCache'
-
-function useRuntimeConversationValue<T>(
-  address: RuntimeTaskAddress | null,
-  read: (address: RuntimeTaskAddress) => T,
-  empty: T
-) {
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      address ? subscribeRuntimeConversation(address, listener) : () => {},
-    [address]
-  )
-  const getSnapshot = useCallback(() => (address ? read(address) : empty), [address, empty, read])
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-}
-
-export function useRuntimeConversationMetadata(address: RuntimeTaskAddress | null) {
-  return useRuntimeConversationValue(
-    address,
-    getRuntimeConversationMetadata,
-    EMPTY_RUNTIME_CONVERSATION_METADATA
-  )
-}
-
-export function useRuntimeConversationQueue(address: RuntimeTaskAddress | null) {
-  const messages = useRuntimeConversationValue(
-    address,
-    getRuntimeConversationQueuedMessages,
-    EMPTY_RUNTIME_QUEUED_MESSAGES
-  )
-  const paused = useRuntimeConversationValue(address, getRuntimeConversationQueuePaused, false)
-  return { messages, paused }
-}
 
 /** A pane reads the shared conversation; it never owns another transcript copy. */
 export function useRuntimeConversationSnapshot(address: RuntimeTaskAddress | null) {
@@ -51,7 +15,7 @@ export function useRuntimeConversationSnapshot(address: RuntimeTaskAddress | nul
       let cancel: (() => void) | undefined
       const unsubscribe = subscribeRuntimeConversation(address, (action, coalesced) => {
         // Atomic snapshots and local input are immediate. Only incremental stream events wait.
-        if (coalesced || !action || action.type === 'user_added') {
+        if (coalesced || !action || isLocalComposerAction(action)) {
           cancel?.()
           cancel = undefined
           listener()

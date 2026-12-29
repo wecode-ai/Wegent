@@ -140,7 +140,13 @@ async fn apply_transaction(
     let completion: Option<Marker> = tx
         .fetch_optional(
             format!(
-                "SELECT system_configs.config_value AS system_configs_config_value \
+                "SELECT system_configs.id AS system_configs_id, \
+                 system_configs.config_key AS system_configs_config_key, \
+                 system_configs.config_value AS system_configs_config_value, \
+                 system_configs.version AS system_configs_version, \
+                 system_configs.updated_by AS system_configs_updated_by, \
+                 system_configs.created_at AS system_configs_created_at, \
+                 system_configs.updated_at AS system_configs_updated_at \
                  FROM system_configs WHERE system_configs.config_key = '{COMPLETION_KEY}' \
                  LIMIT 1 FOR UPDATE"
             ),

@@ -6,6 +6,7 @@
 
 use anyhow::{Context, Result, bail};
 use brz_mysql::{FromMysqlRow, Json, MysqlService, MysqlTransaction};
+use futures_util::TryStreamExt;
 use serde_json::{Value, json};
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
 
@@ -17,30 +18,50 @@ pub struct ConfiguredDingTalkChannel {
     pub credentials: CardCredentials,
 }
 
+const ACTIVE_MESSAGERS: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+    kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
+    kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
+    kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
+    kinds.updated_at AS kinds_updated_at FROM kinds \
+    WHERE kinds.kind = 'Messager' AND kinds.user_id = 0 AND kinds.is_active = true";
+
+#[derive(FromMysqlRow)]
+struct ChannelRow {
+    kinds_id: i64,
+    kinds_json: Json<Value>,
+}
+
+/// Inventory the enabled channels managed separately from DingTalk Stream.
+/// Read one spec at a time without loading provider credentials.
+pub async fn enabled_non_dingtalk_count(mysql: &MysqlService) -> Result<usize> {
+    transaction_outcome::run(
+        mysql,
+        async |transaction| {
+            let channels = transaction.fetch::<_, _, ChannelRow>(ACTIVE_MESSAGERS, ());
+            let mut channels = std::pin::pin!(channels);
+            let mut count = 0;
+            while let Some(channel) = channels.try_next().await? {
+                let spec = &channel.kinds_json.0["spec"];
+                if messager_enabled(spec) && !dingtalk_channel(spec) {
+                    count += 1;
+                }
+            }
+            Ok(Completion::Rollback(count))
+        },
+        || anyhow::anyhow!("Messager inventory transaction failed"),
+    )
+    .await
+}
+
 /// Load the enabled DingTalk providers from the primary Messager database.
 /// A misconfigured provider does not prevent other channels from starting.
 pub async fn active_dingtalk_streams(
     mysql: &MysqlService,
 ) -> Result<Vec<ConfiguredDingTalkChannel>> {
-    #[derive(FromMysqlRow)]
-    struct ChannelRow {
-        kinds_id: i64,
-        kinds_json: Json<Value>,
-    }
     let channels: Vec<ChannelRow> = transaction_outcome::run(
         mysql,
         async |transaction| {
-            let rows = transaction
-                .fetch_all(
-                    "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-                     kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
-                     kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
-                     kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-                     kinds.updated_at AS kinds_updated_at FROM kinds \
-                     WHERE kinds.kind = 'Messager' AND kinds.user_id = 0 AND kinds.is_active = true",
-                    (),
-                )
-                .await?;
+            let rows = transaction.fetch_all(ACTIVE_MESSAGERS, ()).await?;
             Ok(Completion::Rollback(rows))
         },
         || anyhow::anyhow!("DingTalk Messager inventory transaction failed"),
@@ -200,6 +221,7 @@ mod tests {
             base.clone(),
             json!({"channelType": "telegram", "config": base["config"]}),
             json!({"channelType": null, "config": base["config"]}),
+            json!({"channelType": "telegram", "isEnabled": false}),
             json!({"isEnabled": false, "config": base["config"]}),
             json!({"channelType": "dingtalk"}),
         ];
@@ -224,6 +246,8 @@ mod tests {
             (rows[0].clone(), rows)
         })
         .await;
+        assert_eq!(enabled_non_dingtalk_count(&mysql.mysql).await.unwrap(), 2);
+        assert_eq!(mysql.queries().len(), 1);
         let [channel] = active_dingtalk_streams(&mysql.mysql)
             .await
             .unwrap()

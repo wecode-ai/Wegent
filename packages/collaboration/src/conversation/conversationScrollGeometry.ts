@@ -1,5 +1,5 @@
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
-import { lastHistoryIndex } from '@wegent/chat-core/runtime-conversation-turns'
+import { createLastHistoryIndex } from '@wegent/chat-core/runtime-conversation-turns'
 
 import {
   cacheConversationScrollSnapshot,
@@ -22,11 +22,6 @@ export function scrollPositionKey(
   conversationKey: string | number | null | undefined
 ): string | null {
   return conversationKey == null ? null : String(conversationKey)
-}
-
-export function findLatestGuidanceMessageId(messages: WorkbenchMessage[]): string | null {
-  const index = lastHistoryIndex(messages, message => message.runtimeGuidance === true)
-  return messages[index]?.id ?? null
 }
 
 export function setConversationScrollSnapshot(key: string, snapshot: ConversationScrollSnapshot) {
@@ -305,7 +300,7 @@ export function restoreConversationAnchor(
   const target = scroller.scrollTop + correction
   recordConversationScrollWrite(
     scroller,
-    CONVERSATION_SCROLL_WRITE_SOURCE.contentPosition,
+    CONVERSATION_SCROLL_WRITE_SOURCE.layoutAnchor,
     target,
     () => {
       scroller.scrollTop = target
@@ -314,9 +309,19 @@ export function restoreConversationAnchor(
   return root !== null
 }
 
+export const lastUserMessageIndex = createLastHistoryIndex<WorkbenchMessage>(
+  message => message.role === 'user'
+)
+const lastGuidance = createLastHistoryIndex<WorkbenchMessage>(
+  message => message.runtimeGuidance === true
+)
+
 export function findLatestUserMessageId(messages: WorkbenchMessage[]): string | null {
-  const index = lastHistoryIndex(messages, message => message.role === 'user')
-  return messages[index]?.id ?? null
+  return messages[lastUserMessageIndex(messages)]?.id ?? null
+}
+
+export function findLatestGuidanceMessageId(messages: WorkbenchMessage[]): string | null {
+  return messages[lastGuidance(messages)]?.id ?? null
 }
 
 export function getMaximumScrollOffset(element: HTMLElement): number {

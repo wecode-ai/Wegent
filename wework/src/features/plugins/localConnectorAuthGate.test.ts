@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { connectorAuthText } from '@wegent/collaboration/connector-auth'
 import type { WorkbenchMessage } from '@/types/workbench'
 import { latestConnectorAuthMessage } from './localConnectorAuthGate'
 
@@ -12,13 +13,61 @@ const message = (content: string, fields: Partial<WorkbenchMessage> = {}): Workb
 })
 
 describe('conversation connector authorization', () => {
+  it('uses the native installation even if the model describes another connector', () => {
+    const connectorAuth = {
+      code: 'connector_auth_required' as const,
+      pluginKey: 'gitlab-intra',
+      connectorSlug: 'gitlab-intra',
+      marketplaceId: 'wegent',
+    }
+    const reply = message('connector_auth_required\nconnectorSlug=other', { connectorAuth })
+    expect(latestConnectorAuthMessage([reply])?.hint).toEqual({
+      pluginKey: 'gitlab-intra',
+      connectorSlug: 'gitlab-intra',
+      displayName: 'gitlab-intra',
+      marketplaceId: 'wegent',
+    })
+    reply.connectorAuth = { ...connectorAuth, marketplaceId: 'corp+plugins' }
+    expect(latestConnectorAuthMessage([reply])?.hint.marketplaceId).toBe('corp+plugins')
+    for (const marketplaceId of ['../another', '.', '..', 'a:b']) {
+      reply.connectorAuth = { ...connectorAuth, marketplaceId }
+      expect(latestConnectorAuthMessage([reply])).toBeNull()
+    }
+  })
+
   it.each([
     'The parser reads `connector_auth_required`, `pluginKey`: `hint.pluginKey` and `connectorSlug`: `account`.',
     'Example:\n\n```text\nconnector_auth_required\npluginKey=example\nconnectorSlug=account\n```',
     'connector_auth_required\n\nThe relevant code uses:\n\npluginKey=example\nconnectorSlug=account',
     'connector_auth_required\npluginKey=example',
   ])('ignores prose, code examples and incomplete records', content => {
-    expect(latestConnectorAuthMessage([message(content)])).toBeNull()
+    const reply = message(content)
+    expect(latestConnectorAuthMessage([reply])).toBeNull()
+    expect(connectorAuthText(reply, content)).toBeNull()
+  })
+
+  it('keeps the GitLab instance for recovery but excludes the record from the reply', () => {
+    const instance = 'https://git.example.com'
+    const connectorSlug = 'wework-gitlab-cli-' + 'a'.repeat(64)
+    const prose = '已创建 [MR !4495](https://git.example.com/team/repo/-/merge_requests/4495)。'
+    const reply = message(
+      `${prose}\n\nconnector_auth_required\npluginKey=gitlab\nconnectorSlug=${connectorSlug}`
+    )
+    reply.status = 'streaming'
+    expect(latestConnectorAuthMessage([reply])).toBeNull()
+    expect(connectorAuthText(reply, reply.content)?.content).toBe(prose)
+    reply.status = 'done'
+    expect(connectorAuthText(reply, reply.content)).toBeNull()
+    reply.content += `\ninstance=${instance}`
+    expect(connectorAuthText(reply, reply.content)?.content).toBe(prose)
+    expect(latestConnectorAuthMessage([reply])?.hint).toMatchObject({
+      pluginKey: 'gitlab',
+      connectorSlug,
+      instance,
+    })
+    reply.content += '/unexpected/path'
+    expect(latestConnectorAuthMessage([reply])).toBeNull()
+    expect(connectorAuthText(reply, reply.content)).toBeNull()
   })
 
   it('does not combine a marker and identity from different sources', () => {
@@ -36,6 +85,15 @@ describe('conversation connector authorization', () => {
       pluginKey: 'github',
       connectorSlug: 'wework-github-cli',
     })
+  })
+
+  it('updates the login prompt as the same streaming message changes', () => {
+    const reply = message('NEED_LOGIN', { status: 'streaming' })
+    expect(latestConnectorAuthMessage([reply])).toBeNull()
+    reply.content += '\nconnectorSlug: account'
+    expect(latestConnectorAuthMessage([reply])?.hint.connectorSlug).toBe('account')
+    reply.content = 'Done'
+    expect(latestConnectorAuthMessage([reply])).toBeNull()
   })
 
   it('reads the current authorization target when an output changes', () => {

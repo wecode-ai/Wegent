@@ -16,6 +16,8 @@ export async function readStoryTaskEvidence(executorHome, taskId) {
     lastTurnId: handle.lastTurnId,
     completion: completion && {
       status: completion.status,
+      reportOnly: completion.reportOnly,
+      latestRun: handle.standInRuns?.at(-1),
       turnId: completion.turnId,
       generation: {
         reportTo: reportTo ? { userId: reportTo.userId, taskId: reportTo.taskId } : reportTo,

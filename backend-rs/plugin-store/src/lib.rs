@@ -6,10 +6,10 @@
 
 #![forbid(unsafe_code)]
 
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlTransaction};
 use chrono::NaiveDateTime;
 use std::collections::HashMap;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_device_identity::DeviceIdentitySnapshot;
 
 /// Row abstraction for `coalesce_plugin_device_rows`, letting the marketplace
@@ -59,7 +59,7 @@ pub async fn coalesce_plugin_device_rows_on<Q, R>(
     rows: Vec<R>,
 ) -> MysqlResult<Vec<((i64, String), R)>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
     R: DeviceRow + Clone,
 {
     let identities = rows
@@ -71,6 +71,20 @@ where
         rows,
         |user_id, device_id| snapshot.resolve_persisted(user_id, device_id),
     ))
+}
+
+/// Load the active device models used to reconcile a user-owned plugin installation.
+pub async fn plugin_device_snapshot<Q: MysqlExecutor>(
+    query: &mut Q,
+    user: i64,
+) -> MysqlResult<DeviceIdentitySnapshot> {
+    let sql = format!(
+        "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, kinds.kind AS kinds_kind, kinds.name AS kinds_name, kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, kinds.updated_at AS kinds_updated_at FROM kinds WHERE kinds.user_id = {user} AND kinds.kind = 'Device' AND kinds.namespace = 'default' AND kinds.is_active IS true"
+    );
+    let rows: Vec<wegent_device_identity::DeviceKindRow> = query.fetch_all(sql, ()).await?;
+    Ok(DeviceIdentitySnapshot::from_devices_by_user(HashMap::from(
+        [(user, rows)],
+    )))
 }
 
 /// Select the newest canonical-device row without performing any I/O.
@@ -201,7 +215,7 @@ struct InstalledName {
 /// Source `plugin_write_identity.installed_write_name`: one installation's
 /// write-lock name by its exact identity (`SELECT kinds.name`). Inlined text to
 /// stay on the recorded `COM_QUERY` path.
-async fn read_installed_name<Q: MysqlQuery>(
+async fn read_installed_name<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     id: i64,
@@ -307,7 +321,7 @@ pub trait LeaseCheck: Sync {
 /// `reconcile_plugin_device_rows_for_installs_on` uses this between its two row
 /// reads; `record_device_sync_result_for_installs` uses it before that
 /// reconciliation, so both source acquisition points stay distinct.
-pub async fn verify_install_scopes<Q: MysqlQuery>(
+pub async fn verify_install_scopes<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     guard: &dyn LeaseCheck,
@@ -347,7 +361,7 @@ pub async fn reconcile_plugin_device_rows_for_installs_on<Q, R>(
     installed_ids: Option<&[i64]>,
 ) -> MysqlResult<Vec<R>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
     R: ReconcileRow + Clone + FromMysqlRow + Send,
 {
     reconcile_plugin_device_rows_for_installs_with_snapshot_on(
@@ -370,7 +384,7 @@ pub async fn reconcile_plugin_device_rows_for_installs_with_snapshot_on<Q, R>(
     devices: Option<&DeviceIdentitySnapshot>,
 ) -> MysqlResult<Vec<R>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
     R: ReconcileRow + Clone + FromMysqlRow + Send,
 {
     // Source `reconcile_plugin_device_rows` runs two reads: query (A) restricts
@@ -399,6 +413,13 @@ where
         inline_installed_kind_filter(&scopes)
     );
     let rows: Vec<R> = query.fetch_all(&b_statement, ()).await?;
+    let owned_snapshot;
+    let devices = if devices.is_none() && matches!(installed_ids, Some([_])) && !rows.is_empty() {
+        owned_snapshot = plugin_device_snapshot(query, user_id).await?;
+        Some(&owned_snapshot)
+    } else {
+        devices
+    };
     let selected = match devices {
         Some(snapshot) => coalesce_plugin_device_rows_resolved(rows.clone(), |owner, id| {
             snapshot.resolve_persisted_shared(owner, id)
@@ -417,7 +438,7 @@ async fn converge_plugin_device_rows<Q, R>(
     guard: Option<&dyn LeaseCheck>,
 ) -> MysqlResult<Vec<R>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
     R: ReconcileRow + Clone + Send,
 {
     let retained: std::collections::HashSet<i64> =

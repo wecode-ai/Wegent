@@ -82,12 +82,10 @@ pub(crate) async fn create_task_docx_export_download_url(
 
     // `task_member_service.is_member`: the accessible task's owner or approved
     // member. A miss maps to the source's `404 {"detail": "Task not found"}`.
-    let owner_id = state
-        .task_store
-        .get_task_owner_id(task_id)
+    let owner_id = repository::active_task(state, task_id)
         .await
-        .map_err(|_| download_url_internal_error())?
-        .and_then(|row| row.get_required::<i64>("user_id").ok());
+        .and_then(|row| row.as_ref().map(repository::owner_id).transpose())
+        .map_err(|_| download_url_internal_error())?;
     let is_member = match owner_id {
         Some(owner) if owner == user_id => true,
         Some(_) => repository::is_approved_member(&state.mysql, task_id, user_id)
@@ -100,9 +98,7 @@ pub(crate) async fn create_task_docx_export_download_url(
     }
 
     // `task_store.get_task_by_states` with `TaskResource.is_active_query()`.
-    if state
-        .task_store
-        .get_active_task(task_id)
+    if repository::active_task(state, task_id)
         .await
         .map_err(|_| download_url_internal_error())?
         .is_none()
@@ -111,6 +107,7 @@ pub(crate) async fn create_task_docx_export_download_url(
     }
 
     // `create_docx_export_download_token` (5-minute expiry).
+    let issued = chrono::Utc::now();
     let download_token = token::create_download_token(
         &state.auth,
         task_id,
@@ -118,6 +115,7 @@ pub(crate) async fn create_task_docx_export_download_url(
         &current_user.user_name,
         message_ids,
         5,
+        issued,
     )
     .ok_or_else(download_url_internal_error)?;
 
@@ -244,12 +242,10 @@ async fn export(
     };
 
     // `task_member_service.is_member` (accessible task + owner/member check).
-    let owner_id = state
-        .task_store
-        .get_task_owner_id(task_id)
+    let owner_id = repository::active_task(state, task_id)
         .await
-        .map_err(|_| ExportError::Internal)?
-        .and_then(|row| row.get_required::<i64>("user_id").ok());
+        .and_then(|row| row.as_ref().map(repository::owner_id).transpose())
+        .map_err(|_| ExportError::Internal)?;
     let is_member = match owner_id {
         Some(owner) if owner == user_id => true,
         Some(_) => repository::is_approved_member(&state.mysql, task_id, user_id)
@@ -262,9 +258,7 @@ async fn export(
     }
 
     // `task_store.get_task_by_states`.
-    let task = state
-        .task_store
-        .get_active_task(task_id)
+    let task = repository::active_task(state, task_id)
         .await
         .map_err(|_| ExportError::Internal)?
         .as_ref()
@@ -297,6 +291,8 @@ async fn export(
         _ => None,
     };
 
+    let created = chrono::Local::now().naive_local();
+
     // `subtask_store.list_by_task_ordered` + `_attach_contexts`.
     let subtasks = state
         .task_store
@@ -317,40 +313,48 @@ async fn export(
     // positive `sender_user_id`. Each source lookup is a separate `.first()`
     // call with no caching, so a repeated sender id stays a repeated query and
     // the map keeps the last loaded name.
-    let mut user_ids = vec![task.user_id];
-    for subtask in &subtasks {
-        let sender = subtask.sender_user_id.unwrap_or(0);
-        if subtask.role == "USER" && sender > 0 {
-            user_ids.push(sender);
-        }
-    }
     let mut users = std::collections::HashMap::new();
-    for id in user_ids {
-        if let Ok(Some(user)) = state
-            .mysql
-            .fetch_optional::<_, _, repository::UserRow>(repository::USER_BY_ID, (id,))
-            .await
+    let mut attachments = Vec::new();
+    // The source looks up each sender immediately before reading that turn's media.
+    for turn in std::iter::once(None).chain(subtasks.iter().filter(|s| s.role == "USER").map(Some))
+    {
+        let sender = turn.map_or(Some(task.user_id), |s| {
+            s.sender_user_id.filter(|id| *id > 0)
+        });
+        if let Some(id) = sender
+            && let Ok(Some(user)) = state
+                .mysql
+                .fetch_optional::<_, _, repository::UserRow>(repository::USER_BY_ID, (id,))
+                .await
         {
             users.insert(id, user.user_name);
         }
+
+        if let Some(turn) = turn {
+            for context in contexts
+                .iter()
+                .filter(|c| c.subtask_id == turn.id && c.context_type == "attachment")
+            {
+                let mut card = attachment_card(context);
+                card.picture = super::pictures::load(&state.attachment_http, context).await;
+                attachments.push((turn.id, card));
+            }
+        }
     }
-
-    // Attachment cards from the batched contexts.
-    let attachments = contexts
-        .iter()
-        .filter(|context| context.context_type == "attachment")
-        .map(|context| (context.subtask_id, attachment_card(context)))
-        .collect::<Vec<_>>();
-
-    let now = generator::now_local();
     let input = ExportInput {
         task: &task,
         subtasks: &subtasks,
         attachments,
         users,
     };
-    let filename = generator::export_filename(&input, now);
-    let body = generator::generate_docx(&input, now);
+    let mut archive = super::package::ZipPackage::new();
+    for (name, data) in generator::document_parts(&input, created) {
+        let stamp = chrono::Local::now();
+        archive.add(&name, &data, stamp.naive_local());
+    }
+    let body = archive.finish();
+    let timestamp = chrono::Local::now();
+    let filename = generator::export_filename(&input, timestamp.naive_local());
     Ok((filename, body))
 }
 
@@ -370,6 +374,7 @@ fn attachment_card(context: &ContextRow) -> generator::AttachmentCardView {
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
     generator::AttachmentCardView {
+        picture: None,
         file_type: super::markdown::file_type_label(file_extension).to_string(),
         name: super::markdown::sanitize_xml_text(context.name.as_deref().unwrap_or("")),
         size: super::markdown::format_file_size(file_size),

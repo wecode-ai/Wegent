@@ -50,6 +50,7 @@ export interface WorkspaceProjectCreateInput {
 }
 
 export interface WorkspaceProjectUpdateInput {
+  feedbackReporters?: import("../project-manage/types").FeedbackReporterScope;
   version: number;
   tagChange?: { source: string; target: string | null };
   name?: string;
@@ -107,6 +108,8 @@ export interface WorkspaceMessageImportInput {
 }
 
 export interface WorkspaceIssueListFilters {
+  hierarchy?: boolean;
+  signal?: AbortSignal;
   assigneeType?: "user" | "agent" | "team";
   assigneeId?: string | number;
   executionState?: string;
@@ -179,6 +182,7 @@ export interface WorkspaceBoardSnapshot extends CollaborationBoardSnapshot {
 export interface WorkspaceIssueCreateInput {
   requestId?: string;
   personalTask?: boolean;
+  assignmentPending?: boolean;
   milestoneId?: string | null;
   title: string;
   description?: string;
@@ -280,6 +284,7 @@ export interface PersonalTeamAdoptionInput {
 }
 
 export interface CollaborationGroupCreateInput {
+  templateSource?: { name: string; version: string }
   name: string;
   description?: string;
   instructions?: string;
@@ -305,54 +310,21 @@ export interface CollaborationGroupCreateInput {
   };
 }
 
-export interface CollaborationGroupUpdateInput extends Partial<CollaborationGroupCreateInput> {
+export interface CollaborationGroupUpdateInput extends Partial<Omit<CollaborationGroupCreateInput, 'templateSource'>> {
   version: number;
 }
 
-export interface ProjectAssistantRosterEntry {
-  id: string;
-  projectId: string;
-  userId: number;
-  userName: string;
-  roleId: string;
-  endpointRef: string;
-  endpointKind: "local_wework" | "cloud_device" | "wegent_agent";
-  displayName: string;
-  enabled: boolean;
-  capabilityTags: string[];
-  autonomyPolicy: Record<string, unknown>;
-  availability: "online" | "offline" | "unknown";
-  version: number;
-}
-
-export interface ProjectAssistantRosterInput {
-  userId: number;
-  roleId: string;
-  endpointRef: string;
-  displayName: string;
-  enabled: boolean;
-  capabilityTags?: string[];
-  autonomyPolicy?: Record<string, unknown>;
-  availability?: "online" | "offline" | "unknown";
-  version?: number;
-}
-
-export interface ProjectAssistantDispatchInput {
+export interface ProjectMemberDispatchInput {
   intentId: string;
   goal: string;
-  riskLevel: "low" | "medium" | "high";
-  description?: string;
-  dueAt?: string;
-  managerUserId?: number;
   confirmationState: "confirmed";
   assignments: Array<{
-    rosterEntryId?: string;
     userId: number;
     brief: string;
   }>;
 }
 
-export interface ProjectAssistantDispatchResult {
+export interface ProjectMemberDispatchResult {
   dispatchId: string;
   intentId: string;
   rootIssueId: string;
@@ -360,7 +332,6 @@ export interface ProjectAssistantDispatchResult {
   children: Array<{
     issueId: string;
     userId: number;
-    rosterEntryId: string;
     status: string;
   }>;
   replayed: boolean;
@@ -555,7 +526,8 @@ export interface SharedWorkspaceProjectsApi {
   /** Identifies local project reads even when the list is empty or unavailable. */
   location?: "local" | "cloud";
   list(workspaceId?: string): Promise<CollaborationProject[]>;
-  get(projectId: string): Promise<CollaborationProject>;
+  listForIssueHierarchy?(): Promise<CollaborationProject[]>;
+  get(projectId: string, signal?: AbortSignal): Promise<CollaborationProject>;
   create(input: WorkspaceProjectCreateInput): Promise<CollaborationProject>;
   update(
     projectId: string,
@@ -602,17 +574,10 @@ export interface SharedWorkspaceProjectsApi {
     input: CollaborationGroupUpdateInput,
   ): Promise<import("../types").CollaborationGroup>;
   removeCollaborationGroup?(projectId: string, groupId: string): Promise<void>;
-  listAssistantRoster?(
+  createMemberDispatch?(
     projectId: string,
-  ): Promise<ProjectAssistantRosterEntry[]>;
-  saveAssistantRosterEntry?(
-    projectId: string,
-    input: ProjectAssistantRosterInput,
-  ): Promise<ProjectAssistantRosterEntry>;
-  createAssistantDispatch?(
-    projectId: string,
-    input: ProjectAssistantDispatchInput,
-  ): Promise<ProjectAssistantDispatchResult>;
+    input: ProjectMemberDispatchInput,
+  ): Promise<ProjectMemberDispatchResult>;
   backfillAssistantParticipations?(
     projectId: string,
     input?: { dryRun?: boolean },
@@ -669,14 +634,17 @@ export interface SharedWorkspaceIssuesApi {
     WorkspacePage<CollaborationIssue> & { taskBindings: WorkspaceTaskBinding[] }
   >;
   getBoardSnapshot(projectId: string): Promise<WorkspaceBoardSnapshot>;
-  get(issueId: string): Promise<CollaborationIssue>;
+  get(issueId: string, signal?: AbortSignal, projectId?: string): Promise<CollaborationIssue>;
+  batchNotifications?<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T>;
   create(
     projectId: string,
     input: WorkspaceIssueCreateInput,
+    signal?: AbortSignal,
   ): Promise<CollaborationIssue>;
   update(
     issueId: string,
     input: WorkspaceIssueUpdateInput,
+    signal?: AbortSignal,
   ): Promise<CollaborationIssue>;
   assign(
     projectId: string,
@@ -1104,7 +1072,7 @@ export interface SharedWorkspaceAutomationsApi {
   list(projectId: string): Promise<WorkspaceAutomationRule[]>;
   create(
     projectId: string,
-    input: WorkspaceAutomationInput,
+    input: WorkspaceAutomationInput & { onUnavailableModel?: "save_disabled" },
   ): Promise<WorkspaceAutomationRule>;
   migrateWorkflow(
     projectId: string,
@@ -1215,9 +1183,20 @@ export interface SharedWorkspaceRuntimeApi extends RuntimeConversationClient {
   quickPhrases?: ReturnType<
     typeof import("@wegent/chat-core/composer-quick-phrases").createQuickPhrasePreferencesStore
   >;
-  composer?: ReturnType<
-    typeof import("@wegent/chat-core/runtime-composer-api").createRuntimeComposerApi
-  >;
+  composer?: Omit<
+    ReturnType<
+      typeof import("@wegent/chat-core/runtime-composer-api").createRuntimeComposerApi
+    >,
+    "readPluginImage"
+  > &
+    Partial<
+      Pick<
+        ReturnType<
+          typeof import("@wegent/chat-core/runtime-composer-api").createRuntimeComposerApi
+        >,
+        "readPluginImage"
+      >
+    >;
   executeCommand: import("@wegent/chat-core/runtime-file-changes").RuntimeFileChangesPort["executeCommand"];
   fileChangesFromError(cause: unknown): unknown;
   listDevices(): Promise<
@@ -1290,6 +1269,7 @@ export interface SharedWorkspaceApi {
   runtime?: SharedWorkspaceRuntimeApi;
   /** Live project threads, when supported by the host. */
   activity?: import("@wegent/chat-core").ProjectChatClient;
+  cancelExternalTask?(message: import("@wegent/chat-core").ProjectChatMessage): Promise<void>;
   workspaces?: SharedCollaborationWorkspacesApi;
   resources?: SharedCollaborationResourcesApi;
   gitRepositories?: SharedWorkspaceGitRepositoriesApi;
@@ -1347,7 +1327,7 @@ export interface WeworkWorkspaceRuntimePort {
       dispatchRoundId: string;
       assignmentId: string;
     } | null,
-  ): Promise<void>;
+  ): Promise<WorkspaceRuntimeTaskAddress | void>
   unbindTask(issueId: string, task: WorkspaceRuntimeTaskAddress): Promise<void>;
   unbindCloudContext(task: WorkspaceRuntimeTaskAddress): Promise<void>;
   trackProjectTask(

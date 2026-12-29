@@ -23,6 +23,7 @@ export async function verifyProjectSettingsNavigation(control, scoped, timeoutMs
   assert.equal(await count(scoped('[data-testid="project-settings-shell-group-ai-team"]')), 0)
   const sections = [
     'project',
+    'integrations',
     'workbenches',
     'sharing',
     'members',

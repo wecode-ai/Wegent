@@ -7,19 +7,6 @@
 //! Mirrors source `app/api/endpoints/adapter/tasks.py::get_remote_workspace_file`
 //! and `app/services/remote_workspace_service.py::RemoteWorkspaceService.stream_file`.
 //!
-//! Request flow (source-ordered):
-//! 1. `get_current_user_from_query_or_header`: the bearer JWT (or `?token=`
-//!    fallback) loads the user with the direct MySQL `users` query.
-//! 2. `_get_sandbox_payload`: GET
-//!    `{EXECUTOR_MANAGER_URL}/executor-manager/sandboxes/{task_id}`.
-//! 3. `_resolve_root_path` + `normalize_and_validate_workspace_path`.
-//! 4. `_get_task_detail`: load the task, verify access, resolve workspace,
-//!    team, fork lineage/subtasks/contexts, group-chat members.
-//! 5. When the sandbox is running: GET `{sandbox_base_url}/files?path=...`
-//!    with the 130 s file timeout; otherwise `_ensure_sandbox_available`
-//!    then the executor-manager workspace/file endpoint.
-//! 6. Size guard (50 MB) then a `StreamingResponse` with the upstream
-//!    `Content-Type` and the built `Content-Disposition`.
 use std::sync::Arc;
 
 use brz_http::Client as HttpClient;
@@ -60,17 +47,9 @@ async fn get_remote_workspace_file(
     // FastAPI `Query(...)` validation runs before the handler body: `path`
     // is required and `disposition` must match `^(inline|attachment)$`.
     let path = path.ok_or_else(|| validation_error("path", "missing", "Field required", ""))?;
-    let disposition = match disposition.as_deref() {
-        None => {
-            return Err(validation_error(
-                "disposition",
-                "missing",
-                "Field required",
-                "",
-            ));
-        }
-        Some("inline") | Some("attachment") => disposition.unwrap(),
-        Some(other) => {
+    let disposition = match disposition.as_deref().unwrap_or("inline") {
+        valid @ ("inline" | "attachment") => valid,
+        other => {
             return Err(validation_error(
                 "disposition",
                 "string_pattern_mismatch",
@@ -85,7 +64,7 @@ async fn get_remote_workspace_file(
         task_id,
         current_user.user_id,
         &path,
-        &disposition,
+        disposition,
     )
     .await
 }
@@ -112,100 +91,7 @@ async fn stream_file(
     path: &str,
     disposition: &str,
 ) -> Result<HttpResponse<Binary>, ApiError> {
-    let kinds = KindStore::sql(&deps.mysql);
-    let erp = wegent_access::group_membership::ErpContext {
-        erp: deps.erp.as_ref(),
-        redis: deps.redis.as_ref(),
-    };
-
-    // 2-3. `_get_sandbox_payload` + `_resolve_root_path` + path validation.
-    let sandbox_payload =
-        super::handler::get_sandbox_payload(&deps.http, &deps.config, task_id).await;
-    let root_path = super::handler::resolve_root_path(task_id, &sandbox_payload);
-    let normalized_path =
-        super::handler::normalize_and_validate_workspace_path(Some(path), &root_path)?;
-
-    // 4. `_get_task_detail`: the response consumes only the access-control
-    //    outcome, but the call sequence reproduces the recorded traffic.
-    let _task = task_detail::load_task_detail(
-        &deps.mysql,
-        deps.redis.as_ref(),
-        deps.task_store.as_ref(),
-        &erp,
-        &kinds,
-        &deps.entity_resolvers,
-        &deps.video_refresh,
-        task_id,
-        user_id,
-    )
-    .await?;
-
-    // 5. Download: the sandbox runtime when available, else the executor
-    //    manager through `_ensure_sandbox_available`.
-    let (content, content_type) = if super::handler::is_sandbox_available(&sandbox_payload) {
-        let sandbox_base_url = sandbox_payload
-            .as_ref()
-            .and_then(|payload| payload.base_url.as_deref())
-            .unwrap_or_default()
-            .trim_end_matches('/')
-            .to_owned();
-        download_file_via_sandbox(&deps.http, &sandbox_base_url, &normalized_path).await?
-    } else {
-        let detail = task_detail::load_task_detail(
-            &deps.mysql,
-            deps.redis.as_ref(),
-            deps.task_store.as_ref(),
-            &erp,
-            &kinds,
-            &deps.entity_resolvers,
-            &deps.video_refresh,
-            task_id,
-            user_id,
-        )
-        .await?;
-        let binding = {
-            let subtasks = &detail.subtasks;
-            executor_binding::ensure_sandbox_available(subtasks).await?
-        };
-        let sandbox_payload =
-            super::handler::get_sandbox_payload(&deps.http, &deps.config, task_id).await;
-        let executor_name = if super::handler::is_sandbox_available(&sandbox_payload) {
-            // `_resolve_workspace_base_url` resolved the sandbox runtime;
-            // `_download_file` still passes the executor name (the source
-            // `_ensure_sandbox_available` return value) to the manager call.
-            binding.as_ref().map(|(name, _)| name.clone())
-        } else {
-            match binding.as_ref() {
-                Some((name, namespace)) => {
-                    let base_url = executor_binding::resolve_executor_base_url(
-                        &deps.http,
-                        &deps.config,
-                        name,
-                        if namespace.is_empty() {
-                            None
-                        } else {
-                            Some(namespace)
-                        },
-                    )
-                    .await;
-                    if base_url.is_none() {
-                        return Err(ApiError::conflict("Remote workspace is unavailable"));
-                    }
-                    Some(name.clone())
-                }
-                None => return Err(ApiError::conflict("Remote workspace is unavailable")),
-            }
-        };
-        download_file_via_manager(
-            &deps.http,
-            &deps.config,
-            task_id,
-            executor_name.as_deref(),
-            &normalized_path,
-        )
-        .await?
-    };
-
+    let (content, content_type, normalized_path) = fetch_file(deps, task_id, user_id, path).await?;
     // 6. Size guard and the streaming response.
     if content.0.len() > MAX_DOWNLOAD_FILE_SIZE {
         return Err(ApiError::new(
@@ -229,6 +115,74 @@ async fn stream_file(
         .header("content-disposition", &content_disposition)
         .map_err(header_error)?;
     Ok(response)
+}
+
+/// Resolve authorized workspace before issuing requests to a runtime.
+pub(super) async fn fetch_file(
+    deps: &Arc<super::handler::Deps<impl Mysql, impl Redis>>,
+    task_id: u64,
+    user_id: i64,
+    path: &str,
+) -> Result<(Binary, Option<String>, String), ApiError> {
+    if path.split('/').any(|segment| segment == "..") {
+        return Err(ApiError::bad_request("Parent traversal is not allowed"));
+    }
+    let kinds = KindStore {
+        mysql: &deps.mysql,
+        redis: deps.redis.as_ref(),
+    };
+    let erp = wegent_access::group_membership::ErpContext {
+        erp: deps.erp.as_ref(),
+        redis: deps.redis.as_ref(),
+    };
+
+    let detail = task_detail::load_task_detail(
+        &deps.mysql,
+        deps.redis.as_ref(),
+        deps.task_store.as_ref(),
+        &erp,
+        &kinds,
+        &deps.entity_resolvers,
+        &deps.video_refresh,
+        task_id,
+        user_id,
+    )
+    .await?;
+
+    let sandbox = super::handler::get_sandbox_payload(&deps.http, &deps.config, task_id).await;
+    let (content, content_type, path) = if super::handler::is_sandbox_available(&sandbox) {
+        let root = super::handler::resolve_root_path(task_id, &sandbox);
+        let path = super::handler::normalize_and_validate_workspace_path(Some(path), &root)?;
+        let url = sandbox
+            .as_ref()
+            .and_then(|p| p.base_url.as_deref())
+            .unwrap_or_default()
+            .trim_end_matches('/');
+        let (content, media) = download_file_via_sandbox(&deps.http, url, &path).await?;
+        (content, media, path)
+    } else {
+        let (name, namespace) = executor_binding::ensure_sandbox_available(&detail.subtasks)
+            .await?
+            .ok_or_else(|| ApiError::conflict("Remote workspace is unavailable"))?;
+        let base = executor_binding::resolve_executor_base_url(
+            &deps.http,
+            &deps.config,
+            &name,
+            (!namespace.is_empty()).then_some(namespace.as_str()),
+        )
+        .await
+        .ok_or_else(|| ApiError::conflict("Remote workspace is unavailable"))?;
+        let root =
+            super::workspace_root::resolve_executor_workspace_root(&deps.http, &base, task_id)
+                .await
+                .map_err(super::handler::workspace_root_api_error)?;
+        let path = super::handler::normalize_and_validate_workspace_path(Some(path), &root)?;
+        let (content, media) =
+            download_file_via_manager(&deps.http, &deps.config, task_id, Some(&name), &path)
+                .await?;
+        (content, media, path)
+    };
+    Ok((content, content_type, path))
 }
 
 /// Maps a response-header construction failure to a 500 (a non-ASCII or

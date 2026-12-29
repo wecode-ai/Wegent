@@ -27,9 +27,10 @@ from typing import Optional, Protocol
 
 import jwt
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.ipc.auth import is_project_group_task as is_project_group_task
+from app.schemas.task_token import TaskTokenInfo
 
 logger = logging.getLogger(__name__)
 
@@ -45,60 +46,6 @@ class TaskTokenData(BaseModel):
     dispatch_role: Optional[str] = None
     manager_agent_id: Optional[str] = None
     exp: Optional[int] = None  # Expiration timestamp
-
-
-@dataclass
-class TaskTokenInfo:
-    """Decoded task token information."""
-
-    task_id: int
-    subtask_id: int
-    user_id: int
-    user_name: str
-    dispatch_id: Optional[str] = None
-    dispatch_role: Optional[str] = None
-    manager_agent_id: Optional[str] = None
-    device_manager_execution_id: Optional[int] = None
-    expire_at: Optional[int] = None
-    project_group_execution: Optional[bool] = False
-    personal_runtime_control: bool = False
-
-
-class _ScopedTask(Protocol):
-    @property
-    def project_group_execution(self) -> bool | None: ...
-
-    @property
-    def task_id(self) -> int | None: ...
-
-    @property
-    def user_id(self) -> int: ...
-
-
-def is_project_group_task(db: Session, token: _ScopedTask) -> bool:
-    """Recognize current signatures and the persisted scope of legacy managed Tasks."""
-    if token.project_group_execution is not None:
-        return token.project_group_execution
-    if not token.task_id or token.task_id <= 0:
-        return False
-    from app.stores.tasks import task_store
-
-    task = task_store.get_by_id(db, task_id=token.task_id, owner_user_id=token.user_id)
-    if task is None or not isinstance(task.json, dict):
-        return False
-    metadata = task.json.get("metadata")
-    labels = metadata.get("labels") if isinstance(metadata, dict) else None
-    if not isinstance(labels, dict):
-        return False
-    return (
-        labels.get("source") == "project_automation"
-        and labels.get(
-            "projectGroupExecution",
-            labels.get("dispatchRole") == "executor"
-            or labels.get("projectAutomationManagerSubtaskId") is not None,
-        )
-        is True
-    )
 
 
 def create_task_token(

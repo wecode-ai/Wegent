@@ -1,6 +1,5 @@
 import type { StandInRole } from '@/api/personalStandIn'
-
-const OPENCODE_ACP_PROVIDER_ID = 'acp-opencode'
+import { OPENCODE_ACP_PROVIDER_ID } from '../../../contracts'
 
 export function usesReadOnlyOpenCodeModelBinding(
   role: Pick<StandInRole, 'model' | 'taskPermissions'>

@@ -46,7 +46,9 @@ pub(super) async fn handle_upgrade(
         registry
             .routes
             .get(&token)
-            .filter(|route| !route.harness && supports_websocket(&route.upstream))
+            .filter(|route| {
+                !route.harness && !route.expired() && supports_websocket(&route.upstream)
+            })
             .map(|route| route.upstream.clone())
     }
     // Codex handles 426 by switching to POST. POST can recover a persisted
@@ -397,7 +399,10 @@ async fn prepare_create(
         }
         .into());
     }
-    let authorized = authorize_request(token, text.as_bytes())?;
+    let identity = request
+        .get("client_metadata")
+        .and_then(RequestThreadIdentity::from_metadata);
+    let authorized = authorize_request(token, text.as_bytes(), identity.as_ref())?;
     if !supports_websocket(&authorized.upstream)
         || authorized.upstream.resolved_request_url() != connected_upstream.resolved_request_url()
         || authorized.upstream.proxy_url != connected_upstream.proxy_url
@@ -418,6 +423,7 @@ async fn prepare_create(
     let prepared = authorized
         .prepare(
             text.as_bytes(),
+            headers,
             codex_forked_from_thread_id(headers).is_some(),
         )
         .await?;

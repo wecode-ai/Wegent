@@ -11,13 +11,15 @@ use super::{BackgroundJobsClient, client::random_id};
 #[path = "lock_tests.rs"]
 mod tests;
 
+pub use with_lock_watchdog as with_delivery_lock;
+
 /// The key is complete and application-owned; this helper adds no prefix.
 pub async fn with_lock_watchdog<T, F>(
     client: &BackgroundJobsClient,
     context: &JobContext,
     key: &str,
     lease_for: Duration,
-    work: F,
+    work: impl FnOnce() -> F,
 ) -> Result<Option<T>>
 where
     F: Future<Output = Result<T>>,
@@ -35,6 +37,7 @@ where
     };
     let mut renewal = tokio::time::interval(lease_for / 3);
     renewal.tick().await;
+    let work = work();
     tokio::pin!(work);
     let outcome = loop {
         tokio::select! {

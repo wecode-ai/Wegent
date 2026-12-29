@@ -2,8 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Transactional Issue notifications shared by assignments and mentions.
-use crate::{issue_write_schema::json_literal, state::AppState};
+pub(crate) mod api;
+mod project;
+
+use crate::issue_write_schema::json_literal;
+use brz_mysql::MysqlService;
 use brz_mysql::{MysqlResult, MysqlRow, MysqlTransaction};
+use brz_redis::RedisService;
 use chrono::{NaiveDateTime, Utc};
 use wegent_backend_persistence::{
     sql_support::quote_sql_literal as mysql_literal,
@@ -19,10 +24,14 @@ pub(crate) struct Notification {
 
 impl Notification {
     pub(crate) fn new(pending: Pending, actor: i32) -> Self {
+        Self::at(pending, actor, Utc::now().naive_utc())
+    }
+
+    pub(crate) fn at(pending: Pending, actor: i32, created: NaiveDateTime) -> Self {
         Self {
             pending,
             actor,
-            created: Utc::now().naive_utc(),
+            created,
         }
     }
 
@@ -34,13 +43,38 @@ impl Notification {
         Ok(())
     }
 
+    const INSERT: &'static str = "INSERT INTO wework_notifications (id, user_id, actor_user_id, kind, title, body, url, payload, created_at, is_read, read_status_changed_at) VALUES ";
+
     fn insert_statement(&self) -> String {
+        format!("{}{}", Self::INSERT, self.insert_values())
+    }
+
+    pub(crate) async fn flush_many(
+        tx: &mut impl MysqlTransaction,
+        notices: &[Self],
+    ) -> MysqlResult<()> {
+        let rows: Vec<_> = notices
+            .iter()
+            .filter(|n| n.pending.stored())
+            .map(Self::insert_values)
+            .collect();
+        if !rows.is_empty() {
+            tx.execute(format!("{}{}", Self::INSERT, rows.join(",")), ())
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn into_pending(self) -> Pending {
+        self.pending
+    }
+
+    fn insert_values(&self) -> String {
         let fields = self.pending.fields();
         let value = |field: &str| mysql_literal(fields[field].as_str().unwrap_or_default());
         let created = self.created.format("%Y-%m-%d %H:%M:%S%.6f");
         format!(
-            "INSERT INTO wework_notifications (id, user_id, actor_user_id, kind, title, body, url, payload, \
-             created_at, is_read, read_status_changed_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, '{created}', 0, '{created}')",
+            "({}, {}, {}, {}, {}, {}, {}, {}, '{created}', 0, '{created}')",
             value("id"),
             fields["user_id"],
             self.actor,
@@ -53,11 +87,16 @@ impl Notification {
     }
 }
 
-pub(crate) fn deliver(state: &AppState, notices: Vec<Notification>) {
+pub(crate) fn deliver(
+    pool: &MysqlService,
+    optional_redis: Option<&RedisService>,
+    socketio_redis: Option<&RedisService>,
+    notices: Vec<Notification>,
+) {
     for notice in notices {
-        let mysql = state.mysql.clone();
-        let redis = state.redis.clone();
-        let socketio = state.socketio_redis.clone();
+        let mysql = pool.clone();
+        let redis = optional_redis.cloned();
+        let socketio = socketio_redis.cloned();
         tokio::spawn(async move {
             let result = transaction_outcome::run(
                 &mysql,
@@ -98,7 +137,8 @@ mod tests {
     #[test]
     fn stored_issue_notices_keep_kind_actor_and_creation_time() {
         for kind in ["mention", "issue_dispatch_assignment"] {
-            let pending = wegent_project_notifications::prepare(
+            let pending = wegent_project_notifications::prepare_with_id(
+                "fixed-notification".into(),
                 10,
                 kind,
                 "A's task",
@@ -106,10 +146,12 @@ mod tests {
                 serde_json::json!({"itemId":"ABC-1"}),
                 None,
             );
-            let notice = Notification::new(pending, 3);
+            let created = "2026-03-21T12:34:56.123456".parse().unwrap();
+            let notice = Notification::at(pending, 3, created);
             let sql = notice.insert_statement();
             assert!(sql.contains(&format!(", 10, 3, '{kind}', 'A\\'s task'")));
-            let created = notice.created.format("%Y-%m-%d %H:%M:%S%.6f");
+            assert!(sql.contains("VALUES ('fixed-notification', 10, 3,"));
+            let created = "2026-03-21 12:34:56.123456";
             assert!(sql.ends_with(&format!("'{created}', 0, '{created}')")));
         }
     }

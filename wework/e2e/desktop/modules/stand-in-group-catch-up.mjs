@@ -192,4 +192,5 @@ export async function verifyStandInGroupCatchUp({
     modelTimeoutMs,
     'The owning role must report the recovered group task before its authorization is restored'
   )
+  return taskId
 }

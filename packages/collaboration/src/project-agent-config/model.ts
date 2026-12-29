@@ -10,6 +10,7 @@ export interface ProjectAgentConfigurationRecord {
   name: string;
   displayName: string;
   deletable: boolean;
+  createdByUserId?: number
   canEdit: boolean;
   canUse: boolean;
   unavailableReason: string | null;
@@ -72,6 +73,7 @@ export function normalizeProjectAgent(
     name,
     displayName,
     deletable: row.deletable !== false,
+    createdByUserId: Number(value(row,'createdByUserId','created_by_user_id')) || undefined,
     canEdit: value(row, "canEdit", "can_edit") === true,
     canUse: value(row, "canUse", "can_use") !== false,
     unavailableReason:

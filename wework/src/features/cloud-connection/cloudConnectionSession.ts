@@ -1,3 +1,4 @@
+import type { Context } from '@deepseek-ai/cordis'
 import type { TFunction } from 'i18next'
 import { ApiError } from '@/api/http'
 import {
@@ -7,11 +8,12 @@ import {
   DesktopCloudCredentialError,
   prepareDesktopCloudAuthorization,
 } from '@/desktop/cloudCredentials'
-import { getAppPreferences, updateAppPreferences } from '@/desktop/appPreferences'
+import { getCloudLoginPreferences, updateAppPreferences } from '@/desktop/appPreferences'
 import { subscribeSystemResume } from '@/desktop/systemResume'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import type { User } from '@/types/api'
 import {
+  CLOUD_AUTHORIZATION_EXPIRED,
   DISCONNECTED_STATE,
   type CloudConnectionContextValue,
   type OpenCloudAuthorizationUrl,
@@ -53,8 +55,28 @@ interface CloudAuthorizationState {
   generation: number
 }
 
+function createAccountSession() {
+  const lifetime = new AbortController()
+  const events = new EventTarget()
+  const session = {
+    signal: lifetime.signal,
+    onRefresh(notify: () => void) {
+      events.addEventListener('refresh', notify)
+      return () => events.removeEventListener('refresh', notify)
+    },
+  }
+  return {
+    session,
+    abort: () => lifetime.abort(),
+    refresh: () => events.dispatchEvent(new Event('refresh')),
+  }
+}
+
 /** Staged authorization, committed ownership and token maintenance share one connection session. */
-export function createCloudConnectionSession(initialTranslate: TFunction) {
+export function createCloudConnectionSession(
+  initialTranslate: TFunction,
+  context?: Context | null
+) {
   let t = initialTranslate
   let snapshot = snapshotFromStored(false)
   let authorization: CloudAuthorizationState | null = null
@@ -80,6 +102,9 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
   let observing = false
   let rendererRestored = false
   let stopResume: (() => void) | undefined
+  let managedPlugins: CloudConnectionContextValue['managedPlugins']
+  let pluginAccount: string | undefined
+  let stopPlugins: (() => void) | undefined
   let stopExpiry: (() => void) | undefined
   let stopRetry: (() => void) | undefined
   let configDependencies: unknown[] | undefined
@@ -192,11 +217,13 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
         if (candidateGeneration !== authorizationGeneration) {
           throw new Error('Cloud connection was cancelled')
         }
-        if (windowClosed) {
-          await Promise.race([delay(pollIntervalMs), windowClosed])
-        } else {
-          await delay(pollIntervalMs)
+        const wait = delay(Math.min(pollIntervalMs, expiresAtMs - Date.now()))
+        await (windowClosed ? Promise.race([wait, windowClosed]) : wait)
+        if (candidateGeneration !== authorizationGeneration) {
+          throw new Error('Cloud connection was cancelled')
         }
+        // The desktop may have slept past the server's authorization deadline.
+        if (Date.now() >= expiresAtMs) break
         const pollResult = windowClosed
           ? await Promise.race([
               pollWeworkAuthSession(config, session, authorizationId),
@@ -263,7 +290,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
         return user
       }
 
-      throw new Error('云端授权已超时，请重新连接')
+      throw new Error(CLOUD_AUTHORIZATION_EXPIRED)
     } catch (error) {
       track('operation_failed', { operation: 'cloud_connect' })
       setAuthorization(current =>
@@ -407,7 +434,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     const restoreGeneration = ownerGeneration
     const restoreAuthorizationGeneration = candidateGeneration
     void Promise.resolve()
-      .then(() => getAppPreferences())
+      .then(() => getCloudLoginPreferences())
       .then(preferences => {
         if (
           restoreLifetime !== lifetime ||
@@ -573,6 +600,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
       e2eSessionRevision += 1
       dirty = true
     })
+  let accountLifetime: ReturnType<typeof createAccountSession> | undefined
   function buildValue(): CloudConnectionContextValue {
     const activeSnapshot =
       snapshot.status === 'connected' && !readStoredCloudConnection()
@@ -587,9 +615,26 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           }
         : activeSnapshot
     const isConnected = effectiveSnapshot.status === 'connected' && Boolean(effectiveSnapshot.token)
+    if (
+      accountLifetime &&
+      (!isConnected ||
+        effectiveSnapshot.user?.id !== value?.user?.id ||
+        effectiveSnapshot.apiBaseUrl !== value?.apiBaseUrl)
+    ) {
+      accountLifetime.abort()
+      accountLifetime = undefined
+    }
+    if (isConnected) accountLifetime ??= createAccountSession()
     return {
       ...effectiveSnapshot,
+      managedPlugins:
+        isConnected &&
+        effectiveSnapshot.user?.has_managed_plugins &&
+        pluginAccount === JSON.stringify([effectiveSnapshot.apiBaseUrl, effectiveSnapshot.user.id])
+          ? managedPlugins
+          : undefined,
       isConnected,
+      accountSession: accountLifetime?.session,
       serviceKey: isConnected
         ? `${effectiveSnapshot.apiBaseUrl ?? ''}:${effectiveSnapshot.tokenExpiresAt ?? ''}:${effectiveSnapshot.user?.id ?? ''}`
         : effectiveSnapshot.status,
@@ -613,7 +658,12 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
       keys.every(key => value[key] === next[key])
     )
       return false
+    const renewed =
+      next.accountSession &&
+      next.accountSession === value?.accountSession &&
+      next.token !== value.token
     value = next
+    if (renewed) accountLifetime?.refresh()
     return true
   }
   let reconciling = false
@@ -640,6 +690,29 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           resolveConfiguration()
         }
         initialRefresh()
+        const account =
+          value.isConnected && value.user?.has_managed_plugins === true
+            ? JSON.stringify([value.apiBaseUrl, value.user.id])
+            : undefined
+        if (pluginAccount !== account) {
+          stopPlugins?.()
+          stopPlugins = undefined
+          managedPlugins = undefined
+          pluginAccount = account
+          if (account && context) {
+            void import('./managedPlugins')
+              .then(({ startManagedPlugins }) => {
+                if (pluginAccount === account && !stopPlugins)
+                  stopPlugins = startManagedPlugins(context, value, controls => {
+                    if (pluginAccount === account) {
+                      managedPlugins = controls
+                      publish()
+                    }
+                  })
+              })
+              .catch(() => console.warn('[Managed plugins] Initialization failed'))
+          }
+        }
         const refreshInputs = [
           snapshot.apiBaseUrl,
           snapshot.backendUrl,
@@ -703,6 +776,8 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
         listeners.delete(listener)
         queueMicrotask(() => {
           if (listeners.size) return
+          accountLifetime?.abort()
+          accountLifetime = undefined
           lifetime += 1
           observing = false
           if (snapshot.status === 'restoring') initialRefreshStarted = false
@@ -711,6 +786,10 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           refreshAttemptSequence += 1
           inFlightRefresh = null
           if (!desktopRestoreSettled) desktopRestoreStarted = false
+          stopPlugins?.()
+          stopPlugins = undefined
+          pluginAccount = undefined
+          managedPlugins = undefined
           stopResume?.()
           stopResume = undefined
           stopExpiry?.()

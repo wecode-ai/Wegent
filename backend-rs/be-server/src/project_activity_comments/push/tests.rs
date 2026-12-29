@@ -65,9 +65,24 @@ async fn publisher() -> (RedisService, mpsc::UnboundedReceiver<Publication>) {
     (service, publications)
 }
 
-#[tokio::test]
-async fn assignment_fanout_preserves_payload_and_recipient_order() {
-    timeout(Duration::from_secs(5), async {
+// brz-net registers the shared DNS resolver on the first caller's Tokio runtime.
+// Neither publisher test may shut that runtime down while the other registers.
+fn run_publisher_test(test: impl Future<Output = ()>) -> Result<(), tokio::time::error::Elapsed> {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap()
+        })
+        .block_on(async { timeout(Duration::from_secs(5), test).await })
+}
+
+#[test]
+fn assignment_fanout_preserves_payload_and_recipient_order() {
+    run_publisher_test(async {
         let (redis, mut rx) = publisher().await;
         queue_item_changes(
             Some(redis),
@@ -90,13 +105,12 @@ async fn assignment_fanout_preserves_payload_and_recipient_order() {
             acknowledge.send(()).unwrap();
         }
     })
-    .await
     .expect("assignment did not dispatch changes in the background");
 }
 
-#[tokio::test]
-async fn created_message_finishes_with_an_invalidation_reply_pending() {
-    timeout(Duration::from_secs(5), async {
+#[test]
+fn created_message_finishes_with_an_invalidation_reply_pending() {
+    run_publisher_test(async {
         let (changes, mut changes_rx) = publisher().await;
         let (messages, mut messages_rx) = publisher().await;
         queue_item_changes(
@@ -138,6 +152,5 @@ async fn created_message_finishes_with_an_invalidation_reply_pending() {
         assert_eq!(second["room"], "wework-runtime:user:8");
         acknowledge.send(()).unwrap();
     })
-    .await
     .expect("created message is blocked by an invalidation reply");
 }

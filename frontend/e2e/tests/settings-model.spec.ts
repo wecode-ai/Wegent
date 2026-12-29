@@ -129,6 +129,67 @@ test.describe('Settings - Model Management', () => {
     }
   })
 
+  test('should save, reopen, and re-enable sending embedding dimensions', async ({
+    page,
+    request,
+    testPrefix,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    const modelName = TestData.uniqueName(`${testPrefix}-embedding`)
+    const modelUrl = `${API_BASE_URL}/api/v1/namespaces/default/models/${modelName}`
+    const token = await page.evaluate(() => localStorage.getItem('auth_token'))
+    expect(token).toBeTruthy()
+    const headers = { Authorization: `Bearer ${token}` }
+    const dimensions = 32
+
+    try {
+      const dialog = await openCreateModelDialog(page)
+      await dialog.getByTestId('model-id-name-input').fill(modelName)
+      await dialog.getByTestId('model-category-select').click()
+      await page.getByRole('option', { name: /^(Embedding|向量嵌入 \(Embedding\))$/ }).click()
+      await dialog
+        .getByPlaceholder(/Enter custom model ID|输入自定义模型 ID/)
+        .fill('e2e-embedding-model')
+      await dialog.locator('input#api_key').fill('test-api-key-for-e2e')
+      await dialog.locator('input#embedding_dimensions').fill(String(dimensions))
+
+      const checkbox = dialog.getByTestId('embedding-send-dimensions-checkbox')
+      const label = dialog.locator('label[for="embedding_send_dimensions"]')
+      const target = await label.boundingBox({ timeout: 5000 })
+      expect(target?.width, 'mobile label hit area width').toBeGreaterThanOrEqual(44)
+      expect(target?.height, 'mobile label hit area height').toBeGreaterThanOrEqual(44)
+      await expect(checkbox).toBeChecked()
+      await checkbox.click()
+      await expect(checkbox).not.toBeChecked()
+
+      const save = dialog.getByRole('button', { name: /^(Save|保存)$/ })
+      await save.click()
+      await expect(dialog, 'creating the opted-out embedding model').toBeHidden({ timeout: 10000 })
+      const optedOut = await request.get(modelUrl, { headers, timeout: 10000 })
+      await expect(optedOut).toBeOK()
+      expect((await optedOut.json()).spec.embeddingConfig).toMatchObject({
+        dimensions,
+        send_dimensions: false,
+      })
+
+      await page.getByTestId(`edit-model-${modelName}-button`).click({ timeout: 10000 })
+      await expect(checkbox, 'reopened embedding model checkbox').toBeVisible({ timeout: 10000 })
+      await expect(checkbox).toHaveAttribute('aria-checked', 'false')
+      await label.click()
+      await expect(checkbox).toBeChecked()
+      await save.click()
+      await expect(dialog, 'saving the re-enabled embedding model').toBeHidden({ timeout: 10000 })
+      const reEnabled = await request.get(modelUrl, { headers, timeout: 10000 })
+      await expect(reEnabled).toBeOK()
+      const config = (await reEnabled.json()).spec.embeddingConfig
+      expect(config.dimensions).toBe(dimensions)
+      expect(config).not.toHaveProperty('send_dimensions')
+    } finally {
+      const deleted = await request.delete(modelUrl, { headers, timeout: 10000 })
+      expect([200, 204, 404]).toContain(deleted.status())
+    }
+  })
+
   test('should create new model', async ({ page, testPrefix }) => {
     const modelName = TestData.uniqueName(`${testPrefix}-model`)
     const dialog = await openCreateModelDialog(page)

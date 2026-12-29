@@ -4,15 +4,10 @@ import type { LocalHarnessModelOption } from '@/features/local-harness/localHarn
 import { useTranslation } from '@/hooks/useTranslation'
 import { getSmartAppErrorMessage } from '@/lib/smart-app-error-message'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
-import {
-  SelectContent,
-  SelectItem,
-  SelectRoot,
-  SelectTrigger,
-} from '@wegent/collaboration/controls/SelectParts'
-import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
+import { HarnessModelField } from '@/components/layout/WorkbenchHarnessModelSelector'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { AlertTriangle, Archive, CheckCircle2, ChevronDown, Loader2, X } from 'lucide-react'
+import { AlertTriangle, Archive, CheckCircle2, Loader2, X } from 'lucide-react'
+import { Tooltip } from '@/components/ui/tooltip'
 
 interface HarnessAppInstallDialogProps {
   busy: boolean
@@ -112,9 +107,9 @@ export function HarnessAppInstallDialog({
                     <p className="mt-1 text-sm leading-5 text-text-secondary">
                       {manifest.description}
                     </p>
-                    <p className="mt-2 truncate text-xs text-text-muted" title={packageName}>
-                      {packageName}
-                    </p>
+                    <Tooltip label={packageName ?? ''} onlyWhenTruncated="not-full">
+                      <p className="mt-2 truncate text-xs text-text-muted">{packageName}</p>
+                    </Tooltip>
                   </div>
                 </div>
               </div>
@@ -155,29 +150,16 @@ export function HarnessAppInstallDialog({
                     '智能工作台启动后通过 Wework 的模型连接发起请求，不同智能工作台可以分别绑定。'
                   )}
                 </span>
-                <span className="relative mt-2 block">
-                  <SelectRoot
-                    value={normalizeSelectValue(modelKey)}
-                    onValueChange={selectedValue => {
-                      if (selectedValue !== null) return onModelChange(selectedValue)
-                    }}
-                  >
-                    <SelectTrigger
-                      data-value={modelKey}
-                      data-testid="harness-app-model-select"
-                      className="h-10 w-full appearance-none pr-10 transition-colors"
-                    />
-                    <SelectContent>
-                      <SelectItem value="">{t('workbench.harness_apps_model_choose')}</SelectItem>
-                      {modelOptions.map(option => (
-                        <SelectItem key={option.key} value={String(option.key)}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </SelectRoot>
-                  <ChevronDown className="pointer-events-none absolute right-3 top-3 h-4 w-4 text-text-muted" />
-                </span>
+                <HarnessModelField
+                  options={modelOptions}
+                  value={modelKey}
+                  testId="harness-app-model-select"
+                  label={t('workbench.harness_apps_model', '绑定 Wework 模型')}
+                  className="mt-2 w-full"
+                  onChange={option => {
+                    if (option) onModelChange(option.key)
+                  }}
+                />
               </label>
 
               {modelOptions.length === 0 ? (

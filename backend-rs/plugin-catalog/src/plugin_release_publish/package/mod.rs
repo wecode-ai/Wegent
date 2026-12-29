@@ -52,6 +52,7 @@ pub struct UploadInfo {
     pub display_name: String,
     pub description: String,
     pub version: Option<String>,
+    pub connection_bundle: bool,
     pub manifest: Value,
     pub components: Value,
     pub interface: Option<Value>,
@@ -121,11 +122,17 @@ pub fn parse(package: &[u8]) -> Result<UploadInfo, FastApiError> {
     }
     let archive = Archive::open(package)?;
     validate_archive_paths(&archive)?;
-    let (root, manifest_relative_path) = detect_plugin_root(&archive)?;
-    let manifest = read_json(&archive, &format!("{root}{manifest_relative_path}"))?;
-    let workbench_manifest = read_optional_json(&archive, &format!("{root}{WORKBENCH_MANIFEST}"))?;
-    let components = parse_components(&archive, &root, &manifest, workbench_manifest.as_ref())?;
-    ensure_account_auth_adapters(&archive, &root, &components)?;
+    let (root, manifest, connection_bundle) = read_manifest(&archive)?;
+    let components = if connection_bundle {
+        // Nested harness components do not belong to the connection bundle.
+        json!({"skills":[],"commands":[],"agents":[],"hooks":[],"mcps":[],
+               "connectors":[],"lsps":[],"monitors":[],"bins":[]})
+    } else {
+        let workbench = read_optional_json(&archive, &format!("{root}{WORKBENCH_MANIFEST}"))?;
+        let components = parse_components(&archive, &root, &manifest, workbench.as_ref())?;
+        ensure_account_auth_adapters(&archive, &root, &components)?;
+        components
+    };
     let interface = parse_interface(manifest.get("interface"))?
         .map(|interface| inline_interface_assets(&archive, &root, interface));
     let name = manifest
@@ -144,11 +151,159 @@ pub fn parse(package: &[u8]) -> Result<UploadInfo, FastApiError> {
             .get("version")
             .filter(|value| py_truthy(value))
             .map(py_string),
+        connection_bundle,
         manifest,
         components,
         interface,
         name,
     })
+}
+
+fn read_manifest(archive: &Archive) -> Result<(String, Value, bool), FastApiError> {
+    // Ordinary nested harness archives may have an unrelated package.json.
+    if !archive.by_name.contains_key(CODEX_MANIFEST)
+        && !archive.by_name.contains_key(CLAUDE_MANIFEST)
+        && archive.by_name.contains_key("package.json")
+        && let Ok(manifest) = read_json(archive, "package.json")
+        && let Some(connections) = manifest.pointer("/wework/connections")
+    {
+        validate_connection_bundle(archive, &manifest, connections)?;
+        return Ok((String::new(), manifest, true));
+    }
+    let (root, path) = detect_plugin_root(archive)?;
+    let manifest = read_json(archive, &format!("{root}{path}"))?;
+    Ok((root, manifest, false))
+}
+
+fn connection_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+
+fn valid_dependency(alias: &str, dependency: &Value) -> bool {
+    if !connection_id(alias)
+        || dependency["kind"] != "codexPlugin"
+        || !dependency["version"].is_string()
+    {
+        return false;
+    }
+    let alternatives = match dependency.get("alternateSources") {
+        None => &[][..],
+        Some(Value::Array(sources)) => sources.as_slice(),
+        _ => return false,
+    };
+    let mut seen = std::collections::HashSet::new();
+    std::iter::once(&dependency["source"])
+        .chain(alternatives)
+        .all(|source| {
+            let (Some(marketplace), Some(plugin)) = (
+                source["marketplaceId"].as_str(),
+                source["pluginId"].as_str(),
+            ) else {
+                return false;
+            };
+            !marketplace.trim().is_empty()
+                && !plugin.trim().is_empty()
+                && seen.insert((marketplace, plugin))
+        })
+}
+
+fn valid_provider(provider: &Value, dependencies: &Value) -> bool {
+    let named = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
+    let Some(uses) = provider["uses"].as_array() else {
+        return false;
+    };
+    let Some(kinds) = provider["resourceKinds"].as_array() else {
+        return false;
+    };
+    let Some(events) = provider["eventTypes"].as_array() else {
+        return false;
+    };
+    let Some(versioned) = provider["versionedEventTypes"].as_array() else {
+        return false;
+    };
+    if !named(&provider["displayName"])
+        || !uses.iter().all(|alias| {
+            alias
+                .as_str()
+                .is_some_and(|k| dependencies.get(k).is_some())
+        })
+        || !provider["collectionModes"]
+            .as_array()
+            .is_some_and(|m| m.len() == 1 && m[0] == "poll")
+        || kinds.is_empty()
+        || !provider["resourceLabels"].is_object()
+        || !kinds.iter().all(|v| {
+            v.as_str()
+                .is_some_and(|k| connection_id(k) && named(&provider["resourceLabels"][k]))
+        })
+        || events.is_empty()
+    {
+        return false;
+    }
+    let mut declared = std::collections::HashSet::new();
+    for event in events {
+        let Some(id) = event.as_str().filter(|id| connection_id(id)) else {
+            return false;
+        };
+        declared.insert(id);
+    }
+    versioned
+        .iter()
+        .all(|v| v.as_str().is_some_and(|id| declared.remove(id)))
+}
+
+fn validate_connection_bundle(
+    archive: &Archive,
+    manifest: &Value,
+    connections: &Value,
+) -> Result<(), FastApiError> {
+    let invalid = || bad_request("Invalid DSH connection declaration");
+    let providers = connections["providers"].as_array().ok_or_else(invalid)?;
+    if connections["apiVersion"] != 1 || providers.is_empty() {
+        return Err(bad_request("Invalid DSH connection declaration"));
+    }
+    let dependencies = &connections["dependencies"];
+    if !dependencies.is_null()
+        && !dependencies.as_object().is_some_and(|items| {
+            items
+                .iter()
+                .all(|(alias, value)| valid_dependency(alias, value))
+        })
+    {
+        return Err(invalid());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for provider in providers {
+        let id = provider["id"]
+            .as_str()
+            .filter(|id| connection_id(id))
+            .ok_or_else(invalid)?;
+        if !seen.insert(id) || !valid_provider(provider, dependencies) {
+            return Err(invalid());
+        }
+    }
+    for entry in [&manifest["main"], &manifest["dsh"]["bundle"]["patch"]] {
+        let missing = || bad_request("DSH connection entry or bundle patch is missing");
+        let path = entry.as_str().ok_or_else(missing)?;
+        if path.starts_with('/') || path.ends_with('/') || path.contains('\\') {
+            return Err(missing());
+        }
+        let parts: Vec<_> = path
+            .split('/')
+            .filter(|s| !matches!(*s, "" | "."))
+            .collect();
+        if parts.is_empty()
+            || parts.contains(&"..")
+            || !archive.by_name.contains_key(&parts.join("/"))
+        {
+            return Err(missing());
+        }
+    }
+    Ok(())
 }
 
 /// `_validate_archive_paths`

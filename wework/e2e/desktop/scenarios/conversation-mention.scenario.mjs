@@ -65,7 +65,7 @@ async function associateTaskWithIssue(control, { project, boundIssue }, timeoutM
   const option = `[data-testid="work-item-context-menu"] [data-project-space-key=${JSON.stringify(`backend:${project.id}`)}]`
   const target = `[data-testid="task-board-association-item-${boundIssue.id}"]`
   const confirm = '[data-testid="task-board-move-confirm"]'
-  const boundContext = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="project-space-context-pill"][title^=${JSON.stringify(boundIssue.title)}]`
+  const boundContext = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="project-space-context-pill"][data-tooltip-label^=${JSON.stringify(boundIssue.title)}]`
   await control.command('clickWhenEnabled', picker, { timeoutMs })
   await control.command('clickWhenEnabled', option, { timeoutMs })
   await control.command('clickWhenEnabled', target, { timeoutMs })

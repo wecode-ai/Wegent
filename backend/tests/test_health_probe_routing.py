@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.routing import Match
 
-from app.api.endpoints.health import health_check
+from app.api.endpoints.health import health
 from app.core.config import settings
 from app.main import create_app
 
@@ -44,11 +44,10 @@ def test_probe_routes_match_early_and_preserve_responses(
         assert response.headers["access-control-allow-origin"] == "*"
 
     business_health = test_client.get(f"{settings.API_PREFIX}/health")
-    assert business_health.status_code == 200
-    assert "shutting_down" in business_health.json()
+    assert business_health.status_code == 404
 
 
-def test_empty_api_prefix_keeps_database_health_route_precedence(
+def test_empty_api_prefix_keeps_health_probe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "API_PREFIX", "")
@@ -57,4 +56,4 @@ def test_empty_api_prefix_keeps_database_health_route_precedence(
 
     route = next(route for route in app.routes if route.matches(scope)[0] == Match.FULL)
 
-    assert route.endpoint is health_check
+    assert route.endpoint is health

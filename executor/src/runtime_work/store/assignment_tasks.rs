@@ -241,7 +241,7 @@ impl RuntimeWorkStore {
 
 type AssignmentScope = (String, i64);
 pub(super) type AssignmentStateCursor = (AssignmentScope, String);
-const STATE_BATCH: usize = 32;
+pub(super) const STATE_BATCH: usize = 32;
 
 pub(super) fn pending_scope(task: &RuntimeTaskLink) -> Option<AssignmentScope> {
     let (backend, owner) = receipt_scope(task)?;
@@ -276,15 +276,24 @@ impl RuntimeWorkIndex {
 }
 
 fn receipt_task(task: &RuntimeTaskLink) -> RuntimeTaskLink {
-    task.with_runtime_handle(serde_json::json!({
+    let (status, running) =
+        crate::runtime_work::handler::assignment_runtime_states::receipt_runtime(task);
+    let mut projected = task.with_runtime_handle(serde_json::json!({
         "origin": task.runtime_handle["origin"],
         "standInPublicTurn": task.runtime_handle["standInPublicTurn"],
+        "standInResult": {
+            "businessOutcome": task.runtime_handle["standInResult"]["businessOutcome"],
+            "turnId": task.runtime_handle["standInResult"]["turnId"],
+        },
         "lastTurnId": task.runtime_handle["lastTurnId"],
         "standInIssueReplies": task.runtime_handle["standInIssueReplies"],
         "assignmentReceiptState": task.runtime_handle["assignmentReceiptState"],
         "assignmentReceiptObservation": task.runtime_handle["assignmentReceiptObservation"],
         "assignmentPublicResultRevision": task.runtime_handle["assignmentPublicResultRevision"],
-    }))
+    }));
+    status.clone_into(&mut projected.status);
+    projected.running = running;
+    projected
 }
 
 impl RuntimeWorkStore {
@@ -320,12 +329,14 @@ impl RuntimeWorkStore {
                 rows = read("")?;
             }
             for (id, persisted) in rows {
-                let persisted = persisted.into_runtime();
-                let live = index
-                    .tasks
-                    .get(&id)
-                    .filter(|task| task.snapshot_revision == persisted.snapshot_revision);
-                tasks.push(receipt_task(live.unwrap_or(&persisted)));
+                if let Some(persisted) = persisted {
+                    let persisted = persisted.into_runtime();
+                    let live = index
+                        .tasks
+                        .get(&id)
+                        .filter(|task| task.snapshot_revision == persisted.snapshot_revision);
+                    tasks.push(receipt_task(live.unwrap_or(&persisted)));
+                }
                 last = Some(id);
             }
         } else if let Some(keys) = index.pending_assignment_states.get(&scope) {

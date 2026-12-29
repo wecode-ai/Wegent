@@ -15,9 +15,9 @@ export interface Item {
   data: ProjectBoardDragMetadata
 }
 interface Context {
-  handle: PrimitiveHandle<typeof boardTransferPrimitive>
+  instance: PrimitiveHandle<typeof boardTransferPrimitive>['instance']
   moving: TransferDraft | null
-  items: ReadonlyMap<string, Item>
+  afterMoving?: string
   registerItem(key: string, item: Item): () => void
   registerList(key: string, node: HTMLElement): () => void
 }
@@ -26,7 +26,7 @@ export const TransferContext = createContext<Context | null>(null)
 export function useProjectBoardDropTarget({ id }: { id: string }) {
   const context = useContext(TransferContext)
   const register = context?.registerList
-  const transfer = context?.handle.api.transfer
+  const transfer = context?.instance.api.transfer
   const setElement = useCallback(
     (node: HTMLElement | null) => {
       if (!node || !register || !transfer) return
@@ -52,9 +52,9 @@ export function useProjectBoardCardTransfer(
 ) {
   const context = useContext(TransferContext)
   const register = context?.registerItem
-  const transfer = context?.handle.api.transfer
-  const recovery = context?.handle.api.recovery
-  const prepareMove = context?.handle.api.prepareMove
+  const transfer = context?.instance.api.transfer
+  const recovery = context?.instance.api.recovery
+  const prepareMove = context?.instance.api.prepareMove
   const setElement = useCallback(
     (node: HTMLElement | null) => {
       if (!node || !register || !transfer || !enabled) return
@@ -78,9 +78,6 @@ export function useProjectBoardCardTransfer(
     [data, enabled, key, register, transfer, recovery]
   )
   const moving = context?.moving
-  const targetList = moving && Object.values(moving.lists).find(list => list.includes(moving.key))
-  const afterMoving =
-    targetList && moving ? targetList[targetList.indexOf(moving.key) + 1] : undefined
   return {
     setElement,
     style: {},
@@ -102,6 +99,6 @@ export function useProjectBoardCardTransfer(
         : {},
     dragging: Boolean(enabled && moving?.key === key && moving.pointer),
     boardDragging: Boolean(moving),
-    dropTarget: Boolean(enabled && moving?.key !== key && afterMoving === key),
+    dropTarget: Boolean(enabled && moving?.key !== key && context?.afterMoving === key),
   }
 }

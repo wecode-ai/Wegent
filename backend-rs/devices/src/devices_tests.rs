@@ -53,8 +53,13 @@ fn slot_values_require_consistent_capacity() {
     })));
     assert_eq!(capacity_slots(Some(&count_mismatch)), (0, 0));
 
+    let upper_bound = online_info(Some(json!({
+        "limit": 60, "active": 0, "active_task_ids": [],
+    })));
+    assert_eq!(capacity_slots(Some(&upper_bound)), (0, 60));
+
     let limit_out_of_range = online_info(Some(json!({
-        "limit": 21, "active": 0, "active_task_ids": [],
+        "limit": 61, "active": 0, "active_task_ids": [],
     })));
     assert_eq!(capacity_slots(Some(&limit_out_of_range)), (0, 0));
 
@@ -71,9 +76,8 @@ fn update_available_matches_source_semantics() {
     assert!(!is_update_available(Some("2.0.9"), Some("x")));
 }
 
-#[test]
-fn item_json_matches_device_info_shape() {
-    let mut item = DeviceItem {
+fn app_item() -> DeviceItem {
+    DeviceItem {
         id: 268602,
         execution_target_id: None,
         device_id: "local-device".to_string(),
@@ -101,7 +105,39 @@ fn item_json_matches_device_info_shape() {
         cloud_config: None,
         remote_config: None,
         bind_shell: "claudecode".to_string(),
-    };
+    }
+}
+
+#[test]
+fn personal_app_requires_consent_and_record_route() {
+    for (enabled, route, expected) in [
+        (true, None, None),
+        (false, Some("app-record-42"), None),
+        (true, Some("app-record-42"), Some("app-record-42")),
+    ] {
+        let mut item = app_item();
+        item.execution_target_id = route.map(str::to_owned);
+        item.runtime_features = runtime_features(
+            &json!({"runtime_features":{"schemaVersion":1,"remoteTaskAccess":{"version":1,"enabled":enabled}}}),
+        );
+        assert_eq!(
+            item.into_personal_task_device()
+                .as_ref()
+                .map(DeviceItem::device_id),
+            expected
+        );
+    }
+    let mut item = app_item();
+    item.device_type = DeviceType::Local;
+    assert_eq!(
+        item.into_personal_task_device().unwrap().device_id(),
+        "local-device"
+    );
+}
+
+#[test]
+fn item_json_matches_device_info_shape() {
+    let mut item = app_item();
     let value = wegent_backend_test_support::serialized(&item).unwrap();
     wegent_backend_test_support::assert_fixture("device", &value);
     assert_eq!(value["device_type"], "app");

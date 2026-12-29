@@ -20,15 +20,19 @@ from __future__ import annotations
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.schemas.kind import resolve_model_category
-from app.services.adapters.retriever_kinds import retriever_kinds_service
-from app.services.group_permission import check_group_permission
+from app.ipc.model_lookup import retrieval_model
+from app.models.kind import Kind
+from app.services.adapters.retriever_kinds import RetrieverKindsService
+from app.services.knowledge.group_permissions import check_group_permission
 from app.services.knowledge.namespace_utils import is_organization_namespace
-from shared.db.capability_reference import resolve_model_kind
 from shared.knowledge_module import (
     MODEL_RESOURCE_KIND,
     RETRIEVER_RESOURCE_KIND,
     RetrievalResource,
+)
+
+retriever_kinds_service = RetrieverKindsService(
+    Kind, read_permission=check_group_permission
 )
 
 
@@ -68,17 +72,16 @@ def resolve_embedding_model_resource(
     requested_namespace = namespace or "default"
     if not _caller_can_use_namespace(db, user_id, requested_namespace):
         return None
-    kind = resolve_model_kind(
+    model = retrieval_model(
         db, name=name, namespace=requested_namespace, user_id=user_id
     )
-    if kind is None:
+    if model.category is None or model.name is None:
         return None
-    spec = (kind.json or {}).get("spec", {})
     return RetrievalResource(
-        name=kind.name,
+        name=model.name,
         namespace=requested_namespace,
         kind=MODEL_RESOURCE_KIND,
-        category=resolve_model_category(spec),
+        category=model.category,
     )
 
 

@@ -1,3 +1,4 @@
+import { ExternalProjectAgentForm } from './ExternalProjectAgentForm'
 import { canRequestAgreement } from './agentInvitation'
 import { AgreementListView } from '../platform/AgreementCenter'
 import { AgreementReview } from '../platform/AgreementTerms'
@@ -8,7 +9,11 @@ import { Button as ControlButton } from '../markdown/Button'
 // SPDX-License-Identifier: Apache-2.0
 
 import { createPortal } from 'react-dom'
-import { ProjectAgentPageContext, ProjectAgentPage } from '../platform/ProjectAgentPages'
+import {
+  createProjectAgentGroups,
+  ProjectAgentPageContext,
+  ProjectAgentPage,
+} from '../platform/ProjectAgentPages'
 import {
   useProjectSettingsRefresh,
   ProjectSettingsRefreshFeedback,
@@ -23,13 +28,15 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
-import { useDocumentEvent } from '../dom-events'
+import { useDocumentEvent, useWindowEvent } from '../dom-events'
 import type { CollaborationTranslate } from '../i18n'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationAgent, CollaborationProject } from '../types'
 import type { ProjectAgentConfigurationHost } from './types'
 import type { ProjectAgentConfigurationRecord } from './model'
 import styles from './ProjectAgentConfiguration.module.css'
+import { agentTeamMessages } from '../platform/agentTeamMessages'
+import { ProjectBindingFields, deferredBinding, type ProjectBinding } from './ProjectBindingFields'
 import { ProjectAgentPicker } from './ProjectAgentPicker'
 import { ProjectLeaderSelect } from './ProjectLeaderSelect'
 import { ProjectAgentList } from './ProjectAgentList'
@@ -83,11 +90,11 @@ export function ProjectAgentConfiguration({
   const platform = useContext(ProjectAgentPageContext)
   const pages = scope === 'project' ? platform : null
   const testId = 'project-agent'
+  const [binding, setBinding] = useState<{ key: string; value: ProjectBinding }>()
   const [review, setReview] = useState<number>()
   const [search, setSearch] = useState<string>()
   const workspaceId = project.workspace_id
   const projectId = project.id
-  const projectRefresh = useProjectSettingsRefresh(api, projectId, onProjectChanged)
   const projectStore = project.project_store
   const canManage =
     canManageOverride ??
@@ -97,9 +104,12 @@ export function ProjectAgentConfiguration({
   const role = project.workspace_access_role
   const currentUserId = platform?.host.currentUser?.id
   const namespace = resourceContext?.namespace ?? project.namespace ?? 'default'
-  const resource = useMemo(
-    () =>
-      createProjectAgentConfigurationState({
+  // The mounted member list and its editor share saved groups for this permission scope.
+  const hasPages = Boolean(pages)
+  const { resource, groups } = useMemo(() => {
+    const list = api.projects?.listCollaborationGroups
+    return {
+      resource: createProjectAgentConfigurationState({
         api,
         projectId,
         workspaceId,
@@ -110,7 +120,42 @@ export function ProjectAgentConfiguration({
         scope,
         namespace,
       }),
-    [api, projectId, workspaceId, projectStore, role, canManage, scope, namespace, currentUserId]
+      groups:
+        hasPages && list
+          ? createProjectAgentGroups(projectId, list, projectStore === 'local')
+          : undefined,
+    }
+  }, [
+    api,
+    projectId,
+    workspaceId,
+    projectStore,
+    role,
+    canManage,
+    scope,
+    namespace,
+    currentUserId,
+    hasPages,
+  ])
+  const acceptProject = useCallback(
+    (next: CollaborationProject) => {
+      // A local group write advances the project by one version. Only that
+      // exact response is already reflected in the shared group resource.
+      if (
+        projectStore === 'local' &&
+        project.version != null &&
+        next.version === project.version + 1
+      )
+        groups?.acknowledgeLocalSave(next.collaboration_groups)
+      if (projectStore === 'backend') groups?.invalidate()
+      onProjectChanged?.(next)
+    },
+    [groups, projectStore, project.version, onProjectChanged]
+  )
+  const projectRefresh = useProjectSettingsRefresh(
+    api,
+    projectId,
+    onProjectChanged && acceptProject
   )
   const supportsExistingAgentSelection = host?.supportsExistingAgentSelection ?? true
   const input = useMemo(
@@ -131,9 +176,13 @@ export function ProjectAgentConfiguration({
       onOpenComposerRequestConsumed,
     ]
   )
+  const backendVersion = projectStore === 'backend' ? project.version : undefined
   const subscribe = useCallback(
-    (listener: () => void) => resource.subscribe(listener, input),
-    [resource, input]
+    (listener: () => void) => {
+      groups?.observeBackendVersion(backendVersion)
+      return resource.subscribe(listener, input)
+    },
+    [resource, input, groups, backendVersion]
   )
   const {
     agents,
@@ -156,6 +205,17 @@ export function ProjectAgentConfiguration({
     error,
     canBrowseSources,
   } = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
+  const visit = useMemo(
+    () => ({ id: editingAgentId }),
+    [editingAgentId, editingVersion, composerVersion]
+  )
+  const editorGroups = useMemo(
+    () => groups?.forEditor(visit, backendVersion),
+    [groups, visit, backendVersion]
+  )
+  useWindowEvent('focus', () => groups?.invalidate(), {
+    enabled: !!groups && projectStore === 'backend',
+  })
   const removingBinding = pendingRemoval?.definitionSource === 'shared_agent'
   const usesLocalAgentCreator = projectStore === 'local' && Boolean(host?.renderLocalAgentCreator)
   const supportsAgentCreation =
@@ -189,7 +249,7 @@ export function ProjectAgentConfiguration({
   const [externalComposerVersion, setExternalComposerVersion] = useState<number>()
   const externalCreator =
     projectStore === 'backend' && scope === 'project' && canManage
-      ? host?.renderExternalAgentCreator
+      ? host?.externalAgentApi
       : undefined
   const configuringExternal = Boolean(
     externalCreator && externalComposerVersion === composerVersion
@@ -275,6 +335,7 @@ export function ProjectAgentConfiguration({
     id: projectId,
     name: project.name ?? projectId,
     agents,
+    groups: editorGroups,
     local: projectStore === 'local',
     refresh: projectRefresh.refresh,
   }
@@ -380,6 +441,7 @@ export function ProjectAgentConfiguration({
 
   function renderComposer() {
     if (configuringExternal && externalCreator) {
+      const connection = externalCreator()
       return subpage(
         <AgentInvitationPage
           external
@@ -388,11 +450,13 @@ export function ProjectAgentConfiguration({
           onClose={() => resource.closeComposer(composerVersion)}
           translate={translate}
         >
-          {externalCreator({
-            projectId: project.id,
-            onBack: () => setExternalComposerVersion(undefined),
-            onCreated: keepOpen => resource.finishProjectAgentCreation(composerVersion, !keepOpen),
-          })}
+          <ExternalProjectAgentForm
+            translate={translate}
+            create={input => connection.createExternalAgent(project.id, input)}
+            checkConnection={agentId => connection.checkExternalAgentConnection(project.id, agentId)}
+            onBack={() => setExternalComposerVersion(undefined)}
+            onCreated={keepOpen => resource.finishProjectAgentCreation(composerVersion, !keepOpen)}
+          />
         </AgentInvitationPage>
       )
     }
@@ -408,6 +472,9 @@ export function ProjectAgentConfiguration({
       canRequestAgreement(chosen) &&
       chosen.team_id
     const zh = (platform?.locale ?? translate.locale) !== 'en'
+    const key = JSON.stringify([projectId, composerVersion, selectedTeamId])
+    const draft = binding?.key === key ? binding.value : undefined
+    const bindingCopy = agentTeamMessages[zh ? 'zh-CN' : 'en']
     const picker =
       request && chosen && agreements && review === composerVersion ? (
         <AgreementReview
@@ -428,6 +495,36 @@ export function ProjectAgentConfiguration({
         />
       ) : (
         <ProjectAgentPicker
+          binding={
+            chosen?.team_id &&
+            !request &&
+            scope === 'project' &&
+            projectStore !== 'local' &&
+            host?.listTemplateAgentEnvironments ? (
+              draft ? (
+                <ProjectBindingFields
+                  key={key}
+                  projectId={projectId}
+                  host={host}
+                  copy={bindingCopy}
+                  busy={busy}
+                  value={draft}
+                  onChange={value => setBinding({ key, value })}
+                />
+              ) : (
+                <ControlButton
+                  variant="ghost"
+                  type="button"
+                  data-testid="project-binding-configure"
+                  className="mb-2 min-h-11 text-sm underline md:min-h-8"
+                  disabled={busy}
+                  onClick={() => setBinding({ key, value: deferredBinding })}
+                >
+                  {bindingCopy.binding}
+                </ControlButton>
+              )
+            ) : null
+          }
           agents={workspaceAgents}
           addedTeamIds={addedTeamIds}
           selectedId={selectedTeamId}
@@ -447,7 +544,9 @@ export function ProjectAgentConfiguration({
           onClose={() => resource.closeComposer(composerVersion)}
           reviewLabel={request ? (zh ? '核对邀请' : 'Review invitation') : undefined}
           onAdd={() =>
-            request ? setReview(composerVersion) : void resource.addExistingAgent(composerVersion)
+            request
+              ? setReview(composerVersion)
+              : void resource.addExistingAgent(composerVersion, draft)
           }
         />
       )
@@ -596,6 +695,7 @@ export function ProjectAgentConfiguration({
           )}
           <ProjectAgentList
             leaderId={project.leader_agent_id}
+            groups={groups}
             localRoster={projectStore === 'local' ? project.collaboration_groups : undefined}
             agentRevision={agentRevision}
             api={api}

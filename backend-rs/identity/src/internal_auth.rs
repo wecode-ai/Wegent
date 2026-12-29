@@ -104,7 +104,7 @@ pub fn verify_internal_service_token(
 }
 
 /// Constant-time byte-string comparison (`hmac.compare_digest`).
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
         return false;
     }

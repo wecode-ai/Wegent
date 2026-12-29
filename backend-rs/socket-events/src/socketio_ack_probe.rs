@@ -9,6 +9,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use brz_redis::{Redis as _, RedisService};
+
 use tokio::sync::watch;
 use tokio::time::timeout;
 
@@ -16,7 +17,7 @@ use crate::socketio_emit::{SOCKETIO_CHANNEL, host_id};
 use crate::socketio_rpc::{RpcError, SocketIoRpc};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-const FAILURE_THRESHOLD: u8 = 3;
+pub(super) const FAILURE_THRESHOLD: u8 = 3;
 
 pub(crate) fn sid() -> &'static str {
     static PROBE_SID: OnceLock<String> = OnceLock::new();
@@ -76,7 +77,7 @@ async fn check(
         .map_err(|error| {
             RpcError::Unavailable(format!("Redis publish failed ({:?})", error.kind()))
         })?;
-    call.wait(PROBE_TIMEOUT).await?;
+    call.receive_probe().await?;
     Ok(())
 }
 

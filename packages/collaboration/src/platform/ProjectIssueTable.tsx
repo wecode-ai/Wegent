@@ -10,12 +10,15 @@ import { SelectTrigger as UiSelectTrigger } from '@ui-sdk/react/select'
 import { Archive, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, Search } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 
+import type { CollaborationTranslate } from '../i18n'
 import { IssueListTitle } from '../issue-card/IssueListTitle'
 import { IssueOpenControl } from '../issue-card/IssueOpenControl'
+import { executionErrorText } from '../issue-detail/activityDisplayBody'
 import { formatIssueTimestamp } from '../issue-detail/issueTimestamp'
 import { canEditCollaborationIssue } from '../permissions'
 import type { CollaborationAssignment, CollaborationIssue, CollaborationPriority } from '../types'
 import type { IssueStatusFailure } from './bulkIssueStatus'
+import { Tooltip } from '../controls/Tooltip'
 
 type IssueTableSortKey =
   | 'title'
@@ -53,9 +56,13 @@ type ProjectIssueTableProps<Issue extends CollaborationIssue> = {
   emptyLabel: string
   issueLabel: string
   statusLabel: string
-  priorityColumn?: { label: string; values: Record<CollaborationPriority, string> }
+  priorityColumn?: {
+    label: string
+    values: Record<CollaborationPriority, string>
+  }
   assignmentsLabel: string
   executionLabel?: string
+  translate?: CollaborationTranslate
   updatedLabel: string
   startAtLabel?: string
   dueAtLabel?: string
@@ -136,6 +143,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
   priorityColumn,
   assignmentsLabel,
   executionLabel,
+  translate,
   updatedLabel,
   startAtLabel = 'Start',
   dueAtLabel = 'End',
@@ -612,7 +620,10 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                 <IssueOpenControl<HTMLTableRowElement>
                   key={issue.id}
                   onOpen={() => onOpen(issue)}
-                  buttonProps={{ title: issue.title, 'aria-current': row?.active || undefined }}
+                  buttonProps={{
+                    'aria-label': issue.title,
+                    'aria-current': row?.active || undefined,
+                  }}
                   testId={row?.buttonTestId ?? `collaboration-issue-table-open-${issue.id}`}
                   renderRow={(button, onRowClick) => (
                     <tr
@@ -679,13 +690,17 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                         {issue.due_at?.slice(0, 10) || '—'}
                       </td>
                       {executionLabel ? (
-                        <td
-                          className="collaboration-issue-table-secondary"
-                          data-testid={`collaboration-issue-table-execution-${issue.id}`}
-                          title={issue.execution_error || undefined}
+                        <Tooltip
+                          label={executionErrorText(issue.execution_error, translate)}
+                          onlyWhenTruncated="not-full"
                         >
-                          {issue.execution_state || '—'}
-                        </td>
+                          <td
+                            className="collaboration-issue-table-secondary"
+                            data-testid={`collaboration-issue-table-execution-${issue.id}`}
+                          >
+                            {issue.execution_state || '—'}
+                          </td>
+                        </Tooltip>
                       ) : null}
                       <td className="collaboration-issue-table-updated collaboration-issue-table-secondary">
                         <time dateTime={issue.updated_at}>
@@ -701,7 +716,6 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                               className="collaboration-issue-table-delete"
                               data-testid={`collaboration-issue-table-delete-${issue.id}`}
                               onClick={() => onDelete(issue)}
-                              title={deleteLabel}
                               type="button"
                             >
                               <Archive aria-hidden="true" />

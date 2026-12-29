@@ -5,7 +5,7 @@ use std::ffi::OsString;
 
 use serde_json::{json, Value};
 
-use super::AppIpcServer;
+use super::{AppIpcError, AppIpcServer};
 
 struct ExecutorHome {
     _directory: tempfile::TempDir,
@@ -40,27 +40,9 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-async fn project_with_rule(server: &AppIpcServer, target_id: &str) -> (Value, Value) {
+async fn project_with_issue(server: &AppIpcServer) -> (Value, Value) {
     let project = server
         .dispatch("projects.create", json!({"name": "Automation IPC"}))
-        .await
-        .unwrap();
-    let project = server
-        .dispatch(
-            "projects.update",
-            json!({
-                "project_id": project["id"],
-                "project": {
-                    "version": project["version"],
-                    "automatic_processing_rules": [{
-                        "id": "review-rule", "name": "Review",
-                        "triggerType": "event", "eventType": "task.tag_added",
-                        "eventConfig": {"tags": ["review"]},
-                        "targetKind": "human", "targetId": target_id, "enabled": true,
-                    }],
-                },
-            }),
-        )
         .await
         .unwrap();
     let issue = server
@@ -73,13 +55,66 @@ async fn project_with_rule(server: &AppIpcServer, target_id: &str) -> (Value, Va
     (project, issue)
 }
 
+async fn save_review_rule(
+    server: &AppIpcServer,
+    project: &Value,
+    target_kind: &str,
+    target_id: &str,
+) -> Result<Value, AppIpcError> {
+    server
+        .dispatch(
+            "projects.update",
+            json!({
+                "project_id": project["id"],
+                "project": {
+                    "version": project["version"],
+                    "automatic_processing_rules": [{
+                        "id": "review-rule", "name": "Review",
+                        "triggerType": "event", "eventType": "task.tag_added",
+                        "eventConfig": {"tags": ["review"]},
+                        "targetKind": target_kind, "targetId": target_id, "enabled": true,
+                    }],
+                },
+            }),
+        )
+        .await
+}
+
+async fn save_rule_then_archive_agent(server: &AppIpcServer, project: &Value) -> Value {
+    let agent = server
+        .dispatch(
+            "chat_agents.create",
+            json!({"project_id": project["id"], "agent": {"name": "Reviewer"}}),
+        )
+        .await
+        .unwrap();
+    let project = save_review_rule(server, project, "agent", agent["id"].as_str().unwrap())
+        .await
+        .unwrap();
+    server
+        .dispatch(
+            "chat_agents.archive",
+            json!({
+                "project_id": project["id"],
+                "agent_id": agent["id"],
+                "version": agent["version"],
+            }),
+        )
+        .await
+        .unwrap();
+    project
+}
+
 #[test]
 fn project_automation_rpc_runs_lists_and_cancels_persisted_run() {
     let _lock = crate::test_env::lock();
     let _home = ExecutorHome::new();
     runtime().block_on(async {
         let server = AppIpcServer::new();
-        let (project, issue) = project_with_rule(&server, "7").await;
+        let (project, issue) = project_with_issue(&server).await;
+        save_review_rule(&server, &project, "human", "7")
+            .await
+            .unwrap();
 
         let runs = server
             .dispatch(
@@ -122,7 +157,14 @@ fn project_automation_rpc_retries_failed_run_and_enforces_project_scope() {
     let _home = ExecutorHome::new();
     runtime().block_on(async {
         let server = AppIpcServer::new();
-        let (project, _) = project_with_rule(&server, "invalid-user").await;
+        let (project, issue) = project_with_issue(&server).await;
+        let error = save_review_rule(&server, &project, "human", "invalid-user")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "bad_request");
+        assert!(error.message.contains("invalid local assignee"));
+
+        let project = save_rule_then_archive_agent(&server, &project).await;
         let runs = server
             .dispatch(
                 "projects.automation.run",
@@ -130,7 +172,14 @@ fn project_automation_rpc_retries_failed_run_and_enforces_project_scope() {
             )
             .await
             .unwrap();
+        assert_eq!(runs.as_array().unwrap().len(), 1);
+        assert_eq!(runs[0]["issueId"], issue["id"]);
         assert_eq!(runs[0]["status"], "failed");
+        assert!(runs[0]["error"].as_str().unwrap().contains("not active"));
+
+        save_review_rule(&server, &project, "human", "7")
+            .await
+            .unwrap();
         let retried = server
             .dispatch(
                 "projects.automation.retry",
@@ -141,6 +190,7 @@ fn project_automation_rpc_retries_failed_run_and_enforces_project_scope() {
         assert_eq!(retried.as_array().unwrap().len(), 1);
         assert_ne!(retried[0]["id"], runs[0]["id"]);
         assert_eq!(retried[0]["issueId"], runs[0]["issueId"]);
+        assert_eq!(retried[0]["status"], "succeeded");
         let other_project = server
             .dispatch("projects.create", json!({"name": "Other project"}))
             .await

@@ -49,7 +49,7 @@ import {
   supportsRuntimeCapability,
 } from '@/providers'
 import { useTranslation } from '@/hooks/useTranslation'
-import { isSupportedModelFamily } from '@/lib/model-ui'
+import { getModelBaseLabel, isSupportedModelFamily } from '@/lib/model-ui'
 import type { ModelType, UnifiedSkill } from '@/types/api'
 
 export type ProjectChatAgentEditorApi = Pick<
@@ -60,7 +60,7 @@ type SkillApi = Pick<ReturnType<typeof createAgentResourceApi>, 'listSkills'>
 
 interface EditorModelOption {
   name: string
-  displayName?: string
+  displayName: string
   namespace?: string
   type?: ModelType
 }
@@ -198,7 +198,7 @@ function ProjectChatAgentEditorContent({
         const response = await modelApi.listModels()
         return response.data.filter(isSupportedModelFamily).map(item => ({
           name: item.name,
-          displayName: item.displayName ?? undefined,
+          displayName: getModelBaseLabel(item),
           namespace: item.namespace,
           type: item.type,
         }))
@@ -342,7 +342,7 @@ function ProjectChatAgentEditorContent({
             type: candidate.type,
             namespace: candidate.namespace || 'default',
           }),
-          candidate.displayName || candidate.name,
+          candidate.displayName,
         ])
       ),
     [models]
@@ -772,7 +772,7 @@ function ProjectChatAgentEditorContent({
                         )
                       }
                     />
-                    <span>{candidate.displayName || candidate.name}</span>
+                    <span>{candidate.displayName}</span>
                   </label>
                 )
               })}

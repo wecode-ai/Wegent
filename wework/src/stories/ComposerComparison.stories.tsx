@@ -22,6 +22,7 @@ import type { ChatInputHandle, ProjectChatControls } from '@/components/chat/Cha
 import { WeworkIssueHomeComposer } from '@/features/todo/WeworkIssueHomeComposer'
 import { ComposerCatalogContext } from '@/components/chat/composer/ComposerCatalogContext'
 import { ComposerProjectSelector, type ComposerInputHandle } from '@wegent/collaboration/composer'
+import { RuntimeTokenMetricsIndicator } from '@wegent/collaboration/composer/RuntimeTokenMetricsIndicator'
 import { IssueHomeComposer, type IssueHomeTaskComposerProps } from '@wegent/collaboration/platform'
 import { createComposerCatalogStore } from '../../../packages/collaboration/src/composer/createComposerCatalogStore'
 import { createCollaborationTranslator, type CollaborationProject } from '@wegent/collaboration'
@@ -698,4 +699,121 @@ function MessageSequencePreview() {
 
 export const MessageSequence: Story = {
   render: () => <MessageSequencePreview />,
+}
+
+function RuntimeTokenMetricsPreview() {
+  const { t, i18n } = useTranslation('componentCatalog')
+  // Follow the Storybook locale toolbar, as the composer examples do.
+  const locale = i18n.language === 'en' ? 'en' : 'zh-CN'
+  const snapshots = [
+    {
+      key: 'covered',
+      label: t('runtimeSpeedAndCache'),
+      snapshot: {
+        speed: {
+          tokensPerSecond: 32.4,
+          peak: 40,
+          recent: [
+            { call: 1, tokensPerSecond: 36, estimated: false },
+            { call: 2, tokensPerSecond: 21, estimated: true },
+            { call: 3, tokensPerSecond: 40, estimated: false },
+          ],
+          measuredCalls: 3,
+          fallbackCalls: 1,
+        },
+        averageTimeToFirstTokenMs: 800,
+        usage: {
+          cacheHitPercent: 99.06,
+          cachedInputTokens: 26_932_864,
+          uncachedInputTokens: 254_574,
+          outputTokens: 169_803,
+          callCount: 3,
+        },
+        updatedAt: 1,
+      },
+    },
+    {
+      key: 'miss',
+      label: t('runtimeCacheMiss'),
+      snapshot: {
+        speed: {
+          tokensPerSecond: 18.2,
+          peak: 18.2,
+          recent: [{ call: 1, tokensPerSecond: 18.2, estimated: false }],
+          measuredCalls: 1,
+          fallbackCalls: 0,
+        },
+        averageTimeToFirstTokenMs: 1_200,
+        usage: {
+          cacheHitPercent: 0,
+          cachedInputTokens: 0,
+          uncachedInputTokens: 12_480,
+          outputTokens: 842,
+          callCount: 1,
+        },
+        updatedAt: 2,
+      },
+    },
+    {
+      key: 'settled',
+      label: t('runtimeSettled'),
+      snapshot: {
+        speed: {
+          tokensPerSecond: 27.8,
+          peak: 32,
+          recent: [
+            { call: 1, tokensPerSecond: 24, estimated: false },
+            { call: 2, tokensPerSecond: 32, estimated: false },
+          ],
+          measuredCalls: 2,
+          fallbackCalls: 0,
+        },
+        averageTimeToFirstTokenMs: 640,
+        usage: {
+          cacheHitPercent: 84.2,
+          cachedInputTokens: 8_400,
+          uncachedInputTokens: 1_580,
+          outputTokens: 320,
+          callCount: 2,
+        },
+        updatedAt: 3,
+      },
+    },
+    {
+      key: 'usage-only',
+      label: t('runtimeUsageOnly'),
+      snapshot: {
+        speed: null,
+        averageTimeToFirstTokenMs: null,
+        usage: {
+          cacheHitPercent: 92.4,
+          cachedInputTokens: 41_200,
+          uncachedInputTokens: 3_384,
+          outputTokens: 640,
+          callCount: 1,
+        },
+        updatedAt: 4,
+      },
+    },
+  ]
+  return (
+    <section className="min-w-0 space-y-4" data-testid="runtime-token-metrics-story">
+      <h2 className="text-base font-medium">{t('runtimeTokenMetrics')}</h2>
+      <div className="flex flex-wrap items-center gap-4">
+        {snapshots.map(({ key, label, snapshot }) => (
+          <div key={key} className="rounded-xl border border-border px-3 py-2">
+            <div className="mb-1 text-xs text-text-muted">{label}</div>
+            <RuntimeTokenMetricsIndicator
+              snapshot={snapshot}
+              translate={createCollaborationTranslator(locale)}
+            />
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+export const RuntimeTokenMetrics: Story = {
+  render: () => <RuntimeTokenMetricsPreview />,
 }

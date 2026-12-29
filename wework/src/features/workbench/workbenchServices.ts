@@ -57,7 +57,7 @@ import type {
   AutomationRunListResponse,
 } from '@/types/automation'
 import type { WorkspaceFileApi } from '@/types/workspace-files'
-import type { AuthenticatedSocketClient } from '@wegent/chat-core'
+import type { AuthenticatedSocketClient, SocketAccount } from '@wegent/chat-core'
 import type { SharedWorkspaceApi, WeworkWorkspaceRuntimePort } from '@wegent/collaboration'
 import type { createExternalIssueApi } from '@/api/local/localDelivery'
 import type { ProjectChatClient } from '@/api/backend/projectChatSocket'
@@ -95,6 +95,7 @@ export interface LocalProjectMigrationSnapshot {
 }
 export type LocalProjectSpaceApi = DeliveryApi & {
   subscribeMyWorkChanges?(listener: () => void): () => void
+  batchMyWorkChanges?<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T>
   adoptPersonalTeam?(
     userId: number,
     projectId: string,
@@ -203,6 +204,21 @@ export interface WorkbenchServices {
   >
   /** Read the current healthy local IPC identity, independently of the device catalog. */
   getLocalRuntimeSidebarIdentity?: () => Promise<LocalRuntimeSidebarIdentity | null>
+  tailRemoteDeviceLogs?: (
+    deviceId: string,
+    options?: { maxBytes?: number; timeoutMs?: number }
+  ) => Promise<{
+    deviceId: string
+    executorVersion?: string | null
+    os?: string | null
+    arch?: string | null
+    logs: Array<{
+      name: string
+      content: string
+      truncated?: boolean
+      sourceBytes?: number
+    }>
+  }>
   agentResourceApi?: ReturnType<typeof createAgentResourceApi>
   teamApi: ReturnType<typeof createTeamApi>
   modelApi: ModelApi
@@ -237,6 +253,12 @@ export interface WorkbenchServices {
     >['createDockerRemoteDeviceCommand']
   }
   deliveryApi?: DeliveryApi
+  subscribeProgramChanges?: (
+    deviceId: string,
+    subscription: string,
+    wake: () => void
+  ) => Promise<() => void>
+  projectProgramRequest?: <T>(deviceId: string, payload: Record<string, unknown>) => Promise<T>
   projectWorkbenchRequest?: <T>(path: string, init?: RequestInit) => Promise<T>
   sharedWorkspaceApi?: SharedWorkspaceApi
   workspaceRuntimePort?: WeworkWorkspaceRuntimePort
@@ -248,18 +270,13 @@ export interface WorkbenchServices {
   imSessionApi?: ReturnType<typeof createImSessionApi>
   runtimeWorkApi?: ReturnType<typeof createRuntimeWorkApi> &
     Partial<RuntimeBackgroundTerminalsApi & RuntimeMcpAppsApi> & {
-      openPlatformTask?: (
-        deviceId: string,
-        platformTaskId: number,
-        expectedApiBaseUrl: string,
-        expectedUserId: number
-      ) => Promise<{ taskId: string }>
       getRuntimeTask?: ExecutorClient['runtime']['getRuntimeTask']
     }
   readProjectRuntimeTaskSnapshot?: ReturnType<typeof createProjectRuntimeTaskSnapshotReader>
   /** Backend-free execution ports for locally owned projects in a connected workbench. */
   localExecutionServices?: Pick<WorkbenchServices, 'runtimeWorkApi' | 'deviceApi'>
-  composerCatalogApi?: Pick<ReturnType<typeof createRuntimeComposerApi>, 'readCatalog'>
+  composerCatalogApi?: Pick<ReturnType<typeof createRuntimeComposerApi>, 'readCatalog'> &
+    Partial<Pick<ReturnType<typeof createRuntimeComposerApi>, 'readPluginImage'>>
   pluginApi?: ProjectPluginCatalogApi
   projectDevicePluginApi?: (deviceId: string) => ProjectDevicePluginApi
   automationApi?: AutomationApi
@@ -344,7 +361,8 @@ interface CloudConnectionServicesSnapshot {
   apiBaseUrl?: string
   socketBaseUrl?: string
   socketPath?: string
-  token: string | null
+  getToken: () => string | null
+  account?: SocketAccount
   user?: User
 }
 
@@ -378,7 +396,7 @@ export function createDefaultWorkbenchServices(
         !cloudConnection.apiBaseUrl ||
         !cloudConnection.socketBaseUrl ||
         !cloudConnection.socketPath ||
-        !cloudConnection.token ||
+        !cloudConnection.getToken() ||
         !cloudConnection.user
       ) {
         throw new Error('Connected cloud runtime configuration is incomplete')
@@ -388,7 +406,8 @@ export function createDefaultWorkbenchServices(
         apiBaseUrl: cloudConnection.apiBaseUrl,
         socketBaseUrl: cloudConnection.socketBaseUrl,
         socketPath: cloudConnection.socketPath,
-        token: cloudConnection.token,
+        getToken: cloudConnection.getToken,
+        account: cloudConnection.account,
         user: cloudConnection.user,
       })
     }

@@ -39,7 +39,7 @@ async fn get_response(
     #[header("x-forwarded-for")] x_forwarded_for: Option<&str>,
 ) -> Result<ResponseObject, ResponseError> {
     // Rate limit (`@limiter.limit(settings.RATE_LIMIT_GET_RESPONSE)`).
-    let client_ip = client_ip(x_forwarded_for);
+    let client_ip = crate::rate_limit::client_ip(x_forwarded_for);
     let limit_key = current_user
         .rate_limit_key
         .clone()
@@ -134,21 +134,6 @@ async fn load_response(
     Ok(Some(response))
 }
 
-/// The client IP used by the rate-limit fallback key
-/// (`request.client.host`): the leftmost `x-forwarded-for` entry or the
-/// socket peer.
-fn client_ip(x_forwarded_for: Option<&str>) -> String {
-    // The target is deployed behind the recording gateway, which forwards
-    // `x-forwarded-for`; the replay transport supplies the original client
-    // address there.
-    x_forwarded_for
-        .and_then(|value| value.split(',').next())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("unknown")
-        .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +144,7 @@ mod tests {
             user_id: 89,
             json: brz_mysql::Json(brz_json::OpaqueJson::from(json)),
             created_at: None,
+            project_id: None,
         }
     }
 
@@ -201,7 +187,8 @@ mod tests {
     }
 
     /// The exact JSON the source `JSONResponse` renders for a response
-    /// object: field order and explicit `null`s of `ResponseObject`.
+    /// object: field order and explicit `null`s of `ResponseObject`. The
+    /// optional `project_id` is omitted when the Task carries none.
     const PROBE_BODY: &str = concat!(
         r#"{"id":"resp_1","object":"response","created_at":1700000000,"#,
         r#""status":"in_progress","error":null,"model":"default#example-bot","#,
@@ -223,6 +210,7 @@ mod tests {
             pending_user_input: None,
             pending_user_input_payload: None,
             previous_response_id: None,
+            project_id: None,
         }
     }
 

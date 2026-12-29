@@ -222,23 +222,26 @@ impl RuntimeWorkRpcHandler {
         messages
     }
 
+    pub(super) fn bounded_native_link(&self, task_id: &str) -> Option<RuntimeTaskLink> {
+        self.store
+            .read_task(task_id, |link| {
+                (runtime_has_provider_transcript_reader(&link.runtime)
+                    && !link.has_platform_history()
+                    && !link.ephemeral
+                    && runtime_session_id_from_link(link).is_some()
+                    && !provider_transcript_is_unmaterialized(link))
+                .then(|| link.list_summary())
+            })
+            .flatten()
+    }
+
     pub(super) fn transcript_read_link(
         &self,
         task_id: &str,
         bounded: bool,
     ) -> (Option<RuntimeTaskLink>, bool) {
         if bounded {
-            let native = self
-                .store
-                .read_task(task_id, |link| {
-                    (runtime_has_provider_transcript_reader(&link.runtime)
-                        && !link.has_platform_history()
-                        && !link.ephemeral
-                        && runtime_session_id_from_link(link).is_some()
-                        && !provider_transcript_is_unmaterialized(link))
-                    .then(|| link.list_summary())
-                })
-                .flatten();
+            let native = self.bounded_native_link(task_id);
             if native.is_some() {
                 return (native, true);
             }

@@ -1,6 +1,9 @@
 import { collapsedIssueActivity, type IssueActivity } from '@wegent/collaboration'
 import { expect, test } from 'vitest'
-import { indexIssueDiscussion, projectDiscussionRows } from './issueDiscussionIndex'
+import {
+  indexIssueDiscussion,
+  projectDiscussionRows,
+} from '@wegent/collaboration/issue-detail/issueDiscussionIndex'
 
 type Discussion = Extract<IssueActivity, { kind: 'comment' }>
 function card(
@@ -49,45 +52,35 @@ test('selects unread threads in timeline order without replacing unchanged struc
   expect(index.latestSequence).toBe(11)
 })
 
-test('retains range groups on content or timestamp updates and projects a genuine reorder', () => {
-  const early = card('early', 0, [
-    [1, 'other', true],
-    [9, 'me'],
-  ])
-  const later = card('later', 1, [
-    [4, 'third'],
-    [5, 'other'],
-  ])
+test('streams only the visible body without moving the row or copying runtime access', () => {
+  const early = card('early', 0, [[1, 'other', true]])
+  const later = card('later', 1, [[4, 'third']])
   const index = indexIssueDiscussion([early, later], new Set(['me']))
-  const original = index.projectOrder([early, later])
-  const updated = {
-    ...early,
-    at: '2026-12-01T00:00:10Z',
-    card: { ...early.card, root: { ...early.card.root, content: 'new content' } },
-  }
-  expect(index.projectOrder([updated, later])).toBe(original)
-  const rows = collapsedIssueActivity(original.groups.all, false)
+  const rows = collapsedIssueActivity(index.groups.all, false)
   const live = projectDiscussionRows(
     rows,
-    [updated.card, later.card],
-    new Map([
-      [0, updated.at],
-      [1, later.at],
-    ])
+    [
+      later.card.root,
+      {
+        ...early.card.root,
+        updatedAt: '2026-12-01T00:00:10Z',
+        content: 'new content',
+        runtimeAddress: { deviceId: 'other', taskId: 'private' },
+      },
+    ],
+    new Map([['early', 1]])
   )
-  expect(live).toEqual([
-    { kind: 'activity', activity: updated },
-    { kind: 'activity', activity: later },
-  ])
+  expect(live[0]).toEqual({
+    kind: 'activity',
+    activity: {
+      ...early,
+      card: {
+        ...early.card,
+        root: { ...early.card.root, content: 'new content', updatedAt: '2026-12-01T00:00:10Z' },
+      },
+    },
+  })
   expect(live[1]).toBe(rows[1])
-  expect(index.unreadMessageCount(1)).toBe(2)
-  const reordered = index.projectOrder([later, updated])
-  expect(reordered.groups.all.map(activity => activity.card.root.messageId)).toEqual([
-    'later',
-    'early',
-  ])
-  expect(reordered.groups.firstUnread(0)).toBe(later)
-  expect(reordered.groups.unreadAt(1)).toEqual([later])
-  expect(reordered.byAuthor.get('user:other')?.all).toEqual([later, updated])
-  expect(index.unreadMessageCount(1)).toBe(2)
+  expect(index.unreadMessageCount(1)).toBe(1)
+  expect(index.byAuthor.get('user:other')?.all).toEqual([early])
 })

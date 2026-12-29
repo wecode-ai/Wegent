@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { attachWhenConnected } from './attachWhenConnected'
 import { act, useRef, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -9,6 +10,7 @@ import {
   useEscapeKey,
   useIntersectionEvent,
   useMutationEvent,
+  useCommitFocusRequest,
   useFocusRequest,
   useOwnedFocusTarget,
   useAutoResizeTextarea,
@@ -270,6 +272,19 @@ test("visibility sessions resolve mounted root refs and release old observers on
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+test("commit focus requests focus the attached target only when enabled", () => {
+  function Target({ enabled }: { enabled: boolean }) {
+    const button = useRef<HTMLButtonElement>(null);
+    useCommitFocusRequest(button, undefined, { enabled });
+    return <button ref={button}>Target</button>;
+  }
+  act(() => root.render(<Target enabled={false} />));
+  const button = container.querySelector("button")!;
+  expect(document.activeElement).not.toBe(button);
+  act(() => root.render(<Target enabled={true} />));
+  expect(document.activeElement).toBe(button);
 });
 
 test("focus requests select input text, replace pending frames and cancel on unmount", () => {
@@ -772,5 +787,30 @@ test('keeps the notification anchor readable when content above it grows in a fi
     stop()
     vi.unstubAllGlobals()
     requestFrame.mockRestore()
+  }
+})
+
+test('initializes detached portal content only after connection and cancels stale refs', () => {
+  const callbacks: ResizeObserverCallback[] = []
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: ResizeObserverCallback) { callbacks.push(callback) }
+    observe() {}
+    disconnect() {}
+  })
+  try {
+    const layer = document.createElement('div')
+    const destroy = vi.fn()
+    const attach = vi.fn(() => destroy)
+    const stale = attachWhenConnected(layer, attach)
+    stale?.()
+    const release = attachWhenConnected(layer, attach)
+    expect(attach).not.toHaveBeenCalled()
+    container.append(layer)
+    for (const notify of callbacks) notify([], {} as ResizeObserver)
+    expect(attach).toHaveBeenCalledExactlyOnceWith(layer)
+    release?.()
+    expect(destroy).toHaveBeenCalledOnce()
+  } finally {
+    vi.unstubAllGlobals()
   }
 })

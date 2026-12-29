@@ -107,6 +107,20 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function DemoBrowserPage() {
+      const [dismissed, setDismissed] = React.useState(false)
+      if (dismissed) return null
+      return createElement(
+        'button',
+        {
+          type: 'button',
+          'data-testid': 'dsh-extension-demo-browser-dismiss',
+          onClick: () => setDismissed(true),
+        },
+        'Show the example page'
+      )
+    }
+
     function DemoSettingsSection() {
       return createElement(DemoPanel, {
         testId: 'dsh-extension-demo-settings-section',
@@ -461,6 +475,16 @@ window.__ModuleLoader__.load({
           path: '/settings/dsh-extension-demo',
         },
         component: DemoSettings,
+      },
+      {
+        slot: 'wework.browser.page',
+        descriptor: {
+          id: 'dsh-extension-demo.browser',
+          label: 'Demo browser page',
+          pages: ['https://example.org/dsh-demo'],
+          component: DemoBrowserPage,
+        },
+        component: DemoBrowserPage,
       },
       {
         slot: 'wework.settings.section',

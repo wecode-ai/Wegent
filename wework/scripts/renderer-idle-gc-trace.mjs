@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { summarizeTurnStalls } from './renderer-profile-turns.mjs'
 import {
   collectProtocolEvents,
   readCompletedPerformanceTrace,
@@ -123,16 +124,21 @@ export function createRendererPhaseTrace({
           { after },
           { maxBytes: maximumTraceBytes }
         )
-        const summary = summarizeRendererPhaseTrace(
-          formatTrace(trace, pids, undefined, rendererOrigin),
-          phase
-        )
+        const formatted = formatTrace(trace, pids, undefined, rendererOrigin)
+        const summary = summarizeRendererPhaseTrace(formatted, phase)
         const windows =
           phase === 'concurrent'
             ? Object.values(summary.phases)
             : [{ window: summary[rendererPhaseWindowKeys[phase]], threadCpu: summary.threadCpu }]
         result = {
           ...summary,
+          ...(phase === 'single-task' && {
+            turnStalls: summarizeTurnStalls(
+              summary.turnTasks,
+              formatted.traceEvents,
+              trace.traceEvents
+            ),
+          }),
           gcMetadata: summarizeRendererGcMetadata(
             trace,
             pids,

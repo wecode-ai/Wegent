@@ -7,6 +7,7 @@ license.workspace = true
 description = "Agent and model resolution for execution requests"
 
 [dependencies]
+wegent-connector-apps.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 sha2 = { workspace = true }
 wegent-directory = { workspace = true }
@@ -14,12 +15,14 @@ wegent-mcp-providers = { workspace = true }
 base64 = { workspace = true }
 url = { workspace = true }
 wegent-protocol = { workspace = true }
+brz-collections.workspace = true
 brz-http-server = { workspace = true }
 brz-json = { workspace = true }
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
 brz-redis = { workspace = true, features = ["metrics", "slow-log"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
 tracing = { workspace = true }
 wegent-access = { workspace = true }
 wegent-backend-config = { workspace = true }
@@ -32,5 +35,4 @@ wegent-resource-store = { workspace = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt"] }
 wegent-backend-test-support = { workspace = true }

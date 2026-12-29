@@ -20,6 +20,10 @@ const copy: Record<ChatErrorType, readonly [string, string]> = {
   model_unavailable: ['模型暂时不可用', '请稍后重试，或切换其他模型。'],
   llm_unsupported: ['模型不支持此请求', '请切换支持当前内容或附件类型的模型。'],
   invalid_parameter: ['请求内容有误', '请检查输入内容后重试。'],
+  team_tool_permissions_conflict: [
+    '团队工具权限无法隔离',
+    '请检查成员的工具配置，或调整协作方式后重新发起任务。',
+  ],
   forbidden: ['无法访问此资源', '请确认账号、设备或模型的访问权限。'],
   container_oom: ['执行环境内存不足', '请开始新对话重试，或检查执行环境的可用内存。'],
   container_error: ['执行环境不可用', '请检查执行设备的状态，稍后重试。'],
@@ -110,9 +114,17 @@ function isUserMessage(value: string): boolean {
 
 export function describeMobileError(
   cause: unknown,
-  contextTitle?: string
+  contextTitle?: string,
+  copyMessage = false
 ): MobileErrorPresentation {
   const raw = errorText(cause).trim()
+  if (/^(?:remote_control_disabled\b|Remote control is disabled for this app device$)/i.test(raw)) {
+    return {
+      title: contextTitle ?? '电脑拒绝了远程访问',
+      message: '请在任务所在电脑的 Wework 设置中确认已开启“允许远程访问本机任务”，然后重试。',
+      details: redactErrorDetails(raw),
+    }
+  }
   const parsed = parseChatError(raw)
   const [title, guidance] = parsed.gitFailure
     ? ['无法访问 Git 仓库', '请检查仓库地址和 Git 账号权限。']
@@ -121,6 +133,10 @@ export function describeMobileError(
   return {
     title: contextTitle ?? title,
     message,
-    ...(raw && raw !== message ? { details: redactErrorDetails(raw) } : {}),
+    ...(raw && raw !== message
+      ? { details: redactErrorDetails(raw) }
+      : copyMessage
+        ? { details: message }
+        : {}),
   }
 }

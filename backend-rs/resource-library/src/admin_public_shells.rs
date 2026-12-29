@@ -47,11 +47,12 @@ const KIND_COLUMNS: &str = "kinds.id AS kinds_id, kinds.user_id AS kinds_user_id
      kinds.updated_at AS kinds_updated_at";
 
 /// Query parameters (`page >= 1` default 1, `1 <= limit <= 1000` default 20).
-/// FastAPI renders validation failures as 422 before the handler body runs.
+/// Values are captured as strings so a non-integer renders the application's
+/// 422 body instead of a router deserialization failure.
 #[derive(Debug, Default, Deserialize)]
 pub struct ShellQuery {
-    pub page: Option<i64>,
-    pub limit: Option<i64>,
+    pub page: Option<String>,
+    pub limit: Option<String>,
 }
 
 /// The effective query contract after FastAPI-compatible validation.
@@ -61,59 +62,84 @@ struct ShellParams {
     limit: i64,
 }
 
-/// One FastAPI `Query(...)` validation entry (`{type, loc, msg, input}`).
-#[derive(serde::Serialize)]
-struct QueryValidationError<'a> {
-    #[serde(rename = "type")]
-    kind: &'a str,
-    loc: [&'a str; 2],
-    msg: &'a str,
-    input: brz_json::JsonNull,
+/// The application's `validation_exception_handler` 422 body for one invalid
+/// query parameter.
+fn validation_error(
+    field: &str,
+    kind: &str,
+    message: &str,
+    input: &str,
+    ctx: Option<serde_json::Value>,
+) -> FastApiError {
+    let mut entry = serde_json::json!({
+        "type": kind,
+        "loc": ["query", field],
+        "msg": message,
+        "input": input,
+    });
+    if let Some(ctx) = ctx {
+        entry["ctx"] = ctx;
+    }
+    FastApiError::request_validation(serde_json::json!([entry]))
 }
 
-/// FastAPI-style 422 validation error body (`Query(...)` constraints).
-fn validation_error(field: &str, kind: &str, message: &str) -> FastApiError {
-    FastApiError::validation(vec![QueryValidationError {
-        kind,
-        loc: ["query", field],
-        msg: message,
-        input: brz_json::JsonNull,
-    }])
+/// Parse one optional integer query value with pydantic's error entries.
+fn parse_int(
+    raw: Option<&str>,
+    field: &str,
+    default: i64,
+    min: Option<i64>,
+    max: Option<i64>,
+) -> Result<i64, FastApiError> {
+    let Some(value) = raw else {
+        return Ok(default);
+    };
+    let parsed = wegent_http_compat::validation::lax_i64(value).map_err(|_| {
+        validation_error(
+            field,
+            "int_parsing",
+            "Input should be a valid integer, unable to parse string as an integer",
+            value,
+            None,
+        )
+    })?;
+    if let Some(min) = min
+        && parsed < min
+    {
+        return Err(validation_error(
+            field,
+            "greater_than_equal",
+            &format!("Input should be greater than or equal to {min}"),
+            value,
+            Some(serde_json::json!({"ge": min})),
+        ));
+    }
+    if let Some(max) = max
+        && parsed > max
+    {
+        return Err(validation_error(
+            field,
+            "less_than_equal",
+            &format!("Input should be less than or equal to {max}"),
+            value,
+            Some(serde_json::json!({"le": max})),
+        ));
+    }
+    Ok(parsed)
 }
 
 impl ShellQuery {
     /// Validate the FastAPI query contract: `page >= 1` and
     /// `1 <= limit <= 1000`. Returns the effective [`ShellParams`].
     fn validated(&self) -> Result<ShellParams, FastApiError> {
-        let page = match self.page {
-            None => DEFAULT_PAGE,
-            Some(page) if page >= 1 => page,
-            Some(_) => {
-                return Err(validation_error(
-                    "page",
-                    "greater_than_equal",
-                    "Input should be greater than or equal to 1",
-                ));
-            }
-        };
-        let limit = match self.limit {
-            None => DEFAULT_LIMIT,
-            Some(limit) if (1..=1000).contains(&limit) => limit,
-            Some(limit) if limit < 1 => {
-                return Err(validation_error(
-                    "limit",
-                    "greater_than_equal",
-                    "Input should be greater than or equal to 1",
-                ));
-            }
-            Some(_) => {
-                return Err(validation_error(
-                    "limit",
-                    "less_than_equal",
-                    "Input should be less than or equal to 1000",
-                ));
-            }
-        };
+        let page = parse_int(self.page.as_deref(), "page", DEFAULT_PAGE, Some(1), None)?;
+        let limit = parse_int(
+            self.limit.as_deref(),
+            "limit",
+            DEFAULT_LIMIT,
+            Some(1),
+            Some(1000),
+        )?;
         Ok(ShellParams { page, limit })
     }
 }
@@ -269,7 +295,7 @@ fn shell_response(row: &PublicShellRow) -> PublicShellResponse {
 }
 
 /// `get_admin_user`: reject a non-admin session with the source 403.
-fn require_admin(user: &UserRow) -> Result<(), FastApiError> {
+pub(crate) fn require_admin(user: &UserRow) -> Result<(), FastApiError> {
     if user.role != "admin" {
         return Err(FastApiError::forbidden(ADMIN_REQUIRED_DETAIL));
     }
@@ -460,8 +486,8 @@ mod tests {
     #[test]
     fn query_accepts_explicit_values() {
         let query = ShellQuery {
-            page: Some(2),
-            limit: Some(100),
+            page: Some("2".into()),
+            limit: Some("100".into()),
         };
         assert_eq!(
             query.validated().unwrap(),
@@ -475,7 +501,7 @@ mod tests {
     #[test]
     fn query_rejects_out_of_range_values() {
         let page = ShellQuery {
-            page: Some(0),
+            page: Some("0".into()),
             limit: None,
         };
         assert_eq!(
@@ -484,7 +510,7 @@ mod tests {
         );
         let limit_low = ShellQuery {
             page: None,
-            limit: Some(0),
+            limit: Some("0".into()),
         };
         assert_eq!(
             limit_low.validated().unwrap_err().status(),
@@ -492,11 +518,15 @@ mod tests {
         );
         let limit_high = ShellQuery {
             page: None,
-            limit: Some(1001),
+            limit: Some("1001".into()),
         };
         assert_eq!(
             limit_high.validated().unwrap_err().status(),
             brz_http_server::StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            limit_high.validated().unwrap_err().body_json()["errors"][0]["type"],
+            "less_than_equal"
         );
     }
 

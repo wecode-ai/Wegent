@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { access, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as poll } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
+import { withLegacyRuntime, OLD_SKILL_SAMPLE } from '../modules/stand-in-runtime-upgrade.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
@@ -38,10 +39,12 @@ import {
   storyUntil,
   STORY_CHAT as CHAT,
 } from '../modules/stand-in-source-story-evidence.mjs'
+import { UNREAD_REQUEST, verifyAssistantUnread } from '../modules/stand-in-unread.mjs'
 import { verifyStandInUtf8AttachmentPreview } from '../modules/stand-in-attachment-preview.mjs'
 
 const USER = 9001
 const TASK = `stand-in-chat-${USER}-primary`
+const SCOPED_REQUEST = 'STAND_IN_SEPARATE_COLLABORATION_CHAT'
 const FIRST = 'STAND_IN_SESSION_FIRST_QUESTION'
 const SECOND = 'STAND_IN_SESSION_SECOND_CLEAN_CONTEXT'
 const FOLLOWUP = 'STAND_IN_SESSION_FOLLOWUP'
@@ -57,7 +60,6 @@ const AFTER_RESTORE = 'STAND_IN_RESTORED_OLD_CONVERSATION'
 const AFTER_RESTORE_RESULT = '已在恢复的旧对话中继续工作。'
 const AFTER_DELETE = 'STAND_IN_FRESH_CONVERSATION_AFTER_DELETE'
 const AFTER_DELETE_RESULT = '已在删除后的独立对话中开始工作。'
-const OLD_SKILL_SAMPLE = 'Fixture documentation revision before upgrade.'
 const SEGMENT_SEED = 'STAND_IN_SEGMENT_SEED'
 const SEGMENT_CONTINUE = 'STAND_IN_SEGMENT_CONTINUE'
 const SEGMENT_AFTER_CLEANUP = 'STAND_IN_SEGMENT_AFTER_CLEANUP'
@@ -73,9 +75,40 @@ const SEGMENT_PRESSURE_REPLY = '容量回收后继续原对话'
 const ROLE_SEGMENT_SEED = 'STAND_IN_ROLE_SEGMENT_SEED'
 const ROLE_SEGMENT_FOLLOWUP = 'STAND_IN_ROLE_SEGMENT_FOLLOWUP'
 const ROLE_SEGMENT_REPLY = '专用助理继续原对话'
-const SKILL_REVISION_FILE = '.wework-runtime-skill-sha256'
 const RETENTION_TRANSCRIPT_ID = 'stand-in-retention-checkpoint'
 const RETENTION_ENCRYPTION_KEY = Buffer.alloc(32, 17).toString('base64')
+
+// A virtualized row can mount before find has scrolled its highlighted range into view.
+async function waitForAssistantMatch(control, scroller, text, query, timeoutMs) {
+  let previousTop
+  await storyUntil(
+    async () => {
+      const [viewport] = JSON.parse(await control.command('getElementMetrics', scroller))
+      const { ranges } = JSON.parse(
+        await control.command(
+          'getConversationSearchHighlightMetrics',
+          CHAT + ' [data-testid="assistant-message-content"]',
+          { text }
+        )
+      )
+      return { viewport, ranges }
+    },
+    ({ viewport, ranges }) => {
+      const hit = ranges.find(
+        range =>
+          range.text === query &&
+          range.height > 0 &&
+          range.top >= viewport.top &&
+          range.bottom <= viewport.bottom
+      )
+      const settled = hit && hit.top === previousTop
+      previousTop = hit?.top
+      return settled
+    },
+    timeoutMs,
+    'The selected assistant search hit must be highlighted and stationary in the viewport'
+  )
+}
 
 async function exportRetentionSnapshot(rpc, taskId, nativeThreadId, sequence) {
   const exported = await rpc('runtime.tasks.transcript.export', {
@@ -160,6 +193,7 @@ function isAutomaticHistoryRecall(item) {
 }
 
 export function createDesktopScenario({
+  electronUserDataDirectory,
   executorHome,
   codexSqliteHome,
   resultDir,
@@ -179,6 +213,7 @@ export function createDesktopScenario({
   let heldPhase = 'question'
   let releaseHeldResponse
   let skillUpgradePhase = null
+  let appBinary
   let installedSkillRevision
   let retentionThread
   let retentionTask
@@ -217,6 +252,8 @@ export function createDesktopScenario({
   }
 
   async function bundledRuntime(control) {
+    // Both launches need foreground idle callbacks to initialize the marketplace.
+    await control.command('focusMainWindow', 'body')
     // Startup RPCs can defer the background upgrade. Observe its completion
     // before the one explicit install check, which rejects a deferred update.
     const name = 'wework-runtime'
@@ -244,43 +281,6 @@ export function createDesktopScenario({
     return result.marketplace.path
   }
 
-  async function installLegacyRuntimeFixture(control, marketplace) {
-    const source = join(marketplace, 'plugins', 'wework-runtime')
-    installedSkillRevision = (await readFile(join(source, SKILL_REVISION_FILE), 'utf8')).trim()
-    assert.match(installedSkillRevision, /^[a-f0-9]{64}$/)
-    const fixture = join(executorHome, 'runtime-skill-upgrade-fixture')
-    const oldPlugin = join(fixture, 'plugins', 'wework-runtime')
-    const manifest = join(fixture, '.agents', 'plugins', 'marketplace.json')
-    await cp(source, oldPlugin, { recursive: true })
-    await mkdir(join(fixture, '.agents', 'plugins'), { recursive: true })
-    await cp(join(marketplace, '.agents', 'plugins', 'marketplace.json'), manifest)
-    await rm(join(oldPlugin, SKILL_REVISION_FILE))
-    const browserSkill = join(oldPlugin, 'skills', 'browser', 'SKILL.md')
-    await writeFile(browserSkill, `${await readFile(browserSkill, 'utf8')}\n${OLD_SKILL_SAMPLE}\n`)
-    // A completed conversation can still have an independent native reply
-    // prediction running. The idle-only synchronization defers without writing.
-    const result = await storyUntil(
-      () =>
-        requestExecutor(
-          control,
-          'runtime.codex.plugin.sync_bundled',
-          { pluginName: 'wework-runtime', marketplacePath: manifest },
-          uiTimeoutMs
-        ),
-      value => {
-        if (value.status === 'deferred') {
-          assert.equal(value.updated, false)
-          return false
-        }
-        assert.equal(value.status, 'ready')
-        return true
-      },
-      uiTimeoutMs,
-      'The legacy runtime fixture was not synchronized after native turns settled'
-    )
-    assert.deepEqual(result, { status: 'ready', updated: true })
-  }
-
   async function readRuntimeSkillInConversation(control, editor, phase, threadId) {
     const prompt = `STAND_IN_RUNTIME_SKILL_${phase}`
     skillUpgradePhase = { phase, prompt, callId: `runtime-skill-${phase}` }
@@ -302,7 +302,10 @@ export function createDesktopScenario({
   }
 
   return {
-    async prepareApp({ appEnvironment } = {}) {
+    // Sessions use the default Executor Codex model and the real account backend.
+    requiresCloudModels: false,
+    async prepareApp({ appEnvironment, appBinary: binary } = {}) {
+      appBinary = binary
       if (downloadsPath && appEnvironment) {
         await mkdir(downloadsPath, { recursive: true })
         appEnvironment.WEWORK_E2E_DOWNLOADS_DIR = downloadsPath
@@ -345,7 +348,11 @@ export function createDesktopScenario({
         ?.at(-1)
       let events
       let responsePhase = null
-      if (segmentPrompt === ROLE_SEGMENT_FOLLOWUP) {
+      if (input.includes(UNREAD_REQUEST)) {
+        events = [assistantMessage('已完成本轮核对')]
+      } else if (input.includes(SCOPED_REQUEST)) {
+        events = [assistantMessage('仅协作会话可见')]
+      } else if (segmentPrompt === ROLE_SEGMENT_FOLLOWUP) {
         events = [assistantMessage(ROLE_SEGMENT_REPLY)]
       } else if (segmentPrompt === ROLE_SEGMENT_SEED) {
         events = [assistantMessage('专用助理的初始记录')]
@@ -434,8 +441,15 @@ export function createDesktopScenario({
         }
       } else if (skillUpgradePhase && input.includes(skillUpgradePhase.prompt)) {
         const { phase, prompt, callId } = skillUpgradePhase
-        const output = toolOutputText(body, callId)
-        if (output !== null) {
+        // Give each document its own tool output budget. Truncation can hide
+        // both a missing upgrade and the legacy marker at the end of a skill.
+        const policyId = callId + '-policy'
+        const policy = toolOutputText(body, policyId)
+        const browser = toolOutputText(body, callId)
+        if (browser !== null) {
+          assert.ok(policy, 'The native turn must load the runtime policy')
+          const output = [policy, browser].join('\n')
+          assert.doesNotMatch(output, /Warning: truncated output/)
           if (phase === 'before') {
             assert.ok(output.includes(OLD_SKILL_SAMPLE), 'The real tool must load the legacy skill')
           } else {
@@ -470,9 +484,12 @@ export function createDesktopScenario({
             policyRef,
             'The native assistant turn must reference the current runtime policy'
           )
-          const paths = [JSON.parse(policyRef), browserPath]
-          const command = `cat ${paths.map(path => `'${path.replaceAll("'", "'\\''")}'`).join(' ')}`
-          events = selectedToolCall(callId, selectShellToolCommand(body, command, workspacePath))
+          const path = policy === null ? JSON.parse(policyRef) : browserPath
+          const command = `cat '${path.replaceAll("'", "'\\''")}'`
+          events = selectedToolCall(
+            policy === null ? policyId : callId,
+            selectShellToolCommand(body, command, workspacePath)
+          )
         }
       } else if (input.includes(AFTER_DELETE)) {
         assert.ok(!input.includes(FIRST), 'Original history must not enter the next conversation')
@@ -527,7 +544,8 @@ export function createDesktopScenario({
         }
       } else if (input.includes(FOLLOWUP)) {
         followupObserved = true
-        events = [assistantMessage('后续消息仍在第二段执行会话中。')]
+        // Keep the older session beyond automatic prefetch when restoring this conversation.
+        events = [assistantMessage('后续消息仍在第二段执行会话中。' + '\n\n记录明细。'.repeat(100))]
       } else if (input.includes(SECOND)) {
         assert.ok(
           !input.includes(FIRST),
@@ -623,6 +641,34 @@ export function createDesktopScenario({
           uiTimeoutMs
         )
       const editor = `${CHAT} [data-testid="chat-message-input"][contenteditable="true"]`
+      // The same assistant has a separate conversation outside the empty direct chat.
+      const scoped = await send(SCOPED_REQUEST, { conversationScope: 'collaboration' })
+      assert.equal(scoped.taskId, TASK + '-collaboration')
+      const bell = '[data-testid="wework-notifications-button"]'
+      await control.command('clickWhenEnabled', bell)
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="wework-notifications-category-stand_in"]'
+      )
+      await control.command(
+        'waitFor',
+        '[data-testid="wework-notification-task-' + scoped.taskId + '"][data-unread="true"]'
+      )
+      await control.command('clickWhenEnabled', bell)
+      await control.command('waitFor', '[data-testid="wework-notifications-popover"]', {
+        visible: false,
+      })
+      assert.equal(
+        await control.command('getElementCount', '[data-testid="personal-stand-in-unread-count"]'),
+        '0',
+        'The notification belongs to the separate conversation, not the empty direct chat'
+      )
+      await verifyAssistantUnread(
+        control,
+        (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
+        options,
+        modelResponseTimeoutMs
+      )
       await control.command('fill', editor, { value: FIRST })
       try {
         await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
@@ -867,11 +913,59 @@ export function createDesktopScenario({
       })
       assert.equal(resultDelivered, true)
       assert.equal((await settled(control)).threadId, current.threadId)
-      await installLegacyRuntimeFixture(control, marketplace)
-      await readRuntimeSkillInConversation(control, editor, 'before', current.threadId)
+      installedSkillRevision = await withLegacyRuntime(
+        { appBinary, electronUserDataDirectory, marketplace, control, uiTimeoutMs },
+        () => readRuntimeSkillInConversation(control, editor, 'before', current.threadId)
+      )
       await restartDesktopApp()
       await bundledRuntime(control)
       await openStoryPrimary(control)
+      // Both the hidden completion notice and the visible reply contain this phrase.
+      const findInput = '[data-testid="conversation-find-input"]'
+      const scroller = CHAT + ' [data-testid="right-workspace-chat-scroll-area"]'
+      const older = scroller + ' [data-testid="load-older-runtime-transcript-button"]'
+      const measure = async selector =>
+        JSON.parse(await control.command('getElementMetrics', selector))[0]
+      const viewport = await storyUntil(
+        () => measure(scroller),
+        area => area?.scrollTop > 0 && area.scrollHeight - area.scrollTop - area.clientHeight <= 1,
+        uiTimeoutMs,
+        'The restored assistant history must be scrolled to the latest messages'
+      )
+      await control.command('nativePress', editor, {
+        key: process.platform === 'darwin' ? 'Meta+F' : 'Control+F',
+      })
+      await control.command('waitFor', findInput + ':focus', { timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', older, { timeoutMs: uiTimeoutMs })
+      const opened = await measure(scroller)
+      assert.equal(opened.scrollHeight, viewport.scrollHeight, 'Find must not resize the history')
+      assert.equal(opened.scrollTop, viewport.scrollTop, 'Find must preserve the reading position')
+      assert.ok(
+        (await measure(older)).bottom <= opened.top,
+        'Older history must scroll out of view'
+      )
+      await control.command('scrollToRatioAsUser', scroller, { value: '0' })
+      await storyUntil(
+        () => measure(older),
+        button => button && button.top >= opened.top && button.bottom <= opened.bottom,
+        uiTimeoutMs,
+        'The older history action must be reachable at the top'
+      )
+      await control.command('fill', findInput, { value: '独立工作' })
+      await waitForAssistantMatch(
+        control,
+        scroller,
+        '独立工作的结果已回到同一个助理入口。',
+        '独立工作',
+        uiTimeoutMs
+      )
+      assert.match(
+        (await control.command('getText', '[data-testid="conversation-find-count"]')).trim(),
+        /^1 \/ 1 (?:results|个结果)$/,
+        'The hidden activity notification must not count as a search hit'
+      )
+      await control.command('nativePress', findInput, { key: 'Escape' })
+      await control.command('waitFor', findInput, { visible: false, timeoutMs: uiTimeoutMs })
       await readRuntimeSkillInConversation(control, editor, 'after', current.threadId)
       // The skill checks add turns, so navigate to the now-virtualized follow-up.
       const previews = `${CHAT} [data-testid="message-turn-navigation-preview"]`
@@ -1299,6 +1393,40 @@ export function createDesktopScenario({
         beforeCursor: cursor,
       })
       assert.equal(page.sessionThreadId, retentionThread)
+
+      const findShortcut = process.platform === 'darwin' ? 'Meta+F' : 'Control+F'
+      const findBar = '[data-testid="conversation-find-bar"]'
+      const findInput = '[data-testid="conversation-find-input"]'
+      const settledFindCount =
+        '[data-testid="conversation-find-bar"]:has([data-testid="conversation-find-input"]:not([aria-busy="true"])) [data-testid="conversation-find-count"]'
+      await control.command('nativePress', editor, { key: findShortcut })
+      await control.command('waitFor', findInput, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('fill', findInput, { value: SEGMENT_SEARCH_TERM })
+      await control.command('waitFor', settledFindCount, { text: '1 / 1', timeoutMs: uiTimeoutMs })
+      assert.match(
+        (await control.command('getText', settledFindCount)).trim(),
+        /^1 \/ 1 (?:results|个结果)$/,
+        'Assistant historical search must find exactly one match'
+      )
+      assert.equal(
+        Number(await control.command('getElementCount', '[data-testid="conversation-find-retry"]')),
+        0,
+        'Assistant historical search should resolve without retry errors'
+      )
+      await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
+        text: SEGMENT_DECISION,
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await waitForAssistantMatch(
+        control,
+        scrollArea,
+        SEGMENT_DECISION,
+        SEGMENT_SEARCH_TERM,
+        uiTimeoutMs
+      )
+      await control.command('nativePress', findInput, { key: 'Escape' })
+      await control.command('waitFor', findBar, { visible: false, timeoutMs: uiTimeoutMs })
 
       await restartDesktopApp({
         appEnvironmentOverrides: { WEWORK_E2E_ASSISTANT_SEGMENT_RETENTION_MS: '10000' },

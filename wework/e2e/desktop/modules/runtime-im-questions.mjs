@@ -31,13 +31,16 @@ import {
 const PREFIX = 'WEWORK_IM_QUESTION_'
 
 // The six IM cases share one Backend interpreter. Requests remain sequential.
-function startQuestionFixture(backendEnv, userId, timeoutMs) {
+async function startQuestionFixture(cloud, userId, timeoutMs) {
   const child = spawn(
     'uv',
-    ['run', '--no-sync', 'python', 'tests/e2e/runtime_question_reply_fixture.py'],
+    ['run', '--no-sync', 'python', '../backend-rs/tests/e2e/runtime_question_reply_fixture.py'],
     {
       cwd: join(repoDir, 'backend'),
-      env: { ...backendEnv, PYTHONPATH: [repoDir, join(repoDir, 'backend')].join(delimiter) },
+      env: {
+        ...cloud.backendEnv,
+        PYTHONPATH: [repoDir, await cloud.legacyFixtureRoot()].join(delimiter),
+      },
       detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'inherit'],
     }
@@ -123,12 +126,12 @@ function startQuestionFixture(backendEnv, userId, timeoutMs) {
   }
 }
 
-async function cleanupQuestionFixture(fixture, backendEnv, userId, timeoutMs) {
+async function cleanupQuestionFixture(fixture, cloud, userId, timeoutMs) {
   try {
     await fixture.close()
   } finally {
     // Restore the snapshot independently even if a message crashed or stalled the worker.
-    const cleanup = startQuestionFixture(backendEnv, userId, timeoutMs)
+    const cleanup = await startQuestionFixture(cloud, userId, timeoutMs)
     try {
       await cleanup.request({ operation: 'cleanup' })
     } finally {
@@ -361,7 +364,7 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
       })
       await new Promise(resolve => api.listen(0, '127.0.0.1', resolve))
       try {
-        fixture = startQuestionFixture(cloud.backendEnv, userId, modelResponseTimeoutMs)
+        fixture = await startQuestionFixture(cloud, userId, modelResponseTimeoutMs)
         const session = await fixture.request({
           operation: 'seed',
           apiBase: `http://127.0.0.1:${api.address().port}`,
@@ -572,7 +575,7 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
         if (fixture) {
           const current = fixture
           fixture = undefined
-          await cleanupQuestionFixture(current, cloud.backendEnv, userId, modelResponseTimeoutMs)
+          await cleanupQuestionFixture(current, cloud, userId, modelResponseTimeoutMs)
         }
       } finally {
         try {

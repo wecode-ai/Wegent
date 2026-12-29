@@ -1,3 +1,4 @@
+import { ASSESSMENT_INSTRUCTIONS } from '../../../dsh/coordination-runtime/instructions.js'
 import { serveBrowserFixture } from './desktop-tool-checks.mjs'
 import { holdChatGptRequest } from './chatgpt-timeout.mjs'
 import { writeSseRegressionResponse } from './sse-regression-response.mjs'
@@ -19,6 +20,7 @@ import {
 import { writeFileSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import {
+  assertMatrixSkillContinuity,
   assertProgressiveHi,
   captureMatrixRequest,
   countModelRequest,
@@ -60,6 +62,7 @@ import {
   functionCall,
   json,
   latestModelInputText,
+  modelMessageText,
   isReplyPredictionRequest,
   isReplyPredictionVisionRequest,
   localModelSwitchCommand,
@@ -569,7 +572,7 @@ class DesktopE2EServer {
     this.activeControlClientId = null
     this.controlClientsByWindow = new Map()
     this.controlWindowsByClient = new Map()
-    this.controlCommandAvailableAt = new Map()
+    this.controlCooldowns = new Map()
     this.readyWaiters = []
     this.commandQueue = []
     this.commandResults = new Map()
@@ -593,12 +596,23 @@ class DesktopE2EServer {
     this.siteEnvironmentRevision = 0
     this.siteEnvironmentVariables = []
     this.siteCollaborators = []
+    this.siteDirectoryUnavailable = false
+    this.siteAccessDepartments = [
+      { id: 7001, name: 'engineering/team', display_name: 'Team' },
+      { id: 7002, name: 'design/team', display_name: 'Team' },
+      { id: 7003, name: 'shared/e2e', display_name: 'E2E Department' },
+    ]
+    this.siteAccessGroupSearchRequests = []
+    this.siteAccessUserSearchRequests = []
+    this.siteAccessUpdateRequests = []
     this.siteAccessPolicy = {
       id: 'pol_e2e_1',
       project_id: 'prj_e2e_product',
       target: 'inner',
       audience: 'owner',
       subjects: [],
+      department_targets: [],
+      department_sharing: true,
       revision_number: 2,
       created_by: 'wework-desktop-e2e-cloud-user',
       created_at: '2026-09-08T00:00:00Z',
@@ -943,6 +957,10 @@ class DesktopE2EServer {
     this.cloudModelsAvailable = true
   }
 
+  setSiteDirectoryUnavailable(unavailable) {
+    this.siteDirectoryUnavailable = Boolean(unavailable)
+  }
+
   awaitFailedCloudModelRequest() {
     if (this.failedCloudModelRequests > 0) return this.guard(Promise.resolve())
     return this.guard(
@@ -1018,6 +1036,7 @@ class DesktopE2EServer {
         'workspace_selection_streaming',
         'memory',
         'concurrent_memory',
+        'side_chat_image_only',
         'side_chat_attachment',
         'side_chat_guidance',
         'cloud_initial',
@@ -1396,8 +1415,10 @@ class DesktopE2EServer {
       expectClientReplacement = false,
       exitProcessId,
       preserveResultAcrossClientReplacement = false,
+      runtimeBurst,
       ...commandOptions
     } = options
+    assert.ok(!runtimeBurst || action === 'fetchLocalRuntime', 'Only Runtime requests can burst')
     assert.ok(
       !expectClientReplacement || action === 'click',
       'Only clicks may expect client replacement'
@@ -1407,11 +1428,13 @@ class DesktopE2EServer {
       assert.ok(Number.isSafeInteger(exitProcessId) && exitProcessId > 0)
       assert.ok(processIsAlive(exitProcessId), 'The host must be running before the quit command')
     }
-    const observesElectronState = ELECTRON_OBSERVATION_ACTIONS.has(action)
-    const availableAt = observesElectronState
-      ? 0
-      : (this.controlCommandAvailableAt.get(clientId) ?? 0)
-    const delayMs = Math.max(0, availableAt - Date.now())
+    const cooldown = this.controlCooldowns.get(clientId)
+    // A burst uses normal admission for its first RPC and normal input pacing after its last.
+    const continuesBurst = runtimeBurst && runtimeBurst === cooldown?.runtimeBurst
+    const delayMs =
+      cooldown && !continuesBurst && !ELECTRON_OBSERVATION_ACTIONS.has(action)
+        ? cooldown.availableAt - Date.now()
+        : 0
     if (delayMs > 0) {
       await new Promise(resolvePromise => setTimeout(resolvePromise, delayMs))
     }
@@ -1453,6 +1476,7 @@ class DesktopE2EServer {
         action,
         value: command.value,
         usesLegacyRuntimeAcknowledgement,
+        runtimeBurst,
         resolve: resolvePromise,
         reject,
         resolveDelivery,
@@ -1685,12 +1709,48 @@ class DesktopE2EServer {
 
     if (request.method === 'GET' && url.pathname === '/api/users/search') {
       const query = (url.searchParams.get('q') ?? '').trim()
+      this.siteAccessUserSearchRequests.push(query)
       const users = [
         { id: 9002, user_name: 'e2e-collaborator', email: null },
         { id: 9003, user_name: 'e2e-viewer-a', email: null },
         { id: 9004, user_name: 'e2e-viewer-b', email: null },
       ].filter(user => query && user.user_name.includes(query))
       json(response, 200, { users, total: users.length })
+      return
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/groups/search') {
+      const query = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+      const includeOrganization = url.searchParams.get('include_organization') === 'true'
+      const includeMemberCounts = url.searchParams.get('include_member_counts') !== 'false'
+      this.siteAccessGroupSearchRequests.push({
+        query,
+        includeOrganization,
+        includeMemberCounts,
+      })
+      if (this.siteDirectoryUnavailable) {
+        json(response, 503, {
+          detail: {
+            code: 'department_directory_unavailable',
+            message: 'Department directory is unavailable',
+            details: { reason: 'department_directory_unavailable' },
+          },
+        })
+        return
+      }
+      const departments = includeOrganization ? this.siteAccessDepartments : []
+      const items = departments
+        .filter(
+          department =>
+            !query ||
+            department.name.toLowerCase().includes(query) ||
+            (department.display_name ?? '').toLowerCase().includes(query)
+        )
+        .map(department => ({
+          ...department,
+          ...(includeMemberCounts ? { member_count: 6 } : {}),
+        }))
+      json(response, 200, { items, total: items.length })
       return
     }
 
@@ -1929,11 +1989,73 @@ class DesktopE2EServer {
       const body = await readRequestBody(request)
       assert.ok(['all', 'login', 'owner', 'custom'].includes(body.audience))
       assert.ok(Array.isArray(body.subjects))
+      const targets = body.department_targets ?? []
+      assert.ok(targets.every(t => t.entity_type === 'namespace'))
+      const departmentIds = targets.map(t => t.entity_id)
+      assert.ok(Array.isArray(departmentIds), 'Site department access must be a list')
+      assert.ok(
+        departmentIds.every(id => /^[1-9][0-9]{0,18}$/.test(String(id))),
+        'Site department access must use positive namespace IDs'
+      )
+      if (body.department_targets !== undefined) {
+        assert.equal(
+          typeof body.expected_revision_number,
+          'number',
+          'Department-aware Site access must include expected_revision_number'
+        )
+      }
+      if (
+        body.expected_revision_number !== undefined &&
+        body.expected_revision_number !== this.siteAccessPolicy.revision_number
+      ) {
+        json(response, 409, {
+          detail: {
+            code: 'CONFLICT',
+            message: 'Site access policy revision conflict',
+            details: { reason: 'access_revision_conflict' },
+          },
+        })
+        return
+      }
+      const sortedDepartmentIds = [...departmentIds].map(String).sort()
+      assert.ok(
+        sortedDepartmentIds.every(id =>
+          this.siteAccessDepartments.some(department => String(department.id) === id)
+        ),
+        'Site department selection referenced an unknown namespace ID'
+      )
+      if (this.siteDirectoryUnavailable && sortedDepartmentIds.length > 0) {
+        json(response, 503, {
+          detail: {
+            code: 'department_directory_unavailable',
+            message: 'Department directory is unavailable',
+            details: { reason: 'department_directory_unavailable' },
+          },
+        })
+        return
+      }
+      const departmentNames = Object.fromEntries(
+        sortedDepartmentIds.map(id => {
+          const department = this.siteAccessDepartments.find(item => String(item.id) === id)
+          return [id, department?.display_name || department?.name || id]
+        })
+      )
+      this.siteAccessUpdateRequests.push({
+        audience: body.audience,
+        subjects: [...body.subjects].sort(),
+        department_targets: targets,
+        expected_revision_number: body.expected_revision_number,
+      })
       this.siteAccessPolicy = {
         ...this.siteAccessPolicy,
         id: 'pol_e2e_2',
         audience: body.audience,
-        subjects: body.subjects,
+        subjects: [...body.subjects].sort(),
+        department_targets: sortedDepartmentIds.map(id => ({
+          entity_type: 'namespace',
+          entity_id: id,
+          display_name: departmentNames[id],
+        })),
         revision_number: this.siteAccessPolicy.revision_number + 1,
         created_at: '2026-09-08T00:01:00Z',
       }
@@ -2285,7 +2407,7 @@ class DesktopE2EServer {
           this.controlLongPolls.delete(previousClientId)
         }
         this.controlWindowsByClient.delete(previousClientId)
-        this.controlCommandAvailableAt.delete(previousClientId)
+        this.controlCooldowns.delete(previousClientId)
         const replacementError = new Error(
           `Desktop control client ${previousClientId} for ${ready.windowLabel} was replaced by ${ready.clientId}`
         )
@@ -2439,10 +2561,10 @@ class DesktopE2EServer {
       if (!ELECTRON_OBSERVATION_ACTIONS.has(pending.action)) {
         const cooldownClientId =
           this.controlClientsByWindow.get(pending.windowLabel) ?? result.clientId
-        this.controlCommandAvailableAt.set(
-          cooldownClientId,
-          Date.now() + DESKTOP_CONTROL_COMMAND_INTERVAL_MS
-        )
+        this.controlCooldowns.set(cooldownClientId, {
+          availableAt: Date.now() + DESKTOP_CONTROL_COMMAND_INTERVAL_MS,
+          runtimeBurst: pending.runtimeBurst,
+        })
       }
       if (result.ok) {
         pending.resolve(result.value ?? '')
@@ -2478,6 +2600,14 @@ class DesktopE2EServer {
     }
 
     if (await this.writeNativeApprovalReview(response, body, protocol)) return
+
+    // Dedicated scenario handlers get first choice. Background intake must
+    // never consume the foreground task's prompt or advance its tool stage.
+    const latest = Array.isArray(body.input) ? body.input.at(-1) : null
+    if (latest?.role === 'user' && modelMessageText(latest) === ASSESSMENT_INSTRUCTIONS) {
+      this.writeLocalAssistantMessage(response, { protocol }, 'No action taken.')
+      return
+    }
 
     if (isReplyPredictionRequest(body)) {
       this.writeLocalAssistantMessage(response, { protocol }, JSON.stringify({ suggestion: null }))
@@ -4730,6 +4860,17 @@ class DesktopE2EServer {
       return
     }
 
+    if (this.scenario === 'side_chat_image_only') {
+      this.recordScenarioRequest(this.scenario, modelRequest)
+      const turn = this.scenarioRequests.get(this.scenario).length
+      this.writeSse(response, [
+        responseCreated(responseId),
+        assistantMessage(`Side image received ${turn}`),
+        responseCompleted(responseId),
+      ])
+      return
+    }
+
     if (this.scenario === 'side_chat_attachment') {
       this.recordScenarioRequest('side_chat_attachment', modelRequest)
       const requestText = JSON.stringify(body)
@@ -5241,6 +5382,7 @@ class DesktopE2EServer {
     this.assertMatrixRequestEnvelope(model, body, headers)
     if (state.stage === 'hi') {
       const budget = countModelRequest(body)
+      const declarations = wireDeclarations(body, model.protocol)
       writeFileSync(`${evidenceDirectory}.hi-budget.json`, JSON.stringify(budget, null, 2))
       state.hi = {
         skills: matrixSkillNames(body),
@@ -5248,16 +5390,14 @@ class DesktopE2EServer {
         declarationForm: body.input?.some(item => item.type === 'additional_tools')
           ? 'additional_tools'
           : 'top-level-tools',
-        tools: wireDeclarations(body, model.protocol).map(tool => ({
+        tools: declarations.map(tool => ({
           name: tool.name ?? tool.type,
           namespace: tool.namespace ?? null,
         })),
       }
       try {
         this.matrixSkillBaselines ??= {}
-        const baseline = (this.matrixSkillBaselines[model.execution] ??= state.hi.skills)
-        const missing = baseline.filter(name => !state.hi.skills.includes(name))
-        assert.deepEqual(missing, [], 'Protocol switching lost enabled skill metadata')
+        assertMatrixSkillContinuity(this.matrixSkillBaselines, model, state.hi.skills, declarations)
         assertProgressiveHi(body, model, budget)
       } catch (error) {
         recordMatrixFailure(this, 'hi', error)

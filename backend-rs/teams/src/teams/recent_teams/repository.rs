@@ -13,6 +13,11 @@ use brz_json::OpaqueJson;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlRow, MysqlTransaction};
 
 use super::super::teams_repository::KIND_COLUMNS;
+use wegent_python_compat::py_str_set_order::{
+    PyStrPairSetOrder,
+    TupleField::{Int, Str},
+    tuple_set_order,
+};
 
 /// `(name, namespace, owner_id)` kind reference extracted from recent tasks
 /// (`_get_recent_team_refs`). `owner_id` is `None` for refs without a usable
@@ -53,42 +58,67 @@ pub(crate) fn decode_recent_task_team_ref(row: &MysqlRow) -> MysqlResult<RecentT
 
 /// `_query_recent_team_kinds`: active Teams matching the extracted refs.
 ///
-/// The source builds one `or_` of tuple-`IN` groups from Python sets; the
-/// recorded exchange inlines the tuple values as literals. SQLAlchemy renders
-/// a single `or_` clause unchanged and wraps two or more as `(g1 OR g2)`, so
-/// the conjunction never adds another pair of parentheses around a lone
-/// tuple-`IN`. The exact-ref group is rendered as one inline tuple list and
-/// ownerless refs, when present, as one tuple row per ref bound with `?`
-/// parameters; the cross-protocol matcher materializes them against the
-/// recorded inline literals. In the recorded flow every ref carries an owner
-/// id, so only the inline form is emitted.
+/// Both tuple predicates use PyMySQL's text protocol. Passing even one
+/// argument to the driver would prepare the entire mixed query.
 pub async fn query_recent_team_kinds(
     transaction: &mut brz_mysql::MysqlTransactionService,
     refs: &[TeamRef],
 ) -> MysqlResult<Vec<RecentKindRow>> {
-    let Some((statement, args)) = recent_team_kinds_statement(refs) else {
+    let Some(statement) = recent_team_kinds_statement(refs) else {
         return Ok(Vec::new());
     };
-    transaction.fetch_all(statement, args).await
+    transaction.fetch_all(statement, ()).await
 }
 
-fn recent_team_kinds_statement(refs: &[TeamRef]) -> Option<(String, Vec<String>)> {
-    let exact: Vec<&TeamRef> = refs.iter().filter(|r| r.owner_id.is_some()).collect();
-    let ownerless: Vec<&TeamRef> = refs.iter().filter(|r| r.owner_id.is_none()).collect();
-    if exact.is_empty() && ownerless.is_empty() {
+/// Both the ownerless predicate and the fallback's exclusion filter consume
+/// Python sets of (name, namespace) pairs.
+pub(super) fn identity_order(
+    values: impl IntoIterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
+    PyStrPairSetOrder::from_values(values).order()
+}
+
+fn recent_team_kinds_statement(refs: &[TeamRef]) -> Option<String> {
+    if refs.is_empty() {
         return None;
     }
-    let mut groups: Vec<String> = Vec::new();
+    // SQLAlchemy receives a second set comprehension over exact_refs. Its
+    // insertion order is the first set's iteration order, not task recency.
+    let exact = tuple_set_order(
+        refs.iter()
+            .filter_map(|r| Some((r.name.as_str(), r.namespace.as_str(), r.owner_id?))),
+        |(name, namespace, owner)| [Str(name), Str(namespace), Int(*owner)],
+    );
+    let exact = tuple_set_order(
+        exact
+            .into_iter()
+            .map(|(name, namespace, owner)| (owner, "Team", namespace, true, name)),
+        |(owner, kind, namespace, active, name)| {
+            [
+                Int(*owner),
+                Str(kind),
+                Str(namespace),
+                Int(i64::from(*active)),
+                Str(name),
+            ]
+        },
+    );
+    let ownerless = identity_order(
+        refs.iter()
+            .filter(|r| r.owner_id.is_none())
+            .map(|r| (r.name.clone(), r.namespace.clone())),
+    );
+    let mut groups = Vec::new();
     if !exact.is_empty() {
         let tuples = exact
-            .iter()
-            .map(|r| {
+            .into_iter()
+            .map(|(owner, kind, namespace, active, name)| {
                 format!(
-                    "({}, {}, {}, 1, {})",
-                    r.owner_id.unwrap_or_default(),
-                    quote_sql_literal("Team"),
-                    quote_sql_literal(&r.namespace),
-                    quote_sql_literal(&r.name)
+                    "({owner}, {}, {}, {}, {})",
+                    quote_sql_literal(kind),
+                    quote_sql_literal(namespace),
+                    i64::from(active),
+                    quote_sql_literal(name)
                 )
             })
             .collect::<Vec<_>>()
@@ -99,22 +129,27 @@ fn recent_team_kinds_statement(refs: &[TeamRef]) -> Option<(String, Vec<String>)
         ));
     }
     if !ownerless.is_empty() {
-        let rows = vec!["(?, ?)"; ownerless.len()].join(", ");
+        let rows = ownerless
+            .iter()
+            .map(|(name, namespace)| {
+                format!(
+                    "({}, {})",
+                    quote_sql_literal(name),
+                    quote_sql_literal(namespace)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
         groups.push(format!("(kinds.name, kinds.namespace) IN ({rows})"));
     }
     let condition = match groups.as_slice() {
         [group] => group.clone(),
         groups => format!("({})", groups.join(" OR ")),
     };
-    let sql = format!(
+    Some(format!(
         "SELECT {KIND_COLUMNS} \nFROM kinds \n\
          WHERE kinds.kind = 'Team' AND kinds.is_active IS true AND {condition}"
-    );
-    let args = ownerless
-        .into_iter()
-        .flat_map(|reference| [reference.name.clone(), reference.namespace.clone()])
-        .collect();
-    Some((sql, args))
+    ))
 }
 
 #[cfg(test)]
@@ -139,31 +174,47 @@ mod tests {
     }
 
     #[test]
-    fn exact_ref_tuples_inline_quoted_literals() {
-        // `_query_recent_team_kinds` renders each exact ref as one inline
-        // `(user_id, 'Team', namespace, 1, name)` tuple.
-        let refs = [reference("wegent-chat", "default", Some(0))];
-        let rendered = refs
-            .iter()
-            .map(|r| {
-                format!(
-                    "({}, {}, {}, 1, {})",
-                    r.owner_id.unwrap_or_default(),
-                    quote_sql_literal("Team"),
-                    quote_sql_literal(&r.namespace),
-                    quote_sql_literal(&r.name)
-                )
-            })
-            .collect::<Vec<_>>()
+    fn mixed_query_inlines_escaped_ownerless_refs_and_deduplicates_pairs() {
+        let pair = reference(r"a'b\c", "空间", None);
+        let sql = recent_team_kinds_statement(&[
+            pair.clone(),
+            reference("bot", "default", Some(2)),
+            pair,
+        ])
+        .unwrap();
+        assert!(sql.ends_with(r#"AND ((kinds.user_id, kinds.kind, kinds.namespace, kinds.is_active, kinds.name) IN ((2, 'Team', 'default', 1, 'bot')) OR (kinds.name, kinds.namespace) IN (('a\'b\\c', '空间')))"#));
+    }
+
+    #[test]
+    fn exact_refs_rehash_the_first_set_before_rendering() {
+        // CPython 3.12, PYTHONHASHSEED=1. These tuples collide in the second
+        // set, so using input order directly swaps owners 6 and 12.
+        let refs = (0..13)
+            .map(|n| reference(&format!("example{n}"), "default", Some(n)))
+            .collect::<Vec<_>>();
+        let sql = recent_team_kinds_statement(&refs).unwrap();
+        let expected = [1, 11, 5, 8, 2, 7, 4, 3, 0, 9, 6, 10, 12]
+            .map(|n| format!("({n}, 'Team', 'default', 1, 'example{n}')"))
             .join(", ");
-        assert_eq!(rendered, "(0, 'Team', 'default', 1, 'wegent-chat')");
+        assert!(sql.ends_with(&format!("IN ({expected})")), "{sql}");
+    }
+
+    #[test]
+    fn ownerless_and_exclusion_sets_use_pair_order() {
+        let refs = [
+            reference("项目甲", "测试", None),
+            reference("alpha", "one", None),
+            reference("solo", "two", None),
+        ];
+        let sql = recent_team_kinds_statement(&refs).unwrap();
+        assert!(sql.ends_with("AND (kinds.name, kinds.namespace) IN (('alpha', 'one'), ('solo', 'two'), ('项目甲', '测试'))"),"{sql}");
+        assert_eq!(recent_team_kinds_statement(&[]), None);
     }
 
     #[test]
     fn a_single_exact_ref_group_keeps_the_sqlalchemy_conjunction_shape() {
         let refs = [reference("wegent-chat", "default", Some(0))];
-        let (sql, args) = recent_team_kinds_statement(&refs).unwrap();
-        assert!(args.is_empty());
+        let sql = recent_team_kinds_statement(&refs).unwrap();
         assert!(
             sql.ends_with(
                 "WHERE kinds.kind = 'Team' AND kinds.is_active IS true AND \

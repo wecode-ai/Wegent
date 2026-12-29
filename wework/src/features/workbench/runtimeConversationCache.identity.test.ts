@@ -54,6 +54,23 @@ function queue(id: string, content = id): RuntimePaneQueuedMessage {
 }
 
 describe('runtime conversation identity synchronization', () => {
+  it.each([
+    [alias, canonical],
+    [canonical, alias],
+  ])('rejects a superseded turn when %o is merged into the same thread', (stale, current) => {
+    replaceRuntimeConversationSnapshot(stale, turns('Retired'))
+    completeRuntimeConversationHydration(
+      current,
+      beginRuntimeConversationHydration(current),
+      [],
+      'thread',
+      ['turn-1']
+    )
+    syncRuntimeConversationDeviceAliases([device])
+    applyRuntimeConversationAction(current, { type: 'assistant_started', subtaskId: 'next' })
+    expect(getRuntimeConversationTurns(canonical).map(turn => turn.id)).toEqual(['next'])
+  })
+
   it('does not merge old native thread positions when device aliases converge', () => {
     adoptRuntimeConversationThread(alias, 'old-thread')
     adoptRuntimeConversationThread(canonical, 'current-thread')

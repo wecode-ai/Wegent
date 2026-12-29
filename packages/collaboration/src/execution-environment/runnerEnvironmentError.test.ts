@@ -26,13 +26,19 @@ describe('runnerEnvironmentError', () => {
     )
   })
 
-  it.each([
-    null,
-    new Error('Network failure'),
-    { detail: { error_code: 'RUNNER_MODEL_REQUIRED' } },
-  ])('leaves unrelated errors to their existing handlers', error => {
-    expect(runnerEnvironmentError(error, createCollaborationTranslator('en'))).toBeNull()
+  it('asks only for a model when no common default exists', () => {
+    const error = { detail: { error_code: 'RUNNER_MODEL_REQUIRED' } }
+    expect(runnerEnvironmentError(error, createCollaborationTranslator('en'))).toContain(
+      'Choose a compatible model'
+    )
   })
+
+  it.each([null, new Error('Network failure'), { detail: { error_code: 'UNKNOWN' } }])(
+    'leaves unrelated errors to their existing handlers',
+    error => {
+      expect(runnerEnvironmentError(error, createCollaborationTranslator('en'))).toBeNull()
+    }
+  )
 
   it('identifies the failing group member, bound device and policy device in both languages', () => {
     const error = {

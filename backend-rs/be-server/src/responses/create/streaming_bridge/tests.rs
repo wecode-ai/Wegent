@@ -54,11 +54,7 @@ async fn reject_device_queue_admission(cancelled: bool) -> String {
     Arc::get_mut(&mut app)
         .expect("uniquely owned test app")
         .callback_subscriptions = Some(subscriptions.clone());
-    assert!(
-        app.completion_app
-            .set(std::sync::Arc::downgrade(&app))
-            .is_ok()
-    );
+    let dispatch = app.dispatch_resources();
     let request = ExecutionRequest {
         task_id: TEST_TASK_ID,
         subtask_id: TEST_SUBTASK_ID,
@@ -68,14 +64,17 @@ async fn reject_device_queue_admission(cancelled: bool) -> String {
         ..ExecutionRequest::default()
     };
     let input = BridgeInput {
-        model_string: "test-model",
-        previous_response_id: None,
+        response: wegent_responses_streaming::response_object::ResponseObject::in_progress(
+            TEST_TASK_ID,
+            TEST_CREATED_AT,
+            "test-model",
+            None,
+            None,
+        ),
         request_id: "request-id",
-        created_at: TEST_CREATED_AT,
         target_url: None,
     };
-    let body =
-        stream_callback(&app, &request, &input, Some("test-device")).expect("callback bridge");
+    let body = stream_callback(dispatch, request, input, Some("test-device"));
     let permits: Vec<_> = std::iter::from_fn(|| app.responses_dispatch.reserve()).collect();
     assert!(!permits.is_empty());
     let output = drain_stream(body).await;

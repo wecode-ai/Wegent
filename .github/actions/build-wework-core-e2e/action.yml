@@ -5,6 +5,9 @@ inputs:
   executor-image:
     description: Content-addressed Executor runtime image
     required: true
+  executor-artifact:
+    description: The platform PR workflow is producing an Executor binary artifact
+    default: "false"
   backend-rs-image:
     description: Content-addressed Rust backend runtime image
     required: true
@@ -17,6 +20,7 @@ runs:
   using: composite
   steps:
     - name: Restore published Electron and Codex downloads
+      id: published
       shell: bash
       run: .github/scripts/restore-ci-downloads.sh
 
@@ -32,6 +36,7 @@ runs:
 
     - name: Restore bundled Codex cache
       id: bundled-codex-cache
+      if: steps.published.outputs.cache-hit != 'true' || inputs.save-cache == 'true'
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: ~/.cache/wegent/codex
@@ -41,6 +46,7 @@ runs:
       shell: bash
       env:
         EXECUTOR_IMAGE: ${{ inputs.executor-image }}
+        EXECUTOR_ARTIFACT: ${{ inputs.executor-artifact }}
         BACKEND_RS_IMAGE: ${{ inputs.backend-rs-image }}
         GITHUB_TOKEN: ${{ github.token }}
         RUNTIME_ARTIFACTS: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
@@ -59,9 +65,12 @@ runs:
         mkdir -p .ci-artifacts
         restore_runtime() {
           local component="$1" artifact="$2" binary="$3" image="$4" image_path="$5" producer="$6" publish_step="$7"
-          if [[ "$RUNTIME_ARTIFACTS" == "true" ]]; then
+          # Only platform PRs and forks have a binary producer. Desktop-only
+          # PRs in the same repository already have an immutable OCI runtime.
+          if [[ "$RUNTIME_ARTIFACTS" == true || ( "$component" == executor && "$EXECUTOR_ARTIFACT" == true ) ]]; then
             ACTIONS_ARTIFACT_WORKFLOW=e2e-tests.yml \
               ACTIONS_ARTIFACT_HEAD_SHA="$RUNTIME_HEAD_SHA" \
+            ACTIONS_ARTIFACT_RUN_TITLE="${RUNTIME_PRODUCER_RUN_TITLE:-}" \
               ACTIONS_ARTIFACT_WAIT_SECONDS=1800 \
               .github/scripts/restore-actions-runtime.sh \
                 "$artifact" "$component" "$binary" "$image" ".ci-artifacts/$binary"

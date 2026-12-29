@@ -218,6 +218,8 @@ fn quota_wait_releases_capacity_and_preserves_the_original_request_on_disk() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("queue.json");
     let mut original = queued_wait("waiting", now_ms() + 3_600_000);
+    original.request.direct_owner_id = Some(7);
+    original.queue_direct_owner();
     let worktrees = WorktreeManager::new(root.path().join("worktrees.json"));
     let managed_root = root.path().join("worktrees");
     worktrees
@@ -238,13 +240,19 @@ fn quota_wait_releases_capacity_and_preserves_the_original_request_on_disk() {
     super::super::turns::write_runtime_turn_queue(&path, &queue).unwrap();
     let mut restored = super::super::turns::read_runtime_turn_queue(&path).unwrap();
     assert_eq!(
-        super::super::turns::remove_worktree_turns_after_restart(&worktrees, &mut restored),
+        super::super::turns::remove_worktree_turns_after_restart(
+            &worktrees,
+            &mut restored,
+            &mut Default::default()
+        ),
         0
     );
     assert_eq!(
         restored[0].request.model_config,
         original.request.model_config
     );
+    restored[0].restore_direct_owner();
+    assert_eq!(restored[0].request.direct_owner_id, Some(7));
     assert_eq!(restored[0].request.prompt, json!(""));
     assert_eq!(wait(&restored[0]).unwrap().recovery.turn_id, "failed");
     let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(1), restored);
@@ -1244,4 +1252,115 @@ fn admitting_a_quota_recheck_removes_the_wait_with_the_starting_lifecycle() {
         assert_eq!(public["task"]["executionState"]["phase"], "starting");
         assert!(public["task"]["runtimeHandle"].get("quotaWait").is_none());
     });
+}
+
+#[cfg(unix)]
+#[test]
+fn force_start_quota_recovery_with_async_issue_grant_does_not_deadlock_on_send_gate() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _lock = crate::test_env::lock();
+    let home = tempfile::tempdir().unwrap();
+    let _homes: Vec<_> = [
+        "WEGENT_EXECUTOR_HOME",
+        "WEGENT_CODEX_HOME",
+        "CODEX_HOME",
+        "WEGENT_WORKBENCH_HOME",
+    ]
+    .into_iter()
+    .map(|key| ScalarEnv::set(key, home.path().to_str().unwrap()))
+    .collect();
+    let binary = home.path().join("codex-quota-force-start");
+    fs::write(
+        &binary,
+        crate::test_env::with_codex_bundled_catalog(
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$line" in
+    *'"method":"account/read"'*) result='{"account":{"type":"chatgpt","email":"original@example.com"}}';;
+    *'"method":"account/rateLimits/read"'*) result='{"rateLimits":{"primary":{"usedPercent":0,"resetsAt":1}}}';;
+    *'"method":"thread/turns/list"'*) result='{"data":[{"id":"failed","status":"failed","items":[]}]}';;
+    *'"method":"thread/read"'*) result='{"thread":{"id":"thread","status":{"type":"idle"}}}';;
+    *'"method":"thread/goal/get"'*) result='{"goal":null}';;
+    *) result='{}';;
+  esac
+  printf '{"id":%s,"result":%s}\n' "$id" "$result"
+done
+"#,
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (mut handler, root) =
+                super::super::tests::isolated_runtime_work_handler("quota-force-start-no-deadlock");
+            handler.codex_app_server = CodexAppServerClient::isolated_for_test(
+                binary.to_str().unwrap(),
+                home.path().to_path_buf(),
+            );
+            let workspace = root.join("workspace");
+            fs::create_dir_all(&workspace).unwrap();
+            let mut link = RuntimeTaskLink::new_pending(
+                "waiting".into(),
+                workspace.to_string_lossy().into(),
+                "Wait".into(),
+            );
+            link.thread_id = Some("thread".into());
+            handler.store.upsert_task(link);
+
+            let mut turn = queued_wait("waiting", 0);
+            turn.request.project_workspace_path = Some(workspace.to_string_lossy().into());
+            let mut state = wait(&turn).unwrap();
+            state.auth_identity = codex_accounts::quota_account_identity(&turn.request).unwrap();
+            state.account = account_identity(&json!({
+                "account": {"type": "chatgpt", "email": "original@example.com"}
+            }));
+            set_wait(&mut turn, &state);
+            let reserved = handler.turn_scheduler.lock().unwrap().enqueue_forced(turn);
+            let owner = reserved.reservation_owner();
+            handler.reserve_turn_preparation(&reserved);
+            handler
+                .preparing_turns
+                .lock()
+                .unwrap()
+                .get_mut("waiting")
+                .expect("quota turn should reserve preparation")
+                .issue_grant_owner = owner;
+
+            // Quota is recovered (usedPercent=0), so check_quota_turn returns Ok(None) and
+            // start_quota_turn_with_mode(_, true) awaits launch_turn_with_restore_permit.
+            // Because issue_grant_owner is set, finish_authorized_turn_async acquires
+            // task_send_gate; without dropping send first, this deadlocks and times out.
+            let started = tokio::time::timeout(
+                Duration::from_secs(5),
+                handler.start_quota_turn_with_mode(reserved, true),
+            )
+            .await
+            .expect(
+                "force-starting quota recovery must release task_send_gate before async launch",
+            );
+            assert!(
+                started,
+                "recovered quota turn should register launch without deadlocking"
+            );
+            let archived = tokio::time::timeout(
+                Duration::from_secs(5),
+                handler.archive_task(json!({
+                    "taskId": "waiting",
+                    "workspacePath": workspace.to_string_lossy(),
+                })),
+            )
+            .await
+            .expect("archiving after quota force start must not deadlock on task_send_gate")
+            .unwrap();
+            assert_eq!(archived["accepted"], true, "{archived}");
+            handler.codex_app_server.restart().await;
+            let _ = fs::remove_dir_all(root);
+        });
 }

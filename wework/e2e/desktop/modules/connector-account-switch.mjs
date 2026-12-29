@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { dirname, join } from 'node:path'
 import { pathExists, requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
+import { verifyAssistantConnectors } from './assistant-connector-market.mjs'
 import { switchPersonalPluginAccount } from './plugin-personal-uninstall-flow.mjs'
+import { setCredentialProfileEnabled, verifyPersonalCredentials } from './connector-credentials.mjs'
 
 /** Release an old account's real queued sync only after the new catalog is applied. */
 export async function verifyConnectorAccountSwitch({
@@ -11,6 +13,9 @@ export async function verifyConnectorAccountSwitch({
   slug,
   mcpUrl,
   authorizeFromSettings,
+  captureScreenshot,
+  uiTimeoutMs,
+  modelResponseTimeoutMs,
 }) {
   const owner = await api('/api/users/me')
   const recipient = await api('/api/admin/users', {
@@ -35,7 +40,7 @@ export async function verifyConnectorAccountSwitch({
     // The shared switch observes the workbench sidebar, not the settings sidebar.
     await control.command('navigate', 'body', { value: '/' })
     await switchPersonalPluginAccount(control, cloud)
-    await control.command('navigate', 'body', { value: '/settings/connections' })
+    await control.command('navigate', 'body', { value: '/settings/external-systems' })
   }
   try {
     const login = await api('/api/auth/login', {
@@ -74,9 +79,13 @@ export async function verifyConnectorAccountSwitch({
       },
     })
     restrictedId = restricted.id
+    await setCredentialProfileEnabled(api, true)
     await api(`/api/connector-apps/${slug}/connection`, { method: 'DELETE' })
-    await control.command('navigate', 'body', { value: '/settings/connections' })
+    await control.command('navigate', 'body', { value: '/settings/external-systems' })
     await authorizeFromSettings()
+    // Consent publishes only the authorized slug. The new admin-only app
+    // belongs to the next full catalog publication.
+    await control.command('startConnectorCatalogSync', 'body')
     await until(
       status,
       current => current.apps.some(app => app.slug === restrictedSlug),
@@ -87,16 +96,22 @@ export async function verifyConnectorAccountSwitch({
     // below proves that the new account really finished its own synchronization.
     await api(`/api/connector-apps/${slug}/connection`, { method: 'DELETE' })
     await control.command('navigate', 'body', { value: '/' })
-    await control.command('navigate', 'body', { value: '/settings/connections' })
+    await control.command('navigate', 'body', { value: '/settings/external-systems' })
     await control.command('waitFor', `[data-testid="connector-authorize-${slug}"]`)
+    await control.command('clickWhenEnabled', `[data-testid="connector-authorize-${slug}"]`)
+    await control.command('waitFor', `[data-testid="connector-connection-${slug}"]`, {
+      text: '已连接',
+    })
+    // Hold the full catalog so the old payload actually carries the restricted Skill.
     await control.command('holdLocalExecutorRequests', 'body', {
       value: JSON.stringify({
         method: 'runtime.connectors.apps.sync',
         phase: 'before-dispatch',
         maxHeldCount: 1,
+        connectorSlug: restrictedSlug,
       }),
     })
-    await control.command('clickWhenEnabled', `[data-testid="connector-authorize-${slug}"]`)
+    await control.command('startConnectorCatalogSync', 'body')
     const held = JSON.parse(await control.command('awaitLocalExecutorRequestHold', 'body'))
     assert.equal(held.heldCount, 1)
 
@@ -138,6 +153,16 @@ export async function verifyConnectorAccountSwitch({
       false,
       'The old account installed its restricted authorization Skill for the new account'
     )
+    await verifyPersonalCredentials({ control, status, api, authToken: recipientCloud.authToken })
+    await verifyAssistantConnectors({
+      control,
+      backend,
+      api,
+      authToken: recipientCloud.authToken,
+      captureScreenshot,
+      uiTimeoutMs,
+      modelResponseTimeoutMs,
+    })
     return { oldSyncCompleted: true, restrictedCatalogAbsent: true, restrictedSkillAbsent: true }
   } finally {
     await control.command('releaseLocalExecutorRequestHold', 'body')

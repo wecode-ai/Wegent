@@ -4,6 +4,7 @@ import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { Button } from '@/components/ui/button'
 import { useCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { navigateTo } from '@/lib/navigation'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 interface Account {
   apiBaseUrl: string
@@ -145,9 +146,9 @@ function AccountHistory({ apiBaseUrl, userId, bridge }: Account & { bridge: Hist
                 >
                   <span className="min-w-0 flex-1">
                     {entry.title ? (
-                      <span className="block truncate font-medium" title={entry.title}>
-                        {entry.title}
-                      </span>
+                      <Tooltip label={entry.title ?? ''} onlyWhenTruncated="not-full">
+                        <span className="block truncate font-medium">{entry.title}</span>
+                      </Tooltip>
                     ) : null}
                     <time
                       dateTime={entry.updatedAt}

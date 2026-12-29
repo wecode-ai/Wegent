@@ -12,6 +12,20 @@ export type TaskStatus =
   | 'DELETE'
   | 'PENDING_CONFIRMATION'
 
+/** A native execution refusal requiring a fresh check of this installation. */
+export interface ConnectorAuthTarget {
+  code: 'connector_auth_required'
+  pluginKey: string
+  connectorSlug: string
+  marketplaceId: string
+  /** Executor-owned reference to the rejected account or credential version. */
+  sdkRejection?: string
+}
+
+export interface ConnectorAuthRequest extends ConnectorAuthTarget {
+  alternatives?: ConnectorAuthTarget[]
+}
+
 export interface ChatErrorInfo {
   code?: string
   category?: string

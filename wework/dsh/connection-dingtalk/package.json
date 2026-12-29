@@ -36,6 +36,8 @@
         {
           "id": "dingtalk",
           "displayName": "钉钉",
+          "channel": "message",
+          "resourceSelection": "search",
           "uses": [
             "dingtalk"
           ],

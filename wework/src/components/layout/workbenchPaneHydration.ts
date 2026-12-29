@@ -4,6 +4,7 @@ import { SupersededConversationRead } from '@/features/workbench/runtimeConversa
 import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
 import { transcriptRangeFromPage } from '@wegent/chat-core/runtime-transcript-page'
 
+import { scheduleDeferredLoad } from '@/lib/scheduleDeferredLoad'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 
 import {
@@ -23,7 +24,6 @@ import {
   runtimeAddressDebug,
   summarizeWorkbenchMessages,
   debugRuntimePaneMessageFlow,
-  scheduleRuntimeTurnNavigationLoad,
 } from './workbenchPaneSessionHelpers'
 export function hydrateRuntimePaneGoal(context: PaneCommandContext, signal: AbortSignal) {
   const { getRuntimeGoal, lifecycleStore, runtimeTaskLoadTarget } = context.frame
@@ -183,7 +183,7 @@ export function hydrateRuntimePaneTranscript(context: PaneCommandContext, signal
           runtimeTranscriptHasMoreBefore(transcript) &&
           (!transcript.turnNavigation || transcript.turnNavigation.length === 0)
         ) {
-          cancelNavigationLoad = scheduleRuntimeTurnNavigationLoad(() => {
+          cancelNavigationLoad = scheduleDeferredLoad(() => {
             void context.commands.loadTurnNavigation(signal)
           })
         }

@@ -25,6 +25,13 @@ sidebar_position: 1
 4. 点击 **创建个人密钥** 按钮
 5. 复制生成的 API Key 用于 API 调用
 
+### 直接调用市场智能体
+
+个人 API Key 可以直接调用公开上架、已启用且允许个人订阅的智能体。沿用
+`model: "namespace#team_name"` 或 `"namespace#team_name#model_id"`，使用市场条目中发布方的命名空间和智能体名称。调用使用密钥所属账号创建任务，不会自动订阅或增加安装次数。
+
+已有使用权限的智能体优先匹配。市场中有多个符合条件的同名智能体时，首次调用返回 `409`。使用 `previous_response_id` 续聊时，按原会话绑定的智能体重新检查权限。依赖市场直调权限的调用，在智能体下架、停用、转为非公开或关闭个人订阅后返回 `404`。
+
 ## 基础 URL
 
 ```
@@ -32,6 +39,33 @@ sidebar_position: 1
 ```
 
 ## 端点
+
+### 按 Shell 类型获取候选模型
+
+`GET /api/v1/shell-models` 使用与 Responses API 相同的认证。必填参数 `shell_type` 支持
+`ClaudeCode`、`Codex`、`ACP`、`Agno`、`Dify` 和 `Chat`，不区分大小写。
+
+```bash
+curl -G 'https://your-domain/api/v1/shell-models' \
+  -H "X-API-Key: $WEGENT_API_KEY" \
+  --data-urlencode 'shell_type=Codex'
+```
+
+```json
+{ "models": ["fast-model", "reasoning-model"] }
+```
+
+接口仅从已启用的模型中筛选候选，范围包括调用方的个人模型、可见的公开模型和直接共享给调用方的模型。
+结果按模型 ID 去重。
+启用用户白名单时，只返回名单内的请求者可见的模型。启用后名单为空时排除该模型。
+没有候选时返回 `200 OK` 和 `{"models":[]}`。
+
+请先确认候选模型适用于实际智能体及其配置，再在 `POST /api/v1/responses` 中传入
+`"model": "default#my-assistant#fast-model"`。POST 会校验 Bot 的模型限制、绑定和执行配置。
+
+省略或留空 `shell_type` 返回 `400 Bad Request` 和 `{"detail":"shell_type is required"}`。
+不支持的类型返回 `400 Bad Request` 和 `{"detail":"unsupported shell_type"}`。
+超过请求频率限制时返回 `429 Too Many Requests`。
 
 ### 创建响应
 
@@ -490,6 +524,7 @@ data: {"type":"response.completed","response":{"id":"resp_123","status":"complet
 | 400 | 请求错误（参数无效） |
 | 401 | 未授权（缺少或无效的认证） |
 | 404 | 资源未找到 |
+| 409 | 多个符合条件的市场智能体匹配同一个名称 |
 | 500 | 内部服务器错误 |
 
 ### 错误响应格式

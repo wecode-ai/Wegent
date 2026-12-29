@@ -344,8 +344,8 @@ export function useDesktopPaneLayout({
     : rightPanelTargetPx
       ? `${rightPanelTargetPx}px`
       : '100%'
-  const rightTitlebarActionsWidth = rightPanelOpen && rightPanelSlideOpen ? '7rem' : '5rem'
-  const rightPanelTabBarWidth = `calc(${rightPanelWidth} - 7rem)`
+  // Reserve 2px before the group, 28px per button, 4px between peers and 6px at the edge.
+  const rightTitlebarActionsWidth = rightPanelOpen && rightPanelSlideOpen ? '6.25rem' : '4.25rem'
   const temporaryChatExpanded =
     temporaryChatAvailable && rightPanelExpanded && rightPanelView.startsWith('chat:')
   const suppressLauncherOnExit =
@@ -422,7 +422,6 @@ export function useDesktopPaneLayout({
     rightPanelShellWidth,
     rightPanelInnerWidth,
     rightTitlebarActionsWidth,
-    rightPanelTabBarWidth,
     temporaryChatAvailable,
     canBrowseFiles,
     effectiveRightPanelTabs,

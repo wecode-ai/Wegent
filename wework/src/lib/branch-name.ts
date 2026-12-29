@@ -6,10 +6,3 @@ export function normalizeGeneratedBranchName(value: string): string {
     .replace(/\s+/g, '-')
     .toLowerCase()
 }
-
-export function resolveBranchNameGenerationSource(
-  composerValue: string,
-  fallbackSource?: string
-): string {
-  return composerValue.trim() || fallbackSource?.trim() || ''
-}

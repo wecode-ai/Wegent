@@ -96,6 +96,7 @@ export function useProjectTaskPages(
         try {
           const response = await projectApis.getProjectTasks(projectId, 50, cursor, {
             includeTotal: false,
+            includePendingCleanup: true,
           })
           if (!isCurrent()) return
           updateProjects(projects =>
@@ -173,6 +174,7 @@ export function useProjectTaskPages(
       try {
         const response = await projectApis.getProjectTasks(projectId, 50, undefined, {
           includeTotal: false,
+          includePendingCleanup: true,
         })
         if (!isCurrent()) return
         updateProjects(projects =>

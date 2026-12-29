@@ -566,6 +566,7 @@ const TELEMETRY_SAFE_PROPERTY_KEYS = new Set([
 const TELEMETRY_FORBIDDEN_PROPERTY_PATTERN =
   /(authorization|code|content|credential|email|file|message|path|prompt|repository|response|task_id|token|url|user_id|workspace)/i
 const CLOUD_PUBLIC_MODEL_NAME = 'desktop-e2e-public-model'
+const SUPERVISOR_MODEL_KEY = `public:${CLOUD_PUBLIC_MODEL_NAME}:default:0`
 const CLOUD_PUBLIC_MODEL_LABEL = 'Desktop E2E Public Model'
 const CLOUD_PUBLIC_MODEL_OPTIONS = {
   weworkCloudModelNamespace: 'default',
@@ -777,12 +778,14 @@ function shouldStopAfterDesktopCheckpoint(checkpoint) {
   return DESKTOP_SEGMENT === checkpoint
 }
 
+function shouldRunModelRouting() {
+  return (
+    (CLOUD_ONLY || getActiveOnlyModes().length === 0) && shouldRunDesktopCheckpoint('model-routing')
+  )
+}
+
 function shouldConfigureToolDetailsMcp() {
-  if (MODEL_SWITCH_ONLY) return true
-  const selectedCheckpointNeedsTools = shouldRunDesktopCheckpoint('model-routing')
-  // Cloud model matrices use these tools; unrelated only modes never do.
-  if (CLOUD_ONLY) return selectedCheckpointNeedsTools
-  return getActiveOnlyModes().length === 0 && selectedCheckpointNeedsTools
+  return MODEL_SWITCH_ONLY || shouldRunModelRouting()
 }
 
 function shouldRunPluginSegment(segment) {
@@ -1415,6 +1418,19 @@ async function waitForLogPattern(
   while (Date.now() - startedAt < timeoutMs) {
     const content = await readFile(logPath, 'utf8').catch(() => '')
     if (pattern.test(content.slice(fromOffset))) return content
+    // Logs rotate at 5 MiB into `<logPath>.1`; when scanning from the start,
+    // check the immediately rotated segment so lines emitted right before
+    // rotation are not missed.
+    if (fromOffset === 0) {
+      const rotatedPath = `${logPath}.1`
+      const rotatedExists = await access(rotatedPath)
+        .then(() => true)
+        .catch(() => false)
+      if (rotatedExists) {
+        const rotated = await readFile(rotatedPath, 'utf8').catch(() => '')
+        if (pattern.test(rotated)) return rotated
+      }
+    }
     await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
   }
   throw new Error(`Timed out waiting for ${pattern} in ${logPath} after offset ${fromOffset}`)
@@ -1653,7 +1669,8 @@ async function createSingleRootLocalProject(
   const startedAt = Date.now()
   while (Date.now() - startedAt < timeoutMs) {
     const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot'))
-    if (snapshot.workbench?.currentProject?.name === name) return
+    if (snapshot.workbench?.currentProject?.name === name)
+      return snapshot.workbench.currentProject.id
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   throw new Error(`The created local project did not become the active composer project: ${name}`)
@@ -1690,6 +1707,7 @@ async function selectE2EModel(
       visible: true,
     })
     const selectedProviderId = await control.command('getAttribute', modelSelectorButton, {
+      visible: true,
       value: 'data-model-provider-id',
     })
     console.info(
@@ -1766,6 +1784,7 @@ async function selectE2EModel(
   if (expectedProviderId) {
     assert.equal(
       await control.command('getAttribute', modelSelectorButton, {
+        visible: true,
         value: 'data-model-provider-id',
       }),
       expectedProviderId,
@@ -2105,6 +2124,7 @@ export {
   TELEMETRY_SAFE_PROPERTY_KEYS,
   TELEMETRY_FORBIDDEN_PROPERTY_PATTERN,
   CLOUD_PUBLIC_MODEL_NAME,
+  SUPERVISOR_MODEL_KEY,
   CLOUD_PUBLIC_MODEL_LABEL,
   CLOUD_PUBLIC_MODEL_OPTIONS,
   CLOUD_DEVICE_ID,
@@ -2220,6 +2240,7 @@ export {
   shouldRunDesktopCheckpoint,
   shouldStopAfterDesktopCheckpoint,
   shouldConfigureToolDetailsMcp,
+  shouldRunModelRouting,
   shouldRunPluginSegment,
   findFileBySuffix,
   createOfficialPluginMarketplaceFixture,

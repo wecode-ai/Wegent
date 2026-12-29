@@ -11,8 +11,7 @@ use wegent_execution_runtime::delivery::attempt_notification_key;
 
 use super::{reset_callback_state, terminal_callback};
 use crate::internal_callback::{
-    completion::{self, Completion},
-    emitter,
+    completion, emitter,
     event::{EventType, ExecutionEvent},
 };
 use crate::socketio_emit::SOCKETIO_CHANNEL;
@@ -103,13 +102,7 @@ async fn verify_replay(
         .del_many(keys.iter().map(String::as_str).collect::<Vec<_>>())
         .await?;
     let mut socketio = redis.subscribe(SOCKETIO_CHANNEL).await?;
-    let ctx = Completion {
-        app: Some(app),
-        mysql: writer,
-        redis,
-        tables: crate::internal_callback::tables(app),
-        executor_manager: &app.executor_manager,
-    };
+    let ctx = app.completion_hooks().completion(redis);
     let mut done = ExecutionEvent::new(EventType::Done, TASK, SUBTASK);
     done.result = Some(json!({
         "value": "committed reply",

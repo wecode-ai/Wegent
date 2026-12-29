@@ -151,6 +151,7 @@ export function useCloudTodoWorkspaceBase({
         undefined,
         {
           userId: Number(user.id),
+          devices: workbenchDevices,
           standInApi: services.standInApi,
           personalAssistantAccountApi: services.personalAssistantAccountApi,
           getLocalRuntimeSidebarIdentity: services.getLocalRuntimeSidebarIdentity,
@@ -158,6 +159,7 @@ export function useCloudTodoWorkspaceBase({
       ),
     [
       user.id,
+      workbenchDevices,
       services.standInApi,
       services.personalAssistantAccountApi,
       services.getLocalRuntimeSidebarIdentity,

@@ -172,6 +172,19 @@ export async function verifyCloudDeviceKeySyncAndColdStart({
     coldExecutor = await cloud.spawnExecutor(coldEnv, coldLogPath)
     await cloud.waitForDevice(coldDeviceId, coldLogPath)
 
+    // Unauthenticated cold-start cloud devices must keep the Codex harness available for cloud
+    // models while omitting unauthenticated official OpenAI GPT models from runner catalog.
+    const coldCatalog = await coldRpc('runtime.runner.catalog', { includeCodex: true })
+    assert.ok(
+      coldCatalog.runtimes?.includes('codex'),
+      'Cold-start cloud device must still advertise the codex runtime for cloud models'
+    )
+    assert.equal(
+      coldCatalog.models?.some(model => model.runtime === 'codex' && model.provider === 'openai'),
+      false,
+      'Unauthenticated cold-start cloud device must not expose official OpenAI GPT models'
+    )
+
     const initialStatus = await until(
       () => coldRpc('runtime.connectors.status', {}),
       status =>

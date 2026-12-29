@@ -161,7 +161,9 @@ pub(super) struct Issue {
 }
 #[derive(Default)]
 pub(super) struct Staged {
-    advances: Vec<inbox::InboxAdvance>,
+    pub(super) recipients: BTreeSet<i32>,
+    pub(super) recipient_names: std::collections::BTreeMap<i32, String>,
+    wake: Value,
     notices: Vec<Notification>,
 }
 pub(super) fn excerpt(body: &str) -> String {
@@ -184,6 +186,24 @@ fn item_key<'a>(name: Option<&'a str>, id: &'a str) -> Option<&'a str> {
     })
 }
 
+pub(super) enum Audience {
+    Discussion,
+    Blocking,
+}
+
+impl Audience {
+    fn minimum_role(&self) -> &'static str {
+        match self {
+            Self::Discussion => "Viewer",
+            Self::Blocking => "Developer",
+        }
+    }
+
+    fn eligible(&self, role: &str) -> bool {
+        members::has_permission(role, self.minimum_role())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn stage_as(
     tx: &mut impl MysqlTransaction,
@@ -193,6 +213,7 @@ pub(super) async fn stage_as(
     actor_name: &str,
     body: &str,
     mentions: &[Value],
+    audience: Audience,
     reply_preview: Option<&str>,
     comment_id: &str,
     issue: Option<&Issue>,
@@ -221,15 +242,6 @@ pub(super) async fn stage_as(
     };
     let config = project.metadata.as_ref().and_then(|m| m.0.value.as_ref());
     let mode = config.map_or("inherit", |v| v.membership_mode());
-    let members = members::active_project_participant_ids_on(
-        &mut &mut *tx,
-        id,
-        project.workspace_id,
-        mode,
-        "Viewer",
-    )
-    .await?;
-    let mut recipients = BTreeSet::new();
     for value in mentions.iter().filter(|m| m["type"] == "user") {
         let Some(recipient) = value["id"]
             .as_str()
@@ -237,18 +249,49 @@ pub(super) async fn stage_as(
         else {
             return Ok(Err(invalid("Mentioned user is invalid")));
         };
-        if !members.contains(&recipient) {
-            return Ok(Err(invalid("Mentioned user is not a project member")));
-        }
-        recipients.insert(recipient);
+        staged.recipients.insert(recipient);
+    }
+    if staged.recipients.is_empty() {
+        return Ok(Ok(staged));
+    }
+    // A question can only be answered by someone who can execute the
+    // continuation. Keep ordinary notifications available to readers.
+    let ids = staged.recipients.iter().copied().collect();
+    let selected = members::mention_members_on(
+        &mut &mut *tx,
+        id,
+        project.workspace_id,
+        mode,
+        &ids,
+        audience.minimum_role(),
+    )
+    .await?;
+    if !staged.recipients.iter().all(|id| selected.contains_key(id)) {
+        return Ok(Err(invalid(match audience {
+            Audience::Blocking => {
+                "A blocking question requires a user who can execute this Agent in this project"
+            }
+            Audience::Discussion => "Mentioned user is not a project member",
+        })));
+    }
+    if matches!(audience, Audience::Blocking) {
+        staged.recipient_names = selected
+            .values()
+            .map(|user| (user.id, user.user_name.clone()))
+            .collect();
     }
     let board =
         json!({"board_config":config.and_then(|m|m.board_config.as_ref()).map(|v|v.to_value())});
     let statuses = metadata_board_statuses(board.as_object().expect("board"));
-    for recipient in recipients {
+    let mut provider_issue = None;
+    staged.wake = json!({"projectId":project_id,"itemId":item_id,"commentId":comment_id});
+    for &recipient in &staged.recipients {
         let resolved;
         let issue = if let Some(external) = external {
-            resolved = match external.for_recipient(tx, recipient).await {
+            resolved = match external
+                .for_recipient(tx, recipient, &mut provider_issue)
+                .await
+            {
                 Ok(issue) => issue,
                 Err(error) => return Ok(Err(error)),
             };
@@ -269,15 +312,8 @@ pub(super) async fn stage_as(
             let Some(role) = role_for_priority(access.priority) else {
                 return Ok(Err(denied()));
             };
-            if recipient != actor.id
-                && user_name_on(&mut &mut *tx, i64::from(recipient))
-                    .await?
-                    .is_none()
-            {
-                return Ok(Err(denied()));
-            }
             record_sources_on(&mut &mut *tx, id, recipient, access.workspace_id).await?;
-            if !members::has_permission(role, "Viewer")
+            if !audience.eligible(role)
                 || (!members::has_permission(role, "Maintainer")
                     && security == Some("related")
                     && !is_related_item_on(&mut &mut *tx, item_id, recipient).await?)
@@ -303,24 +339,12 @@ pub(super) async fn stage_as(
             Some(user) if user > 0 => user_name_on(&mut &mut *tx, i64::from(user)).await?,
             _ => None,
         };
-        let wake = json!({"projectId":project_id,"itemId":item_id,"commentId":comment_id});
-        staged
-            .advances
-            .push(inbox::stage_wakeup(tx, item_id, recipient, wake).await?);
         if recipient == actor.id {
             continue;
         }
-        let sql = wegent_identity::user_reader::USER_BY_ID_REFRESH_QUERY.replacen(
-            '?',
-            &recipient.to_string(),
-            1,
-        );
-        let user: Option<MysqlRow> = tx.fetch_optional(sql, ()).await?;
-        let preferences = user
-            .as_ref()
-            .map(|u| u.get::<String>("users_preferences"))
-            .transpose()?
-            .flatten();
+        let preferences = selected
+            .get(&recipient)
+            .and_then(|user| user.preferences.as_deref());
         let preview = excerpt(body);
         let title = match issue.title.as_deref().filter(|v| !v.is_empty()) {
             Some(name) => format!("{} 在「{name}」提到了你", actor_name),
@@ -343,7 +367,7 @@ pub(super) async fn stage_as(
             &title,
             &preview,
             payload,
-            preferences.as_deref(),
+            preferences,
         );
         staged.notices.push(Notification::new(pending, actor.id));
     }
@@ -351,9 +375,17 @@ pub(super) async fn stage_as(
 }
 
 impl Staged {
-    pub(super) async fn advance(&self, tx: &mut impl MysqlTransaction) -> MysqlResult<()> {
-        for advance in &self.advances {
-            advance.flush(tx).await?;
+    pub(super) async fn advance(
+        &self,
+        tx: &mut impl MysqlTransaction,
+        item_id: &str,
+    ) -> MysqlResult<()> {
+        // Complete every visibility and group check before locking inbox owners.
+        for &recipient in &self.recipients {
+            inbox::stage_wakeup(tx, item_id, recipient, self.wake.clone())
+                .await?
+                .flush(tx)
+                .await?;
         }
         Ok(())
     }
@@ -370,6 +402,15 @@ impl Staged {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_public_mention_does_not_grant_execution_of_a_blocking_reply() {
+        for role in ["Viewer", "Reporter"] {
+            assert!(Audience::Discussion.eligible(role));
+            assert!(!Audience::Blocking.eligible(role));
+        }
+        assert!(Audience::Blocking.eligible("Developer"));
+    }
 
     #[test]
     fn mention_accepts_only_schema_fields() {

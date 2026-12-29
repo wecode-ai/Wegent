@@ -45,6 +45,7 @@ import {
   isSameRuntimeTaskIdentity,
   mergeRuntimeTaskAddresses,
   projectTaskAddresses,
+  workspaceTaskAddresses,
   writeLastProjectId,
 } from './workbenchRuntimeHelpers'
 import { modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
@@ -52,6 +53,7 @@ import { getRuntimeTaskChatScopeKey } from './workbenchProviderHelpers'
 import type { WorkbenchServices } from './workbenchServices'
 import type {
   ArchiveRuntimeTaskOptions,
+  ConfirmedProjectArchive,
   ArchiveRuntimeTaskResult,
   ArchiveRuntimeConversationsResult,
   RefreshWorkLists,
@@ -181,7 +183,8 @@ export function useWorkbenchRuntimeTasks({
   const searchRuntimeTranscriptForPane = useCallback(
     async (
       address: RuntimeTaskAddress,
-      query: string
+      query: string,
+      options?: { outcomeOnly?: boolean }
     ): Promise<RuntimeTranscriptSearchResponse> => {
       const startedAt = performance.now()
       try {
@@ -189,6 +192,7 @@ export function useWorkbenchRuntimeTasks({
           ...address,
           query,
           limit: 250,
+          ...(options?.outcomeOnly ? { outcomeOnly: true } : {}),
         })
       } catch (error) {
         logRuntimeTaskCreateStage('pane-transcript-search-failed', {
@@ -298,7 +302,10 @@ export function useWorkbenchRuntimeTasks({
   )
 
   const archiveRuntimeConversations = useCallback(
-    async (addresses: RuntimeTaskAddress[]): Promise<ArchiveRuntimeConversationsResult> => {
+    async (
+      addresses: RuntimeTaskAddress[],
+      confirmed?: ConfirmedProjectArchive
+    ): Promise<ArchiveRuntimeConversationsResult> => {
       const archiveTargets = uniqueRuntimeTaskAddresses(addresses)
       if (archiveTargets.length === 0) return { status: 'archived' }
       const localFailedTargets = archiveTargets.filter(address => {
@@ -315,9 +322,20 @@ export function useWorkbenchRuntimeTasks({
       persistedTargets.forEach(address =>
         logRuntimeQueueStage(address, 'queue-archive-requested', { localOnly: false })
       )
-      const archiveResults = await archiveRuntimeTaskAddresses(persistedTargets, address =>
-        executorClient.runtime.archiveConversation({ ...address, cleanupWorktree: true })
-      )
+      const archiveResults = await archiveRuntimeTaskAddresses(persistedTargets, address => {
+        confirmed?.verifyOwner()
+        return executorClient.runtime.archiveConversation({
+          ...address,
+          cleanupWorktree: true,
+          ...(confirmed && {
+            confirmedArchive: {
+              project: confirmed.work.project.key,
+              threadId: address.threadId ?? null,
+              cloud: confirmed.cloudTasks.has(address.taskId),
+            },
+          }),
+        })
+      })
       localFailedTargets.forEach(address =>
         logRuntimeQueueStage(address, 'queue-archive-result', {
           localOnly: true,
@@ -417,15 +435,20 @@ export function useWorkbenchRuntimeTasks({
   const archiveProjectConversations = useCallback(
     async (
       runtimeProjectKey: string,
-      options: ArchiveRuntimeTaskOptions = {}
+      options: ArchiveRuntimeTaskOptions & { confirmedProject?: ConfirmedProjectArchive } = {}
     ): Promise<ArchiveRuntimeConversationsResult> => {
-      const addresses = projectTaskAddresses(state.runtimeWork, [runtimeProjectKey])
+      const confirmed = options.confirmedProject
+      if (confirmed && confirmed.work.project.key !== runtimeProjectKey)
+        throw new Error('Project changed')
+      const addresses = confirmed
+        ? workspaceTaskAddresses(confirmed.work.deviceWorkspaces)
+        : projectTaskAddresses(state.runtimeWork, [runtimeProjectKey])
       console.debug('[Wework] Runtime archive project start', {
         runtimeProjectKey,
         addresses: addresses.map(runtimeAddressDebug),
         force: Boolean(options.force),
       })
-      const result = await archiveRuntimeConversations(addresses)
+      const result = await archiveRuntimeConversations(addresses, confirmed)
       console.debug('[Wework] Runtime archive project finished', {
         runtimeProjectKey,
         status: result.status,
@@ -512,7 +535,10 @@ export function useWorkbenchRuntimeTasks({
         ...requestOptions,
       })
       if (!response.accepted) {
-        throw new Error(response.error || t('workbench.task_fork_failed'))
+        throw Object.assign(new Error(response.error || t('workbench.task_fork_failed')), {
+          ...(response.code ? { code: response.code } : {}),
+          ...(response.errorCode ? { errorCode: response.errorCode } : {}),
+        })
       }
 
       if (sourceTask && sourceWorkspace) {

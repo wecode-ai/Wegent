@@ -149,6 +149,19 @@ export async function verifyProjectAgentRoutingRecovery(
       `[data-testid="cloud-todo-detail-assignee-option-${kind}:${id}"]`
     )
   }
+  // Reserve a personal task on the other device before the first Agent claim.
+  const board = await request(`${base}/loop-items`)
+  const fresh = board.items.find(row => row.title === '复现设备冲突并修复分配')
+  assert.ok(fresh, 'The new Issue must exist before linking a personal task')
+  const personal = await request(`/api/v1/loop-items/${fresh.id}/tasks`, {
+    method: 'POST',
+    body: {
+      deviceId: targetDevice.device_id,
+      taskId: `personal-${fresh.id}`,
+      taskTitle: 'Personal investigation before delegation',
+    },
+  })
+  assert.equal(personal.device_id, targetDevice.device_id)
   await assign(agent.id, agent.name)
   let completed
   await waitForBoardValue(
@@ -161,6 +174,7 @@ export async function verifyProjectAgentRoutingRecovery(
     'The first real execution must record its device',
     options.modelResponseTimeoutMs
   )
+  assert.equal(completed.id, fresh.id)
   const confirmRecovery = async () => {
     await control.command('waitFor', '[data-testid="runner-selection-recovery"]')
     await control.command('clickWhenEnabled', '[data-testid="runner-selection-confirm"]')

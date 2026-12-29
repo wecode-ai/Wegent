@@ -202,6 +202,20 @@ impl LocalTaskStore {
         Ok(record)
     }
 
+    pub fn active_issue_comment_subscriptions(
+        &self,
+        user: i64,
+        device: &str,
+    ) -> Result<Vec<Value>, TaskRuntimeError> {
+        list(
+            &*self.connection()?,
+            SUBSCRIPTION,
+            user,
+            device,
+            Some("active"),
+        )
+    }
+
     pub fn issue_comment_subscriptions(
         &self,
         user: i64,
@@ -397,7 +411,15 @@ impl LocalTaskStore {
         }) else {
             return Ok(false);
         };
+        if current["queuedReceipt"] == true {
+            return Ok(false);
+        }
         enqueue_feedback(&tx, &current, delivery)?;
+        if current["managed"] == true && delivery["reason"] == "agent_result" {
+            let mut saved = current;
+            saved["queuedReceipt"] = json!(true);
+            write(&tx, SUBSCRIPTION, &saved)?;
+        }
         tx.commit()?;
         Ok(true)
     }
@@ -688,6 +710,24 @@ impl LocalTaskStore {
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(mut record) = read(&tx, id, FEEDBACK)? {
             if record["status"] == "pending" {
+                if record["reason"] == "agent_result"
+                    || (status == "delivered" && record["reason"] == "outcome")
+                {
+                    for witness in record["subscriptions"].as_array().into_iter().flatten() {
+                        let Some(id) = witness["id"].as_str() else {
+                            continue;
+                        };
+                        if let Some(mut subscription) = read(&tx, id, SUBSCRIPTION)?.filter(|s| {
+                            s["managed"] == true
+                                && s["status"] == "active"
+                                && s["activation"] == witness["activation"]
+                                && s["taskId"] == record["taskId"]
+                        }) {
+                            subscription["status"] = json!("closed");
+                            write(&tx, SUBSCRIPTION, &subscription)?;
+                        }
+                    }
+                }
                 settle_feedback_record(&mut record, status);
                 write(&tx, FEEDBACK, &record)?;
             }

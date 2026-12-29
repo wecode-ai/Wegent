@@ -50,7 +50,7 @@ pub(crate) async fn resolve_executor_workspace_root(
         "{}/filesystem.Filesystem/Stat",
         base_url.trim_end_matches('/')
     );
-    let response = http
+    let request = http
         .post(&url)
         .map_err(|error| {
             tracing::warn!(%error, url = %url, "[remote_workspace] root query build failed");
@@ -58,13 +58,21 @@ pub(crate) async fn resolve_executor_workspace_root(
         })?
         .header("Content-Type", "application/json")
         .header("Connect-Protocol-Version", "1")
-        .body(json!({"path": format!("/workspace/{task_id}")}).to_string())
-        .send()
-        .await
-        .map_err(|error| {
-            tracing::warn!(%error, url = %url, task_id, "[remote_workspace] root query failed");
-            ResolveWorkspaceRootError::Unavailable
-        })?;
+        .body(json!({"path": format!("/workspace/{task_id}")}).to_string());
+    let started = std::time::Instant::now();
+    let response = request.send().await.map_err(|error| {
+        tracing::warn!(
+            task_id,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            connect = error.is_connect(),
+            timeout = error.is_timeout(),
+            io_kind = ?anyhow::Chain::new(&error)
+                .find_map(|cause| cause.downcast_ref::<std::io::Error>().map(std::io::Error::kind)),
+            error = %error.without_url(),
+            "[remote_workspace] root query failed"
+        );
+        ResolveWorkspaceRootError::Unavailable
+    })?;
 
     let status = response.status().as_u16();
     if status == 404 {

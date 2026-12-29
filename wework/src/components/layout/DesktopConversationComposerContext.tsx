@@ -12,6 +12,7 @@ import { ConversationDeviceOfflineBanner } from './ConversationDeviceOfflineBann
 import type { DesktopWorkbenchPaneRenderModel } from './desktopWorkbenchPaneChrome'
 import { DeviceStatusPrompt } from './DeviceStatusPrompt'
 import {
+  bindQuestionTargets,
   pendingRequestUserInputPayloads,
   pendingRequestUserInputResponses,
 } from './requestUserInputOverlay'
@@ -132,15 +133,18 @@ export function DesktopConversationComposerContext({
                   isImplementationPlanRequestUserInput(pendingRequestUserInput)
                 const shouldImplementPlan =
                   isImplementationPlanRequest && isImplementationPlanConfirmationResponse(response)
-                return paneSession.sendRequestUserInputResponse(response, {
-                  requestUserInputResponses: pendingRequestUserInputResponses(
-                    response,
-                    paneMessages,
-                    paneSession.answeredRequestUserInputIds
-                  ),
-                  appendUserMessage: isImplementationPlanRequest,
-                  forceDefaultCollaborationMode: shouldImplementPlan,
-                })
+                return paneSession.sendRequestUserInputResponse(
+                  bindQuestionTargets(pendingRequestUserInput, response),
+                  {
+                    requestUserInputResponses: pendingRequestUserInputResponses(
+                      response,
+                      paneMessages,
+                      paneSession.answeredRequestUserInputIds
+                    ),
+                    appendUserMessage: isImplementationPlanRequest,
+                    forceDefaultCollaborationMode: shouldImplementPlan,
+                  }
+                )
               }}
               onIgnore={() =>
                 paneSession.ignoreRequestUserInput(

@@ -114,6 +114,24 @@ function fixture(host?: ProjectAgentConfigurationHost) {
   return { api, render, applied, project, template: document }
 }
 
+it.each(['github', 'gitlab', 'dingtalk_aitable'])(
+  'previews a disabled assignment before importing into a local %s board',
+  async provider => {
+    const { api, render, project, applied } = fixture()
+    Object.assign(project, { project_store: 'local', task_provider: provider })
+    await render(undefined, false, 'en')
+    expect(container.textContent).toContain(templateMessages.en.externalBoardDraft)
+    expect(api.projects.createCollaborationGroup).not.toHaveBeenCalled()
+    const apply = container.querySelector<HTMLElement>('[data-testid="template-bindings-apply"]')!
+    await act(async () => apply.click())
+    expect(api.automations.create).toHaveBeenCalledWith(
+      project.id,
+      expect.objectContaining({ eventType: 'task.created', enabled: false })
+    )
+    expect(applied).toHaveBeenCalledOnce()
+  }
+)
+
 it('imports without loading runtime catalogs and leaves automatic execution disabled', async () => {
   const list = vi.fn(async () => {
     throw new Error('Runtime unavailable')

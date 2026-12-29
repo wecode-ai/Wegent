@@ -17,15 +17,19 @@ use super::models::{
     MODEL_TYPE_GROUP, MODEL_TYPE_PUBLIC, MODEL_TYPE_RUNTIME, MODEL_TYPE_USER, UnifiedModel,
     extract_model_info,
 };
-use super::mysql::{KindRow, UserRow};
+use super::mysql::{KindRow, SourceKindRow, UserRow};
 use crate::http_compat::FastApiError;
 use crate::permissions::EntityResolvers;
 
 /// `PublicModelService.get_model_by_name` (`include_hidden=True`): the active
 /// public Model with the exact resource identity, first row only.
-const PUBLIC_MODEL_BY_NAME_SQL: &str = "SELECT id, user_id, kind, name, namespace, json, \
-     is_active, created_at, updated_at FROM kinds WHERE user_id = 0 AND kind = 'Model' \
-     AND namespace = 'default' AND name = ? AND is_active = true LIMIT 1";
+fn public_model_query(name: &str) -> String {
+    let columns = wegent_resource_store::kind_rows::KIND_COLUMNS;
+    let name = wegent_identity::auth::quote_literal(name);
+    format!(
+        "SELECT {columns} \nFROM kinds \nWHERE kinds.user_id = 0 AND kinds.kind = 'Model' AND kinds.namespace = 'default' AND kinds.name = {name} AND kinds.is_active = true \n LIMIT 1"
+    )
+}
 
 /// `KindBaseService.get_resource` for a personal Model: `_build_filters` adds
 /// the owner filter for the `default` namespace and `.first()` renders
@@ -394,8 +398,9 @@ where
     M: Mysql + Sync,
 {
     mysql
-        .fetch_optional(PUBLIC_MODEL_BY_NAME_SQL, (name,))
+        .fetch_optional::<_, _, SourceKindRow>(public_model_query(name), ())
         .await
+        .map(|row| row.map(SourceKindRow::into_kind_row))
         .map_err(database_error)
 }
 
@@ -510,12 +515,13 @@ mod single_model_contracts {
         assert_eq!(queries.len(), 1);
         assert_eq!(
             queries[0].sql,
-            "SELECT id, user_id, kind, name, namespace, json, is_active, created_at, updated_at \
-             FROM kinds WHERE user_id = 0 AND kind = 'Model' AND namespace = 'default' \
-             AND name = ? AND is_active = true LIMIT 1"
+            format!(
+                "SELECT {} FROM kinds WHERE kinds.user_id = 0 AND kinds.kind = 'Model' AND kinds.namespace = 'default' AND kinds.name = 'model-x' AND kinds.is_active = true LIMIT 1",
+                wegent_resource_store::kind_rows::KIND_COLUMNS
+            )
         );
-        assert_eq!(queries[0].args, 1);
-        assert_eq!(queries[0].first_integer, None, "the name binds as a string");
+        assert_eq!(queries[0].args, 0);
+        assert!(super::public_model_query("model'中文").contains("model\\'中文"));
     }
 
     /// The single-model public projection is `to_full_dict`: `id`/`listingId`

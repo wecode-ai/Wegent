@@ -7,6 +7,7 @@ license.workspace = true
 description = "Authorized Team and Bot routes and projections"
 
 [dependencies]
+brz-collections.workspace = true
 brz-http-server = { workspace = true, features = ["macros"] }
 brz-json.workspace = true
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
@@ -23,7 +24,9 @@ wegent-capabilities.workspace = true
 wegent-directory.workspace = true
 wegent-http-compat.workspace = true
 wegent-identity.workspace = true
+wegent-knowledge.workspace = true
 wegent-python-compat.workspace = true
+wegent-quick-launch.workspace = true
 wegent-resource-store.workspace = true
 wegent-task-store.workspace = true
 

@@ -14,6 +14,8 @@ import {
   Layers,
 } from 'lucide-react'
 import { ActionMenu, type ActionMenuItem } from '../controls/ActionMenu'
+import { Button } from '../markdown/Button'
+import { Tooltip } from '../controls/Tooltip'
 import type { Editor } from './InstallationForm'
 import type { Installation, WorkbenchParams, WorkbenchState } from './client'
 import type { Labels } from './messages'
@@ -114,7 +116,7 @@ function actions(props: Props, index: number): ActionMenuItem[] {
         label: labels.down,
         disabled: last,
         onSelect: run('reorder', 'down'),
-      },
+      }
     )
   }
   const toggle = enabled ? 'disable' : 'enable'
@@ -133,7 +135,7 @@ function actions(props: Props, index: number): ActionMenuItem[] {
       label: labels.archive,
       danger: true,
       onSelect: run('archive'),
-    },
+    }
   )
   return items
 }
@@ -142,6 +144,8 @@ function Row({
   name,
   icon,
   badge,
+  version,
+  onLaunch,
   status,
   menu,
   id,
@@ -150,27 +154,56 @@ function Row({
   name: string
   icon: ReactNode
   badge?: string
+  version?: string
+  onLaunch?: () => void
   status?: ReactNode
   menu: ActionMenuItem[]
   id: string
   props: Props
 }) {
   return (
-    <li className="flex min-w-0 items-center gap-2 px-2 py-3 text-sm hover:bg-muted/20 md:gap-3">
-      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-text-secondary">
+    <li className="group flex min-w-0 items-center gap-2 py-2 text-sm md:gap-3">
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-text-secondary">
         {icon}
       </span>
-      <span className="truncate font-medium text-text-primary" title={name}>
-        {name}
-      </span>
-      {badge && (
-        <span className="shrink-0 rounded-md bg-muted px-2 py-0.5 text-xs text-text-secondary">
-          {badge}
-        </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <Tooltip label={name} onlyWhenTruncated>
+            <span className="truncate font-medium text-text-primary">{name}</span>
+          </Tooltip>
+          {badge && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs text-text-secondary">
+              <Star className="size-3" aria-hidden />
+              {badge}
+            </span>
+          )}
+        </div>
+        {version && (
+          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-text-secondary">
+            {status}
+            {status && <span aria-hidden>·</span>}
+            <span className="break-all">{version}</span>
+          </div>
+        )}
+      </div>
+      {onLaunch && (
+        <Button
+          variant={version ? 'outline' : 'ghost'}
+          size="sm"
+          data-testid={'workbench-launch-' + id}
+          aria-label={props.labels.open + ' · ' + name}
+          disabled={props.registry.pending}
+          onClick={onLaunch}
+          className={
+            version
+              ? 'max-md:min-h-11'
+              : 'max-md:min-h-11 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100'
+          }
+        >
+          {props.labels.open}
+          <ArrowUpRight aria-hidden />
+        </Button>
       )}
-      <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-text-secondary">
-        {status}
-      </span>
       {menu.length > 0 && (
         <ActionMenu
           ariaLabel={(props.locale.startsWith('zh') ? '更多操作 · ' : 'More actions · ') + name}
@@ -222,6 +255,7 @@ function NativeRows(props: Props) {
               id={board ? 'native' : 'native-' + view.id}
               props={props}
               name={view.label}
+              onLaunch={onNativeView && (() => onNativeView(view.id))}
               icon={<Icon className="size-4" />}
               badge={board && !state.defaultInstallationId ? labels.default : undefined}
               menu={menu}
@@ -268,14 +302,16 @@ export function Installed(props: Props) {
                   id={id}
                   props={props}
                   name={name}
+                  version={release.version}
+                  onLaunch={
+                    !archived && active && props.onOpen ? () => props.onOpen?.(id) : undefined
+                  }
                   icon={<Icon className="size-4" />}
                   badge={
                     !archived && state.defaultInstallationId === id ? labels.default : undefined
                   }
                   status={
-                    archived ? (
-                      release.version
-                    ) : (
+                    !archived && (
                       <>
                         <span
                           className={

@@ -2,16 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! The HTTP handler for `GET /api/knowledge-bases/all-grouped` and the
-//! `all_grouped` orchestration mirroring
-//! `KnowledgeService.get_all_knowledge_bases_grouped`.
 use std::collections::{HashMap, HashSet};
 
-use brz_http_server::StatusCode;
 use brz_mysql::{Mysql, MysqlResult};
 
-use crate::KnowledgeState;
-use crate::auth::SessionUser;
 use crate::permissions::EntityResolvers;
 
 use super::membership::{
@@ -30,47 +24,6 @@ use super::{
 };
 use crate::py_set_order::SetOrder;
 
-// ---------------------------------------------------------------------------
-// Handler
-// ---------------------------------------------------------------------------
-
-/// GET /api/knowledge-bases/all-grouped: the knowledge-bases free function,
-/// injecting the process-lifetime application state.
-#[brz_http_server::get("/api/knowledge-bases/all-grouped")]
-async fn get_all_knowledge_bases_grouped(
-    #[inject(state)] state: &KnowledgeState,
-    #[auth] user: SessionUser,
-) -> Result<AllGroupedKnowledgeResponse, crate::http_compat::FastApiError> {
-    all_knowledge_bases_grouped(state, user).await
-}
-
-/// Handler body for `GET /api/knowledge-bases/all-grouped`.
-async fn all_knowledge_bases_grouped(
-    state: &KnowledgeState,
-    user: SessionUser,
-) -> Result<AllGroupedKnowledgeResponse, crate::http_compat::FastApiError> {
-    let redis = state.redis.as_ref();
-
-    let result = all_grouped(
-        &state.mysql,
-        redis,
-        &state.entity_resolvers,
-        i64::from(user.id),
-        &user.role,
-    )
-    .await;
-
-    result.map_err(|error| {
-        tracing::error!(%error, "knowledge-bases/all-grouped dependency failure");
-        crate::http_compat::FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Internal server error",
-        )
-    })
-}
-
-/// `KnowledgeService.get_all_knowledge_bases_grouped` (the knowledge-base
-/// resolver's accessible lookup, `openapi/kb_resolver.py:62-108`).
 pub async fn all_grouped<M, R: brz_redis::Redis>(
     mysql: &M,
     redis: Option<&R>,

@@ -7,7 +7,7 @@ import { createLocalCollaborationProject } from './workspace-flows.mjs'
 
 const testId = name => `[data-testid="${name}"]`
 
-async function selectNativeRunner(control, timeoutMs) {
+export async function selectNativeRunner(control, timeoutMs) {
   const click = selector =>
     control.command('clickWhenEnabled', selector, { visible: true, timeoutMs })
   await click(testId('runner-selection-environment'))

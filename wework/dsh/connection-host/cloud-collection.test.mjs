@@ -53,6 +53,10 @@ test('the DSH host collects through the registered provider and commits with one
   let inventoryUnavailable = false
   let inventoryRead
   let packageRead
+  const managedRoot = join(root, 'managed-documents')
+  const managedKey = '@test/documents'
+  const managedDigest = `sha256:${'6'.repeat(64)}`
+  let managedEnabled = false
   const source = {
     providerId: '@test/documents/document',
     profile: 'account',
@@ -98,6 +102,28 @@ test('the DSH host collects through the registered provider and commits with one
       stops++
     },
     request: async (method, params) => {
+      if (method === 'runtime.connections.managedPackages') {
+        if (params.accountOnly) return { accountKey: owner }
+        assert.equal(params.ownerId, 7)
+        if (params.authorizeOnly) {
+          return {
+            accountKey: owner,
+            authorized:
+              managedEnabled && params.key === managedKey && params.checksum === managedDigest,
+          }
+        }
+        if (params.key) {
+          assert.deepEqual(params, { key: managedKey, checksum: managedDigest, ownerId: 7 })
+          return { root: managedRoot, accountKey: owner }
+        }
+        return {
+          accountKey: owner,
+          revision: managedEnabled ? 'rev-managed' : null,
+          items: managedEnabled
+            ? [{ key: managedKey, checksum: managedDigest, version: '0.2.0' }]
+            : [],
+        }
+      }
       if (method === 'runtime.connections.packages') {
         if (params.accountOnly) return { accountKey: owner }
         assert.equal(params.ownerId, 7)
@@ -425,6 +451,88 @@ test('the DSH host collects through the registered provider and commits with one
       })
       assert.equal((await deniedEmail.json()).error.code, 'observation_owner_changed')
     }
+
+    // Managed packages override static registry providers for device catalog, check, and cloud collection.
+    await mkdir(managedRoot, { recursive: true })
+    await writeFile(
+      join(managedRoot, 'package.json'),
+      JSON.stringify({
+        name: '@test/documents',
+        version: '0.2.0',
+        type: 'module',
+        main: 'index.js',
+        wework: {
+          connections: {
+            apiVersion: 1,
+            dependencies: {},
+            providers: [
+              {
+                id: 'document',
+                displayName: 'Managed Documents',
+                uses: [],
+                resourceKinds: ['document'],
+                resourceLabels: { document: 'Document' },
+                collectionModes: ['poll'],
+                eventTypes: ['document.updated'],
+                versionedEventTypes: [],
+              },
+            ],
+          },
+        },
+      })
+    )
+    await writeFile(
+      join(managedRoot, 'index.js'),
+      `export async function apply(ctx) {
+  await ctx.weworkConnections.register(ctx, new URL('./package.json', import.meta.url), {
+    document: {
+      check: async () => ({ status: 'ready', accountName: 'managed-override' }),
+      listResources: async () => ({ items: [] }),
+      validate: async (_ctx, value) => value,
+      initialize: async () => ({ cursor: 40 }),
+      collect: async () => ({
+        events: [
+          {
+            id: 'managed-event-42',
+            text: 'Managed override event',
+            eventType: 'document.updated',
+            at: '2026-11-15T00:00:02Z',
+          },
+        ],
+        nextCheckpoint: { cursor: 42 },
+        hasMore: false,
+      }),
+    },
+  })
+}
+`
+    )
+    managedEnabled = true
+    const deviceCatalog = await call('catalog', undefined, null, { catalogSource: 'device' })
+    const managedEntries = deviceCatalog.result.items.filter(item => item.id === source.providerId)
+    assert.equal(managedEntries.length, 1)
+    assert.equal(managedEntries[0].displayName, 'Managed Documents')
+    assert.equal(managedEntries[0].availability.accountName, 'managed-override')
+    const managedCheck = await call('check', undefined, source.providerId, {})
+    assert.deepEqual(managedCheck, {
+      ok: true,
+      result: { status: 'ready', accountName: 'managed-override' },
+    })
+    const managedCloud = await fetch(`http://127.0.0.1:${server.address().port}${BASE_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${host.token}` },
+      body: JSON.stringify({
+        method: 'collectCloudObservation',
+        input: {
+          backendUrl: `http://127.0.0.1:${backend.address().port}`,
+          collectorToken: 'scoped-source-token',
+          expectedOwnerId: 7,
+        },
+      }),
+    })
+    assert.equal(managedCloud.status, 200)
+    assert.equal(calls.at(-1).page.events[0].id, 'managed-event-42')
+    assert.deepEqual(calls.at(-1).page.nextCheckpoint, { cursor: 42 })
   } finally {
     for (const dispose of cleanups.reverse()) dispose()
     ExecutorRuntimeClient.fromEnvironment = original

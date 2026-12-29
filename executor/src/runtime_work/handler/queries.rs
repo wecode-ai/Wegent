@@ -644,6 +644,29 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         historical_link: Option<RuntimeTaskLink>,
     ) -> Result<Value, AppIpcError> {
+        self.read_selected_transcript(payload, historical_link, false)
+            .await
+    }
+
+    pub(super) async fn read_latest_native_page(
+        &self,
+        task: &str,
+        limit: usize,
+    ) -> Result<Value, AppIpcError> {
+        self.read_selected_transcript(
+            json!({"taskId":task, "transcriptProtocolVersion":2, "limit":limit}),
+            None,
+            true,
+        )
+        .await
+    }
+
+    async fn read_selected_transcript(
+        &self,
+        payload: Value,
+        historical_link: Option<RuntimeTaskLink>,
+        require_native_page: bool,
+    ) -> Result<Value, AppIpcError> {
         let started_at = Instant::now();
         let local_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
@@ -710,7 +733,7 @@ impl RuntimeWorkRpcHandler {
                 .as_deref()
                 .or(after_cursor.as_deref())
                 .is_some_and(super::transcript_search::is_cached_search_cursor);
-        if historical_link.is_none() && bounded_native && limit.is_some() {
+        if !require_native_page && historical_link.is_none() && bounded_native && limit.is_some() {
             let revision_candidates =
                 super::transcript_read_link::revision_reconciliation_ids(&payload)?;
             if let Some(response) = self.read_bounded_claude_transcript(
@@ -741,6 +764,14 @@ impl RuntimeWorkRpcHandler {
         let historical_session = historical_link.is_some();
         let (local_link, bounded_native_page) = if let Some(link) = historical_link {
             (Some(link), false)
+        } else if require_native_page {
+            let link = self.bounded_native_link(&local_task_id).ok_or_else(|| {
+                AppIpcError::new(
+                    "history_unavailable",
+                    "Bounded provider history is unavailable",
+                )
+            })?;
+            (Some(link), true)
         } else {
             self.transcript_read_link(&local_task_id, bounded_native)
         };
@@ -1021,6 +1052,7 @@ impl RuntimeWorkRpcHandler {
 
         // Archived sessions are readable without resuming them. Named Homes
         // also stay read-only here: a resume would retain their writer lock.
+        let mut archived_thread = false;
         if refresh
             && !local_execution_running
             && !direct_thread_override
@@ -1030,17 +1062,33 @@ impl RuntimeWorkRpcHandler {
                 .as_ref()
                 .filter(|link| !link.ephemeral && link.status != "archived")
             {
-                thread_id = self
-                    .resume_codex_thread_for_action(link, &thread_id)
-                    .await
-                    .map_err(|error| AppIpcError::new("codex_error", error))?;
-                log_executor_event(
-                    "runtime work transcript resumed before refresh",
-                    &[
-                        ("local_task_id", local_task_id.clone()),
-                        ("thread_id", thread_id.clone()),
-                    ],
-                );
+                match self.resume_codex_thread_for_action(link, &thread_id).await {
+                    Ok(resumed_id) => {
+                        thread_id = resumed_id;
+                        log_executor_event(
+                            "runtime work transcript resumed before refresh",
+                            &[
+                                ("local_task_id", local_task_id.clone()),
+                                ("thread_id", thread_id.clone()),
+                            ],
+                        );
+                    }
+                    Err(error)
+                        if crate::runtime_work::codex_transcript_page::codex_error_is_archived_thread(
+                            &error, &thread_id,
+                        ) =>
+                    {
+                        archived_thread = true;
+                        log_executor_event(
+                            "runtime work transcript resume skipped archived thread",
+                            &[
+                                ("local_task_id", local_task_id.clone()),
+                                ("thread_id", thread_id.clone()),
+                            ],
+                        );
+                    }
+                    Err(error) => return Err(AppIpcError::new("codex_error", error)),
+                }
             }
         }
 
@@ -1060,7 +1108,8 @@ impl RuntimeWorkRpcHandler {
                 },
                 full_content: include_full_content,
                 bounded_items: payload["transcriptProtocolVersion"] == 2,
-                prefer_rollout_history: local_link.as_ref().is_some_and(uses_rollout_history),
+                prefer_rollout_history: archived_thread
+                    || local_link.as_ref().is_some_and(uses_rollout_history),
                 include_context_usage: payload["interactionHistoryOnly"] != true,
             },
         )

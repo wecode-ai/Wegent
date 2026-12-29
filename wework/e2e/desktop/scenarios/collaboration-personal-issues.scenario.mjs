@@ -29,7 +29,10 @@ import { join } from 'node:path'
 import { verifyProjectFieldFocus } from '../modules/project-create-focus-indicator.mjs'
 import { waitForBoardValue } from '../modules/collaboration-board-flows.mjs'
 import { verifyIssueCreator } from '../modules/collaboration-issue-detail-ui.mjs'
-import { verifyPersonalHomeComposerToggle } from '../modules/collaboration-personal-home.mjs'
+import {
+  verifyPersonalHomeComposerToggle,
+  verifyPersonalHomeStickyToolbar,
+} from '../modules/collaboration-personal-home.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { verifyIssueChildMode, verifyIssueSendModes } from '../modules/issue-comment-workflow.mjs'
 import {
@@ -44,6 +47,7 @@ export function createDesktopScenario({
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
   resultDir,
+  verifyPublishedAgent,
 }) {
   let deviceEnvironment
   let cloud,
@@ -56,6 +60,7 @@ export function createDesktopScenario({
     issue,
     sibling,
     homeIssue,
+    completedChild,
     homeProjectIssue,
     agent,
     group
@@ -155,6 +160,11 @@ export function createDesktopScenario({
         cloud.authToken,
         201
       )
+      completedChild = await request('/api/v1/personal-issues', 'POST', {
+        parent_id: homeIssue.id,
+        title: 'Completed sibling report',
+        status: 'completed',
+      })
       const homeDetail = await request(`/api/v1/loop-items/${homeIssue.id}`)
       assert.ok(
         Math.abs(Date.parse(homeDetail.created_at) - Date.parse(homeProjectIssue.created_at)) <
@@ -206,6 +216,10 @@ export function createDesktopScenario({
         click,
         wait,
         capture: steps.capture,
+      })
+      await verifyPublishedAgent?.(control, deviceEnvironment, sharingDevice, {
+        group: actors.offers.group,
+        participant,
       })
       await navigate(control, 'collaboration-primary-home')
       await wait(control, `${sidebar('collaboration-primary-home')}[aria-expanded="true"]`)
@@ -300,6 +314,21 @@ export function createDesktopScenario({
       })
       const childrenToggle = `${activeHome} [data-testid="cloud-todo-toggle-children"]`
       await openIssueSection(control, childrenToggle)
+      const progress = await request(`/api/v1/personal-issues/${homeIssue.id}/progress`, 'POST', {
+        issue_ids: [completedChild.id, child.id, child.id],
+      })
+      assert.equal(progress.requested, 2)
+      assert.equal(progress.completed, 1)
+      assert.equal(progress.unavailable, 0)
+      const doneRow = `${activeHome} [data-testid="cloud-todo-open-child-task-${completedChild.id}"]`
+      await wait(control, doneRow, { visible: true })
+      await click(control, 'issue-children-filter-incomplete')
+      await wait(control, doneRow, { visible: false })
+      await wait(control, `${activeHome} [data-testid="cloud-todo-open-child-task-${child.id}"]`, {
+        visible: true,
+      })
+      await click(control, 'issue-children-filter-incomplete')
+      await wait(control, doneRow, { visible: true })
       await click(control, `cloud-todo-open-child-task-${child.id}`)
       await wait(control, `${activeHome} [data-testid="cloud-todo-detail-content"]`, {
         text: child.title,
@@ -308,7 +337,7 @@ export function createDesktopScenario({
       const parentLink = `${activeHome} [data-testid="issue-parent-link"]`
       await wait(control, parentLink, { text: homeIssue.id, visible: true })
       assert.equal(
-        await control.command('getAttribute', parentLink, { value: 'title' }),
+        await control.command('getAttribute', parentLink, { value: 'data-tooltip-label' }),
         homeIssue.title
       )
       await captureScreenshot(control, 'independent-issue-child-opened.png')
@@ -866,7 +895,7 @@ export function createDesktopScenario({
         )
         await wait(control, `${projectSection} [data-virtualized="true"]`)
         const viewport = '[data-testid="personal-home"]'
-        const backendLog = join(resultDir, 'cloud-backend.log')
+        const backendLog = join(resultDir, 'backend-rs-logs', 'api.log')
         let logOffset = (await stat(backendLog)).size
         let partialLine = ''
         let requestCount = 0
@@ -881,13 +910,17 @@ export function createDesktopScenario({
             logOffset += chunk.length
             const lines = (partialLine + decoder.write(chunk)).split('\n')
             partialLine = lines.pop() ?? ''
-            requestCount += lines.filter(
-              line =>
-                line.includes('request : GET /api/v1/cloud-work-items/my-work ') &&
-                line.includes('scope=assigned') &&
-                line.includes('limit=30') &&
-                line.includes('cursor=')
-            ).length
+            // Rust caps logged request targets at 128 characters. The cursor can
+            // precede (and truncate) scope and limit, so check its visible prefix.
+            requestCount += lines.filter(line => {
+              const match = line.match(
+                /\[API\] GET (\/api\/v1\/cloud-work-items\/my-work\?\S+) 200 /
+              )
+              if (!match) return false
+              const params = new URL(match[1], cloud.backendUrl).searchParams
+              const cursor = params.get('cursor')
+              return cursor && firstPage.next_cursor.startsWith(cursor)
+            }).length
           }
           return requestCount
         }
@@ -994,6 +1027,7 @@ export function createDesktopScenario({
           mountedCount > 0 && mountedCount < (await loadedCount()),
           'The expanded project must keep only viewport rows mounted after paging'
         )
+        await verifyPersonalHomeStickyToolbar(control, homeList)
       } finally {
         await control.command('setMainWindowSize', 'body', { value: previousWindowSize })
       }

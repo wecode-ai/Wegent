@@ -200,6 +200,11 @@ describe("parseChatError", () => {
     ["Executor start failed", "executor_start_failed"],
     ["Executor not logged in", "authentication_expired"],
     [
+      'unexpected status 401 Unauthorized: {"detail":"Missing authentication credentials"}',
+      'authentication_expired',
+    ],
+    ['401 Unauthorized', 'forbidden'],
+    [
       'unexpected status 401 Unauthorized: {"detail":"Could not validate credentials"}',
       "authentication_expired",
     ],
@@ -228,6 +233,16 @@ describe("parseChatError", () => {
       "model_unavailable",
     );
   });
+
+  test.each(['forbidden', 'model_unavailable', 'provider_error'])(
+    'keeps a missing credential diagnostic inside a %s response',
+    code => {
+      expect(
+        parseChatError('401 Unauthorized: Missing authentication credentials', 'llm_error', { code })
+      ).toMatchObject({ type: 'authentication_expired', category: 'access', retryPolicy: 'after_change' })
+      expect(parseChatError('403 Forbidden', code).type).toBe(code)
+    }
+  )
 
   test("lets a specific backend type outrank generic metadata", () => {
     expect(

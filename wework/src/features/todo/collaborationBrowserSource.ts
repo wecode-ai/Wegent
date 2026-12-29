@@ -55,7 +55,7 @@ export function createCollaborationBrowserSource(label: string) {
             request = null
             nativeLabel = null
             notify()
-          })
+          }, label)
         )
       let current = true
       const stopOpen =
@@ -94,6 +94,7 @@ export function createCollaborationBrowserSource(label: string) {
                   source: 'popup',
                   disposition: 'new-tab',
                   parentLabel: label,
+                  ...(incoming.agentAttributed ? { agentAttributed: true } : {}),
                 })
               })
             )

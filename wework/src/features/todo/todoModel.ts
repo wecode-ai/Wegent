@@ -1,5 +1,6 @@
 import type { Attachment, RuntimeTaskAddress } from '@/types/api'
-import type { TodoViewState } from './todoTypes'
+
+type TodoViewState = 'inbox' | 'backlog' | 'started' | 'review' | 'completed'
 
 export type TodoPrincipalType = 'unassigned' | 'human' | 'ai'
 
@@ -58,64 +59,6 @@ export interface TodoWorkItemEvent {
   summary: string
   createdAt: string
 }
-
-export const DEFAULT_TODO_WORKFLOW: TodoWorkflowConfig = {
-  version: 1,
-  statuses: [
-    { key: 'inbox', name: '收集箱' },
-    { key: 'backlog', name: '待开始' },
-    { key: 'started', name: '进行中' },
-    { key: 'review', name: '待确认' },
-    { key: 'completed', name: '已完成' },
-  ],
-  workTypes: [],
-}
-
-export const TODO_WORKFLOW_TEMPLATES: Array<{
-  key: string
-  name: string
-  workTypes: TodoWorkType[]
-}> = [
-  { key: 'personal', name: '个人事项', workTypes: [] },
-  {
-    key: 'software',
-    name: '软件交付',
-    workTypes: [
-      { key: 'discovery', name: '需求', dependsOn: [], defaultAssignee: { type: 'human' } },
-      {
-        key: 'implementation',
-        name: '实现',
-        dependsOn: ['discovery'],
-        defaultAssignee: { type: 'ai' },
-      },
-      {
-        key: 'verification',
-        name: '验证',
-        dependsOn: ['implementation'],
-        defaultAssignee: { type: 'human' },
-      },
-    ],
-  },
-  {
-    key: 'content',
-    name: '内容发布',
-    workTypes: [
-      { key: 'draft', name: '撰写', dependsOn: [], defaultAssignee: { type: 'human' } },
-      {
-        key: 'review',
-        name: '审核',
-        dependsOn: ['draft'],
-        defaultAssignee: { type: 'human' },
-      },
-      {
-        key: 'publish',
-        name: '发布',
-        dependsOn: ['review'],
-        defaultAssignee: { type: 'ai' },
-      },
-    ],
-  },
-]
 
 const STORE_PREFIX = 'wework:todo:work-items'
 const WORKFLOW_PREFIX = 'wework:todo:workflow'
@@ -207,27 +150,6 @@ export function createLocalWorkItemId(): string {
   return (
     globalThis.crypto?.randomUUID?.() ?? `todo-${Date.now()}-${Math.random().toString(36).slice(2)}`
   )
-}
-
-export function loadTodoWorkflow(projectId: number | null): TodoWorkflowConfig {
-  if (projectId == null) return DEFAULT_TODO_WORKFLOW
-  try {
-    const value = JSON.parse(
-      window.localStorage.getItem(`${WORKFLOW_PREFIX}:${projectId}`) ?? 'null'
-    ) as TodoWorkflowConfig | null
-    return value?.version === 1
-      ? {
-          ...value,
-          workTypes: value.workTypes.map(workType => ({
-            ...workType,
-            dependsOn: workType.dependsOn ?? [],
-            defaultAssignee: workType.defaultAssignee ?? { type: 'unassigned' },
-          })),
-        }
-      : DEFAULT_TODO_WORKFLOW
-  } catch {
-    return DEFAULT_TODO_WORKFLOW
-  }
 }
 
 function normalizeWorkItem(item: LocalWorkItem): LocalWorkItem {

@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.wiki_config import wiki_settings
+from app.ipc import launch as task_ipc
+from app.ipc import subscriptions
 from app.models.kind import Kind
 from app.models.subscription import BackgroundExecution
 from app.models.user import User
@@ -42,7 +44,6 @@ from app.services.knowledge.code_wiki.source import (
     assert_user_can_read_source,
 )
 from app.services.knowledge.code_wiki.version_store import STALE_RUN_AFTER_HOURS
-from app.services.subscription import subscription_service
 
 RUNNER_SPEC_KEY = "executionPrincipalUserId"
 SUBSCRIPTION_SPEC_KEY = "scheduledUpdateSubscriptionId"
@@ -433,8 +434,16 @@ def advance_scheduled_update(
 ) -> None:
     """Advance from the stored slot, preserving cadence and avoiding catch-up."""
     internal = (subscription.json or {}).get("_internal", {})
+    internal["next_execution_time"] = next_wiki_slot(internal, now)
+    subscription.json["_internal"] = internal
+    flag_modified(subscription, "json")
+
+
+def next_wiki_slot(internal: dict, now: datetime | None = None) -> str:
     schedule = internal.get("schedule") or {}
     interval_days = int(schedule.get("interval_days", 7))
+    if interval_days <= 0:
+        raise ValueError("Invalid Code Wiki update interval")
     local_tz = ZoneInfo(schedule.get("timezone", "UTC"))
     scheduled_utc = datetime.fromisoformat(internal["next_execution_time"]).replace(
         tzinfo=timezone.utc
@@ -448,11 +457,7 @@ def advance_scheduled_update(
     )
     while scheduled_local.astimezone(timezone.utc) <= clock:
         scheduled_local += timedelta(days=interval_days)
-    internal["next_execution_time"] = (
-        scheduled_local.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
-    )
-    subscription.json["_internal"] = internal
-    flag_modified(subscription, "json")
+    return scheduled_local.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
 
 
 def execute_scheduled_update(
@@ -463,19 +468,15 @@ def execute_scheduled_update(
     if knowledge_base_id is None:
         return
     execution = db.get(BackgroundExecution, execution_id)
-    if execution is None or not is_code_wiki_scheduled_update(snapshot):
-        return
-    manager = subscription_service.execution_manager
-    if not manager.update_execution_status(
-        db,
-        execution_id=execution_id,
-        status=BackgroundExecutionStatus.RUNNING,
-        skip_notifications=True,
+    if (
+        execution is None
+        or execution.subscription_id != subscription_id
+        or not is_code_wiki_scheduled_update(snapshot)
     ):
         return
-    # update_execution_status commits. Re-acquire lifecycle locks after it, in the
-    # same KB -> plan order used by configuration and deletion, before admitting a
-    # generation.
+    if not task_ipc.start_subscription(db, execution_id):
+        return
+    # Re-acquire lifecycle locks in the same KB -> plan order after commit.
     knowledge_base = (
         db.query(Kind)
         .filter(Kind.id == knowledge_base_id)
@@ -496,21 +497,19 @@ def execute_scheduled_update(
     # execution record but make that queued attempt terminal instead of starting a
     # run after the user explicitly removed future updates.
     if not subscription.is_active:
-        manager.update_execution_status(
+        subscriptions.finish(
             db,
             execution_id=execution_id,
             status=BackgroundExecutionStatus.COMPLETED_SILENT,
             result_summary="Skipped because scheduled update was deleted",
-            skip_notifications=True,
         )
         return
     if not bool((subscription.json or {}).get("_internal", {}).get("enabled", False)):
-        manager.update_execution_status(
+        subscriptions.finish(
             db,
             execution_id=execution_id,
             status=BackgroundExecutionStatus.COMPLETED_SILENT,
             result_summary="Skipped because scheduled update was disabled",
-            skip_notifications=True,
         )
         return
     if (
@@ -518,12 +517,11 @@ def execute_scheduled_update(
         or not knowledge_base.is_active
         or not _references_code_wiki(subscription, knowledge_base)
     ):
-        manager.update_execution_status(
+        subscriptions.finish(
             db,
             execution_id=execution_id,
             status=BackgroundExecutionStatus.FAILED,
             error_message="Code Wiki no longer exists or its reference no longer matches",
-            skip_notifications=True,
         )
         return
     runner_id = (
@@ -534,12 +532,11 @@ def execute_scheduled_update(
     try:
         run_state = current_run_state(db, knowledge_base)
         if run_state.status == "running" and not run_state.is_stale:
-            manager.update_execution_status(
+            subscriptions.finish(
                 db,
                 execution_id=execution_id,
                 status=BackgroundExecutionStatus.COMPLETED_SILENT,
                 result_summary="Skipped because another generation is running",
-                skip_notifications=True,
             )
             return
         runner = validate_runner(db, knowledge_base, int(runner_id))
@@ -556,30 +553,27 @@ def execute_scheduled_update(
             ),
         )
     except GenerationInFlight:
-        manager.update_execution_status(
+        subscriptions.finish(
             db,
             execution_id=execution_id,
             status=BackgroundExecutionStatus.COMPLETED_SILENT,
             result_summary="Skipped because another generation is running",
-            skip_notifications=True,
         )
         return
     except Exception as exc:
-        manager.update_execution_status(
+        subscriptions.finish(
             db,
             execution_id=execution_id,
             status=BackgroundExecutionStatus.FAILED,
             error_message=str(exc),
-            skip_notifications=True,
         )
         return
     if not result.started:
-        manager.update_execution_status(
+        subscriptions.finish(
             db,
             execution_id=execution_id,
             status=BackgroundExecutionStatus.COMPLETED_SILENT,
             result_summary=result.reason,
-            skip_notifications=True,
         )
         return
     execution = db.get(BackgroundExecution, execution_id)

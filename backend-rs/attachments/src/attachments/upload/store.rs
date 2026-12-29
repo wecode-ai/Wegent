@@ -151,33 +151,16 @@ where
 {
     mysql
         .with_transaction(async |transaction| {
-            transaction
-                .fetch_optional(REFRESH_CONTEXT_QUERY, (context_id,))
-                .await
+            {
+                transaction
+                    .fetch_optional(REFRESH_CONTEXT_QUERY, (context_id,))
+                    .await
+            }
         })
         .await
 }
 
-/// `context_service.get_context(db, context_id)` for the trusted internal
-/// overwrite (`overwrite_attachment_internal`).
-pub const OVERWRITE_CONTEXT_QUERY: &str = "SELECT subtask_contexts.id AS subtask_contexts_id, \
-     subtask_contexts.subtask_id AS subtask_contexts_subtask_id, \
-     subtask_contexts.user_id AS subtask_contexts_user_id, \
-     subtask_contexts.context_type AS subtask_contexts_context_type, \
-     subtask_contexts.name AS subtask_contexts_name, \
-     subtask_contexts.status AS subtask_contexts_status, \
-     subtask_contexts.error_message AS subtask_contexts_error_message, \
-     subtask_contexts.binary_data AS subtask_contexts_binary_data, \
-     subtask_contexts.image_base64 AS subtask_contexts_image_base64, \
-     subtask_contexts.extracted_text AS subtask_contexts_extracted_text, \
-     subtask_contexts.text_length AS subtask_contexts_text_length, \
-     subtask_contexts.type_data AS subtask_contexts_type_data, \
-     subtask_contexts.created_at AS subtask_contexts_created_at, \
-     subtask_contexts.updated_at AS subtask_contexts_updated_at \n\
-     FROM subtask_contexts \nWHERE subtask_contexts.id = ? \n LIMIT 1";
-
-/// `context_service.get_context(db, context_id, user_id)` — the same
-/// projection with the owner filter (`overwrite_attachment`).
+/// Load an attachment by both context and owner before overwriting.
 pub const OVERWRITE_CONTEXT_OWNED_QUERY: &str = "SELECT subtask_contexts.id AS subtask_contexts_id, \
      subtask_contexts.subtask_id AS subtask_contexts_subtask_id, \
      subtask_contexts.user_id AS subtask_contexts_user_id, \
@@ -292,4 +275,19 @@ pub fn merge_extra_type_data(
 /// (`json.dumps`, `ensure_ascii=True`, `", "`/`": "`) stores it.
 pub fn type_data_json(type_data: &serde_json::Map<String, Value>) -> String {
     crate::json_compat::python_json_value(&Value::Object(type_data.clone()))
+}
+
+pub(super) async fn set_image_metadata<M: Mysql>(
+    mysql: &M,
+    id: i64,
+    user: i64,
+    metadata: Value,
+) -> MysqlResult<()> {
+    mysql.with_transaction(async |tx| {
+        tx.execute(
+            "UPDATE subtask_contexts SET type_data=JSON_SET(COALESCE(type_data,JSON_OBJECT()),'$.image_metadata',CAST(? AS JSON)), updated_at=now() WHERE id=? AND user_id=?",
+            (crate::json_compat::python_json_value(&metadata),id,user),
+        ).await?;
+        Ok(())
+    }).await
 }

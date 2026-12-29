@@ -11,13 +11,9 @@
 //! optional `q`/`source`/`tag` parameters, and render each visible entry with
 //! its latest release, owner name, and presigned icon/screenshot URLs.
 //!
-//! The response's `iconUrl` and `screenshotUrls` are request-time MinIO SigV4
-//! presignatures (`object_storage_presign_service.generate_download_url`), so
-//! their `X-Amz-Date`/`X-Amz-Credential`/`X-Amz-Signature` segments are
-//! intentional source nondeterminism rather than a target defect. Everything
-//! else in the body is stable for the recorded dependency responses.
+//! Each signed URL consumes its own UTC signing instant before response sorting.
 
-mod db;
+pub(crate) mod db;
 mod handler;
-mod models;
-mod service;
+pub(crate) mod models;
+pub(crate) mod service;

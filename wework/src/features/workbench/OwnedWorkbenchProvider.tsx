@@ -1,5 +1,7 @@
+import { ProjectBridge } from './ProjectControl'
+import { useProgramAccount } from '@/features/todo/programAccount'
+import { recoverPrograms } from '@/features/todo/programRecovery'
 import { useHarnessAppLaunchInput } from '@/features/harness-apps/useHarnessAppLaunchInput'
-import { workbenchWorkspaceFileApi } from './workbenchWorkspaceFileApi'
 import { NotificationTaskRegistryContext } from '@/features/notifications/NotificationTaskSourceContext'
 import { WorkbenchContextProviders } from './WorkbenchContextProviders'
 import {
@@ -39,6 +41,8 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { runtimeContextUsageMetrics } from '@/lib/runtime-context-usage'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
+import { getActiveWorkbenchDeviceId, resolveRemoteModelDeviceId } from '@/lib/workbench-device'
+import { workspaceTargetDeviceId } from '@/lib/workspace-target'
 import { WORKBENCH_NEW_CHAT_REQUEST_EVENT } from '@/lib/workbenchComposerFocus'
 import { normalizeAiModelId } from '@/telemetry/modelCatalog'
 import type { LocalDeviceApp, PluginPathComponent, RuntimeTaskAddress, User } from '@/types/api'
@@ -146,6 +150,7 @@ export function OwnedWorkbenchProvider({
   syncCoreDshModels = false,
   taskRouteActive = false,
   syncRemoteProjects = true,
+  temporaryProjectSession = false,
   syncRuntimeTaskLifecycle = true,
   workbenchIdentity,
   ownershipKey,
@@ -170,6 +175,7 @@ export function OwnedWorkbenchProvider({
   const tabsSession = useContext(WorkspaceTabsSessionContext)
   const notificationRegistry = useContext(NotificationTaskRegistryContext)
   const {
+    storageScope,
     draftStore,
     goalDraftActiveByScope,
     setGoalDraftActiveForScope,
@@ -204,6 +210,15 @@ export function OwnedWorkbenchProvider({
     projectPluginNamesRef,
   } = stateSource.resources
   const { lifecycleStore, setProjectExecutionMode, setProjectWorktreeBranchState } = stateSource
+  const programAccount = useProgramAccount()
+  const notifyReady = useCallback(
+    (ready: boolean) => {
+      onStartupReadyChange?.(ready)
+      if (ready && programAccount)
+        recoverPrograms(cloudConnection, workbenchIdentity, resolvedServices, programAccount)
+    },
+    [cloudConnection, onStartupReadyChange, programAccount, resolvedServices, workbenchIdentity]
+  )
   const observation = session.observe({
     services: resolvedServices,
     cloudConnected: cloudConnection.isConnected,
@@ -219,11 +234,12 @@ export function OwnedWorkbenchProvider({
     t,
     executorClient,
     isWorkspaceTabActive,
+    temporaryProjectSession,
     syncRuntimeTaskLifecycle,
     syncRemoteProjects,
     consumePluginTrials,
     composerAppsSourceActive,
-    onStartupReadyChange,
+    onStartupReadyChange: notifyReady,
     marketplaceCacheKey: pluginMarketplaceCacheKey(
       cloudConnection.apiBaseUrl,
       cloudConnection.token
@@ -355,6 +371,7 @@ export function OwnedWorkbenchProvider({
   const setComposerErrorForScope = useSetComposerErrorForScope({ setComposerErrorByScope })
   const setComposerError = useSetComposerError({ setComposerErrorForScope, projectChatScopeKey })
   const dismissTrialGuideForScope = useDismissTrialGuideForScope({
+    storageScope,
     trialPluginName,
     projectChatScopeKey,
     setTrialTemplatesByScope,
@@ -362,6 +379,7 @@ export function OwnedWorkbenchProvider({
     setTrialPluginAppByScope,
   })
   const applyQueuedPluginTrial = useApplyQueuedPluginTrial({
+    storageScope,
     setDraftInputForScope,
     setTrialPluginNameByScope,
     setTrialTemplatesByScope,
@@ -456,10 +474,33 @@ export function OwnedWorkbenchProvider({
   const requestTaskComposerCatalogs = useRequestTaskComposerCatalogs({
     setTaskComposerCatalogsRequested,
   })
+  const rawModelDeviceId = useMemo(() => {
+    if (state.currentRuntimeTask?.deviceId) return state.currentRuntimeTask.deviceId
+    if (state.currentProject) {
+      if (selectedProjectPreferenceWorkspace?.available) {
+        return workspaceTargetDeviceId(selectedProjectPreferenceWorkspace)
+      }
+      return getActiveWorkbenchDeviceId({
+        currentProject: state.currentProject,
+        standaloneDeviceId: state.standaloneDeviceId,
+      })
+    }
+    return state.standaloneDeviceId
+  }, [
+    selectedProjectPreferenceWorkspace,
+    state.currentProject,
+    state.currentRuntimeTask?.deviceId,
+    state.standaloneDeviceId,
+  ])
+  const activeModelDeviceId = useMemo(
+    () => resolveRemoteModelDeviceId(state.devices, rawModelDeviceId),
+    [state.devices, rawModelDeviceId]
+  )
   const modelSelection = useWorkbenchModels({
     api: resolvedServices.modelApi,
     locked: false,
     enabled: taskComposerCatalogsEnabled,
+    deviceId: activeModelDeviceId,
     scopeKey: modelSelectionScopeKey,
     persistSelection: !state.currentRuntimeTask && !projectModelSelection,
     selectionConfig: modelSelectionConfig,
@@ -508,6 +549,8 @@ export function OwnedWorkbenchProvider({
     setRuntimeTaskSelectedModelAndOptions,
     setRuntimeTaskSelectedModelOption,
   } = useRuntimeTaskModelSelection({
+    devices: state.devices,
+    readCatalog: resolvedServices.standInApi?.catalog,
     userId: currentUser.id,
     resolveTask: resolveRuntimeTaskSummary,
     modelStore: modelSelection,
@@ -673,6 +716,8 @@ export function OwnedWorkbenchProvider({
 
   const openStandaloneWorkspace = useOpenStandaloneWorkspace({
     getSnapshot: stateSource.getSnapshot,
+    draftStore,
+    attachmentModel: attachmentSelection.model,
     workspaceTabId,
     projectSelectionStartedRef,
     state,
@@ -832,10 +877,7 @@ export function OwnedWorkbenchProvider({
   // The shared inventory owns membership, enablement, metadata and authorization.
   // Project scope is a view projection and never mutates that shared snapshot.
 
-  const workspaceFileApi = useMemo(
-    () => workbenchWorkspaceFileApi(executorClient),
-    [executorClient]
-  )
+  const workspaceFileApi = executorClient.files
   const paneState = useWorkbenchPaneState(state)
   const supportsModelProviderSwitch = Boolean(
     state.currentRuntimeTask &&
@@ -848,6 +890,11 @@ export function OwnedWorkbenchProvider({
     personalHomeTaskDraftStore,
     setGoalDraftActiveForScope,
     models: conversationModels,
+    activeModelDeviceId,
+    modelProviderInstances: modelSelection.providerInstances,
+    modelDeviceCatalogLoading: modelSelection.deviceCatalogLoading,
+    modelDeviceCatalogError: modelSelection.deviceCatalogError,
+    refreshModels,
     skills: skillSelection.skills,
     selectedModel: modelSelection.selectedModel,
     activeModel,
@@ -1031,6 +1078,7 @@ export function OwnedWorkbenchProvider({
       lifecycleStore={lifecycleStore}
       refreshDevicesAfterRestart={session.operations.refreshDevicesAfterRestart}
     >
+      {syncRuntimeTaskLifecycle && <ProjectBridge />}
       {children}
     </WorkbenchContextProviders>
   )

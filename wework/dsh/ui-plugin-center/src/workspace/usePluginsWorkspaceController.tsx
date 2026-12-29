@@ -1,3 +1,6 @@
+import { pluginIndex } from '@/features/device-management/pluginDeviceStatus'
+import { usePluginDeviceView } from '@/features/device-management/usePluginDeviceView'
+import { toInstalledPluginItem } from '@/components/plugins/installedPluginPresentation'
 import { useDialogRequests } from '@/components/common/useDialogRequests'
 import { createPluginDetailNavigation } from './pluginWorkspaceNavigation'
 import { useInstalledPluginDetail } from '../hooks/useInstalledPluginDetail'
@@ -175,11 +178,20 @@ export function usePluginsWorkspaceController({
   )
   const hasMarketplace = selectedMarketplace !== null
 
+  const deviceView = usePluginDeviceView()
+  const remoteListings = useMemo(
+    () => (deviceView.remote ? pluginIndex(pluginMarketplaceState.items, p => p) : undefined),
+    [deviceView.remote, pluginMarketplaceState.items]
+  )
+  const displayPlugins = useMemo(
+    () => (deviceView.remote ? deviceView.installed.map(toInstalledPluginItem) : installedPlugins),
+    [deviceView.remote, deviceView.installed, installedPlugins]
+  )
   const filters = usePluginWorkspaceFilters({
     items: pluginMarketplaceState.items,
-    installedPlugins,
+    installedPlugins: displayPlugins,
     marketplaces,
-    hasMarketplace,
+    hasMarketplace: hasMarketplace || deviceView.remote,
     t,
   })
   const {
@@ -568,7 +580,7 @@ export function usePluginsWorkspaceController({
       detailPlugin?.raw.spec.source.marketplace,
       detailPlugin?.raw.spec.source.pluginKey,
     ],
-    detail: detailPlugin,
+    detail: deviceView.remote ? null : detailPlugin,
     usableOnThisDevice: Boolean(
       healthPlugin && pluginDetailReadyToTry(healthPlugin, healthMarketplace)
     ),
@@ -651,6 +663,7 @@ export function usePluginsWorkspaceController({
     installMarketplacePlugin,
     executeMarketplaceInstall,
   } = usePluginWorkspaceInstallation({
+    remote: deviceView.remote,
     syncPersonalPluginInBackground,
     requestConfirmation,
     selectedMarketplacePlugin,
@@ -674,7 +687,7 @@ export function usePluginsWorkspaceController({
   })
   const requiredConnections = useMemo(
     () =>
-      selectedMarketplacePlugin
+      !deviceView.remote && selectedMarketplacePlugin
         ? createAsyncResource(selectedMarketplaceDetailKey, () =>
             connectionNamesRequiredForInstall(
               withMarketplaceDetailComponents(
@@ -685,6 +698,7 @@ export function usePluginsWorkspaceController({
           )
         : null,
     [
+      deviceView.remote,
       connectionNamesRequiredForInstall,
       selectedMarketplacePlugin,
       selectedMarketplacePluginDetail,
@@ -808,11 +822,14 @@ export function usePluginsWorkspaceController({
   }
 
   const openInstalledPluginDetail = (plugin: InstalledPluginItem) => {
-    const marketplaceItem = findMarketplaceItemForInstalled(plugin, pluginMarketplaceState.items)
+    const marketplaceItem = remoteListings
+      ? remoteListings(plugin.raw)
+      : findMarketplaceItemForInstalled(plugin, pluginMarketplaceState.items)
     if (marketplaceItem) {
       openMarketplacePluginDetail(marketplaceItem)
       return
     }
+    if (deviceView.remote) return deviceView.open('plugins')
     setSelectedMarketplacePluginId(null)
     setSelectedPluginId(plugin.id)
   }
@@ -868,6 +885,8 @@ export function usePluginsWorkspaceController({
     [normalizedQuery, setBrowsingCategoryKey, setSearchResultWindow]
   )
   return {
+    deviceView,
+    remoteListings,
     requestDialogs,
     selectedPlugin,
     findOwnedMarketplacePlugin,
@@ -985,7 +1004,16 @@ export function usePluginsWorkspaceController({
     searchPluginShareGroups,
     pluginPublishTarget,
     pluginPublishError,
-    pluginPublishAccess,
+    pluginPublishAccess:
+      pluginPublishAccess &&
+      pluginPublishOwnedListing &&
+      Number(pluginPublishOwnedListing.id) === pluginPublishAccess.pluginId
+        ? {
+            ...pluginPublishAccess,
+            sharedVersion:
+              pluginPublishOwnedListing.sharedVersion ?? pluginPublishOwnedListing.version,
+          }
+        : pluginPublishAccess,
     pluginPublishPublication,
     setPluginPublishTarget,
     setPluginPublishAccess,

@@ -1,0 +1,1 @@
+ghcr.io/wecode-ai/wegent-be-legacy:2026122201@sha256:48a2a89f70e697a7da02e7135907b9dd80f9651d366a9fe08344958fb2ff63e4

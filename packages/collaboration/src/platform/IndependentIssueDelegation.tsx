@@ -396,7 +396,9 @@ export function IndependentIssueDelegation({
           appearance="plain"
           data-testid="independent-issue-title"
           aria-label={t('independentIssues.title')}
-          placeholder={example ? messages.examplePrompt(example) : t('independentIssues.title')}
+          placeholder={
+            example ? messages.examplePrompt(example) : t('issue_creation.title_placeholder')
+          }
           required
           disabled={busy}
           maxLength={255}

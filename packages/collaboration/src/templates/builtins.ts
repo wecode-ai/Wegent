@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import definitions from '../../../../shared/data/collaboration-templates.json'
-import englishDefinitions from './builtins.en.json'
+import englishDefinitions from '../../../../shared/data/collaboration-templates.en.json'
 import type { CollaborationLocale } from '../i18n'
 import { validateTemplate } from './document'
 import type { TemplateRecord } from './types'

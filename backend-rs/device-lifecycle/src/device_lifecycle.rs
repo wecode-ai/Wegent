@@ -197,6 +197,7 @@ async fn register_session(
     // a local reconnect can reuse its cache.
     match device::match_cloud_device(
         state.mysql,
+        state.redis,
         user_id,
         &payload,
         runtime_transfer_host.as_deref(),
@@ -252,6 +253,7 @@ async fn register_session(
         {
             match device::upsert_device(
                 state.mysql,
+                state.redis,
                 user_id,
                 &payload,
                 runtime_transfer_host.as_deref(),
@@ -315,6 +317,7 @@ async fn register_session(
         snapshot.client_ip.as_deref(),
         &payload,
         &device::RuntimeTransfer {
+            personal_key_id: snapshot.device.personal_key_id,
             host: runtime_transfer_host.as_deref(),
             port: runtime_transfer_port,
             instance_id: payload.runtime_instance_id.as_deref(),

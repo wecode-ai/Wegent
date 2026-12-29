@@ -33,6 +33,43 @@ pub use teams::{
 pub const DINGTALK_PROVIDER: &str = "@wegent/dsh-connection-dingtalk/dingtalk";
 pub const EMAIL_PROVIDER: &str = "@wegent/dsh-connection-runtime/email";
 pub const ISSUE_COMMENTS_PROVIDER: &str = "wework/issue-comments";
+pub const CONNECTOR_MARKET_PROVIDER: &str = "connector-marketplace";
+
+type ProviderChannelResolver = fn(&str) -> Option<String>;
+
+fn channel_resolver() -> &'static std::sync::RwLock<Option<ProviderChannelResolver>> {
+    static RESOLVER: std::sync::OnceLock<std::sync::RwLock<Option<ProviderChannelResolver>>> =
+        std::sync::OnceLock::new();
+    RESOLVER.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+pub fn register_provider_channel_resolver(resolver: ProviderChannelResolver) {
+    if let Ok(mut guard) = channel_resolver().write() {
+        *guard = Some(resolver);
+    }
+}
+
+pub fn provider_channel(provider: &str) -> Option<String> {
+    if let Ok(guard) = channel_resolver().read() {
+        if let Some(resolver) = *guard {
+            if let Some(channel) = resolver(provider) {
+                return Some(channel);
+            }
+        }
+    }
+    if provider == EMAIL_PROVIDER {
+        Some("email".to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn is_email_source(source: &Value) -> bool {
+    let provider = source_provider(source);
+    provider == EMAIL_PROVIDER
+        || source["channel"].as_str() == Some("email")
+        || provider_channel(provider).as_deref() == Some("email")
+}
 
 fn implicit_primary() -> Value {
     json!({"enabled":true,"prompt":"","preferences":""})
@@ -247,9 +284,17 @@ pub(super) fn read_personal(
     user: i64,
     device: &str,
 ) -> Result<Value, TaskRuntimeError> {
-    let (mut settings, _) = read_personal_state(connection, user, device)?;
+    configured_snapshot(connection, user, device).map(|(settings, _)| settings)
+}
+
+fn configured_snapshot(
+    connection: &Connection,
+    user: i64,
+    device: &str,
+) -> Result<(Value, bool), TaskRuntimeError> {
+    let (mut settings, original) = read_personal_state(connection, user, device)?;
     execution_team::bind(&mut settings, user)?;
-    Ok(settings)
+    Ok((settings, original.is_some()))
 }
 
 pub(super) fn personal_snapshot(
@@ -339,8 +384,8 @@ pub(super) fn write_personal(
     let mut value = value.clone();
     execution_team::bind(&mut value, user)?;
     connection.execute(
-        "INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'personal_stand_in',?2,?3,?3) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,updated_at=excluded.updated_at",
-        params![personal_key(user),value.to_string(),now()],
+        "INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at,version) VALUES (?1,'personal_stand_in',?2,?3,?3,?4) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,updated_at=excluded.updated_at,version=excluded.version",
+        params![personal_key(user),value.to_string(),now(),value["version"].as_i64().unwrap_or_default()],
     )?;
     execution_team::persist(connection, &value)?;
     connection.execute("DELETE FROM loop_items WHERE resource_type='stand_in_settings' AND json_extract(metadata,'$.userId')=?1", params![user])?;
@@ -685,6 +730,24 @@ fn valid_collaboration(source: &Value) -> bool {
         })
 }
 
+pub fn initiative_revision(role: &Value) -> Option<String> {
+    use wegent_protocol::initiative::{InitiativeMode, InitiativePolicy};
+    let policy = InitiativePolicy::parse(&role["initiative"]).ok()?;
+    if role["enabled"] != true
+        || policy.mode == InitiativeMode::Reactive
+        || role["prompt"].as_str()?.trim().is_empty()
+    {
+        return None;
+    }
+    Some(LocalTaskStore::coordination_event_version(&json!([
+        role["id"],
+        role["initiative"],
+        role["prompt"],
+        role["executionDeviceId"],
+        role["enabledAfter"]
+    ])))
+}
+
 pub fn stand_in_identities(settings: &Value) -> Vec<Value> {
     let mut identities = settings["roles"].as_array().cloned().unwrap_or_default();
     if settings["primary"].is_object() {
@@ -965,8 +1028,19 @@ impl LocalTaskStore {
         user: i64,
         device: &str,
     ) -> Result<Value, TaskRuntimeError> {
+        self.configured_personal_stand_in_snapshot(user, device)
+            .map(|(settings, _)| settings)
+    }
+
+    /// Only a persisted account record can supply a role grant. A view derived
+    /// from legacy project settings can supply context but cannot grant access.
+    pub fn configured_personal_stand_in_snapshot(
+        &self,
+        user: i64,
+        device: &str,
+    ) -> Result<(Value, bool), TaskRuntimeError> {
         let connection = self.connection()?;
-        read_personal(&connection, user, device)
+        configured_snapshot(&connection, user, device)
     }
 
     /// Reconcile execution-owned identity and permission migrations only when needed.
@@ -1420,26 +1494,28 @@ fn persist_personal_settings(
 
 pub(super) fn stamp_stand_in_connections(identity: &mut Value, previous: &Value) {
     let preserve = identity["enabled"] == previous["enabled"];
+    let mut grants = HashMap::new();
+    if preserve {
+        for old in previous["connections"].as_array().into_iter().flatten() {
+            grants.entry(connections::source_key(old)).or_insert(old);
+        }
+    }
     for source in identity
         .get_mut("connections")
         .and_then(Value::as_array_mut)
         .into_iter()
         .flatten()
     {
-        let before = previous["connections"].as_array().and_then(|rows| {
-            rows.iter().find(|row| {
-                row["id"] == source["id"]
-                    && source_provider(row) == source_provider(source)
-                    && row["kind"] == source["kind"]
-                    && row["profile"] == source["profile"]
-                    && row["generation"] == source["generation"]
+        source["enabledAfter"] = grants
+            .get(&connections::source_key(source))
+            .filter(|row| {
+                row["generation"] == source["generation"]
                     && row["subscriptionId"] == source["subscriptionId"]
                     && row["transport"] == source["transport"]
+                    && (source_provider(source) != CONNECTOR_MARKET_PROVIDER
+                        || row.get("arguments") == source.get("arguments"))
                     && row.get("collectionKey") == source.get("collectionKey")
             })
-        });
-        source["enabledAfter"] = before
-            .filter(|_| preserve)
             .and_then(|source| source.get("enabledAfter"))
             .cloned()
             .unwrap_or_else(|| json!(now()));

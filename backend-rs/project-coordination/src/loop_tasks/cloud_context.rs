@@ -85,7 +85,6 @@ async fn cloud_context(
         number: project_number,
         visibility: &visibility,
         provider_is_local: project_task_provider(&project) == "local",
-        created_by_user_id: project.created_by_user_id,
         default_issue_security: project_default_issue_security(&project),
     };
     let loop_item = match item_row {
@@ -309,7 +308,7 @@ mod tests {
             project_key: None,
             name: None,
             description: None,
-            created_by_user_id: 0,
+            created_by_user_id: None,
             status: "active".to_string(),
             version: 1,
             created_at: None,
@@ -334,7 +333,7 @@ mod tests {
             project_key: None,
             name: None,
             description: None,
-            created_by_user_id: 0,
+            created_by_user_id: None,
             status: "active".to_string(),
             version: 1,
             created_at: None,

@@ -47,7 +47,6 @@ export function IssueTimelineActions({ rootId, reply, copy, children }: IssueTim
           variant="unstyled"
           type="button"
           data-testid={`cloud-task-activity-copy-markdown-${rootId}`}
-          title={copyLabel}
           aria-label={copyLabel}
           aria-live="polite"
           onClick={() => {

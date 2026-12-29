@@ -6,20 +6,18 @@
 //! (`app/services/execution/request_builder.py:695-735`): the persisted
 //! executor sessions and legacy session bindings an execution request carries.
 //!
-//! The deployment's sharded subtask store adds an owner guard before the
-//! listing: the
-//! recorded request reads `tasks.id` and then the task's ASSISTANT subtasks in
-//! message order. Both reads run on the builder's service, like every other
-//! read `build_request` performs.
+//! Subscription recovery selects one row per session. Base-table reads check
+//! ownership inside the ranked query. Routed shards check ownership first.
 use brz_mysql::{Json, Mysql, MysqlResult, MysqlRow};
 use serde_json::{Map, Value};
 
 use wegent_backend_persistence::task_routing::ByTaskId;
 use wegent_task_store::task_store::subtask_column_index;
 use wegent_task_store::task_store_statements::{
-    assistant_subtasks_by_task_statement, owner_matches_task_id_statement,
+    SUBTASKS_TABLE, assistant_subtasks_by_task_statement, distinct_subtask_owners_statement,
+    owner_matches_task_id_labeled_statement, owner_matches_task_id_statement,
 };
-use wegent_task_store::task_store_subscription_reads::recent_executor_sessions_statement;
+use wegent_task_store::task_store_subscription_reads::recent_executor_sessions_text;
 use wegent_task_store::task_store_tables::TableTemplates;
 
 /// One `_build_session_context` call's inputs.
@@ -43,6 +41,8 @@ pub(crate) struct SessionContextInput<'a> {
     pub allow_new_session_fallback: bool,
     /// Subscription recovery has its own cap, independent of chat history.
     pub is_subscription: bool,
+    /// New-format task IDs use the sharded store's separate owner check.
+    pub subscription_owner_probe: bool,
     /// The deployment's physical table templates (`{{tasks}}` when the
     /// deployment shards them); the statements render against these, exactly
     /// like the completion path's `Tables`.
@@ -155,57 +155,31 @@ async fn persisted_sessions<M: Mysql>(
     // The deployment's routing renders `{{tasks}}` / `{{subtasks}}` to the
     // task's shard, exactly like the completion path's `Tables`.
     let routed = mysql.route(ByTaskId(task_id as u64));
-    let guard: Option<MysqlRow> = routed
-        .fetch_optional(
-            &owner_matches_task_id_statement(input.table_templates.tasks),
-            (task_id, input.user_id),
-        )
-        .await?;
-    if guard.is_none() {
-        return Ok(Vec::new());
-    }
-    if input.is_subscription
+    let subscription = input.is_subscription
         || input
             .task_json
             .pointer("/metadata/labels/type")
             .and_then(Value::as_str)
-            == Some("subscription")
-    {
-        let bot_ids: Vec<_> = input
-            .bot_configs
-            .iter()
-            .filter_map(|config| config["id"].as_i64())
-            .collect();
-        let mut args = vec![wegent_backend_persistence::sql_support::StatementArg::Int(
-            task_id,
-        )];
-        args.extend(
-            bot_ids.iter().map(|id| {
-                wegent_backend_persistence::sql_support::StatementArg::Str(id.to_string())
-            }),
-        );
-        let rows: Vec<MysqlRow> = routed
-            .fetch_all(
-                recent_executor_sessions_statement(input.table_templates.subtasks, bot_ids.len()),
-                args,
-            )
-            .await?;
-        let sessions = rows
-            .iter()
-            .filter_map(|row| {
-                let session = row.get::<Json<Value>>("executor_session").ok().flatten()?;
-                normalize_executor_session(Some(&session.0))
-            })
-            .collect::<Vec<_>>();
-        return Ok(merge_inherited_sessions(&[sessions.as_slice()]));
+            == Some("subscription");
+    if subscription {
+        return subscription_sessions(&routed, input).await;
     }
-    let rows: Vec<MysqlRow> = routed
-        .fetch_all(
-            &assistant_subtasks_by_task_statement(input.table_templates.subtasks),
-            (task_id,),
-        )
-        .await?;
-    let rows = wegent_task_store::task_store_listing::order_assistant_subtasks(rows)?;
+    let guard_query = { owner_matches_task_id_statement(input.table_templates.tasks) };
+    let guard: Option<MysqlRow> = {
+        routed
+            .fetch_optional(&guard_query, (task_id, input.user_id))
+            .await?
+    };
+    if guard.is_none() {
+        return Ok(Vec::new());
+    }
+    let table = input.table_templates.subtasks;
+    let rows: Vec<MysqlRow> = {
+        let rows = routed
+            .fetch_all(assistant_subtasks_by_task_statement(table), (task_id,))
+            .await?;
+        wegent_task_store::task_store_listing::order_assistant_subtasks(rows)?
+    };
     // `_extract_persisted_sessions`: newest first (`reversed`), one
     // `result.executor_session` per subtask.
     let mut sessions = Vec::new();
@@ -221,6 +195,58 @@ async fn persisted_sessions<M: Mysql>(
         }
     }
     Ok(merge_inherited_sessions(&[sessions.as_slice()]))
+}
+
+/// The base store delegates to SQLAlchemy's owner-filtered listing. New
+/// task IDs use the routed subtask table after the store's owner probe.
+async fn subscription_sessions<M: Mysql>(
+    routed: &M,
+    input: &SessionContextInput<'_>,
+) -> MysqlResult<Vec<Value>> {
+    let (table, owner_filter) = if input.subscription_owner_probe {
+        if !subscription_owner_matches(routed, input).await? {
+            return Ok(Vec::new());
+        }
+        (input.table_templates.subtasks, None)
+    } else {
+        (SUBTASKS_TABLE, Some(input.user_id))
+    };
+    let bot_ids = input
+        .bot_configs
+        .iter()
+        .filter_map(|bot| bot.get("id"))
+        .filter(|id| is_truthy(id))
+        .map(wegent_python_compat::json_compat::python_str);
+    let sql = recent_executor_sessions_text(table, input.task_id, owner_filter, bot_ids);
+    let rows: Vec<MysqlRow> = routed.fetch_all(sql, ()).await?;
+    let mut sessions = Vec::with_capacity(rows.len());
+    for row in rows {
+        let session = row.get::<Json<Value>>("anon_1_session")?;
+        if let Some(normalized) = normalize_executor_session(session.as_ref().map(|s| &s.0)) {
+            sessions.push(normalized);
+        }
+    }
+    Ok(merge_inherited_sessions(&[&sessions]))
+}
+
+/// A missing task row can still be authorized by a single matching subtask
+/// owner, mirroring ShardedSubtaskStore._owner_matches_task_id.
+async fn subscription_owner_matches<M: Mysql>(
+    routed: &M,
+    input: &SessionContextInput<'_>,
+) -> MysqlResult<bool> {
+    use wegent_backend_persistence::sql_support::{StatementArg, render_source_text};
+    let statement = owner_matches_task_id_labeled_statement(input.table_templates.tasks);
+    let task = StatementArg::Int(input.task_id);
+    let sql = render_source_text(&statement, &[task, StatementArg::Int(input.user_id)])?;
+    let guard: Option<MysqlRow> = routed.fetch_optional(sql, ()).await?;
+    if guard.is_some() {
+        return Ok(true);
+    }
+    let statement = distinct_subtask_owners_statement(input.table_templates.subtasks);
+    let sql = render_source_text(&statement, &[StatementArg::Int(input.task_id)])?;
+    let owners: Vec<MysqlRow> = routed.fetch_all(sql, ()).await?;
+    Ok(owners.len() == 1 && owners[0].get::<i64>("user_id")? == Some(input.user_id))
 }
 
 /// One projected `subtasks` column decoded as JSON.
@@ -400,6 +426,7 @@ mod tests {
             new_session,
             allow_new_session_fallback,
             is_subscription: false,
+            subscription_owner_probe: true,
             table_templates: TableTemplates {
                 tasks: "tasks_0711",
                 subtasks: "subtasks_0711",
@@ -419,12 +446,12 @@ mod tests {
             "agent": "ClaudeCode", "bot_id": 23, "session_id": "old-session"
         });
         let fixture = MysqlRows::start_results(move |sql| {
-            if sql.contains("AS executor_session") {
+            if sql.contains("AS anon_1_session") {
                 assert!(sql.ends_with("LIMIT 50"), "{sql}");
-                let row = vec![("executor_session", Cell::Text(session.to_string()))];
+                let row = vec![("anon_1_session", Cell::Text(session.to_string()))];
                 return (row.clone(), vec![row.clone(), row]);
             }
-            assert!(sql.contains("user_id = ?"), "{sql}");
+            assert!(sql.contains("tasks_0711.user_id = 7"), "{sql}");
             let guard = vec![("id", Cell::I64(801406538674539))];
             (guard.clone(), vec![guard])
         })
@@ -452,11 +479,57 @@ mod tests {
         assert_eq!(queries.len(), 8);
         for sql in queries
             .iter()
-            .filter(|sql| sql.contains("AS executor_session"))
+            .filter(|sql| sql.contains("AS anon_1_session"))
         {
             assert!(sql.contains("FROM subtasks_0711"));
             assert!(!sql.contains("subtasks_0711.result AS"));
         }
+    }
+
+    #[tokio::test]
+    async fn legacy_subscription_checks_the_caller_in_one_base_query() {
+        use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Cell};
+        let fixture = MysqlRows::start_results(|sql| {
+            assert!(sql.contains("FROM subtasks "));
+            assert!(sql.contains("WHERE tasks.user_id = 8)"));
+            assert!(sql.contains("IN ('23'))"));
+            (vec![("anon_1_session", Cell::Text(String::new()))], vec![])
+        })
+        .await;
+        let bots = [coding_bot(0), coding_bot(23)];
+        let task_json = Value::Null;
+        let mut query = input(&bots, &task_json, 7, 8, true, false, false);
+        query.is_subscription = true;
+        query.subscription_owner_probe = false;
+        query.task_id = 51;
+        assert_eq!(
+            build(&fixture.mysql, &query).await.unwrap(),
+            (vec![], vec![])
+        );
+        assert_eq!(fixture.queries().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn sharded_subscription_rejects_ambiguous_subtask_owners_before_reading_sessions() {
+        use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Cell};
+        let fixture = MysqlRows::start_results(|sql| {
+            if sql.contains("FROM tasks_0711") {
+                return (vec![("id", Cell::I64(0))], vec![]);
+            }
+            assert!(sql.contains("SELECT DISTINCT user_id"));
+            let row = |id| vec![("user_id", Cell::I64(id))];
+            (row(0), vec![row(7), row(8)])
+        })
+        .await;
+        let bots = [coding_bot(23)];
+        let task_json = Value::Null;
+        let mut query = input(&bots, &task_json, 7, 7, false, false, false);
+        query.is_subscription = true;
+        assert_eq!(
+            build(&fixture.mysql, &query).await.unwrap(),
+            (vec![], vec![])
+        );
+        assert_eq!(fixture.queries().len(), 2);
     }
 
     fn persisted(agent: &str, bot_id: i64, field: &str, session_id: &str) -> Value {

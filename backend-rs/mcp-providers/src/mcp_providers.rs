@@ -31,6 +31,10 @@ use serde_json::Value;
 use crate::ProviderState;
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
+mod catalog;
+mod connection_test;
+mod public_sync;
+pub use catalog::ProviderListing;
 
 /// `MCPServer`: one provider catalog server, serialized with the API field
 /// names (`installState`, `installedMcpId` keep the source's camelCase).
@@ -78,6 +82,10 @@ pub struct ProviderConfig {
 pub trait McpProviderPlugin: Send + Sync {
     /// The provider configuration registered under its key.
     fn config(&self) -> &ProviderConfig;
+    /// Public metadata for a discoverable plugin.
+    fn listing(&self) -> Option<ProviderListing> {
+        None
+    }
     /// Fetch the provider's servers for `user_name`, using `token` when the
     /// configuration requires one.
     async fn fetch_servers(&self, token: &str, user_name: &str) -> Result<Vec<McpServer>, String>;
@@ -108,6 +116,7 @@ impl McpProviderRegistry {
     }
 
     /// `MCPProviderRegistry.get(key)`'s configuration.
+    #[cfg(test)]
     fn config(&self, key: &str) -> Option<ProviderConfig> {
         self.plugins
             .read()
@@ -249,22 +258,33 @@ fn merge_install_state(
 /// `sync_servers`: resolve the provider, gate the token, fetch, and merge the
 /// install state. Every failure maps to the source's message/details pair.
 async fn sync_servers(
+    http: brz_http::RequestHttp<'_>,
     state: &ProviderState,
     provider_key: &str,
     preferences: &Value,
     user: &SessionUser,
 ) -> ServerListResponse {
-    let Some(config) = state.mcp_providers.config(provider_key) else {
+    let plugin = state.mcp_providers.plugin(provider_key);
+    let public = public_sync::Provider::named(provider_key);
+    let Some(config) = plugin.as_ref().map(|p| p.config().clone()).or_else(|| {
+        public.map(|_| ProviderConfig {
+            key: provider_key.into(),
+            token_field: provider_key.into(),
+            requires_token: true,
+        })
+    }) else {
         return failure(format!("Unknown provider: {provider_key}"), None);
     };
     let token = match resolve_token(&config, preferences) {
         Ok(token) => token,
         Err((message, details)) => return failure(message, details),
     };
-    let Some(plugin) = state.mcp_providers.plugin(provider_key) else {
-        return failure(format!("Unknown provider: {provider_key}"), None);
+    let result = match (plugin, public) {
+        (Some(p), _) => p.fetch_servers(&token, &user.user_name).await,
+        (_, Some(p)) => p.fetch(http, &token).await,
+        _ => return failure(format!("Unknown provider: {provider_key}"), None),
     };
-    let servers = match plugin.fetch_servers(&token, &user.user_name).await {
+    let servers = match result {
         Ok(servers) => servers,
         Err(error) => {
             return failure(
@@ -328,14 +348,10 @@ fn mapped_error_message(error: &str) -> Box<str> {
     .into()
 }
 
-/// The `error_details` for the registry's stable error codes; every other
-/// provider error keeps its raw identifier.
+/// The source's `error_details`: every non-empty provider error, including the
+/// registry's stable codes and a provider-specific `error:`/`http_error:` text.
 fn mapped_error_details(error: &str) -> Option<String> {
-    matches!(
-        error,
-        "unauthorized" | "server_error" | "proxy_error" | "timeout" | "connect_error"
-    )
-    .then(|| error.to_owned())
+    (!error.is_empty()).then(|| error.to_owned())
 }
 
 /// One failed sync response.
@@ -362,12 +378,13 @@ fn parse_user_preferences(preferences: &str) -> Value {
 /// the body answers `application/json` even for a failed sync.
 #[brz_http_server::post("/api/mcp-providers/:provider_key/servers")]
 async fn get_provider_servers(
+    #[inject(http)] http: brz_http::RequestHttp<'_>,
     #[inject(state)] state: &ProviderState,
     provider_key: &str,
     #[auth] user: SessionUser,
 ) -> Result<ServerListResponse, FastApiError> {
     let preferences = parse_user_preferences(&user.preferences);
-    Ok(sync_servers(state, provider_key, &preferences, &user).await)
+    Ok(sync_servers(http, state, provider_key, &preferences, &user).await)
 }
 
 /// The registry error the endpoint never renders directly; the 404 detail is
@@ -656,7 +673,10 @@ mod tests {
             &*message,
             "Failed to sync servers: error: EXAMPLE_MCP_SYSTEM_TOKEN not configured"
         );
-        assert!(mapped_error_details("error: boom").is_none());
+        assert_eq!(
+            mapped_error_details("error: boom").as_deref(),
+            Some("error: boom")
+        );
     }
 
     #[test]

@@ -26,12 +26,16 @@ install_runtime() {
 executor_pid=""
 if [[ ! -x "$executor_destination" ]]; then
   (
+    features=""
+    if [[ "${WEWORK_DESKTOP_E2E:-false}" == true ]]; then
+      features=antigravity-desktop-e2e
+    fi
     CARGO_TARGET_DIR="$executor_target_dir" cargo build \
       --release \
       --locked \
       --target aarch64-apple-darwin \
       --manifest-path executor/Cargo.toml \
-      --bin wegent-executor
+      --bin wegent-executor --features "$features"
     install_runtime \
       "$executor_target_dir/aarch64-apple-darwin/release/wegent-executor" \
       "$executor_destination"

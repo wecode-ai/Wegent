@@ -165,6 +165,13 @@ const ERROR_METADATA: Record<
 
 export const CHAT_ERROR_TYPES = Object.freeze(Object.keys(ERROR_METADATA) as ChatErrorType[]);
 
+const CREDENTIAL_ERROR =
+  /\b(?:could not validate credentials|missing (?:authentication (?:credentials?|information|token)|bearer or basic authentication in header))\b|缺少认证信息/i
+
+export function isCredentialError(message: string): boolean {
+  return CREDENTIAL_ERROR.test(message)
+}
+
 const CLASSIFICATION_RULES: Array<[ChatErrorType, Array<string | RegExp>]> = [
   [
     "team_tool_permissions_conflict",
@@ -255,7 +262,7 @@ const CLASSIFICATION_RULES: Array<[ChatErrorType, Array<string | RegExp>]> = [
       "authentication_expired",
       "authentication expired",
       "credentials expired",
-      "could not validate credentials",
+      CREDENTIAL_ERROR,
       "not logged in",
     ],
   ],
@@ -405,11 +412,16 @@ export function parseChatError(
   const explicitType =
     metadataType ?? backendTypeValue ?? normalizeSpecificBackendType(structuredCode);
   if (explicitType) {
-    if (
-      (explicitType === "model_unavailable" || explicitType === "provider_error") &&
-      classifyByMessage(error) === "invalid_message_history"
-    ) {
-      return buildParsedChatError("invalid_message_history", error);
+    const modelFailure = explicitType === 'model_unavailable' || explicitType === 'provider_error'
+    const unauthorized = (modelFailure || explicitType === 'forbidden') && /\b401\b/.test(error)
+    if (modelFailure || unauthorized) {
+      const cause = classifyByMessage(error)
+      if (
+        (modelFailure && cause === 'invalid_message_history') ||
+        (unauthorized && cause === 'authentication_expired')
+      ) {
+        return buildParsedChatError(cause, error)
+      }
     }
     const retryPolicy =
       metadataType !== undefined ? errorInfo?.retry_policy : undefined;

@@ -335,6 +335,7 @@ export function createDesktopScenario({
           createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
         )
       }
+      if (await remoteControlAuth.handleMobileModel(body, response, reply)) return true
       if (
         await reverseRecovery.handleModel(
           body,

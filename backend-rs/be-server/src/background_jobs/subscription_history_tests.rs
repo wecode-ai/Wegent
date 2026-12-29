@@ -2,7 +2,7 @@
 use super::history;
 use crate::{
     request_sql::{RequestSql, RouteKey, StatementArgs},
-    responses::create::session::load_existing_subtasks,
+    responses::create::session::{load_existing_subtasks, load_memory_history},
     sql_test_support::KindQueryCapture,
     task_store::DefaultTaskStore,
     task_store_statements::StatementArg,
@@ -55,9 +55,13 @@ fn assert_window(sql: &RecordedSql, limit: i64, before: Option<i64>) {
     assert_eq!(sql.calls.len(), 1, "{:?}", sql.calls);
     let (route, statement, args) = &sql.calls[0];
     assert_eq!(*route, RouteKey::Task(123));
+    // Both bounded reads must sort only the materialized candidate keys.
     assert!(statement.starts_with(
         "SELECT /*+ NO_MERGE(history_candidates) */ id, message_id, created_at FROM ("
     ));
+    assert!(
+        statement.contains("SELECT id, message_id, created_at FROM subtasks WHERE task_id = ?")
+    );
     assert!(statement.contains("SELECT id FROM tasks WHERE id = ? AND user_id = ?"));
     assert!(statement.ends_with("ORDER BY message_id DESC, created_at DESC, id DESC LIMIT ?"));
     assert_eq!(statement.contains("AND message_id < ?"), before.is_some());
@@ -92,6 +96,38 @@ async fn subscription_preparation_bounds_the_production_read() {
             assert!(!statement.contains("status"));
             assert!(!statement.contains("result"));
         }
+    }
+}
+
+#[tokio::test]
+async fn disabled_subscription_history_still_loads_the_independent_memory_window() {
+    let store = DefaultTaskStore::new(KindQueryCapture::default());
+    let mut sql = RecordedSql::default();
+    assert!(
+        load_memory_history(&store, &mut sql, 123, 7, None, 3)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for count in [0, 1] {
+        assert!(
+            load_memory_history(&store, &mut sql, 123, 7, Some(0), count)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert!(sql.calls.is_empty());
+    for window in [0, 10] {
+        let mut sql = RecordedSql::default();
+        let rows = load_memory_history(&store, &mut sql, 123, 7, Some(window), 3)
+            .await
+            .unwrap();
+        assert!(rows.unwrap().is_empty());
+        assert_window(&sql, 2, None);
+        assert!(sql.calls[0].1.contains("status IN ('COMPLETED')"));
+        assert!(sql.calls[0].1.contains("`role` IN ('USER', 'ASSISTANT')"));
     }
 }
 

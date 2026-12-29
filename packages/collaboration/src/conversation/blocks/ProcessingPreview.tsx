@@ -1,3 +1,4 @@
+import type { OpenSubagent } from './subagentPresentation'
 import { ChevronDown, FileText, Pencil, Search, SquareTerminal, Wrench } from 'lucide-react'
 import type { ReactElement, ReactNode, TransitionEvent } from 'react'
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -12,11 +13,12 @@ import type { FileEditDurationsByBlock } from './ToolFileChanges'
 import { type ToolActivityLabels } from './processingDisplayTypes'
 import { getProcessingDetailStateKey } from './processingExpansionState'
 import { isContextCompactionToolBlock, type ProcessingDisplayRow } from './toolBlockActivity'
-import type { ProcessingBlock, SubagentBlock } from './types'
+import type { ProcessingBlock } from './types'
 import {
   useProcessingSummaryDuration,
   type ProcessingSummaryTiming,
 } from './useProcessingSummaryDuration'
+import { Tooltip } from '../../controls/Tooltip'
 
 export const ProcessingSummaryHeader = memo(function ProcessingSummaryHeader({
   canToggle,
@@ -127,15 +129,15 @@ function ToolActivityStats({
       data-testid="processing-tool-stats"
     >
       {items.map(({ key, count, label, icon: Icon }) => (
-        <span
-          key={key}
-          className="inline-flex shrink-0 items-center gap-1"
-          title={`${label} ${count}`}
-          aria-label={`${label} ${count}`}
-        >
-          <Icon className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
-          <span className="font-mono">{count}</span>
-        </span>
+        <Tooltip key={key} label={`${label} ${count}`} onlyWhenTruncated="not-full">
+          <span
+            className="inline-flex shrink-0 items-center gap-1"
+            aria-label={`${label} ${count}`}
+          >
+            <Icon className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
+            <span className="font-mono">{count}</span>
+          </span>
+        </Tooltip>
       ))}
     </div>
   )
@@ -160,7 +162,7 @@ export function LiveProcessingPreview({
   fileEditDurations: FileEditDurationsByBlock
   detailStateScopeKey?: string
   onExpandedDetailChange?: (expanded: boolean) => void
-  onOpenSubagent?: (block: SubagentBlock) => void
+  onOpenSubagent?: OpenSubagent
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [expandedRowIds, setExpandedRowIds] = useState<Set<string>>(() => new Set())
@@ -251,7 +253,7 @@ export function LiveProcessingPreview({
     <div className="ml-2 min-w-0 border-l border-border pl-3" data-testid="processing-live-preview">
       <div
         ref={scrollRef}
-        className="scrollbar-soft flex min-w-0 flex-col"
+        className="scrollbar-soft min-w-0"
         data-testid="processing-live-preview-scroll"
         style={{
           maxHeight: hasExpandedDetail ? 'none' : '7rem',
@@ -287,7 +289,7 @@ const LiveProcessingPreviewRow = memo(function LiveProcessingPreviewRow({
   onOpenWorkspaceFile?: (path: string) => void
   onExpandedChange: (rowId: string, expanded: boolean) => void
   stateKey?: string
-  onOpenSubagent?: (block: SubagentBlock) => void
+  onOpenSubagent?: OpenSubagent
 }) {
   const handleExpandedChange = useCallback(
     (expanded: boolean) => onExpandedChange(block.id, expanded),

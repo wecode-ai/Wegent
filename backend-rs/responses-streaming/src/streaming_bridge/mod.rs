@@ -44,13 +44,17 @@ use wegent_http_compat::FastApiError;
 
 use wegent_protocol::dispatch::{self, ExecutionRequest};
 
+use super::response_object::ResponseObject;
 use super::sse_protocol::{CANCEL_POLL_INTERVAL, RESPONSES_PATH, STREAM_TIMEOUT, SseFrames};
 use super::sse_sync::{image_request_body, parse_image_event, persist_image_blocks};
 use super::streaming::framing_events;
-use super::transport::{drain_terminal_stream, stream_request, stream_transport_error};
+use super::transport::{drain_terminal_stream, stream_request, stream_transport_failure};
 
 pub use failure::{SUBTASK_NOT_DISPATCHABLE, is_subtask_not_dispatchable};
-pub use host::{BridgeHost, CallbackDispatch, CallbackSession, CommittedResult, TerminalUpdate};
+pub use host::{
+    BridgeHost, CallbackDispatch, CallbackSession, CommittedResult, DeviceAdmissionFailure,
+    TerminalUpdate,
+};
 
 pub type BodyStream =
     std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<Bytes, io::Error>> + Send>>;
@@ -65,10 +69,8 @@ impl LocalEmit for PersistenceOnly {
 
 /// The inputs the streaming branch keeps from the resolved create flow.
 pub struct BridgeInput<'a> {
-    pub model_string: &'a str,
-    pub previous_response_id: Option<String>,
+    pub response: ResponseObject,
     pub request_id: &'a str,
-    pub created_at: i64,
     pub target_url: Option<&'a str>,
 }
 
@@ -77,9 +79,9 @@ pub fn stream(
     host: Box<dyn BridgeHost>,
     redis: Option<RedisService>,
     request: &ExecutionRequest,
-    input: &BridgeInput<'_>,
+    input: BridgeInput<'_>,
 ) -> Result<BodyStream, FastApiError> {
-    Bridge::new(host, redis, request, input, Mode::ChatShell).map(body_stream)
+    Bridge::chat_shell(host, redis, request, input).map(body_stream)
 }
 
 /// Build the streaming SSE body for one HTTP+Callback executor request
@@ -88,10 +90,10 @@ pub fn stream(
 pub fn stream_callback(
     host: Box<dyn BridgeHost>,
     redis: Option<RedisService>,
-    request: &ExecutionRequest,
-    input: &BridgeInput<'_>,
+    request: ExecutionRequest,
+    input: BridgeInput<'_>,
     device_route: Option<&str>,
-) -> Result<BodyStream, FastApiError> {
+) -> BodyStream {
     let target = match device_route {
         Some(route) => CallbackDispatchTarget::Device {
             route: route.to_owned(),
@@ -100,11 +102,13 @@ pub fn stream_callback(
             url: input.target_url.map(str::to_owned),
         },
     };
-    Bridge::new(host, redis, request, input, Mode::Callback { target }).map(body_stream)
+    let mut bridge = Bridge::new(host, redis, &request, input, Mode::Callback { target });
+    bridge.callback_dispatch = Some(Box::new(request));
+    body_stream(bridge)
 }
 
 fn body_stream(bridge: Bridge) -> BodyStream {
-    if bridge.image_stream {
+    if bridge.image_stream() {
         return image_body_stream(bridge);
     }
     Box::pin(stream::unfold(bridge, |mut bridge| async move {
@@ -140,7 +144,12 @@ use tools::{ToolState, tool_result_chunk, tool_start_chunk, tool_update};
 /// Which upstream feeds the bridge.
 enum Mode {
     /// `SSE` target: the chat-shell HTTP stream.
-    ChatShell,
+    ChatShell {
+        http: HttpClient,
+        url: String,
+        body: Value,
+        image: bool,
+    },
     /// `HTTP_CALLBACK` target: the callback Pub/Sub channel, plus the
     /// fire-and-forget executor dispatch issued after subscribing.
     Callback { target: CallbackDispatchTarget },
@@ -157,14 +166,11 @@ pub enum CallbackDispatchTarget {
 /// The streaming bridge's lazy body state.
 struct Bridge {
     host: Box<dyn BridgeHost>,
-    http: HttpClient,
-    url: String,
-    body: Value,
-    image_stream: bool,
     request_id: String,
     task_id: i64,
     subtask_id: i64,
     message_id: Option<i64>,
+    user_id: i64,
     redis: Option<RedisService>,
     emitter: Option<StatusUpdatingEmitter<RedisService, PersistenceOnly>>,
     cancel_key: String,
@@ -175,7 +181,7 @@ struct Bridge {
     subscription: Option<Box<dyn CallbackEventSource>>,
     /// `Mode::Callback`: the executor-manager dispatch issued after the
     /// subscription exists (`openapi_responses.py:1365-1370`).
-    callback_dispatch: Option<(CallbackDispatchTarget, ExecutionRequest)>,
+    callback_dispatch: Option<Box<ExecutionRequest>>,
     callback_dispatch_settled: bool,
     frames: SseFrames,
     poll: tokio::time::Interval,
@@ -195,80 +201,78 @@ struct Bridge {
 }
 
 impl Bridge {
+    fn chat_shell(
+        host: Box<dyn BridgeHost>,
+        redis: Option<RedisService>,
+        request: &ExecutionRequest,
+        input: BridgeInput<'_>,
+    ) -> Result<Self, FastApiError> {
+        let url = input.target_url.ok_or_else(|| {
+            FastApiError::detail(
+                brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
+                "LLM request failed: Chat Shell SSE dispatch requires a target URL",
+            )
+        })?;
+        let image = super::package_runtime::is_image_target(url);
+        let http = HttpClient::builder()
+            .read_timeout(STREAM_TIMEOUT)
+            .build()
+            .map_err(|_| FastApiError::internal())?;
+        let (url, body) = if image {
+            (url.to_owned(), image_request_body(request))
+        } else {
+            (
+                format!("{}{RESPONSES_PATH}", url.trim_end_matches('/')),
+                serde_json::to_value(dispatch::assemble(request, true, false))
+                    .unwrap_or(Value::Null),
+            )
+        };
+        Ok(Self::new(
+            host,
+            redis,
+            request,
+            input,
+            Mode::ChatShell {
+                http,
+                url,
+                body,
+                image,
+            },
+        ))
+    }
+
     fn new(
         host: Box<dyn BridgeHost>,
         redis: Option<RedisService>,
         request: &ExecutionRequest,
-        input: &BridgeInput<'_>,
+        input: BridgeInput<'_>,
         mode: Mode,
-    ) -> Result<Self, FastApiError> {
-        let mut queue = VecDeque::new();
-        for event in framing_events(
-            request.task_id,
-            input.created_at,
-            input.model_string,
-            input.previous_response_id.clone(),
-        ) {
-            queue.push_back(event);
-        }
-        let chat_shell_url = match mode {
-            Mode::ChatShell => Some(input.target_url.ok_or_else(|| {
-                FastApiError::detail(
-                    brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-                    "LLM request failed: Chat Shell SSE dispatch requires a target URL",
-                )
-            })?),
-            Mode::Callback { .. } => None,
-        };
-        let image_stream = chat_shell_url.is_some_and(super::package_runtime::is_image_target);
+    ) -> Self {
+        let queue = framing_events(&input.response).into();
         let mut poll = tokio::time::interval(CANCEL_POLL_INTERVAL);
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let emitter = redis
             .clone()
             .map(|redis| StatusUpdatingEmitter::new(redis, request.task_id, request.subtask_id));
-        let callback_dispatch = match &mode {
-            Mode::Callback { target } => Some((target.clone(), request.clone())),
-            Mode::ChatShell => None,
-        };
-        Ok(Self {
+        Self {
             host,
-            http: HttpClient::builder()
-                .read_timeout(STREAM_TIMEOUT)
-                .build()
-                .map_err(|_| FastApiError::internal())?,
-            url: match chat_shell_url {
-                Some(url) if image_stream => url.to_owned(),
-                Some(url) => format!("{}{RESPONSES_PATH}", url.trim_end_matches('/')),
-                None => String::new(),
-            },
-            body: if image_stream {
-                image_request_body(request)
-            } else {
-                serde_json::to_value(dispatch::assemble(request, true, false))
-                    .unwrap_or(Value::Null)
-            },
-            image_stream,
             request_id: input.request_id.to_string(),
             task_id: request.task_id,
             subtask_id: request.subtask_id,
             message_id: request.message_id,
+            user_id: request.user_id,
             redis,
             emitter,
             cancel_key: wegent_execution_runtime::stream_state::cancel_key(request.subtask_id),
             mode,
             response: None,
             subscription: None,
-            callback_dispatch,
+            callback_dispatch: None,
             callback_dispatch_settled: false,
             frames: SseFrames::default(),
             poll,
             queue,
-            state: ResponseState::new(
-                format!("resp_{}", request.task_id),
-                input.model_string.to_string(),
-                input.created_at,
-                input.previous_response_id.clone(),
-            ),
+            state: ResponseState::new(input.response),
             tool_states: HashMap::new(),
             device_text: DeviceTextOffsets::default(),
             registered: false,
@@ -276,7 +280,7 @@ impl Bridge {
             terminal: false,
             finished: false,
             failed_terminal: false,
-        })
+        }
     }
 
     async fn next(&mut self) -> Option<Bytes> {
@@ -292,7 +296,7 @@ impl Bridge {
                 continue;
             }
             let opened = match &self.mode {
-                Mode::ChatShell => self.response.is_some(),
+                Mode::ChatShell { .. } => self.response.is_some(),
                 Mode::Callback { .. } => self.subscription.is_some(),
             };
             if !opened {
@@ -313,15 +317,9 @@ impl Bridge {
             // after the first buffered piece. The cancel-poll tick has its own
             // phase, so it cannot drive the flush without changing the batch
             // boundaries persisted to Redis.
-            let flush_at = self
-                .emitter
-                .as_ref()
-                .and_then(StatusUpdatingEmitter::flush_deadline);
             let flush = async {
-                match flush_at {
-                    Some(at) => {
-                        tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
-                    }
+                match self.emitter.as_mut() {
+                    Some(emitter) => emitter.wait_for_flush().await,
                     None => std::future::pending::<()>().await,
                 }
             };
@@ -369,10 +367,20 @@ impl Bridge {
                     .await;
                 }
                 Step::Chunk(Err(error)) => {
-                    self.fail(BridgeFailure::from_message(stream_transport_error(
-                        &error,
-                        STREAM_TIMEOUT,
-                    )))
+                    let failure = stream_transport_failure(&error, STREAM_TIMEOUT);
+                    tracing::warn!(
+                        task_id = %self.task_id,
+                        subtask_id = %self.subtask_id,
+                        timeout = error.is_timeout(),
+                        body = error.is_body(),
+                        decode = error.is_decode(),
+                        message = %failure.message,
+                        "Chat Shell SSE stream transport failed"
+                    );
+                    self.fail(BridgeFailure::classified(
+                        failure.message,
+                        failure.error_code,
+                    ))
                     .await;
                 }
                 Step::Message(Ok(Some(message))) => {
@@ -390,8 +398,8 @@ impl Bridge {
     async fn open(&mut self) -> Result<(), BridgeFailure> {
         match &self.mode {
             // Image execution uses the cancel flag already owned by the turn.
-            Mode::ChatShell if self.image_stream => {}
-            Mode::ChatShell => {
+            Mode::ChatShell { image: true, .. } => {}
+            Mode::ChatShell { .. } => {
                 // `raw_chat_stream` registers the stream before creating the
                 // dispatch task, and `_dispatch_chat_shell_sse` registers it
                 // again for its own reader; both preserve a committing cancel.
@@ -416,37 +424,36 @@ impl Bridge {
             }
         }
         self.registered = true;
-        match &self.mode {
-            Mode::ChatShell => self.open_chat_shell().await,
-            Mode::Callback { .. } => self.open_callback().await,
-        }
+        self.open_source().await
     }
 
-    /// `SSE` target: open the chat-shell stream, which triggers the dispatch.
-    async fn open_chat_shell(&mut self) -> Result<(), BridgeFailure> {
-        let request = stream_request(&self.http, &self.url, &self.body, &self.request_id)
-            .map_err(|_| BridgeFailure::network("Connection error.".to_string()))?;
-        let response = self
-            .http
-            .execute(request)
-            .await
-            .map_err(|_| BridgeFailure::network("Connection error.".to_string()))?;
-        if !response.status().is_success() {
-            return Err(BridgeFailure::status(response.status().as_u16()));
-        }
-        self.response = Some(response);
-        Ok(())
-    }
+    async fn open_source(&mut self) -> Result<(), BridgeFailure> {
+        let target = match &mut self.mode {
+            Mode::ChatShell {
+                http, url, body, ..
+            } => {
+                let request = stream_request(http, url, &body.take(), &self.request_id)
+                    .map_err(|_| BridgeFailure::network("Connection error.".to_string()))?;
+                let response = http
+                    .execute(request)
+                    .await
+                    .map_err(|_| BridgeFailure::network("Connection error.".to_string()))?;
+                if !response.status().is_success() {
+                    return Err(BridgeFailure::status(response.status().as_u16()));
+                }
+                self.response = Some(response);
+                return Ok(());
+            }
+            Mode::Callback { target } => target,
+        };
 
-    /// `HTTP_CALLBACK` target (`openapi_responses.py:1352-1370`): subscribe to
-    /// the callback channel, then fire-and-forget the executor dispatch.
-    async fn open_callback(&mut self) -> Result<(), BridgeFailure> {
+        // Subscribe before submitting the sole owner of the execution payload.
         let session = self
             .host
             .callback_session()
             .map_err(BridgeFailure::generic)?;
         let channel = callback_channel(self.subtask_id);
-        let dispatch = self.callback_dispatch.as_mut();
+        let dispatch = self.callback_dispatch.take();
         let settled = &mut self.callback_dispatch_settled;
         let request_id = &self.request_id;
         callback::subscribe_before_dispatch(
@@ -454,9 +461,7 @@ impl Bridge {
             &channel,
             &mut self.subscription,
             || async {
-                let Some((target, request)) = dispatch else {
-                    return Ok(());
-                };
+                let request = dispatch.ok_or_else(FastApiError::internal)?;
                 let result = session.dispatcher.submit(target, request, request_id).await;
                 if result.is_ok() {
                     *settled = true;
@@ -470,7 +475,7 @@ impl Bridge {
     async fn consume(&mut self, chunk: &[u8]) {
         let events = self.frames.push(chunk);
         for event in events {
-            if self.image_stream {
+            if self.image_stream() {
                 match parse_image_event(&event, self.task_id, self.subtask_id, &Value::Null) {
                     Ok(parsed) => {
                         if let Some(redis) = &self.redis {
@@ -539,7 +544,7 @@ impl Bridge {
         mut parsed: ExecutionEvent,
         redis: Option<&R>,
     ) -> bool {
-        if parsed.event_type == "error" && !self.callback_mode() && !self.image_stream {
+        if parsed.event_type == "error" && !self.callback_mode() && !self.image_stream() {
             self.fail_with_order(
                 BridgeFailure {
                     message: parsed.error.unwrap_or_else(|| "Unknown error".to_string()),
@@ -651,7 +656,7 @@ impl Bridge {
             if let Some(mut emitter) = self.emitter.take() {
                 emitter.close().await;
             }
-            if self.image_stream {
+            if self.image_stream() {
                 if let Some(mut response) = self.response.take() {
                     drain_terminal_stream(&mut response).await;
                 }
@@ -684,7 +689,7 @@ impl Bridge {
             self.dispatch_exit_unregister().await;
         }
         if status == "FAILED" {
-            if self.image_stream {
+            if self.image_stream() {
                 self.state
                     .result_blocks(&mut self.queue, event.result.as_ref());
             }
@@ -729,7 +734,7 @@ impl Bridge {
         if let Some(mut emitter) = self.emitter.take() {
             emitter.close().await;
         }
-        if self.image_stream {
+        if self.image_stream() {
             drop(self.response.take());
             self.dispatch_exit_unregister().await;
         }
@@ -798,10 +803,15 @@ impl Bridge {
         if self.callback_mode() {
             if self.device_callback_mode()
                 && !self.callback_dispatch_settled
-                && let Some((_, request)) = self.callback_dispatch.as_ref()
                 && self
                     .host
-                    .settle_device_admission_failure(request, &message)
+                    .settle_device_admission_failure(DeviceAdmissionFailure {
+                        task_id: self.task_id,
+                        subtask_id: self.subtask_id,
+                        user_id: self.user_id,
+                        message_id: self.message_id,
+                        error: &message,
+                    })
                     .await
             {
                 // Admission may fail after another producer has already settled the turn.
@@ -821,10 +831,10 @@ impl Bridge {
             self.finished = true;
             return;
         }
-        if self.image_stream {
+        if self.image_stream() {
             drop(self.response.take());
         }
-        if self.image_stream || order == FailureOrder::DispatchExitFirst {
+        if self.image_stream() || order == FailureOrder::DispatchExitFirst {
             self.dispatch_exit_unregister().await;
         }
         if let Some(mut emitter) = self.emitter.take() {
@@ -852,7 +862,7 @@ impl Bridge {
             }
         }
         // `raw_chat_stream`'s per-event cancellation read for the failed event.
-        if !self.image_stream {
+        if !self.image_stream() {
             let _ = self.cancelled().await;
         }
         self.dispatch_exit_unregister().await;
@@ -893,6 +903,10 @@ impl Bridge {
         matches!(self.mode, Mode::Callback { .. })
     }
 
+    fn image_stream(&self) -> bool {
+        matches!(self.mode, Mode::ChatShell { image: true, .. })
+    }
+
     fn device_callback_mode(&self) -> bool {
         matches!(
             self.mode,
@@ -917,7 +931,7 @@ impl Bridge {
         }
         self.inner_unregistered = true;
         unregister_stream(self.redis.as_ref(), self.subtask_id).await;
-        if self.image_stream {
+        if self.image_stream() {
             // Avoid any further cancel-key operations after the terminal row
             // makes this image subtask available for retries.
             self.registered = false;

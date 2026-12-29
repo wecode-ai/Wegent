@@ -19,18 +19,8 @@ pub(super) struct Hook {
 
 impl Hook {
     pub fn validate(&self, allowed_origins: &str) -> Result<Url, &'static str> {
-        let url = Url::parse(&self.url).map_err(|_| "Invalid Hook URL")?;
-        if !safe_scheme(&url)
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.fragment().is_some()
-            || !allowed_origins
-                .split(',')
-                .map(str::trim)
-                .any(|origin| origin == url.origin().ascii_serialization())
-        {
-            return Err("Hook URL must use an approved origin");
-        }
+        let url = approved_url(&self.url, allowed_origins)
+            .ok_or("Hook URL must use an approved origin")?;
         if !matches!(self.method.as_str(), "POST" | "PUT" | "PATCH")
             || self.template.len() > 16_384
             || self.headers.len() > 16
@@ -113,6 +103,19 @@ fn escape_xml(value: &str, output: &mut String) {
             _ => output.push(character),
         }
     }
+}
+
+pub(super) fn approved_url(raw: &str, origins: &str) -> Option<Url> {
+    let url = Url::parse(raw).ok()?;
+    (safe_scheme(&url)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+        && origins
+            .split(',')
+            .map(str::trim)
+            .any(|o| o == url.origin().ascii_serialization()))
+    .then_some(url)
 }
 
 pub(super) fn safe_scheme(url: &Url) -> bool {

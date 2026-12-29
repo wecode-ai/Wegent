@@ -245,9 +245,11 @@ fn cloud_model_options_match_the_recorded_spec() {
     let options = wework_model_config_options(&spec, "anthropic-messages").expect("options");
     assert_eq!(options.get("native_tool_search"), Some(&json!(false)));
     assert_eq!(options.get("native_namespace_tools"), Some(&json!(false)));
+    assert_eq!(catalog_model_id_from_spec(&spec), None);
+    let known = json!({"modelConfig":{"env":{"model_id":"gpt-6.1-sol"}}});
     assert_eq!(
-        catalog_model_id_from_spec(&spec).as_deref(),
-        Some("wework-gpt-5.6-sol")
+        catalog_model_id_from_spec(&known).as_deref(),
+        Some("wework-gpt-6.1-sol")
     );
 }
 

@@ -112,6 +112,7 @@ enum RuntimeMessageSource {
         source_name: Option<String>,
     },
     ConnectionWork,
+    WeworkControl,
     StandInActivity {
         #[serde(
             rename = "taskId",
@@ -416,7 +417,8 @@ mod tests {
                 {"id":"m","role":"user","runtimeGuidance":true,"suppressedUserMessage":false,
                     "source":{"source":"connection_event","source_name":"name","extra":"ignored"}},
                 {"id":"w","role":"assistant","source":{"source":"connection_work"}},
-                {"id":"a","role":"tool","source":{"source":"stand_in_activity","taskId":"task"}}
+                {"id":"a","role":"tool","source":{"source":"stand_in_activity","taskId":"task"}},
+                {"id":"h","role":"user","source":{"source":"wework_control","personalRuntimeControl":true}}
             ]
         });
         let response = RuntimeTranscriptResponse::from_value(&value).unwrap();
@@ -440,6 +442,7 @@ mod tests {
         assert_eq!(messages[0]["suppressedUserMessage"], false);
         assert!(messages[1].get("suppressedUserMessage").is_none());
         assert_eq!(messages[2]["source"]["taskId"], "task");
+        assert_eq!(messages[3]["source"], json!({"source":"wework_control"}));
     }
 
     #[test]

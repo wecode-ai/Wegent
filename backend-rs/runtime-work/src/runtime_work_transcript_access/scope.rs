@@ -129,6 +129,74 @@ pub(super) async fn require_project_scope<M: Mysql>(
     Ok(project_id)
 }
 
+/// Mirrors authorize_execution_origin: Issue visibility does not confer
+/// permission to execute. Re-read project membership after checking visibility.
+pub async fn require_project_execution<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+    project_id: &str,
+    issue: Option<&str>,
+) -> Result<(), FastApiError> {
+    let id = if let Some(issue_id) = issue.filter(|v| !v.is_empty()) {
+        require_project_scope(
+            mysql,
+            user_id,
+            &ProjectScope {
+                project_id,
+                issue_id,
+            },
+            "Project task not found",
+        )
+        .await?
+    } else {
+        require_project_chat_scope(mysql, user_id, project_id, None, "Viewer")
+            .await
+            .map_err(|(code, message)| {
+                FastApiError::detail(
+                    brz_http_server::StatusCode::from_u16(code as u16)
+                        .unwrap_or(brz_http_server::StatusCode::INTERNAL_SERVER_ERROR),
+                    message,
+                )
+            })?;
+        project_id
+            .parse::<i64>()
+            .map_err(|_| FastApiError::unhandled())?
+    };
+    let actor = i32::try_from(user_id).map_err(|_| FastApiError::unhandled())?;
+    let access = project_access_details(mysql, id, actor, AccessSession::Request)
+        .await
+        .map_err(mysql_failure)?;
+    execution_permission(access.map(|row| row.priority))
+}
+
+fn execution_permission(priority: Option<i64>) -> Result<(), FastApiError> {
+    if priority
+        .and_then(role_for_priority)
+        .is_some_and(|role| has_permission(role, "Developer"))
+    {
+        Ok(())
+    } else {
+        Err(FastApiError::forbidden(
+            "Insufficient permission to execute in this project",
+        ))
+    }
+}
+
+#[test]
+fn issue_visibility_cannot_replace_the_live_project_execution_grant() {
+    for priority in [0, 1, 2] {
+        assert!(execution_permission(Some(priority)).is_ok());
+    }
+    for priority in [Some(3), Some(4), Some(5), None] {
+        let denied = execution_permission(priority).unwrap_err();
+        assert_eq!(denied.status(), brz_http_server::StatusCode::FORBIDDEN);
+        assert_eq!(
+            denied.body_json(),
+            serde_json::json!({"detail":"Insufficient permission to execute in this project"})
+        );
+    }
+}
+
 /// `ProjectChatService._require_scope` with an explicit required role: the
 /// snapshot reconcile re-checks `Developer` for every candidate activity.
 /// Failures carry the source's status code and detail text.

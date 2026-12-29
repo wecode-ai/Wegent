@@ -176,7 +176,7 @@ fn queue_statement(project_id: i64, filters: &QueueFilters) -> String {
 /// full entity projection (`EXECUTION_COLUMNS`); only the response fields and
 /// the runtime intent are decoded.
 #[derive(Debug, FromMysqlRow)]
-pub(super) struct ExecutionRow {
+pub struct ExecutionRow {
     #[mysql(rename = "loop_item_executions_id")]
     id: i64,
     #[mysql(rename = "loop_item_executions_loop_item_id")]
@@ -292,6 +292,10 @@ impl From<ExecutionRow> for crate::project_execution::Execution {
 }
 
 impl ExecutionRow {
+    pub fn lease_expires_at(&self) -> Option<NaiveDateTime> {
+        self.lease_expires_at
+    }
+
     pub(super) fn get_statement(id: i64) -> String {
         annotation::execution_get_statement(id)
     }
@@ -460,7 +464,8 @@ impl ExecutionView {
         let waiting_runtime_reason =
             (status == "waiting_runtime").then(|| row.execution_note.clone().unwrap_or_default());
         Self {
-            runner_routing: routed.then(|| selection.clone()),
+            runner_routing: routed
+                .then(|| super::runner_annotation::routing_view(selection.clone())),
             id: row.id,
             workspace_id: workspace_id
                 .filter(|value| *value != 0)
@@ -540,6 +545,60 @@ impl ExecutionView {
         self.task_status = status;
         self.task_priority = priority;
     }
+}
+
+/// Render one write-back with the same private-agent and Issue visibility as the queue.
+pub async fn execution_response(
+    mysql: &impl Mysql,
+    project: i64,
+    id: i64,
+    user: i32,
+) -> Result<Value, FastApiError> {
+    let row: ExecutionRow = mysql
+        .fetch_optional(ExecutionRow::get_statement(id), ())
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| FastApiError::not_found("Execution not found"))?;
+    if row.cloud_project_id.as_deref() != Some(project.to_string().as_str()) {
+        return Err(FastApiError::not_found("Execution not found"));
+    }
+    let access = BoardSnapshotRepository::new(mysql)
+        .require_cloud_project_role(project, user)
+        .await
+        .map_err(internal)?;
+    if access.is_none() && row.executor_owner_user_id != Some(i64::from(user)) {
+        return Err(cloud_project_not_found());
+    }
+    let mut limits = HashMap::new();
+    let mut owners = HashMap::new();
+    if let Some(id) = row.agent_id.as_deref().filter(|id| !id.is_empty()) {
+        let agent:Option<ChatAgentRow>=mysql.fetch_optional("SELECT id AS loop_items_id,metadata AS loop_items_metadata,created_by_user_id AS loop_items_created_by_user_id FROM loop_items WHERE id=? AND resource_type='chat_agent'",(id,)).await.map_err(internal)?;
+        if let Some(agent) = agent {
+            let metadata = agent.metadata.as_ref().and_then(|v| v.0.as_object());
+            if metadata
+                .and_then(|v| v.get("visibility"))
+                .and_then(Value::as_str)
+                == Some("private")
+            {
+                owners.insert(agent.id.clone(), agent.created_by_user_id.unwrap_or(0));
+            }
+            limits.insert(
+                agent.id,
+                BotConfig::from_metadata(metadata).max_concurrent_executions(),
+            );
+        }
+    }
+    let mut items = vec![ExecutionView::project(
+        &row,
+        access.as_ref().and_then(|a| a.workspace_id),
+        &limits,
+        user,
+    )];
+    redact_private_agents(&mut items, &owners, user);
+    if let Some(access) = access {
+        annotate_local_tasks(mysql, &mut items, &access.project, &access.role, user).await?;
+    }
+    serde_json::to_value(items.pop()).map_err(|_| FastApiError::internal())
 }
 
 /// `GET /api/v1/cloud-projects/{project_id}/executions`, injecting the

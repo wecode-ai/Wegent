@@ -17,6 +17,8 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import AsyncGenerator, Optional, Union
 
 from fastapi import APIRouter, HTTPException, Request
@@ -369,6 +371,7 @@ from shared.telemetry.decorators import trace_async_generator
 async def _stream_response(
     request: OpenAIResponsesRequest,
     request_id: str,
+    track_chat: Callable[[int], AbstractAsyncContextManager[None]] | None = None,
 ) -> AsyncGenerator[ServerSentEvent, None]:
     """
     Stream response generator using ChatService.
@@ -478,7 +481,14 @@ async def _stream_response(
     # Start chat processing in background task
     # Note: chat_service.chat() uses StreamingCore which registers with session_manager
     # for cancellation support. The cancel_event is managed by session_manager.
-    chat_task = asyncio.create_task(chat_service.chat(execution_request, emitter))
+    async def run_chat() -> None:
+        tracking = (
+            track_chat(execution_request.task_id) if track_chat else nullcontext()
+        )
+        async with tracking:
+            await chat_service.chat(execution_request, emitter)
+
+    chat_task = asyncio.create_task(run_chat())
 
     # Track if chat task has completed to avoid repeated checks
     chat_task_completed_logged = False
@@ -591,8 +601,14 @@ async def create_response(request: OpenAIResponsesRequest, req: Request):
 
     set_request_context(request_id)
 
+    track_chat = getattr(req.app.state, "track_inprocess_chat", None)
+    stream = (
+        _stream_response(request, request_id, track_chat)
+        if track_chat is not None
+        else _stream_response(request, request_id)
+    )
     return EventSourceResponse(
-        _stream_response(request, request_id),
+        stream,
         headers={
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",

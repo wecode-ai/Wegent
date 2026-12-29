@@ -188,6 +188,8 @@ pub(super) async fn update_subtask_status_on<T: MysqlTransaction>(
     executor_name: Option<&str>,
     executor_namespace: Option<&str>,
     device_attempt: Option<&super::DeviceAttempt<'_>>,
+    dispatch_rejected: bool,
+    subscription: bool,
 ) -> MysqlResult<Option<SubtaskWrite>> {
     let current_status = subtask_column::<String>(&row, "status");
     if matches!(
@@ -199,9 +201,11 @@ pub(super) async fn update_subtask_status_on<T: MysqlTransaction>(
     if let Some(attempt) = device_attempt
         && (current_status.as_deref() != Some("RUNNING")
             || subtask_column::<i64>(&row, "user_id") != Some(attempt.owner_id)
-            || subtask_column::<String>(&row, "executor_name").as_deref() != Some(attempt.name)
-            || subtask_column::<String>(&row, "executor_namespace").as_deref()
-                != Some(attempt.namespace))
+            || !same_executor(executor_field(&row, "executor_name"), attempt.name)
+            || !same_executor(
+                executor_field(&row, "executor_namespace"),
+                attempt.namespace,
+            ))
     {
         return Ok(None);
     }
@@ -255,8 +259,8 @@ pub(super) async fn update_subtask_status_on<T: MysqlTransaction>(
     // `updated_at` `onupdate` stamp (`db.py:181-184`), so the two wall-clock
     // reads are independent and completed_at precedes updated_at, as the
     // recorded statements show.
-    let completed_at = local_datetime();
-    let updated_at = local_datetime();
+    let completed_at = local_datetime(chrono::Local::now());
+    let updated_at = local_datetime(chrono::Local::now());
     let with_result = stored_json.is_some();
     let stored_json = stored_json.unwrap_or_default();
     let with_executor = executor_name.is_some_and(|name| !name.is_empty())
@@ -268,6 +272,43 @@ pub(super) async fn update_subtask_status_on<T: MysqlTransaction>(
     let sql = sql::update_subtask_terminal(subtask_table, with_result, with_error, with_executor);
 
     // Read and write on the same writer transaction; metrics publish after commit.
+    if device_attempt.is_some() || dispatch_rejected || subscription {
+        use wegent_backend_persistence::sql_support::{StatementArg, render_source_text};
+        let mut args = Vec::with_capacity(8);
+        if with_executor {
+            args.push(StatementArg::Str(namespace.to_owned()));
+            args.push(StatementArg::Str(name.to_owned()));
+        }
+        args.push(StatementArg::Str(status.to_owned()));
+        if with_result {
+            args.push(StatementArg::Str(stored_json));
+        }
+        if with_error {
+            args.push(StatementArg::Str(error.to_owned()));
+        }
+        args.extend([
+            StatementArg::Str(updated_at),
+            StatementArg::Str(completed_at),
+            StatementArg::Int(subtask_id),
+        ]);
+        let mut statement = render_source_text(&sql, &args)?;
+        // A subscription ORM flush updates the locked row by primary key.
+        if device_attempt.is_some() || dispatch_rejected {
+            let states = if dispatch_rejected {
+                "'PENDING', 'RUNNING'"
+            } else {
+                "'RUNNING'"
+            };
+            statement.push_str(&format!(" AND {subtask_table}.status IN ({states})"));
+        }
+        let outcome = mysql.execute(statement, ()).await?;
+        return Ok((outcome.rows_affected != 0).then_some(SubtaskWrite {
+            row,
+            result: stored,
+            guidance,
+            metrics_message,
+        }));
+    }
     let outcome = match (with_executor, with_error, with_result) {
         (true, true, true) => {
             mysql
@@ -378,10 +419,31 @@ pub(super) async fn update_subtask_status_on<T: MysqlTransaction>(
     }))
 }
 
+fn executor_field(row: &MysqlRow, column: &str) -> Option<Option<String>> {
+    let index = super::subtask_column_index(column)?;
+    row.get_at::<Option<String>>(index).ok()
+}
+
+// SQL NULL and the empty string both mean an unassigned executor.
+// Preserve the outer Option so a decoding failure can never authorize a write.
+fn same_executor(actual: Option<Option<String>>, expected: &str) -> bool {
+    actual.is_some_and(|value| value.as_deref().unwrap_or_default() == expected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn stalled_sweep_accepts_only_an_unchanged_executor() {
+        assert!(same_executor(Some(None), ""));
+        assert!(same_executor(Some(Some(String::new())), ""));
+        assert!(!same_executor(None, ""));
+        assert!(!same_executor(Some(Some("new-pod".into())), ""));
+        assert!(!same_executor(Some(None), "device-id"));
+        assert!(same_executor(Some(Some("device-id".into())), "device-id"));
+    }
 
     #[test]
     fn an_absent_result_leaves_the_stored_value_untouched() {

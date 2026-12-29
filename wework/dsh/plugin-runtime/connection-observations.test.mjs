@@ -144,3 +144,46 @@ test('commits completed pages when the event bus cancels a later read', async t 
   assert.deepEqual(next.events, [{ id: 1 }])
   assert.deepEqual(seen, [0, 1, 1])
 })
+
+test('preserves coverageGap across both paginated and terminal collectObservation results', async () => {
+  const terminal = await collectObservation(
+    {
+      call: async () => ({
+        events: [{ id: 'ev-1' }],
+        nextCheckpoint: { cursor: 1 },
+        hasMore: false,
+        coverageGap: { from: '2026-11-01T00:00:00Z', through: '2026-11-02T00:00:00Z' },
+      }),
+    },
+    'documents',
+    { source: {}, checkpoint: { cursor: 0 } }
+  )
+  assert.deepEqual(terminal.coverageGap, {
+    from: '2026-11-01T00:00:00Z',
+    through: '2026-11-02T00:00:00Z',
+  })
+
+  const paginated = await collectObservation(
+    staged({
+      call: async (_provider, _method, input) => {
+        if (input.checkpoint.cursor === 1) {
+          throw Object.assign(new Error('Disconnected'), { code: 'connection_unavailable' })
+        }
+        return {
+          events: [{ id: 'ev-1' }],
+          nextCheckpoint: { cursor: 1 },
+          hasMore: true,
+          coverageGap: { reason: 'history_window_capped', missingCount: 12 },
+        }
+      },
+    }),
+    'documents',
+    { source: {}, checkpoint: { cursor: 0 } }
+  )
+  assert.equal(paginated.hasMore, true)
+  assert.equal(paginated.errorCode, 'connection_unavailable')
+  assert.deepEqual(paginated.coverageGap, {
+    reason: 'history_window_capped',
+    missingCount: 12,
+  })
+})

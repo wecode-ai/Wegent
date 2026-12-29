@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use wegent_executor::task_runtime::{LocalTaskStore, ProjectUpdate, TaskUpdate};
 
-fn fixture(event: &str) -> (TempDir, LocalTaskStore, String, Value) {
+fn fixture(event: &str, event_config: Value) -> (TempDir, LocalTaskStore, String, Value) {
     let directory = tempfile::tempdir().unwrap();
     let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
     let project = store
@@ -18,7 +18,18 @@ fn fixture(event: &str) -> (TempDir, LocalTaskStore, String, Value) {
             .unwrap(),
         )
         .unwrap();
-    let rule = json!({"id":"rule-1","name":"Process","targetKind":"agent","targetId":agent.id,"triggerType":"event","eventType":event,"eventConfig":{"tags":["ready"]},"prompt":"Process this Issue","enabled":true,"version":1});
+    let rule = json!({
+        "id": "rule-1",
+        "name": "Process",
+        "targetKind": "agent",
+        "targetId": agent.id,
+        "triggerType": "event",
+        "eventType": event,
+        "eventConfig": event_config,
+        "prompt": "Process this Issue",
+        "enabled": true,
+        "version": 1
+    });
     store
         .update_project(
             &project.id,
@@ -34,11 +45,21 @@ fn fixture(event: &str) -> (TempDir, LocalTaskStore, String, Value) {
 
 #[test]
 fn issue_creation_enqueues_locally_and_survives_reopening() {
-    let (directory, store, project_id, _) = fixture("task.created");
+    let (directory, store, project_id, _) = fixture("task.created", json!({"tags":["ready"]}));
+    store
+        .create_task(
+            &project_id,
+            serde_json::from_value(json!({"title":"Not ready"})).unwrap(),
+        )
+        .unwrap();
+    assert!(store
+        .list_project_automation_runs(&project_id, "rule-1")
+        .unwrap()
+        .is_empty());
     let task = store
         .create_task(
             &project_id,
-            serde_json::from_value(json!({"title":"Run pwd"})).unwrap(),
+            serde_json::from_value(json!({"title":"Run pwd","tags":["ready"]})).unwrap(),
         )
         .unwrap();
     let executions = store
@@ -75,7 +96,7 @@ fn issue_creation_enqueues_locally_and_survives_reopening() {
 
 #[test]
 fn tag_rule_only_runs_for_a_new_matching_tag() {
-    let (_directory, store, project_id, _) = fixture("task.tag_added");
+    let (_directory, store, project_id, _) = fixture("task.tag_added", json!({"tags":["ready"]}));
     let task = store
         .create_task(
             &project_id,
@@ -128,7 +149,7 @@ fn tag_rule_only_runs_for_a_new_matching_tag() {
 
 #[test]
 fn unavailable_agent_records_a_failure_without_losing_the_issue() {
-    let (_directory, store, project_id, rule) = fixture("task.created");
+    let (_directory, store, project_id, rule) = fixture("task.created", json!({}));
     let agent = store.list_chat_agents(&project_id).unwrap().remove(0);
     store
         .archive_chat_agent(
@@ -164,7 +185,8 @@ fn unavailable_agent_records_a_failure_without_losing_the_issue() {
 
 #[test]
 fn scheduled_rule_uses_a_persistent_cursor_and_does_not_dispatch_twice() {
-    let (directory, store, project_id, mut rule) = fixture("task.tag_added");
+    let (directory, store, project_id, mut rule) =
+        fixture("task.tag_added", json!({"tags":["ready"]}));
     rule["triggerType"] = json!("schedule");
     rule["cronExpression"] = json!("* * * * *");
     rule["timezone"] = json!("Asia/Shanghai");
@@ -216,7 +238,7 @@ fn claim(store: &LocalTaskStore) -> wegent_executor::task_runtime::LocalExecutio
 
 #[test]
 fn automatic_run_has_activity_and_binding_through_completion() {
-    let (_directory, store, project_id, _) = fixture("task.created");
+    let (_directory, store, project_id, _) = fixture("task.created", json!({}));
     let task = store
         .create_task(
             &project_id,
@@ -275,7 +297,7 @@ fn automatic_run_has_activity_and_binding_through_completion() {
 
 #[test]
 fn upgrade_restores_missing_automatic_activity_and_binding_without_rerunning() {
-    let (directory, store, project_id, _) = fixture("task.created");
+    let (directory, store, project_id, _) = fixture("task.created", json!({}));
     let task = store
         .create_task(
             &project_id,
@@ -317,7 +339,7 @@ fn upgrade_restores_missing_automatic_activity_and_binding_without_rerunning() {
 
 #[test]
 fn migration_preserves_existing_comments_and_explicitly_unlinked_tasks() {
-    let (directory, store, project_id, _) = fixture("task.created");
+    let (directory, store, project_id, _) = fixture("task.created", json!({}));
     let task = store
         .create_task(
             &project_id,
@@ -354,7 +376,7 @@ fn migration_preserves_existing_comments_and_explicitly_unlinked_tasks() {
 
 #[test]
 fn automatic_failure_remains_visible_without_late_progress_overwriting_it() {
-    let (_directory, store, project_id, _) = fixture("task.created");
+    let (_directory, store, project_id, _) = fixture("task.created", json!({}));
     let task = store
         .create_task(
             &project_id,

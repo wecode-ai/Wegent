@@ -34,9 +34,11 @@ export async function prepareIssueRuntimeTask({
     }
   | { project?: undefined; issues?: undefined; onStatusError?: undefined }
 )) {
-  const task = toWorkspaceRuntimeTaskAddress(address)
-  await port.bindTask(issueId, task, title, dispatch)
-  if (!project) return () => port.unbindTask(issueId, task)
+  const requested = toWorkspaceRuntimeTaskAddress(address)
+  const bound = await port.bindTask(issueId, requested, title, dispatch)
+  const task = bound ?? requested
+  const executionDeviceId = bound?.deviceId
+  if (!project) return { executionDeviceId, rollback: () => port.unbindTask(issueId, task) }
   const projectRef = { projectStore: project.project_store, projectId: String(project.id) }
   publishProjectSpaceTaskBindingChanged({
     task: address,
@@ -49,7 +51,7 @@ export async function prepareIssueRuntimeTask({
     dispatchRoundId: dispatchRoundId ?? dispatch?.dispatchRoundId,
   })
   if (status.error !== null) onStatusError(status.error)
-  return async () => {
+  const rollback = async () => {
     try {
       await status.rollback?.()
     } finally {
@@ -62,4 +64,5 @@ export async function prepareIssueRuntimeTask({
       })
     }
   }
+  return { executionDeviceId, rollback }
 }

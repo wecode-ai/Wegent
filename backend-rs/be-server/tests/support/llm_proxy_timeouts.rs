@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result};
 use brz_mysql::MysqlService;
 use brz_redis::Redis as _;
 use serde_json::{Value, json};
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{TcpListener, TcpStream},
@@ -73,7 +73,7 @@ pub(super) struct HttpApp {
 }
 
 impl HttpApp {
-    /// Builds the real application and routes through the checked-in hybrid table.
+    /// Builds the real application and routes through the registered router.
     async fn start(mysql: MysqlService) -> Self {
         Self::start_with(mysql, None, Duration::from_secs(600)).await
     }
@@ -105,9 +105,10 @@ impl HttpApp {
         let application = Application::build(Arc::clone(&state)).await.unwrap();
         // The ordinary E2E uses the production 600s origin budget. Deadline
         // contract cases give the observer extra time to see the handler's error.
+        let routes = Arc::new(application.routes);
         let server = wegent_backend_rs::http_server::Server::bind_with_authenticator_and_config(
             "127.0.0.1:0".parse().unwrap(),
-            application.routes,
+            Arc::clone(&routes),
             AppAuthenticator::new(state.authentication_services()),
             ServerConfig {
                 request_timeout: origin_budget,
@@ -122,10 +123,8 @@ impl HttpApp {
         let config = HybridConfig::new(
             "127.0.0.1:0".parse().unwrap(),
             "http://127.0.0.1:1".parse().unwrap(),
-            RouteTable::empty(),
-        )
-        .with_routes_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml"))
-        .unwrap();
+            RouteTable::from_router(routes, vec![]),
+        );
         assert!(config.selects_rust(&http::Method::POST, PATH));
         // No Python stub: incorrect route selection fails at the closed origin.
         let gateway = Gateway::new(

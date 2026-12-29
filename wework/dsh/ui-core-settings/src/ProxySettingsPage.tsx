@@ -99,7 +99,6 @@ export function ProxySettingsPage() {
               disabled={loading || refreshing}
               className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-background text-text-secondary hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
               aria-label={t('workbench.proxy_config_refresh')}
-              title={t('workbench.proxy_config_refresh')}
             >
               {refreshing ? (
                 <Loader2 className="h-4 w-4 animate-spin" />

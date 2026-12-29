@@ -190,14 +190,14 @@ fn cold_cancelled_projection_clears_its_pending_acknowledgement() {
 }
 
 #[test]
-fn cold_recovery_cannot_recreate_another_owners_or_restricted_task_subscription() {
+fn cold_recovery_rejects_other_owners_and_archived_tasks_while_allowing_scoped_delegated_tasks() {
     let _guard = crate::test_env::lock();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
-            for restriction in ["owner", "archived", "delegated"] {
+            for restriction in ["owner", "archived"] {
                 let root = tempfile::tempdir().unwrap();
                 let _env = EnvGuard::home(root.path().to_str().unwrap());
                 let (mut snapshot, signal) = snapshot();
@@ -205,12 +205,10 @@ fn cold_recovery_cannot_recreate_another_owners_or_restricted_task_subscription(
                     snapshot["ownerId"] = json!(8);
                 }
                 let (handler, calls, server, _) = runtime(snapshot).await;
-                handler.store.update_task("task", |link| match restriction {
-                    "archived" => link.status = "archived".into(),
-                    "delegated" => {
-                        link.runtime_handle["origin"] = json!({"type":"project_coordinator"})
+                handler.store.update_task("task", |link| {
+                    if restriction == "archived" {
+                        link.status = "archived".into();
                     }
-                    _ => {}
                 });
                 assert!(
                     handler
@@ -230,6 +228,23 @@ fn cold_recovery_cannot_recreate_another_owners_or_restricted_task_subscription(
                 server.abort();
                 let _ = server.await;
             }
+
+            let root = tempfile::tempdir().unwrap();
+            let _env = EnvGuard::home(root.path().to_str().unwrap());
+            let (snapshot, signal) = snapshot();
+            let (handler, _, server, _) = runtime(snapshot).await;
+            handler.store.update_task("task", |link| {
+                link.runtime_handle["origin"] = json!({"type":"project_coordinator"});
+            });
+            assert_eq!(
+                handler
+                    .sync_cloud_connection_subscription(signal)
+                    .await
+                    .unwrap()["status"],
+                "armed"
+            );
+            server.abort();
+            let _ = server.await;
         });
 }
 

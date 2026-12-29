@@ -2,13 +2,10 @@ import type {
   LocalConnectorAuthResult,
   LocalConnectorAuthTarget,
 } from '@/api/local/localConnectorAuth'
-import {
-  STAND_IN_DINGTALK_PROVIDER,
-  type StandInRole,
-  type StandInSourceConnection,
-} from '@/api/personalStandIn'
+import { STAND_IN_DINGTALK_PROVIDER, type StandInSourceConnection } from '@/api/personalStandIn'
 import type { StandInExecutorApi, ConnectionProviderDescriptor } from '@/api/standIn'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
+import type { ConnectionScopeBinding } from './standInConnectionSettingsModel'
 import type { ConnectionScopeRule } from './ConnectionScopeFields'
 import {
   buildManagedAuthDialogTarget,
@@ -47,14 +44,12 @@ export type SourceConnection = Pick<
 >
 
 type Connection = SourceConnection
-export interface SourceConnectionsInput {
-  role: StandInRole
+export type SourceConnectionsInput = ConnectionScopeBinding & {
   provider: ConnectionProviderDescriptor
   api: StandInExecutorApi
   deviceId: string
   localDeviceId: string
   disabled: boolean
-  onChange(role: StandInRole): void
   onReady?(): void | Promise<unknown>
   allResourcesLabel: string
   allMessagesLabel: string
@@ -78,6 +73,7 @@ interface State {
   query: string
   results: Connection[]
   nextCursor: string | undefined
+  failedCursor: string | undefined
   busy: boolean
   error: { message: string; code?: unknown; source?: 'search' | 'prepare' } | null
   searched: boolean
@@ -107,6 +103,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     query: '',
     results: [],
     nextCursor: undefined,
+    failedCursor: undefined,
     busy: false,
     error: null,
     searched: false,
@@ -121,6 +118,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     managedAuth: initialManagedAuth,
   }
   let searchSequence = 0
+  let autoLoaded = false
   let syncGeneration = 0
   let managedAuthGeneration = 0
   let managedAuthInitialized = false
@@ -148,6 +146,9 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   const setNextCursor = (
     value: State['nextCursor'] | ((current: State['nextCursor']) => State['nextCursor'])
   ) => set('nextCursor', value)
+  const setFailedCursor = (
+    value: State['failedCursor'] | ((current: State['failedCursor']) => State['failedCursor'])
+  ) => set('failedCursor', value)
   const setBusy = (value: State['busy'] | ((current: State['busy']) => State['busy'])) =>
     set('busy', value)
   const setError = (value: State['error'] | ((current: State['error']) => State['error'])) =>
@@ -326,6 +327,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       setAuthOpen(true)
       return
     }
+    if (!input.role && state.managedAuth?.kind === 'local') return
     const preDecision = remoteAuthOpenDecision(state.managedAuth)
     if (preDecision === 'block') return
     if (preDecision === 'sync') {
@@ -357,6 +359,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
           prepareRuntime,
         })
         if (!listeners.size) return
+        if (!input.role && refreshed?.kind === 'local') return
         const decision = remoteAuthOpenDecision(refreshed, { requireResolved: true })
         if (decision === 'sync') {
           if (input.onReady) startRemoteSync()
@@ -378,19 +381,22 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   const invalidateSearch = () => {
     searchSequence += 1
     setBusy(false)
+    setFailedCursor(undefined)
   }
   const resetSearch = () => {
     invalidateSearch()
     set('query', '')
     setResults([])
     setNextCursor(undefined)
+    setFailedCursor(undefined)
     setSearched(false)
     setError(null)
   }
-  const failSearch = (sequence: number, cause: unknown) => {
+  const failSearch = (sequence: number, cause: unknown, cursor?: string) => {
     if (!isCurrent(sequence)) return
     const code =
       cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : undefined
+    setFailedCursor(cursor)
     setError({
       message:
         code === 'connection_cli_request_unavailable' && input.cliUnavailableLabel
@@ -399,20 +405,15 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       code,
     })
   }
-  const search = async (cursor?: string) => {
-    if (!listeners.size || state.busy || !state.query.trim()) return
+  const loadResources = async (queryText: string, cursor?: string) => {
+    if (!listeners.size || state.busy) return
     const sequence = ++searchSequence
     setBusy(true)
     setError(null)
+    setFailedCursor(undefined)
     setSearched(false)
     try {
-      const request = [
-        input.deviceId,
-        input.provider.id,
-        state.kind,
-        state.query.trim(),
-        cursor,
-      ] as const
+      const request = [input.deviceId, input.provider.id, state.kind, queryText, cursor] as const
       const result = await input.api.searchConnectionResources(...request)
       if (!isCurrent(sequence)) return
       const items = result.items
@@ -427,15 +428,20 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       setNextCursor(result.hasMore ? result.nextCursor : undefined)
       setSearched(true)
     } catch (cause) {
-      failSearch(sequence, cause)
+      failSearch(sequence, cause, cursor)
     } finally {
       if (isCurrent(sequence)) setBusy(false)
     }
   }
+  const search = async (cursor?: string) => {
+    if (!state.query.trim()) return
+    await loadResources(state.query.trim(), cursor)
+  }
   const identity = (row: Connection) => JSON.stringify([row.profile, row.kind, row.id])
   const update = (connections: StandInSourceConnection[]) => {
+    if (!input.role) return
     let ordered = connections
-    if (input.provider.id === STAND_IN_DINGTALK_PROVIDER && initial.role.connections?.length) {
+    if (input.provider.id === STAND_IN_DINGTALK_PROVIDER && initial.role?.connections?.length) {
       const key = (row: StandInSourceConnection) =>
         JSON.stringify([row.providerId, row.profile, row.kind, row.id])
       const pending = new Map(connections.map(row => [key(row), row]))
@@ -462,7 +468,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   const initialPolicy = () => ({
     automatic: true,
     askBeforeAct: true,
-    immediate: input.provider.id === STAND_IN_DINGTALK_PROVIDER || input.role.id !== '@primary',
+    immediate: input.provider.id === STAND_IN_DINGTALK_PROVIDER || input.role?.id !== '@primary',
   })
   const covers = (row: StandInSourceConnection, item: Connection) =>
     row.providerId === input.provider.id &&
@@ -470,7 +476,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     row.profile === item.profile &&
     row.kind === item.kind
   const select = (item: Connection, checked: boolean) => {
-    if (!listeners.size || state.busy || input.disabled) return
+    if (!listeners.size || state.busy || input.disabled || !input.role) return
     const connections = input.role.connections ?? []
     const exact = connections.find(row => matches(row, item))
     const all = connections.find(row => covers(row, item))
@@ -511,7 +517,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     )
   }
   const selectAll = async (resourceKind: string, checked: boolean) => {
-    if (!listeners.size || state.busy || input.disabled) return
+    if (!listeners.size || state.busy || input.disabled || !input.role) return
     if (!checked) {
       update(
         (input.role.connections ?? []).filter(
@@ -526,7 +532,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       return
     }
     const addAllScope = (item: Connection) => {
-      const connections = input.role.connections ?? []
+      const connections = input.role?.connections ?? []
       if (connections.some(row => matches(row, item) && row.collectionKey === item.collectionKey))
         return
       update([
@@ -600,7 +606,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   })
   const changeDingTalkRule = (kind: string, rule: ConnectionScopeRule) => {
     const profile = dingTalkAccount()
-    if (!profile) return
+    if (!profile || !input.role) return
     resetSearch()
     const current = input.role.connections ?? []
     const matchesKind = (row: StandInSourceConnection) =>
@@ -617,7 +623,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   }
   const setAllDingTalkMessages = () => {
     const profile = dingTalkAccount()
-    if (!profile) return
+    if (!profile || !input.role) return
     resetSearch()
     const current = input.role.connections ?? []
     const isAccount = (row: StandInSourceConnection) =>
@@ -650,6 +656,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   return {
     getSnapshot: () => state,
     set,
+    loadResources,
     search,
     select,
     selectAll,
@@ -657,7 +664,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     changeDingTalkRule,
     resetSearch,
     replaceProviderRows(next: StandInSourceConnection[]) {
-      if (!listeners.size || input.disabled) return
+      if (!listeners.size || input.disabled || !input.role) return
       update([
         ...(input.role.connections ?? []).filter(row => row.providerId !== input.provider.id),
         ...next,
@@ -683,6 +690,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     },
     authorized(result?: LocalConnectorAuthResult) {
       if (!listeners.size) return
+      autoLoaded = false
       invalidateSearch()
       setAuthOpen(false)
       setError(null)
@@ -738,13 +746,26 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
         managedAuthInitialized = true
         void probeManagedAuth(false)
       }
-      if (lostAuthorization) invalidateSearch()
+      if (lostAuthorization) {
+        autoLoaded = false
+        invalidateSearch()
+      }
+      if (
+        next.role &&
+        next.provider.resourceSelection === 'list' &&
+        !nextAuthorizationRequired &&
+        !autoLoaded
+      ) {
+        autoLoaded = true
+        void loadResources('')
+      }
       return () => {
         listeners.delete(listener)
         queueMicrotask(() => {
           if (!listeners.size) {
             managedAuthGeneration += 1
             managedAuthInitialized = false
+            autoLoaded = false
             stopRemoteSync()
             invalidateSearch()
           }

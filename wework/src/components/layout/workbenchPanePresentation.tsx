@@ -24,6 +24,13 @@ export interface WorkbenchPanePresentation {
   paneId: string
 }
 
+// The portal host is stable across layout and focus changes.
+const PaneHostContext = createContext<HTMLDivElement | null>(null)
+
+export function useWorkbenchPaneHost() {
+  return useContext(PaneHostContext)
+}
+
 const WorkbenchPanePresentationContext = createContext<WorkbenchPanePresentation>({
   visible: true,
   focused: true,
@@ -164,7 +171,9 @@ export function WorkbenchPanePortal({
       headerActionsPortalId={headerActionsPortalId}
       paneId={paneId}
     >
-      <CachedWorkbenchPane pane={pane} renderPane={renderPane} />
+      <PaneHostContext.Provider value={host}>
+        <CachedWorkbenchPane pane={pane} renderPane={renderPane} />
+      </PaneHostContext.Provider>
     </WorkbenchPanePresentationProvider>,
     host
   )

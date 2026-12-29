@@ -96,15 +96,7 @@ impl RuntimeWorkRpcHandler {
             serde_json::to_value(store.get_task(project, issue_id).map_err(settings_error)?)
                 .unwrap()
         } else {
-            let path = super::stand_in_issue_training::issue_path(&["v1", "loop-items", issue_id])?;
-            let response = self.get_cloud_issue_as(user, &path).await?;
-            if response.status() == reqwest::StatusCode::NOT_FOUND {
-                return Err(AppIpcError::new(
-                    "not_found",
-                    "Issue is no longer available",
-                ));
-            }
-            Self::read_runtime_response(reqwest::Method::GET, &path, response).await?
+            self.read_cloud_project_issue(user, issue_id).await?
         };
         if issue["cloud_project_id"] != project {
             return Err(AppIpcError::new(
@@ -113,6 +105,28 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         Ok(issue)
+    }
+
+    pub(super) async fn read_cloud_project_issue(
+        &self,
+        user: i64,
+        issue_id: &str,
+    ) -> Result<Value, AppIpcError> {
+        let path = super::stand_in_issue_training::issue_path(&["v1", "loop-items", issue_id])?;
+        let response = self.get_cloud_issue_as(user, &path).await?;
+        if response.status() == reqwest::StatusCode::FORBIDDEN {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Issue access was revoked",
+            ));
+        }
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(AppIpcError::new(
+                "not_found",
+                "Issue is no longer available",
+            ));
+        }
+        Self::read_runtime_response(reqwest::Method::GET, &path, response).await
     }
 
     pub(super) async fn get_cloud_issue_as(
@@ -232,11 +246,14 @@ impl RuntimeWorkRpcHandler {
         if notification.method != "turn/started" && notification.method != "item/completed" {
             return;
         }
-        if self.store.read_task(task, |link| {
-            is_public_issue_origin(&link.runtime_handle["origin"])
-                && !super::super::util::is_private_discussion(&runtime_event_request_from_link(
-                    link,
-                ))
+        let commentary = notification.method == "item/completed"
+            && notification.params["item"]["phase"] == "commentary";
+        let Some((true, stand_in, unprompted)) = self.store.read_task(task, |link| {
+            // Skip the outbox write and sync even on a user-triggered continuation.
+            let eligible = !(commentary
+                && is_cloud_collaboration_issue_origin(&link.runtime_handle["origin"]))
+                && is_public_issue_origin(&link.runtime_handle["origin"])
+                && !super::super::util::stored_private_discussion(&link.runtime_handle)
                 && crate::runtime_work::lifecycle::native_execution_state(link).is_none_or(
                     |state| {
                         state.latest_turn_id == codex_notification_turn_id(message)
@@ -244,11 +261,15 @@ impl RuntimeWorkRpcHandler {
                             && (notification.method != "turn/started"
                                 || state.native_sequence == message.sequence())
                     },
-                )
-        }) != Some(true)
-        {
+                );
+            (
+                eligible,
+                link.runtime_handle["origin"]["initiatedBy"] == "stand_in",
+                link.runtime_handle["standInPublicTurn"]["triggerCommentId"].is_null(),
+            )
+        }) else {
             return;
-        }
+        };
         if notification.method == "turn/started" {
             let trigger_comment_id = self
                 .active_local_executions
@@ -279,6 +300,7 @@ impl RuntimeWorkRpcHandler {
                                 link,
                                 &turn,
                                 "开始处理",
+                                None,
                                 &public_turn,
                                 Some("start"),
                                 message,
@@ -315,18 +337,34 @@ impl RuntimeWorkRpcHandler {
         else {
             return;
         };
-        if text.trim().is_empty() {
+        let text = if stand_in {
+            super::stand_in_outcome::Outcome::public_body(text)
+        } else {
+            text
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
             return;
         }
         let key = format!(
             "{:x}",
             Sha256::digest(json!([thread, turn, item_id]).to_string().as_bytes())
         );
+        // Prepare before the write lock. Decisions trim their public comment,
+        // so fingerprint the same text. Recheck the turn before using it.
+        let preview = (!stand_in && unprompted)
+            .then(|| wegent_protocol::collaboration::activity_preview(trimmed));
+        let digest = preview
+            .as_deref()
+            .filter(|body| *body != trimmed)
+            .map(|_| format!("{:x}", Sha256::digest(trimmed.as_bytes())));
         let result = self.store.try_update_task(task, |link| {
             let public_turn = &link.runtime_handle["standInPublicTurn"];
             let origin = &public_turn["origin"];
             if !is_public_issue_origin(origin)
                 || !is_public_issue_origin(&link.runtime_handle["origin"])
+                || (origin["initiatedBy"] == "stand_in") != stand_in
+                || (link.runtime_handle["origin"]["initiatedBy"] == "stand_in") != stand_in
                 || link.thread_id.as_deref() != Some(&thread)
                 || link.runtime_handle["lastTurnId"].as_str() != Some(&turn)
                 || public_turn["thread"] != thread
@@ -337,9 +375,11 @@ impl RuntimeWorkRpcHandler {
             }
             let autonomous_collaboration = is_cloud_collaboration_issue_origin(origin)
                 && public_turn["triggerCommentId"].is_null();
-            if autonomous_collaboration && item["phase"] == "commentary" {
-                return;
-            }
+            let (body, output_digest) = if autonomous_collaboration {
+                (preview.as_deref().unwrap_or(text), digest.as_deref())
+            } else {
+                (text, None)
+            };
             let mut public_turn = public_turn.clone();
             if item["phase"] == "final_answer" {
                 if let Some(delivery) = request.and_then(|request| {
@@ -355,7 +395,8 @@ impl RuntimeWorkRpcHandler {
             queue_public_issue_reply(
                 link,
                 &key,
-                text,
+                body,
+                output_digest,
                 &public_turn,
                 autonomous_collaboration.then_some("output"),
                 message,
@@ -471,6 +512,7 @@ impl RuntimeWorkRpcHandler {
                 "task_id": task,
                 "dispatch_id": origin["dispatchId"],
                 "message_id": report["messageId"],
+                "output_sha256": report["outputSha256"],
                 "turn_id": public_turn["turn"],
                 "phase": report["phase"],
                 "execution_trigger_comment_id": trigger,
@@ -589,6 +631,7 @@ fn queue_public_issue_reply(
     link: &mut RuntimeTaskLink,
     key: &str,
     body: &str,
+    digest: Option<&str>,
     public_turn: &Value,
     phase: Option<&str>,
     message: &CodexNotification,
@@ -600,6 +643,7 @@ fn queue_public_issue_reply(
         Some(json!({
             "origin": public_turn["origin"],
             "body": body,
+            "outputSha256": digest,
             "messageId": key,
             "publicTurn": public_turn,
             "phase": phase,

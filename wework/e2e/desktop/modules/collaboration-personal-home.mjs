@@ -16,6 +16,80 @@ const HOME_TASK_PROMPT = 'Personal home start work'
 const HOME_TASK_RESULT = 'Personal home task complete'
 const HOME_ISSUE_TITLE = '首页任务执行验证'
 
+/** Reuse the paged My work list after its narrow-window checks. */
+export async function verifyPersonalHomeStickyToolbar(control, region) {
+  await control.command('setMainWindowSize', 'body', {
+    value: JSON.stringify({ width: 1440, height: 760 }),
+  })
+  const selectors = [
+    region,
+    `${region} [data-testid^="personal-home-scope-"][aria-pressed="true"]`,
+    ...['search', 'toggle-create', 'toggle-sidebar', 'scope-select', 'sort'].map(
+      id => `${region} [data-testid="personal-home-${id}"]`
+    ),
+  ].join(', ')
+  const measure = async () =>
+    JSON.parse(
+      await control.command('getElementMetrics', selectors, {
+        value: JSON.stringify({ attributeNames: ['data-testid'] }),
+      })
+    ).filter(item => item.width > 0)
+  const expanded = ([list, search, , sidebar, scope]) =>
+    list?.viewportWidth === 1440 &&
+    list.scrollHeight > list.clientHeight + 200 &&
+    list.scrollTop === 0 &&
+    sidebar?.hitTestVisible &&
+    scope?.top > search.bottom
+  const pinned = ([list, ...buttons]) =>
+    list.scrollTop > 0 &&
+    buttons.length >= 4 &&
+    buttons.every(button => button.hitTestVisible && button.top >= list.top) &&
+    buttons.every(
+      button => Math.abs(button.top + button.bottom - buttons[0].top - buttons[0].bottom) <= 2
+    ) &&
+    buttons.at(-1).right <= buttons[0].left
+  const initial = await waitForValue(
+    measure,
+    expanded,
+    'My work must open with two toolbar rows on desktop',
+    5000
+  )
+  await control.command('scrollToRatioAsUser', region, { value: '0.5' })
+  const scrolled = await waitForValue(
+    measure,
+    metrics => metrics.length === 6 && pinned(metrics),
+    'Scopes, sort, search, creation and sidebar actions must share one unobstructed pinned row',
+    5000
+  )
+  // The compact selector is centered inside the row, while the tabs fill it.
+  const pinnedOffset = initial[4].top - scrolled[4].top
+  const scopeSelect = 'personal-home-scope-select'
+  for (const scope of ['completed', 'assigned']) {
+    const target = `[data-testid="personal-home-scope-${scope}"]`
+    if (initial[4].attributes['data-testid'] === scopeSelect) {
+      const option = `[role="listbox"] [role="option"][data-value="${scope}"]`
+      await control.command('click', `${region} [data-testid="${scopeSelect}"]`)
+      await control.command('waitFor', option, { visible: true, timeoutMs: 3000 })
+      await control.command('click', option, { visible: true })
+    } else {
+      await control.command('click', `${region} ${target}`)
+    }
+    await control.command(
+      'waitFor',
+      `${region}[aria-busy="false"] ${target}[aria-pressed="true"]`,
+      { timeoutMs: 5000 }
+    )
+    await waitForValue(
+      measure,
+      metrics => pinned(metrics) && Math.abs(metrics[0].scrollTop - pinnedOffset) <= 1,
+      `Switching to ${scope} must keep the toolbar pinned above the first result`,
+      5000
+    )
+  }
+  await control.command('scrollToRatioAsUser', region, { value: '0' })
+  await waitForValue(measure, expanded, 'Returning to the top must restore both toolbar rows', 5000)
+}
+
 /** Only the model boundary is simulated; Issue, binding and execution remain real. */
 export async function handlePersonalHomeModel(request, response, url) {
   if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))

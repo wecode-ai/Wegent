@@ -48,6 +48,27 @@ fn explicit_activity_presentation_restores_the_exact_native_turn_without_changin
 }
 
 #[test]
+fn native_refresh_preserves_explicit_ids_and_rejects_ambiguous_turn_bindings() {
+    let presentations = [
+        json!({"turnId":"many-inputs","clientUserMessageId":"one"}),
+        json!({"turnId":"many-owners","clientUserMessageId":"two"}),
+        json!({"turnId":"many-owners","clientUserMessageId":"three"}),
+        json!({"turnId":"bound","clientUserMessageId":"four"}),
+        json!({"clientUserMessageId":"pending"}),
+    ];
+    let mut users = [
+        json!({"role":"user","turnId":"many-inputs"}),
+        json!({"role":"user","turnId":"many-inputs"}),
+        json!({"role":"user","turnId":"many-owners"}),
+        json!({"role":"user","turnId":"bound","clientUserMessageId":"existing"}),
+        json!({"role":"user"}),
+    ];
+    let expected = users.clone();
+    bind_native_user_presentations(&mut users, &presentations);
+    assert_eq!(users, expected);
+}
+
+#[test]
 fn explicit_activity_presentation_rejects_unbound_or_empty_overrides() {
     for mut payload in [
         json!({"clientUserMessageId":"id","userMessagePresentation":null}),

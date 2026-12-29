@@ -1,4 +1,5 @@
 import {
+  assistantInitiative,
   primaryWithConnectionMode,
   type PersonalStandInSettings,
   type StandInRole,
@@ -45,6 +46,7 @@ export function standInSettingsForChat(
     primary: primaryWithConnectionMode(settings.primary, {
       prompt: '',
       preferences: '',
+      ...(!settings.primary && { initiative: assistantInitiative() }),
       ...settings.primary,
       enabled: true,
       model,
@@ -271,6 +273,23 @@ export function createPersonalStandInSettingsResource({
       publish()
     },
     setDraft,
+    // A visibility-only PATCH advances the account revision without changing the device draft.
+    acceptVisibilityRevision(previous: string, revision: string) {
+      const snapshot = resource.getSnapshot()
+      if (
+        !listeners.size ||
+        snapshot.status !== 'ready' ||
+        snapshot.data?.settings.cloudDefinitionRevision !== previous
+      )
+        return
+      if (draft?.cloudDefinitionRevision === previous)
+        draft = { ...draft, cloudDefinitionRevision: revision }
+      const loaded = snapshot.data
+      resource.update(() => ({
+        ...loaded,
+        settings: { ...loaded.settings, cloudDefinitionRevision: revision },
+      }))
+    },
     updateRole(id: string, update: (role: StandInRole) => StandInRole) {
       setDraft(
         current =>

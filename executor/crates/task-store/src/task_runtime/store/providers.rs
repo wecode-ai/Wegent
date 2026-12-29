@@ -177,30 +177,6 @@ pub(super) fn local_project_metadata(
     })
 }
 
-pub(super) fn require_parent(
-    connection: &Connection,
-    project_id: &str,
-    parent_id: &str,
-    moving_task_id: Option<&str>,
-) -> Result<(), TaskRuntimeError> {
-    let parent = get_item_from(connection, parent_id, "task")?
-        .filter(|item| item.cloud_project_id.as_deref() == Some(project_id))
-        .ok_or_else(|| TaskRuntimeError::Invalid("parent task is not in the project".to_owned()))?;
-    let mut cursor = Some(parent);
-    while let Some(item) = cursor {
-        if moving_task_id == Some(item.id.as_str()) {
-            return Err(TaskRuntimeError::Invalid(
-                "task hierarchy cannot contain a cycle".to_owned(),
-            ));
-        }
-        cursor = match item.parent_id {
-            Some(parent_id) => get_item_from(connection, &parent_id, "task")?,
-            None => None,
-        };
-    }
-    Ok(())
-}
-
 pub(super) fn normalize_project_key(value: Option<&str>, name: &str) -> String {
     let normalized = value.map(ToOwned::to_owned).unwrap_or_else(|| {
         name.chars()

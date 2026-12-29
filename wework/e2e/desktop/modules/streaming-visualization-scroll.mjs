@@ -6,6 +6,7 @@ import { fetchLocalRuntimeJson } from './runtime-request.mjs'
 import { createVisualizationFixtureWriteCommand } from './visualization-fixture-command.mjs'
 import {
   ACTIVE_WORKBENCH_SELECTOR,
+  ASSISTANT_CONTENT_SELECTOR,
   COMPOSER_SELECTOR,
   SCROLLER_SELECTOR,
   assistantMessage,
@@ -20,6 +21,7 @@ import {
   responseCreated,
   selectShellTool,
   sse,
+  waitForBottom,
   waitForRuntimePaneReadyToSend,
   waitForVisualizationBlob,
 } from './streaming-text-fixture.mjs'
@@ -28,6 +30,8 @@ const PROMPT = 'WEWORK_INLINE_VISUALIZATION_NATIVE_WHEEL'
 const TITLE = 'Visualization native wheel regression'
 const CALL_ID = 'wework-visualization-scroll-write'
 const WRITTEN = 'WEWORK_VISUALIZATION_SCROLL_FILE_WRITTEN'
+const HISTORY_PROMPT = 'SCROLL_HISTORY_MARKER'
+const TAIL_PROMPT = 'SCROLL_LONG_REPLY'
 const FRAME = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="codex-inline-visualization-frame"][title="${TITLE}"]`
 const HTML = `<section id="scroll-fixture">
   <style>
@@ -353,10 +357,102 @@ export function createVisualizationScrollChecks({ workspacePath, uiTimeoutMs }) 
     assert.equal((await panelMetrics(control)).scrollTop, panelBefore.scrollTop)
   }
 
+  async function sendPrompt(control, prompt) {
+    await control.command('fill', COMPOSER_SELECTOR, { value: prompt })
+    await control.command(
+      'waitFor',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
+      {
+        enabled: true,
+        timeoutMs: uiTimeoutMs,
+        visible: true,
+      }
+    )
+    await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
+  }
+
+  async function verifyHistoryRemount(control) {
+    const { height } = await getSingleElementMetrics(control, FRAME, 'Loaded history card')
+    for (const [prompt, text] of [
+      [HISTORY_PROMPT, 'History boundary'],
+      [TAIL_PROMPT, 'After paragraph 30'],
+    ]) {
+      await sendPrompt(control, prompt)
+      await control.command('waitFor', ASSISTANT_CONTENT_SELECTOR, { text, timeoutMs: uiTimeoutMs })
+      await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
+    }
+
+    const list = `${SCROLLER_SELECTOR} [data-conversation-virtualizer-enabled="true"]`
+    const tail = '[data-message-row]:has(+ [data-virtual-message-tail])'
+    const card = '[data-testid="codex-inline-visualization-frame"]'
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await control.command('scrollToBottomAsUser', SCROLLER_SELECTOR)
+      await control.command('waitFor', `${list}:not(:has(${card}))`, { timeoutMs: uiTimeoutMs })
+      const bottom = await waitForBottom(control, 'Virtualized long reply', uiTimeoutMs, 1)
+      const rows = JSON.parse(
+        await control.command('getElementMetrics', `${list} > [data-message-row]`)
+      )
+      assert.ok(rows.length >= 3, 'The previous reply was not mounted above the long reply')
+      // Reveal the previous assistant's last line. Its overscan brings the card back
+      // above the viewport, while the last reply remains mounted throughout.
+      const distance = Math.round(bottom.top + 24 - rows.at(-3).bottom)
+      assert.ok(distance > 0, 'The history boundary must start above the viewport')
+      await control.command('startElementMetricsSampling', list, {
+        target: `${card}, ${tail}`,
+        value: String(uiTimeoutMs),
+      })
+      let sample
+      try {
+        await control.command('scrollFromBottomAsUser', SCROLLER_SELECTOR, {
+          value: String(distance),
+        })
+        await waitFor(async () => {
+          const { frames, done } = JSON.parse(
+            await control.command('getElementMetricsSample', list, { value: 'recentFrames' })
+          )
+          assert.equal(done, false, 'History remount sampling expired')
+          return (
+            frames.length === 3 &&
+            frames.every(({ elements }) =>
+              elements.some(
+                element =>
+                  element.testId === 'codex-inline-visualization-frame' && element.height === height
+              )
+            )
+          )
+        }, 'The remounted visualization did not retain its measured height across resize delivery')
+      } finally {
+        sample = JSON.parse(await control.command('stopElementMetricsSampling', list))
+      }
+      const initial = sample.frames[0].elements.at(-1)
+      // At non-integer zoom the browser can report a fractional scrollTop at the bottom.
+      const targetScrollTop = bottom.scrollHeight - bottom.clientHeight - distance
+      const expectedTop = initial.top + (bottom.scrollTop - targetScrollTop)
+      const moved = sample.frames.findIndex(({ elements }) => elements.at(-1)?.top !== initial.top)
+      assert.ok(moved > 0, 'Scrolling did not reveal history')
+      for (const { elements, time } of sample.frames.slice(moved)) {
+        const anchor = elements.at(-1)
+        assert.equal(anchor?.identity, initial.identity, 'The last reply was unmounted')
+        assert.ok(
+          Math.abs(anchor.top - expectedTop) <= 2,
+          `History card moved the reply at ${time}ms: expected ${expectedTop}, got ${anchor.top}`
+        )
+      }
+    }
+  }
+
   return {
     async handleModelRequest(body, response, id) {
+      const input = latestModelInputText(body)
+      if (input.includes(HISTORY_PROMPT) || input.includes(TAIL_PROMPT)) {
+        const text = input.includes(HISTORY_PROMPT) ? 'History boundary' : surroundingText('After')
+        const reply = assistantMessage(text, 'final_answer')
+        response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+        response.end(sse([responseCreated(id), reply, responseCompleted(id, [reply.item])]))
+        return true
+      }
       if (
-        !latestModelInputText(body).includes(PROMPT) &&
+        !input.includes(PROMPT) &&
         !(stage === 'awaiting-tool-output' && requestContainsToolOutputForCall(body, CALL_ID))
       )
         return false
@@ -401,17 +497,7 @@ export function createVisualizationScrollChecks({ workspacePath, uiTimeoutMs }) 
     async verify(control) {
       try {
         await openNewChatWithE2EModel(control, uiTimeoutMs)
-        await control.command('fill', COMPOSER_SELECTOR, { value: PROMPT })
-        await control.command(
-          'waitFor',
-          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
-          {
-            enabled: true,
-            timeoutMs: uiTimeoutMs,
-            visible: true,
-          }
-        )
-        await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
+        await sendPrompt(control, PROMPT)
         await control.command('waitFor', FRAME, { timeoutMs: uiTimeoutMs })
         await waitForVisualizationBlob(control, FRAME, uiTimeoutMs)
         await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
@@ -422,6 +508,8 @@ export function createVisualizationScrollChecks({ workspacePath, uiTimeoutMs }) 
         phase = 'prevented-control'
         await verifyPreventedWheel(control)
         assert.equal(stage, 'complete')
+        phase = 'history-remount'
+        await verifyHistoryRemount(control)
       } catch (error) {
         const diagnostics = await failureDiagnostics(control)
         const suffix = `\nVisualization wheel diagnostics: ${JSON.stringify(diagnostics)}`

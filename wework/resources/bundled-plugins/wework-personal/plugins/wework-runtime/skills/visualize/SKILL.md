@@ -26,6 +26,8 @@ Default to high information density unless the user requests otherwise. Choose t
 
 ## HTML that operates Wework
 
+The host supplies the title, frame and outer padding. Start the fragment with its content and use compact gaps between related rows. Replace a completed action with one status and any remaining next step in the same place. Keep the surrounding conversation accurate after the action by putting button instructions inside the interaction.
+
 Interactive HTML is optional. Respect explicit user preferences for text, direct execution or an interactive page. Clear, fully specified requests can use direct tools and a concise reply. Choose HTML when selection, editable inputs, multiple results or ongoing management help. This choice applies to every Wework capability, including newly registered tools.
 
 For real Wework actions in a Codex conversation, reuse the fragment and design guidance above, then call `wework_control.present_interaction` with `title`, the literal `html` fragment, and `tools` containing only the exact capability names the fragment uses. Use `[]` for navigation alone. This renders the HTML in the current conversation and injects `window.wework` before its inline scripts execute. Do not emit a separate visualize reference for the same interaction. The ordinary visualize reference remains for local-only explanations and charts; it has no tool access.

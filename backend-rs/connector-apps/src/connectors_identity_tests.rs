@@ -77,13 +77,24 @@ async fn listing_and_real_http_calls_route_colliding_identities_and_enforce_scop
                 )
             })
             .collect();
+        let slugs = targets.clone();
         let fixture = MysqlRows::start_results(move |sql| {
             assert!(
                 sql.contains("'ConnectorApp'")
                     && sql.contains("user_id = 0")
                     && sql.contains("namespace = 'system'")
             );
-            (rows[0].clone(), rows.clone())
+            let selected = if sql.contains("ORDER BY") {
+                rows.clone()
+            } else {
+                assert!(sql.contains("LIMIT 1"));
+                rows.iter()
+                    .zip(&slugs)
+                    .filter(|(_, (slug, _))| sql.contains(&format!("kinds.name = '{slug}'")))
+                    .map(|(row, _)| row.clone())
+                    .collect()
+            };
+            (rows[0].clone(), selected)
         })
         .await;
         let user = user();
@@ -93,7 +104,9 @@ async fn listing_and_real_http_calls_route_colliding_identities_and_enforce_scop
             .iter()
             .map(service::row_to_app)
             .collect();
-        let tools = list_tools_for_user(&fixture.mysql, &catalog, &user).await;
+        let tools = list_tools_for_user(&fixture.mysql, &catalog, &user, false)
+            .await
+            .unwrap();
         assert_eq!(tools.len(), targets.len());
         for (slug, raw) in &targets {
             let name = wegent_protocol::connector::qualify_tool(slug, raw);
@@ -151,13 +164,16 @@ async fn shared_lazy_surface_enforces_current_visibility_and_grants_without_upst
     disabled.slug = "disabled".into();
     disabled.enabled = false;
     let apps = [allowed, hidden, pending, disabled];
-    let tools = deferred_tools_for_user(&fixture.mysql, &apps, &user(), None).await;
+    let tools = deferred_tools_for_user(&fixture.mysql, &apps, &user(), None)
+        .await
+        .unwrap();
     assert_eq!(tools.len(), 2);
     assert_eq!(tools[0]["name"], "_wegent_discover__reports__archive");
     assert_eq!(tools[1]["name"], "_wegent_call__reports__archive");
     assert!(
         deferred_tools_for_user(&fixture.mysql, &apps, &user(), Some("reports"))
             .await
+            .unwrap()
             .is_empty()
     );
 }

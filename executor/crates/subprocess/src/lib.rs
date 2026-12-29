@@ -6,9 +6,14 @@ pub mod macos_readonly;
 #[cfg(windows)]
 use std::{env, path::Path};
 use std::{path::PathBuf, process::Stdio};
-use tokio::{io::AsyncWriteExt, process::Command};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::{Child, Command},
+};
 #[cfg(windows)]
 use wegent_runtime_logging::log_executor_event;
+#[cfg(target_os = "linux")]
+mod linux_tree;
 #[cfg(windows)]
 mod windows_batch;
 #[cfg(windows)]
@@ -16,9 +21,14 @@ mod windows_job;
 #[cfg(windows)]
 pub use windows_batch::shell_command as windows_shell_command;
 
+/// Tracks a child tree for cleanup on cancellation. On Linux the root must
+/// still be alive for detached descendants to be reachable via their parents.
+/// Detached cleanup uses per-thread procfs child lists and pidfds where available.
 pub struct ProcessTreeGuard {
     #[cfg(windows)]
     pid: Option<u32>,
+    #[cfg(target_os = "linux")]
+    root: Option<linux_tree::LinuxProcessIdentity>,
     #[cfg(windows)]
     job: Option<windows_job::WindowsJob>,
     #[cfg(windows)]
@@ -27,11 +37,13 @@ pub struct ProcessTreeGuard {
 
 impl ProcessTreeGuard {
     pub fn new(pid: Option<u32>) -> Self {
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let _ = pid;
         Self {
             #[cfg(windows)]
             pid,
+            #[cfg(target_os = "linux")]
+            root: linux_tree::capture_root(pid),
             #[cfg(windows)]
             job: None,
             #[cfg(windows)]
@@ -39,7 +51,7 @@ impl ProcessTreeGuard {
         }
     }
 
-    /// Prepare Windows containment before a background child is spawned.
+    /// Prepare a background child for tree cleanup (including a Job on Windows).
     pub fn prepare_child(command: &mut Command) -> std::io::Result<Self> {
         #[cfg(windows)]
         {
@@ -57,13 +69,15 @@ impl ProcessTreeGuard {
         }
         #[cfg(not(windows))]
         {
+            #[cfg(target_os = "linux")]
+            command.kill_on_drop(true);
             let _ = command;
             Ok(Self::new(None))
         }
     }
 
-    /// A failed assignment leaves the child suspended for its owner to reap.
-    pub fn attach_child(&mut self, child: &tokio::process::Child) -> std::io::Result<()> {
+    /// On Windows, a failed assignment leaves the child suspended for its owner to reap.
+    pub fn attach_child(&mut self, child: &Child) -> std::io::Result<()> {
         #[cfg(windows)]
         {
             self.pid = child.id();
@@ -71,9 +85,26 @@ impl ProcessTreeGuard {
                 job.assign_and_resume(child)?;
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            self.root = linux_tree::capture_root(child.id());
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         let _ = child;
         Ok(())
+    }
+
+    /// Wait for the child without retaining a recycled Linux PID while other I/O finishes.
+    pub async fn wait_child(
+        &mut self,
+        child: &mut Child,
+    ) -> std::io::Result<std::process::ExitStatus> {
+        let status = child.wait().await?;
+        #[cfg(target_os = "linux")]
+        {
+            self.root = None;
+        }
+        Ok(status)
     }
 
     pub fn disarm(&mut self) -> std::io::Result<()> {
@@ -87,6 +118,10 @@ impl ProcessTreeGuard {
             // Successful commands may intentionally leave detached hooks running.
             // Disable owner-exit cleanup only after success before closing the handle.
             self.job = None;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.root = None;
         }
         Ok(())
     }
@@ -107,6 +142,10 @@ impl ProcessTreeGuard {
         if let Some(pid) = self.pid.take() {
             self.unconfirmed_exit = true;
             kill_windows_process_tree(pid);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(root) = self.root.take() {
+            linux_tree::terminate_descendants(root);
         }
     }
 
@@ -154,6 +193,49 @@ impl ProcessTreeGuard {
 impl Drop for ProcessTreeGuard {
     fn drop(&mut self) {
         self.terminate();
+    }
+}
+
+/// Owns the root and its guard so cancellation cannot kill the root first.
+struct TreeKillingChild {
+    child: Child,
+    tree: ProcessTreeGuard,
+}
+
+impl TreeKillingChild {
+    fn spawn(command: &mut Command) -> std::io::Result<Self> {
+        let mut tree = ProcessTreeGuard::prepare_child(command)?;
+        let child = command.kill_on_drop(true).spawn()?;
+        tree.attach_child(&child)?;
+        Ok(Self { child, tree })
+    }
+
+    fn child_mut(&mut self) -> &mut Child {
+        &mut self.child
+    }
+
+    /// Preserve any intentional detached hooks after the command completes.
+    fn disarm(&mut self) -> std::io::Result<()> {
+        self.tree.disarm()
+    }
+}
+
+impl Drop for TreeKillingChild {
+    fn drop(&mut self) {
+        if self.child.id().is_none() {
+            // The root was already reaped and its numeric PID may have been reused;
+            // Windows Job containment (when present) remains safe to terminate.
+            #[cfg(windows)]
+            {
+                self.tree.pid = None;
+            }
+            #[cfg(target_os = "linux")]
+            {
+                self.tree.root = None;
+            }
+        }
+        // Run before the Child field drops (and kill_on_drop kills the root).
+        self.tree.terminate();
     }
 }
 
@@ -210,10 +292,9 @@ impl GroupedChild {
                 self.terminate_group();
             }
         }
-        let status = std::sync::Arc::get_mut(&mut self.child)
-            .expect("the exit observer releases its ownership before reaping")
-            .wait()
-            .await?;
+        let child = std::sync::Arc::get_mut(&mut self.child)
+            .expect("the exit observer releases its ownership before reaping");
+        let status = self.tree.wait_child(child).await?;
         if cleanup {
             self.tree.terminate();
         } else if status.success() {
@@ -261,6 +342,8 @@ impl GroupedChild {
 
 impl Drop for GroupedChild {
     fn drop(&mut self) {
+        // Find detached Linux descendants before killing the group leader can reparent them.
+        self.tree.terminate();
         #[cfg(unix)]
         self.terminate_group();
         #[cfg(unix)]
@@ -268,7 +351,6 @@ impl Drop for GroupedChild {
             // Abort only affects workers still queued. A running wait observes the kill.
             wait.abort();
         }
-        self.tree.terminate();
     }
 }
 
@@ -492,27 +574,38 @@ pub async fn run_prepared_command(
     stdin: Option<String>,
 ) -> std::io::Result<std::process::Output> {
     hide_windows_console(&mut command);
-    let Some(input) = stdin else {
-        return command.output().await;
-    };
-
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn()?;
-    let writer = child.stdin.take().map(|mut child_stdin| {
-        tokio::spawn(async move { child_stdin.write_all(input.as_bytes()).await })
-    });
-    let output = child.wait_with_output().await;
-    if let Some(writer) = writer {
-        if let Ok(Err(error)) = writer.await {
-            if output.as_ref().is_ok_and(|output| output.status.success()) {
-                return Err(error);
-            }
-        }
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    if stdin.is_some() {
+        command.stdin(Stdio::piped());
     }
-    output
+    let mut child = TreeKillingChild::spawn(&mut command)?;
+    let process = child.child_mut();
+    let mut stdout_pipe = process.stdout.take().expect("piped stdout");
+    let mut stderr_pipe = process.stderr.take().expect("piped stderr");
+    let stdin_pipe = process.stdin.take();
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let (status, _, _, write_result) = tokio::try_join!(
+        process.wait(),
+        stdout_pipe.read_to_end(&mut stdout),
+        stderr_pipe.read_to_end(&mut stderr),
+        async move {
+            let write_result = match (stdin, stdin_pipe) {
+                (Some(input), Some(mut pipe)) => pipe.write_all(input.as_bytes()).await,
+                _ => Ok(()),
+            };
+            Ok::<_, std::io::Error>(write_result)
+        },
+    )?;
+    child.disarm()?;
+    if status.success() {
+        write_result?;
+    }
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 pub fn decode_output(bytes: Vec<u8>) -> String {
@@ -556,3 +649,6 @@ mod command_spec;
 pub use command_spec::{CommandOutcome, CommandSpec};
 
 pub mod environment;
+
+#[cfg(all(test, target_os = "linux"))]
+mod process_tree_tests;

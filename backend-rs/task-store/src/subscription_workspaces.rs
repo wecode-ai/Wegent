@@ -9,8 +9,10 @@
 //! [`WorkspaceRepository`] without changing the subscription conversion.
 use std::collections::HashMap;
 
+use crate::task_store_edit::edit_task_column;
+use crate::task_store_statements::task_projection;
 use async_trait::async_trait;
-use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlService};
+use brz_mysql::{Json, Mysql, MysqlRow, MysqlService};
 use serde_json::{Value, json};
 
 /// Repository fields extracted from a Workspace resource.
@@ -64,22 +66,19 @@ pub async fn query_workspace_rows<M: Mysql>(
         return Ok(Vec::new());
     }
     let placeholders = vec!["?"; ids.len()].join(", ");
+    let columns = task_projection(table);
     let sql = format!(
-        "SELECT id, user_id, kind, name, namespace, json, is_active, created_at, \
-         updated_at, project_id, client_origin, is_group_chat \
-         FROM {table} \
-         WHERE id IN ({placeholders}) AND kind = 'Workspace' AND is_active = 1"
+        "SELECT {columns} FROM {table} WHERE {table}.id IN ({placeholders}) \
+         AND {table}.kind = 'Workspace' AND {table}.is_active = 1"
     );
-    let rows: Vec<WorkspaceRow> = mysql.fetch_all(sql, ids.to_vec()).await?;
-    Ok(rows.into_iter().map(|row| (row.id, row.json.0)).collect())
-}
-
-#[derive(Debug, FromMysqlRow)]
-struct WorkspaceRow {
-    id: i64,
-    #[allow(dead_code)]
-    user_id: i64,
-    json: Json<Value>,
+    let rows: Vec<MysqlRow> = mysql.fetch_all(sql, ids.to_vec()).await?;
+    rows.iter()
+        .map(|row| {
+            let id = edit_task_column(row, "id")?;
+            let Json(document) = edit_task_column(row, "json")?;
+            Ok((id, document))
+        })
+        .collect()
 }
 
 /// Extract repository fields from a Workspace CRD document.
@@ -117,11 +116,15 @@ mod tests {
         assert!(rows.is_empty());
         let queries = mysql.queries();
         assert_eq!(queries.len(), 1);
-        assert!(queries[0].sql.contains("FROM tasks WHERE id IN (?, ?)"));
         assert!(
             queries[0]
                 .sql
-                .contains("kind = 'Workspace' AND is_active = 1")
+                .contains("FROM tasks WHERE tasks.id IN (?, ?)")
+        );
+        assert!(
+            queries[0]
+                .sql
+                .contains("tasks.kind = 'Workspace' AND tasks.is_active = 1")
         );
         assert_eq!(queries[0].args, 2);
     }

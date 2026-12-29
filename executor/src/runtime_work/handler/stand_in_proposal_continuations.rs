@@ -65,6 +65,16 @@ fn project_owner_state(current: &Value, incoming: &Value) -> Option<Value> {
     }
 }
 
+pub(super) fn stale_native_resume(link: &RuntimeTaskLink, request: &ExecutionRequest) -> bool {
+    request.extra.get(RESUME_MARKER) == Some(&Value::Bool(true))
+        && (!request
+            .extra
+            .get("runtime_command_id")
+            .and_then(Value::as_str)
+            .is_some_and(|command| matches_parent_turn(link, command))
+            || native_resume_owner(link).as_ref() != request.extra.get(EXPECTED))
+}
+
 fn native_resume_owner(link: &RuntimeTaskLink) -> Option<Value> {
     let persisted = &link.runtime_handle[OWNER];
     let profile = &link.runtime_handle["executionRequest"][OWNER];
@@ -208,14 +218,9 @@ impl RuntimeWorkRpcHandler {
                 .get("runtime_command_id")
                 .and_then(Value::as_str)
             {
-                use sha2::{Digest, Sha256};
-                let assignment = format!(
-                    "stand-in-wake:{:x}",
-                    Sha256::digest(
-                        json!([task, origin["humanAssignmentId"]])
-                            .to_string()
-                            .as_bytes()
-                    )
+                let assignment = super::stand_in_execution::assignment_wake_command(
+                    task,
+                    &origin["humanAssignmentId"],
                 );
                 if direct || command == assignment {
                     request
@@ -420,14 +425,7 @@ impl RuntimeWorkRpcHandler {
         if request.extra.get(RESUME_MARKER) == Some(&Value::Bool(true)) {
             return self
                 .store
-                .read_loaded_task(task, |link| {
-                    request
-                        .extra
-                        .get("runtime_command_id")
-                        .and_then(Value::as_str)
-                        .is_some_and(|command| matches_parent_turn(link, command))
-                        && native_resume_owner(link).as_ref() == request.extra.get(EXPECTED)
-                })
+                .read_loaded_task(task, |link| !stale_native_resume(link, request))
                 .unwrap_or(false);
         }
         request.extra.get(EXPECTED).is_none_or(|expected| {

@@ -135,7 +135,7 @@ export function IssueExistingTaskPicker({
                 data-testid={`issue-existing-task-${task.address.deviceId}-${task.address.taskId}`}
                 disabled={pending}
                 onClick={() => void select(task)}
-                title={task.title}
+                aria-label={task.title}
                 className="group flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus disabled:opacity-50"
               >
                 <Monitor aria-hidden="true" className="h-4 w-4 shrink-0 text-text-muted" />

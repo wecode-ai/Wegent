@@ -182,11 +182,13 @@ async fn protected_video_allows_playback_token_but_not_download_token() {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         let fixture = MysqlRows::start(|sql| fixture_row(sql, false, true)).await;
         let state = crate::test_support::state(fixture.mysql.clone());
-        let token = |purpose| {
-            download_token::create_download_token(&state.auth, 42, 7, "owner", purpose).unwrap()
+        let token = async |purpose| {
+            download_token::create_download_token(&state.auth, 42, 7, "owner", purpose)
+                .await
+                .unwrap()
         };
-        assert_disabled(download(&state, &token(download_token::DOWNLOAD_PURPOSE)).await);
-        let response = download(&state, &token(download_token::PLAYBACK_PURPOSE))
+        assert_disabled(download(&state, &token(download_token::DOWNLOAD_PURPOSE).await).await);
+        let response = download(&state, &token(download_token::PLAYBACK_PURPOSE).await)
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);

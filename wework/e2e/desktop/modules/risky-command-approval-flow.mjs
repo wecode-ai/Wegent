@@ -87,12 +87,17 @@ export function handleRiskyCommandApproval(server, body, response, id, modelRequ
   return true
 }
 
-export async function selectRiskyCommandApproval(control, mode) {
-  const trigger = '[data-testid="permission-mode-menu-button"]'
+export async function selectRiskyCommandApproval(
+  control,
+  mode,
+  trigger = '[data-testid="permission-mode-menu-button"]'
+) {
   const labels =
     mode === 'manual'
       ? ['Confirm risky commands manually', '人工确认高危命令']
-      : ['Run risky commands automatically', '自动执行高危命令']
+      : mode === 'ai'
+        ? ['Review risky commands with AI', 'AI 审核高危命令']
+        : ['Run risky commands automatically', '自动执行高危命令']
   const labelSelector = labels.map(label => `${trigger}[aria-label$="${label}"]`).join(', ')
   if (Number(await control.command('getElementCount', labelSelector, { visible: true })) > 0) return
   await control.command('clickWhenEnabled', trigger)

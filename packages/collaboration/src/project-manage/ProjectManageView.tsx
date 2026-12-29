@@ -16,6 +16,7 @@ import {
   useSyncExternalStore,
   type SetStateAction,
 } from 'react'
+import { FeedbackReporters } from './FeedbackReporters'
 import { BoardLayoutEditor } from './BoardLayoutEditor'
 import { ProjectProviderSection, ProjectTagsSection } from './ProjectManageSections'
 import { ProjectProfileFields } from './ProjectProfileFields'
@@ -335,7 +336,7 @@ export function ProjectManageView<
   async function saveAccessSettings(
     values: Pick<
       ProjectManageUpdate,
-      'public_access' | 'default_issue_security' | 'membership_mode'
+      'public_access' | 'default_issue_security' | 'membership_mode' | 'feedback_reporters'
     >
   ) {
     if (visibilityBusy) return
@@ -526,8 +527,9 @@ export function ProjectManageView<
       return
     }
     const count = tagCounts.get(tag) ?? 0
+    const scope = projectScopeRef.current
     if (
-      !host.confirm(
+      !(await host.confirm(
         host.translate('todo.delete_tag_confirm', '删除标签“{{tag}}”{{suffix}}？', {
           tag,
           suffix:
@@ -540,11 +542,11 @@ export function ProjectManageView<
               ? host.translate('todo.delete_tag_view_suffix', '，并从所有视图的泳道和筛选中移除')
               : ''),
         })
-      )
+      )) ||
+      projectScopeRef.current !== scope
     ) {
       return
     }
-    const scope = projectScopeRef.current
     setTagBusy(true)
     try {
       await changeTag(tag, null, scope)
@@ -689,6 +691,17 @@ export function ProjectManageView<
                   </SelectContent>
                 </SelectRoot>
               </label>
+            )}
+            {canManageMembers && project.task_provider === 'local' && (
+              <FeedbackReporters
+                key={project.id}
+                scope={project.feedback_reporters}
+                disabled={visibilityBusy}
+                search={api.searchUsers}
+                groups={api.listReporterGroups}
+                save={feedback_reporters => void saveAccessSettings({ feedback_reporters })}
+                translate={host.translate}
+              />
             )}
             {project.task_provider !== 'dingtalk_aitable' && (
               <label className="mt-4 flex items-center justify-between gap-3 text-sm">

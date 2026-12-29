@@ -668,7 +668,8 @@ async fn native_completed_backend_fallback_waits_in_scheduler_for_old_process_cl
 
 #[tokio::test]
 async fn backend_fallback_admits_an_existing_task_without_a_native_thread() {
-    let (handler, root, mut request) = setup("backend-fallback-without-thread");
+    let (mut handler, root, mut request) = setup("backend-fallback-without-thread");
+    native_history_test_support::install_native_model_discovery(&mut handler, &root);
     request.legacy_session_fallback = true;
     handler.store.update_task("task-1", |link| {
         link.thread_id = None;
@@ -693,6 +694,7 @@ async fn backend_fallback_admits_an_existing_task_without_a_native_thread() {
     assert_eq!(result["status"], "queued");
     assert!(handler.remove_queued_turn("task-1").await.unwrap());
     assert!(handler.finish_local_task_execution("task-1", execution));
+    handler.codex_app_server.restart().await;
     let _ = fs::remove_dir_all(root);
 }
 
@@ -746,8 +748,10 @@ async fn starting_a_backend_fallback_does_not_rebind_an_identity_thread() {
 }
 
 async fn assert_completed_send_session_routing(backend_fallback: bool) {
-    let (handler, root, request) = setup("native-completed-send-cleanup");
-    let mut request = request;
+    let (mut handler, root, mut request) = setup("native-completed-send-cleanup");
+    if backend_fallback {
+        native_history_test_support::install_native_model_discovery(&mut handler, &root);
+    }
     request.legacy_session_fallback = backend_fallback;
     handler
         .store
@@ -805,6 +809,7 @@ async fn assert_completed_send_session_routing(backend_fallback: bool) {
     assert_eq!(handler.turn_scheduler.lock().unwrap().queued_turns.len(), 1);
     assert!(handler.remove_queued_turn("task-1").await.unwrap());
     assert!(handler.finish_local_task_execution("task-1", execution));
+    handler.codex_app_server.restart().await;
     let _ = fs::remove_dir_all(root);
 }
 

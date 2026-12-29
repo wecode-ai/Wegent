@@ -2,8 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `POST /api/wework-transcripts/{transcript_id}/lease` — acquire or renew a
-//! cross-device Wework transcript write lease.
+//! Acquire a Wework transcript lease with POST or renew a fenced lease with PUT.
 //!
 //! Mirrors `app.api.endpoints.wework_transcripts.acquire_lease_endpoint` and
 //! `app.services.wework_transcript_service.acquire_lease` (router prefix
@@ -30,6 +29,7 @@ use serde_json::json;
 use crate::http_compat::FastApiError;
 use crate::text_protocol;
 use crate::wework_transcript_lease_transaction::{self as transaction, Completion};
+use crate::wework_transcript_segment_manifest::PORTABLE_FORMAT;
 use crate::wework_transcripts::{
     EPOCH_TIME, TranscriptRow, format_datetime, transcript_error, transcript_not_found,
 };
@@ -87,6 +87,8 @@ struct TranscriptLeaseResponse {
     fencing_token: i64,
     expires_at: String,
     current_sequence: i64,
+    portable_turn_format: &'static str,
+    portable_preview: bool,
 }
 
 /// The refreshed `wework_transcripts` row, decoded from
@@ -168,6 +170,75 @@ async fn acquire_lease(
 ) -> Result<Response, FastApiError> {
     let reply = acquire_lease_impl(&mysql, &user.user_name, transcript_id, &body).await;
     lease_response(reply, origin)
+}
+
+/// Renewal validates the same body as acquisition. It never creates a row,
+/// changes the fork or title, or grants a new fencing token.
+#[brz_http_server::put("/api/wework-transcripts/:transcript_id/lease/:fencing_token")]
+async fn renew_lease(
+    #[inject(mysql)] mysql: RequestMysql<'_>,
+    transcript_id: &str,
+    fencing_token: &str,
+    #[header("origin")] origin: Option<&str>,
+    #[auth] user: crate::auth::TransactionSessionUser,
+    body: serde_json::Value,
+) -> Result<Response, FastApiError> {
+    let reply =
+        renew_lease_impl(&mysql, &user.user_name, transcript_id, fencing_token, &body).await;
+    lease_response(reply, origin)
+}
+
+fn parse_fencing_token(token: &str) -> Result<i64, FastApiError> {
+    token.trim().parse().map_err(|_| {
+        FastApiError::request_validation(json!([{
+            "type":"int_parsing", "loc":["path","fencing_token"],
+            "msg":"Input should be a valid integer, unable to parse string as an integer",
+            "input":token,
+        }]))
+    })
+}
+
+async fn renew_lease_impl(
+    mysql: &impl Mysql,
+    user_name: &str,
+    transcript_id: &str,
+    fencing_token: &str,
+    body: &serde_json::Value,
+) -> Result<TranscriptLeaseResponse, FastApiError> {
+    let row_id = transaction::run(
+        mysql,
+        async |tx| {
+            let user = crate::auth::session_user_in_transaction(tx, user_name)
+                .await
+                .map_err(crate::auth::session_auth_error)?;
+            let fencing_token = parse_fencing_token(fencing_token)?;
+            let request = parse_lease_request(body)?;
+            let row_id = transaction::lock_current_lease(
+                tx,
+                user.id,
+                transcript_id,
+                &request.client_id,
+                fencing_token,
+            )
+            .await?;
+            let renewed = Utc::now().naive_utc();
+            let updated = Utc::now().naive_utc();
+            let expiry = renewed + chrono::Duration::seconds(request.ttl_seconds);
+            let update = text_protocol::lease_expiry_text_statement(
+                &sql_datetime(expiry),
+                &sql_datetime(updated),
+                row_id,
+            );
+            tx.execute(update.as_str(), ()).await.map_err(|error| {
+                tracing::error!(%error, "wework_transcripts renewal update failed");
+                FastApiError::unhandled()
+            })?;
+            Ok(Completion::Commit(row_id))
+        },
+        FastApiError::unhandled,
+    )
+    .await?;
+    refresh_lease(mysql, row_id).await
 }
 
 /// Renders the lease result inside the source's CORS boundary.
@@ -261,6 +332,13 @@ async fn acquire_lease_impl(
         }
     };
 
+    refresh_lease(mysql, row_id).await
+}
+
+async fn refresh_lease(
+    mysql: &impl Mysql,
+    row_id: i64,
+) -> Result<TranscriptLeaseResponse, FastApiError> {
     // `db.refresh(transcript)`: after the commit SQLAlchemy re-selects the
     // committed row by primary key in a new implicit read transaction. The
     // source driver renders it as one text `COM_QUERY` with the id inlined.
@@ -282,6 +360,8 @@ async fn acquire_lease_impl(
         fencing_token: refreshed.writer_fencing_token,
         expires_at: format_datetime(&refreshed.writer_lease_expires_at),
         current_sequence: refreshed.current_sequence,
+        portable_turn_format: PORTABLE_FORMAT,
+        portable_preview: false,
     })
 }
 
@@ -325,8 +405,7 @@ async fn acquire_lease_on<T: MysqlTransaction>(
         Some(context) => context,
         None => {
             // `now = utcnow()` — computed after the lock read and before the
-            // parent read, and reused for the lease expiry and both audit
-            // columns.
+            // parent read, and reused for the lease expiry and update time.
             let now = Utc::now().naive_utc();
 
             let parent_transcript_id = request.parent_transcript_id.clone().unwrap_or_default();
@@ -494,8 +573,13 @@ fn apply_lease_rules(
 
 /// `WEWORK_TRANSCRIPT` naive-UTC binding, matching the source
 /// `utcnow()` value and the `DATETIME(6)` columns.
-fn sql_datetime(value: NaiveDateTime) -> String {
-    value.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
+pub(super) fn sql_datetime(value: NaiveDateTime) -> String {
+    let pattern = if value.and_utc().timestamp_subsec_micros() == 0 {
+        "%Y-%m-%d %H:%M:%S"
+    } else {
+        "%Y-%m-%d %H:%M:%S%.6f"
+    };
+    value.format(pattern).to_string()
 }
 
 /// FastAPI validates the JSON body against `TranscriptLeaseRequest` before the

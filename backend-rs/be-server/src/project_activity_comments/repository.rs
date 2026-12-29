@@ -5,11 +5,11 @@
 //! Every statement is rendered the way the source's PyMySQL session records
 //! it: inlined literals and SQLAlchemy labels, because Replay matches the
 //! statement shape and the positional arguments of the recorded exchanges.
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_project_coordination::cloud_projects::members::{self, ProjectEntityRow};
 use wegent_project_coordination::cloud_projects::{
     ProjectAccessRow, ProjectListRow, project_access_point_statement,
@@ -30,7 +30,7 @@ pub(super) struct AccessPoint {
 
 /// `project_access_query(...).first()` on the caller's transaction: the
 /// recorded `_require_scope` access point.
-pub(super) async fn access_point_on<Q: MysqlQuery>(
+pub(super) async fn access_point_on<Q: MysqlExecutor>(
     query: &mut Q,
     project_id: i64,
     user_id: i32,
@@ -53,7 +53,7 @@ pub(super) async fn access_point_on<Q: MysqlQuery>(
 
 /// `collaboration_permission_service.project_sources`: the parent workspace
 /// Kind and the approved grants, on the caller's transaction.
-pub(super) async fn record_sources_on<Q: MysqlQuery>(
+pub(super) async fn record_sources_on<Q: MysqlExecutor>(
     query: &mut Q,
     project_id: i64,
     user_id: i32,
@@ -72,7 +72,7 @@ pub(super) async fn record_sources_on<Q: MysqlQuery>(
 
 /// `require_cloud_project_role`'s complete read (access point and sources) on
 /// the caller's transaction.
-pub(crate) async fn project_access_details_on<Q: MysqlQuery>(
+pub(crate) async fn project_access_details_on<Q: MysqlExecutor>(
     query: &mut Q,
     project_id: i64,
     user_id: i32,
@@ -84,6 +84,7 @@ pub(crate) async fn project_access_details_on<Q: MysqlQuery>(
     Ok(Some(ProjectAccessRow {
         project: point.project,
         priority: point.priority,
+        workspace_id: point.workspace_id,
     }))
 }
 
@@ -156,7 +157,7 @@ impl BareMessageRow {
 
 /// `db.refresh(row)`: the unlabeled column refresh, on the publication
 /// session's transaction.
-pub(super) async fn reload_message_on<Q: MysqlQuery>(
+pub(super) async fn reload_message_on<Q: MysqlExecutor>(
     query: &mut Q,
     id: i64,
 ) -> brz_mysql::MysqlResult<Option<BareMessageRow>> {
@@ -181,7 +182,7 @@ pub(super) async fn reload_message_on<Q: MysqlQuery>(
 /// `message_provenance.message_actor_id`'s actor reload on the publication
 /// session's transaction: the labeled `db.get(User, id)` read with the id
 /// inlined.
-pub(super) async fn user_name_on<Q: MysqlQuery>(
+pub(super) async fn user_name_on<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
 ) -> brz_mysql::MysqlResult<Option<String>> {
@@ -319,7 +320,7 @@ pub(super) async fn existing_public_reply<T: MysqlTransaction>(
 
 /// The labeled `project_chat_messages` entity projection including
 /// `runtime_activity_key` and `deleted_at`.
-pub(super) const DEDUP_COLUMNS: &str = "project_chat_messages.id AS project_chat_messages_id, \
+pub(crate) const DEDUP_COLUMNS: &str = "project_chat_messages.id AS project_chat_messages_id, \
      project_chat_messages.message_id AS project_chat_messages_message_id, \
      project_chat_messages.client_message_id AS project_chat_messages_client_message_id, \
      project_chat_messages.project_id AS project_chat_messages_project_id, \
@@ -400,7 +401,7 @@ pub(super) fn advance_content_revision(metadata: &mut Map<String, Value>) {
 }
 
 /// `_preserve_issue_runner_binding` (`LoopItem.before_update`).
-pub(super) async fn protect_runner_binding<T: MysqlTransaction>(
+pub(crate) async fn protect_runner_binding<T: MysqlTransaction>(
     transaction: &mut T,
     item_id: &str,
     metadata: &mut Map<String, Value>,
@@ -725,99 +726,21 @@ pub(crate) struct ChangeRecipients {
     pub(crate) users: Vec<i64>,
 }
 
-/// CPython's `PERTURB_SHIFT` for set probing.
-const PERTURB_SHIFT: u32 = 5;
-
-/// One CPython set table slot.
-#[derive(Clone, Copy)]
-enum SetSlot {
-    Empty,
-    Entry(i64),
-}
-
-/// `for user_id in recipient_ids`: CPython's set iteration order over the
-/// source's insertion sequence. The publication emits one
-/// `wework:loop_item:changed` per recipient in this order, so the order is
-/// observable on the wire.
+/// Socket.IO publishes one event per recipient in Python set order.
 fn python_set_iteration(insertions: &[i64]) -> Vec<i64> {
-    let mut table = vec![SetSlot::Empty; 8];
-    let mut used = 0usize;
-    let mut fill = 0usize;
-    for &value in insertions {
-        set_add(&mut table, &mut used, &mut fill, value);
-    }
-    table
+    insertions
+        .iter()
+        .copied()
+        .collect::<brz_collections::BrzHashSet<_>>()
         .into_iter()
-        .filter_map(|slot| match slot {
-            SetSlot::Entry(value) => Some(value),
-            SetSlot::Empty => None,
-        })
         .collect()
-}
-
-/// `set_add_entry`: hash is the integer itself, open addressing with the
-/// CPython perturb probe, and the `used * 4` resize after the table passes
-/// two-thirds full.
-fn set_add(table: &mut Vec<SetSlot>, used: &mut usize, fill: &mut usize, value: i64) {
-    let hash = value as u64;
-    let mask = table.len() - 1;
-    let mut perturb = hash;
-    let mut index = (hash & mask as u64) as usize;
-    loop {
-        match table[index] {
-            SetSlot::Entry(existing) if existing == value => return,
-            SetSlot::Empty => {
-                table[index] = SetSlot::Entry(value);
-                *fill += 1;
-                *used += 1;
-                if *fill * 3 >= (mask + 1) * 2 {
-                    set_resize(table, *used);
-                    *fill = *used;
-                }
-                return;
-            }
-            SetSlot::Entry(_) => {}
-        }
-        perturb >>= PERTURB_SHIFT;
-        index = ((index as u64 * 5 + 1 + perturb) as usize) & mask;
-    }
-}
-
-/// `set_table_resize`: the smallest power of two strictly larger than
-/// `used * 4` (or `used * 2` above 50000), reinserting entries in old-table
-/// order.
-fn set_resize(table: &mut Vec<SetSlot>, used: usize) {
-    let minused = if used > 50000 { used * 2 } else { used * 4 };
-    let mut newsize = 8;
-    while newsize <= minused {
-        newsize <<= 1;
-    }
-    let mut resized = vec![SetSlot::Empty; newsize];
-    for slot in table.iter() {
-        if let SetSlot::Entry(value) = slot {
-            set_insert_clean(&mut resized, *value);
-        }
-    }
-    *table = resized;
-}
-
-fn set_insert_clean(table: &mut [SetSlot], value: i64) {
-    let hash = value as u64;
-    let mask = table.len() - 1;
-    let mut perturb = hash;
-    let mut index = (hash & mask as u64) as usize;
-    while matches!(table[index], SetSlot::Entry(_)) {
-        perturb >>= PERTURB_SHIFT;
-        index = ((index as u64 * 5 + 1 + perturb) as usize) & mask;
-    }
-    table[index] = SetSlot::Entry(value);
 }
 
 /// `_commit`'s post-commit `publish_loop_item_changed`: the expired Issue row
 /// is re-read as the full labeled entity, then collaborators and project
 /// members complete the recipient set. All three reads run on the publication
 /// session's transaction, matching the recorded single connection.
-pub(super) async fn change_recipients_on<Q: MysqlQuery>(
+pub(super) async fn change_recipients_on<Q: MysqlExecutor>(
     query: &mut Q,
     item_id: &str,
     actor_user_id: i64,
@@ -856,7 +779,7 @@ pub(super) async fn change_recipients_on<Q: MysqlQuery>(
     .map(Some)
 }
 
-pub(crate) async fn change_recipients_for_item_on<Q: MysqlQuery>(
+pub(crate) async fn change_recipients_for_item_on<Q: MysqlExecutor>(
     query: &mut Q,
     item_id: &str,
     project_id: String,

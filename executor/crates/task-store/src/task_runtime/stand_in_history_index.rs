@@ -1,7 +1,7 @@
 //! Indexed retention facts are recorded with new writes; legacy payloads are not backfilled.
 use super::*;
 
-pub(super) const SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 18 FROM sqlite_master WHERE
+pub(super) const SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 19 FROM sqlite_master WHERE
          (type='table' AND name IN ('stand_in_history','stand_in_history_refs','stand_in_retention_cursor'))
          OR (type='index' AND name IN (
            'ix_stand_in_history_status','ix_stand_in_history_batch','ix_stand_in_unscoped_connections',
@@ -9,7 +9,7 @@ pub(super) const SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 18 FROM sqlite
            'ix_stand_in_history_event_ref','ix_stand_in_history_retention',
            'ix_loop_items_loop_item_id','ix_loop_items_delivery_id','ix_stand_in_live_work',
            'ix_stand_in_recent_actions','ix_stand_in_recent_suggestions',
-           'ix_stand_in_work_messages','ix_stand_in_pending_messages','ix_stand_in_sending_work'))";
+           'ix_stand_in_report_scope','ix_stand_in_work_messages','ix_stand_in_pending_messages','ix_stand_in_sending_work'))";
 
 #[cfg(test)]
 pub(super) fn schema_is_current(connection: &Connection) -> Result<bool, rusqlite::Error> {
@@ -82,7 +82,8 @@ pub(super) fn ensure_schema(connection: &Connection) -> Result<(), rusqlite::Err
            resource_type TEXT PRIMARY KEY, updated_jd REAL NOT NULL,
            item_id TEXT NOT NULL, checked_at TEXT NOT NULL
          );",
-    )
+    )?;
+    stand_in_report::ensure_index(connection)
 }
 
 pub(super) fn record(

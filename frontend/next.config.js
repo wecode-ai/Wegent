@@ -136,8 +136,9 @@ const nextConfig = {
   async headers() {
     return [
       {
-        // HTML pages - allow caching but require revalidation
-        source: '/:path*',
+        // Let Next.js set cache headers for its assets. Development chunks
+        // reuse URLs across builds, while production chunks are versioned.
+        source: '/:path((?!_next/static/).*)',
         headers: [
           {
             key: 'Cache-Control',
@@ -173,16 +174,6 @@ const nextConfig = {
           {
             key: 'Content-Security-Policy',
             value: "frame-ancestors 'none'",
-          },
-        ],
-      },
-      {
-        // Static assets with hash in filename - long-term cache (immutable)
-        source: '/_next/static/:path*',
-        headers: [
-          {
-            key: 'Cache-Control',
-            value: 'public, max-age=31536000, immutable',
           },
         ],
       },

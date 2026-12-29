@@ -47,3 +47,30 @@ export async function createLinkedDocumentFixture(path, links) {
     { 'word/document.xml': 'wordprocessingml.document.main+xml' }
   )
 }
+
+/**
+ * Create a workbook whose inputs changed without recalculation: A3 is
+ * SUM(A1:A2) but still stores `savedTotal`. Wrapped text makes the viewer
+ * render cells as page text instead of drawing them on its canvas.
+ */
+export async function createStaleWorkbookFixture(path, { inputs: [first, second], savedTotal }) {
+  const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  await createOfficePackage(
+    path,
+    'xl/workbook.xml',
+    {
+      'xl/workbook.xml': `<workbook xmlns="${main}" xmlns:r="${OFFICE_RELATIONSHIPS}"><sheets><sheet name="Totals" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      'xl/_rels/workbook.xml.rels': relationships([
+        [1, 'worksheet', 'worksheets/sheet1.xml'],
+        [2, 'styles', 'styles.xml'],
+      ]),
+      'xl/styles.xml': `<styleSheet xmlns="${main}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment wrapText="1"/></xf></cellXfs></styleSheet>`,
+      'xl/worksheets/sheet1.xml': `<worksheet xmlns="${main}"><sheetData><row r="1"><c r="A1" s="1"><v>${first}</v></c></row><row r="2"><c r="A2" s="1"><v>${second}</v></c></row><row r="3"><c r="A3" s="1"><f>SUM(A1:A2)</f><v>${savedTotal}</v></c></row></sheetData></worksheet>`,
+    },
+    {
+      'xl/workbook.xml': 'spreadsheetml.sheet.main+xml',
+      'xl/worksheets/sheet1.xml': 'spreadsheetml.worksheet+xml',
+      'xl/styles.xml': 'spreadsheetml.styles+xml',
+    }
+  )
+}

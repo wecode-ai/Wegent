@@ -126,7 +126,8 @@ export class CoordinationRuntime {
       snapshotId: snapshot.id,
       actions: plan.actions,
       nextWakeAt: plan.nextWakeAt,
-      ...(plan.actions.some(action => action.kind === 'assess')
+      ...(snapshot.planning ? { planningId: snapshot.planning.id } : {}),
+      ...(snapshot.planning || plan.actions.some(action => action.kind === 'assess')
         ? {
             assessmentInstructions:
               snapshot.context.kind === 'project'

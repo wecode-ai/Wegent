@@ -1,4 +1,5 @@
 import {
+  getSingleElementMetrics,
   openNewChatWithE2EModel,
   COMPOSER_SELECTOR,
   ASSISTANT_CONTENT_SELECTOR,
@@ -11,6 +12,35 @@ import {
   SUBAGENT_PARENT_COMPLETION,
 } from './streaming-text-fixture.mjs'
 import assert from 'node:assert/strict'
+
+import { waitForValue } from './wait.mjs'
+
+async function verifyTurnGraph(control, timeoutMs) {
+  const member = '[data-testid="subagent-overview-item"]'
+  const toggle = '[data-testid="subagent-turn-toggle"]'
+  await control.command('waitFor', member + ':focus', { timeoutMs })
+  await control.command('click', toggle)
+  await control.command('waitFor', toggle + '[aria-expanded="false"]', { timeoutMs })
+  assert.equal(Number(await control.command('getElementCount', member)), 0)
+  await control.command('click', toggle)
+  await control.command('waitFor', toggle + '[aria-expanded="true"]', { timeoutMs })
+  const measure = () => getSingleElementMetrics(control, member, 'Reopened graph member')
+  const before = await waitForValue(measure, item => item.width > 0, 'Graph did not fit', timeoutMs)
+  await control.command('click', '[data-testid="subagent-graph-zoom-in"]')
+  const larger = await waitForValue(
+    measure,
+    item => item.width > before.width,
+    'Zoom in did not enlarge the member',
+    timeoutMs
+  )
+  await control.command('click', '[data-testid="subagent-graph-zoom-out"]')
+  await waitForValue(
+    measure,
+    item => item.width < larger.width,
+    'Zoom out did not shrink the member',
+    timeoutMs
+  )
+}
 
 export function createStreamingToolChecks({
   uiTimeoutMs,
@@ -159,6 +189,7 @@ export function createStreamingToolChecks({
       'A completed subagent retained the running preview'
     )
     await captureSubagent(control, 'streaming-text-subagent-04-completed-overview.png')
+    await verifyTurnGraph(control, uiTimeoutMs)
 
     await control.command('click', '[data-testid="right-workspace-subagents-tab-close-button"]')
     await control.command('waitFor', '[data-testid="environment-subagents-section"]', {

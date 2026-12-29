@@ -49,12 +49,15 @@ use crate::http_compat::FastApiError;
 use crate::{ExternalIssueReads, ProjectState};
 
 mod execution;
+mod manager_status;
+pub use manager_status::GitLabManagerStatus;
 mod page_cache;
 pub mod projection;
 mod provider;
 pub use page_cache::{IssuePageCache, PageCacheKey, new_issue_page_cache};
 pub use provider::ProviderError;
 pub use provider::get_issue;
+pub(crate) use provider::selected_issues;
 
 use projection::{LoopItemResponse, issue_response_for_caller};
 use provider::request_issue_page;
@@ -343,17 +346,14 @@ async fn loop_item_page(
     // visible items; the endpoint derives the bindings lookup from the same
     // items. The issue projection converts into the canonical response body so
     // the wire shape always carries every schema field.
-    let visible: Vec<LoopItemResponse> = matched
+    let mut items: Vec<LoopItemBody> = matched
         .into_iter()
         .filter(LoopItemResponse::can_view_detail)
-        .collect();
-    let visible = LoopItemResponse::attach_badges(&state.mysql, visible)
-        .await
-        .map_err(internal_error)?;
-    let items: Vec<LoopItemBody> = visible
-        .into_iter()
         .map(LoopItemResponse::into_loop_items)
         .collect();
+    crate::loop_tasks::enrich_external_list(&state.mysql, &mut items)
+        .await
+        .map_err(internal_error)?;
     let item_ids: Vec<String> = items.iter().map(|item| item.id().to_string()).collect();
 
     // The bindings lookup performs another access check even on an empty page.
@@ -456,10 +456,8 @@ fn encode_page_cursor(page: u32) -> String {
 /// provider API, filter on the optional assignee label, and project each
 /// visible issue to a shared loop-item body.
 ///
-/// `_response(include_description=False, include_badges=False)` keeps the
-/// description empty and leaves badges at the schema default, so this path is
-/// exactly the loop-item-pages projection plus the provider-level visibility
-/// filter the source applies before returning.
+/// Like paged boards, omit descriptions and load badges and pending questions
+/// together for the visible issues after the provider lookup.
 pub async fn list_external_items(
     state: &ExternalIssueReads<'_>,
     project: &ProjectRow,
@@ -505,18 +503,14 @@ pub async fn list_external_items(
                 .await
                 .map_err(internal_error)?;
         if response.can_view_detail() {
-            matched.push(response);
+            matched.push(response.into_loop_items());
         }
     }
 
-    // `_attach_badges(db, [r for r in responses if r["can_view_detail"]])`.
-    let matched = projection::LoopItemResponse::attach_badges(state.mysql, matched)
+    crate::loop_tasks::enrich_external_list(state.mysql, &mut matched)
         .await
         .map_err(internal_error)?;
-    Ok(matched
-        .into_iter()
-        .map(projection::LoopItemResponse::into_loop_items)
-        .collect())
+    Ok(matched)
 }
 
 /// One raw issue from the provider page response. Only the fields consumed by
@@ -562,15 +556,46 @@ enum IssueLabel {
     Other(serde::de::IgnoredAny),
 }
 
+pub fn with_parent(description: &str, parent: Option<&str>) -> String {
+    let content = description
+        .lines()
+        .filter(|line| !line.trim_start().starts_with(PARENT_MARKER))
+        .collect::<Vec<_>>()
+        .join("\n");
+    match parent.filter(|s| !s.is_empty()) {
+        Some(id) => format!("{}\n\n{PARENT_MARKER} {id}", content.trim_end())
+            .trim()
+            .to_owned(),
+        None => content.trim_end().to_owned(),
+    }
+}
+
 impl PageIssue {
-    /// Provider descriptions omit the parent marker stored in the issue body.
-    pub fn description(&self, provider: &str) -> String {
-        let body = if provider == "github" {
+    pub(crate) fn attachment_time(&self, existing: bool) -> Option<&str> {
+        self.updated_at
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if existing {
+                    self.created_at.as_deref().filter(|s| !s.is_empty())
+                } else {
+                    None
+                }
+            })
+    }
+
+    pub fn raw_body(&self, provider: &str) -> &str {
+        if provider == "github" {
             self.body.as_deref()
         } else {
             self.description.as_deref()
-        };
-        body.unwrap_or_default()
+        }
+        .unwrap_or_default()
+    }
+
+    /// Provider descriptions omit the parent marker stored in the issue body.
+    pub fn description(&self, provider: &str) -> String {
+        self.raw_body(provider)
             .lines()
             .filter(|line| !line.trim().starts_with(PARENT_MARKER))
             .collect::<Vec<_>>()
@@ -590,22 +615,32 @@ impl PageIssue {
 
     /// `_labels(issue)`: the issue's label names.
     pub fn labels(&self) -> Vec<String> {
+        self.label_names().map(str::to_owned).collect()
+    }
+
+    fn label_names(&self) -> impl Iterator<Item = &str> {
         self.labels
             .as_deref()
             .unwrap_or_default()
             .iter()
             .filter_map(|label| match label {
-                IssueLabel::Text(text) => Some(text.clone()),
-                IssueLabel::Object(label) => {
-                    if label.name.is_some() {
-                        label.name.clone()
-                    } else {
-                        label.title.clone()
-                    }
-                }
+                IssueLabel::Text(text) => Some(text.as_str()),
+                IssueLabel::Object(label) => label.name.as_deref().or(label.title.as_deref()),
                 IssueLabel::Other(_) => None,
             })
-            .collect()
+    }
+
+    /// The display projection accepts the first label. Delegation requires one unambiguous owner.
+    pub(crate) fn assigned_only_to(&self, user: i32) -> bool {
+        let mut owners = self
+            .label_names()
+            .filter_map(|name| name.strip_prefix(ASSIGNEE_PREFIX));
+        owners
+            .next()
+            .and_then(|owner| owner.strip_prefix("user:"))
+            .and_then(|owner| owner.split(':').next())
+            == Some(user.to_string().as_str())
+            && owners.next().is_none()
     }
 
     /// `_status(labels, state)`: the board status from labels.
@@ -857,6 +892,25 @@ mod tests {
         assert_eq!(label("user"), "wegent:assignee:user:42");
         assert_eq!(label("agent"), "wegent:assignee:agent:42");
         assert_eq!(label("team"), "wegent:assignee:team:42");
+    }
+
+    #[test]
+    fn delegation_requires_one_unambiguous_provider_assignee() {
+        let mut issue = issue_with(None, None);
+        for labels in [
+            serde_json::json!(["feedback", "wegent:assignee:user:42"]),
+            serde_json::json!([{"name":"wegent:assignee:user:42:Reviewer"}]),
+        ] {
+            issue.labels = Some(serde_json::from_value(labels).unwrap());
+            assert!(issue.assigned_only_to(42));
+            assert!(!issue.assigned_only_to(43));
+            issue
+                .labels
+                .as_mut()
+                .unwrap()
+                .push(IssueLabel::Text("wegent:assignee:group:2".into()));
+            assert!(!issue.assigned_only_to(42));
+        }
     }
 
     fn issue_with(description: Option<&str>, body: Option<&str>) -> PageIssue {

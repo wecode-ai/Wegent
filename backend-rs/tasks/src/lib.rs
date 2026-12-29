@@ -14,6 +14,7 @@ use wegent_identity::{auth, user_reader::UserByIdReader};
 use wegent_resource_store::crd;
 use wegent_task_store::task_store::{self, TaskStore};
 
+mod tasks_archived;
 mod tasks_db_projection;
 mod tasks_list;
 mod tasks_lite_group;

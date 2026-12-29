@@ -4,6 +4,7 @@ import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 import { IssueDrawerHeader } from './IssueDrawerHeader'
 import { activityClassNames as cn } from './activityClassNames'
+import { Tooltip } from '../controls/Tooltip'
 
 /** PC sidebar surface, shared by existing conversations and new task composers. */
 export function IssueTaskConversationPanel({
@@ -37,6 +38,9 @@ export function IssueTaskConversationPanel({
       data-presentation="sidebar"
       onKeyDown={event => {
         if (event.key === 'Escape' && !event.defaultPrevented) {
+          if (event.currentTarget.querySelector('[aria-haspopup][aria-expanded="true"]')) {
+            return
+          }
           event.stopPropagation()
           onClose()
         }
@@ -52,21 +56,23 @@ export function IssueTaskConversationPanel({
       >
         <IssueDrawerHeader
           title={
-            <span
-              className="flex min-w-0 items-center gap-2"
-              title={[taskTitle, issueId].filter(Boolean).join(' · ')}
+            <Tooltip
+              label={[taskTitle, issueId].filter(Boolean).join(' · ') ?? ''}
+              onlyWhenTruncated="not-full"
             >
-              <b className="shrink-0 font-medium text-text-primary">
-                {existingTask
-                  ? t('workbench.task_conversation', '任务对话')
-                  : composerTitle ?? t('todo.new_task', '新建任务')}
-              </b>
-              {taskTitle && (
-                <span className="truncate" data-testid="issue-task-conversation-title">
-                  {taskTitle}
-                </span>
-              )}
-            </span>
+              <span className="flex min-w-0 items-center gap-2">
+                <b className="shrink-0 font-medium text-text-primary">
+                  {existingTask
+                    ? t('workbench.task_conversation', '任务对话')
+                    : (composerTitle ?? t('todo.new_task', '新建任务'))}
+                </b>
+                {taskTitle && (
+                  <span className="truncate" data-testid="issue-task-conversation-title">
+                    {taskTitle}
+                  </span>
+                )}
+              </span>
+            </Tooltip>
           }
           onBack={onBack ?? onClose}
           onClose={onClose}
@@ -75,18 +81,22 @@ export function IssueTaskConversationPanel({
           actions={
             <>
               {executionDeviceName ? (
-                <span
-                  data-testid="ai-chat-execution-device"
-                  title={
+                <Tooltip
+                  label={
                     t('workbench.task_activity_execution_device', '执行设备') +
                     ': ' +
                     executionDeviceName
                   }
-                  className="flex h-7 max-w-[160px] shrink-0 items-center gap-1 rounded-lg px-1.5 text-xs text-text-muted"
+                  onlyWhenTruncated="not-full"
                 >
-                  <Monitor className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">{executionDeviceName}</span>
-                </span>
+                  <span
+                    data-testid="ai-chat-execution-device"
+                    className="flex h-7 max-w-[160px] shrink-0 items-center gap-1 rounded-lg px-1.5 text-xs text-text-muted"
+                  >
+                    <Monitor className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{executionDeviceName}</span>
+                  </span>
+                </Tooltip>
               ) : null}
               {existingTask && onOpenTask ? (
                 <ControlButton

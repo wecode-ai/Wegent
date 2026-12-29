@@ -6,7 +6,7 @@
 use super::{IssueImRecipient, IssueImRecipientResolver};
 use anyhow::{Context, Result, bail};
 use brz_mysql::{FromMysqlRow, MysqlService};
-use brz_redis::{Redis, RedisBytes};
+use brz_redis::{Redis, RedisBytes, SetOptions};
 use serde_json::{Value, json};
 use wegent_channel_streaming::messager_config::{
     active_channel_spec, config_value, decrypt_channel_config, messager_enabled,
@@ -83,10 +83,29 @@ pub(super) async fn send_private_on(
     Ok(())
 }
 
+fn legacy_mode(session: &Value) -> Option<&'static str> {
+    match session["mode"].as_str()? {
+        "chat" => Some("chat"),
+        "task" | "stand_in" => Some("stand_in"),
+        _ => None,
+    }
+}
+
+#[test]
+fn legacy_modes_preserve_chat_and_upgrade_task() {
+    assert_eq!(legacy_mode(&json!({"mode":"chat"})), Some("chat"));
+    for mode in ["task", "stand_in"] {
+        assert_eq!(legacy_mode(&json!({"mode":mode})), Some("stand_in"));
+    }
+    assert_eq!(legacy_mode(&json!({"mode":"unknown"})), None);
+    assert_eq!(legacy_mode(&json!({})), None);
+}
+
 async fn private_sessions(redis: &brz_redis::RedisService, user: i64) -> Result<Vec<Value>> {
     let key = format!("channel:user_private_sessions:{user}");
     let sessions: Vec<String> = redis.zrevrange(key.as_str(), 0, -1).await?;
     let mut candidates = Vec::new();
+    let mut stale = Vec::new();
     for session_key in sessions {
         let session = redis
             .get::<_, RedisBytes>(format!("channel:private_session:{session_key}"))
@@ -95,13 +114,42 @@ async fn private_sessions(redis: &brz_redis::RedisService, user: i64) -> Result<
             .and_then(|bytes| serde_json::from_slice::<Value>(bytes.as_ref()).ok())
             .filter(|session| session.is_object());
         let Some(session) = session else {
-            let _ = redis.zrem(key.as_str(), [session_key.as_str()]).await;
+            stale.push(session_key);
             continue;
         };
-        if session["user_id"].as_i64() != Some(user) {
+        let (Some(owner), Some(id)) =
+            (session["user_id"].as_i64(), session["session_key"].as_str())
+        else {
+            stale.push(session_key);
+            continue;
+        };
+        // An explicit choice stored separately takes precedence over legacy data.
+        if let Some(mode) = legacy_mode(&session) {
+            let mode_key = format!("channel:private_session_mode:{owner}:{id}");
+            let _ = redis
+                .set_with(
+                    mode_key.as_str(),
+                    serde_json::to_string(mode)?,
+                    SetOptions::default().if_absent(),
+                )
+                .await;
+            let stored = redis
+                .get::<_, RedisBytes>(mode_key.as_str())
+                .await?
+                .context("Could not migrate private IM mode")?;
+            anyhow::ensure!(
+                !serde_json::from_slice::<Value>(stored.as_ref())?.is_null(),
+                "Missing private IM mode"
+            );
+        }
+        if owner != user {
+            stale.push(session_key);
             continue;
         }
         candidates.push(session);
+    }
+    if !stale.is_empty() {
+        redis.zrem(key.as_str(), stale).await?;
     }
     Ok(candidates)
 }
@@ -236,6 +284,9 @@ fn detail_label(kind: &str, payload: &Value) -> &'static str {
     if kind == "mention" {
         return "评论内容";
     }
+    if kind == "execution" && payload["hasReason"] == false {
+        return "说明";
+    }
     match payload["status"].as_str() {
         Some("completed") => "任务结果",
         Some("failed" | "FAILED") => "失败原因",
@@ -246,10 +297,14 @@ fn detail_label(kind: &str, payload: &Value) -> &'static str {
 
 fn push_headline(kind: &str, title: &str, payload: &Value) -> String {
     match kind {
-        "execution" => format!(
-            "你的任务{}",
-            super::execution_tail(payload["status"].as_str().unwrap_or(""))
-        ),
+        "execution" => {
+            let status = payload["status"].as_str().unwrap_or("");
+            let tail = super::execution_tail(status);
+            match status {
+                "failed" | "FAILED" | "cancelled" | "CANCELLED" => tail.into(),
+                _ => format!("你的任务{tail}"),
+            }
+        }
         "mention" => payload["actorName"]
             .as_str()
             .map(|actor| format!("{actor} 在评论中提到了你"))
@@ -352,7 +407,8 @@ async fn dingtalk(
             facts,
             links,
         );
-        let card = json!({"outTrackId":super::uuid(),"cardTemplateId":template,"openSpaceId":format!("dtv1.card//IM_ROBOT.{recipient}"),"cardData":{"cardParamMap":params},"imRobotOpenSpaceModel":{"supportForward":true,"lastMessageI18n":{"ZH_CN":headline}},"imRobotOpenDeliverModel":{"spaceType":"IM_ROBOT"}});
+        let track_id = super::uuid();
+        let card = json!({"outTrackId":track_id,"cardTemplateId":template,"openSpaceId":format!("dtv1.card//IM_ROBOT.{recipient}"),"cardData":{"cardParamMap":params},"imRobotOpenSpaceModel":{"supportForward":true,"lastMessageI18n":{"ZH_CN":headline}},"imRobotOpenDeliverModel":{"spaceType":"IM_ROBOT"}});
         match http_json(
             client,
             &format!("{api}/v1.0/card/instances/createAndDeliver"),
@@ -433,9 +489,12 @@ fn card_params(
         .as_str()
         .filter(|name| !name.is_empty())
         .map(|name| format!("负责人：{name}"));
+    let item_status = payload["itemStatus"].as_str().unwrap_or("");
+    let board_status = (kind == "execution" && !item_status.is_empty())
+        .then(|| format!("看板状态：{item_status}"));
     let meta = [
         payload["projectName"].as_str().unwrap_or(""),
-        payload["itemStatus"].as_str().unwrap_or(""),
+        board_status.as_deref().unwrap_or(item_status),
         assignee.as_deref().unwrap_or(""),
     ]
     .into_iter()
@@ -476,7 +535,7 @@ fn card_params(
 }
 
 async fn dingtalk_recipient(
-    mut mysql: impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    mut mysql: impl brz_mysql::MysqlExecutor,
     session: &Value,
 ) -> Result<String> {
     let mut recipient = session["proactive_recipient_id"]
@@ -728,6 +787,37 @@ mod tests {
             None
         );
     }
+    #[test]
+    fn execution_cards_distinguish_a_cancelled_run_from_an_open_issue() {
+        let payload = json!({"status":"cancelled","itemStatus":"进行中","hasReason":false});
+        let title = push_headline("execution", "", &payload);
+        let body = super::super::execution_body("cancelled", "任务", "");
+        let card = card_params(false, "execution", &title, "", &body, &payload, &[], &[]);
+        assert_eq!(card["headline"], "本次 AI 执行已取消");
+        assert_eq!(card["metaLine"], "看板状态：进行中");
+        assert_eq!(card["detailLabel"], "说明");
+        assert!(body.contains("无法确认取消原因"));
+    }
+
+    #[test]
+    fn only_public_stop_notes_override_the_runtime_reason() {
+        use super::super::notification_detail;
+        use wegent_project_coordination::project_execution::stop_reason;
+        assert_eq!(
+            notification_detail("cancelled", stop_reason::REASSIGNED, ""),
+            "任务负责人已变更，系统停止了原负责人的 AI 执行。"
+        );
+        assert_eq!(notification_detail("cancelled", "private", ""), "");
+        assert_eq!(
+            notification_detail("failed", stop_reason::REASSIGNED, "设备离线"),
+            "设备离线"
+        );
+        assert_eq!(
+            super::super::execution_body("failed", "任务", "设备离线"),
+            "设备离线"
+        );
+    }
+
     #[test]
     fn assignment_cards_show_the_assigner_above_the_dispatched_task() {
         let kind = "issue_dispatch_assignment";

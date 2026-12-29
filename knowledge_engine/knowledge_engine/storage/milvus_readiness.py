@@ -12,7 +12,7 @@ from pymilvus import MilvusClient
 from pymilvus.client.prepare import Prepare
 from pymilvus.client.types import LoadState
 from pymilvus.client.utils import check_status
-from pymilvus.exceptions import MilvusException
+from pymilvus.exceptions import ErrorCode, MilvusException
 from pymilvus.grpc_gen import milvus_pb2
 
 from knowledge_engine.storage.cleanup_timeout import remaining_cleanup_seconds
@@ -23,10 +23,14 @@ INDEX_READINESS_TIMEOUT_SECONDS = 5.0
 INDEX_READINESS_POLL_SECONDS = 0.2
 
 
-def _is_missing_vector_index(error: Exception) -> bool:
+def _is_missing_vector_index(error: Exception, collection_name: str) -> bool:
+    if not isinstance(error, MilvusException):
+        return False
+    # Concurrent first writes can see the collection before its first index exists.
+    if error.code == ErrorCode.INDEX_NOT_FOUND:
+        return error.message == f"index not found[collection={collection_name}]"
     return (
-        isinstance(error, MilvusException)
-        and error.code == 65535
+        error.code == 65535
         and re.search(
             r"there is no vector index on field:\s*\[(?:embedding|sparse_embedding)\]",
             error.message,
@@ -41,7 +45,7 @@ def load_for_document_cleanup(client: MilvusClient, collection_name: str) -> Non
         client.load_collection(collection_name, timeout=20.0)
         return
     except MilvusException as error:
-        if not _is_missing_vector_index(error):
+        if not _is_missing_vector_index(error, collection_name):
             raise
         last_error: Exception = error
 
@@ -92,7 +96,7 @@ def load_for_document_cleanup(client: MilvusClient, collection_name: str) -> Non
                     return
             except Exception as error:
                 last_error = error
-                if not _is_missing_vector_index(error):
+                if not _is_missing_vector_index(error, collection_name):
                     raise
                 load_requested = False
     finally:

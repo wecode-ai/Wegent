@@ -30,6 +30,9 @@ import type {
 import {
   appendAcceptedRuntimeConversationUser,
   appendRuntimeConversationGuidance,
+  excludeSupersededTurns,
+  findHistoryTurn,
+  hasStartedTurnForMessage,
   mergeRuntimeConversationTurns,
   hydrateRuntimeConversationTurns,
   indexRuntimeHistorySnapshot,
@@ -55,7 +58,6 @@ import {
   clearRuntimeConversationCacheStore,
   evictRuntimeConversationKey,
   goalSnapshotVersionsByConversation,
-  hasStartedTurnForMessage,
   hydrationByConversation,
   loadedTranscriptRangesByConversation,
   interruptedGuidanceIdsByConversation,
@@ -359,7 +361,8 @@ export function reconcileRuntimeConversationSnapshot(
 ): WorkbenchMessage[] {
   const key = runtimeConversationKey(address)
   const localTurns = turnsByConversation.get(key) ?? []
-  const turns = mergeRuntimeConversationTurns(localTurns, snapshotTurns)
+  const visible = excludeSupersededTurns(snapshotTurns, supersededTurnIdsByConversation.get(key))
+  const turns = mergeRuntimeConversationTurns(localTurns, visible)
   indexRuntimeHistorySnapshot(turns, localTurns)
   cacheRuntimeConversationTurns(key, turns)
   notifyRuntimeConversation(key)
@@ -383,7 +386,8 @@ export function replaceRuntimeConversationSnapshot(
   const localTurnsById = new Map(
     localTurns.flatMap(turn => (turn.id === null ? [] : ([[turn.id, turn]] as const)))
   )
-  const turns = snapshotTurns.map(snapshotTurn => {
+  const visible = excludeSupersededTurns(snapshotTurns, supersededTurnIdsByConversation.get(key))
+  const turns = visible.map(snapshotTurn => {
     if (snapshotTurn.id === null) return snapshotTurn
     const localTurn = localTurnsById.get(snapshotTurn.id)
     if (!localTurn) return snapshotTurn
@@ -437,6 +441,14 @@ export function applyRuntimeConversationAction(
   if (hydration) {
     hydration.bufferedActions.push(action)
   }
+  // Reject a late event before it can claim a new optimistic input. Hydration
+  // checks buffered events against the IDs of the thread it actually loads.
+  if (
+    action.type !== 'reset' &&
+    action.subtaskId &&
+    supersededTurnIdsByConversation.get(key)?.has(action.subtaskId)
+  )
+    return
   let currentTurns = turnsByConversation.get(key) ?? []
   const interruption = activeOptimisticInterruptionsByConversation.get(key)
   if (
@@ -463,22 +475,19 @@ export function applyRuntimeConversationAction(
       )
     }
   }
-  const superseded = supersededTurnIdsByConversation.get(key)
   const measureStart =
     import.meta.env.VITE_WEWORK_E2E === 'true' &&
     (action.type === 'assistant_started' || action.type === 'assistant_bound')
   const reduceStartedAt = measureStart ? performance.now() : 0
-  const reduced = reduceRuntimeConversationTurns(currentTurns, action)
-  const nextTurns = superseded?.size
-    ? reduced.filter(turn => !turn.id || !superseded.has(turn.id))
-    : reduced
+  const nextTurns = reduceRuntimeConversationTurns(currentTurns, action)
+  if (action.type === 'user_added' && action.subtaskId && nextTurns === currentTurns) return
   if (action.type === 'assistant_done' && action.content && isRuntimeChatStreamDebugEnabled()) {
-    const turn = nextTurns.findLast(candidate => candidate.id === action.subtaskId)
+    const turn = nextTurns[findHistoryTurn(nextTurns, action.subtaskId, 'last')]
     logRuntimeTaskCreateStage('runtime-terminal-projected', {
       taskId: address.taskId,
       deviceId: address.deviceId,
       turnId: action.subtaskId,
-      applied: reduced !== currentTurns,
+      applied: nextTurns !== currentTurns,
       status: turn?.status ?? null,
       hasAssistantText:
         turn?.items.some(item => item.type === 'assistant_text' && item.content.length > 0) ??
@@ -486,7 +495,9 @@ export function applyRuntimeConversationAction(
     })
   }
   const cacheStartedAt = measureStart ? performance.now() : 0
-  cacheRuntimeConversationTurns(key, nextTurns)
+  // A pending composer input has no prior transcript entry to invalidate.
+  const changed = interruption || action.type === 'reset' ? undefined : (action.subtaskId ?? [])
+  cacheRuntimeConversationTurns(key, nextTurns, changed)
   const publishStartedAt = measureStart ? performance.now() : 0
   publishRuntimeConversationAction(key, action, nextTurns)
   if (measureStart) {
@@ -1092,6 +1103,12 @@ export function clearRuntimeConversationCacheForTests() {
   nextRuntimeGoalSnapshotVersion = 1
 }
 
+// Composer input needs immediate feedback. An incoming user message already
+// has a turn ID and can share the next frame with its start notification.
+export function isLocalComposerAction(action: RuntimePaneMessageAction): boolean {
+  return action.type === 'user_added' && !action.subtaskId
+}
+
 function publishRuntimeConversationAction(
   key: string,
   action: RuntimePaneMessageAction,
@@ -1125,7 +1142,7 @@ function isStreamingConversationAction(
   )
     return true
 
-  const turn = turns.findLast(turn => turn.id === action.subtaskId)
+  const turn = turns[findHistoryTurn(turns, action.subtaskId, 'last')]
   const item = turn?.items.find(item => item.id === action.blockId)
   return item?.type === 'block' && isStreamingTextBlock(item.block)
 }

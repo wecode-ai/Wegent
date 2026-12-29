@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "id": "hotEditor",
+  "name": "微博热搜 · 预热选题",
+  "sources": [
+    {
+      "id": "rankHistory",
+      "kind": "mcp",
+      "url": "https://mcp.example.com/trends",
+      "auth": "device",
+      "tool": "trend_history"
+    },
+    {
+      "id": "rising",
+      "kind": "mcp",
+      "url": "https://mcp.example.com/trends",
+      "auth": "device",
+      "tool": "rising_terms"
+    },
+    {
+      "id": "popular",
+      "kind": "mcp",
+      "url": "https://mcp.example.com/trends",
+      "auth": "device",
+      "tool": "popular_posts"
+    }
+  ],
+  "model": true,
+  "collections": ["hot_desk_v1", "hot_desk_state_v1"]
+}

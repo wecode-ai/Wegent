@@ -36,6 +36,7 @@
         : failure(action, target, startedAt, warnings)
     }
 
+    if (action === 'locate') return target.result
     const requestedElement = target.element
     const textAction = action === 'fill' || action === 'type'
     const edit = textAction ? resolveTextEdit(requestedElement) : null
@@ -58,7 +59,7 @@
     if (!approvedTargetIsCurrent()) {
       return approvalTargetChangedFailure()
     }
-    if (!target.summary?.coordinateTarget) {
+    if (!target.scrollOrigin && !target.summary?.coordinateTarget) {
       const scrollTarget = target.element.isContentEditable ? target.element : surface
       const blocker = elementVisibilityBlocker(scrollTarget, domRect(scrollTarget))
       if (blocker) {
@@ -72,7 +73,7 @@
       scrollTarget.scrollIntoView?.({ block: 'center', inline: 'center', behavior: 'instant' })
     }
 
-    const preflight = inspectPreflight(target.element, action, surface)
+    const preflight = inspectPreflight(target, action, surface)
     warnings.push(...preflight.warnings)
     if (!preflight.ok) {
       return failure(action, preflight, startedAt, warnings, target, observePage(target.element))
@@ -350,6 +351,9 @@
   }
 
   function resolveTarget(request) {
+    if (request.options?.locator) return resolveChain(request.options.locator)
+    if (action === 'locate')
+      return errorResult('invalid_locator', 'A locator chain is required.', 'inspect')
     const index = Number(request.index)
     const hasIndex =
       request.index !== null && request.index !== undefined && Number.isInteger(index) && index >= 0
@@ -439,18 +443,29 @@
       return resolveSemanticTarget(semanticRole, semanticName, exactMatch, hasWantedName)
     }
 
-    if (Number.isFinite(Number(request.x)) && Number.isFinite(Number(request.y))) {
-      const x = Number(request.x)
-      const y = Number(request.y)
-      if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) {
-        return errorResult(
-          'coordinate_out_of_viewport',
-          `Coordinates (${x}, ${y}) are outside the viewport.`,
-          'inspect'
-        )
+    const { x, y } = request
+    const hasPoint = Number.isFinite(x) && Number.isFinite(y)
+    if (hasPoint && (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight)) {
+      return errorResult(
+        'coordinate_out_of_viewport',
+        `Coordinates (${x}, ${y}) are outside the viewport.`,
+        'inspect'
+      )
+    }
+
+    // Scrolling uses a position or focus as its origin, without activating the element.
+    if (action === 'scroll') {
+      const origin = hasPoint ? deepestElementFromPoint(document, x, y) : document.activeElement
+      return {
+        ok: true,
+        scrollOrigin: true,
+        element: origin || document.body || document.documentElement,
+        summary: { source: 'smartScroll', ...(hasPoint ? { x, y, coordinateTarget: true } : {}) },
       }
-      const hit = deepestElementFromPoint(document, x, y)
-      const element = closestActionable(hit)
+    }
+
+    if (hasPoint) {
+      const element = closestActionable(deepestElementFromPoint(document, x, y))
       if (!element) {
         return errorResult(
           'element_not_actionable',
@@ -473,14 +488,6 @@
         ok: true,
         element: document.activeElement || document.body || document.documentElement,
         summary: { source: 'activeElement' },
-      }
-    }
-
-    if (action === 'scroll') {
-      return {
-        ok: true,
-        element: scrollOriginElement(request),
-        summary: { source: 'smartScroll' },
       }
     }
 
@@ -553,9 +560,17 @@
     }
   }
 
-  function inspectPreflight(element, actionName, surface) {
+  function inspectPreflight({ element, scrollOrigin }, actionName, surface) {
     if (!element || !element.isConnected) {
       return errorResult('stale_ref', 'Target element is detached.', 'inspect')
+    }
+    if (scrollOrigin) {
+      const { viewportRect } = geometryFor(element)
+      return {
+        ok: true,
+        summary: { tagName: domTagName(element), role: inferRole(element), viewportRect },
+        warnings: [],
+      }
     }
     const summary = summarizeElement(element)
     const hitElement = element.isContentEditable ? element : surface
@@ -990,11 +1005,13 @@
       }
     }
     const before = scrollStateFor(container)
-    if (axis === 'x') container.scrollLeft += sign * amount
-    else container.scrollTop += sign * amount
+    const horizontal = axis === 'x'
+    const position = horizontal ? 'left' : 'top'
+    container.scrollBy({ [position]: sign * amount, behavior: 'instant' })
     const after = scrollStateFor(container)
-    const scrolled = before.left !== after.left || before.top !== after.top
-    if (!scrolled) {
+    const limit = horizontal ? after.scrollWidth - after.width : after.scrollHeight - after.height
+    const atBoundary = sign < 0 ? after[position] <= 0 : after[position] >= limit
+    if (!atBoundary && before[position] === after[position]) {
       return {
         ok: false,
         error: errorObject('scroll_not_possible', 'Scroll position did not change.', 'inspect'),
@@ -1284,6 +1301,14 @@
           name: targetSummary.name,
           index: targetSummary.index,
           ref: targetSummary.ref,
+          ...(input.options?.expect === 'dialog' && input.options.accept === true
+            ? {
+                dialogText: String(input.options.dialogText ?? '').slice(0, 1024),
+                ...(typeof input.options.promptText === 'string'
+                  ? { promptText: input.options.promptText.slice(0, 1024) }
+                  : {}),
+              }
+            : {}),
         },
       },
       ...(input.captureDomApproval
@@ -1295,6 +1320,19 @@
 
   function classifyActionRisk(actionName, element, text, summary) {
     if (input.options?.riskApproved) return { risk: 'low' }
+    if (input.options?.expect === 'dialog' && input.options.accept === true) {
+      return {
+        risk: 'high',
+        reason:
+          'Accept the matching page dialog after clicking? ' +
+          String(input.options.dialogText ?? '').slice(0, 1024),
+      }
+    }
+    if (input.options?.requireApproval)
+      return { risk: 'high', reason: 'This website requires confirmation before interacting.' }
+    if (!['click', 'fill', 'type', 'select', 'setChecked'].includes(actionName)) {
+      return { risk: 'low' }
+    }
     const role = inferRole(element)
     const name = accessibleName(element, role)
     const combined = [
@@ -1543,15 +1581,6 @@
       current = visibilityParent(current)
     }
     return null
-  }
-
-  function scrollOriginElement(request) {
-    if (Number.isFinite(Number(request.x)) && Number.isFinite(Number(request.y))) {
-      return (
-        deepestElementFromPoint(document, Number(request.x), Number(request.y)) || document.body
-      )
-    }
-    return document.activeElement || document.body || document.documentElement
   }
 
   function nearestScrollContainer(element, axis = 'y') {
@@ -2044,6 +2073,176 @@
       bottom = frameRect.y + metrics.scaleY * (metrics.top + bottom)
     }
     return right >= 0 && bottom >= 0 && left <= window.innerWidth && top <= window.innerHeight
+  }
+
+  // A locator can match both a container and many of its descendants. Search
+  // each subtree once, preserving DOM order even for deeply nested matches.
+  function locatorRoots(roots) {
+    if (roots.length < 2) return roots
+    const candidates = new Set(roots)
+    const covered = new Map()
+    return roots.filter(root => {
+      const path = []
+      let node = domParentElement(root) || visibilityShadowHost(domParentNode(root))
+      while (node && !candidates.has(node) && !covered.has(node)) {
+        path.push(node)
+        node = domParentElement(node) || visibilityShadowHost(domParentNode(node))
+      }
+      const nested = !!node && (candidates.has(node) || covered.get(node))
+      for (const ancestor of path) covered.set(ancestor, nested)
+      return !nested
+    })
+  }
+
+  // Native selectors don't pierce shadow DOM. Index open hosts once per light
+  // tree for this resolution, then use document order for each narrower scope.
+  function nestedShadows(root, index) {
+    const scope = domNodeType(root) === 1 ? root.getRootNode() : root
+    if (!index.has(scope)) {
+      const walker = document.createTreeWalker(scope, NodeFilter.SHOW_ELEMENT)
+      const hosts = []
+      for (let element = walker.nextNode(); element; element = walker.nextNode()) {
+        if (domShadowRoot(element)) hosts.push(element)
+      }
+      index.set(scope, hosts)
+    }
+    const hosts = index.get(scope)
+    if (scope === root) return hosts
+    let low = 0,
+      high = hosts.length
+    while (low < high) {
+      const mid = (low + high) >>> 1
+      if (root.compareDocumentPosition(hosts[mid]) & Node.DOCUMENT_POSITION_PRECEDING) low = mid + 1
+      else high = mid
+    }
+    let end = low
+    while (end < hosts.length && root.contains(hosts[end])) end++
+    return hosts.slice(low, end)
+  }
+
+  function resolveChain(steps) {
+    if (!Array.isArray(steps) || !steps.length || steps.length > 12) {
+      return errorResult('invalid_locator', 'Use between one and twelve locator steps.', 'inspect')
+    }
+    let roots = [document]
+    const shadowIndex = new WeakMap()
+    const identities = []
+    const cache = createAncestorVisibilityCache()
+    for (const step of steps) {
+      if (!step || typeof step !== 'object')
+        return errorResult('invalid_locator', 'Invalid locator step.', 'inspect')
+      const matches = new Set()
+      const selector = step.frame || step.selector || (step.testId ? '[data-testid]' : '*')
+      const pending = selector.includes(':scope') ? [...roots] : locatorRoots(roots)
+      const visited = new Set()
+      try {
+        for (let i = 0; i < pending.length; i++) {
+          const root = pending[i]
+          if (visited.has(root)) continue
+          visited.add(root)
+          for (const host of nestedShadows(root, shadowIndex)) pending.push(domShadowRoot(host))
+          for (const el of root.querySelectorAll(selector)) {
+            if (step.testId && domAttribute(el, 'data-testid') !== step.testId) continue
+            if (step.role && !matchesSemanticRole(inferRole(el), step.role)) continue
+            if (
+              step.name &&
+              semanticNameScore(
+                normalizeWhitespace(accessibleName(el, inferRole(el))),
+                String(step.name).toLowerCase(),
+                step.exact === true,
+                true
+              ) < 0
+            )
+              continue
+            if (step.has && !el.querySelector(step.has)) continue
+            if (step.hasText || step.hasNotText) {
+              const text = normalizeWhitespace(domInnerText(el) || domTextContent(el) || '')
+              if (step.hasText && !text.includes(step.hasText)) continue
+              if (step.hasNotText && text.includes(step.hasNotText)) continue
+            }
+            if (step.visible === true && elementVisibilityBlocker(el, domRect(el), null, cache))
+              continue
+            matches.add(el)
+          }
+        }
+      } catch {
+        return errorResult(
+          'invalid_locator',
+          'Invalid selector or inaccessible document.',
+          'inspect'
+        )
+      }
+      const all = [...matches]
+      const selected = Number.isInteger(step.nth) ? [all.at(step.nth)].filter(Boolean) : all
+      if (selected.length === 1) {
+        const element = selected[0]
+        agent.locatorElements ??= new WeakMap()
+        agent.locatorSequence ??= 0
+        if (!agent.locatorElements.has(element))
+          agent.locatorElements.set(element, ++agent.locatorSequence)
+        identities.push(agent.locatorElements.get(element))
+      }
+      if (step.frame) {
+        if (selected.length !== 1)
+          return errorResult('frame_ambiguous', 'Expected a single frame.', 'inspect')
+        let frame
+        try {
+          frame = selected[0].contentDocument
+        } catch {
+          /* Cross-origin document. */
+        }
+        if (!frame)
+          return errorResult(
+            'frame_inaccessible',
+            'Frame is cross-origin or unavailable.',
+            'inspect'
+          )
+        roots = [frame]
+      } else {
+        roots = selected
+      }
+    }
+    const locatorIdentity = identities.join('.')
+    if (action === 'locate')
+      return {
+        ok: true,
+        result: {
+          ok: true,
+          kind: 'browser.locator',
+          count: roots.length,
+          locatorIdentity,
+          matches: roots
+            .slice(0, 25)
+            .filter(node => node.nodeType === 1)
+            .map(el => ({
+              role: inferRole(el),
+              name: normalizeWhitespace(accessibleName(el, inferRole(el))).slice(0, 120),
+            })),
+        },
+      }
+    if (input.options.locatorIdentity && input.options.locatorIdentity !== locatorIdentity) {
+      return errorResult(
+        'stale_ref',
+        'The row or target changed. Resolve the locator again.',
+        'inspect'
+      )
+    }
+    if (roots.length !== 1 || roots[0].nodeType !== 1)
+      return errorResult(
+        roots.length ? 'ambiguous_locator' : 'element_not_found',
+        'Expected one matching element, found ' + roots.length + '.',
+        'inspect'
+      )
+    const element = roots[0]
+    return {
+      ok: true,
+      element,
+      summary: {
+        locatorIdentity,
+        role: inferRole(element),
+        name: accessibleName(element, inferRole(element)),
+      },
+    }
   }
 
   function resolveSemanticTarget(wantedRoleRaw, wantedName, exact, hasWantedName) {

@@ -10,7 +10,7 @@ import {
   DingTalkDocumentColumn,
   DingTalkWikispaceRows,
 } from '@/features/tasks/components/chat/DingTalkKnowledgePicker'
-import { buildDingTalkDocContext } from '@/features/tasks/components/chat/DingTalkDocContextSelector'
+import { buildDingTalkDocContext } from '@/features/tasks/components/chat/dingtalkDocContext'
 import type { DingtalkDocNode } from '@/types/dingtalk-doc'
 
 const mockT = (key: string, params?: Record<string, string>) =>
@@ -453,6 +453,30 @@ describe('DingTalkDocumentColumn sync entry', () => {
     onToggle: jest.fn(),
     onToggleAll: jest.fn(),
   }
+
+  it('keeps the full directory selection independent of a filtered folder', () => {
+    const folder: DingtalkDocNode = {
+      ...docNode,
+      dingtalk_node_id: 'folder',
+      node_type: 'folder',
+      children: nodes,
+    }
+    const props = {
+      ...baseProps,
+      configured: true,
+      nodes: [folder],
+      selectedIds: new Set(['docs:folder', 'docs:doc-1']),
+    }
+    const { rerender } = render(<DingTalkDocumentColumn {...props} query="任务" />)
+    const checkbox = screen.getByTestId('knowledge-picker-dingtalk-node-select-docs-folder')
+    expect(checkbox).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('knowledge-picker-dingtalk-toggle-all')).toHaveTextContent(
+      'dingtalkDocs.selectAll'
+    )
+
+    rerender(<DingTalkDocumentColumn {...props} query="" />)
+    expect(checkbox).toHaveAttribute('aria-checked', 'mixed')
+  })
 
   it('offers sync for an empty catalog but not an empty search result', () => {
     const onSync = jest.fn()

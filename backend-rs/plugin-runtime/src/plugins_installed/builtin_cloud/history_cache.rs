@@ -1,6 +1,7 @@
 //! Complete candidate IDs, fenced by the names shared with released writers.
+use super::super::periodic_policy::ADVANCE_DESIRED;
 use super::*;
-use crate::sql_support::StatementArg;
+use crate::sql_support::{ID_BATCH, StatementArg};
 
 pub(super) mod refresh;
 pub(super) use refresh::refresh;
@@ -73,7 +74,7 @@ fn legacy_counter_guard(advancing: bool) -> String {
 }
 
 /// Project only the fixed candidate names, never an account's entire version map.
-pub(super) async fn stamp<Q: MysqlQuery>(query: &mut Q, user_id: i64) -> MysqlResult<Stamp> {
+pub(super) async fn stamp<Q: MysqlExecutor>(query: &mut Q, user_id: i64) -> MysqlResult<Stamp> {
     let names = legacy::installation_names();
     let mut args = Vec::new();
     let entries: Vec<_> = names
@@ -128,7 +129,7 @@ pub(super) async fn stamp<Q: MysqlQuery>(query: &mut Q, user_id: i64) -> MysqlRe
     })
 }
 
-async fn rows<Q: MysqlQuery>(
+async fn rows<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     ids: &BTreeSet<i64>,
@@ -136,18 +137,26 @@ async fn rows<Q: MysqlQuery>(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let marks = vec!["?"; ids.len()].join(",");
-    let args = ids
-        .iter()
-        .copied()
-        .map(Int)
-        .chain(std::iter::once(Int(user_id)))
-        .collect::<Vec<_>>();
-    query.fetch_all(format!("SELECT {} FROM kinds FORCE INDEX(PRIMARY) WHERE id IN ({marks}) AND user_id=? AND kind='InstalledPlugin' AND namespace='default' ORDER BY id", KIND_COLUMNS.replace("kinds.is_active AS kinds_is_active", "COALESCE(kinds.is_active,false) AS kinds_is_active")), args).await
+    query
+        .fetch_all(rows_statement(), (brz_mysql::Json(ids), user_id))
+        .await
+}
+
+// Drive lookups from cached IDs so a warm read never walks the account history.
+pub(super) fn rows_statement() -> String {
+    let columns = KIND_COLUMNS.replace(
+        "kinds.is_active AS kinds_is_active",
+        "COALESCE(kinds.is_active,false) AS kinds_is_active",
+    );
+    format!(
+        "SELECT {columns} FROM {ID_BATCH}
+        STRAIGHT_JOIN kinds ON kinds.id=targets.target_id
+        WHERE user_id=? AND kind='InstalledPlugin' AND namespace='default' ORDER BY kinds.id"
+    )
 }
 
 /// A cold cache is explicitly unavailable; a request never scans account history.
-pub(super) async fn load<Q: MysqlQuery>(
+pub(super) async fn load<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
 ) -> MysqlResult<Option<History>> {
@@ -210,7 +219,7 @@ fn cache(history: &History) -> Cache {
 }
 
 /// Parent writes precede this metadata CAS; older creators use the same slots.
-async fn store<Q: MysqlQuery>(
+async fn store<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     history: &History,
@@ -263,9 +272,11 @@ async fn store<Q: MysqlQuery>(
         fence.push_str(&format!(" AND {}", legacy_counter_guard(true)));
     }
     let tracked_change = if created.is_empty() {
-        ""
+        String::new()
     } else {
-        ",'$.spec.historyMembershipRevision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.historyMembershipRevision')) AS SIGNED),0)+1,'$.spec.historyMembershipTrackedRevision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.historyMembershipTrackedRevision')) AS SIGNED),0)+1"
+        format!(
+            ",{ADVANCE_DESIRED},'$.spec.historyMembershipRevision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.historyMembershipRevision')) AS SIGNED),0)+1,'$.spec.historyMembershipTrackedRevision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.historyMembershipTrackedRevision')) AS SIGNED),0)+1"
+        )
     };
     args.extend([
         Str(serde_json::to_string(&cache).expect("cache serializes")),
@@ -282,12 +293,12 @@ async fn store<Q: MysqlQuery>(
 }
 
 /// A settings or release update does not change candidate IDs or their versions.
-async fn touch<Q: MysqlQuery>(query: &mut Q, user_id: i64, stamp: &Stamp) -> MysqlResult<()> {
+async fn touch<Q: MysqlExecutor>(query: &mut Q, user_id: i64, stamp: &Stamp) -> MysqlResult<()> {
     let (fence, fence_args) = version_fence(stamp);
     let mut args = vec![Int(user_id)];
     args.extend(fence_args);
     let result = query.execute(format!(
-        "UPDATE kinds SET json=JSON_SET(json,'$.spec.revision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED),0)+1),updated_at=NOW() WHERE user_id=? AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=true AND {fence}"
+        "UPDATE kinds SET json=JSON_SET(json,{ADVANCE_DESIRED},'$.spec.revision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED),0)+1),updated_at=NOW() WHERE user_id=? AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=true AND {fence}"
     ), args).await?;
     if result.rows_affected != 1 {
         return Err(coordination_error("plugin_write_conflict"));
@@ -307,7 +318,7 @@ pub(super) async fn publish<M: Mysql, R: brz_redis::Redis>(
     store(&mut &*mysql, user_id, history, &[], true).await
 }
 
-pub(super) async fn commit<Q: MysqlQuery>(
+pub(super) async fn commit<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     history: &History,
@@ -317,7 +328,7 @@ pub(super) async fn commit<Q: MysqlQuery>(
 }
 
 /// Only the actual old/new installation names advance their membership slots.
-pub(in crate::plugins_installed) async fn invalidate<Q: MysqlQuery>(
+pub(in crate::plugins_installed) async fn invalidate<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     names: &BTreeSet<String>,
@@ -345,7 +356,7 @@ pub(in crate::plugins_installed) async fn invalidate<Q: MysqlQuery>(
     args.push(Int(user_id));
     args.extend(guard_args);
     let result = query.execute(format!(
-        "UPDATE kinds SET json=JSON_SET(JSON_SET(json,'$.spec.historyMembershipRevisions',COALESCE(JSON_EXTRACT(json,'$.spec.historyMembershipRevisions'),JSON_OBJECT())),{},'$.spec.revision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED),0)+1,'$.spec.historyMembershipRevision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.historyMembershipRevision')) AS SIGNED),0)+1,'$.spec.historyMembershipTrackedRevision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.historyMembershipTrackedRevision')) AS SIGNED),0)+1),updated_at=NOW() WHERE user_id=? AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=true AND {}", changes.join(","), guards.join(" AND ")
+        "UPDATE kinds SET json=JSON_SET(JSON_SET(json,'$.spec.historyMembershipRevisions',COALESCE(JSON_EXTRACT(json,'$.spec.historyMembershipRevisions'),JSON_OBJECT())),{},{ADVANCE_DESIRED},'$.spec.revision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED),0)+1,'$.spec.historyMembershipRevision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.historyMembershipRevision')) AS SIGNED),0)+1,'$.spec.historyMembershipTrackedRevision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.historyMembershipTrackedRevision')) AS SIGNED),0)+1),updated_at=NOW() WHERE user_id=? AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=true AND {}", changes.join(","), guards.join(" AND ")
     ), args).await?;
     if result.rows_affected != 1 {
         return Err(coordination_error("plugin_write_conflict"));

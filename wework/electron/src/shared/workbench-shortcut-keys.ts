@@ -1,3 +1,5 @@
+export type BrowserFindAction = 'open' | 'next' | 'previous' | 'close'
+
 export function rightWorkspaceBrowserToggleKey(isMac: boolean): string {
   return isMac ? 'Shift+Command+B' : 'Control+Shift+B'
 }

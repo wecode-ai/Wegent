@@ -1,4 +1,4 @@
-import { showAllCollaborationIssues } from '../modules/collaboration-board-flows.mjs'
+import { inArchive, showAllCollaborationIssues } from '../modules/collaboration-board-flows.mjs'
 import assert from 'node:assert/strict'
 import { withLegacyBoardGrouping } from '../modules/base-board-status-grouping.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -393,16 +393,16 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await selectCollaborationProjectView(control, CONTENT, 'board')
       await control.command('clickWhenEnabled', scoped('collaboration-issue-archive-open'))
       for (const item of inboxIssues) {
-        const archivedRow = scoped(`collaboration-archived-issue-${item.id}`)
+        const archivedRow = inArchive(`collaboration-archived-issue-${item.id}`)
         await control.command('waitFor', archivedRow, { text: item.title, visible: true })
         await control.command(
           'clickWhenEnabled',
-          scoped(`collaboration-archived-issue-restore-${item.id}`)
+          inArchive(`collaboration-archived-issue-restore-${item.id}`)
         )
         await control.command('waitFor', archivedRow, { visible: false })
         assert.equal((await request(`/api/v1/loop-items/${item.id}`)).status, 'inbox')
       }
-      await control.command('click', scoped('collaboration-issue-archive-drawer-close'))
+      await control.command('click', inArchive('collaboration-issue-archive-drawer-close'))
       await selectCollaborationProjectView(control, CONTENT, 'table')
       for (const item of inboxIssues) {
         await control.command('waitFor', scoped(`collaboration-issue-table-row-${item.id}`), {
@@ -560,16 +560,16 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await control.command('waitFor', scoped(`milestone-${localId}`), { text: '100%' })
       await control.command('click', scoped(`milestone-open-${localId}`))
       await control.command('click', scoped('milestone-view-archive'))
-      await control.command('waitFor', scoped(`collaboration-archived-issue-${localIssue}`))
+      await control.command('waitFor', inArchive(`collaboration-archived-issue-${localIssue}`))
       await captureScreenshot(control, 'milestones-08b-local-archived-completion.png', 'body')
       await control.command(
         'clickWhenEnabled',
-        scoped(`collaboration-archived-issue-restore-${localIssue}`)
+        inArchive(`collaboration-archived-issue-restore-${localIssue}`)
       )
-      await control.command('waitFor', scoped(`collaboration-archived-issue-${localIssue}`), {
+      await control.command('waitFor', inArchive(`collaboration-archived-issue-${localIssue}`), {
         visible: false,
       })
-      await control.command('click', scoped('collaboration-issue-archive-drawer-close'))
+      await control.command('click', inArchive('collaboration-issue-archive-drawer-close'))
       await control.command('click', scoped('milestones-back'))
       await control.command('waitFor', scoped(`milestone-${localId}`), { text: '100%' })
       await control.command('click', scoped('milestone-create'))

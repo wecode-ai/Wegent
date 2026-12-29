@@ -145,7 +145,6 @@ export function MarkdownCodeBlock({
               className={CODE_ACTION_BUTTON_CLASS}
               aria-label={wrapButtonLabel}
               aria-pressed={effectiveWrapLines}
-              title={wrapButtonLabel}
               data-testid="markdown-code-wrap-button"
             >
               {effectiveWrapLines ? (
@@ -164,7 +163,6 @@ export function MarkdownCodeBlock({
             onClick={() => void handleCopy()}
             className={CODE_ACTION_BUTTON_CLASS}
             aria-label={copyLabel}
-            title={copyLabel}
             data-testid="markdown-code-copy-button"
           >
             {copyStatus === 'copied' ? (

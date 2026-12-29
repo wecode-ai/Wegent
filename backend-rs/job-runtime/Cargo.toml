@@ -11,6 +11,8 @@ anyhow = { workspace = true }
 async-trait = { workspace = true }
 brz-schedule = { workspace = true }
 brz-schedule-redis = { workspace = true }
+brz-redis = { workspace = true }
+wegent-backend-persistence = { workspace = true }
 chrono = { workspace = true, features = ["clock", "serde"] }
 getrandom = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

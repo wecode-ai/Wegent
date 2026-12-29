@@ -29,7 +29,7 @@ pub(in crate::cloud_projects::collaboration_metrics) struct Facts {
 }
 
 pub(in crate::cloud_projects::collaboration_metrics) async fn load(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     project: &str,
     visibility: &str,
     window: Window,

@@ -140,6 +140,8 @@ pub(super) fn directory(home: &Path, scope: &Value) -> PathBuf {
     home.join("plugin-auth/managed").join(key)
 }
 
+mod profile;
+pub(crate) use profile::Profile;
 mod projection;
 pub(super) use projection::{project_inventory, project_root};
 mod io;
@@ -249,6 +251,13 @@ fn read_attempt(path: &Path) -> Result<Option<Attempt>, AuthError> {
 
 // All attempt transitions use the same per-target lock, including source removal.
 fn lock_attempt(path: &Path) -> Result<FileLease, AuthError> {
+    let file = open_lock(path)?;
+    file.lock_exclusive()
+        .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
+    Ok(FileLease(file))
+}
+
+fn open_lock(path: &Path) -> Result<fs::File, AuthError> {
     let parent = path
         .parent()
         .ok_or(AuthError("plugin_auth_invalid_request"))?;
@@ -264,12 +273,9 @@ fn lock_attempt(path: &Path) -> Result<FileLease, AuthError> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let file = options
+    options
         .open(lock)
-        .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
-    file.lock_exclusive()
-        .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
-    Ok(FileLease(file))
+        .map_err(|_| AuthError("plugin_auth_source_unavailable"))
 }
 
 fn owns_attempt(attempt: &Attempt, context: &Value) -> bool {
@@ -506,7 +512,13 @@ pub(super) fn activate(
     let path = directory.join("attempts").join(&name);
     let mut retired = RetiredSource::default();
     let lock = lock_attempt(&path)?;
-    if read_generation(&lock)? != generation {
+    if read_generation(&lock)? != generation
+        || super::local_lifecycle::logged_out(
+            &directory,
+            package.installed_plugin_id,
+            &package.connector_slug,
+        )?
+    {
         return Ok(());
     }
     let attempt = read_attempt(&path)?;
@@ -721,9 +733,13 @@ pub(crate) fn remember(
             &[("code", error.0.to_owned())],
         );
     }
-    let path = directory(home, scope)
-        .join("bindings")
-        .join(target_name(id, slug)?);
+    let owner = directory(home, scope);
+    let name = target_name(id, slug)?;
+    let _lock = lock_attempt(&owner.join("attempts").join(&name))?;
+    if super::local_lifecycle::logged_out(&owner, id, slug)? {
+        return Ok(());
+    }
+    let path = owner.join("bindings").join(name);
     let value = json!({"connection_id":connection,"account_id":account});
     if read_binding(&path)?.as_ref() != Some(&value) {
         write(&path, &value)?;

@@ -1,5 +1,7 @@
 // @vitest-environment node
 
+import { offeredRunInput } from '@wegent/collaboration/platform'
+
 import { describe, expect, it, vi } from 'vitest'
 import { createAgentResourceApi } from '@/api/agentResources'
 import type { HttpClient } from '@/api/http'
@@ -7,12 +9,7 @@ import { localDeviceSnapshot } from '@/features/workbench/workbenchDataRefreshHe
 import { mergeDeviceLists } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/api'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
-import {
-  createIssueRunSession,
-  offeredRunInput,
-  resolveIssueRunTarget,
-  selectedIssueRun,
-} from './issueRunDraft'
+import { createIssueRunSession, resolveIssueRunTarget, selectedIssueRun } from './issueRunDraft'
 import { prepareIssueStartStatus, workItemAssociationUpdate } from './workItemTaskInput'
 
 describe('delegated Issue execution targets', () => {

@@ -2,9 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""
-API router module, providing a global API router instance
-"""
+"""API router module, providing a global API router instance."""
 
 from fastapi import APIRouter
 
@@ -12,12 +10,6 @@ from fastapi import APIRouter
 api_router = APIRouter()
 
 
-# Function to get the API router instance
 def get_api_router() -> APIRouter:
-    """
-    Get the global API router instance
-
-    Returns:
-        APIRouter: Global API router instance
-    """
+    """Return the global API router instance."""
     return api_router

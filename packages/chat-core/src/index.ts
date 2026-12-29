@@ -66,6 +66,7 @@ export { createAuthenticatedSocketClient, createSocketClient } from './socket'
 export type {
   AuthenticatedSocketClient,
   AuthenticatedSocketClientOptions,
+  SocketAccount,
   SocketClientSocket,
   SocketClientState,
   SocketClientStateListener,

@@ -145,7 +145,7 @@ describe('default workbench project-space services', () => {
         apiBaseUrl: 'https://backend.example.com/api',
         socketBaseUrl: 'https://backend.example.com',
         socketPath: '/socket.io',
-        token: 'token',
+        getToken: () => 'token',
       })
     ).toThrow('Connected cloud runtime configuration is incomplete')
   })

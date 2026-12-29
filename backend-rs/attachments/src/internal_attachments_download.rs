@@ -81,12 +81,16 @@ fn percent_encode(value: &str) -> String {
 /// The `subtask_contexts` lookup of `download_attachment`: one row by id
 /// restricted to the attachment context type, rendered with the source's
 /// labeled projection (the replay matcher requires that exact statement).
-fn attachment_context_query(attachment_id: i64) -> String {
+fn attachment_context_query(attachment_id: i64, full_projection: bool) -> String {
+    let columns = if full_projection {
+        wegent_task_store::task_store_listing::full_subtask_context_columns()
+    } else {
+        crate::task_store::subtask_context_columns()
+    };
     format!(
         "SELECT {columns} \nFROM subtask_contexts \n\
          WHERE subtask_contexts.id = {attachment_id} \
-         AND subtask_contexts.context_type = '{CONTEXT_TYPE_ATTACHMENT}' \n LIMIT 1",
-        columns = crate::task_store::subtask_context_columns()
+         AND subtask_contexts.context_type = '{CONTEXT_TYPE_ATTACHMENT}' \n LIMIT 1"
     )
 }
 
@@ -108,7 +112,7 @@ async fn download_attachment_value(
 ) -> Result<HttpResponse<Binary>, FastApiError> {
     let context: Option<SubtaskContextRow> = state
         .mysql
-        .fetch_optional(attachment_context_query(attachment_id).as_str(), ())
+        .fetch_optional(attachment_context_query(attachment_id, false).as_str(), ())
         .await
         .map_err(|error| {
             tracing::error!(%error, "internal attachment context lookup failed");
@@ -184,8 +188,8 @@ mod tests {
     }
 
     #[test]
-    fn context_query_matches_the_recorded_statement() {
-        let sql = attachment_context_query(1392099);
+    fn context_query_limits_both_projections_to_attachments() {
+        let sql = attachment_context_query(1392099, false);
         assert!(
             sql.starts_with(
                 "SELECT subtask_contexts.id AS subtask_contexts_id, \
@@ -201,6 +205,14 @@ mod tests {
                  AND subtask_contexts.context_type = 'attachment' \n LIMIT 1",
                 columns = crate::task_store::subtask_context_columns()
             )
+        );
+        let full = attachment_context_query(1392099, true);
+        assert!(full.contains("subtask_contexts.binary_data AS subtask_contexts_binary_data"));
+        assert!(!full.contains("remote_workspace_artifact"));
+        assert!(sql.contains("remote_workspace_artifact"));
+        assert_eq!(
+            full.split_once("FROM ").unwrap().1,
+            sql.split_once("FROM ").unwrap().1
         );
     }
 }

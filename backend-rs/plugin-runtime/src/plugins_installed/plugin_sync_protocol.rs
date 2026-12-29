@@ -21,7 +21,7 @@ use crate::PluginState;
 use crate::device_identity::plugin_device_id_on;
 use crate::json_compat::{python_json_value, python_str};
 use crate::plugins_marketplace::db::{InstalledKindRow, KIND_COLUMNS};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
 use super::desired_capabilities::{BuildError, build_desired_capabilities_for_registration_on};
 use super::write_coordination::{PluginWriteLease, coordination_error};
@@ -36,18 +36,20 @@ const PLUGIN_SYNC_STATE_NAMESPACE: &str = "plugin-sync";
 const PLUGIN_SYNC_STATE_NAME: &str = "account";
 
 mod merge_flush;
+pub(super) mod periodic;
 mod retry;
+pub(super) use merge_flush::flush_acknowledgement;
 use merge_flush::flush_merged_sync_state;
 use retry::wait_on_metadata_conflict;
 pub(super) use retry::{
-    WRITE_BUDGET, retry_plugin_receipt, retry_reconciliation_receipt, retry_sync_write,
-    with_sync_write_budget,
+    WRITE_BUDGET, plugin_receipt_retry_delay, retry_account_write, retry_plugin_receipt,
+    retry_reconciliation_receipt, retry_sync_write, with_sync_write_budget,
 };
 
 /// `_sync_state`'s optimistic read over one active account state row.
-fn sync_state_statement() -> String {
+fn sync_state_statement(user_id: i64) -> String {
     format!(
-        "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = ? AND kinds.kind = \
+        "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = {user_id} AND kinds.kind = \
          'PluginSyncState' AND kinds.namespace = 'plugin-sync' AND kinds.name = 'account' \
          AND kinds.is_active IS true"
     )
@@ -103,7 +105,15 @@ pub(crate) async fn ensure_sync_state<M: Mysql, R: brz_redis::Redis>(
     redis: Option<&R>,
     user_id: i64,
 ) -> MysqlResult<()> {
-    let exists = mysql
+    if sync_state_exists(mysql, user_id).await? {
+        return Ok(());
+    }
+    let lease = PluginWriteLease::acquire_names(redis, user_id, vec!["@sync-init".into()]).await?;
+    initialize_sync_state(mysql, user_id, lease, None).await
+}
+
+pub(super) async fn sync_state_exists<M: Mysql>(mysql: &M, user_id: i64) -> MysqlResult<bool> {
+    mysql
         .with_transaction(async |tx| {
             let mut query = &mut *tx;
             Ok(lock_plugin_sync_state(&mut query, user_id)
@@ -111,22 +121,32 @@ pub(crate) async fn ensure_sync_state<M: Mysql, R: brz_redis::Redis>(
                 .id
                 .is_some())
         })
-        .await?;
-    if exists {
-        return Ok(());
-    }
-    let lease = PluginWriteLease::acquire_names(redis, user_id, vec!["@sync-init".into()]).await?;
-    let result = mysql
-        .with_transaction(async |tx| {
-            let mut query = &mut *tx;
-            let state = lock_plugin_sync_state(&mut query, user_id).await?;
-            if state.id.is_none() {
-                lease.verify_owned().await?;
-                write_sync_state(&mut query, user_id, &state, &state.json).await?;
-            }
-            Ok(())
-        })
-        .await;
+        .await
+}
+
+pub(super) async fn initialize_sync_state<M: Mysql, R: brz_redis::Redis>(
+    mysql: &M,
+    user_id: i64,
+    lease: PluginWriteLease<'_, R>,
+    deadline: Option<tokio::time::Instant>,
+) -> MysqlResult<()> {
+    let transaction = mysql.with_transaction(async |tx| {
+        let mut query = &mut *tx;
+        let state = lock_plugin_sync_state(&mut query, user_id).await?;
+        if state.id.is_none() {
+            lease.verify_owned().await?;
+            write_sync_state(&mut query, user_id, &state, &state.json).await?;
+        }
+        Ok(())
+    });
+    // A timed-out COMMIT is ambiguous. Keep the fence until expiry in that
+    // case, but never cancel cleanup of a confirmed outcome at the deadline.
+    let result = match deadline {
+        Some(end) => tokio::time::timeout_at(end, transaction)
+            .await
+            .map_err(|_| coordination_error("plugin_write_busy"))?,
+        None => transaction.await,
+    };
     if matches!(
         &result,
         Ok(_) | Err(brz_mysql::MysqlError::InvalidQuery { .. })
@@ -146,7 +166,7 @@ impl PluginSyncState {
     }
 
     /// `_sync_state`'s default document, used when the row is created.
-    fn default_document() -> Value {
+    pub(super) fn default_document() -> Value {
         let mut metadata = Map::new();
         metadata.insert(
             "name".to_string(),
@@ -178,11 +198,11 @@ impl PluginSyncState {
 /// Callers compare the metadata revision when publishing their snapshot or
 /// watermark. No account-wide plugin lease is held while loading desired state.
 /// Duplicate state rows abort the caller's transaction.
-pub async fn lock_plugin_sync_state<Q: MysqlQuery>(
+pub async fn lock_plugin_sync_state<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
 ) -> MysqlResult<PluginSyncState> {
-    let rows: Vec<InstalledKindRow> = query.fetch_all(sync_state_statement(), (user_id,)).await?;
+    let rows: Vec<InstalledKindRow> = query.fetch_all(sync_state_statement(user_id), ()).await?;
     let mut rows = rows;
     match rows.len() {
         0 => Ok(PluginSyncState {
@@ -234,7 +254,7 @@ pub fn plugin_snapshot_watermark(document: &Value, device_id: &str, installed_id
 /// Merge an issued receipt against the live row at the flush boundary.
 /// Unrelated plugins can advance the account revision without invalidating
 /// this receipt. A newer dispatch for this target still requires revalidation.
-pub async fn merge_local_receipt_watermark<Q: MysqlQuery>(
+pub async fn merge_local_receipt_watermark<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     state: &PluginSyncState,
@@ -329,6 +349,13 @@ pub fn advance_plugin_snapshot_watermark(
     let Value::Object(device) = device else {
         return;
     };
+    if device.contains_key("periodic") {
+        let latest = generation_value(device.get("latestIntentGeneration"));
+        device.insert(
+            "latestIntentGeneration".to_string(),
+            Value::from(latest.max(generation)),
+        );
+    }
     if complete {
         let current = generation_value(device.get("complete_generation"));
         device.insert(
@@ -351,7 +378,7 @@ pub fn advance_plugin_snapshot_watermark(
 
 /// Store one state document: update the existing row, or insert the missing
 /// one. SQLAlchemy flushes nothing when the document did not change.
-pub(crate) async fn write_sync_state<Q: MysqlQuery>(
+pub(crate) async fn write_sync_state<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     state: &PluginSyncState,
@@ -372,7 +399,7 @@ pub(crate) async fn write_sync_state<Q: MysqlQuery>(
 ///
 /// Request a CAS when metadata changes or dependent device writes need a
 /// commit fence. An unchanged document with no dependent writes needs no UPDATE.
-pub(crate) async fn write_sync_state_document<Q: MysqlQuery>(
+pub(crate) async fn write_sync_state_document<Q: MysqlExecutor>(
     query: &mut Q,
     state_id: Option<i64>,
     user_id: i64,
@@ -404,12 +431,13 @@ pub(crate) async fn write_sync_state_document<Q: MysqlQuery>(
     Ok(())
 }
 
-pub(crate) async fn touch_desired_state<Q: MysqlQuery>(
+pub(crate) async fn touch_desired_state<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
 ) -> MysqlResult<()> {
+    let advance = super::periodic_policy::ADVANCE_DESIRED;
     let updated = query.execute(
-        "UPDATE kinds SET json=JSON_SET(json,'$.spec.revision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED),0)+1),updated_at=NOW() WHERE user_id=? AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=1", (user_id,),
+        format!("UPDATE kinds SET json=JSON_SET(json,{advance},'$.spec.revision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED),0)+1),updated_at=NOW() WHERE user_id=? AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=1"), (user_id,),
     ).await?;
     if updated.rows_affected != 1 {
         return Err(coordination_error("plugin_write_conflict"));
@@ -430,12 +458,16 @@ pub(crate) struct BoundPluginSnapshot {
 
 /// The desired-state shape a versioned snapshot carries.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum VersionedSnapshotKind {
+pub(crate) enum VersionedSnapshotKind<'a> {
     /// Registration follow-up: full capabilities; `include_plugins=false`
     /// defers plugins and falls back to `mode="merge"`.
     Registration { include_plugins: bool },
     /// Plugin reconciliation: the plugins-only merge payload.
     Plugins,
+    Delta {
+        id: i64,
+        dispatch: Option<&'a super::desired_capabilities::DispatchClock>,
+    },
 }
 
 /// `load_versioned_plugin_payload`'s in-transaction body.
@@ -444,11 +476,11 @@ pub(crate) enum VersionedSnapshotKind {
 /// share one transaction: a higher generation can then never describe older
 /// state, and the `InstalledSkill` read happens after `PluginSyncState`. The
 /// guard runs the source's `before_flush` lease check before the write.
-pub(crate) async fn build_versioned_snapshot<Q: MysqlQuery>(
+pub(crate) async fn build_versioned_snapshot<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
-    kind: VersionedSnapshotKind,
+    kind: VersionedSnapshotKind<'_>,
     guard: Option<&dyn wegent_plugin_store::LeaseCheck>,
     binding: Option<&crate::device_identity::DeviceBinding>,
 ) -> Result<VersionedSnapshot, BuildError> {
@@ -460,6 +492,10 @@ pub(crate) async fn build_versioned_snapshot<Q: MysqlQuery>(
     }
     let snapshot_state = lock_plugin_sync_state(query, user_id).await?;
     let generation = next_generation(&snapshot_state.json);
+    let mut document = snapshot_state.json.clone();
+    if let (VersionedSnapshotKind::Plugins, Some(binding)) = (kind, binding) {
+        periodic::prepare(query, user_id, binding, generation, &mut document).await;
+    }
     let payload = match kind {
         VersionedSnapshotKind::Registration { include_plugins } => {
             build_desired_capabilities_for_registration_on(
@@ -471,6 +507,12 @@ pub(crate) async fn build_versioned_snapshot<Q: MysqlQuery>(
             )
             .await?
         }
+        VersionedSnapshotKind::Delta { id, dispatch } => {
+            super::desired_capabilities::build_delta(
+                query, user_id, device_id, id, binding, dispatch,
+            )
+            .await?
+        }
         VersionedSnapshotKind::Plugins => {
             super::desired_capabilities::build_desired_plugins_on(
                 query, user_id, device_id, binding,
@@ -478,7 +520,10 @@ pub(crate) async fn build_versioned_snapshot<Q: MysqlQuery>(
             .await?
         }
     };
-    let mut document = snapshot_state.json.clone();
+    let mut payload = payload;
+    if matches!(kind, VersionedSnapshotKind::Plugins) {
+        payload["desired_revision"] = Value::from(periodic::desired_revision(&document));
+    }
     set_generation(&mut document, generation);
     if let Some(guard) = guard {
         guard.check().await?;
@@ -535,11 +580,11 @@ pub(crate) async fn load_versioned_plugins_payload(
 /// dispatch in a fresh transaction that also advances
 /// `PluginSyncState.spec.generation`. The payload carries the `plugin_sync`
 /// block the source returns.
-async fn load_versioned_payload(
+pub(super) async fn load_versioned_payload(
     state: &PluginState,
     user_id: i64,
     device_id: &str,
-    kind: VersionedSnapshotKind,
+    kind: VersionedSnapshotKind<'_>,
     complete: bool,
     binding: Option<&crate::device_identity::DeviceBinding>,
 ) -> Result<Value, BuildError> {
@@ -571,7 +616,7 @@ async fn load_versioned_payload(
                     },
                 )
                 .await;
-            if wait_on_metadata_conflict(outcome.as_ref().err(), &mut backoff).await {
+            if wait_on_metadata_conflict(device_id, outcome.as_ref().err(), &mut backoff).await {
                 continue;
             }
             if let Some(error) = build_error {
@@ -636,7 +681,25 @@ pub async fn register_plugin_snapshot_intent(
                             lock_plugin_sync_state(&mut query, user_id).await?;
                         let canonical_device_id = match binding {
                             Some(binding) => {
-                                if !binding.validate_on(&mut query, user_id).await? {
+                                let valid = if payload["scope"] == "plugin_delta" {
+                                    super::marketplace_broadcast::routes::persisted(
+                                        &mut query,
+                                        user_id,
+                                        binding.canonical_id(),
+                                    )
+                                    .await?
+                                    .as_ref()
+                                    .and_then(|r| {
+                                        crate::device_identity::DeviceBinding::from_owned_record(
+                                            user_id, r,
+                                        )
+                                    })
+                                    .as_ref()
+                                        == Some(binding)
+                                } else {
+                                    binding.validate_on(&mut query, user_id).await?
+                                };
+                                if !valid {
                                     return Err(coordination_error("device_binding_changed"));
                                 }
                                 binding.canonical_id().to_owned()
@@ -659,7 +722,7 @@ pub async fn register_plugin_snapshot_intent(
                     },
                 )
                 .await;
-            if wait_on_metadata_conflict(outcome.as_ref().err(), &mut backoff).await {
+            if wait_on_metadata_conflict(device_id, outcome.as_ref().err(), &mut backoff).await {
                 continue;
             }
             return outcome;

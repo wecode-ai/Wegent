@@ -120,7 +120,15 @@ pub(super) fn space_context_grant(
         version: 1,
         manager_turn_id: role
             .filter(|role| *role == SpaceContextRole::Manager)
-            .and_then(|_| (!request.subtask_id.is_empty()).then(|| request.subtask_id.clone())),
+            .and_then(|_| {
+                // Connection deliveries have a separate operation ID for deduplication.
+                let turn = request
+                    .extra
+                    .get("manager_event_turn")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&request.subtask_id);
+                (!turn.is_empty()).then(|| turn.to_owned())
+            }),
         task_id: request.task_id.clone(),
         space_id: Some(space_id),
         item_id,
@@ -154,7 +162,7 @@ pub(super) fn role_categories(role: SpaceContextRole) -> &'static [BoardToolCate
     }
 }
 
-fn id_value(value: &Value) -> Option<String> {
+pub(super) fn id_value(value: &Value) -> Option<String> {
     match value {
         Value::String(value) => Some(value.trim().to_owned()).filter(|value| !value.is_empty()),
         Value::Number(value) => Some(value.to_string()),

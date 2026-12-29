@@ -114,6 +114,9 @@ pub(crate) fn batch_payload(arguments: &Value) -> Result<Value, String> {
                 "timeoutMs": optional_u64_arg(step, "timeoutMs"),
             }),
             "click" => action_target_payload("click", step),
+            "pointer" => {
+                json!({"action":"pointer","options":step,"timeoutMs":optional_u64_arg(step,"timeoutMs")})
+            }
             "clickCoordinates" => {
                 let x = optional_number_arg(step, "x").ok_or_else(|| {
                     format!("browser_batch step {index} (`clickCoordinates`) requires numeric `x` and `y`.")
@@ -185,6 +188,25 @@ pub(crate) fn action_target_payload(action: &str, value: &Value) -> Value {
     let mut payload = Map::new();
     payload.insert("action".to_owned(), Value::String(action.to_owned()));
     let mut options = Map::new();
+    for key in ["locator", "locatorIdentity"] {
+        if let Some(option) = value.get(key) {
+            options.insert(key.into(), option.clone());
+        }
+    }
+    if action == "click" {
+        for field in [
+            "expect",
+            "eventTimeoutMs",
+            "waitForNavigation",
+            "dialogText",
+            "accept",
+            "promptText",
+        ] {
+            if let Some(option) = value.get(field) {
+                options.insert(field.into(), option.clone());
+            }
+        }
+    }
     if let Some(text) =
         optional_string_arg(value, "text").or_else(|| optional_string_arg(value, "value"))
     {
@@ -259,7 +281,11 @@ pub(crate) fn action_target_payload(action: &str, value: &Value) -> Value {
 pub(crate) fn upload_file_payload(value: &Value) -> Value {
     let mut payload = Map::new();
     payload.insert("action".to_owned(), Value::String("uploadFile".to_owned()));
-    payload.insert("path".to_owned(), Value::String(string_arg(value, "path")));
+    if let Some(paths) = value.get("paths") {
+        payload.insert("paths".into(), paths.clone());
+    } else {
+        payload.insert("path".to_owned(), Value::String(string_arg(value, "path")));
+    }
     if let Some(selector) = optional_string_arg(value, "selector") {
         payload.insert(
             "selector".to_owned(),
@@ -274,13 +300,19 @@ pub(crate) fn upload_file_payload(value: &Value) -> Value {
     if let Some(timeout_ms) = optional_u64_arg(value, "timeoutMs") {
         payload.insert("timeoutMs".to_owned(), json!(timeout_ms));
     }
+    if let Some(id) = optional_string_arg(value, "chooserId") {
+        payload.insert("selector".into(), Value::String(id));
+    }
     Value::Object(payload)
 }
 
 pub(crate) fn clear_data_payload(value: &Value) -> Value {
     let mut options = Map::new();
-    if let Some(kinds) = value.get("kinds").filter(|kinds| kinds.is_array()) {
-        options.insert("kinds".to_owned(), kinds.clone());
+    // Preserve invalid values for the host to reject. Dropping them could broaden a clear.
+    for key in ["kinds", "range"] {
+        if let Some(field) = value.get(key) {
+            options.insert(key.to_owned(), field.clone());
+        }
     }
     json!({
         "action": "clearData",

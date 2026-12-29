@@ -367,6 +367,30 @@ fn parse_int_string(text: &str) -> Option<i64> {
     (value.is_finite() && value.fract() == 0.0).then_some(value as i64)
 }
 
+pub(crate) fn session_path(body: Option<&Value>) -> Result<&str, FastApiError> {
+    match body {
+        None | Some(Value::Null) => Ok(""),
+        Some(Value::Object(fields)) => match fields.get("path") {
+            None | Some(Value::Null) => Ok(""),
+            Some(Value::String(path)) => Ok(path.trim()),
+            Some(value) => Err(validation_error(vec![pydantic_error(
+                "string_type",
+                &["body", "path"],
+                "Input should be a valid string",
+                value,
+                None,
+            )])),
+        },
+        Some(value) => Err(validation_error(vec![pydantic_error(
+            "model_attributes_type",
+            &["body"],
+            "Input should be a valid dictionary or object to extract fields from",
+            value,
+            None,
+        )])),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -34,6 +34,11 @@ pub async fn bot_by_id<M: Mysql>(mysql: &M, bot_id: Option<i64>) -> MysqlResult<
     let Some(bot_id) = bot_id else {
         return Ok(None);
     };
+    if crate::subscription::history_limit().is_some() {
+        return mysql
+            .fetch_optional(bot_by_id_statement().replace('?', &bot_id.to_string()), ())
+            .await;
+    }
     mysql.fetch_optional(bot_by_id_statement(), (bot_id,)).await
 }
 

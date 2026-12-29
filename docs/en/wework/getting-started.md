@@ -19,9 +19,17 @@ To use your own DeepSeek API key, open **Settings → Personal → Models → Ad
 
 If the initial privacy prompt appears, read the collection notice and choose **Allow sharing** or **Don't share**. Change this later under **Settings → General → Privacy**. Declining sharing does not prevent ordinary local tasks; enabling it is not a prerequisite for work.
 
+<a id="home-tips"></a>
+
+## Home tips
+
+Select **Task → New task** in the sidebar to see a tip above the main composer. Each time you return to the new task page, the next tip appears automatically. Each tip starts with the area it applies to. For example, the **Task sidebar** shows tasks waiting to run, while the **Task composer** shows messages waiting to be sent.
+
+Select **Next tip** to cycle through tips without losing your draft. In narrow panes, the button shows only a right arrow. New tips ship with app updates. Tips are hidden in pop-out windows and existing conversations.
+
 ## Run your first task
 
-1. Select **New task** in the sidebar.
+1. Select **Task → New task** in the sidebar.
 2. Choose an available model in the composer.
 3. Enter “Reply with exactly Hello, world!”
 4. Send the message and check that the reply is `Hello, world!`.

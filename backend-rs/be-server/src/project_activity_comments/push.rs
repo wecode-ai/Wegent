@@ -30,17 +30,22 @@ pub(crate) fn queue_item_changes(
         "version": recipients.version,
         "reason": reason,
     });
+    let context = brz_http_server::Context::current();
     tokio::spawn(async move {
-        for user_id in recipients.users {
-            let room = format!("wework-runtime:user:{user_id}");
-            publish(redis.as_ref(), LOOP_ITEM_CHANGED_EVENT, &room, &payload).await;
-        }
+        context
+            .scope(async move {
+                for user_id in recipients.users {
+                    let room = format!("wework-runtime:user:{user_id}");
+                    publish(redis.as_ref(), LOOP_ITEM_CHANGED_EVENT, &room, &payload).await;
+                }
+            })
+            .await
     });
 }
 
 /// The Source writes this message through a separate Redis publisher while
 /// the Socket.IO loop is still notifying individual recipients.
-pub(super) async fn publish_created_message(redis: Option<&RedisService>, view: &Value) {
+pub(crate) async fn publish_created_message(redis: Option<&RedisService>, view: &Value) {
     let project_id = view["projectId"].as_str().unwrap_or_default();
     let task_id = view["taskId"].as_str();
     let room = project_chat_room(project_id, task_id);

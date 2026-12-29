@@ -92,11 +92,6 @@ export const ClientSkillEvents = {
   SKILL_RESPONSE: 'skill:response', // Client -> Server: generic skill response
 } as const
 
-// Client -> Server Mermaid events (deprecated, use ClientSkillEvents instead)
-export const ClientMermaidEvents = {
-  MERMAID_RESULT: 'mermaid:result',
-} as const
-
 // ============================================================
 // Client -> Server Payloads
 // ============================================================
@@ -158,11 +153,6 @@ export interface ChatSendPayload {
   interactive_form_answer?: InteractiveFormAnswerPayload
 }
 
-export interface ChatCancelPayload {
-  subtask_id: number
-  partial_content?: string
-}
-
 export interface ChatGuidePayload {
   task_id: number
   team_id?: number
@@ -171,32 +161,6 @@ export interface ChatGuidePayload {
   client_guidance_id: string
   guidance_id?: string
   subtask_id?: number
-}
-
-export interface ChatResumePayload {
-  task_id: number
-  subtask_id: number
-  offset: number
-}
-
-export interface ChatRetryPayload {
-  task_id: number
-  subtask_id: number
-}
-
-export interface TaskJoinPayload {
-  task_id: number
-  /** If provided, only return messages after this message_id (for incremental sync on reconnect) */
-  after_message_id?: number
-}
-
-export interface TaskLeavePayload {
-  task_id: number
-}
-
-export interface HistorySyncPayload {
-  task_id: number
-  after_message_id: number
 }
 
 // ============================================================
@@ -545,21 +509,6 @@ export interface ChatMessagePayload {
   contexts?: ChatMessageContext[]
 }
 
-export interface ChatBotCompletePayload {
-  subtask_id: number
-  task_id: number
-  content: string
-  result: Record<string, unknown>
-  created_at?: string
-}
-
-export interface ChatSystemPayload {
-  task_id: number
-  type: string
-  content: string
-  data?: Record<string, unknown>
-}
-
 export interface TaskCreatedPayload {
   task_id: number
   title: string
@@ -570,30 +519,12 @@ export interface TaskCreatedPayload {
   project_id?: number | null
 }
 
-export interface TaskDeletedPayload {
-  task_id: number
-}
-
-export interface TaskRenamedPayload {
-  task_id: number
-  title: string
-}
-
 export interface TaskStatusPayload {
   task_id: number
   status: string
   progress?: number
   updated_at?: string
   completed_at?: string
-}
-
-export interface TaskSharedPayload {
-  task_id: number
-  title: string
-  shared_by: {
-    user_id: number
-    user_name: string
-  }
 }
 
 export interface TaskInvitedPayload {
@@ -617,10 +548,6 @@ export interface TaskAppUpdatePayload {
     previewUrl: string
     mysql?: string
   }
-}
-
-export interface UnreadCountPayload {
-  count: number
 }
 
 // ============================================================
@@ -650,16 +577,6 @@ export interface BackgroundExecutionUpdatePayload {
   trigger_reason?: string
   created_at: string
   updated_at: string
-}
-
-export interface SubscriptionGroupBindingUpdatedPayload {
-  subscription_id: number
-  channel_id: number
-  conversation_id?: string
-  private_bound: boolean
-  group_bound: boolean
-  completed: boolean
-  status: 'success' | 'partial'
 }
 
 // ============================================================
@@ -727,6 +644,8 @@ export interface ChatSendAck {
   task_id?: number
   subtask_id?: number
   message_id?: number // Message ID for the user's subtask
+  /** Whether this send scheduled an assistant turn. Older servers omit this field. */
+  assistant_scheduled?: boolean
   error?: string
   // Pipeline confirmation response fields
   /** Current stage number (1-indexed) */
@@ -745,96 +664,6 @@ export interface ChatGuideAck {
   client_guidance_id?: string
   code?: string
   error?: string
-}
-
-export interface TaskJoinAck {
-  streaming?: {
-    subtask_id: number
-    offset: number
-    cached_content: string
-    started_at?: string
-    last_activity_at?: string
-  }
-  /** Subtasks data for immediate message sync (same format as task detail API) */
-  subtasks?: Array<Record<string, unknown>>
-  /** Latest cached status snapshot for active streaming recovery. */
-  status_updated?: ChatStatusUpdatedPayload
-  error?: string
-}
-
-export interface HistorySyncAck {
-  messages: Array<{
-    subtask_id: number
-    message_id: number
-    role: string
-    content: string
-    status: string
-    created_at: string | null
-  }>
-  error?: string
-}
-
-export interface GenericAck {
-  success: boolean
-  error?: string
-}
-
-// ============================================================
-// Mermaid Rendering Payloads
-// ============================================================
-
-/**
- * Payload for mermaid:render event - Server to Client
- * Backend requests frontend to render a mermaid diagram
- */
-export interface MermaidRenderPayload {
-  /** Task ID */
-  task_id: number
-  /** Subtask ID */
-  subtask_id: number
-  /** Unique request ID for correlation */
-  request_id: string
-  /** Mermaid diagram code to render */
-  code: string
-  /** Diagram type hint: flowchart, sequence, class, etc. */
-  diagram_type?: string
-  /** Optional title for the diagram */
-  title?: string
-  /** Render timeout in milliseconds */
-  timeout_ms?: number
-}
-
-/**
- * Mermaid render error details
- */
-export interface MermaidRenderError {
-  /** Error message */
-  message: string
-  /** Line number where error occurred */
-  line?: number
-  /** Column number where error occurred */
-  column?: number
-  /** Detailed error info from mermaid parser */
-  details?: string
-}
-
-/**
- * Payload for mermaid:result event - Client to Server
- * Frontend sends render result back to backend
- */
-export interface MermaidResultPayload {
-  /** Task ID */
-  task_id: number
-  /** Subtask ID */
-  subtask_id: number
-  /** Request ID for correlation */
-  request_id: string
-  /** Whether render succeeded */
-  success: boolean
-  /** Rendered SVG content if success */
-  svg?: string
-  /** Error details if failed */
-  error?: MermaidRenderError
 }
 
 // ============================================================
@@ -915,17 +744,6 @@ export interface DeviceSlotUpdatePayload {
   slot_used: number
   slot_max: number
   running_tasks: DeviceRunningTaskWs[]
-}
-
-/**
- * Device info for WebSocket events.
- * Note: For full device info including id and is_default, use DeviceInfo from @/apis/devices
- */
-export interface DeviceInfoWs {
-  device_id: string
-  name: string
-  status: DeviceStatus
-  last_heartbeat?: string
 }
 
 // ============================================================

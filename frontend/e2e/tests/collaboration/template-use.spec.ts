@@ -11,7 +11,7 @@ const API_BASE_URL = process.env.E2E_API_URL || 'http://localhost:8000'
 // The web application defaults to English; persistence follows the localized builtin document.
 const definitions = JSON.parse(
   readFileSync(
-    resolve(__dirname, '../../../../packages/collaboration/src/templates/builtins.en.json'),
+    resolve(__dirname, '../../../../shared/data/collaboration-templates.en.json'),
     'utf8'
   )
 )

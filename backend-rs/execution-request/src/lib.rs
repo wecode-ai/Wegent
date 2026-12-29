@@ -28,7 +28,7 @@ pub mod request;
 pub mod runtime_config;
 pub mod schema;
 mod session_context;
-pub mod shell;
+pub use wegent_execution_preparation::shell;
 pub mod skill_generation;
 pub mod subscription_window;
 pub mod tokens;
@@ -40,15 +40,28 @@ use wegent_execution_preparation::{
 };
 use wegent_protocol::dispatch;
 
-pub struct RequestServices<'a> {
-    pub mysql: &'a brz_mysql::MysqlService,
-    pub redis: &'a Option<brz_redis::RedisService>,
-    pub task_store: &'a Arc<dyn TaskStore>,
-    pub entity_resolvers: &'a EntityResolvers,
-    pub erp: &'a dyn ErpProvider,
-    pub llm_proxy_credentials: &'a Arc<dyn LlmProxyCredentials>,
-    pub repository_tokens: &'a Arc<dyn RepositoryTokenResolver>,
-    pub user_info_extension: &'a Arc<dyn UserInfoExtension>,
-    pub internal_chat: &'a InternalChatConfig,
-    pub auth: &'a AuthConfig,
+/// Long-lived dependencies shared by execution request compilers.
+/// Caller identities are borrowed for a single turn.
+pub struct RequestServices {
+    pub kind_cache_redis: Option<brz_redis::RedisService>,
+    pub mysql: brz_mysql::MysqlService,
+    pub redis: Option<brz_redis::RedisService>,
+    pub task_store: Arc<dyn TaskStore>,
+    pub entity_resolvers: EntityResolvers,
+    pub erp: Arc<dyn ErpProvider + Send + Sync>,
+    pub llm_proxy_credentials: Arc<dyn LlmProxyCredentials>,
+    pub repository_tokens: Arc<dyn RepositoryTokenResolver>,
+    pub user_info_extension: Arc<dyn UserInfoExtension>,
+    pub internal_chat: InternalChatConfig,
+    pub auth: AuthConfig,
+}
+
+impl RequestServices {
+    pub fn resource_lookup(&self) -> wegent_access::permissions::ResourceLookup<'_> {
+        wegent_access::permissions::ResourceLookup {
+            mysql: &self.mysql,
+            redis: self.redis.as_ref(),
+            entity_resolvers: &self.entity_resolvers,
+        }
+    }
 }

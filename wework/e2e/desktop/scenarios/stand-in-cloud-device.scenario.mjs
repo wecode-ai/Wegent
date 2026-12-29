@@ -95,6 +95,8 @@ const LOCAL_REOPEN_PROMPT = 'LOCAL_STAND_IN_VERIFY_REOPENED_RELAY'
 const LOCAL_REOPEN_COMPLETE = 'LOCAL_STAND_IN_REOPENED_RELAY_CONFIRMED'
 const testId = id => `[data-testid=${JSON.stringify(id)}]`
 
+const assistantComposer = `${testId('stand-in-conversation')} ${testId('chat-message-input')}`
+
 // The existing cloud checkpoint owns binding, actual cancellation and offline recovery.
 export function createDesktopScenario({
   resultDir,
@@ -203,6 +205,9 @@ export function createDesktopScenario({
   }
   async function createRole(control, name, deviceId) {
     await openStandInManualCreate(control)
+    await saveNewRole(control, name, deviceId)
+  }
+  async function saveNewRole(control, name, deviceId) {
     assert.equal(
       await control.command('getElementCount', testId('stand-in-device')),
       '0',
@@ -442,6 +447,9 @@ export function createDesktopScenario({
 
   async function observeDevice(control, device, status, client = 'primary') {
     await control.command('navigate', 'body', { value: '/cloud-work' })
+    if (status === '离线') {
+      await control.command('clickWhenEnabled', testId('cloud-work-filter-offline'))
+    }
     const selector = `${testId(`connection-device-${device}`)} [data-testid="connection-device-status"]`
     try {
       await control.command('waitFor', selector, {
@@ -509,14 +517,11 @@ export function createDesktopScenario({
       CLOUD_DEVICE_ID
     )
     await verifyDefinitionBackupSettingsEntry(control)
-    await control.command('setAppPreferences', 'body', {
-      value: JSON.stringify({ collaborationExperienceEnabled: true }),
-    })
     await control.command('navigate', 'body', { value: '/stand-in' })
-    await control.command('clickWhenEnabled', testId('stand-in-dashboard-open'), {
+    await control.command('clickWhenEnabled', testId('stand-in-primary-open'), {
       timeoutMs: uiTimeoutMs,
     })
-    await control.command('waitFor', testId('collaboration-exp-assistant-input'), {
+    await control.command('waitFor', assistantComposer, {
       timeoutMs: uiTimeoutMs,
     })
     await stop(control)
@@ -524,9 +529,6 @@ export function createDesktopScenario({
       (await remoteRpc('runtime.stand_in.personal.get', { userId: USER })).lifecycle.status,
       'stopped'
     )
-    await control.command('setAppPreferences', 'body', {
-      value: JSON.stringify({ collaborationExperienceEnabled: false }),
-    })
   }
 
   async function verifyRegularBinding(control, localDevice, previousTeamId) {
@@ -627,7 +629,26 @@ export function createDesktopScenario({
         '0'
       )
       await control.command('clickWhenEnabled', testId('stand-in-teams-dialog-close'))
-      await createRole(control, 'Ordinary account stand-in')
+      // A stopped default assistant leaves manual creation and other assistants available.
+      await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+      await openStandInSettings(control)
+      await control.command('clickWhenEnabled', testId('stand-in-role-stop'))
+      await control.command('clickWhenEnabled', testId('stand-in-role-stop-confirm'))
+      const start = testId('stand-in-role-start')
+      await control.command('waitFor', start + ':not(:disabled)')
+      await control.command('clickWhenEnabled', testId('stand-in-primary-profile-close'))
+      const conversation = testId('stand-in-conversation')
+      await control.command('waitFor', testId('stand-in-stopped-actions') + ' ' + start)
+      assert.equal(
+        await control.command(
+          'getElementCount',
+          conversation + ' [data-testid="chat-message-input"]'
+        ),
+        '0'
+      )
+      await control.command('clickWhenEnabled', testId('stand-in-create-role'))
+      await control.command('waitFor', testId('stand-in-role-name'), { visible: true })
+      await saveNewRole(control, 'Ordinary account stand-in')
       const profile = await rpc(control, 'runtime.stand_in.personal.get', { userId: member.id })
       const role = profile.roles.find(row => row.name === 'Ordinary account stand-in')
       assert.ok(role)
@@ -639,6 +660,21 @@ export function createDesktopScenario({
         role.name,
         'New roles are saved to the cloud'
       )
+      await control.command('clickWhenEnabled', testId('stand-in-overview-role-' + role.id))
+      const composer = conversation + ' [data-testid="chat-message-input"]'
+      await control.command('waitFor', composer, { visible: true })
+      const readPrimary = async () =>
+        (await readCloudAssistant(session.access_token)).assistant.definitions.find(
+          row => row.roleId === '@primary'
+        )
+      assert.equal((await readPrimary()).stopped, true)
+      await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+      await control.command('clickWhenEnabled', testId('stand-in-stopped-actions') + ' ' + start)
+      await control.command('waitFor', composer, { visible: true })
+      const resumed = await readPrimary()
+      assert.equal(resumed.stopped, undefined)
+      assert.equal(resumed.startPending, undefined)
+      assert.equal(resumed.ghost.spec.systemPrompt, legacyPrompt)
       const renamedUsername = `${username}-renamed`
       const renamed = await authRequest(
         `/admin/users/${member.id}`,
@@ -911,16 +947,9 @@ export function createDesktopScenario({
       const localDevice = localIdentity.deviceId
       const remoteHome = dirname(cloud.remoteCodexHome)
       await ensureExperimentalFeaturesEnabled(control)
-      await control.command('setAppPreferences', 'body', {
-        value: JSON.stringify({ collaborationExperienceEnabled: false }),
-      })
       assert.equal((await readCloudAssistant()).assistant, null)
       await control.command('clickWhenEnabled', testId('personal-stand-in-button'))
-      await control.command(
-        'waitFor',
-        `${testId('stand-in-conversation')} [data-testid="chat-message-input"]`,
-        { visible: true, timeoutMs: uiTimeoutMs }
-      )
+      await control.command('waitFor', assistantComposer, { visible: true, timeoutMs: uiTimeoutMs })
       const beforeSetup = await readStandInBinding(control, uiTimeoutMs)
       assert.equal(beforeSetup.status, 'unbound')
       assert.equal(beforeSetup.target, null)
@@ -966,7 +995,11 @@ export function createDesktopScenario({
       }
       assert.equal(await control.command('getElementCount', executionDevice), '0')
       await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
-      await verifyCloudDingTalkConnection(control, uiTimeoutMs)
+      const managedPackagesEvidence = await verifyCloudDingTalkConnection(control, uiTimeoutMs, {
+        cloud,
+        remoteRpc,
+        resultDir,
+      })
       await openExecutionSettings()
       await control.command('clickWhenEnabled', executionDevice)
       await control.command('waitFor', '[role="listbox"] [role="option"]', {
@@ -1548,6 +1581,7 @@ export function createDesktopScenario({
           notificationUserMismatchGuarded: true,
           conversationalDeviceSwitchVerified: true,
           cloudEmailEvidence,
+          managedPackagesEvidence,
           retirementRecoveryEvidence,
         })
       )

@@ -5,6 +5,8 @@ import { ChevronRight, type LucideIcon } from 'lucide-react'
 import type { ReactNode, Ref } from 'react'
 import { Button } from '../markdown/Button'
 import styles from './CollaborationSection.module.css'
+import { Tooltip } from '../controls/Tooltip'
+import { CollaborationCollapsedSidebarControl } from './CollaborationSidebarControl'
 
 interface ParentLink {
   label: ReactNode
@@ -30,7 +32,6 @@ export function CollaborationParentLink({
       <Button
         ref={buttonRef}
         aria-label={backLabel}
-        title={backLabel}
         type="button"
         variant="ghost"
         size="sm"
@@ -67,15 +68,18 @@ export function CollaborationSectionHeader({
       className={`flex shrink-0 flex-wrap items-center border-b border-border ${styles.header} ${className ?? ''}`}
     >
       <div className="flex min-w-0 max-w-full items-center gap-2 text-base font-medium">
+        <CollaborationCollapsedSidebarControl />
         {parent ? (
           <CollaborationParentLink {...parent} />
         ) : (
           <Icon className="size-4 shrink-0 text-text-secondary" aria-hidden="true" />
         )}
         {parent ? (
-          <span aria-current="page" className="truncate" title={title}>
-            {title}
-          </span>
+          <Tooltip label={title ?? ''} onlyWhenTruncated="not-full">
+            <span aria-current="page" className="truncate">
+              {title}
+            </span>
+          </Tooltip>
         ) : (
           <h1 className="truncate text-base font-medium">{title}</h1>
         )}

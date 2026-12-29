@@ -412,6 +412,7 @@ export function mapCollaborationOwnedAgentDto(
     (row.owner_type ?? row.ownerType) === "workspace" ? "workspace" : "user";
   return {
     id: String(resourceId ?? teamId ?? row.id),
+    ...(row.technical_name ? { technicalName: String(row.technical_name) } : {}),
     can_edit: (row.can_edit ?? row.canEdit) === true,
     ...(row.capability_description ? { capabilityDescription: String(row.capability_description) } : {}),
     ...(row.category ? { category: String(row.category) } : {}),
@@ -420,6 +421,7 @@ export function mapCollaborationOwnedAgentDto(
     ...(typeof row.completed_tasks_30d === "number" ? { completedTasks30d: row.completed_tasks_30d } : {}),
     ...(row.has_fixed_device === true ? { hasFixedDevice: true } : {}),
     ...(row.has_fixed_model === true ? { hasFixedModel: true } : {}),
+    ...(Array.isArray(row.connector_slugs) ? { connectorSlugs: row.connector_slugs.filter((slug): slug is string => typeof slug === "string") } : {}),
     ...(row.can_delegate === true ? { canDelegate: true } : {}),
     ...(row.can_maintain === true ? { canMaintain: true } : {}),
     ...(typeof row.shared === "boolean" ? { shared: row.shared } : {}),
@@ -526,6 +528,7 @@ function dispatchReceipt(input: unknown): DirectHumanAssignmentReceipt | null {
     ownerUserId: row.ownerUserId,
     state,
     reasonCode: nullableString(row.reasonCode),
+    failureCode: nullableString(row.failureCode),
     runtimeTaskId: nullableString(row.runtimeTaskId),
     deliveryId: nullableString(row.deliveryId),
     publicMessageId: nullableString(row.publicMessageId),

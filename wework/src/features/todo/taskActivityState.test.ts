@@ -1,4 +1,5 @@
 import type { ProjectChatMessage } from '@/api/backend/projectChatSocket'
+import { TaskActivityMessages } from './taskActivityMessages'
 import { expect, test, vi } from 'vitest'
 import { createTaskActivityState, type TaskActivityInput } from './taskActivityState'
 
@@ -19,6 +20,20 @@ function terminalMessage(issueId: string, sequenceNumber: number): ProjectChatMe
     updatedAt: '2026-12-01T00:00:00Z',
   }
 }
+
+test('a late history page cannot restore a deleted comment or remove its replies', () => {
+  const messages = new TaskActivityMessages()
+  const post: ProjectChatMessage = {
+    ...terminalMessage('issue', 1),
+    type: 'text',
+    sender: { type: 'user', id: '1', name: 'Ada' },
+  }
+  const reply = { ...post, messageId: '2', sequenceNumber: 2, rootMessageId: post.messageId }
+  messages.merge([post, reply])
+  messages.remove(post.messageId)
+  messages.merge([post])
+  expect(messages.snapshot()()).toEqual([reply])
+})
 
 test('acknowledges the revision observed by the viewport before the next subscription commits', async () => {
   const task = { id: 'issue', version: 3, content_revision: 3, is_unread: true }
@@ -110,6 +125,50 @@ test('refreshes execution facts once for a history batch and again for a new ter
     } finally {
       reopened()
     }
+  } finally {
+    stop()
+  }
+})
+
+test('a successful badge refresh clears only its own error', async () => {
+  const task = { id: 'issue', version: 1, status: 'pending' } as TaskActivityInput['task']
+  const getLoopItem = vi.fn(async () => task)
+  const client = {
+    subscribe: async () => ({
+      snapshot: { messages: [], latestSequence: 0, currentUserId: 'me' },
+      unsubscribe: () => {},
+    }),
+    deleteComment: async () => ({ badges_changed: true }),
+  } as unknown as Parameters<typeof createTaskActivityState>[0]
+  const source = createTaskActivityState(
+    client,
+    { getLoopItem } as unknown as Parameters<typeof createTaskActivityState>[1],
+    undefined,
+    'project',
+    'issue'
+  )
+  const stop = source.subscribe(() => {}, {
+    task,
+    bindings: [],
+    devices: [],
+    notification: null,
+    store: 'backend',
+    t: key => key,
+    onRefreshExecutionArtifacts: async () => {
+      throw new Error('Offline')
+    },
+  })
+  try {
+    source.receiveMessages([terminalMessage(task.id, 1)])
+    await vi.waitFor(() => expect(source.getSnapshot().refreshError).toBe(REFRESH_FAILED))
+    getLoopItem.mockRejectedValueOnce(new Error('Offline'))
+    await source.deleteComment('2')
+    await vi.waitFor(() =>
+      expect(source.getSnapshot().badgeRefreshError).toBe('workbench.project_chat_load_failed')
+    )
+    await source.deleteComment('3')
+    await vi.waitFor(() => expect(source.getSnapshot().badgeRefreshError).toBeNull())
+    expect(source.getSnapshot().refreshError).toBe(REFRESH_FAILED)
   } finally {
     stop()
   }
@@ -469,7 +528,7 @@ test('keeps terminal recovery pending when the active artifact collection change
   }
 })
 
-test('stream chunks retain discussion membership and invalidate only a changed activity time', async () => {
+test('stream chunks retain the creation order and refresh membership when text appears', async () => {
   type Client = NonNullable<Parameters<typeof createTaskActivityState>[0]>
   let receiveChunk: NonNullable<Parameters<Client['subscribe']>[4]> | undefined
   let receiveMessage: Parameters<Client['subscribe']>[3] | undefined
@@ -529,7 +588,6 @@ test('stream chunks retain discussion membership and invalidate only a changed a
     const streamed = source.getSnapshot()
     expect(streamed.messages[0].content).toBe('first second')
     expect(streamed.discussionStructureMessages).toBe(before.discussionStructureMessages)
-    expect(streamed.discussionOrderMessages).toBe(before.discussionOrderMessages)
 
     const legacy = { ...initial, metadata: {}, updatedAt: '2026-12-01T00:00:02Z' }
     receiveMessage?.(legacy)
@@ -539,8 +597,15 @@ test('stream chunks retain discussion membership and invalidate only a changed a
     const moved = source.getSnapshot()
     expect(moved.messages[0].content).toBe('first third')
     expect(moved.discussionStructureMessages).toBe(newStructure.discussionStructureMessages)
-    expect(moved.discussionOrderMessages).toBe(moved.messages)
-    expect(moved.discussionOrderMessages).not.toBe(newStructure.discussionOrderMessages)
+    expect(moved.discussionStructureMessages[0].createdAt).toBe(moved.messages[0].createdAt)
+    receiveChunk?.({
+      ...legacy,
+      updatedAt: moved.messages[0].updatedAt,
+      content: '',
+      metadata: { contentMode: 'snapshot' },
+    })
+    expect(source.getSnapshot().discussionStructureMessages).toBe(moved.discussionStructureMessages)
+    expect(source.getSnapshot().messages[0].content).toBe('first third')
     receiveVerified?.(
       {
         ...legacy,
@@ -585,6 +650,13 @@ test('stream chunks retain discussion membership and invalidate only a changed a
     source.receiveMessages([{ ...history[0], content: 'Current observation' }])
     expect(previousSnapshot.messages[1].content).toBe('Previous observation')
     expect(source.getSnapshot().messages[1].content).toBe('Current observation')
+    const empty = { ...initial, messageId: 'empty', sequenceNumber: 130, content: ' ' }
+    receiveMessage?.(empty)
+    const placeholder = source.getSnapshot()
+    receiveChunk?.({ ...empty, content: 'visible', updatedAt: '2026-12-01T00:00:05Z' })
+    const visible = source.getSnapshot()
+    expect(visible.discussionStructureMessages).not.toBe(placeholder.discussionStructureMessages)
+    expect(visible.discussionStructureMessages.at(-1)?.content).toBe(' visible')
   } finally {
     stopRefresh?.()
     stop()

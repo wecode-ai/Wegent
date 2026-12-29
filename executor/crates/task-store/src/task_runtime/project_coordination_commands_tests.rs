@@ -489,6 +489,61 @@ fn stale_sources_existing_assignments_and_resource_changes_cannot_overwrite_work
 }
 
 #[test]
+fn planned_receipt_is_atomic_and_old_executions_remain_recoverable() {
+    let fixture = Fixture::new();
+    let project = &fixture.project.id;
+    let store = &fixture.store;
+    let command = format!("plan-{}", "a".repeat(59));
+    store
+        .connection()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER reject_receipt BEFORE INSERT ON project_router_receipts
+         BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        fixture.dispatch(&command),
+        Err(TaskRuntimeError::Database(_))
+    ));
+    assert_eq!(fixture.count(), 0);
+    assert_eq!(
+        store
+            .project_coordination_command_receipt(7, project, "group", &command)
+            .unwrap()["accepted"],
+        false
+    );
+    store
+        .connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER reject_receipt")
+        .unwrap();
+    let receipt = fixture.dispatch(&command).unwrap();
+    assert_eq!(fixture.dispatch(&command).unwrap(), receipt);
+    assert_eq!(
+        store
+            .project_coordination_command_receipt(7, project, "group", &command)
+            .unwrap(),
+        receipt
+    );
+    assert_eq!(fixture.count(), 1);
+
+    let legacy = Fixture::new();
+    let existing = legacy.dispatch("legacy").unwrap();
+    legacy
+        .store
+        .connection()
+        .unwrap()
+        .execute(
+            "DELETE FROM project_router_receipts WHERE context_id=?1 AND snapshot_id='legacy'",
+            [command_context(&legacy.project.id, "group")],
+        )
+        .unwrap();
+    assert_eq!(legacy.dispatch("legacy").unwrap(), existing);
+    assert_eq!(legacy.count(), 1);
+}
+
+#[test]
 fn queue_write_failure_rolls_back_issue_assignment_and_command_receipt() {
     let fixture = Fixture::new();
     fixture.store.connection().unwrap().execute_batch("CREATE TRIGGER reject_command BEFORE INSERT ON loop_item_executions BEGIN SELECT RAISE(ABORT,'injected queue write failure'); END;").unwrap();
@@ -814,4 +869,96 @@ fn human_round_keeps_audit_identity_and_waits_for_original_delivery() {
     );
     assert!(root.metadata["collaboration_group"].is_null());
     assert!(root.metadata["collaboration_group_assignment_key"].is_string());
+}
+
+#[test]
+fn project_router_creation_reuses_issue_without_restarting_previous_work() {
+    let fixture = Fixture::new();
+    let project = &fixture.project.id;
+    let store = &fixture.store;
+    let binding = store
+        .set_project_coordination_binding(
+            project,
+            "group",
+            7,
+            "runner-a",
+            &json!({
+                "enabled":true,"expectedGeneration":fixture.body["generation"],
+                "initiative":{"mode":"autonomous","reviewIntervalMinutes":240,"maxConcurrentWork":3,
+                    "allowCreateIssue":true,"includeExistingIssues":false}
+            }),
+        )
+        .unwrap();
+    let target = json!({"projectStore":"local","userId":7,"deviceId":"runner-a","groupId":"group","projectId":project,"binding":binding});
+    let mut source = store.project_coordinator_context(project, "group").unwrap();
+    source["project"]["description"] = json!("Document startup time");
+    source["issues"] = json!([]);
+    let plan = || {
+        store.project_router_wake(&target).unwrap();
+        let snapshot = store
+            .project_router_snapshot(&target, &source, &[])
+            .unwrap();
+        let id = snapshot["id"].as_str().unwrap().to_owned();
+        store
+            .commit_project_router_plan(
+                &target,
+                &json!({
+                    "snapshotId":id,"planningId":snapshot["planning"]["id"],"actions":[],
+                    "assessmentInstructions":"Identify missing work"
+                }),
+            )
+            .unwrap();
+        store.finish_project_router_assessment(&target,&id,&json!({"decisions":[],
+            "review":{"kind":"create_issue","title":"Measure startup","description":"Profile startup",
+            "acceptance":"Report timing","reason":"Missing measurement"}
+        })).unwrap();
+        id
+    };
+    let first = plan();
+    store.settle_project_router_batch(&target).unwrap();
+    store
+        .complete_project_creation(&target, &first, None)
+        .unwrap();
+    let state = store.project_router_state(&target).unwrap();
+    let effect = &state["batch"]["effects"][0];
+    assert_ne!(effect["issueId"], fixture.issue.id);
+    assert_eq!(state["lastReview"]["issueId"], effect["issueId"]);
+    let command = effect["commandId"].as_str().unwrap();
+    let receipt = store
+        .dispatch_project_coordination_command(
+            7,
+            "runner-a",
+            project,
+            "group",
+            command,
+            &effect["input"],
+        )
+        .unwrap();
+    assert_eq!(fixture.row(&receipt).status, "queued");
+    store
+        .record_project_router_effect(&target, &first, command, &receipt)
+        .unwrap();
+    store.settle_project_router_batch(&target).unwrap();
+    let second = plan();
+    store
+        .complete_project_creation(&target, &second, None)
+        .unwrap();
+    let state = store.project_router_state(&target).unwrap();
+    assert_eq!(state["lastReview"]["issueId"], effect["issueId"]);
+    assert_eq!(state["batch"]["effects"], json!([]));
+    store.settle_project_router_batch(&target).unwrap();
+    let interrupted = plan();
+    store
+        .set_project_coordination_binding(
+            project,
+            "group",
+            7,
+            "runner-a",
+            &json!({"enabled":false,"expectedGeneration":binding["generation"]}),
+        )
+        .unwrap();
+    assert!(store
+        .complete_project_creation(&target, &interrupted, None)
+        .is_err());
+    assert_eq!(store.list_tasks(project).unwrap().len(), 2);
 }

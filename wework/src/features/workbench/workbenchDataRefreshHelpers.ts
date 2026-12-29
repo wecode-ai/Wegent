@@ -36,7 +36,8 @@ import { getRuntimeTaskRouteKey, removeRuntimeTasks } from './workbenchRuntimeHe
 
 export interface CloudBackgroundRequest {
   controller: AbortController
-  refreshDevices: boolean
+  coordinatesInventory: boolean
+  pendingRecovery?: AbortController
   workRefreshQueued: boolean
 }
 
@@ -44,6 +45,7 @@ export interface CloudBackgroundRefreshOptions {
   projects: ProjectWithTasks[]
   trigger?: 'bootstrap' | 'manual-refresh' | 'device-event'
   refreshDevices?: boolean
+  recoveredInventory?: AbortController
   localWorkReady?: Promise<void>
   isCancelled?: () => boolean
 }
@@ -95,7 +97,8 @@ export function queueWorkRefreshAfterInventory(
   request: CloudBackgroundRequest | null,
   refreshDevices: boolean
 ): boolean {
-  if (refreshDevices || !request?.refreshDevices || request.controller.signal.aborted) return false
+  if (refreshDevices || !request || request.controller.signal.aborted) return false
+  if (!request.coordinatesInventory && !request.pendingRecovery) return false
   // Finish inventory discovery, then coalesce work events into one fresh read.
   request.workRefreshQueued = true
   return true

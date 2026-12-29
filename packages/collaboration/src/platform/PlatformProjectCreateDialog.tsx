@@ -4,7 +4,11 @@
 import { templateMessages } from '../templates/messages'
 import { materializeTemplateAgents } from '../templates/agents'
 import type { CollaborationTemplate } from '../templates/types'
-import { prepareTemplateProject, configureTemplateProject } from '../templates/projectConfiguration'
+import {
+  prepareTemplateProject,
+  configureTemplateProject,
+  templateSource,
+} from '../templates/projectConfiguration'
 import { ensureWorkspaceEnvironmentSharing } from '../execution-environment/ensureWorkspaceEnvironmentSharing'
 import { type PlatformMessages } from './platformMessages'
 import { type CollaborationLocale } from '../i18n'
@@ -132,6 +136,7 @@ export function renderPlatformProjectCreateDialog({
               : undefined
           }
           resourceSetup={{
+            onCreationStep: host.onProjectCreationStep,
             modelHost: host.projectAgentConfiguration,
             location: projectCreateLocation,
             currentUser: host.currentUser ?? {
@@ -155,7 +160,7 @@ export function renderPlatformProjectCreateDialog({
             configure: async (project, selection) => {
               creation.assertProjectCreationActive()
               if (selection.template) {
-                await prepareTemplateProject(api, project.id, selection.template, locale)
+                await prepareTemplateProject(api, project.id, selection.template, locale, project)
               }
               creation.assertProjectCreationActive()
               const existingMembers = await api.members.list(project.id)
@@ -279,6 +284,9 @@ export function renderPlatformProjectCreateDialog({
                 }
                 const createdGroup = await api.projects.createCollaborationGroup(project.id, {
                   name: groupDraft.name,
+                  ...(selection.template && {
+                    templateSource: templateSource(selection.template),
+                  }),
                   description: groupDraft.description,
                   instructions: groupDraft.instructions,
                   leader,
@@ -294,15 +302,24 @@ export function renderPlatformProjectCreateDialog({
               }
               creation.assertProjectCreationActive()
               if (selection.template) {
-                await configureTemplateProject(
+                const routingEnabled = await configureTemplateProject(
                   api,
                   project.id,
                   selection.template,
                   templateGroups,
                   locale,
-                  resolvedTemplate.createdBindings
+                  resolvedTemplate.createdBindings,
+                  project
                 )
-                return api.projects.get(project.id)
+                const configured = await api.projects.get(project.id)
+                host.onProjectCreationStep?.(projectCreateLocation, 'template_configured')
+                if (typeof routingEnabled === 'boolean') {
+                  host.onProjectCreationStep?.(
+                    projectCreateLocation,
+                    routingEnabled ? 'routing_enabled' : 'routing_disabled'
+                  )
+                }
+                return configured
               }
               const roots = templateGroups.filter(group => group.leader.kind === 'agent')
               if (roots.length === 1) {

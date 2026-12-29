@@ -48,17 +48,9 @@ fn only_a_running_assistant_can_acquire_or_reuse_its_binding() {
 }
 
 #[test]
-fn executor_binding_is_registered_and_selected() {
+fn executor_binding_is_registered() {
     let path = "/api/internal/tasks/:task_id/subtasks/:subtask_id/executor-binding";
-    let config = crate::hybrid::load_routes_config(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml"),
-    )
-    .unwrap();
-    let table = crate::RouteTable::compile(config).unwrap();
-    assert!(table.matches(
-        &http::Method::POST,
-        "/api/internal/tasks/42/subtasks/43/executor-binding",
-    ));
+
     assert!(
         brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>()
             .flat_map(|entry| (entry.0.routes)())

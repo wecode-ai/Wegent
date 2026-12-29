@@ -25,6 +25,29 @@ describe('createHttpClient', () => {
     vi.unstubAllGlobals()
   })
 
+  test('only shares in-flight project reads within one account', async () => {
+    let account = 'first'
+    const client = createHttpClient({ baseUrl: '/api', getToken: () => account })
+    const api = createDeliveryApi(client)
+    const request = () => api.getCloudProject('42')
+    let version = 0
+    fetchMock.mockImplementation(
+      async () => new Response(JSON.stringify({ id: '42', version: ++version }))
+    )
+    const first = request()
+    const concurrent = request()
+    expect(await concurrent).toEqual(await first)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock.mock.calls[0][1].cache).toBe('no-store')
+    const older = request()
+    await Promise.resolve()
+    account = 'second'
+    const newer = request()
+    expect(await older).not.toEqual(await newer)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(await request()).toMatchObject({ version: 4 })
+  })
+
   test.each([0, 2, undefined])('publishes the server issue read count %s', async marked => {
     const item = { id: 'issue', is_unread: false }
     fetchMock.mockResolvedValue(
@@ -310,6 +333,25 @@ describe('createHttpClient', () => {
     await expect(control).resolves.toEqual({ tasks: [] })
   })
 
+  test('a rejected credential submission cannot echo a secret into diagnostics', async () => {
+    const marker = 'private-field-in-reflected-response'
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: marker }), { status: 409 })
+      )
+      const client = createHttpClient({ baseUrl: '/api', sensitive: true })
+      await expect(client.put('/credentials', { value: marker })).rejects.toMatchObject({
+        status: 409,
+        message: 'HTTP 409',
+        detail: undefined,
+      })
+      expect(JSON.stringify(warning.mock.calls)).not.toContain(marker)
+    } finally {
+      warning.mockRestore()
+    }
+  })
+
   test('adds auth token and parses json responses', async () => {
     localStorage.setItem('auth_token', 'token-1')
     fetchMock.mockResolvedValueOnce({
@@ -416,6 +458,7 @@ describe('createHttpClient', () => {
     })
     expect(fetchMock).toHaveBeenNthCalledWith(2, 'http://localhost:8000/api/v1/cloud-projects', {
       method: 'GET',
+      cache: 'no-store',
       headers: {
         'Content-Type': 'application/json',
         Authorization: 'Bearer cloud-token',

@@ -226,8 +226,8 @@ jobs:
           chmod +x ./scripts/hooks/check-repository-policy.sh
           ./scripts/hooks/check-repository-policy.sh
 
-  check-alembic-heads:
-    name: Check Alembic Multi-Head
+  check-migrations:
+    name: Check Native MySQL Migrations
     if: github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:all')
     runs-on: ubuntu-latest
 
@@ -235,10 +235,9 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Run Alembic multi-head check
+      - name: Validate native MySQL migrations
         run: |
-          chmod +x ./scripts/hooks/check-alembic-heads.sh
-          ./scripts/hooks/check-alembic-heads.sh
+          node backend-rs/scripts/check-migrations.mjs
 
   lint-summary:
     name: Lint Summary
@@ -251,7 +250,7 @@ jobs:
         lint-frontend,
         lint-wework,
         check-settings-config,
-        check-alembic-heads,
+        check-migrations,
       ]
     if: always() && !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:all')
 
@@ -271,7 +270,7 @@ jobs:
 
           [[ "${{ needs.changes.result }}" == "success" ]]
           [[ "${{ needs.check-settings-config.result }}" == "success" ]]
-          [[ "${{ needs.check-alembic-heads.result }}" == "success" ]]
+          [[ "${{ needs.check-migrations.result }}" == "success" ]]
           assert_result "${{ needs.changes.outputs.backend }}" "${{ needs.lint-backend.result }}" "Backend lint"
           assert_result "${{ needs.changes.outputs.knowledge_engine }}" "${{ needs.lint-knowledge-engine.result }}" "Knowledge Engine lint"
           assert_result "${{ needs.changes.outputs.frontend }}" "${{ needs.lint-frontend.result }}" "Frontend lint"

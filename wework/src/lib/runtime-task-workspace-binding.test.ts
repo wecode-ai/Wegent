@@ -5,6 +5,7 @@ import type { RuntimeWorkListResponse } from '@/types/api'
 import { describe, expect, test } from 'vitest'
 import {
   resolveRuntimeTaskWorkspaceBinding,
+  resolveRuntimeTaskWorkspaceSelection,
   runtimeTaskProjectUiId,
 } from './runtime-task-workspace-binding'
 
@@ -90,5 +91,65 @@ describe('runtime task workspace binding', () => {
         workspacePath: '/srv/docs/',
       })
     ).toBe(runtimeProjectUiId(runtimeWork.projects[1].project))
+  })
+
+  test('resolves the selected execution device for multi-device backend projects', () => {
+    const multiDeviceWork: RuntimeWorkListResponse = {
+      ...runtimeWork,
+      projects: [
+        {
+          project: {
+            key: 'backend:92',
+            id: 92,
+            name: '多设备项目',
+          },
+          deviceWorkspaces: [
+            {
+              id: 201,
+              projectId: 92,
+              deviceId: 'device-a',
+              available: true,
+              workspacePath: '/work/a',
+              tasks: [],
+            },
+            {
+              id: 202,
+              projectId: 92,
+              deviceId: 'device-b',
+              available: true,
+              workspacePath: '/work/b',
+              tasks: [],
+            },
+          ],
+        },
+        ...runtimeWork.projects,
+      ],
+    }
+
+    expect(
+      resolveRuntimeTaskWorkspaceSelection({
+        runtimeWork: multiDeviceWork,
+        projectUiId: 92,
+        deviceWorkspaceId: 202,
+      })
+    ).toEqual({
+      binding: {
+        projectId: 92,
+        deviceWorkspaceId: 202,
+      },
+      deviceId: 'device-b',
+    })
+    expect(
+      resolveRuntimeTaskWorkspaceSelection({
+        runtimeWork,
+        projectUiId: 91,
+      })?.deviceId
+    ).toBe('cloud-route')
+    expect(
+      resolveRuntimeTaskWorkspaceSelection({
+        runtimeWork,
+        projectUiId: runtimeProjectUiId(runtimeWork.projects[1].project),
+      })?.deviceId
+    ).toBe('cloud-executor')
   })
 })

@@ -1,3 +1,4 @@
+import { ProjectWebActions } from './ProjectWebActions'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { Checkbox as ControlCheckbox } from '@wegent/collaboration/controls/Checkbox'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -331,6 +332,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                 hasCreateAction={projectView === 'board' && canCreateBoardTask}
                 renderRightActions={({ actionRefs, level, showLabels }) => (
                   <>
+                    {!isMyTasksBoard && <ProjectWebActions project={selectedProject} />}
                     {projectView === 'board' && level < 2 ? (
                       <>
                         <Tooltip
@@ -341,6 +343,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                           }
                           side="bottom"
                           align="end"
+                          onlyWhenTruncated
                         >
                           <ControlButton
                             variant="unstyled"
@@ -372,6 +375,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                             }
                             side="bottom"
                             align="end"
+                            onlyWhenTruncated
                           >
                             <ControlButton
                               variant="unstyled"
@@ -647,7 +651,6 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                 ? { sharedApi: cloudWorkspaceApi! }
                 : { api: createTodoApi! })}
               projectChatAgentApi={selectedProjectAgentApi}
-              teamApi={services.teamApi}
               project={createTodoProject}
               deviceNamesById={deviceNamesById}
               onAddAssigneeMember={

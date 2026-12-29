@@ -66,6 +66,24 @@ fn finalize_cached_transcript(
     }
     response["threadId"] = json!(link.thread_id);
     response["supersededTurnIds"] = json!(superseded);
+    // An admitted platform input is complete, but its answer is still running.
+    // A terminal assistant message owns the turn status as soon as it exists.
+    if running && link.has_platform_history() && response["hasMoreAfter"] == false {
+        let opening = response["messages"]
+            .as_array()
+            .and_then(|messages| messages.last())
+            .filter(|message| message["role"] == "user")
+            .and_then(|message| string_field(message, "turnId"));
+        if let Some(turn) = opening.and_then(|id| {
+            response["turns"]
+                .as_array_mut()?
+                .last_mut()
+                .filter(|turn| turn["id"] == id)
+        }) {
+            turn["status"] = json!("running");
+            turn["runtimeStatus"] = json!("running");
+        }
+    }
     if link.runtime == "claude_code" && link.status == "interrupted" && !running {
         if let Some(turn) = response
             .get_mut("turns")
@@ -353,7 +371,7 @@ fn transcript_message_turn_id(message: &Value) -> Option<String> {
 }
 
 fn preparation_failure_message(link: &RuntimeTaskLink) -> Option<Value> {
-    if link.runtime != "codex" || link.status != "failed" || link.running {
+    if link.status != "failed" || link.running {
         return None;
     }
     let diagnostic = &link.runtime_handle["startupFailure"];
@@ -436,6 +454,12 @@ fn merge_preparation_failure_turn(turns: &mut Vec<Value>, turn_id: &str, mut dia
                     .cloned(),
             );
             diagnostic["items"] = Value::Array(merged);
+        }
+        if diagnostic.get("messageIndex").is_some_and(Value::is_null) {
+            if let Some(existing_index) = turn.get("messageIndex").filter(|value| !value.is_null())
+            {
+                diagnostic["messageIndex"] = existing_index.clone();
+            }
         }
         if let (Some(turn), Some(diagnostic)) = (turn.as_object_mut(), diagnostic.as_object()) {
             turn.extend(diagnostic.clone());

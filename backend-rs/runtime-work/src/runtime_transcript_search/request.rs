@@ -10,6 +10,7 @@ pub struct SearchRequest {
     pub project_session: Option<(String, String)>,
     query: String,
     limit: Option<u64>,
+    outcome_only: Option<bool>,
     workspace_path: Option<String>,
     runtime_handle: Option<Map<String, Value>>,
 }
@@ -55,6 +56,7 @@ impl SearchRequest {
         let runtime_handle = object(body, &["runtimeHandle", "runtime_handle"], &mut errors);
         let project_session = scope(body, &mut errors);
         let limit = limit(body, &mut errors);
+        let outcome_only = optional_bool(body, &["outcomeOnly", "outcome_only"], &mut errors);
         if !errors.is_empty() {
             return Err(FastApiError::json_body(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -71,6 +73,7 @@ impl SearchRequest {
             runtime_handle,
             project_session,
             limit,
+            outcome_only,
         })
     }
 
@@ -80,6 +83,9 @@ impl SearchRequest {
             json!({ "deviceId": self.device_id, "taskId": task_id.trim(), "query": self.query });
         if let Some(limit) = self.limit {
             payload["limit"] = json!(limit);
+        }
+        if self.outcome_only == Some(true) {
+            payload["outcomeOnly"] = json!(true);
         }
         if !project_bound {
             if let Some(path) = self
@@ -191,6 +197,24 @@ fn object(body: &Value, names: &[&str], errors: &mut Vec<Value>) -> Option<Map<S
                 &[],
                 "dict_type",
                 "Input should be a valid dictionary",
+                input.clone(),
+            );
+            None
+        }
+    }
+}
+
+fn optional_bool(body: &Value, names: &[&str], errors: &mut Vec<Value>) -> Option<bool> {
+    match value(body, names) {
+        Some(Value::Bool(flag)) => Some(*flag),
+        None | Some(Value::Null) => None,
+        Some(input) => {
+            invalid(
+                errors,
+                names[0],
+                &[],
+                "bool_parsing",
+                "Input should be a valid boolean",
                 input.clone(),
             );
             None

@@ -31,9 +31,9 @@ export function useCollaborationTemplates() {
           throw new Error('Template account scope changed')
       }
       const remote = createCollaborationTemplateRemote({
-        get<T>(path: string) {
+        get<T>(path: string, options?: { signal: AbortSignal }) {
           requireScope()
-          return apiClient.get<T>(path)
+          return apiClient.get<T>(path, options)
         },
         post<T>(path: string, body?: unknown) {
           requireScope()
@@ -43,9 +43,9 @@ export function useCollaborationTemplates() {
           requireScope()
           return apiClient.put<T>(path, body)
         },
-        delete<T>(path: string) {
+        delete<T>(path: string, data: undefined, options: { headers: HeadersInit }) {
           requireScope()
-          return apiClient.delete<T>(path)
+          return apiClient.delete<T>(path, data, options)
         },
       })
       scoped = new CollaborationTemplateStore({

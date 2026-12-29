@@ -94,12 +94,12 @@ pub(super) fn seed(handler: &RuntimeWorkRpcHandler, task: &str) -> RuntimeTaskLi
 }
 
 pub(super) fn context(task: &str) -> ControlContext {
+    context_for_device("control-test-device", task)
+}
+
+pub(super) fn context_for_device(device: &str, task: &str) -> ControlContext {
     let mut request = ExecutionRequest::default();
-    crate::runtime_work::api_context::inject_current_session(
-        &mut request,
-        "control-test-device",
-        task,
-    );
+    crate::runtime_work::api_context::inject_current_session(&mut request, device, task);
     ControlContext::from_request(&request).unwrap()
 }
 
@@ -408,7 +408,8 @@ fn foreign_devices_and_forged_personal_contexts_are_rejected() {
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
             let mut source = seed(&handler, "caller");
             let ctx = context("caller");
             let mut target = seed(&handler, "delegated-target");
@@ -974,7 +975,9 @@ fn list_devices_returns_inventory_without_runtime_configuration() {
 async fn personal_account_credentials_require_the_execution_owner() {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
-    let handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
         backend_url: "https://backend.invalid".into(),
         auth_token: "wg-device-key".into(),
@@ -983,6 +986,8 @@ async fn personal_account_credentials_require_the_execution_owner() {
     });
     let mut caller = context("caller");
     caller.request.extra.insert("user_id".into(), json!(7));
+    let mut task = seed(&handler, "caller");
+    task.runtime_handle["executionRequest"]["user_id"] = json!(7);
     for (task_owner, delegated) in [(7, false), (11, false), (7, true)] {
         let claims = json!({
             "type": "task_token",
@@ -995,6 +1000,11 @@ async fn personal_account_credentials_require_the_execution_owner() {
             "header.{}.signature",
             URL_SAFE_NO_PAD.encode(claims.to_string())
         ));
+        // An ordinary task credential must not acquire a new owner scope on continuation.
+        assert_eq!(
+            super::super::runtime_rpc::continuing_owner(&caller.request, &task),
+            None
+        );
         let caller = ControlContext::from_request(&caller.request).unwrap();
         let result = handler.control_account_connection(&caller).await;
         if task_owner == 7 && !delegated {

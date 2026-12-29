@@ -23,7 +23,7 @@ use crate::plugins_marketplace::db::{
     InstalledKindRow, KIND_COLUMNS, NamespaceRow, PLUGIN_COLUMNS, PluginReleaseRow, PluginRow,
     ResourceMemberRow, UserRepository,
 };
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
 use super::auth;
 use super::write_coordination::{
@@ -95,7 +95,7 @@ async fn auto_update_installed_plugins(
     let mysql = state.mysql.clone();
     let redis = state.redis.clone();
     let resolvers = state.entity_resolvers.clone();
-    complete_plugin_write(async move {
+    complete_plugin_write(&state.write_tracker, async move {
         auto_update_batch(&mysql, redis.as_ref(), &resolvers, user.id).await
     })
     .await
@@ -615,7 +615,7 @@ pub(super) async fn load_access_context_on<Q, R>(
     grants_by_plugin_id: &HashMap<i64, Vec<ResourceMemberRow>>,
 ) -> MysqlResult<Option<AccessContext>>
 where
-    Q: MysqlQuery + crate::permissions::EntityQuery,
+    Q: MysqlExecutor + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
     let user_namespaces = UserRepository::list_user_namespaces_on(mysql, user_id).await?;
@@ -727,8 +727,16 @@ pub(super) fn source_label(plugin: &PluginRow) -> &'static str {
 
 /// `installed_plugin_kind_name`: `"{slug[:89]}-{sha256('{ns}:{slug}')[:10]}"`.
 pub(super) fn kind_name(catalog_namespace: &str, slug: &str) -> String {
-    let digest = Sha256::digest(format!("{catalog_namespace}:{slug}").as_bytes());
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    hashed_kind_name(slug, &format!("{catalog_namespace}:{slug}"))
+}
+
+/// Before catalog namespaces, marketplace installations hashed only the slug.
+pub(super) fn legacy_kind_name(slug: &str) -> String {
+    hashed_kind_name(slug, slug)
+}
+
+fn hashed_kind_name(slug: &str, identity: &str) -> String {
+    let hex = format!("{:x}", Sha256::digest(identity.as_bytes()));
     let prefix: String = slug.chars().take(89).collect();
     format!("{prefix}-{}", &hex[..10])
 }

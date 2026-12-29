@@ -218,7 +218,11 @@ fn isoformat_matches_pydantic_serialization() {
     );
     assert_eq!(utc_datetime_string(None), None);
     assert_eq!(
-        isoformat_unset(
+        isoformat_model_unset(Some(chrono::DateTime::UNIX_EPOCH.naive_utc())),
+        None
+    );
+    assert_eq!(
+        isoformat_model_unset(
             NaiveDateTime::parse_from_str("1970-01-01 00:00:01", "%Y-%m-%d %H:%M:%S").ok()
         ),
         None
@@ -692,4 +696,241 @@ fn response_exposes_the_new_binding_contract_in_every_issue_status() {
         assert_eq!(value["status"], status);
         assert!(value.get("human_work").is_none());
     }
+}
+
+#[tokio::test]
+async fn status_change_projections_share_the_writer_connection() {
+    use crate::loop_item_executions::TransactionView;
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+    use brz_mysql::{MysqlService, MysqlServiceOptions, MysqlTransaction};
+    use wegent_identity::user_reader::PublicUserReader;
+    let server = MysqlRows::start_results_with_text_updates(|sql| {
+        if sql.starts_with("UPDATE ") {
+            return (vec![], vec![]);
+        }
+        (vec![("id", Cell::I64(1))], vec![])
+    })
+    .await;
+    let pool = MysqlService::connect_lazy_with_options(
+        &server.url,
+        MysqlServiceOptions::default().with_max_connections(1),
+    )
+    .unwrap();
+    let user_reader = PublicUserReader::new(pool.clone());
+    let actor = writer();
+    let project = ProjectFacts {
+        number: 1,
+        visibility: "private",
+        provider_is_local: true,
+        default_issue_security: "open",
+    };
+    let mut item = security_item("sample-1", "1", Some("open"));
+    item.created_by_user_id = Some(actor.id);
+    item.assignee_user_id = Some(actor.id);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        pool.with_transaction(async |tx| {
+            for status in ["pending", "completed"] {
+                if status == "completed" {
+                    tx.execute(
+                        "UPDATE loop_items SET status='completed' WHERE id='sample-1'",
+                        (),
+                    )
+                    .await?;
+                }
+                item.status = Some(status.into());
+                let reads = LoopItemReads {
+                    mysql: &TransactionView::new(tx, &pool),
+                    user_reader: &user_reader,
+                };
+                let rows = response_values_many_with_role(
+                    &reads,
+                    std::slice::from_ref(&item),
+                    &actor,
+                    &project,
+                    "Developer",
+                )
+                .await
+                .unwrap();
+                assert_eq!(rows[0].status, status);
+            }
+            Ok(())
+        }),
+    )
+    .await
+    .expect("projection must not wait for another connection")
+    .unwrap();
+    let sql = server.queries();
+    assert_eq!(sql.len(), 7);
+    assert!(sql[3].starts_with("UPDATE loop_items"));
+    for offset in [0, 4] {
+        assert!(sql[offset].contains("FROM loop_item_executions"));
+        assert!(sql[offset + 1].contains("FROM users"));
+        assert!(sql[offset + 2].contains("FROM loop_items"));
+    }
+}
+
+fn writer() -> UserRow {
+    UserRow {
+        id: 7,
+        user_name: "writer".into(),
+        users_password_hash: String::new(),
+        email: None,
+        git_info: brz_mysql::Json(brz_json::OpaqueJson::from(json!({}))),
+        is_active: 1,
+        role: "user".into(),
+        auth_source: String::new(),
+        preferences: String::new(),
+        created_at: Default::default(),
+        updated_at: Default::default(),
+    }
+}
+
+#[tokio::test]
+async fn personal_detail_reads_context_then_relatives_and_participants_without_a_project() {
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+    use brz_mysql::{MysqlService, MysqlServiceOptions};
+    use wegent_identity::user_reader::PublicUserReader;
+    let server =
+        MysqlRows::start_results_with_text_updates(|_| (vec![("id", Cell::I64(1))], vec![])).await;
+    let pool = MysqlService::connect_lazy_with_options(
+        &server.url,
+        MysqlServiceOptions::default().with_max_connections(1),
+    )
+    .unwrap();
+    let reader = PublicUserReader::new(pool.clone());
+    let reads = LoopItemReads {
+        mysql: &pool,
+        user_reader: &reader,
+    };
+    let user = writer();
+    let mut item = user_id_item(user.id, user.id);
+    item.id = "personal".into();
+    item.parent_id = Some(String::new());
+    item.description = Some("Private details".into());
+    item.metadata = Some(brz_mysql::Json(brz_json::JsonProjection::from(
+        json!({"share":{}}),
+    )));
+    let detail = unlinked_detail(&reads, &item, &user).await.unwrap();
+    let sql = server.queries();
+    assert_eq!(sql.len(), 4);
+    assert!(sql[0].contains("FROM loop_item_executions"));
+    assert!(sql[1].contains("FROM users"));
+    assert!(
+        sql[2]
+            .contains("(loop_items.cloud_project_id IS NULL OR loop_items.cloud_project_id = '')")
+    );
+    assert!(sql[3].contains("LEFT OUTER JOIN users"));
+    assert_eq!(detail.item.description, "Private details");
+    assert!(
+        detail.item.can_view_detail && detail.item.can_edit && !detail.item.permissions.execute
+    );
+    assert_eq!(detail.item.security_level, "related");
+    assert_eq!(detail.edit_context.unwrap()["has_shared_source"], true);
+    item.created_by_user_id = Some(8);
+    let error = unlinked_detail(&reads, &item, &user)
+        .await
+        .unwrap_err()
+        .into_fastapi();
+    assert_eq!(error.status(), StatusCode::NOT_FOUND);
+    assert_eq!(server.queries().len(), 7);
+}
+
+#[tokio::test]
+async fn cross_project_hierarchy_uses_the_relative_own_access_in_bounded_batches() {
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+
+    let server = MysqlRows::start_results(|sql| {
+        if sql.contains("anon_1_priority") {
+            let project = |id: &str, priority| {
+                vec![
+                    ("id", Cell::Text(id.into())),
+                    ("name", Cell::Text(format!("Project {id}"))),
+                    ("priority", Cell::I64(priority)),
+                    ("default_security", Cell::Text("related".into())),
+                ]
+            };
+            (
+                project("", 0),
+                vec![project("2", 4), project("3", 2), project("4", 1)],
+            )
+        } else if sql.starts_with("SELECT issue.id") {
+            let row = vec![("id", Cell::Text("invited".into()))];
+            (row.clone(), vec![row])
+        } else {
+            let row = vec![("loop_items_id", Cell::Text("participant".into()))];
+            (row.clone(), vec![row])
+        }
+    })
+    .await;
+
+    for hidden_count in [1, 100] {
+        let mut parent = security_item("parent", "2", Some("open"));
+        parent.parent_id = Some("private-grandparent".into());
+        parent.description = Some("unrelated content".into());
+        let mut child = security_item("participant", "3", None);
+        child.parent_id = Some("source".into());
+        child.version = 12;
+        let mut rows = vec![
+            parent,
+            child,
+            security_item("maintained", "4", Some("related")),
+            security_item("invited", "5", Some("related")),
+            security_item("no-project-access", "5", Some("open")),
+        ];
+        rows.extend((0..hidden_count).map(|i| security_item(&format!("hidden-{i}"), "3", None)));
+        let before = server.queries().len();
+        let summaries = hierarchy::summaries(&server.mysql, 7, "source", rows)
+            .await
+            .unwrap();
+        assert_eq!(server.queries().len() - before, 3);
+        let values = serde_json::to_value(summaries).unwrap();
+        let ids = values
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["parent", "participant", "maintained", "invited"]);
+        assert_eq!(values[0]["can_edit"], false);
+        assert_eq!(values[0]["parent_id"], Value::Null);
+        assert!(values[0].get("description").is_none());
+        assert_eq!(values[1]["parent_id"], "source");
+        assert_eq!(values[1]["can_edit"], true);
+        assert_eq!(values[1]["version"], 12);
+        assert_eq!(values[1]["project_name"], "Project 3");
+        assert_eq!(values[1]["detail_loaded"], false);
+        assert_eq!(values[3]["can_edit"], true);
+        assert!(values[3].get("project_name").is_none());
+    }
+}
+
+#[test]
+fn only_a_new_question_after_the_last_manager_answer_is_visible() {
+    let mut root = json!({
+        "group":{"leader":{"kind":"agent","id":"7"}},
+        "manager_reply_execution_id":9,"manager_reply_comment_id":59,
+        "pending_reply":{
+            "thread":"thread","message_id":"question","question_id":60,
+            "recipients":[5],"recipient_names":{"5":"Lee"},
+            "waiting_since":"2026-11-08T02:00:00Z","execution_id":8
+        }
+    });
+    assert!(pending_reply(&root).is_some());
+    root["manager_reply_comment_id"] = json!(61);
+    assert!(pending_reply(&root).is_none());
+}
+
+#[test]
+fn round_assignee_and_owning_group_can_coexist_only_with_current_coordination() {
+    let mut item = user_id_item(0, 7);
+    let meta = metadata(json!({"collaboration_group":{"id":"2780179","name":"Team"}}));
+    let group = (Some("2780179".to_string()), Some("Team".to_string()));
+    assert_eq!(group_ownership(&item, &meta, false), group);
+    item.assignee_agent_id = Some("dev".into());
+    assert_eq!(group_ownership(&item, &meta, true), group);
+    assert_eq!(group_ownership(&item, &meta, false), (None, None));
+    let human = user_id_item(8, 7);
+    assert_eq!(group_ownership(&human, &meta, true), group);
+    assert_eq!(group_ownership(&human, &meta, false), (None, None));
 }

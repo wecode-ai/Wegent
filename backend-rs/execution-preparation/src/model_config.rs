@@ -184,6 +184,26 @@ pub fn process_model_config_placeholders(
         "user": user_info,
         "team": {"name": team.name, "namespace": team.namespace},
     });
+    process_sources(model_config, agent_config, user_info, task_data);
+}
+
+/// Knowledge jobs have a caller but no task or team identity.
+pub fn process_user_model_config(
+    model_config: &mut Map<String, Value>,
+    user_id: i64,
+    user_name: &str,
+) {
+    let user = serde_json::json!({"id":user_id, "name":user_name, "user_name":user_name});
+    let task = serde_json::json!({"user":user, "team":{"name":"", "namespace":""}});
+    process_sources(model_config, &serde_json::json!({}), user, task);
+}
+
+fn process_sources(
+    model_config: &mut Map<String, Value>,
+    agent_config: &Value,
+    user_info: Value,
+    task_data: Value,
+) {
     let mut sources: Map<String, Value> = Map::new();
     sources.insert("agent_config".into(), agent_config.clone());
     sources.insert("model_config".into(), Value::Object(model_config.clone()));

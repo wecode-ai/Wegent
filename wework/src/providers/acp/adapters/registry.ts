@@ -1,4 +1,4 @@
-import { antigravityAcpAdapter } from './antigravity'
+import { antigravityAcpAdapter, antigravityAppAdapter } from './antigravity'
 import type { AcpSubAdapter } from './contracts'
 import { customAcpAdapter } from './custom'
 import { openCodeAcpAdapter } from './opencode'
@@ -6,6 +6,7 @@ import { openCodeAcpAdapter } from './opencode'
 const REGISTERED_ACP_ADAPTERS: readonly AcpSubAdapter[] = [
   openCodeAcpAdapter,
   antigravityAcpAdapter,
+  antigravityAppAdapter,
   customAcpAdapter,
 ]
 

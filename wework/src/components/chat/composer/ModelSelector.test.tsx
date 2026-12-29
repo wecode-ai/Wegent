@@ -154,6 +154,33 @@ describe('ModelSelector desktop layout', () => {
     })
   })
 
+  test('a saved but unavailable model can return to inheritance with an empty catalog', () => {
+    const onSelectModel = vi.fn()
+    render(
+      <ModelSelector
+        models={[]}
+        selectedModel={null}
+        selectedModelOptions={{}}
+        disabled={false}
+        onSelectModel={onSelectModel}
+        field={{
+          value: 'removed',
+          getValue: model => model.name,
+          placeholder: 'Removed (unavailable)',
+          defaultOption: { value: '', label: 'Inherit' },
+        }}
+      />
+    )
+    const trigger = screen.getByTestId('model-selector-button')
+    expect(trigger).toHaveTextContent('Removed (unavailable)')
+    fireEvent.click(trigger)
+    const inherit = screen.getByTestId('model-option-inherit')
+    expect(inherit).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(inherit)
+    expect(onSelectModel).toHaveBeenCalledWith(null)
+    expect(screen.queryByTestId('model-selector-menu')).not.toBeInTheDocument()
+  })
+
   test('Escape closes the model menu before its containing conversation dialog', () => {
     const onClose = vi.fn()
     render(
@@ -177,7 +204,7 @@ describe('ModelSelector desktop layout', () => {
     expect(onClose).toHaveBeenCalledOnce()
   })
 
-  test('exposes the current model name when the picker label is truncated', () => {
+  test('exposes the current model name when the picker label is truncated', async () => {
     render(
       <ModelSelector
         models={[SAMPLE_MODEL]}
@@ -189,8 +216,9 @@ describe('ModelSelector desktop layout', () => {
     )
     const button = screen.getByTestId('model-selector-button')
     expect(button).toHaveAccessibleName(/GPT 5\.5/)
+    fireEvent.pointerOver(button, { pointerType: 'mouse' })
+    expect(await screen.findByTestId('model-selector-tooltip')).toHaveTextContent('GPT 5.5 High')
     expect(button).toHaveAccessibleDescription('Model selector, GPT 5.5 High')
-    expect(screen.getByTestId('model-selector-tooltip')).toHaveTextContent('GPT 5.5 High')
   })
 
   test('shows tool selection guidance separately from a genuinely empty model catalog', () => {
@@ -353,47 +381,72 @@ describe('ModelSelector desktop layout', () => {
     expect(screen.queryByTestId('model-selector-menu')).not.toBeInTheDocument()
   })
 
-  test('uses the shared reasoning slider for Antigravity model variants', async () => {
-    createShellElement({ hidden: true })
-    const models = conversationRunnerModels(
-      ['low', 'medium', 'high', 'xhigh'].map((effort, order) => ({
-        runtime: 'acp',
-        provider: 'antigravity',
-        provider_instance_id: 'antigravity',
-        account_label: 'Antigravity',
-        model_id: `hydrogen-${effort}`,
-        local_model_id: `hydrogen-${effort}`,
-        label: `Hydrogen (${effort})`,
-        is_default: effort === 'high',
-        model_family: {
-          id: 'hydrogen',
-          label: 'Hydrogen',
-          effort: { id: effort, label: effort, order },
-        },
-      }))
-    )
-    const changeEffort = vi.fn()
-    render(
-      <ModelSelector
-        models={models}
-        selectedModel={models[0]}
-        selectedModelOptions={{}}
-        disabled={false}
-        onSelectModel={vi.fn()}
-        onSelectModelOption={changeEffort}
-      />
-    )
-
-    fireEvent.click(screen.getByTestId('model-selector-button'))
-    expect(await screen.findByTestId('model-control-reasoning-slider')).toBeVisible()
-    fireEvent.click(screen.getByTestId('model-control-reasoning-xhigh'))
-    expect(changeEffort).toHaveBeenCalledWith('reasoning', 'xhigh')
-    fireEvent.click(screen.getByTestId('model-advanced-toggle'))
-    expect(screen.getByTestId('model-source-native-harnesses')).toHaveTextContent('Hydrogen')
-    const options = screen.getAllByTestId(/^model-option-/)
-    expect(options).toHaveLength(1)
-    expect(options[0]).toHaveTextContent(/4 (?:档推理强度|reasoning levels)/)
-  })
+  test.each([
+    ['antigravity', 'Antigravity'],
+    ['antigravity_app', 'Antigravity · App Key'],
+  ])(
+    'shows the source on demand and keeps the reasoning slider for %s',
+    async (provider, label) => {
+      createShellElement({ hidden: true })
+      const models = conversationRunnerModels(
+        ['low', 'medium', 'high', 'xhigh'].map((effort, order) => ({
+          runtime: 'acp',
+          provider,
+          provider_instance_id: provider,
+          account_label: label,
+          model_id: `hydrogen-${effort}`,
+          local_model_id: `hydrogen-${effort}`,
+          label: `Hydrogen (${effort})`,
+          is_default: effort === 'high',
+          model_family: {
+            id: 'hydrogen',
+            label: 'Hydrogen',
+            effort: { id: effort, label: effort, order },
+          },
+        }))
+      )
+      const changeEffort = vi.fn()
+      const selector = (hasConversationContext: boolean) => (
+        <ModelSelector
+          hasConversationContext={hasConversationContext}
+          models={models}
+          selectedModel={models[0]}
+          selectedModelOptions={{}}
+          disabled={false}
+          onSelectModel={vi.fn()}
+          onSelectModelOption={changeEffort}
+        />
+      )
+      const { rerender } = render(selector(false))
+      const trigger = screen.getByTestId('model-selector-button')
+      const fullLabel = `${label} · Hydrogen High`
+      expect(trigger).toHaveTextContent(fullLabel)
+      rerender(selector(true))
+      expect(trigger).toHaveTextContent(/^Hydrogen High$/)
+      expect(trigger).toHaveAccessibleName(`Model selector, Hydrogen High, ${label}`)
+      fireEvent.keyDown(document.body, { key: 'Tab' })
+      fireEvent.focusIn(trigger)
+      expect(screen.getByTestId('model-selector-tooltip')).toHaveTextContent(
+        /^Model selector, Hydrogen High$/
+      )
+      fireEvent.pointerDown(trigger)
+      fireEvent.click(trigger)
+      expect(trigger).toHaveTextContent(fullLabel)
+      expect(await screen.findByTestId('model-simple-source')).toHaveTextContent(label)
+      expect(await screen.findByTestId('model-control-reasoning-slider')).toBeVisible()
+      fireEvent.click(screen.getByTestId('model-control-reasoning-xhigh'))
+      expect(changeEffort).toHaveBeenCalledWith('reasoning', 'xhigh')
+      fireEvent.click(screen.getByTestId('model-advanced-toggle'))
+      expect(screen.getByTestId('model-source-native-harnesses')).toHaveTextContent('Hydrogen')
+      const options = screen.getAllByTestId(/^model-option-/)
+      expect(options).toHaveLength(1)
+      expect(options[0]).toHaveTextContent(/4 (?:档推理强度|reasoning levels)/)
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(trigger).toHaveTextContent(/^Hydrogen High$/)
+      rerender(selector(false))
+      expect(trigger).toHaveTextContent(fullLabel)
+    }
+  )
 
   test('shows models from every family in the second-level menu', async () => {
     createShellElement({ hidden: true })

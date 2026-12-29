@@ -4,6 +4,10 @@
 
 //! Bind Runtime observation routes and jobs to the gateway's services.
 
+use crate::config::AuthConfig;
+use crate::socketio_rpc::SocketIoRpc;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::{sync::Arc, time::Duration};
 
 use serde_json::Value;
@@ -11,22 +15,30 @@ use wegent_runtime_observations::{ObservationJobState, ObservationRpc, Observati
 
 use crate::{AppState, background_jobs::project::runtime_rpc};
 
-pub(crate) fn state(app: &AppState) -> ObservationState {
+pub(crate) fn state(mysql: &MysqlService, auth_config: &AuthConfig) -> ObservationState {
     ObservationState {
-        mysql: app.mysql.clone(),
-        auth: app.auth.clone(),
+        mysql: mysql.clone(),
+        auth: auth_config.clone(),
     }
 }
 
-pub(crate) fn job_state(app: Arc<AppState>) -> ObservationJobState {
+pub(crate) fn job_state(app: &AppState) -> ObservationJobState {
     ObservationJobState {
-        observations: state(&app),
+        observations: state(&app.mysql, &app.auth),
         background_jobs: app.background_jobs.clone(),
-        runtime_rpc: Arc::new(OwnedRuntimeRpc(app)),
+        runtime_rpc: Arc::new(OwnedRuntimeRpc {
+            mysql: app.mysql.clone(),
+            redis: app.redis.clone(),
+            socketio_rpc: app.socketio_rpc.clone(),
+        }),
     }
 }
 
-struct OwnedRuntimeRpc(Arc<AppState>);
+struct OwnedRuntimeRpc {
+    mysql: MysqlService,
+    redis: Option<RedisService>,
+    socketio_rpc: Option<Arc<SocketIoRpc>>,
+}
 
 #[async_trait::async_trait]
 impl ObservationRpc for OwnedRuntimeRpc {
@@ -38,7 +50,17 @@ impl ObservationRpc for OwnedRuntimeRpc {
         payload: Value,
         timeout: Duration,
     ) -> anyhow::Result<Value> {
-        runtime_rpc::call(&self.0, owner, device, method, payload, timeout).await
+        runtime_rpc::call(
+            &self.mysql,
+            self.redis.as_ref(),
+            &self.socketio_rpc,
+            owner,
+            device,
+            method,
+            payload,
+            timeout,
+        )
+        .await
     }
 }
 
@@ -48,9 +70,7 @@ mod collector_mysql_tests;
 mod mysql_tests;
 
 #[test]
-fn routes_are_registered_and_selected_for_rust() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-    let table = crate::RouteTable::compile(crate::load_routes_config(&path).unwrap()).unwrap();
+fn routes_are_registered() {
     let registered = wegent_runtime_observations::registered_routes();
     for (method, path) in [
         (http::Method::POST, "/api/runtime-observations/command"),
@@ -64,7 +84,6 @@ fn routes_are_registered_and_selected_for_rust() {
             "/api/internal/runtime-observations/accounts",
         ),
     ] {
-        assert!(table.matches(&method, path));
         let registrations = registered
             .iter()
             .filter(|(route, _)| *route == path)

@@ -166,6 +166,11 @@ async fn change_recipients_decodes_each_user_id_alias() {
 /// recorded publish order after `.discard(0)` is 6177, 8, 86, 159.
 #[test]
 fn publication_recipient_order_matches_the_recorded_python_set() {
+    // A collision after resize uses CPython's linear probe before perturbation.
+    assert_eq!(
+        python_set_iteration(&[2230, 2230, 52, 151, 2230, 225, 2300, 52, 6177, 64, 8, 86]),
+        vec![64, 225, 6177, 8, 52, 2230, 151, 86, 2300]
+    );
     assert_eq!(
         python_set_iteration(&[0, 159, 86, 6177, 8]),
         vec![0, 6177, 8, 86, 159]

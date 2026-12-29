@@ -25,7 +25,6 @@ use crate::mcp_provider_registry::{get_mcp_service_by_skill_name, list_mcp_provi
 use crate::mcp_user_service::enabled_provider_server;
 use crate::provider_guidance::build_provider_configuration_prompt;
 use crate::user_mcp_oauth::UserMcpAccessTokens;
-use wegent_access::group_membership::ErpContext;
 
 use super::ghost::MergedGhostCapabilities;
 
@@ -35,11 +34,15 @@ fn dependency(error: brz_mysql::MysqlError) -> FastApiError {
     crate::request_dependency(error)
 }
 
+#[path = "skill_access_batch.rs"]
+mod batch;
+
 #[path = "skills_requested.rs"]
 mod requested;
 pub use requested::{
-    append_coding_mcp, extend_resolved_skills_from_bot_configs, is_coding_shell, late_bot_reads,
-    preload_skill_refs, resolve_request_preload_skills, sync_bot_skill_refs,
+    append_coding_mcp, append_coding_mcp_before_connectors,
+    extend_resolved_skills_from_bot_configs, is_coding_shell, late_bot_reads, preload_skill_refs,
+    resolve_request_preload_skills, sync_bot_skill_refs,
 };
 
 #[path = "skills_by_name.rs"]
@@ -390,60 +393,23 @@ pub struct SkillAccess<'a> {
 }
 
 impl SkillAccess<'_> {
-    fn erp_context(&self) -> ErpContext<'_, brz_redis::RedisService> {
-        ErpContext {
-            erp: self.erp,
-            redis: self.redis,
-        }
-    }
-
-    /// `get_user_groups`: the sorted group names the user holds a role in.
-    async fn user_groups(&self, user_id: i64) -> MysqlResult<Vec<String>> {
-        crate::permissions::user_groups(self.mysql, self.resolvers, self.redis, user_id).await
-    }
-
     /// `get_effective_role_in_group` + `has_permission(Reporter)`.
     async fn reporter_access(&self, user_id: i64, group: &str) -> MysqlResult<bool> {
-        let erp = self.erp_context();
-        let role = wegent_capabilities::skills_unified::effective_role_in_group(
+        let permissions = wegent_access::permissions::check_group_permission_for_names(
             self.mysql,
-            &erp,
-            i32::try_from(user_id).unwrap_or(i32::MAX),
-            group,
+            self.resolvers,
+            self.redis,
+            user_id,
+            &[group.to_owned()],
+            "Reporter",
         )
         .await?;
-        Ok(role
-            .as_deref()
-            .is_some_and(|role| wegent_access::group_membership::has_permission(role, "Reporter")))
+        Ok(permissions.get(group).copied().unwrap_or(false))
     }
 
     /// `check_group_permission(db, user_id, group, GroupRole.Reporter)`.
     async fn check_group_permission(&self, user_id: i64, group: &str) -> MysqlResult<bool> {
         self.reporter_access(user_id, group).await
-    }
-
-    /// `list_user_group_skill_ids`: the active Skill ids shared with any group
-    /// the user can access with at least Reporter access.
-    async fn list_user_group_skill_ids(&self, user_id: i64) -> MysqlResult<HashSet<i64>> {
-        let mut authorized = Vec::new();
-        for group in self.user_groups(user_id).await? {
-            if group == "default" {
-                continue;
-            }
-            if self.check_group_permission(user_id, &group).await? {
-                authorized.push(group);
-            }
-        }
-        Ok(
-            wegent_capabilities::skills_unified::group_skill_ids_for_namespaces(
-                self.mysql,
-                &authorized,
-            )
-            .await?
-            .into_iter()
-            .map(i64::from)
-            .collect(),
-        )
     }
 
     /// `can_user_access_skill`: owner/system, published-public, or Reporter
@@ -465,8 +431,6 @@ impl SkillAccess<'_> {
         Ok(false)
     }
 
-    /// `list_user_default_skill_ids`: the user's default bindings whose Skill
-    /// is active and accessible.
     async fn list_user_default_skill_ids(
         &self,
         user_id: i64,
@@ -476,26 +440,11 @@ impl SkillAccess<'_> {
             .mysql
             .fetch_all(user_default_bindings_statement(), (user_id,))
             .await?;
-        let mut ids = HashSet::new();
-        for binding in bindings {
-            if !is_user_default_binding(&binding.kinds_json.0, target_id) {
-                continue;
-            }
-            let Some(skill_id) = extract_skill_id(&binding.kinds_json.0) else {
-                continue;
-            };
-            let skill: Option<SkillKindRow> = self
-                .mysql
-                .fetch_optional(active_skill_by_id_statement(), (skill_id,))
-                .await?;
-            let Some(skill) = skill else {
-                continue;
-            };
-            if self.can_user_access_skill(user_id, &skill).await? {
-                ids.insert(skill_id);
-            }
-        }
-        Ok(ids)
+        let visible = batch::visible(self.mysql, user_id, target_id, bindings, Some(self)).await?;
+        Ok(visible
+            .iter()
+            .filter_map(|b| extract_skill_id(&b.kinds_json.0))
+            .collect())
     }
 
     /// `find_skill_by_ref`'s explicit-id branch after the `id + name` read.
@@ -509,26 +458,62 @@ impl SkillAccess<'_> {
         if skill.kinds_user_id == 0 || skill.kinds_user_id == user_id {
             return Ok(true);
         }
+        // batch::visible already checked the active skill and direct or Reporter
+        // access for this user. Reuse that decision only for this lookup.
         if self
-            .list_user_group_skill_ids(user_id)
+            .list_user_default_skill_ids(user_id, target_id)
             .await?
             .contains(&skill_id)
         {
             return Ok(true);
         }
-        if skill.kinds_namespace != "default"
-            && self
-                .check_group_permission(user_id, &skill.kinds_namespace)
-                .await?
-        {
-            return Ok(true);
+        let bindings: Vec<SkillKindRow> = self
+            .mysql
+            .fetch_all(skill_group_bindings_statement(skill_id), ())
+            .await?;
+        let mut groups = Vec::new();
+        for b in bindings {
+            if is_group_binding(&b.kinds_json.0, &b.kinds_namespace)
+                && extract_skill_id(&b.kinds_json.0) == Some(skill_id)
+                && !groups.contains(&b.kinds_namespace)
+            {
+                groups.push(b.kinds_namespace);
+            }
         }
-        Ok(self.can_user_access_skill(user_id, skill).await?
-            && self
-                .list_user_default_skill_ids(user_id, target_id)
-                .await?
-                .contains(&skill_id))
+        if skill.kinds_namespace != "default" && !groups.contains(&skill.kinds_namespace) {
+            groups.push(skill.kinds_namespace.clone());
+        }
+        if groups.is_empty() {
+            return Ok(false);
+        }
+        let permissions = wegent_access::permissions::check_group_permission_for_names(
+            self.mysql,
+            self.resolvers,
+            self.redis,
+            user_id,
+            &groups,
+            "Reporter",
+        )
+        .await?;
+        Ok(groups.iter().any(|g| permissions.get(g) == Some(&true)))
     }
+}
+
+/// Restrict group resolution to installations of this skill, including legacy IDs.
+fn skill_group_bindings_statement(id: i64) -> String {
+    let matches = |key: &str| {
+        let value = format!(
+            r#"JSON_EXTRACT(JSON_EXTRACT(JSON_EXTRACT(kinds.json, '$."spec"'), '$."skillRef"'), '$."{key}"')"#
+        );
+        format!(
+            "CAST(CASE {value} WHEN 'null' THEN NULL ELSE JSON_UNQUOTE({value}) END AS SIGNED INTEGER) = {id}"
+        )
+    };
+    format!(
+        "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.kind = '{SKILL_BINDING_KIND}' AND kinds.is_active IS true AND kinds.namespace != 'default' AND ({} OR {})",
+        matches("skillId"),
+        matches("skill_id")
+    )
 }
 
 /// `_get_capability`'s published-public pair.
@@ -545,13 +530,8 @@ fn is_published_public(json: &Value) -> bool {
 /// filtered by the binding exceptions, deduped by skill id, and resolved to an
 /// active Skill in query order (newest binding first).
 ///
-/// The source resolves a user-default binding twice: `list_user_default_bindings`
-/// (`skill_binding_service.py:403`) reads `_get_active_skill` by id to drop
-/// inactive/inaccessible bindings, then `list_user_default_skill_refs`
-/// (`skill_binding_service.py:460-469`) reads the same Skill by id again to
-/// build the ref. Both are business SELECTs, so the second read is reproduced
-/// here rather than reusing the first row. Group bindings have no
-/// `list_user_default_bindings` pass; the loop's read is their only one.
+/// Authorize the default bindings in one metadata query, then load the
+/// active Skill for each distinct, applicable reference.
 pub async fn list_user_default_skill_refs<M: Mysql>(
     mysql: &M,
     user_id: i64,
@@ -568,29 +548,7 @@ pub async fn list_user_default_skill_refs<M: Mysql>(
     let bindings: Vec<SkillKindRow> = mysql
         .fetch_all(user_default_bindings_statement(), (user_id,))
         .await?;
-    let mut candidates: Vec<SkillKindRow> = Vec::new();
-    for binding in bindings {
-        if !is_user_default_binding(&binding.kinds_json.0, target_id) {
-            continue;
-        }
-        let Some(skill_id) = extract_skill_id(&binding.kinds_json.0) else {
-            continue;
-        };
-        let skill: Option<SkillKindRow> = mysql
-            .fetch_optional(active_skill_by_id_statement(), (skill_id,))
-            .await?;
-        let Some(skill) = skill else {
-            continue;
-        };
-        let accessible = match access {
-            Some(access) => access.can_user_access_skill(user_id, &skill).await?,
-            None => true,
-        };
-        if !accessible {
-            continue;
-        }
-        candidates.push(binding);
-    }
+    let mut candidates = batch::visible(mysql, user_id, target_id, bindings, access).await?;
     if let Some(group) = context.group_namespace {
         // `list_group_bindings` returns nothing without Reporter access.
         let allowed = match access {
@@ -912,21 +870,13 @@ fn build_skill_data(
             data[key] = value.clone();
         }
     }
-    // `_build_skill_data`'s user-managed runtime-service branch
-    // (`request_builder.py:2004-2035`): a public Skill in the `default`
-    // namespace whose name is registered by a user-mode provider renders the
-    // configuration guidance instead of its stored MCP servers when the request
-    // user has not configured that service. The branch runs after
-    // `mcpServers` was copied, so it removes a field that is otherwise present.
+    // A public runtime skill can use the caller's personal MCP transport.
     let is_public_default_runtime_skill =
         skill.kinds_user_id == 0 && skill_namespace(skill) == "default";
     if is_public_default_runtime_skill
         && let Some((provider, service)) = get_mcp_service_by_skill_name(&skill.kinds_name)
         && provider.configuration_mode == "user"
     {
-        // `configured_server = None; if user: configured_server = ...`: a
-        // request without a user record has no configured server and therefore
-        // requires configuration.
         let configured_server = match user_preferences {
             Some(preferences) => {
                 enabled_provider_server(preferences, provider.provider_id, service.service_id)?
@@ -937,7 +887,7 @@ fn build_skill_data(
             data["connector_slug"] = Value::String(slug.into());
             data["connector_available"] = Value::Bool(false);
             if configured_server.is_none() {
-                data.as_object_mut().unwrap().remove("mcpServers");
+                data.as_object_mut().unwrap().shift_remove("mcpServers");
             }
         } else if configured_server.is_none() {
             if let Some(object) = data.as_object_mut() {

@@ -1,3 +1,4 @@
+import { ProjectProgramProvider } from '@/features/todo/ProjectProgramProvider'
 import { AppPreferencesProvider } from '@/features/app-preferences/AppPreferencesProvider'
 import { AppUpdateProvider } from '@/features/app-update/AppUpdateProvider'
 import { AppearanceProvider } from '@/features/appearance'
@@ -12,6 +13,7 @@ import { DshSlotSurface } from '@/features/dsh-runtime/DshSlotSurface'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { SystemDragPanel } from '@/features/system-drag/SystemDragPanel'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
+import { DesktopDownloadNotice } from '@/desktop/DesktopDownloadNotice'
 import { TelemetryBridge } from '@/telemetry/TelemetryBridge'
 import type { ReactNode } from 'react'
 import { AppShell } from './AppShell'
@@ -64,7 +66,10 @@ function MainApp() {
       <CloudConnectionProvider>
         <AuthProvider>
           <TelemetryBridge />
-          <AppShell />
+          <DesktopDownloadNotice />
+          <ProjectProgramProvider>
+            <AppShell />
+          </ProjectProgramProvider>
         </AuthProvider>
       </CloudConnectionProvider>
     </AppUpdateProvider>

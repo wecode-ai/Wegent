@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { SharedWorkspaceApi } from "../ports/SharedWorkspaceApi";
 import { createSharedIssueDetailPort } from "./createSharedIssueDetailPort";
+import { issueCreationAssignment } from "./IssueDetailDraft";
 
 describe("createSharedIssueDetailPort", () => {
   it("preserves Issue ownership context for preview, download, and removal", async () => {
@@ -170,6 +171,16 @@ describe("createSharedIssueDetailPort", () => {
       assigneeUserId: 7,
       notifyAssignee: false,
     });
+    for (const target of ["agent:worker", "group:squad"] as const) {
+      await port.issues.create("project-1", {
+        title: "Choose a runner",
+        ...issueCreationAssignment(target, "project-1", true),
+      });
+      expect(create).toHaveBeenLastCalledWith("project-1", {
+        title: "Choose a runner",
+        assignmentPending: true,
+      });
+    }
 
     await port.issues.update("issue-1", {
       version: 7,

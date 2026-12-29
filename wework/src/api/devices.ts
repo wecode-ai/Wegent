@@ -429,9 +429,11 @@ export function createDeviceApi(client: HttpClient) {
       )
     },
 
-    getMetrics(deviceId: string): Promise<CloudDeviceMetricsResponse> {
+    getMetrics(deviceId: string, signal: AbortSignal): Promise<CloudDeviceMetricsResponse> {
       return client.post<CloudDeviceMetricsResponse>(
-        `/cloud-devices/${encodeURIComponent(deviceId)}/metrics`
+        `/cloud-devices/${encodeURIComponent(deviceId)}/metrics`,
+        undefined,
+        { signal }
       )
     },
 

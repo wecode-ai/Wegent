@@ -2,6 +2,8 @@ interface SidebarPreferences {
   projectsExpanded: boolean
   chatsExpanded: boolean
   priorityShowPinned: boolean
+  groupProjectsByDevice: boolean
+  groupTasksByDevice: boolean
   showOfflineDeviceItems: boolean
   expandedProjectIds: Set<number>
 }
@@ -40,6 +42,8 @@ export function createDesktopSidebarPreferences(scope: string) {
     projectsExpanded: readBoolean(scope, 'projectsExpanded', true),
     chatsExpanded: readBoolean(scope, 'chatsExpanded', true),
     priorityShowPinned: readBoolean(scope, 'priorityShowPinned', false),
+    groupProjectsByDevice: readBoolean(scope, 'groupProjectsByDevice', true),
+    groupTasksByDevice: readBoolean(scope, 'groupTasksByDevice', true),
     showOfflineDeviceItems: readBoolean(scope, 'showOfflineDeviceItems', true),
     expandedProjectIds: readExpandedProjects(scope),
   }
@@ -98,6 +102,8 @@ export function createDesktopSidebarPreferences(scope: string) {
     setProjectsExpanded: (value: Change<boolean>) => change('projectsExpanded', value),
     setChatsExpanded: (value: Change<boolean>) => change('chatsExpanded', value),
     setPriorityShowPinned: (value: Change<boolean>) => change('priorityShowPinned', value),
+    setGroupProjectsByDevice: (value: Change<boolean>) => change('groupProjectsByDevice', value),
+    setGroupTasksByDevice: (value: Change<boolean>) => change('groupTasksByDevice', value),
     setShowOfflineDeviceItems: (value: Change<boolean>) => change('showOfflineDeviceItems', value),
     setExpandedProjectIds: (value: Change<Set<number>>) => change('expandedProjectIds', value),
   }

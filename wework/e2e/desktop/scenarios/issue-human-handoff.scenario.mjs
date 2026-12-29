@@ -96,6 +96,43 @@ export function createDesktopScenario({
     await control.command('waitFor', scoped('runtime-interactions-page'))
     await control.command('clickWhenEnabled', scoped('interactions-refresh'))
   }
+  async function verifyPendingChild(control, project, parent) {
+    const child = await rpc(control, 'todos.create', {
+      project_id: project.id,
+      todo: { title: `待我处理的子事项-${process.pid}`, parent_id: parent.id },
+    })
+    assert.equal(child.parent_id, parent.id)
+    await control.command('clickWhenEnabled', testId('workspace-tab-select-fixed-board'))
+    await control.command('waitFor', scoped('cloud-board-toolbar'))
+    await reloadMainWindow(control, 'Restore the board with one pending child')
+
+    const filter = scoped('project-needs-my-input-filter')
+    const summary = scoped('cloud-todo-board-breadcrumb')
+    const childCard = scoped(`cloud-todo-card-${child.id}`)
+    const parentCard = scoped(`cloud-todo-card-${parent.id}`)
+    await control.command('waitFor', `${filter}[aria-pressed="true"] > span`, { text: '1' })
+    await until(
+      async () => ({
+        badge: await control.command('getText', filter),
+        layer: await control.command('getText', summary),
+        children: Number(await control.command('getElementCount', childCard)),
+        parents: Number(await control.command('getElementCount', parentCard)),
+      }),
+      row => /^1\s/.test(row.layer) && row.children === 1 && row.parents === 0,
+      'The only pending Issue must appear once even when its parent is filtered out'
+    )
+    await control.command('waitFor', childCard, { text: child.title })
+    await showAllCollaborationIssues(control, ACTIVE)
+    await control.command('waitFor', parentCard)
+    await control.command('waitFor', childCard, { visible: false })
+    await control.command('fill', scoped('cloud-board-search'), { value: child.title })
+    await control.command('waitFor', childCard, { text: child.title })
+    await control.command('waitFor', parentCard, { visible: false })
+    await control.command('fill', scoped('cloud-board-search'), { value: '' })
+    await control.command('clickWhenEnabled', scoped(`collaboration-issue-children-${parent.id}`))
+    await control.command('waitFor', scoped(`cloud-todo-board-breadcrumb-${parent.id}`))
+    await control.command('waitFor', childCard, { text: child.title })
+  }
   async function recordSurface(control, name, selectors) {
     await captureScreenshot(control, `${name}.png`, 'body')
     const metrics = await Promise.all(
@@ -737,6 +774,7 @@ export function createDesktopScenario({
           testId('workspace-tab-select-pending-interactions')
         )
         await control.command('waitFor', pendingIssue, { visible: false })
+        await verifyPendingChild(control, project, foreign)
       } finally {
         finishIndependentWork()
         active = false

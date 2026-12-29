@@ -10,7 +10,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.services.context.context_service import context_service
+from app.services.knowledge import subtask_contexts
 from shared.event_reporting.catalogs.knowledge._common import loaded_scalar
 from shared.event_reporting.catalogs.knowledge.quality import (
     new_quality_execution_id,
@@ -168,20 +168,22 @@ class RetrievalPersistenceService:
 
         context = existing_contexts.get(kb_id)
         if context is None:
-            created_context = context_service.create_knowledge_base_context_with_result(
-                db=db,
-                subtask_id=user_subtask_id,
-                knowledge_id=kb_id,
-                user_id=user_id,
-                tool_type="rag",
-                result_data={
-                    "extracted_text": extracted_text,
-                    "sources": sources,
-                    "injection_mode": mode,
-                    "query": query,
-                    "chunks_count": len(chunks),
-                    "restricted_mode": restricted_mode,
-                },
+            created_context = (
+                subtask_contexts.create_knowledge_base_context_with_result(
+                    db=db,
+                    subtask_id=user_subtask_id,
+                    knowledge_id=kb_id,
+                    user_id=user_id,
+                    tool_type="rag",
+                    result_data={
+                        "extracted_text": extracted_text,
+                        "sources": sources,
+                        "injection_mode": mode,
+                        "query": query,
+                        "chunks_count": len(chunks),
+                        "restricted_mode": restricted_mode,
+                    },
+                )
             )
             existing_contexts[kb_id] = created_context
             report_retrieval_context(
@@ -196,7 +198,7 @@ class RetrievalPersistenceService:
             )
             return
 
-        updated_context = context_service.update_knowledge_base_retrieval_result(
+        updated_context = subtask_contexts.update_knowledge_base_retrieval_result(
             db=db,
             context_id=context.id,
             extracted_text=extracted_text,
@@ -241,7 +243,7 @@ class RetrievalPersistenceService:
                 restricted_mode=restricted_mode,
             )
             existing_contexts = (
-                context_service.get_knowledge_base_context_map_by_subtask(
+                subtask_contexts.get_knowledge_base_context_map_by_subtask(
                     db=db,
                     subtask_id=user_subtask_id,
                     knowledge_ids=list(payload_by_kb.keys()),

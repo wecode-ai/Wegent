@@ -22,14 +22,15 @@
 use std::collections::HashMap;
 
 use brz_http_server::Query;
-use brz_mysql::{FromMysqlRow as _, MysqlResult};
+use brz_mysql::{Json, MysqlResult, MysqlRow};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use wegent_backend_persistence::{sql_support::quote_sql_literal, task_routing::ByUserId};
 
 use crate::TasksState;
 use crate::crd::CrdDocument;
 use crate::http_compat::FastApiError;
-use crate::task_store::{TASKS_TABLE, workspaces_by_ref_statement};
+use crate::task_store::{TASKS_TABLE, task_column_index, task_projection};
 use crate::tasks_lite_personal::lite_projection::{
     GroupChatRule, LiteTask, device_display_names, opaque_string, project_lite_tasks,
 };
@@ -152,10 +153,29 @@ async fn group_tasks_lite(
         .await?;
     let tasks = raw
         .into_iter()
-        .map(TaskCandidateRow::from_mysql_row)
+        .map(task_candidate)
         .collect::<MysqlResult<Vec<_>>>()?;
     let items = build_lite_task_list(state, &tasks, user_id).await?;
     Ok(GroupTasksResponse { total, items })
+}
+
+// Both stores return the mapper's full Task projection. The sharded
+// deployment labels each field with the physical table name.
+fn column(name: &str) -> usize {
+    task_column_index(name).expect("mapped task column")
+}
+
+fn task_candidate(row: MysqlRow) -> MysqlResult<TaskCandidateRow> {
+    Ok(TaskCandidateRow {
+        id: row.get_at(column("id"))?,
+        user_id: row.get_at(column("user_id"))?,
+        json: row.get_at::<Json<Value>>(column("json"))?.0,
+        created_at: row.get_at(column("created_at"))?,
+        updated_at: row.get_at(column("updated_at"))?,
+        project_id: row.get_at(column("project_id"))?,
+        client_origin: row.get_at(column("client_origin"))?,
+        is_group_chat: row.get_at(column("is_group_chat"))?,
+    })
 }
 
 fn empty_response() -> GroupTasksResponse {
@@ -227,6 +247,25 @@ async fn build_lite_task_list(
     ))
 }
 
+fn workspace_query(table: &str, user_id: i64, refs: &[(String, String)]) -> String {
+    let projection = task_projection(table);
+    let keys = refs
+        .iter()
+        .map(|(name, namespace)| {
+            format!(
+                "({user_id}, {}, {})",
+                quote_sql_literal(namespace),
+                quote_sql_literal(name)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "SELECT {projection} FROM {table} WHERE {table}.kind = 'Workspace' AND {table}.is_active = 1 \
+         AND ({table}.user_id, {table}.namespace, {table}.name) IN ({keys})"
+    )
+}
+
 /// `_batch_query_workspaces` for the group list (`list_workspaces_by_refs`):
 /// the base-table read first, then the owner's shard. The later row wins, so a
 /// migrated copy shadows its legacy index row.
@@ -238,22 +277,25 @@ async fn batch_workspaces(
     if refs.is_empty() {
         return Ok(HashMap::new());
     }
-    let mut rows = state
+    let mut rows: Vec<MysqlRow> = state
         .mysql
-        .fetch_all(workspaces_by_ref_statement(TASKS_TABLE, user_id, refs), ())
+        .fetch_all(workspace_query(TASKS_TABLE, user_id, refs), ())
         .await?;
-    rows.extend(
-        state
-            .task_store
-            .list_workspaces_by_ref(user_id, refs)
-            .await?,
-    );
+    let tasks = state.task_store.table_templates().tasks;
+    if tasks != TASKS_TABLE {
+        let routed = state.task_store.with_task_routing(state.mysql.clone());
+        let shard: Vec<MysqlRow> = routed
+            .route(ByUserId(user_id.unsigned_abs()))
+            .fetch_all(workspace_query(tasks, user_id, refs), ())
+            .await?;
+        rows.extend(shard);
+    }
 
     let mut data: HashMap<(String, String), String> = HashMap::new();
     for row in &rows {
-        let name: String = row.get_required("name")?;
-        let namespace: String = row.get_required("namespace")?;
-        let json: Value = row.get_required("json").unwrap_or(Value::Null);
+        let name: String = row.get_at(column("name"))?;
+        let namespace: String = row.get_at(column("namespace"))?;
+        let json = row.get_at::<Json<Value>>(column("json"))?.0;
         let git_repo = json
             .get("spec")
             .and_then(|spec| spec.get("repository"))
@@ -269,6 +311,16 @@ async fn batch_workspaces(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_projection_uses_owner_scoped_escaped_tuples() {
+        let sql = workspace_query("tasks_0007", 7, &[("dev's".into(), "default".into())]);
+        assert_eq!(sql.matches(" AS ").count(), 12);
+        assert!(sql.contains(
+            "(tasks_0007.user_id, tasks_0007.namespace, tasks_0007.name) IN ((7, 'default',"
+        ));
+        assert!(!sql.contains("'dev's'"));
+    }
 
     #[test]
     fn params_validate_like_the_source_query_constraints() {

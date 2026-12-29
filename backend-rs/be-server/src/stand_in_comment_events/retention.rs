@@ -4,12 +4,13 @@
 use anyhow::{Context, Result};
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlService, MysqlTransaction};
 use brz_redis::Redis;
+use brz_redis::RedisService;
 use chrono::{Duration, NaiveDateTime, Utc};
 use serde_json::{Value, json};
 use wegent_project_coordination::project_store::{database_timestamp, utc_timestamp};
 
 use super::RetentionGap;
-use crate::{AppState, background_jobs::JobContext};
+use crate::background_jobs::JobContext;
 
 const STREAM_LIMIT: usize = 128;
 const EVENT_LIMIT: usize = 256;
@@ -52,11 +53,12 @@ pub(super) async fn test_scan(mysql: &MysqlService) -> Vec<StreamScan> {
     scan_streams(mysql, "").await.unwrap()
 }
 
-pub(crate) async fn prune(state: &AppState, context: &JobContext) -> Result<Value> {
-    let redis = state
-        .redis
-        .as_ref()
-        .context("Comment retention requires a sweep cursor")?;
+pub(crate) async fn prune(
+    mysql: &MysqlService,
+    optional_redis: Option<&RedisService>,
+    context: &JobContext,
+) -> Result<Value> {
+    let redis = optional_redis.context("Comment retention requires a sweep cursor")?;
     let saved = redis
         .get::<_, String>(SWEEP_CURSOR)
         .await?
@@ -69,7 +71,7 @@ pub(crate) async fn prune(state: &AppState, context: &JobContext) -> Result<Valu
     {
         return Ok(json!({"skipped":"recently_executed"}));
     }
-    let streams = scan_streams(&state.mysql, saved["cursor"].as_str().unwrap_or_default()).await?;
+    let streams = scan_streams(mysql, saved["cursor"].as_str().unwrap_or_default()).await?;
     let cutoff = database_timestamp((now - Duration::days(30)).naive_utc());
     let mut removed = 0;
     for stream in &streams {
@@ -80,7 +82,7 @@ pub(crate) async fn prune(state: &AppState, context: &JobContext) -> Result<Valu
             .oldest_created_at
             .is_some_and(|oldest| oldest < cutoff)
         {
-            removed += prune_stream(&state.mysql, &stream.id, cutoff).await?;
+            removed += prune_stream(mysql, &stream.id, cutoff).await?;
         }
     }
     // A failed pass never advances the sweep cursor. Previously committed

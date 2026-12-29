@@ -18,6 +18,7 @@ import {
 import type { McpAppRequest } from '@/api/mcpApps'
 import { createAssignmentRouting } from './assignmentRouting'
 import {
+  groupAgentModels,
   requiresCloudModelCatalog,
   resolveRunnerSelection,
   runnerModelKey,
@@ -37,6 +38,7 @@ import {
 } from '@wegent/chat-core/runtime-composer-api'
 import type { InstalledPlugin } from '@wegent/chat-core/installed-plugin-types'
 import { codexRuntimeModels } from '@wegent/chat-core/runtime-model-catalog'
+import { providerExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
 import { conversationRunnerModels } from '@wegent/collaboration'
 import {
   buildLocalRuntimeExecutionRequest as buildRuntimeExecutionRequest,
@@ -111,7 +113,6 @@ import type {
   RuntimeTaskCancelRequest,
   RuntimeTaskCreateRequest,
   RuntimeTaskCreateResponse,
-  RuntimeTaskMaterializeResponse,
   RuntimeTaskForkRequest,
   RuntimeTaskForkResponse,
   RuntimeTaskQueueReorderRequest,
@@ -219,12 +220,14 @@ import {
   findHarnessLaunchPolicy,
   findRuntimeProvider,
   getDefaultRuntimeProvider,
+  getRuntimeProviderForToolId,
   getRuntimeProviderShellType,
   listRuntimeProviders,
   normalizeRuntimeProviderId,
   resolveRuntimeProviderExtension,
   resolveRuntimeProvider,
   supportsRuntimeCapability,
+  type ProjectDevicePluginApi,
   type RuntimeOfficialModel as CodexOfficialModel,
   type RuntimeOfficialModelList as CodexOfficialModelList,
   type RuntimeProviderId,
@@ -247,6 +250,12 @@ import {
   resolveExecutionRequestProxy,
   type RuntimeProxyResolver,
 } from './runtimeModelProxy'
+import {
+  executionDeviceFor,
+  materializeTeamRuntimeTask,
+  type RuntimeTaskRouting,
+  usesBackendTeamWorkspace,
+} from './runtimeTaskRouting'
 import { createRuntimeChatStream } from '../runtime/runtimeChatStream'
 import { createLocalAttachmentApi } from './localAttachments'
 import {
@@ -377,7 +386,7 @@ type LocalExecutorRequest = <T>(
 ) => Promise<T>
 type LocalExecutorSubscribe = (handler: (event: LocalExecutorEvent) => void) => Promise<() => void>
 
-interface LocalAppServicesDeps {
+interface LocalAppServicesDeps extends RuntimeTaskRouting {
   connectionDependencyPlugins?: ConnectionDependencyPluginApi
   listCloudModels?: () => Promise<UnifiedModel[]>
   /** Resolve one saved cloud model even when it is hidden from the catalog. */
@@ -392,9 +401,6 @@ interface LocalAppServicesDeps {
   readWorkspaceTextFile?: typeof readLocalWorkspaceTextFile
   readWorkspaceFileChunk?: typeof readLocalWorkspaceFileChunk
   listWorkspaceEntries?: typeof listLocalWorkspaceEntries
-  materializeRuntimeTask?: (
-    request: RuntimeTaskCreateRequest
-  ) => Promise<RuntimeTaskMaterializeResponse>
 }
 
 interface CatalogReconciliationTracker {
@@ -531,7 +537,7 @@ async function reconcilePendingLocalModelCatalog(
   }
 }
 
-interface RuntimeWorkIpcOptions {
+interface RuntimeWorkIpcOptions extends RuntimeTaskRouting {
   localIssueUserIds?: readonly number[]
   getLocalRuntimeSidebarIdentity?: WorkbenchServices['getLocalRuntimeSidebarIdentity']
   resolveDeviceId?: (data?: Record<string, unknown>) => Promise<string>
@@ -555,9 +561,6 @@ interface RuntimeWorkIpcOptions {
     sync: () => Promise<void>
   }) => Promise<boolean>
   resolveDeviceName?: (deviceId: string) => string | undefined
-  materializeRuntimeTask?: (
-    request: RuntimeTaskCreateRequest
-  ) => Promise<RuntimeTaskMaterializeResponse>
 }
 
 interface AutomationIpcOptions extends RuntimeWorkIpcOptions {
@@ -1428,12 +1431,6 @@ function normalizeRuntimeProjectKeyForDevice(
     : { ...data, runtimeProjectKey: executorProjectKey }
 }
 
-function usesBackendTeamWorkspace(data: RuntimeTaskCreateRequest): boolean {
-  return Boolean(
-    data.wegentTeamId && data.origin?.projectStore !== 'local' && data.projectId != null
-  )
-}
-
 async function resolveLocalRuntimeTaskWorkspace(
   data: RuntimeTaskCreateRequest,
   localDeviceId: string,
@@ -1601,7 +1598,7 @@ async function createLocalRuntimeTaskPayload(
   const materialized =
     normalizedData.origin?.projectStore !== 'local' && normalizedData.wegentTeamId
       ? await materializeTeamRuntimeTask(
-          usesBackendTeamWorkspace(normalizedData) && normalizedData.executionDeviceId
+          normalizedData.executionDeviceId
             ? { ...normalizedData, deviceId: normalizedData.executionDeviceId }
             : normalizedData,
           materializeRuntimeTask
@@ -1738,19 +1735,6 @@ async function createLocalRuntimeTaskPayload(
   } as unknown as Record<string, unknown>
 }
 
-async function materializeTeamRuntimeTask(
-  request: RuntimeTaskCreateRequest,
-  materializeRuntimeTask?: RuntimeWorkIpcOptions['materializeRuntimeTask']
-): Promise<RuntimeTaskMaterializeResponse> {
-  if (!materializeRuntimeTask) {
-    throw new Error('Wegent Team execution requires a cloud connection')
-  }
-  return materializeRuntimeTask({
-    ...request,
-    schemaVersion: 3,
-  })
-}
-
 async function createLocalRuntimeSendPayload(
   data: RuntimeSendRequest,
   localDeviceId: string,
@@ -1758,14 +1742,19 @@ async function createLocalRuntimeSendPayload(
   resolveProxy: RuntimeProxyResolver | undefined,
   user: User,
   requireLocalCodexCatalog: boolean,
-  materializeRuntimeTask?: RuntimeWorkIpcOptions['materializeRuntimeTask']
+  routing: RuntimeTaskRouting
 ): Promise<Record<string, unknown>> {
   const turnSeed = createRuntimeTurnSeed()
+  const handle = recordValue(data.address.runtimeHandle)
+  const origin = data.origin ?? (handle.origin as RuntimeSendRequest['origin'])
+  const savedProjectId =
+    !origin && !data.cloudProjectId
+      ? idValue(handle.cloudProjectId ?? handle.cloud_project_id)
+      : null
   const normalizedData: RuntimeSendRequest = {
     ...data,
-    origin:
-      data.origin ??
-      (recordValue(data.address.runtimeHandle).origin as RuntimeSendRequest['origin']),
+    origin,
+    ...(savedProjectId ? { cloudProjectId: savedProjectId } : {}),
     ...(data.modelOptions ? { modelOptions: normalizeModelOptionAliases(data.modelOptions) } : {}),
   }
   const collaborationMode = runtimeCollaborationMode(normalizedData.modelOptions)
@@ -1786,12 +1775,19 @@ async function createLocalRuntimeSendPayload(
     taskId,
     ...(workspacePath ? { workspacePath } : {}),
   }
-  const runtime = runtimeForLocalAddress(normalizedAddress) ?? getDefaultRuntimeProvider().id
-  const teamBinding = recordValue(recordValue(normalizedAddress.runtimeHandle).wegentTeam)
-  const executionDeviceId =
-    stringValue(recordValue(normalizedAddress.runtimeHandle).executionDeviceId) ?? undefined
-  const wegentTeamId =
-    typeof teamBinding.id === 'number' && teamBinding.id > 0 ? teamBinding.id : null
+  const runtime =
+    runtimeForLocalAddress(normalizedAddress, normalizedData) ?? getDefaultRuntimeProvider().id
+  const teamId = recordValue(handle.wegentTeam).id
+  const wegentTeamId = typeof teamId === 'number' && teamId > 0 ? teamId : undefined
+  const executionDeviceId = await executionDeviceFor(
+    {
+      cloudProjectId: normalizedData.cloudProjectId,
+      origin: normalizedData.origin,
+      wegentTeamId,
+      executionDeviceId: stringValue(handle.executionDeviceId) ?? undefined,
+    },
+    routing
+  )
   const materializedExecutionRequest =
     normalizedData.origin?.projectStore !== 'local' &&
     wegentTeamId &&
@@ -1803,7 +1799,7 @@ async function createLocalRuntimeSendPayload(
               schemaVersion: 3,
               wegentTeamId,
               newSession: false,
-              deviceId: localDeviceId,
+              deviceId: executionDeviceId ?? localDeviceId,
               workspacePath: workspacePath ?? undefined,
               taskId,
               runtime: normalizeRuntimeProviderId(runtime),
@@ -1818,7 +1814,7 @@ async function createLocalRuntimeSendPayload(
               clientUserMessageId: normalizedData.clientUserMessageId,
               ephemeral: normalizedData.ephemeral,
             },
-            materializeRuntimeTask
+            routing.materializeRuntimeTask
           )
         ).payload.executionRequest
       : null
@@ -1876,13 +1872,49 @@ async function createLocalRuntimeSendPayload(
   } as unknown as Record<string, unknown>
 }
 
-function runtimeForLocalAddress(address: RuntimeTaskAddress): string | null {
-  return stringValue(address.runtime) ?? stringValue(recordValue(address.runtimeHandle).runtime)
+function runtimeForLocalAddress(
+  address: RuntimeTaskAddress,
+  selection?: {
+    modelId?: string | null
+    modelOptions?: Record<string, string> | null
+    modelSelection?: ModelSelectionConfig | null
+  }
+): string | null {
+  const explicit =
+    stringValue(address.runtime) ?? stringValue(recordValue(address.runtimeHandle).runtime)
+  if (explicit) return explicit
+  const handle = recordValue(address.runtimeHandle)
+  const boundInstance = stringValue(handle.providerInstanceId)
+  if (boundInstance) {
+    const provider = getRuntimeProviderForToolId(providerExecutionToolId(boundInstance))
+    if (provider) return provider.id
+  }
+  const savedSelection =
+    selection?.modelSelection ??
+    modelSelectionValue(handle.modelSelection ?? handle.model_selection)
+  const modelName = stringValue(selection?.modelId) ?? stringValue(savedSelection?.modelName)
+  const byModelKey = modelName ? getRuntimeProviderForToolId(modelName) : undefined
+  if (byModelKey) return byModelKey.id
+  const modelOptions = selection?.modelOptions ?? savedSelection?.options
+  const instanceId = stringValue(modelOptions?.providerInstanceId)
+  if (instanceId) {
+    const provider = getRuntimeProviderForToolId(providerExecutionToolId(instanceId))
+    if (provider) return provider.id
+  }
+  return null
 }
 
 function usesCodexHistory(address: RuntimeTaskAddress): boolean {
   return resolveRuntimeProvider(runtimeForLocalAddress(address)).conversationPolicy
     .usesLegacyHistory
+}
+
+function workspaceDeviceName(workspace: Record<string, unknown>, remote: boolean) {
+  return (
+    stringValue(workspace.deviceName) ??
+    stringValue(workspace.device_name) ??
+    (remote ? null : LOCAL_EXECUTOR_PLACEHOLDER)
+  )
 }
 
 function normalizeRuntimeWorkDeviceId(
@@ -1916,11 +1948,7 @@ function normalizeRuntimeWorkDeviceId(
         workspace.workspaceSource === 'remote' && workspace.remoteHostId
           ? workspace.remoteHostId
           : localDeviceId,
-      deviceName:
-        stringValue(workspaceRecord.deviceName) ??
-        stringValue(workspaceRecord.device_name) ??
-        workspace.deviceName ??
-        LOCAL_EXECUTOR_PLACEHOLDER,
+      deviceName: workspaceDeviceName(workspaceRecord, workspace.workspaceSource === 'remote'),
       deviceStatus:
         stringValue(workspaceRecord.deviceStatus) ??
         stringValue(workspaceRecord.device_status) ??
@@ -2060,7 +2088,7 @@ function adaptRuntimeWorkListResponse(
       id: workspaceId,
       projectId: null,
       deviceId: workspaceDeviceId,
-      deviceName: remoteHostId ?? LOCAL_EXECUTOR_PLACEHOLDER,
+      deviceName: workspaceDeviceName(workspace, workspaceSource === 'remote'),
       deviceStatus: workspaceDeviceId === localDeviceId ? 'online' : 'offline',
       available: workspaceDeviceId === localDeviceId,
       workspacePath,
@@ -2142,6 +2170,20 @@ export function createRuntimeWorkApiFromIpc(
       data as Record<string, unknown>,
       await resolveDeviceId(data as Record<string, unknown>)
     ) as T & Record<string, unknown>
+
+  async function dispatchSupervisor(
+    method: string,
+    data: RuntimeSupervisorSetRequest | RuntimeSupervisorRunNowRequest,
+    verifyTarget: (deviceId: string) => Promise<void>,
+    preparedDevice?: string
+  ): Promise<RuntimeSupervisorResponse> {
+    const deviceId = await resolveDeviceId({ address: data.address })
+    if (preparedDevice !== undefined && preparedDevice !== deviceId)
+      throw new Error('Supervisor device changed')
+    const payload = normalizeDeviceRecord({ ...data }, deviceId)
+    await verifyTarget(deviceId)
+    return request(method, payload, deviceId)
+  }
 
   const requestWithLocalDevice = async <TResponse, TRequest extends object>(
     method: string,
@@ -2394,15 +2436,22 @@ export function createRuntimeWorkApiFromIpc(
     taskId,
     workspacePath,
     cleanupWorktree = false,
+    confirmedArchive,
   }: RuntimeTaskArchiveRequest): Promise<RuntimeTaskArchiveResponse> => {
     // The executor uses its stored task link. A runtime handle may contain transcript history.
     const owner = await resolveDeviceId({ deviceId })
-    const key = JSON.stringify([owner, taskId, cleanupWorktree])
+    const key = JSON.stringify([owner, taskId, cleanupWorktree, confirmedArchive])
     const pending = archivesInFlight.get(key)
     if (pending) return pending
     const archive = requestWithLocalDevice<RuntimeTaskArchiveResponse, RuntimeTaskArchiveRequest>(
       'runtime.tasks.archive',
-      { deviceId: owner, taskId, workspacePath, cleanupWorktree }
+      {
+        deviceId: owner,
+        taskId,
+        workspacePath,
+        cleanupWorktree,
+        ...(confirmedArchive && { confirmedArchive }),
+      }
     ).finally(() => archivesInFlight.delete(key))
     archivesInFlight.set(key, archive)
     return archive
@@ -2483,7 +2532,7 @@ export function createRuntimeWorkApiFromIpc(
   const prepareAddressModel = (deviceId: string, data: RuntimeSendRequest) =>
     prepareRuntimeModel({
       deviceId,
-      runtime: runtimeForLocalAddress(data.address) ?? undefined,
+      runtime: runtimeForLocalAddress(data.address, data) ?? undefined,
       modelId: data.modelId,
     })
 
@@ -2498,7 +2547,7 @@ export function createRuntimeWorkApiFromIpc(
       resolveProxy,
       user,
       requireLocalCodexCatalog,
-      options.materializeRuntimeTask
+      options
     )
   }
 
@@ -2520,18 +2569,6 @@ export function createRuntimeWorkApiFromIpc(
 
   return {
     prepareRuntimeModel,
-    openPlatformTask(
-      deviceId: string,
-      platformTaskId: number,
-      expectedApiBaseUrl: string,
-      expectedUserId: number
-    ) {
-      const request = { deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId }
-      return requestWithLocalDevice<{ taskId: string }, typeof request>(
-        'runtime.tasks.open_platform_task',
-        request
-      )
-    },
     async getRuntimeTask(
       address: RuntimeTaskAddress,
       options?: { signal?: AbortSignal }
@@ -2722,7 +2759,7 @@ export function createRuntimeWorkApiFromIpc(
       }
       const inputResponse = data.requestUserInputResponse ?? data.request_user_input_response
       if (inputResponse) {
-        // A reply resolves an existing turn and uses that turn's execution context.
+        // Async answers can resume in a new turn. Keep the caller's visibility and queue policy.
         const { taskId } = data.address
         if (!taskId?.trim()) throw new Error('Runtime task address missing taskId')
         return request(
@@ -2732,6 +2769,8 @@ export function createRuntimeWorkApiFromIpc(
             address: { ...data.address, deviceId: localDeviceId, taskId },
             message: data.message,
             requestUserInputResponse: inputResponse,
+            ...(data.conversationContext ? { conversationContext: data.conversationContext } : {}),
+            ...(data.queueIfBusy !== undefined ? { queueIfBusy: data.queueIfBusy } : {}),
             ...(data.clientUserMessageId ? { clientUserMessageId: data.clientUserMessageId } : {}),
             ...(data.attachmentIds?.length ? { attachmentIds: data.attachmentIds } : {}),
             ...(data.attachments?.length ? { attachments: data.attachments } : {}),
@@ -2746,7 +2785,7 @@ export function createRuntimeWorkApiFromIpc(
     },
     async rollbackRuntimeTask(data: RuntimeRollbackRequest): Promise<RuntimeSendResponse> {
       if (
-        !resolveRuntimeProvider(runtimeForLocalAddress(data.address)).conversationPolicy
+        !resolveRuntimeProvider(runtimeForLocalAddress(data.address, data)).conversationPolicy
           .preparesRollbackPayload
       ) {
         return requestWithLocalDevice('runtime.tasks.rollback', {
@@ -2865,10 +2904,13 @@ export function createRuntimeWorkApiFromIpc(
       return requestWithLocalDevice('runtime.tasks.supervisor.get', data)
     },
     async setRuntimeSupervisor(
-      data: RuntimeSupervisorSetRequest
+      data: RuntimeSupervisorSetRequest,
+      verifyTarget?: (deviceId: string) => Promise<void>
     ): Promise<RuntimeSupervisorResponse> {
       const selection = data.modelSelection
       if (selection?.modelType !== 'runtime') {
+        if (verifyTarget)
+          return dispatchSupervisor('runtime.tasks.supervisor.set', data, verifyTarget)
         return requestWithLocalDevice('runtime.tasks.supervisor.set', data)
       }
       const localDeviceId = await resolveDeviceId({ address: data.address })
@@ -2882,6 +2924,13 @@ export function createRuntimeWorkApiFromIpc(
         throw modelCatalogSyncCancelled()
       }
       const modelConfig = await buildSupervisorRuntimeModelConfig(selection, resolveProxy)
+      if (verifyTarget)
+        return dispatchSupervisor(
+          'runtime.tasks.supervisor.set',
+          { ...data, modelConfig },
+          verifyTarget,
+          localDeviceId
+        )
       const normalizedAddress = normalizeLocalDeviceRecord({ address: data.address }, localDeviceId)
         .address as RuntimeTaskAddress
       return request(
@@ -2900,8 +2949,11 @@ export function createRuntimeWorkApiFromIpc(
       return requestWithLocalDevice('runtime.tasks.supervisor.clear', data)
     },
     runRuntimeSupervisorNow(
-      data: RuntimeSupervisorRunNowRequest
+      data: RuntimeSupervisorRunNowRequest,
+      verifyTarget?: (deviceId: string) => Promise<void>
     ): Promise<RuntimeSupervisorResponse> {
+      if (verifyTarget)
+        return dispatchSupervisor('runtime.tasks.supervisor.run_now', data, verifyTarget)
       return requestWithLocalDevice('runtime.tasks.supervisor.run_now', data)
     },
     resolveRuntimeSupervisor(
@@ -3066,7 +3118,9 @@ export function createRuntimeWorkApiFromIpc(
       })
       const localDeviceId = await resolveDeviceId(data as unknown as Record<string, unknown>)
       const resolvedData = await resolveLocalRuntimeTaskWorkspace(
-        data,
+        options.resolveCloudDeviceId
+          ? { ...data, executionDeviceId: await executionDeviceFor(data, options) }
+          : data,
         localDeviceId,
         requestWithLocalDevice,
         adaptListResponse
@@ -3455,7 +3509,7 @@ export function createAutomationApiFromIpc(
           resolveProxy,
           user,
           requireLocalCodexCatalog,
-          options.materializeRuntimeTask
+          options
         )
       : null
     return {
@@ -3569,7 +3623,9 @@ function summarizeLocalModelOptions(
   }
 }
 
-export function createLocalAppServices(deps: LocalAppServicesDeps = {}): WorkbenchServices {
+export function createLocalAppServices(
+  deps: LocalAppServicesDeps = {}
+): WorkbenchServices & { getLocalRuntimeDevice(): Promise<DeviceInfo> } {
   const currentLocalParticipant = deps.user ?? LOCAL_USER
   const localParticipationIdentity = {
     nativeOwnerUserId: 0 as const,
@@ -3579,6 +3635,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     }),
     viewerUserIds: Object.freeze([...new Set([LOCAL_USER.id, currentLocalParticipant.id])]),
   }
+  let devicePlugins: { deviceId: string; api: ProjectDevicePluginApi } | undefined
   const projectPluginApi: NonNullable<WorkbenchServices['pluginApi']> = {
     async listPlugins() {
       // Agent configuration must remain local-only. Both app/list and
@@ -3697,32 +3754,34 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     }
   }
 
+  const getLocalRuntimeDevice = async (): Promise<DeviceInfo> => {
+    try {
+      return localDeviceFromStatus(await bootstrapStatus())
+    } catch (error) {
+      return localDeviceFromStatus({
+        ...localExecutorErrorStatus(error),
+        deviceId: localDeviceIdFromStatus(lastStatus),
+      })
+    }
+  }
   const deviceApi: WorkbenchServices['deviceApi'] = {
     async listDevices() {
-      try {
-        const device = localDeviceFromStatus(await bootstrapStatus())
-        if (device.status === 'online') {
-          try {
-            const capabilities = await request<RuntimeWorktreeCapabilitiesResponse>(
-              'runtime.worktrees.capabilities',
-              { deviceId: device.device_id }
-            )
-            device.runtime_features = {
-              ...(device.runtime_features ?? { schemaVersion: 1 }),
-              worktrees: capabilities.runtimeWorktrees,
-            }
-          } catch (error) {
-            device.error = error instanceof Error ? error.message : String(error)
+      const device = await getLocalRuntimeDevice()
+      if (device.status === 'online') {
+        try {
+          const capabilities = await request<RuntimeWorktreeCapabilitiesResponse>(
+            'runtime.worktrees.capabilities',
+            { deviceId: device.device_id }
+          )
+          device.runtime_features = {
+            ...(device.runtime_features ?? { schemaVersion: 1 }),
+            worktrees: capabilities.runtimeWorktrees,
           }
+        } catch (error) {
+          device.error = error instanceof Error ? error.message : String(error)
         }
-        return [device]
-      } catch (error) {
-        const fallback = {
-          ...localExecutorErrorStatus(error),
-          deviceId: localDeviceIdFromStatus(lastStatus),
-        }
-        return [localDeviceFromStatus(fallback)]
       }
+      return [device]
     },
     async getRuntimeSettings(deviceId: string) {
       const settings = await runtimeWorkApi.getRuntimeSettings()
@@ -3845,6 +3904,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       resolveProxy,
       user: deps.user,
       materializeRuntimeTask: deps.materializeRuntimeTask,
+      resolveCloudDeviceId: deps.resolveCloudDeviceId,
       getLocalRuntimeSidebarIdentity,
       prepareLocalModelCatalog: async () => {
         await ensureStatus()
@@ -4079,13 +4139,13 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     const cloudFields = assignmentCloudExecutionFields(savedCloudModel, routing?.model)
     const groupContext = group
       ? [
-          `团队：${group.name}`,
-          group.description ? `小组说明：${group.description}` : '',
+          `分工名称：${group.name}`,
+          group.description ? `分工说明：${group.description}` : '',
           group.instructions ? `协作规则：${group.instructions}` : '',
           project.workflow_definition
             ? `项目流程：${JSON.stringify(project.workflow_definition)}`
             : '',
-          `小组成员：${JSON.stringify({ leader: group.leader, members: group.members })}`,
+          `负责人和协作者：${JSON.stringify({ leader: group.leader, members: group.members })}`,
         ]
           .filter(Boolean)
           .join('\n')
@@ -4211,24 +4271,34 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         () => localRunnerEnvironments(project),
         deps.listCloudModels
       )
-      const references = [group.leader, ...group.members].filter(member => member.kind === 'agent')
       const memberRuntimeProfiles = await Promise.all(
-        Array.from(new Set(references.map(member => member.id))).map(async memberId => {
+        Array.from(groupAgentModels(group), async ([memberId, model]) => {
           const agent = agents.get(memberId)
           if (!agent || agent.status !== 'active') {
             throw new Error(`Collaboration member '${memberId}' is unavailable`)
           }
-          const routedPayload = agent.executionPolicy
+          const member: LocalProjectChatAgent = model
+            ? {
+                ...agent,
+                executionPolicy: agent.executionPolicy ?? {
+                  mode: 'fixed',
+                  environment_id:
+                    agent.executionDeviceId || (await assignment.environments())[0].id,
+                },
+                modelPolicy: { mode: 'fixed', model },
+              }
+            : agent
+          const routedPayload = member.executionPolicy
             ? await assignmentRuntimePayload(
                 projectId,
                 itemId,
-                agent,
+                member,
                 'member',
                 project,
                 task,
                 group,
                 undefined,
-                runnerSelection,
+                model && runnerSelection ? { ...runnerSelection, model } : runnerSelection,
                 assignment
               )
             : null
@@ -4566,7 +4636,29 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     },
   }
 
-  return {
+  const localCatalog = createRuntimeComposerApi(
+    { request: (method, params) => request(method, params) },
+    deps.listCloudInstalledPlugins ?? (async () => [])
+  )
+  const composerCatalogApi: NonNullable<WorkbenchServices['composerCatalogApi']> = {
+    async readCatalog(address, forceRefresh, options) {
+      const deviceId = await getLocalDeviceId()
+      // New workspaces can open with the local alias before discovery completes.
+      // Existing tasks must still match the exact executor that owns them.
+      const localWorkspace = 'scope' in address && address.deviceId === LOCAL_DEVICE_ID
+      if (!localWorkspace && address.deviceId !== deviceId)
+        throw new Error(`executor-not-local:${address.deviceId}`)
+      return localCatalog.readCatalog({ ...address, deviceId }, forceRefresh, options)
+    },
+    async readPluginImage(targetDeviceId, path) {
+      const deviceId = await getLocalDeviceId()
+      if (targetDeviceId !== LOCAL_DEVICE_ID && targetDeviceId !== deviceId)
+        throw new Error(`executor-not-local:${targetDeviceId}`)
+      return localCatalog.readPluginImage(deviceId, path)
+    },
+  }
+
+  const services = {
     teamApi,
     localParticipationIdentity,
     localIssueHumanRequestsApi: createLocalIssueHumanRequestsApi(
@@ -4722,18 +4814,15 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         },
       }
     ),
-    composerCatalogApi: createRuntimeComposerApi(
-      {
-        request: async (method, params, deviceId) => {
-          const localDeviceId = await getLocalDeviceId()
-          if (deviceId !== localDeviceId) throw new Error(`executor-not-local:${deviceId}`)
-          return request(method, params)
-        },
-      },
-      deps.listCloudInstalledPlugins ?? (async () => [])
-    ),
-    projectDevicePluginApi: () =>
-      resolveRuntimeProviderExtension('plugins').createLocalProjectDevicePluginApi(),
+    composerCatalogApi,
+    projectDevicePluginApi(deviceId: string) {
+      if (devicePlugins?.deviceId !== deviceId) {
+        const api =
+          resolveRuntimeProviderExtension('plugins').createLocalProjectDevicePluginApi(deviceId)
+        devicePlugins = { deviceId, api }
+      }
+      return devicePlugins.api
+    },
     pluginApi: projectPluginApi,
     branchNameApi,
     textGenerationApi,
@@ -4763,5 +4852,6 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       reconnectDshExecutorEvents()
     },
   } as unknown as WorkbenchServices
+  return Object.assign(services, { getLocalRuntimeDevice })
 }
 import { createLocalIssueHumanRequestsApi } from '@/api/issueHumanRequests'

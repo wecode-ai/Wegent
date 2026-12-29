@@ -209,3 +209,46 @@ async fn indexed_shared_snapshot_matches_alias_rules_with_one_device_query() {
     assert!(queries[0].sql.contains("kinds.kind = 'Device'"));
     assert_eq!(queries[0].first_integer, Some(7));
 }
+
+#[test]
+fn runtime_routes_only_return_unambiguous_owned_identities() {
+    let devices = [
+        device(1, "app", "app", "shared"),
+        device(2, "local", "local", "shared"),
+        device(3, "app-a", "app", "ambiguous"),
+        device(4, "app-b", "app", "ambiguous"),
+        device(5, "cloud", "cloud", "cloud-route"),
+        device(6, "app-record-2", "local", "other"),
+    ];
+    let ids = [
+        "shared",
+        " app-record-001 ",
+        "ambiguous",
+        "app-record-2",
+        "missing",
+        "cloud",
+    ];
+    let routes = runtime_routes(&devices, ids.map(String::from).into());
+    assert_eq!(routes.len(), 3);
+    assert_eq!(routes["shared"].logical_device_id, "app-record-1");
+    assert_eq!(routes[" app-record-001 "], routes["shared"]);
+    assert_eq!(routes["cloud"].runtime_device_id, "cloud-route");
+}
+
+#[tokio::test]
+async fn runtime_routes_read_once_for_an_entire_record_batch() {
+    for count in [1, 100] {
+        let capture = wegent_backend_test_support::KindQueryCapture::default();
+        let ids = (1..=count).map(|id| format!("app-record-{id}")).collect();
+        assert!(
+            owned_runtime_routes(&capture, 7, ids)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let queries = capture.queries();
+        assert_eq!(queries.len(), 1);
+        assert_eq!(queries[0].first_integer, Some(7));
+        assert!(queries[0].sql.contains("kinds.id IN"));
+    }
+}

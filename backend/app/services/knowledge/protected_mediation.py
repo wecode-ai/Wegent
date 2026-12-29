@@ -15,11 +15,11 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.services.chat.config import LangChainModelFactory
 from app.services.knowledge.protected_model_resolver import (
     ProtectedModelResolver,
     protected_model_resolver,
 )
+from chat_shell.models import LangChainModelFactory
 from shared.telemetry.decorators import (
     add_span_event,
     set_span_attribute,

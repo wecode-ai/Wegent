@@ -124,6 +124,7 @@ def _create_retrieval_resources(
     storage_type: str = "qdrant",
     storage_url: str = QDRANT_URL,
     embedding_model_id: str = "e2e-embedding",
+    send_dimensions: bool | None = None,
 ) -> None:
     """Create the real Retriever and Model records the knowledge base references."""
 
@@ -137,6 +138,12 @@ def _create_retrieval_resources(
         connection.status_code == 200 and connection.json().get("success") is True,
         f"{storage_type} must be reachable through the retriever check: {connection.text}",
     )
+    embedding_config: dict[str, Any] = {
+        "dimensions": EMBEDDING_DIMENSIONS,
+        "encoding_format": "float",
+    }
+    if send_dimensions is not None:
+        embedding_config["send_dimensions"] = send_dimensions
     model = client.post(
         "/api/v1/namespaces/default/models",
         headers=headers,
@@ -147,10 +154,7 @@ def _create_retrieval_resources(
             "spec": {
                 "modelType": "embedding",
                 "protocol": "custom",
-                "embeddingConfig": {
-                    "dimensions": EMBEDDING_DIMENSIONS,
-                    "encoding_format": "float",
-                },
+                "embeddingConfig": embedding_config,
                 "modelConfig": {
                     "env": {
                         "model": "custom",

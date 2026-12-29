@@ -356,7 +356,7 @@ fn reporter_or_above(role: &str) -> bool {
 
 /// RFC 3986 unreserved percent-encoding for the filename
 /// (`quote(filename, safe="")`).
-fn percent_encode(value: &str) -> String {
+pub(super) fn percent_encode(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(value.len());
     for &byte in value.as_bytes() {

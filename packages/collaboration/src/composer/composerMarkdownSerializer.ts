@@ -1,13 +1,50 @@
-import type { Fragment, Mark, Node as PMNode } from "prosemirror-model";
-import { serializeComposerLink } from "./composerLinks";
+import type { Fragment, Mark, Node as PMNode, Schema } from "prosemirror-model";
+import type { findComposerMarkdownLinks, LinkLabelRange } from './composerMarkdownParser'
+import { linkEdge, serializeComposerLink, type ComposerLinkBoundary, type ComposerLinkEditRange } from './composerLinks'
+
+interface WrittenLink {
+  instance: string
+  offset: number
+  end: number
+  url: string
+  label: string
+  inCell: boolean
+}
+
+interface WrittenLinks {
+  marked?: Map<string, WrittenLink[]>
+  instancesByOffset?: Map<number, string>
+  unmarked: number[]
+  chips?: Map<number, ComposerLinkEditRange>
+}
+
+function recordLink(links: WrittenLinks, link: WrittenLink) {
+  const index = links.marked ??= new Map()
+  const ranges = index.get(link.instance)
+  if (ranges) ranges.push(link)
+  else {
+    index.set(link.instance, [link])
+    // Only the first range of a split mark can keep its instance on reparse.
+    const instances = links.instancesByOffset ??= new Map()
+    instances.set(link.offset, link.instance)
+  }
+}
 
 interface SerializedDocument {
   text: string;
   positions: Map<number, number>;
+  links: WrittenLinks
+  parsedLinks?: { labels: LinkLabelRange[]; links: ReturnType<typeof findComposerMarkdownLinks> }
   offsetLookup?: ReturnType<typeof buildOffsetLookup>;
 }
 
-const cache = new WeakMap<PMNode, SerializedDocument>();
+// Undo history retains content fragments, but it does not need their cursor indexes.
+const cache = new WeakMap<PMNode, SerializedDocument>()
+
+export function reuseComposerSerialization(parsed: PMNode, applied: PMNode) {
+  const result = cache.get(parsed)
+  if (result && parsed.content.eq(applied.content)) cache.set(applied, result)
+}
 
 interface InlineMarkSpan {
   source: Mark;
@@ -37,7 +74,7 @@ function inlineMarks(
         )
           to++;
         const span = { source: mark, mark, from: index, to };
-        span.mark = normalizeAutolink(fragment, span);
+        span.mark = normalizeDraftLink(fragment, span)
         spans.set(mark.type.name, span);
         return span;
       })
@@ -47,31 +84,139 @@ function inlineMarks(
   );
 }
 
-// Bare URLs stay lossless until neighboring text needs an explicit link boundary.
-function normalizeAutolink(
+// Keep the original syntax while the label and bare URL boundaries are intact.
+function normalizeDraftLink(
   fragment: Fragment,
   { mark, from, to }: InlineMarkSpan,
 ): Mark {
-  if (mark.type.name !== "link" || !mark.attrs.autolink) return mark;
+  if (mark.type.name !== 'link' || !(mark.attrs.autolink || mark.attrs.spelling)) return mark
   let label = "";
   for (let i = from; i < to; i++) label += fragment.child(i).textContent;
-  const before = from > 0 ? fragment.child(from - 1).textContent : "";
-  const after = to < fragment.childCount ? fragment.child(to).textContent : "";
-  return /\S$/.test(before) || /^\S/.test(after) || label !== mark.attrs.href
-    ? mark.type.create({ ...mark.attrs, autolink: false })
+  return label !== (mark.attrs.spelling?.text ?? mark.attrs.href) ||
+    (mark.attrs.autolink && needsLinkBoundary(fragment, from, to, mark.attrs.boundary))
+    ? mark.type.create({ ...mark.attrs, autolink: false, spelling: null })
     : mark;
 }
 
+// Existing punctuation belongs to the surrounding prose. New adjacent text or
+// an atomic reference needs an explicit Markdown boundary before serialization.
+function needsLinkBoundary(fragment: Fragment, from: number, to: number, original?: ComposerLinkBoundary | null) {
+  const touches = (index: number, step: -1 | 1, previous?: string) => {
+    // Markdown can split a punctuation run across several adjacent inline nodes.
+    let insertedAtom = false
+    const next = () => {
+      const node = fragment.maybeChild(index)
+      index += step
+      if (!node || node.type.name === 'hard_break') return ''
+      // Compare against Markdown delimiters instead of the visible label.
+      const link = node.marks.find(mark => mark.type.name === 'link' && !mark.attrs.autolink)
+      if (link) {
+        const { href, spelling } = link.attrs
+        return spelling ? spelling.open + spelling.text + spelling.close
+          : serializeComposerLink({ url: href, label: node.textContent })
+      }
+      const text = node.text ?? node.attrs.reference ?? node.attrs.source
+      if (typeof text === 'string') return text
+      insertedAtom = true
+      return ''
+    }
+    const text = next()
+    const edge = linkEdge(text, step === 1 ? 0 : text.length - 1, step, next)
+    return insertedAtom || (edge !== '' && edge !== previous)
+  }
+  return touches(from - 1, -1, original?.before) || touches(to, 1, original?.after)
+}
+
 export function serializeMarkdownDocument(doc: PMNode): SerializedDocument {
-  const cached = cache.get(doc);
+  const cached = cache.get(doc)
   if (cached) return cached;
-  const writer = new MarkdownWriter();
+  const positions = new Map<number, number>()
+  const writer = new MarkdownWriter(positions)
   writer.blocks(doc.content, 0);
-  writer.positions.set(0, 0);
-  writer.positions.set(doc.content.size, writer.text.length);
-  const result = { text: writer.text, positions: writer.positions };
-  cache.set(doc, result);
-  return result;
+  return cacheDocument(doc, writer.text, positions, writer.links)
+}
+
+function cacheDocument(doc: PMNode, text: string, positions: Map<number, number>, links: WrittenLinks): SerializedDocument {
+  positions.set(0, 0)
+  positions.set(doc.content.size, text.length)
+  const result = { text, positions, links }
+  cache.set(doc, result)
+  return result
+}
+
+function isDraftLine(node?: PMNode | null) {
+  return (node?.type.name === 'paragraph' && !node.attrs.markdown) || Boolean(node?.attrs.draftFence)
+}
+
+function usesSingleLineBreak(previous?: PMNode | null, next?: PMNode | null) {
+  return isDraftLine(previous) && isDraftLine(next)
+}
+
+// Most text maps to a single run of consecutive offsets. Defer expanding each
+// run until the section is accepted so discarded formatting never fills the index.
+class DraftOffsets {
+  private readonly runs: { from: number; to: number; delta: number }[] = []
+
+  set(position: number, offset: number) {
+    const delta = offset - position
+    const last = this.runs[this.runs.length - 1]
+    if (last && last.delta === delta && last.to + 1 === position) last.to = position
+    else this.runs.push({ from: position, to: position, delta })
+  }
+
+  commit(positions: Map<number, number>) {
+    for (const { from, to, delta } of this.runs) {
+      for (let position = from; position <= to; position++) positions.set(position, position + delta)
+    }
+  }
+}
+
+export function createDraftWriter(schema: Schema) {
+  const blocks: PMNode[] = []
+  const positions = new Map<number, number>()
+  const links: WrittenLinks = { unmarked: [] }
+  let size = 0
+  let text = ''
+
+  function write(content: Fragment) {
+    const pad = usesSingleLineBreak(blocks.at(-1), content.firstChild)
+    const prefix = blocks.length === 0 ? '' : pad ? '\n' : '\n\n'
+    const fragment = pad ? content.addToStart(schema.node('paragraph')) : content
+    const offsets = new DraftOffsets()
+    const writer = new MarkdownWriter(offsets, text.length + prefix.length)
+    writer.blocks(fragment, size)
+    return { fragment, text: prefix + writer.text, offsets, links: writer.links }
+  }
+
+  return {
+    append(source: string, content: Fragment, literal: () => Fragment) {
+      let section = write(content)
+      if (section.text !== (blocks.length ? '\n\n' + source : source)) {
+        section = write(literal())
+      }
+      section.offsets.commit(positions)
+      section.links.marked?.forEach(ranges => {
+        for (const link of ranges) recordLink(links, link)
+      })
+      for (const position of section.links.unmarked) links.unmarked.push(position)
+      if (section.links.chips) {
+        const chips = links.chips ??= new Map()
+        for (const [offset, range] of section.links.chips) chips.set(offset, range)
+      }
+      section.fragment.forEach(node => blocks.push(node))
+      size += section.fragment.size
+      text += section.text
+    },
+    finish() {
+      if (blocks.at(-1)?.type.name !== 'paragraph') {
+        blocks.push(schema.node('paragraph', { trailing: true }))
+        positions.set(size + 1, text.length)
+      }
+      const doc = schema.node('doc', null, blocks)
+      cacheDocument(doc, text, positions, links)
+      return doc
+    },
+  }
 }
 
 export function serializeMarkdownFragment(fragment: Fragment): string {
@@ -99,10 +244,17 @@ export function isPositionInTableCell(doc: PMNode, position: number): boolean {
 
 export function serializeComposerLinkNode(
   node: PMNode,
-  options?: { inCell?: boolean },
+  options?: { inCell?: boolean; parent?: Fragment; index?: number },
 ): string {
   const label = String(node.attrs.label ?? "");
   const url = String(node.attrs.url ?? "");
+  const source = node.attrs.source
+  if (typeof source === 'string') {
+    const { parent, index = 0 } = options ?? {}
+    if (source !== url || !parent || !needsLinkBoundary(parent, index, index + 1, node.attrs.boundary)) {
+      return source
+    }
+  }
   return serializeComposerLink({ label, url }, options);
 }
 
@@ -143,16 +295,39 @@ function firstAtOrAfter(entries: readonly { offset: number }[], offset: number) 
   return low;
 }
 
+function offsetLookup(doc: PMNode) {
+  const serialized = serializeMarkdownDocument(doc);
+  return (serialized.offsetLookup ??= buildOffsetLookup(doc, serialized.positions))
+}
+
+export function markedComposerLinkAt(doc: PMNode, instance: string, getPosition: () => number) {
+  const { positions, links } = serializeMarkdownDocument(doc)
+  const ranges = links.marked?.get(instance)
+  if (!ranges) return
+  // Splitting a marked run can leave the same instance on both sides.
+  let link = ranges[0]
+  if (ranges.length > 1) {
+    const offset = positions.get(getPosition())
+    if (offset === undefined) return
+    link = ranges[firstAtOrAfter(ranges, offset + 1) - 1]
+    if (!link || offset >= link.end) return
+  }
+  return { ...link, start: link.offset }
+}
+
+// Atomic spans are disjoint and sorted, so the last candidate suffices.
+export function overlapsComposerAtom(doc: PMNode, start: number, end: number): boolean {
+  const { atoms } = offsetLookup(doc)
+  const last = atoms[firstAtOrAfter(atoms, end) - 1]
+  return last !== undefined && last.end > start
+}
+
 export function positionFromSerializedOffset(
   doc: PMNode,
   offset: number,
   exactBias: -1 | 1 = 1,
 ): number {
-  const serialized = serializeMarkdownDocument(doc);
-  const { atoms, textblocks } = (serialized.offsetLookup ??= buildOffsetLookup(
-    doc,
-    serialized.positions,
-  ));
+  const { atoms, textblocks } = offsetLookup(doc)
   // Offsets inside an atomic reference belong to its end, never its label.
   const atom = atoms[firstAtOrAfter(atoms, offset) - 1];
   if (atom && offset < atom.end) return atom.position;
@@ -168,9 +343,21 @@ export function positionFromSerializedOffset(
 
 class MarkdownWriter {
   text = "";
-  positions = new Map<number, number>();
+  readonly links: WrittenLinks = { unmarked: [] }
+  private activeLink?: WrittenLink
+  private readonly positions?: Map<number, number> | DraftOffsets
+  private readonly sourceOffset: number
+  constructor(positions?: Map<number, number> | DraftOffsets, sourceOffset = 0) {
+    this.positions = positions
+    this.sourceOffset = sourceOffset
+  }
   prefix = "";
   private lastWasNewline = false;
+
+  private beginLine() {
+    this.text += this.prefix
+    this.lastWasNewline = false
+  }
 
   emit(value: string) {
     if (!value) return;
@@ -180,15 +367,14 @@ class MarkdownWriter {
       return;
     }
     for (const character of value) {
-      if (this.lastWasNewline && character !== "\n")
-        this.text += this.prefix;
+      if (this.lastWasNewline && character !== "\n") this.beginLine()
       this.text += character;
       this.lastWasNewline = character === "\n";
     }
   }
 
   at(position: number) {
-    this.positions.set(position, this.text.length);
+    this.positions?.set(position, this.sourceOffset + this.text.length)
   }
 
   blocks(fragment: Fragment, start: number, inCell = false) {
@@ -202,10 +388,7 @@ class MarkdownWriter {
         this.emit(
           inCell
             ? "<br>"
-            : previous.type.name === "paragraph" &&
-                node.type.name === "paragraph" &&
-                !previous.attrs.markdown &&
-                !node.attrs.markdown
+            : usesSingleLineBreak(previous, node)
               ? "\n"
               : "\n\n",
         );
@@ -230,6 +413,10 @@ class MarkdownWriter {
         );
         break;
       case "code_block": {
+        if (node.attrs.draftFence) {
+          this.draftCode(node, position + 1)
+          break
+        }
         if (!node.attrs.fenced) {
           this.literal(node.textContent, position + 1)
           break
@@ -327,10 +514,13 @@ class MarkdownWriter {
         shared++;
       for (let index = active.length - 1; index >= shared; index--)
         this.mark(active[index], false, node);
+      // A continuation prefix belongs to the container, outside any inline
+      // link or chip that starts this line. Record the range after the prefix.
+      if (this.lastWasNewline && node.type.name !== 'hard_break') this.beginLine()
       for (let index = shared; index < marks.length; index++)
-        this.mark(marks[index], true, node);
+        this.mark(marks[index], true, node, inCell);
       active = marks;
-      this.inlineNode(node.mark(marks), start + offset, inCell, escape);
+      this.inlineNode(node.mark(marks), start + offset, inCell, escape, fragment, index);
     });
     for (let index = active.length - 1; index >= 0; index--)
       this.mark(active[index], false);
@@ -340,7 +530,7 @@ class MarkdownWriter {
   private codeFence = "`";
   private codePadding = "";
 
-  mark(mark: Mark, open: boolean, node?: PMNode) {
+  mark(mark: Mark, open: boolean, node?: PMNode, inCell = false) {
     switch (mark.type.name) {
       case "strong":
         this.emit("**");
@@ -372,23 +562,48 @@ class MarkdownWriter {
         );
         break;
       case "link":
-        if (mark.attrs.autolink) break;
-        this.emit(
+        if (open && this.positions) {
+          this.activeLink = {
+            instance: mark.attrs.instance, offset: this.sourceOffset + this.text.length,
+            end: 0, url: mark.attrs.href, label: '', inCell,
+          }
+        }
+        if (mark.attrs.spelling) this.emit(open ? mark.attrs.spelling.open : mark.attrs.spelling.close)
+        else if (!mark.attrs.autolink) this.emit(
           open
             ? "["
             : `](${mark.attrs.href}${mark.attrs.title ? ` "${String(mark.attrs.title).replaceAll('"', '\\"')}"` : ""})`,
         );
+        if (!open && this.activeLink) {
+          if (mark.attrs.spelling) this.activeLink.label = mark.attrs.spelling.label
+          this.activeLink.end = this.sourceOffset + this.text.length
+          recordLink(this.links, this.activeLink)
+          this.activeLink = undefined
+        }
         break;
     }
   }
 
-  inlineNode(node: PMNode, position: number, inCell: boolean, escape: boolean) {
+  inlineNode(
+    node: PMNode,
+    position: number,
+    inCell: boolean,
+    escape: boolean,
+    parent?: Fragment,
+    index?: number
+  ) {
     this.at(position);
+    if (this.activeLink) this.activeLink.label += node.type.name === 'hard_break' ? '\n' : node.textContent
     if (node.isText) {
       const literal = node.marks.some(
-        (mark) => mark.type.name === "code" || mark.attrs.autolink,
+        (mark) => mark.type.name === "code" || mark.attrs.autolink || mark.attrs.spelling,
       );
       const value = node.text || "";
+      // Remember typed URLs during the existing pass. Parsed links and code
+      // already have their own rendering and never need a second Markdown pass.
+      if (this.positions && !literal && !this.activeLink && /https?:\/\//i.test(value)) {
+        for (const match of value.matchAll(/https?:\/\//gi)) this.links.unmarked.push(position + match.index)
+      }
       for (let index = 0; index < value.length; index++) {
         const character = value[index];
         if (
@@ -404,10 +619,60 @@ class MarkdownWriter {
     } else if (node.type.name === "composer_mention") {
       this.emit(String(node.attrs.reference));
     } else if (node.type.name === "composer_link") {
-      this.emit(serializeComposerLinkNode(node, { inCell }));
+      const start = this.sourceOffset + this.text.length
+      this.emit(serializeComposerLinkNode(node, { inCell, parent, index }));
+      // The next caret can include closing marks. Keep the exact chip range
+      // before writing those marks, so opening it never scans adjacent text.
+      if (this.positions) {
+        const chips = this.links.chips ??= new Map()
+        chips.set(start, { start, end: this.sourceOffset + this.text.length, inCell })
+      }
     } else if (node.type.name === "hard_break")
       this.emit(inCell ? "<br>" : "\n");
     this.at(position + node.nodeSize);
+  }
+
+  private draftCode(node: PMNode, start: number) {
+    const fence = node.attrs.draftFence as {
+      open: string
+      close: string
+      prefixes?: string[]
+      originalBody?: string
+    }
+    let { open, close } = fence
+    const body = node.textContent
+    const edited = body !== fence.originalBody
+    // A newly pasted line may otherwise close the original fence early.
+    const marker = open.trimStart().match(/^(?:`+|~+)/)?.[0]
+    if (edited && marker && body.includes(marker)) {
+      let width = marker.length
+      for (const [, run] of body.matchAll(/^ {0,3}(`+|~+)[ \t]*$/gm)) {
+        if (run.startsWith(marker)) width = Math.max(width, run.length + 1)
+      }
+      if (width > marker.length) {
+        const extra = marker[0].repeat(width - marker.length)
+        open = open.replace(marker, extra + marker)
+        close = close.replace(marker, extra + marker)
+      }
+    }
+    this.emit(open)
+    if (fence.prefixes && body) {
+      const indent = open.slice(0, open.length - open.trimStart().length)
+      let index = 0
+      let position = start
+      for (const line of body.split('\n')) {
+        if (index) this.emit('\n')
+        // Supply the full fence indent before any indentation typed into the code.
+        const prefix = fence.prefixes[index++] ?? indent
+        this.emit(edited && /^[ \t]/.test(line) ? indent : prefix)
+        this.literal(line, position)
+        position += line.length + 1
+      }
+    } else {
+      this.literal(body, start)
+    }
+    if (body && close && !close.startsWith('\n')) this.emit('\n')
+    this.emit(close)
   }
 
   literal(value: string, start: number) {

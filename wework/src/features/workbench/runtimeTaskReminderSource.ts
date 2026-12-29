@@ -63,7 +63,7 @@ const reminderItemIndexes = new WeakMap<
   Map<string, RuntimeTaskReminderItem>
 >()
 
-function reminderItemsByKey(items: RuntimeTaskReminderItem[]) {
+export function reminderItemsByKey(items: RuntimeTaskReminderItem[]) {
   let index = reminderItemIndexes.get(items)
   if (!index) {
     index = new Map(items.map(item => [item.key, item]))

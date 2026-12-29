@@ -176,7 +176,15 @@ export function createCloudConfigModelService({ readUsage } = {}) {
       appEnvironment.WEWORK_E2E_SEED_LOCAL_MODELS = 'false'
       delete appEnvironment.OPENAI_API_KEY
       const configPath = join(home, 'config.toml')
-      const config = (await readFile(configPath, 'utf8')).replace(/^chatgpt_base_url = .*\n/m, '')
+      let config = (await readFile(configPath, 'utf8')).replace(/^chatgpt_base_url = .*\n/m, '')
+      if (target === 'cloud') {
+        // Cloud executor bootstraps with the default E2E custom provider; switch its
+        // Codex config to the official OpenAI subscription provider to match auth.json.
+        config = config
+          .replace(/^model_provider = .*\n/m, 'model_provider = "openai"\n')
+          .replace(/^model = .*\n/m, 'model = "gpt-6.1-sol"\n')
+          .replace(/\n?\[model_providers\.wework-e2e\][\s\S]*$/m, '')
+      }
       await writeFile(
         configPath,
         `openai_base_url = "${control.url}/backend-api/codex"\nchatgpt_base_url = "http://127.0.0.1:${server.address().port}/backend-api/"\n${config}`

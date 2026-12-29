@@ -5,6 +5,7 @@ import type {
   LocalDeviceSkill,
   ModelOptions,
   RuntimeContextUsage,
+  RuntimeTaskAddress,
   UnifiedModel,
 } from '@/types/api'
 import type { CodeCommentContext, WorkspaceFileApi, WorkspaceTarget } from '@/types/workspace-files'
@@ -31,6 +32,7 @@ import type {
 } from './composerMentionCandidates'
 import {
   type ComposerExternalMentionCandidate,
+  type ComposerExternalMentionSource,
   type ComposerFollowUpBehavior,
 } from './composerTextareaTypes'
 import type {
@@ -75,6 +77,7 @@ interface ProjectChatComposerProps {
   models: UnifiedModel[]
   selectedModel: UnifiedModel | null
   activeModel?: UnifiedModel | null
+  hasConversationContext?: boolean
   selectedModelOptions: ModelOptions
   permissionControls?: ComposerPermissionControls | null
   parallelSelection?: ParallelModelSelection
@@ -87,6 +90,7 @@ interface ProjectChatComposerProps {
   attachmentErrors: Map<string, string>
   onDismissAttachmentError?: (filename: string) => void
   contextUsage?: RuntimeContextUsage
+  runtimeTokenMetricsAddress?: RuntimeTaskAddress | null
   onSelectModel: (model: UnifiedModel | null) => boolean | void
   onSelectModelAndOptions?: (model: UnifiedModel, options: ModelOptions) => void
   onSelectModelOption: (optionId: string, value: string) => void
@@ -97,7 +101,7 @@ interface ProjectChatComposerProps {
   workspaceFileApi?: WorkspaceFileApi
   cloudMentionCandidates?: ComposerCloudMentionCandidate[]
   getConversationMentionCandidates?: () => ComposerConversationMentionCandidate[]
-  externalMentionCandidates?: ComposerExternalMentionCandidate[]
+  externalMentionCandidates?: ComposerExternalMentionSource
   mentionScope?: 'all' | 'external'
   cloudProjectCandidates?: ComposerCloudMentionCandidate[]
   cloudSpaceEnabled?: boolean
@@ -142,6 +146,8 @@ interface ProjectChatComposerProps {
   projectWorkBarTrailingContext?: ReactNode
   projectWorkBarEndContext?: ReactNode
   modelSelectorOverride?: ReactNode
+  modelSelectorEmptyState?: ReactNode
+  modelSelectorCatalogNotice?: ReactNode
   sendKey?: 'enter' | 'cmd_enter'
   followUpBehavior?: ComposerFollowUpBehavior
 }
@@ -174,6 +180,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       models,
       selectedModel,
       activeModel,
+      hasConversationContext,
       selectedModelOptions,
       permissionControls,
       parallelSelection,
@@ -186,6 +193,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       attachmentErrors,
       onDismissAttachmentError,
       contextUsage,
+      runtimeTokenMetricsAddress,
       onSelectModel,
       onSelectModelAndOptions,
       onSelectModelOption,
@@ -240,6 +248,8 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       projectWorkBarTrailingContext,
       projectWorkBarEndContext,
       modelSelectorOverride,
+      modelSelectorEmptyState,
+      modelSelectorCatalogNotice,
       sendKey = 'enter',
       followUpBehavior = 'queue',
     },
@@ -469,11 +479,12 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               pluginPickerIconOnly={pluginPickerIconOnly}
               showExecutionTools={showExecutionTools}
               permissionControls={permissionControls}
-              showPermissionSummary={!projectWork?.currentRuntimeTask}
+              showPermissionSummary={!hasConversationContext && !projectWork?.currentRuntimeTask}
               showModelSelector={showModelSelector}
               models={models}
               selectedModel={selectedModel}
               activeModel={activeModel}
+              hasConversationContext={hasConversationContext}
               selectedModelOptions={selectedModelOptions}
               parallelSelection={parallelSelection}
               modelSelectorOpenSignal={modelSelector.openSignal}
@@ -484,7 +495,10 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               onSelectModelOption={onSelectModelOption}
               onBlockedModelSelect={onBlockedModelSelect}
               modelSelectorOverride={modelSelectorOverride}
+              modelSelectorEmptyState={modelSelectorEmptyState}
+              modelSelectorCatalogNotice={modelSelectorCatalogNotice}
               contextUsage={contextUsage}
+              runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
               onFileSelect={onFileSelect}
               planModeActive={!hideDraftEditor && planModeActive}
               onSetPlanMode={hideDraftEditor ? undefined : onSetPlanMode}

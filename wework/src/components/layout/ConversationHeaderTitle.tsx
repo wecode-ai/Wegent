@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils'
 import type { RuntimeProjectWork, RuntimeTaskAddress } from '@/types/api'
 import { ConversationProjectEditor } from './ConversationProjectEditor'
 import { getRuntimeSidebarTaskItems, shortenSidebarHomePath } from './runtimeTaskSidebarHelpers'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export function ConversationHeaderTitle({
   title,
@@ -106,7 +107,8 @@ export function ConversationHeaderTitle({
   }
 
   return (
-    <div className="electron-titlebar-interactive-region pointer-events-auto flex min-w-0 max-w-full items-center gap-1">
+    <div className="workbench-icon-label electron-titlebar-interactive-region pointer-events-auto max-w-full">
+      {/* Align the 16px glyph while keeping the full 28px project target. */}
       {(project || workspacePath) && (
         <Popover open={projectOpen} onOpenChange={setProjectOpen}>
           <PopoverTrigger
@@ -115,7 +117,7 @@ export function ConversationHeaderTitle({
                 type="button"
                 data-testid="conversation-project-button"
                 aria-label={t('workbench.conversation_project_details')}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-muted data-[open]:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary"
+                className="electron-titlebar-interactive-region -mx-1.5 flex size-7 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-muted hover:text-text-primary data-[open]:bg-muted data-[open]:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary"
               />
             }
           >
@@ -178,9 +180,11 @@ export function ConversationHeaderTitle({
                       className="group/root flex min-h-6 w-full items-center gap-2 rounded-lg px-1 text-left enabled:hover:bg-muted focus-visible:bg-muted focus-visible:outline-none disabled:cursor-default"
                     >
                       <Folder className="h-4 w-4 shrink-0 text-text-muted" />
-                      <span className="min-w-0 flex-1 break-all" title={path}>
-                        {shortenSidebarHomePath(path)}
-                      </span>
+                      <Tooltip label={path ?? ''} onlyWhenTruncated="not-full">
+                        <span className="min-w-0 flex-1 break-all">
+                          {shortenSidebarHomePath(path)}
+                        </span>
+                      </Tooltip>
                       {canOpenRoot(path) && (
                         <ArrowUpRight
                           aria-hidden="true"
@@ -226,7 +230,7 @@ export function ConversationHeaderTitle({
           if (event.detail > 0) event.currentTarget.blur()
           setRenaming(true)
         }}
-        className="h-7 min-w-0 truncate rounded-md px-1 text-left hover:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary"
+        className="electron-titlebar-interactive-region -ml-0.5 h-7 min-w-0 truncate rounded-md pl-0.5 pr-1 text-left hover:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary"
       >
         {displayTitle}
       </ControlButton>

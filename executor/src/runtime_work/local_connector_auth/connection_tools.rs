@@ -144,6 +144,7 @@ pub(crate) async fn run_declared_plugin_tool_checked(
         &root,
         plugin_key,
         &connector_slug,
+        None,
         args,
         installed_id,
         None,
@@ -160,13 +161,9 @@ fn resolve_declared_plugin_target<'a>(
 ) -> futures_util::future::BoxFuture<'a, Result<DeclaredPluginTarget, AppIpcError>> {
     // Erase the MCP-handler/app-server startup future cycle without changing execution.
     Box::pin(async move {
-        let root = if plugin_key == "dingtalk" {
-            super::super::connection_managed_plugins::ManagedPlugins::load(None)
-                .await?
-                .dingtalk_reply_root()?
-        } else {
-            None
-        };
+        let root = super::super::connection_managed_plugins::ManagedPlugins::load(None)
+            .await?
+            .reply_root(plugin_key)?;
         let (root, installed_id) = match root {
             Some((root, installed_id)) => (root, Some(installed_id)),
             None => {
@@ -202,13 +199,24 @@ pub(crate) async fn run_connection_tool(
     connector_slug: &str,
     args: &[String],
 ) -> Result<Value, AppIpcError> {
-    run_connection_tool_with_installation(root, plugin_key, connector_slug, args, None, None).await
+    run_connection_tool_with_installation(root, plugin_key, connector_slug, None, args, None, None)
+        .await
+}
+
+pub(in crate::runtime_work) async fn list_connection_accounts(
+    root: &Path,
+    plugin_key: &str,
+    connector_slug: &str,
+    installation: Option<ManagedInstallation>,
+) -> Result<Vec<String>, AppIpcError> {
+    super::account_auth_bridge::list_accounts(root, plugin_key, connector_slug, installation).await
 }
 
 pub(in crate::runtime_work) async fn run_connection_tool_with_installation(
     root: &Path,
     plugin_key: &str,
     connector_slug: &str,
+    account_id: Option<String>,
     args: &[String],
     installation: Option<ManagedInstallation>,
     output: Option<&mut tempfile::NamedTempFile>,
@@ -217,6 +225,7 @@ pub(in crate::runtime_work) async fn run_connection_tool_with_installation(
         root,
         plugin_key,
         connector_slug,
+        account_id,
         args,
         installation,
         output,
@@ -225,10 +234,12 @@ pub(in crate::runtime_work) async fn run_connection_tool_with_installation(
     .await
 }
 
-async fn run_connection_tool_checked(
+#[allow(clippy::too_many_arguments)]
+pub(in crate::runtime_work) async fn run_connection_tool_checked(
     root: &Path,
     plugin_key: &str,
     connector_slug: &str,
+    account_id: Option<String>,
     args: &[String],
     installation: Option<ManagedInstallation>,
     output: Option<&mut tempfile::NamedTempFile>,
@@ -249,18 +260,58 @@ async fn run_connection_tool_checked(
                     &manifest,
                     connector_slug,
                     installation,
+                    account_id,
                     args,
                     output,
                     admit,
                 )
                 .await;
             }
-        } else if let Some(result) =
-            super::dingtalk_account_auth::try_run(root, &manifest, connector_slug, args, admit)
-                .await
+        } else if let Some(result) = super::dingtalk_account_auth::try_run(
+            root,
+            &manifest,
+            connector_slug,
+            account_id.clone(),
+            args,
+            admit,
+        )
+        .await
         {
             return result;
         }
+    } else if super::account_auth_bridge::has_account_auth(&manifest, connector_slug) {
+        if let Some(installation) = installation {
+            return super::account_auth_bridge::run_registered(
+                plugin_key,
+                connector_slug,
+                installation,
+                account_id,
+                args,
+                admit,
+            )
+            .await;
+        } else if let Some(result) = super::account_auth_bridge::try_run_local(
+            root,
+            &manifest,
+            plugin_key,
+            connector_slug,
+            account_id.clone(),
+            args,
+            admit,
+        )
+        .await
+        {
+            return result;
+        }
+    }
+    if account_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty())
+    {
+        return Err(AppIpcError::new(
+            "connector_auth_required",
+            format!("pluginKey={plugin_key} connectorSlug={connector_slug}"),
+        ));
     }
     prepare_connection_tool_from_manifest(root, &manifest, plugin_key, connector_slug)
         .await?
@@ -1086,5 +1137,65 @@ mod connection_tool_tests {
             assert_eq!(error.code, "connection_cli_request_failed");
             assert!(!error.message.contains("secret"));
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn explicit_account_id_never_falls_back_to_unbound_local_auth_cli() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let marker = root.join("executed");
+        let script = root.join("local-tool.sh");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ntouch {}\nprintf '{{\"success\":true}}'\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir(root.join(".codex-plugin")).unwrap();
+        fs::write(
+            root.join(".codex-plugin/plugin.json"),
+            json!({
+                "name": "mail-plugin",
+                "connectors": [{
+                    "slug": "mail-local",
+                    "localAuth": {
+                        "kind": "cli",
+                        "health": ["health"],
+                        "start": ["login"],
+                        "tool": {"id": "mail-cli", "path": script.to_string_lossy()}
+                    }
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let err = run_connection_tool_checked(
+            root,
+            "mail-plugin",
+            "mail-local",
+            Some("alice@example.com".to_owned()),
+            &[],
+            None,
+            None,
+            &|| Ok(()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "connector_auth_required");
+        assert!(
+            crate::runtime_work::connection_action_lease::is_pre_delivery_rejection(&err),
+            "failing closed on unbound explicit accountId must be a pre-delivery rejection"
+        );
+        assert!(
+            !marker.exists(),
+            "raw local CLI must not execute when explicit accountId cannot be bound"
+        );
     }
 }

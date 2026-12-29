@@ -1,3 +1,5 @@
+import type { ProjectEditingSave } from '@/lib/project-editing-save'
+import type { RuntimeProjectUpdate } from '@/lib/runtime-project-update'
 import type { HarnessAppLaunchRequest } from '@/features/harness-apps/harnessAppLaunchActor'
 import type { EnvironmentDiffMode, EnvironmentInfoLoadOptions } from '@/api/environment'
 import type { PersonalHomeTaskDraftStore } from '../todo/personalHomeTaskDrafts'
@@ -41,14 +43,13 @@ import type {
   RuntimeSendResponse,
   RuntimeSupervisorCreateInput,
   RuntimeTaskAddress,
+  RuntimeProjectWork,
   RuntimeTaskSummary,
   RuntimeTranscriptSearchResponse,
   RuntimeTaskQueueReorderRequest,
   RuntimeTaskCreateRequest,
   RuntimeTaskForkTarget,
   RuntimeProjectAppearanceRequest,
-  RuntimeProjectAiSettings,
-  RuntimeProjectSpaceRef,
   RuntimeProjectPinRequest,
   RuntimeProjectReorderRequest,
   RuntimeProjectTaskReorderRequest,
@@ -90,11 +91,18 @@ export type ArchiveRuntimeTaskOptions = {
   force?: boolean
 }
 
+export type ConfirmedProjectArchive = {
+  verifyOwner(): void
+  work: RuntimeProjectWork
+  cloudTasks: ReadonlySet<string>
+}
+
 export type ArchiveRuntimeTaskResult = {
   status: 'archived' | 'dirty_worktree' | 'failed'
 }
 
 export type RefreshWorkLists = (options?: {
+  onRuntimeWorkRefreshed?: () => void
   syncCloud?: boolean
   refreshDevices?: boolean
   unarchivedTasks?: RuntimeTaskAddress[]
@@ -112,6 +120,13 @@ export interface RuntimeTaskLaunchBatch {
   pluginUsageRecorded?: boolean
   reconcile?: (address: RuntimeTaskAddress) => void
 }
+
+type RollbackTaskPreparation = () => void | Promise<void>
+
+export type RuntimeTaskPreparation =
+  | void
+  | RollbackTaskPreparation
+  | { executionDeviceId?: string; rollback: RollbackTaskPreparation }
 
 export interface SendCurrentInputOptions {
   initialMessageSequence?: RuntimeTaskCreateRequest['initialMessageSequence']
@@ -141,7 +156,7 @@ export interface SendCurrentInputOptions {
   onRuntimeTaskOptimisticRemoved?: (address: RuntimeTaskAddress) => void
   prepareRuntimeTask?: (
     address: RuntimeTaskAddress
-  ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>
+  ) => RuntimeTaskPreparation | Promise<RuntimeTaskPreparation>
   additionalContext?: RuntimeAdditionalContext
   cloudProjectId?: string
   origin?: RuntimeTaskCreateRequest['origin']
@@ -229,6 +244,7 @@ export interface RuntimePaneGuidanceResult {
 }
 
 export interface RuntimeTaskModelSelectionControls {
+  billingModelUnavailable?: boolean
   fixedModelName?: string
   /** Whether the conversation's persisted selection has been loaded, even when it has none. */
   selectionResolved: boolean
@@ -261,6 +277,11 @@ export interface WorkbenchContextValue {
     personalHomeTaskDraftStore: PersonalHomeTaskDraftStore
     setGoalDraftActiveForScope: (scopeKey: string, active: boolean) => void
     models: UnifiedModel[]
+    activeModelDeviceId?: string | null
+    modelProviderInstances?: import('@/types/api').UnifiedModelListResponse['providerInstances']
+    modelDeviceCatalogLoading?: boolean
+    modelDeviceCatalogError?: import('@/types/api').DeviceModelCatalogError | null
+    refreshModels?: () => void
     skills: UnifiedSkill[]
     selectedModel: UnifiedModel | null
     activeModel?: UnifiedModel | null
@@ -388,7 +409,7 @@ export interface WorkbenchContextValue {
     skillNames: string[],
     options?: { allowLocalSkills?: boolean; initialText?: string }
   ) => Promise<boolean>
-  startStandaloneChat: () => void
+  startStandaloneChat: (deviceId?: string) => void
   startNewProjectChat: (projectId: number) => void
   openRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
   cancelRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
@@ -398,7 +419,8 @@ export interface WorkbenchContextValue {
   loadRuntimeTranscriptForPane: RuntimeTranscriptLoader
   searchRuntimeTranscriptForPane: (
     address: RuntimeTaskAddress,
-    query: string
+    query: string,
+    options?: { outcomeOnly?: boolean }
   ) => Promise<RuntimeTranscriptSearchResponse>
   subscribeRuntimeTaskStream: (
     address: RuntimeTaskAddress,
@@ -411,7 +433,7 @@ export interface WorkbenchContextValue {
   ) => Promise<ArchiveRuntimeTaskResult>
   archiveProjectConversations: (
     runtimeProjectKey: string,
-    options?: ArchiveRuntimeTaskOptions
+    options?: ArchiveRuntimeTaskOptions & { confirmedProject?: ConfirmedProjectArchive }
   ) => Promise<ArchiveRuntimeConversationsResult>
   archiveProjectsConversations: (
     runtimeProjectKeys: string[],
@@ -465,14 +487,10 @@ export interface WorkbenchContextValue {
   listGitRepositories: () => Promise<GitRepoInfo[]>
   listGitBranches: (repo: GitRepoInfo) => Promise<GitBranch[]>
   updateProjectName: (projectId: number, name: string) => Promise<void>
-  updateLocalRuntimeProject: (data: {
-    deviceId: string
-    projectKey: string
-    name: string
-    roots: string[]
-    defaultProjectSpace?: RuntimeProjectSpaceRef | null
-    aiSettings?: RuntimeProjectAiSettings | null
-  }) => Promise<void>
+  updateLocalRuntimeProject: (
+    data: ProjectEditingSave,
+    onConfirmed?: (project: RuntimeProjectUpdate) => void
+  ) => Promise<void>
   removeProject: (projectId: number) => Promise<void>
   reorderRuntimeProjects: (data: RuntimeProjectReorderRequest) => Promise<void>
   setRuntimeProjectPinned: (data: RuntimeProjectPinRequest) => Promise<void>
@@ -610,5 +628,6 @@ export interface WorkbenchProviderProps {
   publishDebugSnapshots?: boolean
   syncCoreDshModels?: boolean
   syncRemoteProjects?: boolean
+  temporaryProjectSession?: boolean
   syncRuntimeTaskLifecycle?: boolean
 }

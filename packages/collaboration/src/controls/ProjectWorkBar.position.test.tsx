@@ -77,7 +77,7 @@ describe('project chooser positioning', () => {
   }
 
   function positionComposerAnchor(top: number) {
-    const anchor = element('project-work-bar').firstElementChild
+    const anchor = element('project-work-bar-track').firstElementChild
     if (!anchor) throw new Error('Missing project selector anchor')
     anchorRects.set(anchor, new DOMRect(120, top, 160, 32))
     return { mockReturnValue: (rect: DOMRect) => anchorRects.set(anchor, rect) }
@@ -184,5 +184,42 @@ describe('project chooser positioning', () => {
     expect(document.querySelector('[data-testid="project-work-menu"]')).toBeNull()
     render({ projectMenuOpenSignal: 2, externalMenuOpenSignal: 1 })
     expect(element('project-work-menu')).not.toBeNull()
+  })
+
+  test('tracks horizontal scroll overflow and edge fade distances on the inner track without masking the tray shell', () => {
+    render()
+    const bar = element('project-work-bar')
+    const track = element('project-work-bar-track')
+    let clientWidth = 400
+    let scrollWidth = 520
+    let scrollLeft = 0
+    Object.defineProperty(track, 'clientWidth', { configurable: true, get: () => clientWidth })
+    Object.defineProperty(track, 'scrollWidth', { configurable: true, get: () => scrollWidth })
+    Object.defineProperty(track, 'scrollLeft', { configurable: true, get: () => scrollLeft })
+
+    act(() => track.dispatchEvent(new Event('scroll')))
+    expect(bar.hasAttribute('data-horizontal-scroll-overflow')).toBe(false)
+    expect(bar.style.getPropertyValue('--horizontal-scroll-fade-start')).toBe('')
+    expect(bar.style.getPropertyValue('--horizontal-scroll-fade-end')).toBe('')
+    expect(track.hasAttribute('data-horizontal-scroll-overflow')).toBe(true)
+    expect(track.style.getPropertyValue('--horizontal-scroll-fade-start')).toBe('0px')
+    expect(track.style.getPropertyValue('--horizontal-scroll-fade-end')).toBe('16px')
+
+    scrollLeft = 40
+    act(() => track.dispatchEvent(new Event('scroll')))
+    expect(track.style.getPropertyValue('--horizontal-scroll-fade-start')).toBe('16px')
+    expect(track.style.getPropertyValue('--horizontal-scroll-fade-end')).toBe('16px')
+
+    scrollLeft = 120
+    act(() => track.dispatchEvent(new Event('scroll')))
+    expect(track.style.getPropertyValue('--horizontal-scroll-fade-start')).toBe('16px')
+    expect(track.style.getPropertyValue('--horizontal-scroll-fade-end')).toBe('0px')
+
+    scrollWidth = 400
+    scrollLeft = 0
+    act(() => track.dispatchEvent(new Event('scroll')))
+    expect(track.hasAttribute('data-horizontal-scroll-overflow')).toBe(false)
+    expect(track.style.getPropertyValue('--horizontal-scroll-fade-start')).toBe('0px')
+    expect(track.style.getPropertyValue('--horizontal-scroll-fade-end')).toBe('0px')
   })
 })

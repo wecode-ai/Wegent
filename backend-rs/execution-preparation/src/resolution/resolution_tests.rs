@@ -520,8 +520,16 @@ async fn task_ref_team_with_a_user_id_reads_by_owner() {
     assert!(team.is_none());
     let queries = mysql.queries();
     assert_eq!(queries.len(), 1);
-    // The owner-scoped read (`kinds.user_id = ?`), not the viewer chain.
-    assert!(queries[0].sql.contains("WHERE kinds.user_id = ?"));
+    assert_eq!(
+        queries[0].sql,
+        team_by_owner_statement()
+            .replacen('?', "1809", 1)
+            .replacen('?', "'ns-b'", 1)
+            .replacen('?', "'team-beta'", 1)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
 }
 
 #[tokio::test]

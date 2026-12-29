@@ -76,7 +76,7 @@ async function verifyConsecutiveCollaborators(control, request, { workspace, que
   })
 
   const rowPrefix = 'collaboration-workspace-project-'
-  const projectRow = `${group} [data-testid^="${rowPrefix}"][title="${projectName}"][aria-current="page"]`
+  const projectRow = `${group} [data-testid^="${rowPrefix}"][data-tooltip-label="${projectName}"][aria-current="page"]`
   await control.command('waitFor', projectRow, { text: projectName, visible: true })
   const rowId = await control.command('getAttribute', projectRow, { value: 'data-testid' })
   const projectId = rowId.slice(rowPrefix.length)
@@ -115,7 +115,12 @@ async function verifyInviteAfterSoloCreation(control, request, person) {
   await control.command('waitFor', testId('cloud-project-header-title'), { ...visible, text: name })
   const prefix = 'collaboration-workspace-project-'
   const row =
-    CONTENT + ' [data-testid^="' + prefix + '"][title="' + name + '"][aria-current="page"]'
+    CONTENT +
+    ' [data-testid^="' +
+    prefix +
+    '"][data-tooltip-label="' +
+    name +
+    '"][aria-current="page"]'
   await control.command('waitFor', row, visible)
   const id = (await control.command('getAttribute', row, { value: 'data-testid' })).slice(
     prefix.length

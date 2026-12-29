@@ -26,6 +26,7 @@ import {
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import {
   CollaborationPlatformApp,
+  createExternalAgentApi,
   RunnerUiContext,
   RunnerSelectionHost,
   saveBrowserIssueAttachment,
@@ -40,6 +41,10 @@ import {
   BrowserPersonalHomeIssue,
   createPersonalIssueTranslator,
   IndependentIssueDialog,
+  type IndependentIssueDialogProps,
+  type IssueBindingHost,
+  IssueBindingFields,
+  useIssueBindings,
   PersonalIssuesView,
   PersonalIssueTranslation,
 } from '@wegent/collaboration/platform'
@@ -80,13 +85,9 @@ import { webProjectAgentConfigurationHost } from '@/features/collaboration/Proje
 import { useUser } from '@/features/common/UserContext'
 import LoadingState from '@/features/common/LoadingState'
 import { useCollaborationTemplates } from '@/features/resource-library/useCollaborationTemplates'
+import { templateMessages, useRequestedTemplate } from '@wegent/collaboration/templates'
 import {
-  templateIdentity,
-  localizeBuiltinTemplateRecord,
-  templateMessages,
-  type CollaborationTemplate,
-} from '@wegent/collaboration/templates'
-import {
+  canOpenProject,
   collaborationLocationPath,
   collaborationRootViewForPath,
   parseWorkbenchLocation,
@@ -196,41 +197,12 @@ export function CollaborationPage({
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const { getCurrentLanguage, t } = useTranslation('common')
-  const templateLocale = getCurrentLanguage().startsWith('zh') ? 'zh-CN' : 'en'
-  const requestedTemplate = searchParams.get('template')
-  const [templateRequest, setTemplateRequest] = useState<{
-    key: string
-    scope: string
-    document: CollaborationTemplate
-  } | null>(null)
-  const [templateRequestError, setTemplateRequestError] = useState(false)
-  const [templateRequestAttempt, setTemplateRequestAttempt] = useState(0)
-  useEffect(() => {
-    setTemplateRequest(null)
-    setTemplateRequestError(false)
-    if (!requestedTemplate || !templateStore) return
-    let active = true
-    void templateStore
-      .load()
-      .then(() => {
-        const record = templateStore
-          .getSnapshot()
-          .records.find(record => templateIdentity(record) === requestedTemplate)
-        if (!record) throw new Error('template_unavailable')
-        if (active)
-          setTemplateRequest({
-            key: requestedTemplate,
-            scope: templateStore.library.scope,
-            document: localizeBuiltinTemplateRecord(record, templateLocale).document,
-          })
-      })
-      .catch(() => {
-        if (active) setTemplateRequestError(true)
-      })
-    return () => {
-      active = false
-    }
-  }, [requestedTemplate, templateStore, templateLocale, templateRequestAttempt])
+  const locale: CollaborationLocale = getCurrentLanguage().startsWith('zh') ? 'zh-CN' : 'en'
+  const {
+    data: templateRequest,
+    error: templateRequestError,
+    refresh: retryTemplateRequest,
+  } = useRequestedTemplate(templateStore, searchParams.get('template'), locale)
   // accountScope keys the lifecycle of clients that read credentials lazily.
   // Scope changes must replace and dispose the previous clients.
   const api = useMemo(() => {
@@ -247,6 +219,7 @@ export function CollaborationPage({
     return {
       ...createWebSharedWorkspaceApi(apiClient),
       activity: createProjectChatClient(socketOptions),
+      cancelExternalTask: createExternalAgentApi(apiClient).cancelExternalTask,
       runtime: {
         checkDeviceAccess: createBrowserRuntimeDeviceAccess(
           async () => (await deviceApis.getAllDevices()).items
@@ -289,7 +262,6 @@ export function CollaborationPage({
     },
     [api]
   )
-  const locale: CollaborationLocale = getCurrentLanguage().startsWith('zh') ? 'zh-CN' : 'en'
   const issueTranslate = useMemo(() => createPersonalIssueTranslator(locale), [locale])
   const personalOwnerLabel = locale === 'zh-CN' ? '个人' : 'Personal'
   const [workspaceOwnerOptions, setWorkspaceOwnerOptions] = useState([
@@ -380,7 +352,7 @@ export function CollaborationPage({
       .get(legacyProjectId)
       .then(project => {
         if (!active) return
-        if (!project.workspace_id) {
+        if (!canOpenProject(project)) {
           if (legacyIssueId) {
             setDirectIssuePath(directPath)
             return
@@ -486,7 +458,8 @@ export function CollaborationPage({
             select: open,
           }}
           renderIndependentIssue={drawer => (
-            <IndependentIssueDialog
+            <WebIndependentIssueDialog
+              locale={locale}
               key={drawer.issueId}
               {...drawer}
               api={webPersonalIssuesApi}
@@ -556,19 +529,16 @@ export function CollaborationPage({
             })
           : undefined,
       templateStore: templateStore ?? undefined,
-      projectTemplateRequest:
-        templateRequest &&
-        templateStore?.library.scope === templateRequest.scope &&
-        requestedTemplate === templateRequest.key
-          ? {
-              ...templateRequest,
-              onHandled() {
-                const params = new URLSearchParams(searchParams.toString())
-                params.delete('template')
-                router.replace(`${pathname}${params.size ? `?${params}` : ''}`, { scroll: false })
-              },
-            }
-          : undefined,
+      projectTemplateRequest: templateRequest
+        ? {
+            ...templateRequest,
+            onHandled() {
+              const params = new URLSearchParams(searchParams.toString())
+              params.delete('template')
+              router.replace(`${pathname}${params.size ? `?${params}` : ''}`, { scroll: false })
+            },
+          }
+        : undefined,
       ...(user
         ? {
             currentUser: {
@@ -586,6 +556,8 @@ export function CollaborationPage({
         projectNavigation: 'projects',
       },
       templateNavigation: true,
+      canOpenProject,
+      agentInstances: user ? webPersonalIssuesApi.agentInstances : undefined,
       delegateIssue: user
         ? (assignee: InitialIssueAssignee, projectId?: string) =>
             setIssueCreation({ scope: accountScope, assignee, projectId })
@@ -677,7 +649,6 @@ export function CollaborationPage({
       workspaceOwnerOptions,
       templateStore,
       templateRequest,
-      requestedTemplate,
       searchParams,
     ]
   )
@@ -688,8 +659,8 @@ export function CollaborationPage({
     )
   }
 
-  if (requestedTemplate && templateRequestError) {
-    const m = templateMessages[templateLocale]
+  if (templateRequestError !== undefined) {
+    const m = templateMessages[locale]
     return (
       <CollaborationWebShell
         sidebar={<div />}
@@ -699,7 +670,7 @@ export function CollaborationPage({
             <button
               type="button"
               data-testid="template-request-retry"
-              onClick={() => setTemplateRequestAttempt(value => value + 1)}
+              onClick={() => void retryTemplateRequest()}
             >
               {m.retry}
             </button>
@@ -764,7 +735,8 @@ export function CollaborationPage({
               renderShell={shell => <CollaborationWebShell {...shell} />}
             />
             {user && issueCreation?.scope === accountScope ? (
-              <IndependentIssueDialog
+              <WebIndependentIssueDialog
+                locale={locale}
                 api={webPersonalIssuesApi}
                 collaborationApi={api}
                 issueId={null}
@@ -791,5 +763,44 @@ export function CollaborationPage({
         </IssueWorkbenchScope>
       </GitAccountConfigurationProvider>
     </CollaborationTheme>
+  )
+}
+
+const issueBindingHost: IssueBindingHost = {
+  models: webProjectAgentConfigurationHost,
+  devices: async () => (await deviceApis.getAllDevices()).items,
+  offers: team => apiClient.get('/v1/collaboration-agents/' + team + '/routing'),
+}
+
+function WebIndependentIssueDialog(props: IndependentIssueDialogProps) {
+  const { bindings, bind, clear } = useIssueBindings(props.issueId)
+  return (
+    <IndependentIssueDialog
+      {...props}
+      runHost={issueBindingHost}
+      bindings={bindings}
+      clearBindings={clear}
+      onSaved={issue => {
+        clear()
+        props.onSaved(issue)
+      }}
+      renderExecutionSettings={(projectId, busy, resource, _fixed, bindingIssueId) => {
+        if (projectId || resource?.kind !== 'agent' || !resource.team_id) return null
+        const team = resource.team_id
+        return (
+          <IssueBindingFields
+            key={team}
+            team={team}
+            issueId={bindingIssueId ?? null}
+            api={props.api}
+            host={issueBindingHost}
+            locale={props.locale ?? 'en'}
+            busy={busy}
+            value={bindings?.get(team)}
+            onChange={value => bind(team, value)}
+          />
+        )
+      }}
+    />
   )
 }

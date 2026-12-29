@@ -443,7 +443,9 @@ pub(crate) fn collect_stream_summary(
             current_assistant_text.clear();
         }
         if value.get("type").and_then(Value::as_str) == Some("result") {
-            if is_subscription && final_report.is_none() {
+            // A child completion can resume the parent after it submitted a draft.
+            // Only a later valid submission supersedes the previous report.
+            if is_subscription {
                 if let Some(report) = submitted_report(&value, &async_tasks) {
                     final_report = Some(report.to_owned());
                 }

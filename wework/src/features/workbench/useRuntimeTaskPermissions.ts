@@ -1,4 +1,5 @@
 import type { StandInTaskPermissions } from '@/api/personalStandIn'
+import { standInPermissionControls } from '@/lib/standInPermissionControls'
 import type { StandInTaskPermissionSnapshot } from '@/api/standIn'
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
 import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
@@ -69,6 +70,7 @@ export function useRuntimeTaskPermissions(
     setMutation({ ...current, snapshot })
   }
   const permissions = snapshot.taskPermissions
+  const { value, commandApproval, change } = standInPermissionControls(permissions)
   const save = async (next: StandInTaskPermissions) => {
     if (!active || inFlight.current.has(scope) || samePermissions(permissions, next)) return
     inFlight.current.add(scope)
@@ -97,15 +99,11 @@ export function useRuntimeTaskPermissions(
   }
   return {
     permissionControls: {
-      value: permissions.permissionMode,
-      commandApproval: permissions.commandApproval ?? 'ai',
+      value,
+      commandApproval,
+      onChange: (mode, approval) => void save(change(mode, approval)),
+      onCommandApprovalChange: approval => void save(change(value, approval)),
       disabled: !active || current?.pending === true,
-      onChange: (permissionMode, commandApproval = permissions.commandApproval) => {
-        void save({ permissionMode, commandApproval })
-      },
-      onCommandApprovalChange: commandApproval => {
-        void save({ permissionMode: permissions.permissionMode, commandApproval })
-      },
     },
     permissionError: current?.error
       ? {

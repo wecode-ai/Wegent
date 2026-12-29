@@ -1,5 +1,7 @@
 import type { MarkSpec, NodeSpec } from "prosemirror-model";
 import { tableNodes } from "prosemirror-tables";
+import { isHttpUrl } from '@wegent/chat-core/http-url'
+import { composerTextLinkAttributes, nextComposerLinkInstance } from './composerLinks'
 
 export const composerMarkdownNodes: Record<string, NodeSpec> = {
   heading: {
@@ -21,7 +23,7 @@ export const composerMarkdownNodes: Record<string, NodeSpec> = {
     parseDOM: [{ tag: "blockquote" }],
   },
   code_block: {
-    attrs: { language: { default: '' }, fenced: { default: true } },
+    attrs: { language: { default: '' }, fenced: { default: true }, draftFence: { default: null } },
     content: "text*",
     marks: "",
     group: "block",
@@ -150,7 +152,14 @@ export const composerMarkdownMarks: Record<string, MarkSpec> = {
     ],
   },
   link: {
-    attrs: { href: {}, title: { default: null }, autolink: { default: false } },
+    attrs: {
+      href: {},
+      instance: {},
+      title: { default: null },
+      autolink: { default: false },
+      spelling: { default: null },
+      boundary: { default: null },
+    },
     inclusive: false,
     toDOM: (node) => [
       "a",
@@ -159,8 +168,10 @@ export const composerMarkdownMarks: Record<string, MarkSpec> = {
           ? node.attrs.href
           : undefined,
         title: node.attrs.title,
+        'data-composer-link-instance': node.attrs.instance,
         "data-composer-autolink": node.attrs.autolink ? "true" : undefined,
         tabindex: -1,
+        ...(isHttpUrl(node.attrs.href) ? composerTextLinkAttributes(node.attrs.href) : {}),
       },
       0,
     ],
@@ -169,6 +180,7 @@ export const composerMarkdownMarks: Record<string, MarkSpec> = {
         tag: "a[href]",
         getAttrs: (element) => ({
           href: element.getAttribute("href"),
+          instance: nextComposerLinkInstance(),
           title: element.getAttribute("title"),
           autolink: element.getAttribute("data-composer-autolink") === "true",
         }),

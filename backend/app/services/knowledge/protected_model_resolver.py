@@ -11,8 +11,9 @@ from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
+from app.ipc.model_lookup import owned_models, scoped_model
+from app.ipc.models import extract_and_process_model_config
 from app.models.kind import Kind
-from app.services.chat.config import extract_and_process_model_config
 
 logger = logging.getLogger(__name__)
 
@@ -222,29 +223,14 @@ class ProtectedModelResolver:
         if user_id is None:
             return {}
 
-        user_names = {
-            str(model_ref["name"])
-            for model_ref in model_refs
-            if model_ref.get("type") != "public"
-        }
-        user_namespaces = {
-            str(model_ref["namespace"])
-            for model_ref in model_refs
-            if model_ref.get("type") != "public"
-        }
-        if not user_names or not user_namespaces:
-            return {}
-
-        model_kinds = (
-            db.query(Kind)
-            .filter(
-                Kind.user_id == user_id,
-                Kind.kind == "Model",
-                Kind.name.in_(user_names),
-                Kind.namespace.in_(user_namespaces),
-                Kind.is_active,
-            )
-            .all()
+        model_kinds = owned_models(
+            db,
+            user_id,
+            [
+                (str(ref["name"]), str(ref["namespace"]))
+                for ref in model_refs
+                if ref.get("type") != "public"
+            ],
         )
         return {
             (str(model_kind.name), str(model_kind.namespace)): model_kind
@@ -258,20 +244,8 @@ class ProtectedModelResolver:
         model_refs: list[dict[str, str | None]],
     ) -> dict[str, Kind]:
         """Batch-load public models for candidate refs."""
-        public_names = {str(model_ref["name"]) for model_ref in model_refs}
-        if not public_names:
-            return {}
-
-        model_kinds = (
-            db.query(Kind)
-            .filter(
-                Kind.user_id == 0,
-                Kind.kind == "Model",
-                Kind.name.in_(public_names),
-                Kind.namespace == "default",
-                Kind.is_active,
-            )
-            .all()
+        model_kinds = owned_models(
+            db, 0, [(str(ref["name"]), "default") for ref in model_refs]
         )
         return {str(model_kind.name): model_kind for model_kind in model_kinds}
 
@@ -333,16 +307,12 @@ class ProtectedModelResolver:
         if user_id is None:
             return None
 
-        return (
-            db.query(Kind)
-            .filter(
-                Kind.user_id == user_id,
-                Kind.kind == "Model",
-                Kind.name == model_name,
-                Kind.namespace == model_namespace,
-                Kind.is_active,
-            )
-            .first()
+        return scoped_model(
+            db,
+            name=model_name,
+            namespace=model_namespace,
+            model_type="user",
+            user_id=user_id,
         )
 
     def _lookup_model_kind(
@@ -355,24 +325,7 @@ class ProtectedModelResolver:
         user_id: int | None,
     ) -> tuple[Optional[Kind], Optional[str]]:
         """Find the model Kind and normalized model type."""
-        if model_type == "public":
-            model_kind = (
-                db.query(Kind)
-                .filter(
-                    Kind.user_id == 0,
-                    Kind.kind == "Model",
-                    Kind.name == model_name,
-                    Kind.namespace == "default",
-                    Kind.is_active,
-                )
-                .first()
-            )
-            if model_kind:
-                return model_kind, "public"
-            return None, None
-
-        user_kind: Optional[Kind] = None
-        if user_id is not None:
+        if model_type != "public" and user_id is not None:
             user_kind = self._get_user_scoped_model_kind(
                 db=db,
                 model_name=model_name,
@@ -385,16 +338,12 @@ class ProtectedModelResolver:
                 normalized_type = "user" if model_namespace == "default" else "group"
                 return user_kind, normalized_type
 
-        public_kind = (
-            db.query(Kind)
-            .filter(
-                Kind.user_id == 0,
-                Kind.kind == "Model",
-                Kind.name == model_name,
-                Kind.namespace == "default",
-                Kind.is_active,
-            )
-            .first()
+        public_kind = scoped_model(
+            db,
+            name=model_name,
+            namespace=model_namespace,
+            model_type="public",
+            user_id=0,
         )
         if public_kind:
             return public_kind, "public"

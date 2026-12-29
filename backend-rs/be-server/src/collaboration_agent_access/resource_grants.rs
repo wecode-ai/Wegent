@@ -9,13 +9,15 @@ use crate::loop_item_executions::agent_offer::PROJECT_SCOPE;
 use crate::loop_item_executions::agent_offer::resource_scope_sql;
 
 pub(super) const CHILDREN: &str = "r.entity_type='agent_grant'
-    AND r.entity_id=CAST(g.id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci
+    AND r.entity_id=CONCAT(g.id)
     AND CAST(r.entity_type AS BINARY)='agent_grant'
     AND CAST(r.entity_id AS BINARY)=CAST(g.id AS BINARY)
     AND r.resource_type IN ('CollaborationAgentDevice','CollaborationAgentModel')";
 
-const SUBJECT_GRANT: &str = "g.resource_type='CollaborationAgent' AND g.resource_id=?
-    AND g.entity_type=c.entity_type AND g.entity_id=c.entity_id
+// JSON_UNQUOTE yields coercible strings, so the indexed membership columns
+// determine the comparison collation. Keep the byte checks for exact identity.
+pub(super) const SUBJECT_GRANT: &str = "g.resource_type='CollaborationAgent' AND g.resource_id=?
+    AND g.entity_type=JSON_UNQUOTE(c.entity_type) AND g.entity_id=JSON_UNQUOTE(c.entity_id)
     AND CAST(g.resource_type AS BINARY)='CollaborationAgent'
     AND CAST(g.entity_type AS BINARY)=CAST(c.entity_type AS BINARY)
     AND CAST(g.entity_id AS BINARY)=CAST(c.entity_id AS BINARY)";

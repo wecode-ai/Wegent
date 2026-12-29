@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { LocalEndpointTransport } from './local-endpoint-transport.js'
+import { EventEmitter } from 'node:events'
+import { decodeResponse, LocalEndpointTransport } from './local-endpoint-transport.js'
 import { isCancellableRuntimeRead } from './read-cancellation.js'
 
+// Bound the identity handoff below the renderer's slow-start warning.
+const RECONNECT_GRACE_MS = 3_000
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 export class ExecutorRuntimeError extends Error {
   constructor(code, message, retryable = false, details = {}, retryAfterMs, providerCode) {
@@ -17,19 +20,39 @@ export class ExecutorRuntimeError extends Error {
   }
 }
 
-export class ExecutorRuntimeClient {
+export class ExecutorRuntimeClient extends EventEmitter {
   constructor(options) {
+    super()
     this.transport = options.transport
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
     this.pending = new Map()
+    // A Client transport failure cannot settle a request on Electron's Owner pipe.
+    this.ownerPending = new Map()
+    this.reconnect = null
     this.description = null
     this.negotiationPromise = null
     this.started = false
+    this.backgroundAttach = false
     this.transport.on('message', message => this.handleMessage(message))
     this.transport.on('close', () => this.handleDisconnect())
     this.transport.on('transportError', error => this.handleTransportError(error))
+    this.transport.on('connected', () => {
+      if (!this.backgroundAttach) return
+      void this.beginNegotiation()
+        .then(() => {
+          if (!this.backgroundAttach) return
+          this.started = true
+          this.emit('ready')
+        })
+        .catch(error => this.handleTransportError(error))
+    })
     this.transport.on('reconnected', () => {
-      void this.beginNegotiation().catch(error => this.handleTransportError(error))
+      void this.beginNegotiation()
+        .then(() => {
+          this.started = true
+          this.emit('ready')
+        })
+        .catch(error => this.handleTransportError(error))
     })
   }
 
@@ -59,16 +82,29 @@ export class ExecutorRuntimeClient {
     }
   }
 
+  startInBackground() {
+    if (this.started || this.backgroundAttach) return
+    this.backgroundAttach = true
+    this.transport.startDeferred()
+  }
+
   async stop() {
     this.started = false
+    this.reconnect?.finish()
+    this.backgroundAttach = false
     this.description = null
     this.negotiationPromise = null
-    this.failPending(new ExecutorRuntimeError('runtime_stopped', 'Executor runtime stopped', true))
+    const stopped = new ExecutorRuntimeError('runtime_stopped', 'Executor runtime stopped', true)
+    this.failPending(stopped)
+    this.failPending(stopped, this.ownerPending)
     await this.transport.stop()
   }
 
-  describe() {
-    if (!this.description) {
+  describe({ waitForReconnect = false } = {}) {
+    if (waitForReconnect && this.reconnect) {
+      return this.reconnect.promise.then(() => this.describe())
+    }
+    if (!this.description || !this.started) {
       throw new ExecutorRuntimeError('runtime_not_ready', 'Executor runtime is not ready', true)
     }
     return this.description
@@ -102,7 +138,7 @@ export class ExecutorRuntimeClient {
         new ExecutorRuntimeError('request_cancelled', 'Executor read cancelled')
       )
     }
-    if (this.pending.has(id)) {
+    if (this.pending.has(id) || this.ownerPending.has(id)) {
       return Promise.reject(
         new ExecutorRuntimeError(
           'duplicate_request_id',
@@ -110,18 +146,20 @@ export class ExecutorRuntimeClient {
         )
       )
     }
+    const requests = options.submitTaskInput ? this.ownerPending : this.pending
     return new Promise((resolve, reject) => {
+      const fail = error => {
+        if (!requests.delete(id)) return
+        cleanup()
+        reject(error)
+      }
       const cancel = () => {
         this.cancelRead(id)
-        this.rejectPending(
-          id,
-          new ExecutorRuntimeError('request_cancelled', 'Executor read cancelled')
-        )
+        fail(new ExecutorRuntimeError('request_cancelled', 'Executor read cancelled'))
       }
       const timer = setTimeout(() => {
         if (cancellable) this.cancelRead(id)
-        this.rejectPending(
-          id,
+        fail(
           new ExecutorRuntimeError('request_timeout', `Executor request ${method} timed out`, true)
         )
       }, timeoutMs)
@@ -130,13 +168,29 @@ export class ExecutorRuntimeClient {
         clearTimeout(timer)
         signal?.removeEventListener('abort', cancel)
       }
-      this.pending.set(id, { resolve, reject, cleanup })
+      requests.set(id, { resolve, reject, cleanup })
       signal?.addEventListener('abort', cancel, { once: true })
       try {
+        if (options.submitTaskInput) {
+          // Keep renderer authorization, request lifetime and duplicate checks on the same path.
+          const reply = response => {
+            if (requests.get(id)?.resolve !== resolve) return
+            this.handleMessage(decodeResponse({ type: 'response', id, ...response }), requests)
+          }
+          options
+            .submitTaskInput()
+            .then(result => reply({ ok: true, result }))
+            .catch(error =>
+              reply({
+                ok: false,
+                error: { ...error?.details, code: error?.code, message: error?.message },
+              })
+            )
+          return
+        }
         this.transport.send({ type: 'request', id, method, params })
       } catch (error) {
-        this.rejectPending(
-          id,
+        fail(
           new ExecutorRuntimeError(
             'transport_unavailable',
             error instanceof Error ? error.message : String(error),
@@ -158,14 +212,6 @@ export class ExecutorRuntimeClient {
         error_type: error instanceof Error ? error.name : typeof error,
       })
     }
-  }
-
-  rejectPending(id, error) {
-    const pending = this.pending.get(id)
-    if (!pending) return
-    this.pending.delete(id)
-    pending.cleanup()
-    pending.reject(error)
   }
 
   async negotiate() {
@@ -195,12 +241,12 @@ export class ExecutorRuntimeClient {
     return negotiation
   }
 
-  handleMessage(message) {
+  handleMessage(message, requests = this.pending) {
     if (message?.type === 'response' && typeof message.id === 'string') {
-      const pending = this.pending.get(message.id)
+      const pending = requests.get(message.id)
       if (!pending) return
       pending.cleanup()
-      this.pending.delete(message.id)
+      requests.delete(message.id)
       if (message.ok) {
         pending.resolve(message.result)
       } else {
@@ -223,6 +269,20 @@ export class ExecutorRuntimeClient {
   }
 
   handleDisconnect() {
+    // Share one window per lost connection. Never queue or replay mutations.
+    if (this.started && !this.reconnect) {
+      const { promise, resolve } = Promise.withResolvers()
+      const finish = () => {
+        clearTimeout(timer)
+        this.off('ready', finish)
+        this.reconnect = null
+        resolve()
+      }
+      const timer = setTimeout(finish, RECONNECT_GRACE_MS)
+      timer.unref()
+      this.once('ready', finish)
+      this.reconnect = { promise, finish }
+    }
     this.description = null
     this.negotiationPromise = null
     this.failPending(
@@ -245,12 +305,12 @@ export class ExecutorRuntimeClient {
     )
   }
 
-  failPending(error) {
-    for (const pending of this.pending.values()) {
+  failPending(error, requests = this.pending) {
+    for (const pending of requests.values()) {
       pending.cleanup()
       pending.reject(error)
     }
-    this.pending.clear()
+    requests.clear()
   }
 }
 

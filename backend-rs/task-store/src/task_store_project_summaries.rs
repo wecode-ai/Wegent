@@ -22,23 +22,24 @@ use crate::task_store_default::DefaultTaskStore;
 use crate::task_store_project_count::active_task_status_predicate;
 use crate::task_store_statements::StatementArg;
 
-/// The five plain columns of the summary query are labeled
+/// The core task columns of the summary query are labeled
 /// `<table>_<column>` so every source can be decoded independently of the
 /// physical table name.
-fn summary_projection(table: &str) -> String {
+fn summary_projection(table: &str, data: &str) -> String {
     format!(
-        "{table}.id AS {table}_id, {table}.name AS {table}_name, \
-         {table}.project_id AS {table}_project_id, \
-         {table}.created_at AS {table}_created_at, \
-         {table}.updated_at AS {table}_updated_at, \
-         JSON_EXTRACT({table}.json, '$.\"spec\".\"title\"') AS title, \
-         JSON_EXTRACT({table}.json, '$.\"spec\".\"device_id\"') AS device_id, \
-         JSON_EXTRACT({table}.json, '$.\"spec\".\"is_group_chat\"') AS is_group_chat, \
-         JSON_EXTRACT({table}.json, \
+        "{table}.id AS {table}_id, {data}.name AS {table}_name, \
+         {data}.project_id AS {table}_project_id, \
+         {data}.created_at AS {table}_created_at, \
+         {data}.updated_at AS {table}_updated_at, \
+         {data}.is_active AS task_active_state, \
+         JSON_EXTRACT({data}.json, '$.\"spec\".\"title\"') AS title, \
+         JSON_EXTRACT({data}.json, '$.\"spec\".\"device_id\"') AS device_id, \
+         JSON_EXTRACT({data}.json, '$.\"spec\".\"is_group_chat\"') AS is_group_chat, \
+         JSON_EXTRACT({data}.json, \
          '$.\"spec\".\"execution\".\"workspace\".\"source\"') AS workspace_source, \
-         JSON_EXTRACT({table}.json, \
+         JSON_EXTRACT({data}.json, \
          '$.\"spec\".\"execution\".\"workspace\".\"path\"') AS workspace_path, \
-         JSON_EXTRACT({table}.json, '$.\"status\".\"status\"') AS status"
+         JSON_EXTRACT({data}.json, '$.\"status\".\"status\"') AS status"
     )
 }
 
@@ -76,9 +77,11 @@ pub struct ProjectTaskSummaryQuery<'a> {
     pub client_origin: Option<&'a str>,
     pub before: Option<(NaiveDateTime, i64)>,
     pub title: Option<&'a str>,
+    pub include_pending_cleanup: bool,
     pub owner_user_id: Option<i64>,
     pub project_id: i64,
-    pub limit: i64,
+    /// None selects all tasks for project detail, newest update first.
+    pub limit: Option<i64>,
     pub offset: i64,
 }
 
@@ -87,12 +90,29 @@ impl ProjectTaskSummaryQuery<'_> {
     #[must_use]
     pub fn select_statement(&self) -> String {
         let table = self.table;
+        // MySQL filesort can carry the entire JSON column even when it is only
+        // used in a predicate. Sort the narrow driving table and read JSON by
+        // primary key, keeping status and title checks before LIMIT.
+        let (data, join) = if self.limit.is_some() {
+            (
+                "task_data",
+                format!(" STRAIGHT_JOIN {table} AS task_data ON task_data.id = {table}.id"),
+            )
+        } else {
+            (table, String::new())
+        };
         let mut sql = format!(
-            "SELECT {} \nFROM {table} \nWHERE ",
-            summary_projection(table)
+            "SELECT {} FROM {table}{join} WHERE ",
+            summary_projection(table, data)
         );
-        self.push_filters(&mut sql);
+        self.push_filters(&mut sql, data);
         sql.push_str(&format!(" AND {table}.project_id = ?"));
+        if self.limit.is_none() {
+            sql.push_str(&format!(
+                " ORDER BY {table}.updated_at DESC, {table}.id DESC"
+            ));
+            return sql;
+        }
         if self.before.is_some() {
             // `or_(created_at < before, and_(created_at == before, id < before_id))`.
             sql.push_str(&format!(
@@ -113,7 +133,7 @@ impl ProjectTaskSummaryQuery<'_> {
     pub fn count_statement(&self) -> String {
         let table = self.table;
         let mut sql = format!("SELECT count({table}.id) AS count_1 \nFROM {table} \nWHERE ");
-        self.push_filters(&mut sql);
+        self.push_filters(&mut sql, table);
         sql.push_str(&format!(" AND {table}.project_id = ?"));
         sql
     }
@@ -123,12 +143,15 @@ impl ProjectTaskSummaryQuery<'_> {
     pub fn select_args(&self, source_ids: &[i64]) -> Vec<StatementArg> {
         let mut args = self.filter_args(source_ids);
         args.push(StatementArg::Int(self.project_id));
+        let Some(limit) = self.limit else {
+            return args;
+        };
         if let Some((created_at, task_id)) = self.before {
             args.push(StatementArg::DateTime(created_at));
             args.push(StatementArg::DateTime(created_at));
             args.push(StatementArg::Int(task_id));
         }
-        args.push(StatementArg::Int(self.limit));
+        args.push(StatementArg::Int(limit));
         if self.offset > 0 {
             args.push(StatementArg::Int(self.offset));
         }
@@ -162,15 +185,20 @@ impl ProjectTaskSummaryQuery<'_> {
         args
     }
 
-    fn push_filters(&self, sql: &mut String) {
+    fn push_filters(&self, sql: &mut String, data: &str) {
         let table = self.table;
         if let Some(predicate) = self.source_predicate {
             sql.push_str(predicate);
             sql.push_str(" AND ");
         }
+        let active = if self.include_pending_cleanup {
+            "IN (1, 4)"
+        } else {
+            "= 1"
+        };
         sql.push_str(&format!(
-            "{table}.kind = 'Task' AND {table}.is_active = 1 AND {}",
-            active_task_status_predicate(table)
+            "{table}.kind = 'Task' AND {table}.is_active {active} AND {}",
+            active_task_status_predicate(data)
         ));
         if self.owner_user_id.is_some() {
             sql.push_str(&format!(" AND {table}.user_id = ?"));
@@ -180,7 +208,7 @@ impl ProjectTaskSummaryQuery<'_> {
         }
         if self.title.is_some() {
             sql.push_str(" AND ");
-            sql.push_str(&title_predicate(table));
+            sql.push_str(&title_predicate(data));
         }
     }
 }
@@ -202,10 +230,11 @@ pub struct ProjectTaskSummary {
     pub workspace_source: Option<serde_json::Value>,
     pub workspace_path: Option<serde_json::Value>,
     pub status: Option<serde_json::Value>,
+    pub pending_cleanup: bool,
 }
 
 impl ProjectTaskSummary {
-    /// Decode one row of `summary_projection(table)`.
+    /// Decode one row of `summary_projection`.
     pub fn from_row(row: &MysqlRow, table: &str) -> MysqlResult<Self> {
         Ok(Self {
             id: row.get_required(&format!("{table}_id"))?,
@@ -219,6 +248,7 @@ impl ProjectTaskSummary {
             workspace_source: json_leaf(row, "workspace_source")?,
             workspace_path: json_leaf(row, "workspace_path")?,
             status: json_leaf(row, "status")?,
+            pending_cleanup: row.get_required::<i64>("task_active_state")? == 4,
         })
     }
 }
@@ -247,8 +277,9 @@ pub trait TaskStoreProjectSummaries: Send + Sync {
         client_origin: Option<&str>,
         before: Option<(NaiveDateTime, i64)>,
         title: Option<&str>,
+        include_pending_cleanup: bool,
         skip: i64,
-        limit: i64,
+        limit: Option<i64>,
     ) -> MysqlResult<Vec<ProjectTaskSummary>>;
 }
 
@@ -261,8 +292,9 @@ async fn list_single_source<M: Mysql>(
     client_origin: Option<&str>,
     before: Option<(NaiveDateTime, i64)>,
     title: Option<&str>,
+    include_pending_cleanup: bool,
     skip: i64,
-    limit: i64,
+    limit: Option<i64>,
 ) -> MysqlResult<Vec<ProjectTaskSummary>> {
     let query = ProjectTaskSummaryQuery {
         table: "tasks",
@@ -270,6 +302,7 @@ async fn list_single_source<M: Mysql>(
         client_origin,
         before,
         title,
+        include_pending_cleanup,
         owner_user_id: Some(owner_user_id),
         project_id,
         limit,
@@ -291,6 +324,7 @@ pub async fn count_active_project_task_summaries_read<M: Mysql>(
     owner_user_id: Option<i64>,
     client_origin: Option<&str>,
     title: Option<&str>,
+    include_pending_cleanup: bool,
 ) -> MysqlResult<i64> {
     let query = ProjectTaskSummaryQuery {
         table: "tasks",
@@ -298,9 +332,10 @@ pub async fn count_active_project_task_summaries_read<M: Mysql>(
         client_origin,
         before: None,
         title,
+        include_pending_cleanup,
         owner_user_id,
         project_id,
-        limit: 0,
+        limit: Some(0),
         offset: 0,
     };
     let rows: Vec<MysqlRow> = mysql
@@ -322,8 +357,9 @@ impl<M: Mysql> TaskStoreProjectSummaries for DefaultTaskStore<M> {
         client_origin: Option<&str>,
         before: Option<(NaiveDateTime, i64)>,
         title: Option<&str>,
+        include_pending_cleanup: bool,
         skip: i64,
-        limit: i64,
+        limit: Option<i64>,
     ) -> MysqlResult<Vec<ProjectTaskSummary>> {
         list_single_source(
             &self.mysql,
@@ -332,6 +368,7 @@ impl<M: Mysql> TaskStoreProjectSummaries for DefaultTaskStore<M> {
             client_origin,
             before,
             title,
+            include_pending_cleanup,
             skip,
             limit,
         )
@@ -383,28 +420,29 @@ mod tests {
             client_origin: Some("frontend"),
             before: None,
             title: None,
+            include_pending_cleanup: false,
             owner_user_id: Some(1796),
             project_id: 2773,
-            limit: 51,
+            limit: Some(51),
             offset: 0,
         };
-        let expected = "SELECT tasks.id AS tasks_id, tasks.name AS tasks_name, \
-            tasks.project_id AS tasks_project_id, tasks.created_at AS tasks_created_at, \
-            tasks.updated_at AS tasks_updated_at, \
-            JSON_EXTRACT(tasks.json, '$.\"spec\".\"title\"') AS title, \
-            JSON_EXTRACT(tasks.json, '$.\"spec\".\"device_id\"') AS device_id, \
-            JSON_EXTRACT(tasks.json, '$.\"spec\".\"is_group_chat\"') AS is_group_chat, \
-            JSON_EXTRACT(tasks.json, '$.\"spec\".\"execution\".\"workspace\".\"source\"') \
+        let expected = "SELECT tasks.id AS tasks_id, task_data.name AS tasks_name, \
+            task_data.project_id AS tasks_project_id, task_data.created_at AS tasks_created_at, \
+            task_data.updated_at AS tasks_updated_at, task_data.is_active AS task_active_state, \
+            JSON_EXTRACT(task_data.json, '$.\"spec\".\"title\"') AS title, \
+            JSON_EXTRACT(task_data.json, '$.\"spec\".\"device_id\"') AS device_id, \
+            JSON_EXTRACT(task_data.json, '$.\"spec\".\"is_group_chat\"') AS is_group_chat, \
+            JSON_EXTRACT(task_data.json, '$.\"spec\".\"execution\".\"workspace\".\"source\"') \
             AS workspace_source, \
-            JSON_EXTRACT(tasks.json, '$.\"spec\".\"execution\".\"workspace\".\"path\"') \
+            JSON_EXTRACT(task_data.json, '$.\"spec\".\"execution\".\"workspace\".\"path\"') \
             AS workspace_path, \
-            JSON_EXTRACT(tasks.json, '$.\"status\".\"status\"') AS status \
-            FROM tasks WHERE tasks.user_id IN (?) AND NOT (EXISTS (SELECT * \
+            JSON_EXTRACT(task_data.json, '$.\"status\".\"status\"') AS status \
+            FROM tasks STRAIGHT_JOIN tasks AS task_data ON task_data.id = tasks.id WHERE tasks.user_id IN (?) AND NOT (EXISTS (SELECT * \
             FROM tasks_0772 WHERE tasks_0772.id = tasks.id)) AND tasks.kind = 'Task' \
             AND tasks.is_active = 1 AND coalesce(CASE \
-            JSON_EXTRACT(JSON_EXTRACT(tasks.json, '$.\"status\"'), '$.\"status\"') \
+            JSON_EXTRACT(JSON_EXTRACT(task_data.json, '$.\"status\"'), '$.\"status\"') \
             WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(\
-            JSON_EXTRACT(tasks.json, '$.\"status\"'), '$.\"status\"')) END, '') != 'DELETE' \
+            JSON_EXTRACT(task_data.json, '$.\"status\"'), '$.\"status\"')) END, '') != 'DELETE' \
             AND tasks.user_id = ? AND tasks.client_origin = ? \
             AND tasks.project_id = ? ORDER BY tasks.created_at DESC, tasks.id DESC LIMIT ?";
         assert_eq!(normalize(&query.select_statement()), normalize(expected));
@@ -419,9 +457,10 @@ mod tests {
             client_origin: Some("frontend"),
             before: None,
             title: None,
+            include_pending_cleanup: false,
             owner_user_id: Some(74),
             project_id: 3092,
-            limit: 0,
+            limit: Some(0),
             offset: 0,
         };
         let sql = normalize(&query.count_statement());
@@ -434,6 +473,20 @@ mod tests {
             "AND tasks.user_id = ? AND tasks.client_origin = ? AND tasks.project_id = ?"
         ));
         assert_eq!(query.count_args(&[]).len(), 3);
+        let including_pending = ProjectTaskSummaryQuery {
+            include_pending_cleanup: true,
+            ..query
+        };
+        assert!(
+            including_pending
+                .count_statement()
+                .contains("tasks.is_active IN (1, 4)")
+        );
+        assert!(
+            including_pending
+                .select_statement()
+                .contains("tasks.is_active IN (1, 4)")
+        );
     }
 
     #[test]
@@ -444,16 +497,17 @@ mod tests {
             client_origin: None,
             before: Some((datetime("2026-10-20 19:07:25"), 9)),
             title: Some("Ping An"),
+            include_pending_cleanup: false,
             owner_user_id: Some(7),
             project_id: 3,
-            limit: 11,
+            limit: Some(11),
             offset: 4,
         };
         let sql = normalize(&query.select_statement());
         assert!(sql.contains(
-            "AND (lower(coalesce(coalesce(nullif(CASE JSON_EXTRACT(tasks.json, \
+            "AND (lower(coalesce(coalesce(nullif(CASE JSON_EXTRACT(task_data.json, \
              '$.\"spec\".\"title\"') WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(\
-             JSON_EXTRACT(tasks.json, '$.\"spec\".\"title\"')) END, ''), tasks.name), '')) \
+             JSON_EXTRACT(task_data.json, '$.\"spec\".\"title\"')) END, ''), task_data.name), '')) \
              LIKE concat('%', ?, '%') ESCAPE '/'"
         ));
         assert!(
@@ -485,7 +539,16 @@ mod tests {
         let mysql = KindQueryCapture::default();
         let store = DefaultTaskStore::new(mysql.clone());
         let rows = store
-            .list_active_project_task_summaries(2773, 1796, Some("frontend"), None, None, 0, 51)
+            .list_active_project_task_summaries(
+                2773,
+                1796,
+                Some("frontend"),
+                None,
+                None,
+                false,
+                0,
+                Some(51),
+            )
             .await
             .unwrap();
         assert!(rows.is_empty());
@@ -503,6 +566,7 @@ mod tests {
             Some(1796),
             Some("frontend"),
             None,
+            false,
         )
         .await
         .unwrap();

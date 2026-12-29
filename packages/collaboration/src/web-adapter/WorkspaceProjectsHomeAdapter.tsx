@@ -13,6 +13,7 @@ import {
   WorkspaceProjectsHome,
   type WorkspaceProjectsHomeHost,
 } from '../workspace/WorkspaceProjectsHome'
+import { Tooltip } from '../controls/Tooltip'
 
 type IconProps = SVGProps<SVGSVGElement>
 
@@ -119,7 +120,11 @@ export function WorkspaceProjectsHomeAdapter({
         timeStyle: 'short',
       }).format(new Date(value))
     },
-    renderTooltip: ({ label, children }) => <span title={label}>{children}</span>,
+    renderTooltip: ({ label, children }) => (
+      <Tooltip label={label ?? ''} onlyWhenTruncated="not-full">
+        <span>{children}</span>
+      </Tooltip>
+    ),
     renderModal: ({ title, onClose, children }) => (
       <div className="collaboration-dialog-backdrop">
         <DialogSurface

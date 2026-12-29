@@ -197,7 +197,7 @@ describe("project agent configuration model", () => {
 });
 
 it('keeps a single project leader and all authorized bindings with stale cyclic roles', () => {
-  const agents = [1, 2, 3, 4].map(id =>
+  const agents = [1, 2, 3, 4, 5].map(id =>
     normalizeProjectAgent({ id: 'binding-' + id, wegentTeamId: id } as WorkspaceProjectAgent)
   )
   const role = (id: number) => ({kind: 'agent' as const, id: String(id), responsibility: ''})
@@ -209,7 +209,12 @@ it('keeps a single project leader and all authorized bindings with stale cyclic 
   expect(tree.order.map(agent => [agent.id, tree.position.get(agent.id)?.parent?.id])).toEqual([
     ['binding-1', undefined],
     ['binding-4', 'binding-1'],
+    ['binding-5', 'binding-1'],
     ['binding-2', 'binding-1'],
     ['binding-3', 'binding-2'],
+  ])
+  expect(tree.order.filter(agent => tree.position.get(agent.id)?.isCollaborator)).toEqual([
+    agents[3],
+    agents[2],
   ])
 })

@@ -65,12 +65,12 @@ export function WorkspaceTerminalWindow({
                       ? 'border-border bg-background text-text-primary shadow-sm'
                       : 'text-text-secondary hover:border-border hover:bg-surface hover:text-text-primary'
                   }`}
-                  title={sessionLabel}
                 >
                   <ControlButton
                     variant="unstyled"
                     type="button"
                     data-testid={testId('workspace-terminal-tab')}
+                    aria-label={sessionLabel}
                     onClick={() => onSelectTerminalSession(session.session_id)}
                     className="flex min-w-0 flex-1 items-center gap-2 px-2.5 text-left text-sm leading-[18px]"
                   >

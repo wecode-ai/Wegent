@@ -1,3 +1,6 @@
+import { useStableEvent } from '@/features/workbench/useStableEvent'
+import { getProcessingAnchor } from '@/components/chat/blocks/subagentPresentation'
+import { ResumedAvatarContext, SubagentOverviewProvider } from '@wegent/collaboration/conversation'
 import { createDesktopWorkbenchPaneChrome } from './desktopWorkbenchPaneChrome'
 import { DesktopWorkbenchConversationView } from './DesktopWorkbenchConversationView'
 import { AttachmentPreviewContext } from '@/components/chat/AttachmentPreviewContext'
@@ -7,7 +10,7 @@ import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { requestWindowClose } from '@/desktop/runtimeTaskCloseGuard'
 import { WEWORK_CLOSE_WORKSPACE_EVENT } from '@/lib/keybindings'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
-import { memo, useCallback, useRef, type CSSProperties, type Ref } from 'react'
+import { memo, useCallback, useState, useRef, type CSSProperties, type Ref } from 'react'
 import { RIGHT_PANEL_VAR_TRANSITION_CLASS } from './desktopWorkbenchMainHelpers'
 import {
   SubagentConversationPanel,
@@ -32,9 +35,16 @@ import { WorkItemContextPanel } from '@/features/todo/WorkItemContextPanel'
 import { TaskBoardAssociationDialog } from '@/features/todo/TaskBoardAssociationDialog'
 import { LocalRuntimeNotice } from '@/features/local-runtime/LocalRuntimeNotice'
 import {
+  TITLEBAR_ACTIONS_PORTAL_ID,
+  TITLEBAR_RIGHT_PANEL_PORTAL_ID,
+  WORKBENCH_SPLIT_ACTIONS_PORTAL_ID,
   WorkbenchMainHeaderPortal,
   WorkbenchPaneHeaderActionsPortal,
 } from '@/components/topnav/TitlebarActionsPortal'
+import {
+  usePortalTargetRef,
+  useWorkspaceTabPortalTargetId,
+} from '@/components/topnav/workspaceTabPortalOwnership'
 import { DesktopTopBar } from './DesktopTopBar'
 import { TaskForkDialog } from './TaskForkDialog'
 import { TransientNotice } from '@/components/common/TransientNotice'
@@ -99,7 +109,23 @@ export function DesktopWorkbenchPaneView({
     rightWorkspaceAction: import('react').ReactNode
   ) => import('react').ReactNode
 }) {
-  const model = { ...baseModel, ...createDesktopWorkbenchPaneChrome(baseModel) }
+  const splitActionsPortalId = useWorkspaceTabPortalTargetId(WORKBENCH_SPLIT_ACTIONS_PORTAL_ID)
+  const rightPanelPortalId = useWorkspaceTabPortalTargetId(TITLEBAR_RIGHT_PANEL_PORTAL_ID)
+  const titlebarActionsPortalId = useWorkspaceTabPortalTargetId(TITLEBAR_ACTIONS_PORTAL_ID)
+  const splitActionsPortalRef = usePortalTargetRef(splitActionsPortalId)
+  const rightPanelPortalRef = usePortalTargetRef(rightPanelPortalId)
+  const titlebarActionsPortalRef = usePortalTargetRef(titlebarActionsPortalId)
+  const model = {
+    ...baseModel,
+    ...createDesktopWorkbenchPaneChrome(baseModel, {
+      splitActionsPortalId,
+      splitActionsPortalRef,
+      rightPanelPortalId,
+      rightPanelPortalRef,
+      titlebarActionsPortalId,
+      titlebarActionsPortalRef,
+    }),
+  }
   const assistantSurface = renderAssistantContent !== undefined
   const imageEditSubmission = useImageEditSubmission({
     enabled: model.paneVisible && !model.issueExecutionReadOnly && !model.composerDisabled,
@@ -128,7 +154,7 @@ export function DesktopWorkbenchPaneView({
     background,
     state,
     workspaceFileApi,
-    projectChat,
+    paneDeviceModels,
     forkCurrentRuntimeTask,
     prepareDeviceWorkspace,
     deleteDeviceWorkspace,
@@ -196,10 +222,9 @@ export function DesktopWorkbenchPaneView({
     reviewState,
     browserStates,
     setRightPanelExpanded,
-    setSelectedSubagentConversationId,
     setTemporaryChatAddresses,
     setFileWorkspaceDirty,
-    subagentConversations,
+    subagentOverview,
     selectedSubagentBlock,
     selectedSubagentTranscript,
     rightWorkspacePanelRef,
@@ -257,6 +282,7 @@ export function DesktopWorkbenchPaneView({
     hasMainBackground,
     backgroundTerminals,
     openSubagentConversation,
+    openSubagentOverview,
     rightWorkspaceExtensionScope,
     updateBrowserState,
     reloadSmartAppDevelopmentPreview,
@@ -264,6 +290,11 @@ export function DesktopWorkbenchPaneView({
     addSmartAppDevelopmentPlugin,
     selectRightPanelTab,
     closeRightPanelTab,
+    closedBrowserTabs,
+    reopenClosedBrowserTab,
+    togglePinBrowserTab,
+    closeOtherBrowserTabs,
+    closeBrowserTabsToRight,
     selectReviewView,
     selectFilesView,
     selectFileWorkspaceTarget,
@@ -287,6 +318,15 @@ export function DesktopWorkbenchPaneView({
     desktopMainHeaderContent,
     paneHeaderActions,
   } = model
+  const subagentsVisible = rightPanelOpen && effectiveRightPanelView === 'subagents'
+  const [subagentFocus, setSubagentFocus] = useState<{ activityId: string }>()
+  if (!subagentsVisible && subagentFocus) setSubagentFocus(undefined)
+  const target = subagentFocus && subagentOverview.focusTarget(subagentFocus.activityId)
+  const focusRequest = target && subagentFocus ? { ...target, request: subagentFocus } : undefined
+  const openOverviewAt = useStableEvent((activityId: string) => {
+    setSubagentFocus({ activityId })
+    openSubagentOverview()
+  })
   const referencedIssue = model.referencedCloudIssue
   const bottomPanelRef = useRef<BottomWorkspacePanelHandle>(null)
 
@@ -405,7 +445,13 @@ export function DesktopWorkbenchPaneView({
             )
           ) : (
             <CloudIssueLinkContext.Provider value={model.openCloudIssue}>
-              <DesktopWorkbenchConversationView model={model} />
+              <SubagentOverviewProvider
+                visible={subagentsVisible}
+                open={openOverviewAt}
+                resumed={subagentOverview.resumed}
+              >
+                <DesktopWorkbenchConversationView model={model} />
+              </SubagentOverviewProvider>
             </CloudIssueLinkContext.Provider>
           )}
         </div>
@@ -459,7 +505,13 @@ export function DesktopWorkbenchPaneView({
                   : undefined
             }
           >
-            <div ref={setEnvironmentInfoPanelRef} className="flex min-h-0 max-h-full flex-col" />
+            <div
+              ref={setEnvironmentInfoPanelRef}
+              className={cn(
+                'relative right-3 w-[300px] min-h-0 self-end',
+                environmentInfoPanelVisible && 'flex-1'
+              )}
+            />
           </aside>
           {rightPanelOpen && rightPanelSettled && !rightPanelExpanded && (
             <RightPanelResizeHandle
@@ -496,7 +548,9 @@ export function DesktopWorkbenchPaneView({
                 ref={rightWorkspacePanelRef}
                 showWorkbenchBackground={hasMainBackground && !rightPanelExpanded}
                 visible={paneVisible && workbenchVisible && rightPanelPresent}
-                renderTabsInAppTitlebar={!assistantSurface && !splitMode}
+                renderTabsInAppTitlebar={
+                  presentation === 'workbench' && !assistantSurface && !splitMode
+                }
                 expanded={rightPanelExpanded}
                 activeView={effectiveRightPanelView}
                 openTabs={effectiveRightPanelTabs}
@@ -504,6 +558,7 @@ export function DesktopWorkbenchPaneView({
                 currentProject={workspaceProject}
                 canBrowseFiles={canBrowseFiles}
                 currentRuntimeTask={currentRuntimeConversationSource}
+                projectChatOverride={model.paneProjectChat}
                 devices={devices}
                 workspaceTarget={workspacePanelTarget}
                 fileWorkspaceTarget={fileWorkspaceTarget}
@@ -529,18 +584,21 @@ export function DesktopWorkbenchPaneView({
                 backgroundTerminals={backgroundTerminals}
                 subagentPanel={
                   selectedSubagentBlock ? (
-                    <SubagentConversationPanel
-                      block={selectedSubagentBlock}
-                      onBack={() => setSelectedSubagentConversationId(null)}
-                      onOpenSubagent={openSubagentConversation}
-                      onOpenWorkspaceFile={openWorkspaceFileFromMessage}
-                      transcriptMessages={selectedSubagentTranscript?.messages}
-                      transcriptLoading={selectedSubagentTranscript?.loading}
-                      transcriptError={selectedSubagentTranscript?.error}
-                    />
+                    <ResumedAvatarContext.Provider value={subagentOverview.resumed}>
+                      <SubagentConversationPanel
+                        block={selectedSubagentBlock}
+                        onBack={() => openOverviewAt(getProcessingAnchor(selectedSubagentBlock))}
+                        onOpenSubagent={openSubagentConversation}
+                        onOpenWorkspaceFile={openWorkspaceFileFromMessage}
+                        transcriptMessages={selectedSubagentTranscript?.messages}
+                        transcriptLoading={selectedSubagentTranscript?.loading}
+                        transcriptError={selectedSubagentTranscript?.error}
+                      />
+                    </ResumedAvatarContext.Provider>
                   ) : (
                     <SubagentOverviewPanel
-                      blocks={subagentConversations}
+                      turns={subagentOverview.turns}
+                      focusRequest={focusRequest}
                       onSelect={openSubagentConversation}
                     />
                   )
@@ -581,6 +639,7 @@ export function DesktopWorkbenchPaneView({
                 browserStates={browserStates}
                 browserTransferSourceLabels={browserTransferSourceLabels}
                 onBrowserStateChange={updateBrowserState}
+                onBrowserPanelRequest={model.onBrowserPanelRequest}
                 onReloadSmartAppDevelopmentPreview={reloadSmartAppDevelopmentPreview}
                 onAddSmartAppDevelopmentPlugin={addSmartAppDevelopmentPlugin}
                 onVerifySmartAppDevelopmentPreview={verifySmartAppDevelopmentPreview}
@@ -589,6 +648,7 @@ export function DesktopWorkbenchPaneView({
                 browserAnnotationCommand={paneSession.browserAnnotationCommand}
                 reviewViewOptions={reviewViewOptions}
                 canOpenReview={Boolean(loadEnvironmentDiff && workspaceTarget)}
+                onAttachBrowserImage={paneSession.handleFileSelect}
                 onAddCodeComment={paneSession.addCodeComment}
                 onReplaceBrowserCodeComments={paneSession.replaceBrowserCodeComments}
                 onRemoveBrowserCodeComments={paneSession.removeBrowserCodeComments}
@@ -603,6 +663,11 @@ export function DesktopWorkbenchPaneView({
                 onSelectPlan={selectPlanView}
                 onSelectTab={selectRightPanelTab}
                 onCloseTab={closeRightPanelTab}
+                canReopenClosedBrowserTab={closedBrowserTabs.length > 0}
+                onReopenClosedBrowserTab={reopenClosedBrowserTab}
+                onTogglePinBrowserTab={togglePinBrowserTab}
+                onCloseOtherBrowserTabs={closeOtherBrowserTabs}
+                onCloseBrowserTabsToRight={closeBrowserTabsToRight}
                 onHarnessSessionExit={onLocalHarnessSessionExit}
                 onRefreshReview={reviewState.reloadDiff ? refreshReview : undefined}
                 onOpenWorkspaceFile={openWorkspaceFileFromMessage}
@@ -615,6 +680,11 @@ export function DesktopWorkbenchPaneView({
                     : undefined
                 }
                 onRestoreConversation={() => setRightPanelExpanded(false)}
+                onForwardToMainComposer={
+                  !assistantSurface && !model.isBootstrapping && !model.activeLocalHarnessSession
+                    ? model.addSelectionToConversation
+                    : undefined
+                }
                 getChatInitialInput={tab => temporaryChatInitialInputsRef.current.get(tab)}
                 getChatInitialAddress={tab => temporaryChatAddresses[tab]}
                 onChatAddressChange={(tab, address) => {
@@ -699,7 +769,7 @@ export function DesktopWorkbenchPaneView({
           defaultModelSelection={appPreferences?.preferences.supervisorModelSelection ?? null}
           defaultIntervalSeconds={appPreferences?.preferences.supervisorIntervalSeconds ?? 30}
           defaultInstructions={appPreferences?.preferences.supervisorPrinciples ?? ''}
-          models={projectChat.models}
+          models={paneDeviceModels}
           onOpenChange={open =>
             setSupervisorDialogTaskKey(
               open && !issueExecutionReadOnly ? supervisorDialogScopeKey : null

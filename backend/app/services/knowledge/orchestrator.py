@@ -34,7 +34,6 @@ from app.models.knowledge import (
     KnowledgeDocument,
 )
 from app.models.subtask_context import SubtaskContext
-from app.models.task import TaskResource
 from app.models.user import User
 from app.schemas.knowledge import (
     DocumentContentReadResponse,
@@ -74,7 +73,6 @@ from app.services.knowledge.retrieval_resource_resolver import (
     resolve_embedding_model_resource,
     resolve_retriever_resource,
 )
-from app.stores.tasks import task_store
 from shared.knowledge_module import (
     EMBEDDING_RESOURCE_CATEGORY,
     MODEL_RESOURCE_KIND,
@@ -280,20 +278,9 @@ class KnowledgeOrchestrator:
         Returns:
             List of available models
         """
-        from app.services.model_aggregation_service import model_aggregation_service
+        from app.ipc.models import available_models
 
-        scope = "personal" if namespace == "default" else "group"
-        group_name = None if namespace == "default" else namespace
-
-        return model_aggregation_service.list_available_models(
-            db=db,
-            current_user=user,
-            shell_type=None,
-            include_config=False,
-            scope=scope,
-            group_name=group_name,
-            model_category_type=model_category_type,
-        )
+        return available_models(user, namespace, model_category_type)
 
     def get_default_retriever(
         self,
@@ -464,15 +451,15 @@ class KnowledgeOrchestrator:
         )
 
         # 1. Get Task
-        task = task_store.get_by_id(db, task_id=task_id)
-        if task and task.kind != "Task":
-            task = None
-        if not task:
+        from app.ipc.tasks import snapshot
+
+        document = snapshot(task_id, "by_id")
+        if document is None:
             logger.warning(f"[Orchestrator] Task not found: task_id={task_id}")
             return None
 
         try:
-            task_crd = Task.model_validate(task.json)
+            task_crd = Task.model_validate(document)
 
             # 2. Try to get model from Task.metadata.labels (runtime override)
             model_from_labels = self._get_model_from_task_labels(db, task_crd, user_id)

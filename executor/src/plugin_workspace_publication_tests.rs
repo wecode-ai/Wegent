@@ -7,7 +7,7 @@ use axum::{
     body::Bytes,
     extract::State,
     http::HeaderMap,
-    routing::{post, put},
+    routing::{get, post, put},
     Json, Router,
 };
 use std::sync::Arc;
@@ -154,6 +154,22 @@ async fn publication_test_server(
             "/api/plugins/publication-requests",
             post(initialize_publication),
         )
+        .route("/api/plugins/marketplace", get(|| async {
+            Json(json!({"items":[{"id":12,"accessRole":"owner","visibility":"personal","name":"Example"}]}))
+        }))
+        .route("/api/plugins/marketplace/12/access", get(|| async {
+            Json(json!({"scope":"private","accessRevision":"private"}))
+        }).put(|State(state): State<PublicationServerState>, headers:HeaderMap, body:Bytes| async move {
+            record_publication_call(&state,"PUT","/api/plugins/marketplace/12/access",&headers,body).await;
+            Json(json!({"pluginId":12}))
+        }))
+        .route("/api/plugins/submissions/init",post(|State(state): State<PublicationServerState>, headers: HeaderMap, body: Bytes| async move {
+            record_publication_call(&state,"POST","/api/plugins/submissions/init",&headers,body).await;
+            Json(json!({"submissionId":41,"uploadUrl":format!("{}/upload/41",state.base_url)}))
+        }))
+        .route("/api/plugins/submissions/41/complete",post(|| async {
+            Json(json!({"submission":{"status":"approved","pluginId":12}}))
+        }))
         .route("/upload/41", put(upload_publication))
         .route(
             "/api/plugins/publication-requests/{request_id}/revisions/{revision}/complete",
@@ -168,6 +184,61 @@ async fn publication_test_server(
         axum::serve(listener, app).await.unwrap();
     });
     (base_url, state, handle)
+}
+
+#[tokio::test]
+async fn personal_sharing_only_uploads_for_the_first_release_or_an_explicit_version() {
+    let (backend, state, server) = publication_test_server(false, false).await;
+    let artifact = PublishArtifact {
+        task_id: "task-7",
+        listing_type: "skill",
+        slug: "example",
+        display_name: "Example",
+        version: "1.2.0",
+        filename: "example.zip",
+        digest: "digest",
+        package: b"snapshot",
+    };
+    let client = http_client().unwrap();
+    let publish = async |request: Value| {
+        publish_legacy_submission(&client, &backend, "owner", &artifact, &request)
+            .await
+            .unwrap()
+    };
+    let targets = json!([{"entityType":"namespace","entityId":"7"}]);
+    let first =
+        publish(json!({"intent":"restricted","targets":targets,"sourcePluginId":null})).await;
+    assert_eq!(first.submission_id, Some(41));
+    assert_eq!(first.status, "published");
+    let shared = publish(json!({"intent":"restricted","targets":targets})).await;
+    assert_eq!((shared.plugin_id, shared.submission_id), (Some(12), None));
+    assert_eq!(shared.status, "ready");
+    let private = publish(
+        json!({"intent":"restricted","sourcePluginId":12,"targets":[],
+        "expectedAccessRevision":"opened","allowCopy":true}),
+    )
+    .await;
+    assert_eq!(private.submission_id, None);
+    assert_eq!(private.status, "ready");
+    let version = publish(json!({"visibility":"personal"})).await;
+    assert_eq!(version.submission_id, Some(41));
+    let calls = state.calls.lock().await;
+    let body = |i: usize| serde_json::from_slice::<Value>(&calls[i].body).unwrap();
+    assert_eq!(calls.len(), 6);
+    assert_eq!(body(0)["targets"], targets);
+    assert_eq!(body(0)["reuseExistingListingType"], true);
+    assert_eq!(
+        body(2),
+        json!({"scope":"restricted","targets":targets,"allowCopy":false,"expectedAccessRevision":"private"})
+    );
+    assert_eq!(calls[2].authorization.as_deref(), Some("Bearer owner"));
+    assert_eq!(
+        body(3),
+        json!({"scope":"private","targets":[],"allowCopy":false,"expectedAccessRevision":"opened"})
+    );
+    assert_eq!(body(4)["targets"], json!([]));
+    assert_eq!(body(4)["reuseExistingListingType"], false);
+    server.abort();
 }
 
 fn enterprise_request() -> Value {

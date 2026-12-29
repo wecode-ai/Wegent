@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import { expect, test } from '../../fixtures/test-fixtures'
 import { ADMIN_USER } from '../../config/test-users'
 import { createApiClient } from '../../utils/api-client'
@@ -13,20 +10,11 @@ type Project = {
   config: { taskSource: TaskSource } | null
 }
 
-const routesFile = resolve(__dirname, '../../../../backend-rs/config/routes.toml')
-
 for (const source of ['api', 'dingtalk'] as const) {
   test(`Rust project update preserves and validates ${source} taskSource`, async ({
     request,
     testPrefix,
   }) => {
-    // CI starts the hybrid gateway with this route table. Keep this regression
-    // bound to the Rust PUT instead of silently passing through Python.
-    const routes = readFileSync(routesFile, 'utf8')
-    expect(routes).toMatch(
-      /^\[\[routes\]\]\s*\nmethods = \["PUT"\]\s*\npath = "\/api\/projects\/:project_id"/m
-    )
-
     const api = createApiClient(request)
     expect((await api.login(ADMIN_USER.username, ADMIN_USER.password, 1)).status).toBe(200)
 

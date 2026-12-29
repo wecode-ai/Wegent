@@ -28,8 +28,9 @@
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use chrono::NaiveDateTime;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 use crate::ProjectState;
 use crate::board_snapshot::repository::BoardSnapshotRepository;
@@ -47,6 +48,13 @@ SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, kinds.name AS kinds
 FROM kinds INNER JOIN resource_members ON resource_members.resource_id = kinds.id AND resource_members.resource_type = 'CollaborationGroup' \n\
 WHERE kinds.kind = 'CollaborationGroup' AND kinds.is_active IS true AND resource_members.entity_type = 'project' AND resource_members.entity_id = ? AND resource_members.status = 'approved' ORDER BY kinds.name, kinds.id";
 
+#[derive(Debug, Deserialize, Serialize)]
+struct TemplateSource {
+    name: String,
+    version: String,
+    responsibilities: BTreeMap<String, String>,
+}
+
 /// One `CollaborationGroupResponse` item rendered in the source field order.
 /// `SnowflakeId` fields serialize as strings; `created_by_user_id` stays
 /// numeric and the timestamps render as pydantic naive datetimes.
@@ -54,6 +62,8 @@ WHERE kinds.kind = 'CollaborationGroup' AND kinds.is_active IS true AND resource
 pub(super) struct CollaborationGroupItem {
     pub(super) binding_required: bool,
     pub(super) personal_team_managed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    template_source: Option<TemplateSource>,
     pub(super) id: String,
     pub(super) workspace_id: String,
     pub(super) owner_type: String,
@@ -74,7 +84,7 @@ pub(super) struct CollaborationGroupItem {
 
 /// `CollaborationGroupListResponse`: the endpoint's list envelope.
 #[derive(Debug, Serialize)]
-struct CollaborationGroupListResponse {
+pub struct CollaborationGroupListResponse {
     items: Vec<CollaborationGroupItem>,
 }
 
@@ -95,6 +105,14 @@ pub(super) struct CollaborationGroupRow {
     pub(super) created_at: NaiveDateTime,
     #[mysql(rename = "kinds_updated_at")]
     pub(super) updated_at: NaiveDateTime,
+}
+
+/// One project-bound collaboration group offered as an assignment candidate.
+#[derive(Debug, Serialize)]
+pub struct CollaborationGroupCandidate {
+    pub id: String,
+    pub name: String,
+    pub capability: String,
 }
 
 /// GET /api/v1/cloud-projects/{project_id}/collaboration-groups: the
@@ -201,12 +219,71 @@ pub(super) fn group_response(
     project_id: &str,
 ) -> Result<CollaborationGroupItem, FastApiError> {
     let (owner_type, owner_id) = group_owner(row, project_id)?;
-    let payload = row
-        .json
+    group_values(row, workspace_id, owner_type, owner_id)
+}
+
+/// Workspace grants are scoped by the viewer check in the endpoint. Their
+/// owner is the workspace itself irrespective of the group's namespace.
+pub async fn workspace_groups(
+    mysql: &impl Mysql,
+    workspace_id: i64,
+) -> Result<CollaborationGroupListResponse, FastApiError> {
+    use wegent_resource_store::kind_rows::KIND_COLUMNS;
+    let sql = format!(
+        "SELECT {KIND_COLUMNS} FROM kinds INNER JOIN resource_members \
+        ON kinds.id = resource_members.resource_id WHERE resource_members.resource_type = 'CollaborationGroup' \
+        AND resource_members.entity_type = 'workspace' AND resource_members.entity_id = '{workspace_id}' \
+        AND resource_members.status = 'approved' AND kinds.kind = 'CollaborationGroup' \
+        AND kinds.is_active IS true ORDER BY kinds.name, kinds.id"
+    );
+    let rows: Vec<CollaborationGroupRow> =
+        mysql.fetch_all(sql, ()).await.map_err(internal_error)?;
+    let items = rows
+        .iter()
+        .map(|row| group_values(row, workspace_id, "workspace", workspace_id))
+        .collect::<Result<_, _>>()?;
+    Ok(CollaborationGroupListResponse { items })
+}
+
+/// `list_project_collaboration_groups` for the assignment candidates tool:
+/// only approved groups granted to the requested project.
+pub async fn project_group_candidates(
+    mysql: &impl Mysql,
+    project_id: i64,
+    _workspace_id: i64,
+) -> Result<Vec<CollaborationGroupCandidate>, FastApiError> {
+    let project_key = project_id.to_string();
+    let rows = collaboration_group_rows(mysql, &project_key)
+        .await
+        .map_err(internal_error)?;
+    rows.into_iter()
+        .map(|row| {
+            group_owner(&row, &project_key)?;
+            let payload = group_payload(&row);
+            Ok(CollaborationGroupCandidate {
+                id: row.id.to_string(),
+                name: row.name,
+                capability: text(payload["spec"].get("description")),
+            })
+        })
+        .collect()
+}
+
+fn group_payload(row: &CollaborationGroupRow) -> Value {
+    row.json
         .as_ref()
         .map(|json| json.0.to_value())
         .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
+        .unwrap_or_else(|| json!({}))
+}
+
+pub(super) fn group_values(
+    row: &CollaborationGroupRow,
+    workspace_id: i64,
+    owner_type: &str,
+    owner_id: i64,
+) -> Result<CollaborationGroupItem, FastApiError> {
+    let payload = group_payload(row);
     let empty = json!({});
     let spec = payload
         .get("spec")
@@ -222,6 +299,10 @@ pub(super) fn group_response(
     Ok(CollaborationGroupItem {
         binding_required: status_field("state").and_then(Value::as_str) == Some("binding_required"),
         personal_team_managed: payload["metadata"]["personalTeamSource"].is_object(),
+        template_source: payload["metadata"]
+            .get("templateSource")
+            .filter(|_| owner_type == "project")
+            .and_then(|source| TemplateSource::deserialize(source).ok()),
         id: row.id.to_string(),
         workspace_id: workspace_id.to_string(),
         owner_type: owner_type.to_string(),
@@ -380,6 +461,14 @@ mod tests {
         assert_eq!(item.version, 3);
         assert_eq!(item.created_by_user_id, 86);
         assert_eq!(item.created_at, "1970-01-01T00:00:00");
+    }
+
+    #[test]
+    fn workspace_grant_uses_the_queried_owner() {
+        let item = super::group_values(&row("projects/7", json!({})), 8, "workspace", 8).unwrap();
+        assert_eq!(item.owner_type, "workspace");
+        assert_eq!(item.owner_id, "8");
+        assert_eq!(item.workspace_id, "8");
     }
 
     #[test]

@@ -330,6 +330,18 @@ async fn assert_cloud_issue_access(target_project_id: &'static str) {
     );
     assert_eq!(read["id"], "ISSUE-2");
     assert_eq!(read["cloud_project_id"], target_project_id);
+    let invalid = call_tool_with_runtime_context(
+        &runtime,
+        "update_board_item",
+        json!({"space_id":target_project_id,"item_id":"ISSUE-2",
+            "item":{"version":read["version"],"resource_participants":[{"user_id":7}]}}),
+        &context,
+    )
+    .await;
+    assert_eq!(invalid["isError"], true);
+    let guidance = invalid["content"][0]["text"].as_str().unwrap();
+    assert!(guidance.contains(collaborators::ADD));
+    assert!(guidance.contains(collaborators::LIST));
     let wrong_project = call_tool_with_runtime_context(
         &runtime,
         collaborators::ADD,

@@ -60,9 +60,11 @@ fn query_errors_follow_declaration_order() {
         .validated()
         .expect_err("rejected");
     assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let detail: serde_json::Value =
-        serde_json::from_str(&error.validation_detail()).expect("detail is JSON");
-    let entries = detail.as_array().expect("detail array");
+    // The application's `RequestValidationError` handler wraps the entries:
+    // `{"error_code":422,"detail":"...","errors":[...]}`.
+    let body = error.body_json();
+    assert_eq!(body["error_code"], 422);
+    let entries = body["errors"].as_array().expect("errors array");
     assert_eq!(entries.len(), 3);
     assert_eq!(entries[0]["type"], "literal_error");
     assert_eq!(entries[0]["loc"], json!(["query", "app_type"]));
@@ -82,16 +84,16 @@ fn query_rejects_non_integer_and_over_max_limit() {
     let error = query(None, None, Some("abc"), None)
         .validated()
         .expect_err("rejected");
-    let detail: serde_json::Value =
-        serde_json::from_str(&error.validation_detail()).expect("detail is JSON");
+    let body = error.body_json();
+    let detail = body["errors"].as_array().expect("errors array");
     assert_eq!(detail[0]["type"], "int_parsing");
     assert_eq!(detail[0]["input"], "abc");
 
     let error = query(None, None, None, Some("101"))
         .validated()
         .expect_err("rejected");
-    let detail: serde_json::Value =
-        serde_json::from_str(&error.validation_detail()).expect("detail is JSON");
+    let body = error.body_json();
+    let detail = body["errors"].as_array().expect("errors array");
     assert_eq!(detail[0]["type"], "less_than_equal");
     assert_eq!(
         detail[0]["msg"],

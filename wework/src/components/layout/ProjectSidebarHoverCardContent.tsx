@@ -95,7 +95,6 @@ export function ProjectSidebarHoverCardContent({
             'flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40',
             pinned && 'text-primary'
           )}
-          title={pinned ? t('workbench.unpin_project') : t('workbench.pin_project')}
           aria-label={pinned ? t('workbench.unpin_project') : t('workbench.pin_project')}
         >
           <Pin className={cn('h-4 w-4', pinned && 'fill-current')} />

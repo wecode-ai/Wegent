@@ -1,13 +1,13 @@
 //! New project-pool sessions may move after the previous Runner goes offline.
 
 use anyhow::Result;
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json};
 use brz_redis::Redis;
+use brz_redis::RedisService;
 use serde_json::Value;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use crate::{
-    AppState,
     device_identity::{DeviceKindRow, identity_from_device},
     device_online_state::online_key,
 };
@@ -24,11 +24,11 @@ struct BoundDevice {
 }
 
 pub(crate) async fn bound_device_offline(
-    app: &AppState,
-    query: &mut impl MysqlQuery,
+    redis: Option<&RedisService>,
+    query: &mut impl MysqlExecutor,
     bound: &str,
 ) -> Result<bool> {
-    let (Some(redis), Ok(id)) = (app.redis.as_ref(), bound.parse::<i64>()) else {
+    let (Some(redis), Ok(id)) = (redis, bound.parse::<i64>()) else {
         return Ok(false);
     };
     let device: Option<BoundDevice> = query.fetch_optional(
@@ -60,8 +60,8 @@ pub(crate) async fn bound_device_offline(
 }
 
 pub(crate) async fn permits_on(
-    app: &AppState,
-    query: &mut impl MysqlQuery,
+    redis: Option<&RedisService>,
+    query: &mut impl MysqlExecutor,
     execution: &Execution,
     bound: &str,
 ) -> Result<bool> {
@@ -72,7 +72,7 @@ pub(crate) async fn permits_on(
         || selection["resolved_environment_id"].as_str().is_some()
         || !runner_routes(&execution.agent_id, &selection)
             .all(|(_, route)| route["execution_policy"]["mode"] == "project_pool")
-        || !bound_device_offline(app, query, bound).await?
+        || !bound_device_offline(redis, query, bound).await?
     {
         return Ok(false);
     }

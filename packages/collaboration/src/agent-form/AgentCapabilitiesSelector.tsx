@@ -12,6 +12,7 @@ import { Popover, PopoverContent } from '../controls/Popover'
 import { Button as ControlButton } from '../markdown/Button'
 import { CapabilityHeader, CapabilityItem } from './CapabilityList'
 import type { UnifiedAgentPluginRef } from './types'
+import { Tooltip } from '../controls/Tooltip'
 
 export interface AgentCapabilitySkill {
   description?: string
@@ -351,61 +352,67 @@ function CapabilityPicker<T>({
                     .filter(Boolean)
                     .join(' · ')
                   return (
-                    <label
-                      className={[
-                        'grid min-h-11 cursor-pointer items-center gap-2 rounded-lg px-2 transition-colors hover:bg-muted md:min-h-10',
-                        getIconLabel
-                          ? 'grid-cols-[22px_minmax(0,1fr)_auto]'
-                          : 'grid-cols-[auto_minmax(0,1fr)_minmax(0,auto)]',
-                      ].join(' ')}
+                    <Tooltip
                       key={key}
-                      title={description || undefined}
+                      label={(description || undefined) ?? ''}
+                      onlyWhenTruncated="not-full"
                     >
-                      {getIconLabel ? (
-                        <ComposerPluginIcon
-                          className="plugin-icon-slot h-[22px] w-[22px] rounded-md"
-                          logo={{
-                            contrastPad: false,
-                            source: 'fallback',
-                            url: null,
-                          }}
-                          name={getIconLabel(item)}
-                        />
-                      ) : null}
-                      <span className="min-w-0 py-1">
-                        <span className="block truncate text-base leading-5 text-text-primary">
-                          {label}
+                      <label
+                        className={[
+                          'grid min-h-11 cursor-pointer items-center gap-2 rounded-lg px-2 transition-colors hover:bg-muted md:min-h-10',
+                          getIconLabel
+                            ? 'grid-cols-[22px_minmax(0,1fr)_auto]'
+                            : 'grid-cols-[auto_minmax(0,1fr)_minmax(0,auto)]',
+                        ].join(' ')}
+                      >
+                        {getIconLabel ? (
+                          <ComposerPluginIcon
+                            className="plugin-icon-slot h-[22px] w-[22px] rounded-md"
+                            logo={{
+                              contrastPad: false,
+                              source: 'fallback',
+                              url: null,
+                            }}
+                            name={getIconLabel(item)}
+                          />
+                        ) : null}
+                        <span className="min-w-0 py-1">
+                          <span className="block truncate text-base leading-5 text-text-primary">
+                            {label}
+                          </span>
+                          {subtitle ? (
+                            <span className="block truncate text-sm leading-5 text-text-secondary">
+                              {subtitle}
+                            </span>
+                          ) : null}
                         </span>
-                        {subtitle ? (
-                          <span className="block truncate text-sm leading-5 text-text-secondary">
-                            {subtitle}
+                        <Checkbox
+                          checked={checked}
+                          className={[
+                            'h-4 w-4 shrink-0 accent-current',
+                            getIconLabel ? undefined : 'order-first',
+                          ]
+                            .filter(Boolean)
+                            .join(' ')}
+                          data-testid={testOptionId(item)}
+                          aria-label={
+                            requiredKeys.has(key)
+                              ? `${getLabel(item)} · ${requiredLabel}`
+                              : undefined
+                          }
+                          disabled={busy || requiredKeys.has(key)}
+                          onCheckedChange={checked => {
+                            onChange(item, checked === true)
+                            close()
+                          }}
+                        />
+                        {!getIconLabel ? (
+                          <span className="shrink-0 truncate text-xs text-text-muted">
+                            {getMeta(item)}
                           </span>
                         ) : null}
-                      </span>
-                      <Checkbox
-                        checked={checked}
-                        className={[
-                          'h-4 w-4 shrink-0 accent-current',
-                          getIconLabel ? undefined : 'order-first',
-                        ]
-                          .filter(Boolean)
-                          .join(' ')}
-                        data-testid={testOptionId(item)}
-                        aria-label={
-                          requiredKeys.has(key) ? `${getLabel(item)} · ${requiredLabel}` : undefined
-                        }
-                        disabled={busy || requiredKeys.has(key)}
-                        onCheckedChange={checked => {
-                          onChange(item, checked === true)
-                          close()
-                        }}
-                      />
-                      {!getIconLabel ? (
-                        <span className="shrink-0 truncate text-xs text-text-muted">
-                          {getMeta(item)}
-                        </span>
-                      ) : null}
-                    </label>
+                      </label>
+                    </Tooltip>
                   )
                 })
               ) : (

@@ -126,6 +126,15 @@ async fn delivery_files(
     Ok(json!({"items":items}))
 }
 
+#[brz_http_server::get("/api/v1/projects/:project_id/delivery-files",group=project_coordination)]
+async fn delivery_files_alias(
+    #[inject(mysql)] mysql: RequestMysql<'_>,
+    project_id: &str,
+    #[auth] user: SessionUser,
+) -> Result<Value, FastApiError> {
+    delivery_files(mysql, project_id, user).await
+}
+
 #[derive(FromMysqlRow)]
 struct Attachment {
     #[mysql(rename = "loop_items_1_id")]
@@ -222,6 +231,17 @@ async fn task_attachments(
         })
         .collect::<Vec<_>>();
     Ok(json!({"items":items}))
+}
+
+#[brz_http_server::get("/api/v1/projects/:project_id/task-attachments",group=project_coordination)]
+async fn task_attachments_alias(
+    #[inject(state)] state: &ProjectState,
+    #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
+    #[inject(mysql)] mysql: RequestMysql<'_>,
+    project_id: &str,
+    #[auth] user: SessionUser,
+) -> Result<Value, FastApiError> {
+    task_attachments(state, http, mysql, project_id, user).await
 }
 
 #[cfg(test)]

@@ -13,29 +13,30 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from '@wegent/collaboration/controls/MenuParts'
-import { controlOption, controlPopup } from '@wegent/collaboration/controls/recipes'
-import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
+import { controlPopup } from '@wegent/collaboration/controls/recipes'
 import {
   Check,
   ChevronDown,
   Code2,
   Folder,
+  FolderOpen,
+  Loader2,
   Monitor,
   Plus,
   Settings2,
   SquareTerminal,
 } from 'lucide-react'
-import { useRef, useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
+import { Tooltip } from '@/components/ui/tooltip'
+import { PANE_HEADER_BUTTON_CLASS, PANE_MENU_ITEM_CLASS } from '../paneHeaderStyles'
 
-interface LocalWorkspaceOpenerPickerProps {
-  ariaLabel: string
-  buttonTestId?: string
-  menuTestId?: string
-  optionTestIdPrefix?: string
+interface WorkspaceOpenerPickerProps {
+  local: boolean
+  ideUnavailable?: boolean
+  showFolder?: boolean
   disabled?: boolean
-  buttonClassName: string
-  preferredPlacement?: 'above' | 'below'
-  align?: 'start' | 'end'
+  initialLoading: boolean
+  onBrowseFiles?: () => void
   catalog: readonly LocalWorkspaceOpenerAvailability[]
   currentOpener: LocalWorkspaceOpenerId | null
   onChooseOther?: () => void | Promise<void>
@@ -44,159 +45,150 @@ interface LocalWorkspaceOpenerPickerProps {
   onSelect: (opener: LocalWorkspaceOpenerId) => void | Promise<void>
 }
 
-export function LocalWorkspaceOpenerPicker({
-  ariaLabel,
-  buttonTestId,
-  menuTestId,
-  optionTestIdPrefix,
-  disabled = false,
-  buttonClassName,
-  preferredPlacement = 'below',
-  align = 'end',
+export function WorkspaceOpenerPicker({
+  local,
+  ideUnavailable,
+  showFolder,
+  disabled,
+  initialLoading,
+  onBrowseFiles,
   catalog,
   currentOpener,
   onChooseOther,
   onManage,
   onOpen,
   onSelect,
-}: LocalWorkspaceOpenerPickerProps) {
+}: WorkspaceOpenerPickerProps) {
   const { t } = useTranslation('common')
-  const [open, setOpen] = useState(false)
-  const [preparing, setPreparing] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const request = useRef(0)
-  const theme = useCollaborationPortalTheme()
-
-  const prepareMenu = async () => {
-    const revision = ++request.current
-    setPreparing(true)
-    setError(null)
-    try {
-      await onOpen?.()
-      if (request.current === revision) setOpen(true)
-    } catch (cause) {
-      if (request.current === revision)
-        setError(cause instanceof Error ? cause.message : String(cause))
-    } finally {
-      if (request.current === revision) setPreparing(false)
-    }
-  }
-
-  const openers = catalog
-    .filter(opener => opener.available)
-    .map(opener => ({
-      id: opener.id,
-      label: localWorkspaceOpenerLabel(opener, t),
-      iconDataUrl: opener.iconDataUrl,
-    }))
-  const showChooseOther = getPlatform() === 'win' && onChooseOther != null
+  const openers = local ? catalog : []
+  const ariaLabel = local
+    ? t('workbench.choose_project_ide')
+    : t('workbench.open_workspace_location')
+  const prefix = local ? 'open-local-workspace' : 'open-remote-workspace'
+  const showChooseOther = local && getPlatform() === 'win' && onChooseOther != null
   return (
-    <>
-      <Menu
-        open={open}
-        onOpenChange={(next, details) => {
-          if (next && onOpen) {
-            details.cancel()
-            if (!preparing) void prepareMenu()
-          } else {
-            setOpen(next)
-          }
-        }}
+    <Menu
+      onOpenChange={next => {
+        if (next && local) void onOpen?.()
+      }}
+    >
+      <MenuTrigger
+        render={<button type="button" />}
+        data-testid={prefix + '-picker-button'}
+        disabled={disabled}
+        aria-busy={(local && initialLoading) || undefined}
+        aria-label={ariaLabel}
+        className={cn(
+          PANE_HEADER_BUTTON_CLASS,
+          'w-auto min-w-7 gap-1 px-1.5 text-sm font-medium text-text-primary outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:w-auto [&>svg:last-child]:size-3.5 [&>svg:last-child]:text-text-secondary'
+        )}
+        onClick={event => event.stopPropagation()}
       >
-        <MenuTrigger
-          render={<button type="button" />}
-          data-testid={buttonTestId}
-          disabled={disabled || preparing}
-          aria-busy={preparing || undefined}
-          aria-label={ariaLabel}
-          className={buttonClassName}
-          onClick={event => event.stopPropagation()}
-        >
-          <ChevronDown className="h-4 w-4" />
-        </MenuTrigger>
-        <MenuContent
-          {...theme}
-          data-testid={menuTestId}
-          aria-label={ariaLabel}
-          side={preferredPlacement === 'above' ? 'top' : 'bottom'}
-          align={align}
-          sideOffset={4}
-          collisionPadding={8}
-          className={cn(controlPopup, 'w-70')}
-        >
-          {openers.length > 0 && (
-            <div className="px-2.5 py-1 text-xs text-text-secondary">
+        {showFolder && <FolderOpen aria-hidden="true" />}
+        <span data-testid="open-workspace-location-label" className="whitespace-nowrap">
+          {t('workbench.open_workspace_location')}
+        </span>
+        <ChevronDown aria-hidden="true" />
+      </MenuTrigger>
+      <MenuContent
+        data-testid={prefix + '-picker-menu'}
+        aria-label={ariaLabel}
+        side="bottom"
+        align="end"
+        sideOffset={4}
+        collisionPadding={8}
+        className={cn(
+          controlPopup,
+          'flex w-60 flex-col overflow-hidden [--dsw-focus-ring-color:transparent]'
+        )}
+      >
+        {local && initialLoading && (
+          <div role="status" className="flex items-center gap-1.5 p-2 text-sm text-text-secondary">
+            <Loader2 className="size-4 animate-spin" />
+            {t('workbench.workspace_file_loading_openers')}
+          </div>
+        )}
+        {ideUnavailable && (
+          <div className="px-2 py-1.5 text-xs text-text-secondary">
+            {t('workbench.project_ide_unavailable_tooltip')}
+          </div>
+        )}
+        {openers.length > 0 && (
+          <>
+            <div className="shrink-0 px-2 py-1.5 text-xs text-text-secondary">
               {t('workbench.opener_preference_hint')}
             </div>
-          )}
-          {openers.map(opener => (
-            <MenuItem
-              key={opener.id}
-              value={opener.id}
-              aria-current={opener.id === currentOpener || undefined}
-              render={<button type="button" />}
-              data-testid={optionTestIdPrefix ? optionTestIdPrefix + '-' + opener.id : undefined}
-              onSelect={() => {
-                setOpen(false)
-                return onSelect(opener.id)
-              }}
-              className={controlOption}
+            <div
+              role="presentation"
+              className="min-h-0 overflow-y-auto overscroll-contain [scrollbar-width:thin]"
             >
-              <LocalWorkspaceOpenerIcon
-                opener={opener.id}
-                iconDataUrl={opener.iconDataUrl}
-                className="h-4 w-4 shrink-0"
-              />
-              <span className="min-w-0 flex-1 truncate" title={opener.label}>
-                {opener.label}
-              </span>
-              {opener.id === currentOpener && (
-                <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
-              )}
-            </MenuItem>
-          ))}
-          {onManage != null && (
-            <>
-              {openers.length > 0 && <MenuSeparator className="my-1 h-px bg-border" />}
-              <MenuItem
-                value="manage-openers"
-                render={<button type="button" />}
-                data-testid="open-local-workspace-manage-button"
-                onSelect={onManage}
-                className={controlOption}
-              >
-                <Settings2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                {t('workbench.opener_manage')}
-              </MenuItem>
-            </>
-          )}
-          {showChooseOther && (
-            <>
-              <MenuSeparator className="my-1 h-px bg-border" />
-              <MenuItem
-                value="choose-other"
-                render={<button type="button" />}
-                data-testid="open-local-workspace-choose-other-button"
-                onSelect={onChooseOther}
-                className={controlOption}
-              >
-                <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
-                {t('workbench.opener_choose_other')}
-              </MenuItem>
-            </>
-          )}
-        </MenuContent>
-      </Menu>
-      {error && (
-        <span
-          role="alert"
-          data-testid={buttonTestId ? buttonTestId + '-error' : undefined}
-          className="text-sm text-destructive"
-        >
-          {ariaLabel}: {error}
-        </span>
-      )}
-    </>
+              {openers.map(opener => {
+                const label = localWorkspaceOpenerLabel(opener, t)
+                return (
+                  <MenuItem
+                    key={opener.id}
+                    value={opener.id}
+                    aria-current={opener.id === currentOpener || undefined}
+                    render={<button type="button" />}
+                    data-testid={'open-local-workspace-option-' + opener.id}
+                    onSelect={() => void onSelect(opener.id)}
+                    className={PANE_MENU_ITEM_CLASS}
+                  >
+                    <LocalWorkspaceOpenerIcon
+                      opener={opener.id}
+                      iconDataUrl={opener.iconDataUrl}
+                      className="size-4 shrink-0 rounded border-0 shadow-none"
+                    />
+                    <Tooltip label={label} onlyWhenTruncated="not-full">
+                      <span className="min-w-0 flex-1 truncate">{label}</span>
+                    </Tooltip>
+                    {opener.id === currentOpener && (
+                      <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    )}
+                  </MenuItem>
+                )
+              })}
+            </div>
+            {(onManage || showChooseOther) && <MenuSeparator className="shrink-0" />}
+          </>
+        )}
+        {!local && onBrowseFiles && (
+          <MenuItem
+            value="files"
+            data-testid="open-remote-workspace-files"
+            onSelect={onBrowseFiles}
+            className={PANE_MENU_ITEM_CLASS}
+          >
+            <FolderOpen className="size-4 shrink-0" aria-hidden="true" />
+            {t('workbench.open_workspace_files')}
+          </MenuItem>
+        )}
+        {local && onManage != null && (
+          <MenuItem
+            value="manage-openers"
+            render={<button type="button" />}
+            data-testid="open-local-workspace-manage-button"
+            onSelect={onManage}
+            className={PANE_MENU_ITEM_CLASS}
+          >
+            <Settings2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {t('workbench.opener_manage')}
+          </MenuItem>
+        )}
+        {showChooseOther && (
+          <MenuItem
+            value="choose-other"
+            render={<button type="button" />}
+            data-testid="open-local-workspace-choose-other-button"
+            onSelect={onChooseOther}
+            className={PANE_MENU_ITEM_CLASS}
+          >
+            <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {t('workbench.opener_choose_other')}
+          </MenuItem>
+        )}
+      </MenuContent>
+    </Menu>
   )
 }
 

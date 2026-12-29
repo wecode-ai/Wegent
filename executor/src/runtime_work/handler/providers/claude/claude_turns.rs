@@ -236,7 +236,11 @@ impl RuntimeWorkRpcHandler {
         link.runtime_handle.get("goal").cloned()
     }
 
-    pub(super) fn set_claude_goal(&self, link: &RuntimeTaskLink, payload: &Value) -> Value {
+    pub(super) fn set_claude_goal(
+        &self,
+        link: &RuntimeTaskLink,
+        payload: &Value,
+    ) -> Result<Value, AppIpcError> {
         let current = self.get_claude_goal(link);
         // A lifecycle mutation must retain the same objective's accounting and budget.
         let mut update = if payload.get("objective").is_none() {
@@ -254,12 +258,16 @@ impl RuntimeWorkRpcHandler {
                 .and_then(|goal| string_field(goal, "objective"))
         });
         let goal = claude_goal_value(&link.local_task_id, payload, objective);
-        self.store.update_task(&link.local_task_id, |stored| {
-            set_claude_goal_in_handle(&mut stored.runtime_handle, Some(goal.clone()));
-            stored.goal_status = string_field(&goal, "status");
-            stored.updated_at = now_ms();
-        });
-        goal
+        self.store
+            .update_task_without_snapshot(&link.local_task_id, |stored| {
+                set_claude_goal_in_handle(&mut stored.runtime_handle, Some(goal.clone()));
+                stored.goal_status = string_field(&goal, "status");
+                stored.updated_at = now_ms();
+            })
+            .ok_or_else(|| {
+                AppIpcError::new("goal_save_failed", "Could not persist the Claude goal")
+            })?;
+        Ok(goal)
     }
 
     pub(super) fn clear_claude_goal(&self, link: &RuntimeTaskLink) -> bool {
@@ -279,10 +287,14 @@ impl RuntimeWorkRpcHandler {
         workspace_path: &str,
         request: &ExecutionRequest,
         payload: &Value,
+        side_input: Option<String>,
     ) {
         let mut user_message = cached_user_message(local_task_id, request, payload);
         if let Some(message) = user_message.as_mut() {
             message["turnId"] = json!(request.subtask_id);
+            if let Some(original) = side_input {
+                message["sideInputTurnId"] = Value::String(original);
+            }
         }
         let presentation = user_message_presentation(payload);
         self.store.record_shell_message(
@@ -343,21 +355,16 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn prepare_claude_shell(
         &self,
-        turn: SpawnTurnRequest,
+        turn: &mut SpawnTurnRequest,
         restore_startup: Option<Arc<RestoreStartupGate>>,
         requires_task_link: bool,
         permission_revision: Option<uuid::Uuid>,
         delivered_policy: Option<Value>,
-    ) -> Option<PreparedShell<'_>> {
-        let SpawnTurnRequest {
-            local_task_id,
-            mut request,
-            claude_edit: edit,
-            ..
-        } = turn;
-        let owner = ReservationOwner::from_request(&request);
+    ) -> Result<PreparedShell<'_>, AppIpcError> {
+        let local_task_id = &turn.local_task_id;
+        let request = &mut turn.request;
         let protected = request.stand_in_task_permissions.is_some();
-        let delivered_policy = apply_claude_stand_in_policy_update(&mut request)
+        let delivered_policy = apply_claude_stand_in_policy_update(request)
             .then_some(delivered_policy)
             .flatten();
         // Claude does not deliver Codex additionalContext fragments as turn input.
@@ -365,75 +372,45 @@ impl RuntimeWorkRpcHandler {
             snapshot["ghostVersion"] = Value::Null;
         }
         request.agent_home_runtime_task_id = Some(local_task_id.clone());
-        let backend_connection =
-            if protected && super::automatic_turns::is_automatic_input(&request) {
-                self.validate_saved_task_grant_account(&local_task_id, &request)
-            } else if protected && request.extra.contains_key("standInSchedule") {
-                self.validate_saved_task_grant_account(&local_task_id, &request)
-                    .and_then(|connection| {
-                        connection.map(Some).ok_or_else(|| {
-                            AppIpcError::new(
-                                "permission_denied",
-                                "The protected model requires its original backend account",
-                            )
-                        })
+        let backend_connection = if protected && super::automatic_turns::is_automatic_input(request)
+        {
+            self.validate_saved_task_grant_account(local_task_id, request)
+        } else if protected && request.extra.contains_key("standInSchedule") {
+            self.validate_saved_task_grant_account(local_task_id, request)
+                .and_then(|connection| {
+                    connection.map(Some).ok_or_else(|| {
+                        AppIpcError::new(
+                            "permission_denied",
+                            "The protected model requires its original backend account",
+                        )
                     })
-            } else {
-                self.backend_connection_snapshot()
-            };
-        let backend_connection = match backend_connection {
-            Ok(connection) => connection,
-            Err(error) => {
-                self.fail_local_task_execution_start(&local_task_id, &error, owner);
-                return None;
-            }
-        };
-        let backend_credentials = match backend_connection
+                })
+        } else {
+            self.backend_connection_snapshot()
+        }?;
+        let invalid_model = |message| AppIpcError::new("invalid_model_configuration", message);
+        let backend_credentials = backend_connection
             .as_ref()
             .map(BackendSessionCredentials::try_from)
             .transpose()
-        {
-            Ok(credentials) => credentials,
-            Err(message) => {
-                self.fail_local_task_execution_start(
-                    &local_task_id,
-                    &AppIpcError::new("invalid_model_configuration", message),
-                    owner,
-                );
-                return None;
-            }
-        };
-        let model_route = if protected {
-            prepare_protected_claude_model_route(&mut request, backend_credentials.as_ref())
+            .map_err(invalid_model)?;
+        if protected {
+            prepare_protected_claude_model_route(request, backend_credentials.as_ref())
         } else {
-            prepare_claude_cloud_model_route(&mut request, backend_credentials.as_ref())
-        };
-        if let Err(message) = model_route {
-            self.fail_local_task_execution_start(
-                &local_task_id,
-                &AppIpcError::new("invalid_model_configuration", message),
-                owner,
-            );
-            return None;
+            prepare_claude_cloud_model_route(request, backend_credentials.as_ref())
         }
-        let (mut request, model_proxy) = match prepare_claude_model_proxy(request) {
-            Ok(prepared) => prepared,
-            Err(message) => {
-                self.fail_local_task_execution_start(
-                    &local_task_id,
-                    &AppIpcError::new("invalid_model_configuration", message),
-                    owner,
-                );
-                return None;
-            }
-        };
+        .map_err(invalid_model)?;
+        let model_proxy = prepare_claude_model_proxy(request).map_err(invalid_model)?;
+        let mut request = std::mem::take(request);
+        let local_task_id = std::mem::take(&mut turn.local_task_id);
+        let edit = turn.claude_edit.take();
         let session = local_task_id.clone();
         let command = request
             .extra
             .get("runtime_command_id")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        Some(PreparedShell::new(
+        Ok(PreparedShell::new(
             session.clone(),
             session,
             command,
@@ -841,6 +818,7 @@ impl RuntimeWorkRpcHandler {
                 terminal_status,
                 |link| super::personal_pipeline::current_pipeline_stage(link, request),
                 |link| {
+                    super::lifecycle::clear_preparation_failure(link);
                     if let Some(launched) = native_launch.as_deref() {
                         let previous = &mut link.runtime_handle["executorSession"];
                         if previous["runtimeTaskId"] == id.as_str()
@@ -885,7 +863,7 @@ impl RuntimeWorkRpcHandler {
                         }),
                     ))
                     .await;
-                self.finish_local_shell_task(id, sink.execution_id, "failed");
+                self.finish_local_shell_task(id, sink.execution_id, "failed", Default::default());
                 return false;
             }
         };
@@ -923,6 +901,8 @@ impl RuntimeWorkRpcHandler {
                 );
             }
         }
+        let business =
+            crate::runtime_work::handler::stand_in_outcome::Outcome::from_execution(&outcome);
         let cancelled = matches!(outcome, ExecutionOutcome::Cancelled { .. });
         if let Some(event) = crate::runner::result_event(builder, outcome) {
             let _ = sink.send(event).await;
@@ -930,7 +910,7 @@ impl RuntimeWorkRpcHandler {
         let settled = if cancelled {
             self.settle_cancelled_local_task_execution(id, sink.execution_id)
         } else {
-            self.finish_local_shell_task(id, sink.execution_id, settlement.status)
+            self.finish_local_shell_task(id, sink.execution_id, settlement.status, business)
         };
         if settled {
             settlement.deliver(self, id, request);
@@ -1090,20 +1070,14 @@ fn apply_claude_stand_in_policy_update(request: &mut ExecutionRequest) -> bool {
 }
 
 fn prepare_claude_model_proxy(
-    mut request: ExecutionRequest,
-) -> Result<
-    (
-        ExecutionRequest,
-        Option<local_model_proxy::HarnessTurnRoute>,
-    ),
-    String,
-> {
+    request: &mut ExecutionRequest,
+) -> Result<Option<local_model_proxy::HarnessTurnRoute>, String> {
     let Some(upstream) = local_model_proxy::upstream_from_model_config(&request.model_config)?
     else {
-        return Ok((request, None));
+        return Ok(None);
     };
     let Some(model_config) = request.model_config.as_object_mut() else {
-        return Ok((request, None));
+        return Ok(None);
     };
     let proxy = local_model_proxy::HarnessTurnRoute::messages(upstream)
         .map_err(|error| format!("Could not open Claude model proxy: {error}"))?;
@@ -1116,7 +1090,7 @@ fn prepare_claude_model_proxy(
         Value::String(local_model_proxy::API_KEY.to_owned()),
     );
     apply_claude_proxy_environment(model_config, proxy.base_url());
-    Ok((request, Some(proxy)))
+    Ok(Some(proxy))
 }
 
 fn apply_claude_proxy_environment(model_config: &mut serde_json::Map<String, Value>, url: &str) {

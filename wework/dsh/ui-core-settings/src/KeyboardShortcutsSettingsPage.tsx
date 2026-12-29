@@ -290,7 +290,6 @@ export function KeyboardShortcutsSettingsPage() {
                     onClick={() => void saveOverride(item.command, item.defaultKey)}
                     disabled={saving}
                     className="inline-flex h-8 w-8 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-60"
-                    title={t('workbench.keyboard_shortcuts_reset', '恢复默认')}
                     aria-label={t('workbench.keyboard_shortcuts_reset', '恢复默认')}
                   >
                     {saving ? (
@@ -304,7 +303,6 @@ export function KeyboardShortcutsSettingsPage() {
                     data-testid={`keyboard-shortcut-clear-${item.command}`}
                     onClick={() => void saveOverride(item.command, null)}
                     disabled={saving}
-                    title={t('workbench.keyboard_shortcuts_clear', '清除')}
                     aria-label={t('workbench.keyboard_shortcuts_clear', '清除')}
                   />
                 </div>

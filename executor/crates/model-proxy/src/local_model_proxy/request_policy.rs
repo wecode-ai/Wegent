@@ -128,7 +128,7 @@ pub(super) fn strip_incompatible_responses_history_ids(request: &mut Value) -> b
 pub(super) async fn prepare(
     upstream: &LocalModelProxyUpstream,
     body: &[u8],
-    vision_sidecar: Option<&VisionSidecarUpstream>,
+    vision_sidecar: Option<(&VisionSidecarUpstream, Option<&super::GatewayCredentials>)>,
     history: &super::history::CodexToolHistory,
     model_switched: bool,
     forked: bool,
@@ -184,14 +184,17 @@ pub(super) async fn prepare(
         body
     };
     // Fork cleanup needs the native item types before Responses normalization.
-    let (body, stripped_encrypted_content) =
-        prepare_fork_request(body, forked && upstream.api_format == "openai-responses")?;
+    let mut request = super::request_preparation::parse_request(&body)?;
+    let stripped_encrypted_content = prepare_fork_request(
+        &mut request,
+        forked && upstream.api_format == "openai-responses",
+    );
     let (body, conversion, expanded_browser_tools) = prepare_request_with_history(
         &upstream.api_format,
         upstream.responses_tool_capabilities(),
         upstream.max_output_tokens,
         upstream.routing_model_id.as_deref(),
-        &body,
+        request,
         history,
     )
     .await?;

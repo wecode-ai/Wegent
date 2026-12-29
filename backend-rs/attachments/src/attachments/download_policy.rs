@@ -89,46 +89,14 @@ where
     Ok(Some(download_disabled()))
 }
 
-/// `db.query(KnowledgeDocument).filter(
-/// KnowledgeDocument.attachment_id == attachment_id).order_by(
-/// KnowledgeDocument.id).first()` — the full labeled projection the source
-/// statement selects; only `kind_id` is decoded.
-const DOCUMENT_BY_ATTACHMENT_QUERY: &str = "SELECT knowledge_documents.id AS knowledge_documents_id, \
-     knowledge_documents.kind_id AS knowledge_documents_kind_id, \
-     knowledge_documents.attachment_id AS knowledge_documents_attachment_id, \
-     knowledge_documents.name AS knowledge_documents_name, \
-     knowledge_documents.file_extension AS knowledge_documents_file_extension, \
-     knowledge_documents.file_size AS knowledge_documents_file_size, \
-     knowledge_documents.status AS knowledge_documents_status, \
-     knowledge_documents.user_id AS knowledge_documents_user_id, \
-     knowledge_documents.is_active AS knowledge_documents_is_active, \
-     knowledge_documents.index_status AS knowledge_documents_index_status, \
-     knowledge_documents.index_generation AS knowledge_documents_index_generation, \
-     knowledge_documents.splitter_config AS knowledge_documents_splitter_config, \
-     knowledge_documents.source_type AS knowledge_documents_source_type, \
-     knowledge_documents.source_config AS knowledge_documents_source_config, \
-     knowledge_documents.origin AS knowledge_documents_origin, \
-     knowledge_documents.folder_id AS knowledge_documents_folder_id, \
-     knowledge_documents.summary AS knowledge_documents_summary, \
-     knowledge_documents.chunks AS knowledge_documents_chunks, \
-     knowledge_documents.created_at AS knowledge_documents_created_at, \
-     knowledge_documents.updated_at AS knowledge_documents_updated_at \
+/// Only the owner and preview extension are required for the download policy.
+const DOCUMENT_BY_ATTACHMENT_QUERY: &str = "SELECT knowledge_documents.kind_id AS knowledge_documents_kind_id, \
+     knowledge_documents.file_extension AS knowledge_documents_file_extension \
      FROM knowledge_documents \
      WHERE knowledge_documents.attachment_id = ? ORDER BY knowledge_documents.id \
      LIMIT 1";
 
-/// `db.query(Kind).filter(Kind.id == document.kind_id,
-/// Kind.kind == "KnowledgeBase", Kind.is_active.is_(True)).first()` — the
-/// full labeled projection; only `json` is decoded.
-const ACTIVE_KNOWLEDGE_BASE_QUERY: &str = "SELECT kinds.id AS kinds_id, \
-     kinds.user_id AS kinds_user_id, \
-     kinds.kind AS kinds_kind, \
-     kinds.name AS kinds_name, \
-     kinds.namespace AS kinds_namespace, \
-     kinds.json AS kinds_json, \
-     kinds.is_active AS kinds_is_active, \
-     kinds.created_at AS kinds_created_at, \
-     kinds.updated_at AS kinds_updated_at \
+const ACTIVE_KNOWLEDGE_BASE_QUERY: &str = "SELECT kinds.json AS kinds_json \
      FROM kinds \
      WHERE kinds.id = ? AND kinds.kind = 'KnowledgeBase' AND kinds.is_active IS true \
      LIMIT 1";
@@ -332,24 +300,15 @@ mod tests {
         assert!(!preview_exempt(None, None));
     }
 
-    /// The recorded statement (case 4d6183d6, attachment 1300614) with the
-    /// inline literal swapped for the bound parameter: the target SQL must
-    /// stay token-identical after whitespace normalization.
     #[test]
-    fn document_query_matches_the_recorded_statement() {
-        let recorded = "SELECT knowledge_documents.id AS knowledge_documents_id, knowledge_documents.kind_id AS knowledge_documents_kind_id, knowledge_documents.attachment_id AS knowledge_documents_attachment_id, knowledge_documents.name AS knowledge_documents_name, knowledge_documents.file_extension AS knowledge_documents_file_extension, knowledge_documents.file_size AS knowledge_documents_file_size, knowledge_documents.status AS knowledge_documents_status, knowledge_documents.user_id AS knowledge_documents_user_id, knowledge_documents.is_active AS knowledge_documents_is_active, knowledge_documents.index_status AS knowledge_documents_index_status, knowledge_documents.index_generation AS knowledge_documents_index_generation, knowledge_documents.splitter_config AS knowledge_documents_splitter_config, knowledge_documents.source_type AS knowledge_documents_source_type, knowledge_documents.source_config AS knowledge_documents_source_config, knowledge_documents.origin AS knowledge_documents_origin, knowledge_documents.folder_id AS knowledge_documents_folder_id, knowledge_documents.summary AS knowledge_documents_summary, knowledge_documents.chunks AS knowledge_documents_chunks, knowledge_documents.created_at AS knowledge_documents_created_at, knowledge_documents.updated_at AS knowledge_documents_updated_at \nFROM knowledge_documents \nWHERE knowledge_documents.attachment_id = 1300614 ORDER BY knowledge_documents.id \n LIMIT 1";
-        fn tokens(sql: &str) -> Vec<String> {
-            sql.split_whitespace()
-                .map(|token| {
-                    if token == "1300614" {
-                        "?".to_string()
-                    } else {
-                        token.to_string()
-                    }
-                })
-                .collect()
-        }
-        assert_eq!(tokens(DOCUMENT_BY_ATTACHMENT_QUERY), tokens(recorded));
+    fn download_policy_reads_only_the_first_document_owner_and_extension() {
+        assert_eq!(
+            DOCUMENT_BY_ATTACHMENT_QUERY,
+            "SELECT knowledge_documents.kind_id AS knowledge_documents_kind_id, \
+            knowledge_documents.file_extension AS knowledge_documents_file_extension \
+            FROM knowledge_documents WHERE knowledge_documents.attachment_id = ? \
+            ORDER BY knowledge_documents.id LIMIT 1"
+        );
     }
 
     /// The `kinds` probe renders the `.is_(True)` filter the source emits

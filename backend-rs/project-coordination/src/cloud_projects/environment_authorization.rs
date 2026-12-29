@@ -1,9 +1,9 @@
 //! Device consent remains scoped to a project and its unique active parent.
 
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult};
 use serde_json::Value;
 use std::collections::HashSet;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_device_identity::resolve_owned_device_alias_on;
 
 #[derive(FromMysqlRow)]
@@ -38,7 +38,7 @@ struct LegacyAgent {
 /// `project_environment_ids` is the explicit workspace/project consent
 /// intersection plus the legacy owner-installed bindings that keep their
 /// original project consent.
-pub async fn readable_project_environment_ids<Q: MysqlQuery>(
+pub async fn readable_project_environment_ids<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i32,
     project_id: &str,
@@ -70,7 +70,7 @@ pub async fn readable_project_environment_ids<Q: MysqlQuery>(
         .map(Some)
 }
 
-pub async fn authorized_device_ids<Q: MysqlQuery>(
+pub async fn authorized_device_ids<Q: MysqlExecutor>(
     query: &mut Q,
     project_id: &str,
     workspace_id: i64,

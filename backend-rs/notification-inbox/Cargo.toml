@@ -10,6 +10,8 @@ description = "User-scoped Wework notifications and channel preferences"
 brz-http-server = { workspace = true, features = ["macros"] }
 brz-json.workspace = true
 brz-mysql.workspace = true
+wegent-python-compat.workspace = true
+wegent-backend-persistence.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
@@ -18,5 +20,7 @@ wegent-http-compat.workspace = true
 wegent-identity.workspace = true
 
 [dev-dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 wegent-backend-test-support.workspace = true

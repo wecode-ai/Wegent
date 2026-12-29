@@ -345,7 +345,7 @@ pub(crate) async fn assert_session_identifiers(mysql: &MysqlService, task_id: i6
     let actual: Vec<Value> = rows
         .iter()
         .map(|row| {
-            row.get_required::<brz_mysql::Json<Value>>("executor_session")
+            row.get_required::<brz_mysql::Json<Value>>("anon_1_session")
                 .unwrap()
                 .0
         })

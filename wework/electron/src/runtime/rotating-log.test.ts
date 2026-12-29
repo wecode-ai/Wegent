@@ -14,6 +14,18 @@ describe('RotatingLog', () => {
   })
 
   test.each([
+    ['{"key":"index","apiKey":"opaque"}', '{"key":"index","apiKey":"[REDACTED]"}'],
+    ['https://alice:opaque@example.org', 'https://alice:[REDACTED]@example.org'],
+    ['?key=opaque', '?key=[REDACTED]'],
+    ['&ticket=opaque', '&ticket=[REDACTED]'],
+    ['eyJabcdefgh.eyJabcdefgh.abcdefgh', '[REDACTED_JWT]'],
+    ['sk-abcdefghijklmnop', '[REDACTED_KEY]'],
+    ['ghp_abcdefghijklmnopqrst', '[REDACTED_KEY]'],
+  ])('redacts each credential in isolation: %s', (input, expected) => {
+    expect(redactLog(input)).toBe(expected)
+  })
+
+  test.each([
     ['Authorization: Basic dXNlcjpwYXNz', 'Authorization: [REDACTED]'],
     ['authorization=Bearer synthetic-token', 'authorization=[REDACTED]'],
     [
@@ -111,5 +123,27 @@ describe('RotatingLog', () => {
     expect(Buffer.byteLength(content)).toBeLessThanOrEqual(100)
     expect(content).toContain('token=[REDACTED]')
     expect(content).toContain('… [truncated]')
+  })
+
+  test('redacts credentials even when oversized JSON lines are cut mid-value', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-rotating-log-unclosed-'))
+    const path = join(directory, 'runtime.log')
+    const log = new RotatingLog({ path, maxBytes: 4096, maxEntryBytes: 256 })
+
+    // Place a long JSON credential right across the maxEntryBytes boundary and past 1 MiB.
+    const filler = 'a'.repeat(1024 * 1024 + 512)
+    await log.write('stdout', `{"access_token":"secret-cut-token-123456","pad":"${filler}"}`)
+    await log.write(
+      'stderr',
+      `{"x-api-key":"${'k'.repeat(200)}","Authorization":"Basic dXNlcjpzZWNyZXQ="}`
+    )
+    await log.flush()
+
+    const content = await readFile(path, 'utf8')
+    expect(content).not.toContain('secret-cut-token-123456')
+    expect(content).not.toContain('k'.repeat(32))
+    expect(content).not.toContain('dXNlcjpzZWNyZXQ=')
+    expect(content).toContain('"access_token":"[REDACTED]"')
+    expect(content).toContain('"x-api-key":"[REDACTED]"')
   })
 })

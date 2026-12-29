@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
-import { openComposerPluginPicker } from './conversation-layout.mjs'
 import { lifecyclePluginSlug, publishLifecycleRelease } from './plugin-lifecycle-package.mjs'
 import {
   accountPlugin,
   assertInstallButton,
   assertInventory,
+  closeComposerPluginPicker,
   installFixture,
   materializedPlugin,
+  openComposerPluginPicker,
   openPlugin,
   pluginApi,
   testId,
@@ -138,7 +139,7 @@ export async function verifyPluginReinstallStatus({
     await control.command('click', testId('new-chat-button'))
     await openComposerPluginPicker(control)
     await assertInventory(control, slug, true)
-    await control.command('click', testId('composer-plugin-picker-button'))
+    await closeComposerPluginPicker(control)
     await openPlugin(control, item)
     await control.command('waitFor', testId(`plugin-marketplace-actions-${item.pluginId}`))
     await captureScreenshot(control, 'plugin-reinstall-completed.png', 'body')

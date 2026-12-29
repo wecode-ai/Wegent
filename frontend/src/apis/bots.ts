@@ -3,8 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { apiClient } from './client'
-import { Bot, PaginationParams, SuccessMessage } from '../types/api'
-import type { CheckRunningTasksResponse } from './common'
+import { Bot, PaginationParams } from '../types/api'
 import type { UnifiedAgentPluginRef } from '@wegent/collaboration'
 
 export interface SkillRefMeta {
@@ -97,14 +96,5 @@ export const botApis = {
 
   async updateBot(id: number, data: UpdateBotRequest): Promise<Bot> {
     return apiClient.put(`/bots/${id}`, data)
-  },
-
-  async deleteBot(id: number, force: boolean = false): Promise<SuccessMessage> {
-    const queryParams = force ? '?force=true' : ''
-    return apiClient.delete(`/bots/${id}${queryParams}`)
-  },
-
-  async checkRunningTasks(id: number): Promise<CheckRunningTasksResponse> {
-    return apiClient.get(`/bots/${id}/running-tasks`)
   },
 }

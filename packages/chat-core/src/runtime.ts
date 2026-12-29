@@ -32,7 +32,15 @@ export interface RuntimeMessagePresentationReference {
   href: string;
 }
 
+export interface RuntimeQuestionReply {
+  questionItemId: string
+  questionId: string
+  interactionScope?: string
+  answer: string
+}
+
 export interface NormalizedRuntimeMessage {
+  questionReplies?: RuntimeQuestionReply[]
   id: string;
   clientUserMessageId?: string | null;
   client_user_message_id?: string | null;
@@ -121,6 +129,8 @@ export interface RuntimeTranscriptResponse {
   supersededTurnIds?: string[];
   origin?: import("./runtime-task-api-types").RuntimeTaskOrigin;
   historyUnavailable?: boolean;
+  /** Close time of the last reclaimed assistant session, in milliseconds. */
+  historyPrunedThrough?: number | null;
   taskId?: string;
   threadId?: string | null;
   workspacePath: string;
@@ -203,6 +213,7 @@ export interface RuntimeTranscriptRequest extends RuntimeTaskAddress {
 export interface RuntimeTranscriptSearchRequest extends RuntimeTaskAddress {
   query: string;
   limit?: number;
+  outcomeOnly?: boolean
 }
 
 export interface RuntimeTranscriptSearchMatch {
@@ -376,6 +387,7 @@ export interface RequestUserInputResponseAnswer {
 }
 
 export interface RequestUserInputResponse {
+  questionTargets?: Record<string, Omit<RuntimeQuestionReply, 'answer'>>
   delivery?: "async";
   requestId?: number | string;
   request_id?: number | string;

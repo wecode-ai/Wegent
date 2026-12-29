@@ -1,5 +1,4 @@
 import { IndependentIssueDialog } from './IndependentIssueDialog'
-import { revealWorkspaceTab } from '@/components/layout/workspace-panels/revealWorkspaceTab'
 import { RightPanelResizeHandle } from '@/components/layout/workspace-panels/RightPanelResizeHandle'
 import {
   RIGHT_SPLIT_MAIN_MIN_WIDTH,
@@ -17,11 +16,7 @@ import type {
   WorkspaceRuntimeTaskAddress,
   WorkspaceTaskBinding,
 } from '@wegent/collaboration'
-import {
-  IssueDetailDraftProvider,
-  issueNeedsUser,
-  pendingIssueHumanRequests,
-} from '@wegent/collaboration'
+import { IssueDetailDraftProvider, pendingIssueHumanRequests } from '@wegent/collaboration'
 import { TabsList, TabsRoot } from '@wegent/collaboration/controls/Tabs'
 import { useElementWidth, useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -45,6 +40,7 @@ import {
   setPersonalHomeScrollTop,
   usePersonalHomeIssues,
   usePersonalIssueSources,
+  type PersonalHomeActions,
   type PersonalHomeIssueOrder,
   type PersonalHomePendingItemList,
 } from '@wegent/collaboration/platform'
@@ -94,6 +90,7 @@ export function WeworkPersonalHome({
   projects,
   sources,
   draftScope = sources,
+  actions,
   createIssue,
   renderIssueDetail,
   onOpenProjectIssue,
@@ -110,6 +107,7 @@ export function WeworkPersonalHome({
   projects: CollaborationProject[]
   sources: SharedWorkspaceApi[]
   draftScope?: unknown
+  actions: PersonalHomeActions
   createIssue: ReactNode
   createdIssue?: {
     key: string
@@ -141,9 +139,7 @@ export function WeworkPersonalHome({
             taskMode
               ? '[data-testid="personal-home-task-content"]'
               : '[data-testid="collaboration-home-issue-content"]'
-          ) ??
-          region?.querySelector<HTMLElement>('[data-testid="collaboration-first-issue-create"]') ??
-          null
+          ) ?? null
         )
       },
     }),
@@ -237,10 +233,6 @@ export function WeworkPersonalHome({
         )
       : undefined
   const sidebarAriaWidth = sidebarWidth ?? defaultSidebarAriaWidth
-  const tabsViewport = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    revealWorkspaceTab(tabsViewport.current)
-  }, [activeTab, issueTabs.length])
   useLayoutEffect(() => {
     const root = viewport.current
     const panel = sidebar.current
@@ -280,22 +272,23 @@ export function WeworkPersonalHome({
       else next.delete(id)
       return next
     })
+  const projectsById = useMemo(
+    () => new Map(projects.map(project => [project.id, project])),
+    [projects]
+  )
   const selectPendingIssue = useMemo(() => {
-    const byId = new Map(projects.map(project => [project.id, project]))
     return (item: WorkspaceMyWorkItem) => {
-      const project = byId.get(item.cloud_project_id)
+      const project = projectsById.get(item.cloud_project_id)
       if (!project || item.archived_at || ['completed', 'cancelled'].includes(item.status))
         return null
       const viewer =
         project.project_store === 'local'
           ? (localUserIds ?? [userId])
           : (project.current_user_id ?? userId)
-      const requests = pendingIssueHumanRequests(item).filter(request =>
-        issueNeedsUser({ ...item, human_requests: [request] }, viewer)
-      )
+      const requests = pendingIssueHumanRequests(item, viewer)
       return requests.length ? { ...item, human_requests: requests } : null
     }
-  }, [projects, localUserIds, userId])
+  }, [projectsById, localUserIds, userId])
   const state = usePersonalHomeIssues(
     workSources,
     active,
@@ -313,8 +306,12 @@ export function WeworkPersonalHome({
     taskRequest?: PersonalHomeIssueDetailContext['taskRequest'],
     captureList = false
   ) => {
-    const project = projects.find(project => project.id === issue.cloud_project_id)
-    if (!project && issue.cloud_project_id) return
+    const project = projectsById.get(issue.cloud_project_id)
+    if (issue.can_view_detail === false) return
+    if (!project && issue.cloud_project_id) {
+      if (issue.invited_only) onOpenProjectIssue?.(String(issue.cloud_project_id), issue.id)
+      return
+    }
     const summary: WorkspaceMyWorkItem = {
       project_name: project?.name ?? '',
       project_key: project?.project_key ?? '',
@@ -428,6 +425,7 @@ export function WeworkPersonalHome({
           composerOpen={composerOpen}
           onToggleComposer={() => setComposerOpen(open => !open)}
           focusComposer={focusComposer}
+          actions={actions}
           createIssue={createIssue}
           setAssignedOnly={setAssignedOnly}
           setShowCompleted={setShowCompleted}
@@ -556,7 +554,6 @@ export function WeworkPersonalHome({
             render={<div className="contents" />}
           >
             <TabsList
-              ref={tabsViewport}
               aria-label={t('personalHome.workspaceTabs')}
               data-testid="personal-home-tabs"
               className="flex h-12 min-h-12 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border px-3 lg:h-10 lg:min-h-10"

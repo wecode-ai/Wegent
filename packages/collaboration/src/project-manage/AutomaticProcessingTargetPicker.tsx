@@ -2,7 +2,11 @@ import type { LucideIcon } from 'lucide-react'
 import { SearchableSelect } from '../controls/SearchableSelect'
 import type { CollaborationTranslate } from '../i18n'
 import { useMemo } from 'react'
-import { processingTargetKey, type ProcessingTarget } from './automaticProcessing'
+import {
+  processingTargetKey,
+  processingTargetLabel,
+  type ProcessingTarget,
+} from './automaticProcessing'
 
 export function AutomaticProcessingTargetPicker({
   kindLabel,
@@ -25,12 +29,12 @@ export function AutomaticProcessingTargetPicker({
     () =>
       options.map(option => ({
         value: processingTargetKey(option),
-        label: option.name,
+        label: processingTargetLabel(option, translate),
         description: option.description,
         testId: `automatic-processing-target-option-${option.targetKind}-${option.targetId}`,
         icon: <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-text-secondary" />,
       })),
-    [options, Icon]
+    [options, Icon, translate]
   )
   return (
     <SearchableSelect

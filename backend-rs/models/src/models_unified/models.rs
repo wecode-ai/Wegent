@@ -160,8 +160,9 @@ impl UnifiedModel {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnifiedModelResponse {
-    id: Option<i64>,
+    // `to_dict` builds the source dict in this order: `name`, then `id`.
     name: String,
+    id: Option<i64>,
     #[serde(rename = "type")]
     model_type: &'static str,
     display_name: Option<String>,
@@ -647,7 +648,7 @@ mod json_contract_tests {
                 }
             }
         }
-        crate::json_contract_tests::assert_fixture("unified_models", output);
+        crate::json_contract_tests::assert_fixture_variants("unified_models", output);
     }
 }
 

@@ -13,7 +13,6 @@ import type { RuntimeSessionConfig } from '@/services/backendConfig'
 import type { RuntimeCacheSnapshot } from '@/services/runtimeCache'
 import type { DeviceInfo, RuntimeDeviceWorkspace, RuntimeWorkListResponse } from '@/types/runtime'
 import { useMobileRuntime, type MobileRuntimeState } from './useMobileRuntime'
-
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const mocks = vi.hoisted(() => ({
@@ -29,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   listWork: vi.fn(),
   unsubscribe: vi.fn(),
   send: vi.fn(),
+  preferences: new Map<string, string>(),
 }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'local-device-test-message' }))
 vi.mock('@/services/phoneLocalProfile', () => ({
@@ -37,16 +37,25 @@ vi.mock('@/services/phoneLocalProfile', () => ({
 vi.mock('react-native', () => ({
   AppState: { currentState: 'active', addEventListener: () => ({ remove: vi.fn() }) },
 }))
-vi.mock('@/services/runtimePermissionPreference', () => ({
-  DEFAULT_RUNTIME_PERMISSION_MODE: 'full-access',
-  loadRuntimePermissionMode: async () => 'full-access',
-  saveRuntimePermissionMode: async () => undefined,
+vi.mock('expo-secure-store', () => ({
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'device',
+  getItemAsync: async (key: string) => mocks.preferences.get(key) ?? null,
+  setItemAsync: async (key: string, value: string) => {
+    mocks.preferences.set(key, value)
+  },
 }))
 vi.mock('@/services/runtimeCache', () => ({
   MobileRuntimeCache: class {
     static local() {
-      return { read: mocks.readLocalCache, write: mocks.writeLocalCache }
+      return {
+        read: mocks.readLocalCache,
+        write: mocks.writeLocalCache,
+        revokeDevice: vi.fn(),
+        preview: () => undefined,
+      }
     }
+    revokeDevice = vi.fn()
+    preview = () => undefined
     read = mocks.readCache
     write = mocks.writeCache
   },
@@ -159,6 +168,7 @@ function nativeFixture() {
     startAsync: vi.fn(async () => status),
     stopAsync: vi.fn(async () => undefined),
     importFileAsync: vi.fn(),
+    finishImports: vi.fn(() => true),
     requestAsync: vi.fn<NativeLocalRuntime['requestAsync']>(async input => ({
       type: 'response',
       id: 'native-test',
@@ -216,6 +226,7 @@ describe('native phone device inventory publication', () => {
   }
 
   beforeEach(async () => {
+    mocks.preferences.clear()
     mocks.cloudConnection = { connected: true, error: null }
     mocks.cloudListeners.clear()
     fixture = nativeFixture()
@@ -272,6 +283,99 @@ describe('native phone device inventory publication', () => {
     expect((await response).items.find(device => device.device_id === phoneId)?.status).toBe(
       'online'
     )
+  })
+
+  it('restores the last remote device when login follows automatic phone selection', async () => {
+    fixture.publish('running')
+    mocks.readLocalCache.mockResolvedValue({
+      ...emptyCache,
+      devices: [fixture.runtime.device()!],
+      selectedDeviceId: phoneId,
+    })
+    mocks.readCache.mockResolvedValue({
+      ...emptyCache,
+      devices: [cloud],
+      selectedDeviceId: cloud.device_id,
+    })
+    await mount(null)
+    expect(state.selectedDeviceId).toBe(phoneId)
+    await act(async () => renderer!.update(<Harness session={config} />))
+    expect(state.selectedDeviceId).toBe(cloud.device_id)
+    expect(state.work).toEqual(cloudWork)
+  })
+
+  it.each([false, true])(
+    'preserves cached selection while the socket connects unless overridden (%s)',
+    async override => {
+      fixture.publish('running')
+      mocks.cloudConnection = { connected: false, error: null }
+      mocks.readCache.mockResolvedValue({
+        ...emptyCache,
+        devices: [cloud],
+        selectedDeviceId: cloud.device_id,
+      })
+      await mount()
+      expect(state.selectedDeviceId).toBe(phoneId)
+      expect(mocks.writeCache.mock.lastCall?.[0].selectedDeviceId).toBe(cloud.device_id)
+      if (override) await act(() => state.selectDevice(phoneId))
+      await act(() => {
+        mocks.cloudConnection = { connected: true, error: null }
+        mocks.cloudListeners.forEach(listener => listener())
+      })
+      expect(state.selectedDeviceId).toBe(override ? phoneId : cloud.device_id)
+      expect(mocks.listWork.mock.calls.filter(([id]) => id === cloud.device_id)).toHaveLength(
+        override ? 0 : 1
+      )
+    }
+  )
+
+  it('does not reload a manually selected device when an earlier discovery finishes', async () => {
+    fixture.publish('running')
+    await mount()
+    const response = deferred<Response>()
+    mocks.devices.mockReturnValueOnce(response.promise)
+    let request!: Promise<string | null>
+    await act(() => {
+      request = state.refreshDevices()
+    })
+    await act(() => state.selectDevice(cloud.device_id))
+    await act(async () => {
+      response.resolve(new Response(JSON.stringify({ items: [cloud] })))
+      await request
+    })
+    expect(state.selectedDeviceId).toBe(cloud.device_id)
+    expect(mocks.listWork.mock.calls.filter(([id]) => id === cloud.device_id)).toHaveLength(1)
+  })
+
+  it('loads the restored remote list once when device refresh brings it online', async () => {
+    fixture.publish('running')
+    const offline = { ...cloud, status: 'offline' as const }
+    mocks.readCache.mockResolvedValue({
+      ...emptyCache,
+      devices: [offline],
+      selectedDeviceId: cloud.device_id,
+    })
+    mocks.devices.mockResolvedValueOnce(new Response(JSON.stringify({ items: [offline] })))
+    await mount()
+    expect(state.selectedDeviceId).toBe(phoneId)
+    await act(async () => {
+      await state.refreshDevices()
+    })
+    expect(state.selectedDeviceId).toBe(cloud.device_id)
+    expect(state.work).toEqual(cloudWork)
+    expect(mocks.listWork.mock.calls.filter(([id]) => id === cloud.device_id)).toHaveLength(1)
+  })
+
+  it('restores a phone that becomes ready after cloud discovery', async () => {
+    mocks.readLocalCache.mockResolvedValue({
+      ...emptyCache,
+      devices: [fixture.runtime.device()!],
+      selectedDeviceId: phoneId,
+    })
+    await mount()
+    expect(state.selectedDeviceId).toBe(cloud.device_id)
+    await publish('running')
+    expect(state.selectedDeviceId).toBe(phoneId)
   })
 
   it('does not overwrite stored cloud preferences before the first cache read finishes', async () => {
@@ -554,6 +658,92 @@ describe('native phone device inventory publication', () => {
     expect(state.loading).toBe(false)
   })
 
+  it('imports attachments on the phone when the selected computer only allows viewing', async () => {
+    const readOnly = {
+      ...cloud,
+      device_type: 'app',
+      execution_target_id: 'app-record-2',
+      runtime_features: {
+        schemaVersion: 4,
+        remoteTaskAccess: { version: 1, enabled: true, taskCreation: false },
+      },
+    }
+    mocks.devices.mockResolvedValue(new Response(JSON.stringify({ items: [readOnly] })))
+    await mount()
+    await publish('running')
+    await act(() => state.selectDevice(readOnly.execution_target_id))
+    expect(state.selectedDeviceId).toBe(readOnly.execution_target_id)
+    expect(mobileCreatableDevices(state.devices).map(device => device.device_id)).toEqual([phoneId])
+    const asset = { uri: 'file:///image.png', name: 'image.png', mimeType: 'image/png' }
+    fixture.native.importFileAsync.mockResolvedValue({
+      importId: 'image',
+      path: '/workspace/image.png',
+      size: 8,
+    })
+    await act(async () => {
+      const attachment = await state.uploadAttachment(asset)
+      expect(attachment.id).toBeLessThan(0)
+      expect(attachment.workspaceFile?.device_id).toBe(phoneId)
+    })
+    expect(fixture.native.importFileAsync).toHaveBeenCalledWith({
+      accountScope: scope,
+      uri: asset.uri,
+      name: asset.name,
+    })
+  })
+
+  it('retains an explicit phone choice across login, account switch and logout', async () => {
+    // Upgraded devices can still have a restrictive legacy preference.
+    mocks.preferences.set('wegent.mobile.runtime-permission-mode.v1', 'read-only')
+    fixture.publish('running')
+    await mount(null)
+    await act(() => state.selectDevice(phoneId))
+    expect(state.permissionMode).toBe('read-only')
+    await act(() => state.selectPermissionMode('full-access'))
+    for (const backendUserId of [user.id, 8, null, user.id, 8, null]) {
+      await act(async () => {
+        renderer!.update(
+          <Harness
+            session={backendUserId === null ? null : config}
+            backendUserId={backendUserId ?? user.id}
+          />
+        )
+      })
+      expect(state.selectedDeviceId).toBe(phoneId)
+      expect(state.permissionMode).toBe('full-access')
+      expect(state.commandApproval).toBeUndefined()
+    }
+  })
+
+  it('keeps a phone sandbox grant separate from the computer permission across device switches', async () => {
+    await mount()
+    await publish('running')
+    await act(() => state.selectDevice(cloud.device_id))
+    await act(() => {
+      state.selectCommandApproval?.('automatic')
+      state.selectPermissionMode('workspace-write')
+    })
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await act(() => state.selectDevice(phoneId))
+      await act(() => state.selectPermissionMode('full-access'))
+      expect(state.permissionMode).toBe('full-access')
+      await act(() => state.selectDevice(cloud.device_id))
+      expect(state.permissionMode).toBe('workspace-write')
+      expect(state.commandApproval).toBe('automatic')
+    }
+    await act(async () => {
+      await state.openConversation(state.conversations[0]!)
+    })
+    await act(async () => {
+      expect(await state.send('Continue on the computer')).toBe(true)
+    })
+    const sent = mocks.send.mock.calls[0]![0]
+    expect(sent.address.deviceId).toBe(cloud.device_id)
+    expect(sent.modelOptions.permissionMode).toBe('workspace-write')
+    expect(sent.modelOptions).not.toHaveProperty('commandApproval')
+    expect(sent.modelSelection.options).toEqual(sent.modelOptions)
+  })
+
   it('shows loading only while the first selected phone query is actually pending', async () => {
     const pending = deferred<RuntimeWorkListResponse>()
     mocks.devices.mockResolvedValue(new Response(JSON.stringify({ items: [] })))
@@ -702,6 +892,54 @@ describe('native phone device inventory publication', () => {
     }
   )
 
+  it('keeps a project draft on its selected workspace across automatic device changes', async () => {
+    await mount()
+    await publish('running')
+    const workspace = { ...cloudWork.chats[0]!, workspaceKind: 'workspace' }
+    await act(() => state.startNewConversation(workspace))
+    const connect = (connected: boolean) =>
+      act(() => {
+        mocks.cloudConnection = { connected, error: null }
+        mocks.cloudListeners.forEach(listener => listener())
+      })
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await connect(false)
+      expect(state.selectedDeviceId).toBe(phoneId)
+      expect(state.selectedWorkspace).toBeNull()
+      await connect(true)
+      expect(state.selectedDeviceId).toBe(cloud.device_id)
+      expect(state.selectedWorkspace).toEqual(workspace)
+    }
+    const create = vi.fn()
+    vi.mocked(fetch).mockImplementationOnce(async (url, init) => {
+      const body = JSON.parse(String(init?.body))
+      create(url, body)
+      return new Response(JSON.stringify({ ...body, accepted: true }))
+    })
+    await act(async () => {
+      expect(
+        await state.send('Continue here', {
+          executionMode: 'git_worktree',
+          worktreeBranch: 'topic',
+        })
+      ).toBe(true)
+    })
+    expect(create).toHaveBeenCalledExactlyOnceWith(
+      config.apiBaseUrl + '/runtime-work/create',
+      expect.objectContaining({
+        deviceId: cloud.device_id,
+        workspacePath: workspace.workspacePath,
+        execution: { workspace: { source: 'git_worktree', branch: 'topic' } },
+      })
+    )
+    await act(() => state.startNewConversation(workspace))
+    await connect(false)
+    await act(() => state.selectDevice(phoneId))
+    await connect(true)
+    expect(state.selectedDeviceId).toBe(phoneId)
+    expect(state.selectedWorkspace).toBeNull()
+  })
+
   it('does not resurrect an online phone from a response that started before stopping', async () => {
     await mount()
     await publish('running')
@@ -798,6 +1036,7 @@ describe('native phone device inventory publication', () => {
       await state.openConversation(state.conversations[0]!)
     })
     const address = state.currentAddress
+    await act(() => state.selectPermissionMode('full-access', 'manual'))
     await publish('starting')
     await publish('running')
     expect(state.currentAddress).toEqual(address)
@@ -810,6 +1049,12 @@ describe('native phone device inventory publication', () => {
       expect(await state.send('Continue on the original executor')).toBe(true)
     })
     expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({ address }))
+    const sent = mocks.send.mock.calls[0]![0]
+    expect(sent.modelOptions).toMatchObject({
+      permissionMode: 'full-access',
+      commandApproval: 'manual',
+    })
+    expect(sent.modelSelection.options).toEqual(sent.modelOptions)
     expect(
       fixture.native.requestAsync.mock.calls.some(
         ([input]) => input.method === 'runtime.tasks.send'

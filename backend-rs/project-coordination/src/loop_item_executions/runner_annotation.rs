@@ -24,7 +24,6 @@ use wegent_resource_store::kind_rows::{KIND_COLUMNS, KindRow};
 
 use super::executions::QueueExecution;
 use crate::DevicePresence;
-use crate::board_snapshot::repository::ProjectMetadata;
 use crate::board_snapshot::repository::{BoardSnapshotRepository, has_permission};
 use crate::cloud_projects::LOOP_ITEMS_COLUMNS;
 use crate::cloud_projects::members::{MEMBERSHIP_COLUMNS, MembershipRow};
@@ -74,6 +73,17 @@ pub(super) struct QueueAnnotation {
     pub candidates: Vec<KindRow>,
 }
 
+// The API exposes an explicit null for a pool without a pinned environment.
+// Keep the persisted selection unchanged.
+pub(super) fn routing_view(mut selection: Value) -> Value {
+    if let Some(Value::Object(policy)) = selection.pointer_mut("/runner_routing/execution_policy")
+        && policy.get("mode").and_then(Value::as_str) == Some("project_pool")
+    {
+        policy.entry("environment_id").or_insert(Value::Null);
+    }
+    selection
+}
+
 /// Resolve one reloaded queue row's runner annotation.
 ///
 /// `issues` is the loop-item identity map the task-display annotation already
@@ -95,7 +105,7 @@ pub(super) async fn annotate<M: Mysql>(
         return Ok(QueueAnnotation::default());
     };
     let mut annotation = QueueAnnotation {
-        runner_routing: Some(selection.clone()),
+        runner_routing: Some(routing_view(selection.clone())),
         ..Default::default()
     };
     if execution.status != ACTIVE_EXECUTION_STATUS {
@@ -189,11 +199,7 @@ pub(super) async fn candidates<M: Mysql>(
                 .require_cloud_project_role_as(project_id, user_id, viewer.id)
                 .await?
         }
-        RunnerContext::Discovery(_) => {
-            repository
-                .require_cloud_project_role_fresh(project_id, user_id)
-                .await?
-        }
+        RunnerContext::Discovery(_) => repository.runner_project_role(project_id, user_id).await?,
     }
     .ok_or_else(|| {
         CandidateError::Routing(RoutingFailure::new(
@@ -221,11 +227,6 @@ pub(super) async fn candidates<M: Mysql>(
     let authorized = if let Some(device) = offers.device {
         [device.resource].into_iter().collect()
     } else if matches!(context, RunnerContext::Discovery(_)) {
-        if repository.project_entity(project_id).await?.is_none() {
-            return Err(CandidateError::Routing(RoutingFailure::new(
-                "Project not found",
-            )));
-        }
         super::queue_targets::project_devices(mysql, project_id, Some(agent_id)).await?
     } else {
         execution_environment_ids(
@@ -233,7 +234,11 @@ pub(super) async fn candidates<M: Mysql>(
             project_id,
             access.workspace_id,
             &access.project.status,
-            access.project.metadata.as_ref(),
+            access
+                .project
+                .metadata
+                .as_ref()
+                .and_then(|m| m.0.legacy_device_revocations.as_deref()),
             agent_id,
         )
         .await?
@@ -263,7 +268,7 @@ pub(super) async fn execution_environment_ids<M: Mysql>(
     project_id: i64,
     workspace_id: Option<i64>,
     project_status: &str,
-    project_metadata: Option<&Json<ProjectMetadata>>,
+    revoked: Option<&[i64]>,
     agent_id: &str,
 ) -> MysqlResult<SetOrder> {
     let Some(workspace_id) = workspace_id else {
@@ -274,14 +279,8 @@ pub(super) async fn execution_environment_ids<M: Mysql>(
     let mut ids = workspace.intersection(&project);
     if !agent_id.is_empty() && project_status == ACTIVE_AGENT_STATUS {
         ids = ids.union(
-            &legacy_project_environment_ids(
-                mysql,
-                project_id,
-                workspace_id,
-                project_metadata,
-                agent_id,
-            )
-            .await?,
+            &legacy_project_environment_ids(mysql, project_id, workspace_id, revoked, agent_id)
+                .await?,
         );
     }
     Ok(ids)
@@ -298,8 +297,9 @@ pub(crate) async fn device_grants<M: Mysql>(
         #[mysql(rename = "resource_members_resource_id")]
         resource_id: i64,
     }
+    let columns = "resource_members.resource_id AS resource_members_resource_id";
     let sql = format!(
-        "SELECT resource_members.resource_id AS resource_members_resource_id \nFROM resource_members \n\
+        "SELECT {columns} \nFROM resource_members \n\
          WHERE resource_members.resource_type = 'Device' \
          AND resource_members.entity_type = '{entity_type}' \
          AND resource_members.entity_id = '{entity_id}' \
@@ -316,7 +316,7 @@ pub(super) async fn legacy_project_environment_ids<M: Mysql>(
     mysql: &M,
     project_id: i64,
     workspace_id: i64,
-    project_metadata: Option<&Json<ProjectMetadata>>,
+    revoked: Option<&[i64]>,
     agent_id: &str,
 ) -> MysqlResult<SetOrder> {
     #[derive(FromMysqlRow)]
@@ -326,10 +326,7 @@ pub(super) async fn legacy_project_environment_ids<M: Mysql>(
         #[mysql(rename = "loop_items_metadata")]
         metadata: Option<Json<Value>>,
     }
-    let revoked: BTreeSet<i64> = project_metadata
-        .and_then(|metadata| metadata.0.legacy_device_revocations.as_ref())
-        .map(|values| values.iter().copied().collect())
-        .unwrap_or_default();
+    let revoked: BTreeSet<i64> = revoked.unwrap_or_default().iter().copied().collect();
     let agent_filter = if agent_id.is_empty() {
         String::new()
     } else {
@@ -348,47 +345,80 @@ pub(super) async fn legacy_project_environment_ids<M: Mysql>(
     let agents: Vec<LegacyAgentRow> = mysql.fetch_all(sql, ()).await?;
     let mut ids = SetOrder::new();
     for agent in agents {
-        let metadata = agent
-            .metadata
-            .as_ref()
-            .map(|metadata| metadata.0.clone())
-            .unwrap_or_else(|| serde_json::json!({}));
-        let device_id = metadata["device_id"].as_str().unwrap_or("");
-        let created_by = agent.created_by_user_id.unwrap_or(0);
-        if truthy(&metadata["authorization_version"]) || device_id.is_empty() || created_by == 0 {
+        let Some((created_by, device_id)) =
+            legacy_device(agent.created_by_user_id, agent.metadata.as_ref())
+        else {
             continue;
-        }
+        };
         let Some(device) = resolve_owned_device_alias(mysql, created_by, device_id).await? else {
             continue;
         };
         if revoked.contains(&device.id) {
             continue;
         }
-        // An owner-installed legacy device is usable unless an existing
-        // workspace or project grant denies it. A second grant cannot override a denial.
-        let grants: Vec<MembershipRow> = mysql
-            .fetch_all(
-                format!(
-                    "SELECT {MEMBERSHIP_COLUMNS} FROM resource_members \
+        if device_consent(mysql, project_id, workspace_id, device.id).await?
+            != DeviceConsent::Denied
+        {
+            ids.add(device.id);
+        }
+    }
+    Ok(ids)
+}
+
+pub(super) fn legacy_device(
+    owner: Option<i64>,
+    metadata: Option<&Json<Value>>,
+) -> Option<(i64, &str)> {
+    let data = &metadata?.0;
+    let alias = data["device_id"].as_str().filter(|s| !s.is_empty())?;
+    let owner = owner.filter(|id| *id != 0)?;
+    (!truthy(&data["authorization_version"])).then_some((owner, alias))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DeviceConsent {
+    Shared,
+    LegacyOnly,
+    Denied,
+}
+
+// The unique resource/entity key gives at most one row per scope. Either
+// denial overrides a legacy installation, which may predate explicit grants.
+pub(super) async fn device_consent(
+    mysql: &impl Mysql,
+    project_id: i64,
+    workspace_id: i64,
+    device_id: i64,
+) -> MysqlResult<DeviceConsent> {
+    let columns = MEMBERSHIP_COLUMNS;
+    let grants: Vec<MembershipRow> = mysql
+        .fetch_all(
+            format!(
+                "SELECT {columns} FROM resource_members \
              WHERE resource_members.resource_type = 'Device' \
              AND resource_members.resource_id = {} \
              AND (resource_members.entity_type = 'workspace' \
              AND resource_members.entity_id = '{workspace_id}' \
              OR resource_members.entity_type = 'project' \
              AND resource_members.entity_id = '{project_id}')",
-                    device.id
-                ),
-                (),
-            )
-            .await?;
-        if grants.iter().all(|grant| {
-            grant.status == "approved"
-                && matches!(grant.role.as_str(), "Owner" | "Maintainer" | "Developer")
+                device_id
+            ),
+            (),
+        )
+        .await?;
+
+    Ok(
+        if grants.iter().any(|grant| {
+            grant.status != "approved"
+                || !matches!(grant.role.as_str(), "Owner" | "Maintainer" | "Developer")
         }) {
-            ids.add(device.id);
-        }
-    }
-    Ok(ids)
+            DeviceConsent::Denied
+        } else if grants.len() == 2 {
+            DeviceConsent::Shared
+        } else {
+            DeviceConsent::LegacyOnly
+        },
+    )
 }
 
 /// Render Source `_device_candidates` (`runner_routing.py::_device_candidates`):

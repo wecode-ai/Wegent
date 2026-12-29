@@ -18,6 +18,9 @@ const INHERITED_RUNTIME_ENV_KEYS = [
   'WEGENT_APP_IPC_TOKEN',
   'WEGENT_TASK_ID',
   'WEGENT_TASK_WORKSPACE',
+  // Both override the session's projects and worktrees during Executor recovery.
+  'WORKSPACE_ROOT',
+  'WEGENT_WORKSPACE_ROOT',
   'WEGENT_WORKBENCH_HOME',
   'WEGENT_CAPABILITIES_HOME',
   'WEGENT_CLAUDE_HOME',
@@ -93,6 +96,7 @@ export function buildAiVerifyEnvironment(
     WEGENT_EXECUTOR_HOME: executorHome,
     WEWORK_EXECUTOR_ISOLATION_OVERRIDE: 'true',
     WEWORK_DISABLE_BACKGROUND_THROTTLING: '1',
+    LOCAL_WORKSPACE_ROOT: join(executorHome, 'workspace'),
     WEGENT_EXECUTOR_PROJECTS_DIR: join(executorHome, 'workspace', 'projects'),
     WEGENT_EXECUTOR_LOG_DIR: sessionDirectory,
     WEWORK_APP_CONFIG_DIR: join(sessionDirectory, 'app-config'),

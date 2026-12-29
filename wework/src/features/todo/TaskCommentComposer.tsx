@@ -10,8 +10,11 @@ import { PermissionModeSelector } from '@/components/chat/composer/PermissionMod
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
+  restrictedRuntimePermissionModes,
+  runtimeCommandApprovalAiHelp,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
+  supportedRuntimeCommandApprovals,
 } from '@/features/workbench/runtimePermissionMode'
 import type { CollaborationTranslate } from '@wegent/collaboration'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -58,6 +61,10 @@ export function TaskCommentComposer({
   const { t } = useTranslation('common')
   const workbench = useContext(WorkbenchContext)
   const sendKey = workbench?.state?.user?.preferences?.send_key ?? 'enter'
+  const supportedPermissionModes = restrictedRuntimePermissionModes(controls.selectedModel)
+  const commandApprovals = supportedRuntimeCommandApprovals(controls.selectedModel)
+  const aiCommandApprovalHelp = runtimeCommandApprovalAiHelp(controls.selectedModel, t)
+
   return (
     <ReplyPredictionProvider
       address={predictionAddress}
@@ -113,9 +120,14 @@ export function TaskCommentComposer({
               />
               <PermissionModeSelector
                 value={runtimePermissionMode(controls.selectedModelOptions)}
+                supportedModes={supportedPermissionModes}
+                supportedCommandApprovals={commandApprovals}
+                aiCommandApprovalHelp={aiCommandApprovalHelp}
                 commandApproval={runtimeCommandApprovalMode(controls.selectedModelOptions)}
-                onCommandApprovalChange={mode =>
-                  controls.setSelectedModelOption(RUNTIME_COMMAND_APPROVAL_OPTION, mode)
+                onCommandApprovalChange={
+                  commandApprovals?.length === 0
+                    ? undefined
+                    : mode => controls.setSelectedModelOption(RUNTIME_COMMAND_APPROVAL_OPTION, mode)
                 }
                 disabled={disabled || sending}
                 onChange={(mode, approval) => {

@@ -6,6 +6,45 @@ use super::*;
 use crate::loop_tasks::loop_columns::CLOUD_CONTEXT_COLUMNS;
 
 #[tokio::test]
+async fn independent_issue_with_null_project_uses_the_personal_scope() {
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Value::*};
+    let database = MysqlRows::start_results(|_| {
+        let row = vec![
+            ("loop_items_id", Text("shared".into())),
+            ("loop_items_cloud_project_id", Null),
+            ("loop_items_parent_id", Null),
+            ("loop_items_title", Null),
+            ("loop_items_description", Null),
+            ("loop_items_sequence_number", Null),
+            ("loop_items_status", Null),
+            ("loop_items_priority", Null),
+            ("loop_items_start_at", Null),
+            ("loop_items_due_at", Null),
+            ("loop_items_sort_order", I64(0)),
+            ("loop_items_created_by_user_id", Null),
+            ("loop_items_assignee_user_id", Null),
+            ("loop_items_assignee_agent_id", Null),
+            ("loop_items_assignee_team_id", Null),
+            ("loop_items_current_delivery_id", Null),
+            ("loop_items_version", I64(1)),
+            ("loop_items_created_at", Null),
+            ("loop_items_updated_at", Null),
+            ("loop_items_completed_at", Null),
+            ("loop_items_metadata", Null),
+        ];
+        (row.clone(), vec![row])
+    })
+    .await;
+    let item = LoopItemRepository::new(&database.mysql)
+        .get_task_item_full("shared")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.id, "shared");
+    assert!(item.cloud_project_id.is_empty());
+}
+
+#[tokio::test]
 async fn issue_task_bindings_are_scoped_to_the_requesting_owner() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
     LoopItemRepository::new(&mysql)
@@ -89,7 +128,7 @@ async fn detail_related_read_renders_the_source_statement() {
         metadata: None,
     };
     let rows = LoopItemRepository::new(&mysql)
-        .related_task_items(&item)
+        .related_task_items(&item, false)
         .await
         .expect("captured");
     assert!(rows.is_empty());
@@ -105,7 +144,7 @@ async fn detail_related_read_renders_the_source_statement() {
     // A root issue whose stored parent is NULL renders the `IS NULL` branch.
     item.parent_id = None;
     LoopItemRepository::new(&mysql)
-        .related_task_items(&item)
+        .related_task_items(&item, false)
         .await
         .expect("captured");
     let queries = mysql.queries();
@@ -142,13 +181,13 @@ async fn find_external_project_uses_the_labeled_projection() {
 #[tokio::test]
 async fn get_task_item_entity_inlines_the_item_id() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
-    let item = LoopItemRepository::new(&mysql)
-        .get_task_item_entity("WEGENTF6A670-261")
+    let item = entities::get_task_item_entity_on(&mut &mysql, "WEGENTF6A670-261")
         .await
         .expect("captured");
     assert!(item.is_none());
     let queries = mysql.queries();
     assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].args, 0);
     assert!(
         queries[0]
             .sql
@@ -169,7 +208,7 @@ fn cloud_context_projection_carries_start_at() {
 }
 
 #[tokio::test]
-async fn assignment_history_uses_the_recorded_projection_and_hints_only_batched_reads() {
+async fn assignment_history_uses_the_recorded_projection_for_single_and_batched_reads() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
     let repository = LoopItemRepository::new(&mysql);
     let ids = ["ISSUE-1".to_owned(), "ISSUE-2".to_owned()];
@@ -194,19 +233,15 @@ async fn assignment_history_uses_the_recorded_projection_and_hints_only_batched_
         AND CASE JSON_EXTRACT(loop_items.metadata, '$.\\\"event_type\\\"') WHEN 'null' THEN NULL \
         ELSE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, '$.\\\"event_type\\\"')) END = 'assignment' \
         AND loop_items.resource_type IN ('comment') ORDER BY loop_items.created_at, loop_items.id";
-    for (query, hint, items) in [
-        (&queries[0], "", "'ISSUE-1'"),
-        (
-            &queries[1],
-            "/*+ JOIN_INDEX(loop_items ix_loop_items_loop_item_id) */ ",
-            "'ISSUE-1', 'ISSUE-2'",
-        ),
+    for (query, items) in [
+        (&queries[0], "'ISSUE-1'"),
+        (&queries[1], "'ISSUE-1', 'ISSUE-2'"),
     ] {
         assert_eq!(query.args, 0);
         assert_eq!(
             normalize(&query.sql),
             format!(
-                "SELECT {hint}{projection} FROM loop_items WHERE loop_items.loop_item_id IN ({items}) {filter}"
+                "SELECT {projection} FROM loop_items WHERE loop_items.loop_item_id IN ({items}) {filter}"
             ),
         );
     }
@@ -548,4 +583,29 @@ fn coordination_reads_only_state_and_metadata() {
         "SELECT project_chat_messages.status AS project_chat_messages_status, \
         project_chat_messages.metadata AS project_chat_messages_metadata FROM project_chat_messages WHERE project_chat_messages.message_id = 'key'"
     );
+}
+
+#[tokio::test]
+async fn detail_entity_reads() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let repo = LoopItemRepository::new(&mysql);
+    let ids = ["ISSUE-1".to_owned()];
+    async {
+        crate::cloud_projects::members::workspace_kind(&mysql, Some(123))
+            .await
+            .unwrap();
+        crate::cloud_projects::members::approved_membership(&mysql, "CloudProject", 456, 87)
+            .await
+            .unwrap();
+        repo.latest_executions_for_items(&ids).await.unwrap();
+        repo.list_user_names(&[87]).await.unwrap();
+        repo.list_assignment_comments_for_items(&ids).await.unwrap();
+    }
+    .await;
+    let queries = mysql.queries();
+    assert_eq!(queries.len(), 5);
+    for (query, columns) in queries.iter().zip([5, 2, 24, 2, 8]) {
+        let projection = query.sql.split("FROM").next().unwrap();
+        assert_eq!(projection.matches(" AS ").count(), columns);
+    }
 }

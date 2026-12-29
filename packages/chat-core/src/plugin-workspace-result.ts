@@ -1,4 +1,5 @@
 import type { WorkbenchMessage } from "./runtime-conversation";
+import { lastHistoryIndex } from "./runtime-history-pages";
 
 export const PLUGIN_WORKSPACE_RESULT_MARKER = "[WEGENT_PLUGIN_RESULT]";
 
@@ -72,14 +73,23 @@ export function parsePluginWorkspaceResults(
   return results;
 }
 
-export function stripPluginWorkspaceResultMarkers(content: string): string {
-  if (!content.includes(PLUGIN_WORKSPACE_RESULT_MARKER))
-    return content.replace(/\r\n/g, "\n").trimEnd();
-  return projectPluginWorkspaceResultText(content).content;
+interface TextProjectionOptions {
+  preserveTrailingWhitespace?: boolean
+}
+
+export function stripPluginWorkspaceResultMarkers(
+  content: string,
+  options?: TextProjectionOptions
+): string {
+  if (!content.includes(PLUGIN_WORKSPACE_RESULT_MARKER)) {
+    const text = content.replace(/\r\n/g, '\n')
+    return options?.preserveTrailingWhitespace ? text : text.trimEnd()
+  }
+  return projectPluginWorkspaceResultText(content, options).content
 }
 
 /** Marker removal and newline normalization retain exact original line spans. */
-export function projectPluginWorkspaceResultText(content: string) {
+export function projectPluginWorkspaceResultText(content: string, options?: TextProjectionOptions) {
   const sources: Array<{
     start: number;
     end: number;
@@ -105,7 +115,7 @@ export function projectPluginWorkspaceResultText(content: string) {
     sourceOffset +=
       line.length + (content[sourceOffset + line.length] === "\r" ? 2 : 1);
   }
-  text = text.trimEnd();
+  if (!options?.preserveTrailingWhitespace) text = text.trimEnd()
   return {
     content: text,
     sources: sources
@@ -124,14 +134,13 @@ export function latestPluginWorkspaceResult(
   taskId?: string | null,
 ): PluginWorkspaceResult | null {
   const normalizedTaskId = taskId?.trim() || "";
-  for (
-    let messageIndex = messages.length - 1;
-    messageIndex >= 0;
-    messageIndex -= 1
-  ) {
-    const message = messages[messageIndex];
-    if (message.role !== "assistant" || message.status === "streaming")
-      continue;
+  let latest: PluginWorkspaceResult | null = null;
+  lastHistoryIndex(messages, message => {
+    if (
+      message.role !== "assistant" ||
+      message.status === "streaming" ||
+      !message.content.includes(PLUGIN_WORKSPACE_RESULT_MARKER)
+    ) return false;
     const results = parsePluginWorkspaceResults(message.content);
     for (
       let resultIndex = results.length - 1;
@@ -139,11 +148,14 @@ export function latestPluginWorkspaceResult(
       resultIndex -= 1
     ) {
       const result = results[resultIndex];
-      if (!normalizedTaskId || result.taskId === normalizedTaskId)
-        return result;
+      if (!normalizedTaskId || result.taskId === normalizedTaskId) {
+        latest = result;
+        return true;
+      }
     }
-  }
-  return null;
+    return false;
+  });
+  return latest;
 }
 
 export function pluginWorkspaceManifestPath(

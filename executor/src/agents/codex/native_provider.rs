@@ -6,6 +6,7 @@
 //! remain in their original Home, environment or native credential command.
 
 use super::*;
+use plugin_selection::NativeTool;
 
 pub(super) fn process_overrides(base_url: &str) -> Vec<String> {
     let mut selected = defaults("openai");
@@ -30,16 +31,15 @@ pub(super) fn process_overrides(base_url: &str) -> Vec<String> {
 
 #[cfg(test)]
 fn overrides(home: &Path, provider: &str) -> Result<Vec<String>, String> {
-    with_headers(home, provider, Vec::new(), None)
+    with_headers(&read_config(home)?.0, provider, Vec::new(), None).map(|(overrides, _)| overrides)
 }
 
 pub(super) fn with_headers(
-    home: &Path,
+    config: &Value,
     provider: &str,
     headers: Vec<(String, String)>,
     cwd: Option<&str>,
-) -> Result<Vec<String>, String> {
-    let (config, _) = read_config(home)?;
+) -> Result<(Vec<String>, NativeTool), String> {
     if !is_builtin_codex_provider(provider) && !config["model_providers"][provider].is_object() {
         return Err(format!(
             "Selected Codex provider is not configured in its native Home: {provider}"
@@ -92,7 +92,7 @@ pub(super) fn with_headers(
         }
         selected.insert(
             "supports_websockets".into(),
-            json!(websocket_preference(&config).unwrap_or(supports_websockets)),
+            json!(websocket_preference(config).unwrap_or(supports_websockets)),
         );
     }
     if provider == "gcp" && !selected.contains_key("auth") {
@@ -126,11 +126,24 @@ pub(super) fn with_headers(
             json!(merged.into_iter().collect::<BTreeMap<_, _>>()),
         );
     }
+    let search = if selected.get("supports_standalone_web_search") == Some(&Value::Bool(true)) {
+        NativeTool::Standalone
+    } else if provider == "amazon-bedrock"
+        || selected
+            .get("capabilities")
+            .is_some_and(|caps| caps["external_web_access"] == true)
+    {
+        // Codex advertises hosted search on Bedrock Mantle. Other direct
+        // endpoints need an explicit hosted web capability in their profile.
+        NativeTool::Hosted
+    } else {
+        NativeTool::Unavailable
+    };
     let mut overrides = serialize(selected);
     if let Some(enabled) = config["features"]["api_key_model_discovery"].as_bool() {
         overrides.push(format!("features.api_key_model_discovery={enabled}"));
     }
-    Ok(overrides)
+    Ok((overrides, search))
 }
 
 pub(super) fn api_overrides(base_url: String, command: &str, args: Vec<String>) -> Vec<String> {
@@ -150,11 +163,7 @@ pub(super) fn official_proxy_overrides(base_url: String, supports_websockets: bo
     serialize(selected)
 }
 
-pub(super) fn official_websocket_enabled(home: &Path) -> Result<bool, String> {
-    Ok(websocket_preference(&read_config(home)?.0).unwrap_or(false))
-}
-
-fn websocket_preference(config: &Value) -> Option<bool> {
+pub(super) fn websocket_preference(config: &Value) -> Option<bool> {
     config["model_providers"][codex_model_catalog::PROVIDER_ID]["supports_websockets"].as_bool()
 }
 
@@ -171,7 +180,7 @@ fn serialize(selected: Map<String, Value>) -> Vec<String> {
     ]
 }
 
-fn read_config(home: &Path) -> Result<(Value, Option<usize>), String> {
+pub(super) fn read_config(home: &Path) -> Result<(Value, Option<usize>), String> {
     let path = home.join("config.toml");
     let content = match fs::read_to_string(&path) {
         Ok(content) => Some(content),

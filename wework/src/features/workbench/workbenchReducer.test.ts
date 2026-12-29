@@ -440,6 +440,40 @@ describe('workbenchReducer', () => {
     expect(updated.runtimeWork?.projects[0].deviceWorkspaces[0].tasks[0].pinned).toBe(true)
   })
 
+  test('keeps an explicit draft target across device loss until that draft is sent', () => {
+    const draft = workbenchReducer(initialWorkbenchState, {
+      type: 'project_cleared',
+      standaloneDeviceId: 'cloud',
+      standaloneDevicePinned: true,
+      startFreshChat: true,
+    })
+    const refresh = { type: 'devices_refreshed' as const, devices: [], standaloneDeviceId: 'local' }
+    const offline = workbenchReducer(draft, refresh)
+    expect(offline.standaloneDeviceId).toBe('cloud')
+    const otherTask = { deviceId: 'local', taskId: 'other' }
+    const navigated = workbenchReducer(offline, {
+      type: 'runtime_task_opened',
+      project: null,
+      address: otherTask,
+    })
+    const sent = workbenchReducer(navigated, {
+      type: 'blank_chat_committed',
+      standaloneChatKey: draft.standaloneChatKey,
+      background: true,
+    })
+    expect(sent.standaloneChatKey).toBe(draft.standaloneChatKey)
+    expect(sent.currentRuntimeTask).toMatchObject(otherTask)
+    expect(sent.standaloneDevicePin).toBeUndefined()
+    expect(sent.standaloneDeviceId).toBe('local')
+    const foreground = workbenchReducer(offline, {
+      type: 'blank_chat_committed',
+      standaloneChatKey: draft.standaloneChatKey,
+    })
+    expect(foreground.standaloneDeviceId).toBe('local')
+    expect(foreground.standaloneChatKey).toBe(draft.standaloneChatKey + 1)
+    expect(workbenchReducer(sent, refresh).standaloneDeviceId).toBe('local')
+  })
+
   test('creates a fresh blank chat draft when requested explicitly', () => {
     const state = workbenchReducer(
       {
@@ -474,11 +508,14 @@ describe('workbenchReducer', () => {
       {
         ...initialWorkbenchState,
         standaloneChatKey: 5,
+        standaloneDevicePin: { restoreDeviceId: 'local' },
+        standaloneDeviceId: 'new-device',
       },
       { type: 'blank_chat_committed', standaloneChatKey: 4 }
     )
 
     expect(state.standaloneChatKey).toBe(5)
+    expect(state.standaloneDevicePin?.restoreDeviceId).toBe('local')
   })
 
   test('starts a fresh blank pane when creating a new project conversation', () => {

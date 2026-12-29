@@ -60,7 +60,7 @@ const FORK_HISTORY_LIMIT: usize = 100;
 /// One `tasks`/`tasks_{:04}` row projection used by the detail flow. The
 /// column list mirrors the source SQLAlchemy `TaskResource` labeled query so
 /// the prepared statement matches the recorded exchange for replay. Rows are
-/// decoded through [`decode_task_row`] using unqualified column names.
+/// decoded through [`decode_task_row`] using mapped column order.
 #[derive(Debug)]
 pub(crate) struct TaskRow {
     #[allow(dead_code)]
@@ -87,21 +87,41 @@ pub(crate) struct TaskRow {
     is_group_chat: bool,
 }
 
-/// Decode one row of the task projection (unqualified column names).
+/// Decode one row of the task projection (mapped column order).
 fn decode_task_row(row: &brz_mysql::MysqlRow) -> brz_mysql::MysqlResult<TaskRow> {
     Ok(TaskRow {
-        id: row.get_required("id")?,
-        user_id: row.get_required("user_id")?,
-        kind: row.get_required("kind")?,
-        name: row.get_required("name")?,
-        namespace: row.get_required("namespace")?,
-        json: row.get_required("json")?,
-        is_active: row.get_required("is_active")?,
-        created_at: row.get_required("created_at")?,
-        updated_at: row.get_required("updated_at")?,
-        project_id: row.get("project_id")?,
-        client_origin: row.get("client_origin")?,
-        is_group_chat: row.get_required("is_group_chat")?,
+        id: row
+            .get_at(wegent_task_store::task_store_statements::task_column_index("id").unwrap())?,
+        user_id: row.get_at(
+            wegent_task_store::task_store_statements::task_column_index("user_id").unwrap(),
+        )?,
+        kind: row
+            .get_at(wegent_task_store::task_store_statements::task_column_index("kind").unwrap())?,
+        name: row
+            .get_at(wegent_task_store::task_store_statements::task_column_index("name").unwrap())?,
+        namespace: row.get_at(
+            wegent_task_store::task_store_statements::task_column_index("namespace").unwrap(),
+        )?,
+        json: row
+            .get_at(wegent_task_store::task_store_statements::task_column_index("json").unwrap())?,
+        is_active: row.get_at(
+            wegent_task_store::task_store_statements::task_column_index("is_active").unwrap(),
+        )?,
+        created_at: row.get_at(
+            wegent_task_store::task_store_statements::task_column_index("created_at").unwrap(),
+        )?,
+        updated_at: row.get_at(
+            wegent_task_store::task_store_statements::task_column_index("updated_at").unwrap(),
+        )?,
+        project_id: row.get_at(
+            wegent_task_store::task_store_statements::task_column_index("project_id").unwrap(),
+        )?,
+        client_origin: row.get_at(
+            wegent_task_store::task_store_statements::task_column_index("client_origin").unwrap(),
+        )?,
+        is_group_chat: row.get_at(
+            wegent_task_store::task_store_statements::task_column_index("is_group_chat").unwrap(),
+        )?,
     })
 }
 
@@ -229,14 +249,19 @@ fn not_found() -> ApiError {
 /// store resolves the physical task table first (the legacy owner and
 /// migrated-copy probes), then loads the owned row from it.
 async fn load_task_by_owner(
+    mysql: &impl brz_mysql::Mysql,
     task_store: &dyn crate::task_store::TaskStore,
     task_id: u64,
     owner_user_id: i64,
 ) -> Result<Option<brz_mysql::MysqlRow>, ApiError> {
-    task_store
-        .get_task_owned(task_id as i64, owner_user_id)
-        .await
-        .map_err(internal_mysql)
+    wegent_task_store::workspace_detail::owned_task(
+        mysql,
+        task_store,
+        task_id as i64,
+        owner_user_id,
+    )
+    .await
+    .map_err(internal_mysql)
 }
 
 /// `resolve_task_ref_team`'s selector for the task CRD's `teamRef`: a
@@ -281,7 +306,7 @@ where
     //    legacy id pushes the JSON DELETE check into the base-table render;
     //    a shard read applies it after the row load.
     let task_row: Option<brz_mysql::MysqlRow> = task_store
-        .get_active_task_by_id(task_id as i64, None)
+        .get_active_task_any_owner(task_id as i64)
         .await
         .map_err(internal_mysql)?;
     let task = task_row
@@ -311,12 +336,12 @@ where
     //    task-detail and docx-export callers consume this store method. The
     //    task-detail decode below must not be applied to it.
     let accessible_row: Option<brz_mysql::MysqlRow> = task_store
-        .get_task_owner_id(task_id as i64)
+        .get_active_task_any_owner(task_id as i64)
         .await
         .map_err(internal_mysql)?;
     let accessible_owner = accessible_row
         .as_ref()
-        .map(|row| row.get_required::<i64>("user_id"))
+        .map(|row| row.get_at::<i64>(1))
         .transpose()
         .map_err(internal_mysql)?;
     let Some(accessible_owner) = accessible_owner else {
@@ -342,7 +367,7 @@ where
         typed_spec.and_then(|spec| reference_parts(&spec.workspace_ref))
     {
         let workspace_row: Option<brz_mysql::MysqlRow> = task_store
-            .get_workspace_by_ref(task.user_id, &name, &namespace)
+            .workspace_for_edit(task.user_id, &name, &namespace)
             .await
             .map_err(internal_mysql)?;
         let _workspace = workspace_row
@@ -388,7 +413,7 @@ where
     // 4. Requested-skills raw task load (`task_store.get_by_id` with the
     //    owner filter): the sharded store resolves the physical table before
     //    the row load.
-    let skills_row = load_task_by_owner(task_store, task_id, task.user_id).await?;
+    let skills_row = load_task_by_owner(mysql, task_store, task_id, task.user_id).await?;
     let _skills_task = skills_row
         .as_ref()
         .map(decode_task_row)
@@ -408,7 +433,7 @@ where
     //    but the recorded request-owned kind-cache reads happen in this
     //    order.
     let team_record = match resolved_team_id {
-        Some(team_id) => kinds.get_by_id("Team", team_id).await?,
+        Some(team_id) => kinds.get_by_id_text("Team", team_id).await?,
         None => None,
     };
     convert_team_detail(
@@ -427,26 +452,23 @@ where
     //    `subtask_store.list_by_task_ordered` (owner match, subtasks,
     //    contexts). Forked parents are not followed when the task has no
     //    `fork` spec (the recorded cases had none).
-    let lineage_row = load_task_by_owner(task_store, task_id, task.user_id).await?;
+    let lineage_row = load_task_by_owner(mysql, task_store, task_id, task.user_id).await?;
     let _lineage_task = lineage_row
         .as_ref()
         .map(decode_task_row)
         .transpose()
         .map_err(internal_mysql)?;
 
-    // `list_by_task_ordered` guards with `_owner_matches_task_id` only for
-    // the ids the sharded store routes by task id; a legacy id resolves the
-    // subtask table through `_subtask_model_for_task_lookup` directly (the
-    // owner and migrated-copy probes), and a deployment without the sharded
-    // store keeps the base table.
-    // The store runs the new-format owner guard and the attached context load
-    // itself; this flow consumes only the rows.
-    let listing = task_store
-        .list_subtasks_by_task_ordered(task_id as i64, task.user_id)
-        .await
-        .map_err(internal_mysql)?;
+    let listing = wegent_task_store::workspace_detail::recent(
+        mysql,
+        task_store,
+        task_id as i64,
+        task.user_id,
+        FORK_HISTORY_LIMIT,
+    )
+    .await
+    .map_err(internal_mysql)?;
     let mut subtasks: Vec<SubtaskRow> = listing
-        .rows
         .iter()
         .map(decode_subtask_row)
         .collect::<Result<Vec<_>, _>>()
@@ -492,6 +514,7 @@ where
     // `get_bots_for_subtasks`'s `model_cache`/`shell_type_cache` live for
     // one helper invocation: two bots sharing the same (user_id,
     // namespace, name) ref read the model/shell caches only once.
+    super::kind_refs::subtask_shells(mysql, &bots).await?;
     let mut summary_caches = SummaryCaches::default();
     for bot in &bots {
         get_bot_summary_for_subtask(kinds, bot, &mut summary_caches).await?;
@@ -499,7 +522,10 @@ where
 
     // 9. `add_group_chat_info_to_task`: approved resource members.
     let _members: Option<MembersRow> = mysql
-        .fetch_optional(GROUP_CHAT_MEMBERS_SQL, (task_id as i64,))
+        .fetch_optional(
+            GROUP_CHAT_MEMBERS_SQL.replacen('?', &task_id.to_string(), 1),
+            (),
+        )
         .await
         .map_err(internal_mysql)?;
 
@@ -564,12 +590,12 @@ where
         return Ok(());
     };
     let owner_row: Option<brz_mysql::MysqlRow> = task_store
-        .get_task_owner_id(task_id as i64)
+        .get_active_task_any_owner(task_id as i64)
         .await
         .map_err(internal_mysql)?;
     let owner_id = owner_row
         .as_ref()
-        .map(|row| row.get_required::<i64>("user_id"))
+        .map(|row| row.get_at::<i64>(1))
         .transpose()
         .map_err(internal_mysql)?;
     let Some(owner_id) = owner_id else {
@@ -609,32 +635,84 @@ fn window_fork_history(subtasks: &mut Vec<SubtaskRow>) {
     }
 }
 
-/// Decode one row of the subtask projection (unqualified column names).
+/// Decode one row of the subtask projection (mapped column order).
 fn decode_subtask_row(row: &brz_mysql::MysqlRow) -> brz_mysql::MysqlResult<SubtaskRow> {
     Ok(SubtaskRow {
-        id: row.get_required("id")?,
-        user_id: row.get_required("user_id")?,
-        task_id: row.get_required("task_id")?,
-        team_id: row.get_required("team_id")?,
-        title: row.get_required("title")?,
-        bot_ids: row.get_required("bot_ids")?,
-        role: row.get_required("role")?,
-        executor_namespace: row.get_required("executor_namespace")?,
-        executor_name: row.get_required("executor_name")?,
-        executor_deleted_at: row.get_required("executor_deleted_at")?,
-        prompt: row.get_required("prompt")?,
-        message_id: row.get_required("message_id")?,
-        parent_id: row.get_required("parent_id")?,
-        status: row.get_required("status")?,
-        progress: row.get_required("progress")?,
-        result: row.get_required("result")?,
-        error_message: row.get("error_message")?,
-        created_at: row.get_required("created_at")?,
-        updated_at: row.get_required("updated_at")?,
-        completed_at: row.get("completed_at")?,
-        sender_type: row.get_required("sender_type")?,
-        sender_user_id: row.get_required("sender_user_id")?,
-        reply_to_subtask_id: row.get_required("reply_to_subtask_id")?,
+        id: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("id").unwrap(),
+        )?,
+        user_id: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("user_id").unwrap(),
+        )?,
+        task_id: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("task_id").unwrap(),
+        )?,
+        team_id: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("team_id").unwrap(),
+        )?,
+        title: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("title").unwrap(),
+        )?,
+        bot_ids: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("bot_ids").unwrap(),
+        )?,
+        role: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("role").unwrap(),
+        )?,
+        executor_namespace: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("executor_namespace")
+                .unwrap(),
+        )?,
+        executor_name: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("executor_name")
+                .unwrap(),
+        )?,
+        executor_deleted_at: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("executor_deleted_at")
+                .unwrap(),
+        )?,
+        prompt: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("prompt").unwrap(),
+        )?,
+        message_id: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("message_id").unwrap(),
+        )?,
+        parent_id: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("parent_id").unwrap(),
+        )?,
+        status: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("status").unwrap(),
+        )?,
+        progress: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("progress").unwrap(),
+        )?,
+        result: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("result").unwrap(),
+        )?,
+        error_message: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("error_message")
+                .unwrap(),
+        )?,
+        created_at: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("created_at").unwrap(),
+        )?,
+        updated_at: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("updated_at").unwrap(),
+        )?,
+        completed_at: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("completed_at").unwrap(),
+        )?,
+        sender_type: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("sender_type").unwrap(),
+        )?,
+        sender_user_id: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("sender_user_id")
+                .unwrap(),
+        )?,
+        reply_to_subtask_id: row.get_at(
+            wegent_task_store::task_store_statements::subtask_column_index("reply_to_subtask_id")
+                .unwrap(),
+        )?,
     })
 }
 

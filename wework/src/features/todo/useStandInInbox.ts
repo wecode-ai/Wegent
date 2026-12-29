@@ -1,4 +1,5 @@
 import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
+import { dequal } from 'dequal'
 import { useMemo, useSyncExternalStore } from 'react'
 import {
   createAsyncResource,
@@ -29,6 +30,9 @@ export function inboxRuntimeItem(
     initiatedBy: 'stand_in',
     standInId: work.roleId,
     inboxWorkId: work.id,
+    sourceProvider:
+      work.source.providerId ??
+      (task.runtimeHandle?.origin as Record<string, unknown> | undefined)?.sourceProvider,
     inboxStatus: work.task ? undefined : work.status,
     previewText: work.latestMessage?.text ?? '',
     messageCount: work.messageCount,
@@ -47,6 +51,8 @@ export function inboxRuntimeItem(
   }
 }
 
+const emptyItems: StandInInboxWork[] = []
+
 export function useStandInInbox(
   api: StandInExecutorApi | undefined,
   userId: number,
@@ -57,26 +63,28 @@ export function useStandInInbox(
 ) {
   const scope = `${userId}:${deviceId}`
   const resourceScope = JSON.stringify([connectionScope, userId, deviceId])
-  const resource = useMemo(
-    () =>
-      createAsyncResource(
-        resourceScope,
-        async () => {
-          try {
-            return await api!.inbox(userId, deviceId!)
-          } catch (error) {
-            reportStandInError('load_inbox', error, deviceId)
-            throw error
-          }
-        },
-        {
-          refreshIntervalMs: poll ? 3000 : undefined,
-          refreshIntervalMode: 'after-settle',
-          refreshOnSubscribe: true,
+  const resource = useMemo(() => {
+    type Inbox = Awaited<ReturnType<StandInExecutorApi['inbox']>>
+    const inbox: ReturnType<typeof createAsyncResource<Inbox>> = createAsyncResource(
+      resourceScope,
+      async () => {
+        try {
+          const response = await api!.inbox(userId, deviceId!)
+          const previous = inbox.getSnapshot().data?.items ?? emptyItems
+          return dequal(previous, response.items) ? { ...response, items: previous } : response
+        } catch (error) {
+          reportStandInError('load_inbox', error, deviceId)
+          throw error
         }
-      ),
-    [api, userId, deviceId, resourceScope, poll]
-  )
+      },
+      {
+        refreshIntervalMs: poll ? 3000 : undefined,
+        refreshIntervalMode: 'after-settle',
+        refreshOnSubscribe: true,
+      }
+    )
+    return inbox
+  }, [api, userId, deviceId, resourceScope, poll])
   const query = useSyncExternalStore(
     enabled && api && deviceId ? resource.subscribe : subscribeIdleResource,
     resource.getSnapshot,
@@ -88,7 +96,7 @@ export function useStandInInbox(
   return {
     ...query.data,
     scope: query.data ? scope : undefined,
-    items: query.data?.items ?? [],
+    items: query.data?.items ?? emptyItems,
     sourceErrors: query.data?.sourceErrors ?? [],
     error:
       query.status === 'error'

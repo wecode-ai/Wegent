@@ -9,6 +9,7 @@ use std::io::{Cursor, Read as _};
 use std::path::{Path, PathBuf};
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
 use wegent_plugin_package as package;
+use wegent_resource_store::kind_rows::KIND_COLUMNS;
 
 const BUILTINS: &[&str] = &["wegent-sites", "weibo-miniapp-h5-develop-agent"];
 
@@ -138,11 +139,13 @@ impl CatalogRow {
 
 fn package_query(id: i64) -> String {
     format!(
-        "SELECT skill_binaries.binary_data AS skill_binaries_binary_data, \
+        "SELECT skill_binaries.id AS skill_binaries_id, skill_binaries.kind_id AS skill_binaries_kind_id, \
+    skill_binaries.binary_data AS skill_binaries_binary_data, \
     skill_binaries.file_size AS skill_binaries_file_size, \
     skill_binaries.file_hash AS skill_binaries_file_hash, \
     skill_binaries.type AS skill_binaries_type, \
-    skill_binaries.file_name AS skill_binaries_file_name \
+    skill_binaries.file_name AS skill_binaries_file_name, \
+    skill_binaries.created_at AS skill_binaries_created_at \
     FROM skill_binaries WHERE skill_binaries.kind_id = {id} LIMIT 1"
     )
 }
@@ -269,8 +272,10 @@ async fn publish_transaction(
     let safe_name = safe_kind_name(name);
     let rows: Vec<CatalogRow> = tx
         .fetch_all(
-            "SELECT kinds.id AS kinds_id, kinds.json AS kinds_json, kinds.is_active AS kinds_is_active FROM kinds WHERE kinds.user_id = 0 \
-                     AND kinds.kind = 'PluginMarketplaceItem' AND kinds.namespace = 'default'",
+            format!(
+                "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = 0 \
+                 AND kinds.kind = 'PluginMarketplaceItem' AND kinds.namespace = 'default'"
+            ),
             (),
         )
         .await?;
@@ -389,7 +394,11 @@ async fn publication_summary(
     }
     let row: Published = tx
         .fetch_one(
-            format!("SELECT kinds.json FROM kinds WHERE kinds.id = {id}"),
+            format!(
+                "SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, \
+                 kinds.json, kinds.is_active, kinds.created_at, kinds.updated_at \
+                 FROM kinds WHERE kinds.id = {id}"
+            ),
             (),
         )
         .await?;
@@ -402,8 +411,10 @@ async fn publication_summary(
     }
     let installed: Vec<Installed> = tx
         .fetch_all(
-            "SELECT kinds.json AS kinds_json, kinds.is_active AS kinds_is_active FROM kinds WHERE kinds.user_id = 0 \
-                 AND kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default'",
+            format!(
+                "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = 0 \
+                 AND kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default'"
+            ),
             (),
         )
         .await?;
@@ -434,8 +445,10 @@ async fn deactivate_legacy(tx: &mut impl MysqlTransaction) -> brz_mysql::MysqlRe
     }
     let rows: Vec<Legacy> = tx
         .fetch_all(
-            "SELECT kinds.id AS kinds_id, kinds.json AS kinds_json FROM kinds WHERE kinds.kind = 'PluginMarketplaceItem' \
-                 AND kinds.namespace = 'default' AND kinds.user_id != 0 AND kinds.is_active = true",
+            format!(
+                "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.kind = 'PluginMarketplaceItem' \
+                 AND kinds.namespace = 'default' AND kinds.user_id != 0 AND kinds.is_active = true"
+            ),
             (),
         )
         .await?;
@@ -649,6 +662,62 @@ mod cloud_tests {
 mod tests {
     use super::*;
     use std::io::Write as _;
+
+    #[tokio::test]
+    async fn warm_builtin_sync_reads_full_entities_and_refreshes_after_publication() -> Result<()> {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+        let root = std::env::temp_dir().join(wegent_database_migrations::test_support::uuid());
+        let directory = root.join(BUILTINS[0]);
+        std::fs::create_dir_all(directory.join(".codex-plugin"))?;
+        let manifest = json!({"name": BUILTINS[0], "version": "1.0"});
+        std::fs::write(
+            directory.join(".codex-plugin/plugin.json"),
+            manifest.to_string(),
+        )?;
+        let bytes = load(&directory, BUILTINS[0])?.bytes;
+        let catalog = json!({"spec": manifest}).to_string();
+        let database = MysqlRows::start_results(move |sql| {
+            let row = if sql.starts_with("SELECT skill_binaries.") {
+                assert!(sql.starts_with("SELECT skill_binaries.id AS skill_binaries_id, skill_binaries.kind_id AS skill_binaries_kind_id, "));
+                assert!(sql.ends_with("skill_binaries.created_at AS skill_binaries_created_at FROM skill_binaries WHERE skill_binaries.kind_id = 7 LIMIT 1"));
+                vec![
+                    ("skill_binaries_binary_data", Cell::Bytes(bytes.clone())),
+                    ("skill_binaries_file_size", Cell::I64(bytes.len() as i64)),
+                    ("skill_binaries_file_hash", Cell::Text(format!("{:x}", Sha256::digest(&bytes)))),
+                    ("skill_binaries_type", Cell::Text("plugin".into())),
+                    ("skill_binaries_file_name", Cell::Text(format!("{}.zip", BUILTINS[0]))),
+                ]
+            } else if sql.starts_with("SELECT kinds.id,") {
+                assert!(sql.ends_with("kinds.created_at, kinds.updated_at FROM kinds WHERE kinds.id = 7"));
+                vec![("json", Cell::Text(catalog.clone()))]
+            } else if sql.starts_with("UPDATE kinds SET json") {
+                return (vec![], vec![]);
+            } else {
+                assert!(sql.starts_with(&format!("SELECT {KIND_COLUMNS} FROM kinds WHERE ")));
+                let row = vec![
+                    ("kinds_id", Cell::I64(7)),
+                    ("kinds_json", Cell::Text(catalog.clone())),
+                    ("kinds_is_active", Cell::I8(1)),
+                ];
+                if sql.contains("kinds.user_id != 0") || sql.contains("'InstalledPlugin'") {
+                    return (row, vec![]);
+                }
+                row
+            };
+            (row.clone(), vec![row])
+        })
+        .await;
+        let result = sync_directory(&database.mysql, root.clone()).await;
+        std::fs::remove_dir_all(root)?;
+        result?;
+        let queries = database.queries();
+        assert_eq!(queries.len(), 6);
+        assert!(queries[0].ends_with("kinds.user_id != 0 AND kinds.is_active = true"));
+        assert!(queries[3].starts_with("UPDATE kinds SET json"));
+        assert!(queries[4].starts_with("SELECT kinds.id,"));
+        assert!(queries[5].contains("'InstalledPlugin'"));
+        Ok(())
+    }
 
     #[test]
     fn unchanged_archive_contents_preserve_the_stored_package() {

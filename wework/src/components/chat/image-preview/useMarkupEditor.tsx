@@ -357,7 +357,6 @@ export function useMarkupEditor(
           type="button"
           className={controlClass}
           aria-label={t(`image_preview.markup_${id}`)}
-          title={t(`image_preview.markup_${id}`)}
           aria-pressed={!commenting && tool === id}
           disabled={busy}
           data-testid={`attachment-image-markup-${id}`}

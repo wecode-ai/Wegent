@@ -1,0 +1,25 @@
+{
+  "mode": "Work mode",
+  "reactive": "On demand",
+  "suggest": "Suggest",
+  "autonomous": "Act",
+  "assistant": {
+    "reactive": "Handle requests and connected sources without scheduled planning.",
+    "suggest": "Review responsibilities and progress regularly. Suggest next steps and wait for your decision.",
+    "autonomous": "Review responsibilities and progress regularly. Start or continue tasks within existing permissions and wait for required approvals."
+  },
+  "project": {
+    "reactive": "Handle new project events without scheduled reviews.",
+    "suggest": "Recommend next steps based on the project description and group responsibilities. Leave assignment to you.",
+    "autonomous": "Assign unclaimed issues based on project goals. Keep existing assignments and required approvals."
+  },
+  "interval": "Planning interval (minutes)",
+  "limit": "Maximum concurrent tasks",
+  "existing": "Review previously unassigned issues",
+  "create": "Allow automatic issue creation",
+  "range": "Enter a whole number from 1 to {{max}}. Invalid entries revert to {{value}}.",
+  "missing": "Enter a goal under assistant responsibilities and save to start planning.",
+  "paused": "Planning starts when you enable this assistant.",
+  "last": "Last review {{time}}",
+  "next": "Next review {{time}}"
+}

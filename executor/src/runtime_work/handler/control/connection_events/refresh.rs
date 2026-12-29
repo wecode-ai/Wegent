@@ -10,11 +10,18 @@ impl RuntimeWorkRpcHandler {
         let task = context.task_id.as_str();
         let link = self
             .store
-            .get_task(task)
+            .read_task(task, RuntimeTaskLink::event_identity_snapshot)
             .ok_or_else(|| invalid("Conversation not found"))?;
-        self.authorize_control_target(&context, &link).await?;
+        let ci_only = context.ci_only();
+        if !ci_only {
+            self.authorize_connection_event_target(&context, &link)
+                .await?;
+        }
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
+        if ci_only {
+            Box::pin(self.authorize_ci_task(&context, &link)).await?;
+        }
         let id = self.subscription_id(task, &key);
         let mut record = event_store::read(
             &self.event_subscription_path(),
@@ -26,7 +33,8 @@ impl RuntimeWorkRpcHandler {
                     .ok_or_else(|| invalid("Subscription not found in this conversation"))
             },
         )?;
-        if record["device_id"] != self.device_id
+        if !ci::matches_task_scope(&record, &link)
+            || record["device_id"] != self.device_id
             || record["task_id"] != task
             || !matches!(
                 record["status"].as_str(),
@@ -35,6 +43,9 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(invalid("This observation is no longer active"));
         }
+        if record["ci_binding"].is_string() {
+            ci::check_repository(&link, &record["source"])?;
+        }
         if record["cloud_registration"].is_object() || record["cloud_subscription"].is_object() {
             record["cloud_refresh_pending"] = json!(true);
             record["refresh_pending"] = json!(true);
@@ -42,10 +53,19 @@ impl RuntimeWorkRpcHandler {
             if record["cloud_subscription"].is_object() {
                 self.submit_cloud_observation_refresh(&mut record).await?;
             }
+            self.save_event_subscription(&id, &record)?;
+            if ci_only {
+                Box::pin(self.authorize_ci_task(&context, &link)).await?;
+            }
         } else {
             let observation = self
                 .read_event_observation(&record, &format!("manual:{}", uuid::Uuid::new_v4()), true)
                 .await?;
+            // Recheck access after collection, then use the latest journal
+            // row so a concurrent event is not lost during the permission RPC.
+            if ci_only {
+                Box::pin(self.authorize_ci_task(&context, &link)).await?;
+            }
             record = event_store::read(
                 &self.event_subscription_path(),
                 event_store::Scope::Row("operations", &id),
@@ -58,8 +78,8 @@ impl RuntimeWorkRpcHandler {
                 record["retry_pending"] = observation["retry_pending"].clone();
             }
             record["refresh_pending"] = json!(false);
+            self.save_event_subscription(&id, &record)?;
         }
-        self.save_event_subscription(&id, &record)?;
         Ok(json!({"subscription":public_subscription(&record)}))
     }
 
@@ -77,7 +97,7 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| invalid("Subscription is required"))?;
         let link = self
             .store
-            .get_task(task)
+            .read_task(task, RuntimeTaskLink::event_identity_snapshot)
             .filter(|link| link.status != "archived" && !self.archived_link_is_deleted(link))
             .ok_or_else(|| invalid("Conversation not found"))?;
         let mut request = runtime_event_request_from_link(&link);
@@ -86,10 +106,8 @@ impl RuntimeWorkRpcHandler {
             &self.device_id,
             task,
         );
-        let mut context = ControlContext::from_request(&request)
-            .ok_or_else(|| invalid("Conversation no longer permits personal control"))?;
+        let mut context = self.event_context(&request, &link)?;
         context.use_runtime_backend = true;
-        self.validate_control_context(&context)?;
         Ok((context, key.to_owned()))
     }
 

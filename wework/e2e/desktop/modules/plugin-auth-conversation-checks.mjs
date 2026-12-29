@@ -3,7 +3,10 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { managedRoot } from './managed-plugin-root.mjs'
 import { verifyPluginAuthDetailRefresh } from './plugin-auth-detail-refresh.mjs'
-import { verifyConversationQrAuthorization } from './plugin-conversation-auth.mjs'
+import {
+  verifyConversationQrAuthorization,
+  verifySdkReauthorization,
+} from './plugin-conversation-auth.mjs'
 import { verifyLocalPluginLogin } from './plugin-auth-local-install.mjs'
 import { expectPluginLog, requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
@@ -74,6 +77,7 @@ export async function verifyAccountConversationChecks({
   })
   await verifyConversationQrAuthorization({
     control,
+    installedId,
     slug,
     ordinaryPrompt,
     authModel,
@@ -82,6 +86,7 @@ export async function verifyAccountConversationChecks({
     captureScreenshot,
     homePath,
     waitForValue,
+    executorLog: join(resultDir, 'executor.log'),
     pluginRoots: await (async () => {
       const manifest = JSON.parse(
         await readFile(join(executorHome, 'capabilities/manifest-v2.json'), 'utf8')
@@ -99,6 +104,7 @@ export async function verifyAccountConversationChecks({
   await verifyLocalPluginLogin({ control, homePath, resultDir, authModel })
   await verifyScopedQrLogin({
     control,
+    authModel,
     slug,
     homePath,
     installedId,
@@ -110,6 +116,7 @@ export async function verifyAccountConversationChecks({
 
 async function verifyScopedQrLogin({
   control,
+  authModel,
   slug,
   homePath,
   installedId,
@@ -137,14 +144,15 @@ async function verifyScopedQrLogin({
   assert.equal(localResult.status, 'ok', 'Explicit local QR login did not complete locally')
   assert.equal(await readFile(join(homePath, 'scoped-qr-approved'), 'utf8'), 'local')
   await assert.rejects(readFile(join(homePath, 'scoped-qr-exported')), { code: 'ENOENT' })
+  const localOnly = await call('health', 'managed')
   assert.equal(
-    (await call('health', 'managed')).managedState,
+    localOnly.managedState,
     'disabled',
     'Explicit local QR login enabled managed synchronization'
   )
+  assert.equal(localOnly.localAvailable, true)
+  assert.notEqual(localOnly.localSyncPending, true, 'Local-only login must not queue a cloud retry')
   assert.equal((await call('health', 'local')).status, 'ok')
-  await call('logout', 'local')
-  assert.equal((await call('health', 'local')).status, 'need_login')
   const failedExport = join(homePath, 'scoped-qr-export-rejected')
   const manage = '[data-testid="plugin-connection-manage-connector:scoped-qr"]'
   const enrollment = `plugin auth automatic enrollment finished installed_plugin_id=${installedId} connector_slug=scoped-qr`
@@ -153,6 +161,24 @@ async function verifyScopedQrLogin({
   await control.command(
     'clickWhenEnabled',
     `[data-testid="plugins-installed-strip-item-${installedId}"]`
+  )
+  await control.command('waitFor', manage, { enabled: true, text: '退出登录' })
+  const section = await control.command('getText', '[data-testid="plugin-connector-section"]')
+  assert.match(section, /已连接 · scoped-qr/)
+  assert.doesNotMatch(section, /连接云端|云端尚未授权/)
+  await control.command('clickWhenEnabled', manage)
+  await control.command('waitFor', '[data-testid="confirmation-request-dialog"]', {
+    text: '确定退出「',
+  })
+  await control.command('clickWhenEnabled', '[data-testid="confirmation-request-cancel"]')
+  await control.command('waitFor', manage, { enabled: true, text: '退出登录' })
+  assert.equal((await call('health', 'local')).status, 'ok', 'Cancel cleared the local login')
+  await call('logout', 'local')
+  assert.equal((await call('health', 'local')).status, 'need_login')
+  await until(
+    () => control.command('getText', manage),
+    text => text.trim() === '登录',
+    'Scoped QR login did not reflect the local logout'
   )
   const login = await control.command('waitFor', manage, { enabled: true, text: '登录' })
   assert.equal(login.trim(), '登录')
@@ -191,11 +217,39 @@ async function verifyScopedQrLogin({
   assert.equal(managedResult.status, 'ok', 'Background QR registration did not recover')
   assert.equal(managedResult.managedState, 'ready')
   assert.equal(await readFile(join(homePath, 'scoped-qr-exported'), 'utf8'), 'exported')
+  await control.command('clickWhenEnabled', manage)
+  await control.command('clickWhenEnabled', '[data-testid="confirmation-request-confirm"]')
+  await until(
+    () => control.command('getText', manage),
+    text => text.trim() === '登录',
+    'Device logout did not clear the plugin login',
+    5_000
+  )
+  assert.equal((await call('health', 'local')).status, 'need_login')
+  await until(
+    () => call('health', 'managed'),
+    health => health.reasonCode === 'plugin_auth_sync_disabled',
+    'The device logout was not delivered to the cloud',
+    DEFAULT_STEP_TIMEOUT_MS
+  )
   await call('logout', 'managed')
   const loggedOut = await call('health', 'managed')
   assert.equal(loggedOut.managedState, 'disabled')
   assert.notEqual(loggedOut.localSyncPending, true, 'Logout retained the failed export retry')
   await verifyLogoutDuringQrPoll(control, target, homePath, call)
+
+  // The failed export above leaves a delayed registration until logout.
+  // Start with a fresh, fully registered credential for the provider rejection.
+  assert.equal((await call('start', 'managed')).status, 'waiting_scan')
+  try {
+    assert.equal((await call('poll', 'managed')).status, 'ok')
+    const connected = await call('health', 'managed')
+    assert.equal(connected.managedState, 'ready')
+    assert.notEqual(connected.localSyncPending, true)
+    await verifySdkReauthorization({ control, authModel, homePath, installedId, captureScreenshot })
+  } finally {
+    await call('logout', 'managed')
+  }
 }
 
 async function verifyLogoutDuringQrPoll(control, target, homePath, call) {

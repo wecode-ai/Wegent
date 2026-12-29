@@ -397,7 +397,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"f
             let revision = uuid::Uuid::new_v4();
             save_task_permissions(&mut link, permissions, revision);
             handler.store.upsert_task(link.clone());
-            let (request, proxy) = prepare_claude_model_proxy(ExecutionRequest {
+            let mut request = ExecutionRequest {
                 task_id: "task".into(),
                 subtask_id: "turn".into(),
                 prompt: json!("protected-fixture"),
@@ -408,8 +408,8 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"f
                 extra: serde_json::Map::from_iter([("origin".into(), origin)]),
                 stand_in_task_permissions: Some(permissions),
                 ..Default::default()
-            })
-            .unwrap();
+            };
+            let proxy = prepare_claude_model_proxy(&mut request).unwrap();
             assert!(supports_protected_turn(&request, Some(revision), &link));
             let proxy = proxy.unwrap();
 

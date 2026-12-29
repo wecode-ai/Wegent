@@ -27,6 +27,8 @@ use super::{
     *,
 };
 
+mod gemini;
+
 const MAX_HTTP_CONNECTIONS: usize = 64;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_TURN_REQUESTS: usize = 8;
@@ -100,19 +102,28 @@ pub fn model_proxy_router() -> Router {
             "/v1/harness-router/{token}/v1/chat/completions",
             post(serve_chat).layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES)),
         )
+        .route(
+            "/v1/harness-router/{token}/v1beta/models/{operation}",
+            post(serve_gemini).layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES)),
+        )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Wire {
     Messages,
     Chat,
+    Gemini(gemini::Operation),
+}
+
+#[derive(Clone)]
+enum Target {
+    Messages(Arc<LocalModelProxyUpstream>),
+    Chat(Arc<LocalModelProxyUpstream>, reqwest::Client),
+    Gemini(gemini::Client),
 }
 
 #[derive(Clone)]
 struct Turn {
-    upstream: Arc<LocalModelProxyUpstream>,
-    wire: Wire,
-    client: Option<reqwest::Client>,
+    target: Target,
     closed: watch::Receiver<()>,
     capacity: Arc<Semaphore>,
 }
@@ -131,7 +142,7 @@ pub struct HarnessTurnRoute {
 
 impl HarnessTurnRoute {
     pub fn messages(upstream: LocalModelProxyUpstream) -> io::Result<Self> {
-        Self::register(upstream, Wire::Messages)
+        Self::register(Target::Messages(Self::prepare(upstream)))
     }
 
     pub fn chat(upstream: LocalModelProxyUpstream) -> io::Result<Self> {
@@ -141,27 +152,29 @@ impl HarnessTurnRoute {
                 "Chat Completions interface required",
             ));
         }
-        Self::register(upstream, Wire::Chat)
+        let client = Self::client(upstream.proxy_url.as_deref())?;
+        Self::register(Target::Chat(Self::prepare(upstream), client))
     }
 
-    fn register(mut upstream: LocalModelProxyUpstream, wire: Wire) -> io::Result<Self> {
-        let origin = shared_model_proxy_url()?;
+    fn prepare(mut upstream: LocalModelProxyUpstream) -> Arc<LocalModelProxyUpstream> {
         upstream.api_format = canonical_upstream_api_format(&upstream.api_format);
         apply_wework_headers(&mut upstream.default_headers);
-        let client = if wire == Wire::Chat {
-            Some(
-                super::upstream_transport::proxy_client_builder(upstream.proxy_url.as_deref())
-                    .map_err(|_| io::Error::other("Invalid outbound model proxy"))?
-                    .redirect(reqwest::redirect::Policy::none())
-                    .timeout(Duration::from_secs(
-                        LOCAL_MODEL_PROXY_REQUEST_TIMEOUT_SECONDS,
-                    ))
-                    .build()
-                    .map_err(io::Error::other)?,
-            )
-        } else {
-            None
-        };
+        Arc::new(upstream)
+    }
+
+    fn client(proxy_url: Option<&str>) -> io::Result<reqwest::Client> {
+        super::upstream_transport::proxy_client_builder(proxy_url)
+            .map_err(|_| io::Error::other("Invalid outbound model proxy"))?
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(
+                LOCAL_MODEL_PROXY_REQUEST_TIMEOUT_SECONDS,
+            ))
+            .build()
+            .map_err(io::Error::other)
+    }
+
+    fn register(target: Target) -> io::Result<Self> {
+        let origin = shared_model_proxy_url()?;
         let token = format!(
             "{}{}",
             harness_model_route::TURN_TOKEN_PREFIX,
@@ -171,9 +184,7 @@ impl HarnessTurnRoute {
         turns().lock().expect("model turn registry lock").insert(
             token.clone(),
             Turn {
-                upstream: Arc::new(upstream),
-                wire,
-                client,
+                target,
                 closed,
                 capacity: Arc::new(Semaphore::new(MAX_TURN_REQUESTS)),
             },
@@ -207,6 +218,16 @@ async fn serve_chat(Path(token): Path<String>, request: Request) -> Response {
     serve(token, Wire::Chat, request).await
 }
 
+async fn serve_gemini(
+    Path((token, operation)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let Some(operation) = gemini::Operation::parse(&operation) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    serve(token, Wire::Gemini(operation), request).await
+}
+
 async fn serve(token: String, wire: Wire, request: Request) -> Response {
     let turn = turns()
         .lock()
@@ -214,8 +235,8 @@ async fn serve(token: String, wire: Wire, request: Request) -> Response {
         .get(&token)
         .cloned();
     match turn {
-        Some(turn) if turn.wire == wire => serve_turn(turn, request).await,
-        None if wire == Wire::Messages => match registered_harness_upstream(&token) {
+        Some(turn) => serve_turn(turn, wire, request).await,
+        None if matches!(wire, Wire::Messages) => match registered_harness_upstream(&token) {
             Ok(upstream) => match request_bytes(request).await {
                 Ok((headers, body)) => forward_harness_messages(&upstream, headers, body)
                     .await
@@ -239,7 +260,15 @@ async fn request_bytes(request: Request) -> Result<(HeaderMap, Bytes), Box<Respo
     }
 }
 
-async fn serve_turn(mut turn: Turn, request: Request) -> Response {
+async fn serve_turn(mut turn: Turn, wire: Wire, request: Request) -> Response {
+    if !matches!(
+        (&turn.target, &wire),
+        (Target::Messages(_), Wire::Messages)
+            | (Target::Chat(..), Wire::Chat)
+            | (Target::Gemini(_), Wire::Gemini(_))
+    ) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let Ok(permit) = Arc::clone(&turn.capacity).try_acquire_owned() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
@@ -251,10 +280,11 @@ async fn serve_turn(mut turn: Turn, request: Request) -> Response {
                 Ok(request) => request,
                 Err(rejection) => return *rejection,
             };
-            if let Some(client) = turn.client.as_ref() {
-                forward_harness_chat(client, &turn.upstream, headers, body).await.into_response()
-            } else {
-                forward_harness_messages(&turn.upstream, headers, body).await.into_response()
+            match (&turn.target, wire) {
+                (Target::Chat(upstream, client), Wire::Chat) => forward_harness_chat(client, upstream, headers, body).await.into_response(),
+                (Target::Messages(upstream), Wire::Messages) => forward_harness_messages(upstream, headers, body).await.into_response(),
+                (Target::Gemini(client), Wire::Gemini(op)) => client.forward(op, body).await,
+                _ => StatusCode::NOT_FOUND.into_response(),
             }
         } => response,
     };
@@ -290,6 +320,7 @@ mod tests {
     async fn shared_listener_preserves_protocol_and_turn_boundaries() {
         verify_concurrent_protocols().await;
         verify_request_timeout_and_stream_cancellation().await;
+        gemini::verify_gemini_route().await;
     }
 
     async fn verify_concurrent_protocols() {

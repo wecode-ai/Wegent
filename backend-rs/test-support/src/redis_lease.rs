@@ -53,6 +53,11 @@ impl RedisLease {
                                                 "+OK\r\n".into()
                                             }
                                         }
+                                        "SETEX" => {
+                                            let ttl = Duration::from_secs(args[2].parse().unwrap());
+                                            values.insert(args[1].clone(), (args[3].clone(), Instant::now() + ttl));
+                                            "+OK\r\n".into()
+                                        }
                                         "GET" => values.get(&args[1]).map_or("$-1\r\n".into(), |(token, _)| format!("${}\r\n{}\r\n", token.len(), token)),
                                         "DEL" => {
                                             let removed = args[1..].iter().filter(|key| values.remove(*key).is_some()).count();

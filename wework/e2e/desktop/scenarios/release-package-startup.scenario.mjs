@@ -347,7 +347,7 @@ export async function createDesktopScenario({
         await control.command('getText', '[data-testid="about-commit-id"]')
       ).trim()
       const fullCommit = await control.command('getAttribute', '[data-testid="about-commit-id"]', {
-        value: 'title',
+        value: 'data-tooltip-label',
       })
       assert.ok(
         displayedCommit.endsWith(packagedComponents.sourceSha.slice(0, 12)),

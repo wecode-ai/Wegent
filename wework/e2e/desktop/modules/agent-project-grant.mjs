@@ -101,11 +101,22 @@ export async function verifyProjectGrant(control, { agent, project, sharing, cli
       runtime: 'wegent',
       wegentTeamId: agent.id,
       shareWithProject: true,
+      executionPolicy: { mode: 'project_pool' },
+      modelPolicy: { mode: 'user_select' },
       shareWithWorkspace: false,
     },
     undefined,
     201
   )
+  const [joined] = await bindings()
+  assert.equal(joined.executionPolicy.mode, 'project_pool')
+  const edited = await request(agents + '/' + joined.id, 'PATCH', {
+    version: joined.version,
+    executionPolicy: { mode: 'user_select' },
+    modelPolicy: { mode: 'user_select' },
+  })
+  assert.equal(edited.executionPolicy.mode, 'user_select')
+  assert.equal((await bindings())[0].executionPolicy.mode, 'user_select')
   assert.deepEqual(await grants(), userOnly)
   assert.deepEqual(await definition(), initial)
   await removeBinding()

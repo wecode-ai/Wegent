@@ -25,7 +25,11 @@ pub(crate) async fn finish(
 ) -> MysqlResult<()> {
     let now = Utc::now().naive_utc();
     if (status == "completed" || message.content.is_empty()) && !detail.is_empty() {
-        message.content = detail.to_owned();
+        message.content = wegent_runtime_execution::runtime_projection::activity_summary(
+            &message.metadata.0,
+            detail,
+        )
+        .into_owned();
     }
     message.status = status.to_owned();
     if status != "failed" {
@@ -375,7 +379,8 @@ fn project_ai_state(
 }
 
 fn can_review(task: &Node, metadata: &Value, message: &Message) -> bool {
-    if message.metadata.0["kind"] == "task_ai_subagent"
+    if message.status != "completed"
+        || message.metadata.0["kind"] == "task_ai_subagent"
         || matches!(task.status.as_str(), "completed" | "in_review")
         || message.agent_id.is_empty()
         || task.assignee_agent_id != message.agent_id
@@ -630,6 +635,19 @@ pub(super) mod tests {
             Some(2)
         ));
         assert_eq!(settled, original);
+    }
+
+    #[test]
+    fn only_successful_activity_can_advance_an_assigned_issue() {
+        let issue = task("in_progress");
+        let mut activity = message();
+        for status in ["failed", "cancelled", "completed"] {
+            activity.status = status.into();
+            assert_eq!(
+                can_review(&issue, &json!({}), &activity),
+                status == "completed"
+            );
+        }
     }
 
     #[test]

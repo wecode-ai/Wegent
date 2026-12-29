@@ -23,6 +23,11 @@
 //! turn and the ACK. The AI trigger and the socket forwarding are step (b);
 //! this module never publishes `chat:*` frames.
 
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::sync::Arc;
 
 use brz_mysql::{Json, MysqlTransactionService};
@@ -34,12 +39,12 @@ use crate::request_sql::{RequestSql, RouteKey, fetch_optional_as};
 use crate::responses::create::continuation::Continuation;
 use crate::responses::create::resolution::{self, KindRow};
 use crate::responses::create::session::{self, SetupChatSessionInput};
+use crate::responses::dispatch::DispatchResources;
 use crate::socketio::chat_session::ChatSession;
 use crate::socketio::chat_trigger::{self, ChatTurn};
 use crate::socketio::device_lifecycle::publish_room_event;
 use crate::socketio::runtime::{CHAT_NAMESPACE, SocketRuntime};
 use crate::sql_support::StatementArg;
-use crate::state::AppState;
 use crate::task_creation::{TaskCrdInput, WorkspaceRepository};
 use crate::task_store_statements::active_task_projection_statement;
 use crate::transaction_outcome::{self, Completion};
@@ -195,6 +200,36 @@ impl ChatSendPayload {
         Some(Value::Object(generation))
     }
 
+    fn echoes_user_message(&self, echo_task: Option<i64>) -> bool {
+        echo_task.is_some() && echo_task == self.task_id
+    }
+
+    fn trigger_reply(
+        &self,
+        task: &Value,
+        team: &str,
+        echo_task: Option<i64>,
+        validated_form_answer: bool,
+    ) -> Result<bool, Value> {
+        let trigger = validated_form_answer
+            || should_trigger_ai_response(task, &self.message, team, self.is_group_chat);
+        // A handoff is displayed by the assistant turn. Reject before writing
+        // a silent group message that cannot produce that turn.
+        if !trigger && self.echoes_user_message(echo_task) {
+            return Err(error_ack("Group handoff requires an @team mention"));
+        }
+        Ok(trigger)
+    }
+
+    // The REST endpoint opts an existing task into echoing. Keep the same
+    // attribution on the user row so a restart cannot turn it into a human reply.
+    fn user_result(&self, generation: Option<&Value>, echo_task: Option<i64>) -> Option<Value> {
+        if self.echoes_user_message(echo_task) {
+            return Some(json!({"source":{"source":"wework_control"}}));
+        }
+        self.image_result(generation)
+    }
+
     /// Match the user subtask's image_config written by Python chat.
     fn image_result(&self, generation: Option<&Value>) -> Option<Value> {
         if self.effective_task_type() != "image" {
@@ -247,7 +282,7 @@ fn error_ack_with_message(error: &str, message: &str) -> Value {
 /// `_handle_token_expired`: emit `auth_error` to the socket and answer the
 /// event.
 async fn handle_token_expired(
-    state: &AppState,
+    redis: Option<&RedisService>,
     runtime: &Arc<SocketRuntime>,
     socket_id: &str,
 ) -> Value {
@@ -263,7 +298,7 @@ async fn handle_token_expired(
     {
         tracing::warn!(%error, "auth_error local delivery failed");
     }
-    publish_room_event(state, "auth_error", &payload, CHAT_NAMESPACE, socket_id).await;
+    publish_room_event(redis, "auth_error", &payload, CHAT_NAMESPACE, socket_id).await;
     error_ack("Token expired")
 }
 
@@ -283,6 +318,7 @@ struct ResolvedScope {
     team: KindRow,
     task_json: Value,
     task_owner_user_id: i64,
+    task_route: RouteKey,
     is_subscription: bool,
 }
 
@@ -300,7 +336,7 @@ async fn resolve_scope_on(
     // The deployment's physical `tasks` table template (`tasks` for the base
     // store, `{{tasks}}` for a sharded one). The routing layer expands it to
     // the task id's shard (`tasks_0357`), and the projection aliases follow.
-    tasks_table: &str,
+    store: &dyn TaskStore,
 ) -> Result<Result<ResolvedScope, Value>, anyhow::Error> {
     // qs148: `db.query(User).filter(User.id == user_id).first()`. The Source
     // reads the ORM row directly, so the deployment `userReader` cache (its
@@ -325,6 +361,7 @@ async fn resolve_scope_on(
             team,
             task_json: Value::Object(Map::new()),
             task_owner_user_id: viewer_user_id,
+            task_route: RouteKey::None,
             is_subscription: false,
         }));
     };
@@ -334,10 +371,11 @@ async fn resolve_scope_on(
     // projection (`tasks_0357.id AS tasks_0357_id, ...`) and no JSON-delete
     // predicate. The physical table and every alias come from the deployment's
     // template, which the routing layer expands to the task id's shard.
+    let route = store.task_write_route_on(sql, task_id).await?;
     let task = sql
         .fetch_optional_row(
-            RouteKey::Task(task_id as u64),
-            &active_task_projection_statement(tasks_table),
+            route,
+            &active_task_projection_statement(store.table_templates().tasks),
             vec![StatementArg::Int(task_id)],
         )
         .await?;
@@ -347,10 +385,38 @@ async fn resolve_scope_on(
     if task_column::<String>(&task, "namespace").as_deref() == Some("system") {
         return Ok(Err(error_ack("Task not found")));
     }
-    let task_json = task_column::<Json<Value>>(&task, "json").map_or(Value::Null, |json| json.0);
-    let task_owner_user_id = task_column::<i64>(&task, "user_id").unwrap_or(0);
-    let is_subscription = task_column::<i64>(&task, "is_active") == Some(2)
+    let mut task_json =
+        task_column::<Json<Value>>(&task, "json").map_or(Value::Null, |json| json.0);
+    if task_column::<i64>(&task, "is_group_chat") == Some(1)
+        && let Some(spec) = task_json.get_mut("spec").and_then(Value::as_object_mut)
+    {
+        spec.insert("is_group_chat".into(), Value::Bool(true));
+    }
+    let Some(task_owner_user_id) = task_column::<i64>(&task, "user_id") else {
+        return Ok(Err(error_ack("Task not found")));
+    };
+    let active_state = task_column::<i64>(&task, "is_active");
+    let is_subscription = active_state == Some(2)
         || crate::responses::create::subscription_window::is_subscription(&task_json);
+    if task_owner_user_id != viewer_user_id {
+        let is_group_chat = task_json
+            .pointer("/spec/is_group_chat")
+            .and_then(Value::as_bool)
+            == Some(true);
+        if active_state != Some(1)
+            || !is_group_chat
+            || wegent_resource_store::crd::json_status_is_delete(&task_json)
+            || !wegent_access::task_membership::is_approved_member_on(
+                sql,
+                task_id,
+                viewer_user_id,
+                false,
+            )
+            .await?
+        {
+            return Ok(Err(error_ack("Task not found")));
+        }
+    }
     let team = match bound_team_on(
         sql,
         task_id,
@@ -368,6 +434,7 @@ async fn resolve_scope_on(
         team,
         task_json,
         task_owner_user_id,
+        task_route: route,
         is_subscription,
     }))
 }
@@ -442,7 +509,8 @@ async fn fetch_bound_team(
 
 /// `is_deep_research_protocol`: the team's first member bot model protocol.
 async fn is_deep_research_protocol(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     team: &KindRow,
 ) -> Result<bool, brz_mysql::MysqlError> {
     let Some(member) = team
@@ -468,10 +536,10 @@ async fn is_deep_research_protocol(
         return Ok(false);
     };
     let cache = crate::task_skills::kinds::KindCacheStore::new(
-        &state.mysql,
-        state.redis.as_ref(),
-        state.erp.as_ref(),
-        &state.entity_resolvers,
+        lookup.mysql,
+        lookup.redis,
+        erp.as_ref(),
+        lookup.entity_resolvers,
     );
     let Some(bot) = cache
         .get_by_name_and_namespace_row(team.user_id, "Bot", namespace, name)
@@ -508,41 +576,38 @@ async fn is_deep_research_protocol(
         == Some(DEEP_RESEARCH_PROTOCOL))
 }
 
-/// `prepare_execution_session`'s independently resolved first available Bot
-/// (`app/services/chat/trigger/lifecycle.py:256-277`).
-///
-/// With a `bot_ids_override` the Source skips the id collection but still
-/// walks `team_crd.spec.members` in member order and resolves each member Bot
-/// through the cached reader (`kindReader.get_by_name_and_namespace`, so the
-/// `kind:v2:idx` -> `kind:v2:data` reads), keeping the first that resolves.
-/// The pair becomes the execution session's `bot_name`/`bot_namespace`; no
-/// later consumer reads it on the `chat:send` path, so the observable
-/// behavior is this member-order resolution and the Source's
-/// `400 "No valid bots found in team"` when no member resolves.
+/// Session preparation independently resolves the first available member.
+/// Device REST reuses the creation transaction for cache misses.
 async fn resolve_first_available_bot<M: brz_mysql::Mysql, R: brz_redis::Redis>(
     cache: &crate::task_skills::kinds::KindCacheStore<'_, M, R>,
     team_owner_user_id: i64,
     team_json: &Value,
-) -> Result<Option<resolution::BotRef>, brz_mysql::MysqlError> {
+    mut sql: Option<&mut dyn RequestSql>,
+) -> Result<Option<resolution::KindRow>, brz_mysql::MysqlError> {
     for reference in resolution::bot_refs(team_json) {
-        if cache
-            .get_by_name_and_namespace_row(
-                team_owner_user_id,
-                "Bot",
-                &reference.namespace,
-                &reference.name,
-            )
-            .await?
-            .is_some()
-        {
-            return Ok(Some(reference));
+        let owner = team_owner_user_id;
+        let (namespace, name) = (&reference.namespace, &reference.name);
+        let row = match sql.as_deref_mut() {
+            Some(tx) => {
+                cache
+                    .get_by_name_and_namespace_row_on(tx, owner, "Bot", namespace, name)
+                    .await?
+            }
+            None => {
+                cache
+                    .get_by_name_and_namespace_row(owner, "Bot", namespace, name)
+                    .await?
+            }
+        };
+        if let Some(row) = row {
+            return Ok(Some(resolution::kinds_row(row)));
         }
     }
     Ok(None)
 }
 
 pub(crate) async fn pipeline_handoff(
-    state: &AppState,
+    task_store: &Arc<dyn TaskStore>,
     sql: &mut dyn RequestSql,
     task_id: i64,
     user_id: i64,
@@ -550,8 +615,7 @@ pub(crate) async fn pipeline_handoff(
     is_subscription: bool,
 ) -> brz_mysql::MysqlResult<String> {
     if is_subscription {
-        if state
-            .task_store
+        if task_store
             .lineage_task_on(sql, task_id, user_id)
             .await?
             .is_none()
@@ -560,13 +624,13 @@ pub(crate) async fn pipeline_handoff(
         }
         return super::subscription_handoff::load_message_on(
             sql,
-            state.task_store.table_templates().subtasks,
+            task_store.table_templates().subtasks,
             task_id,
             mode,
         )
         .await;
     }
-    let subtasks = state.task_store.table_templates().subtasks;
+    let subtasks = task_store.table_templates().subtasks;
     // Two bounded reads, matching the automatic pipeline handoff
     // (`task_store_pipeline.rs`): the newest completed assistant turn, then the
     // first user message preceding it. This replaces loading every subtask
@@ -714,20 +778,21 @@ fn answer_text(answer: &Map<String, Value>, key: &str) -> String {
 async fn validate_interactive_form_answer_on(
     sql: &mut dyn RequestSql,
     subtasks_table: &str,
+    route: RouteKey,
     task_id: i64,
     answer: Option<&Map<String, Value>>,
-    is_subscription: bool,
-) -> Result<Result<(), Value>, anyhow::Error> {
-    let mut pending = if is_subscription {
-        super::subscription_forms::pending_form_on(sql, subtasks_table, task_id).await?
+    use_candidate_query: bool,
+) -> Result<Result<bool, Value>, anyhow::Error> {
+    let mut pending = if use_candidate_query {
+        super::subscription_forms::pending_form_on(sql, subtasks_table, route, task_id).await?
     } else {
         None
     };
-    let rows = if is_subscription {
+    let rows = if use_candidate_query {
         Vec::new()
     } else {
         sql.fetch_all_rows(
-            RouteKey::Task(task_id as u64),
+            route,
             &crate::task_store_statements::subtasks_by_task_desc_statement(subtasks_table),
             vec![StatementArg::Int(task_id)],
         )
@@ -770,7 +835,7 @@ async fn validate_interactive_form_answer_on(
                 "No pending interactive form is waiting for an answer.",
             )));
         }
-        return Ok(Ok(()));
+        return Ok(Ok(false));
     };
     let Some(answer) = answer.filter(|answer| !answer.is_empty()) else {
         return Ok(Err(error_ack_with_message(
@@ -798,7 +863,7 @@ async fn validate_interactive_form_answer_on(
             "Interactive form answer does not match the pending tool call.",
         )));
     }
-    Ok(Ok(()))
+    Ok(Ok(true))
 }
 
 /// `_apply_artifact_node_scope`: the artifact-node source scope.
@@ -806,7 +871,7 @@ async fn validate_interactive_form_answer_on(
 /// Replace the client sources with the authorized artifact's documents before
 /// any attachment or context resolution.
 async fn apply_artifact_node_scope(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     user_id: i64,
     payload: &mut ChatSendPayload,
 ) -> Result<(), Value> {
@@ -830,9 +895,9 @@ async fn apply_artifact_node_scope(
         .filter(|id| !id.is_empty())
         .ok_or_else(|| error_ack("Mind map node ID is required"))?;
     let (name, document_ids) = crate::knowledge_artifacts::resolve_node_scope(
-        &state.mysql,
-        state.redis.as_ref(),
-        &state.entity_resolvers,
+        lookup.mysql,
+        lookup.redis,
+        lookup.entity_resolvers,
         user_id,
         knowledge_base_id,
         artifact_id,
@@ -847,24 +912,6 @@ async fn apply_artifact_node_scope(
         "data": {"knowledge_id": knowledge_base_id, "name": name, "document_ids": document_ids, "scope_restricted": true}
     }]));
     Ok(())
-}
-
-/// `process_context_and_rag`: returns the RAG-enhanced prompt.
-///
-/// With no contexts the Source builds no retrieval prompt and returns the
-/// message unchanged; the retrieval service is step (c).
-async fn process_context_and_rag(
-    state: &AppState,
-    payload: &ChatSendPayload,
-    should_trigger_ai: bool,
-    user_id: i64,
-    message: &str,
-) -> Result<String, Value> {
-    let _ = (state, should_trigger_ai, user_id);
-    if payload.context_items().is_empty() {
-        return Ok(message.to_string());
-    }
-    Ok(message.to_string())
 }
 
 /// The tasks table's row timestamps (`"%Y-%m-%d %H:%M:%S%.6f"`).
@@ -962,43 +1009,45 @@ pub fn task_room(task_id: i64, wework: bool) -> String {
 
 /// `on_chat_send`'s success ACK.
 #[must_use]
-pub fn success_ack(task_id: i64, subtask_id: i64, message_id: i64) -> Value {
+pub fn success_ack(
+    task_id: i64,
+    subtask_id: i64,
+    message_id: i64,
+    assistant_scheduled: bool,
+) -> Value {
     json!({
         "task_id": task_id,
         "subtask_id": subtask_id,
         "message_id": message_id,
+        "assistant_scheduled": assistant_scheduled,
     })
 }
 
 /// The send has just committed, so the replica may not yet have its rows.
 pub(super) async fn refresh_task_from_writer(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     user_id: i64,
 ) -> brz_mysql::MysqlResult<Option<brz_mysql::MysqlRow>> {
-    state
-        .mysql
-        .with_transaction(async |tx| state.task_store.refresh_task_on(tx, task_id, user_id).await)
+    mysql
+        .with_transaction(async |tx| task_store.refresh_task_on(tx, task_id, user_id).await)
         .await
 }
 
-async fn refresh_subtask_from_writer(
-    state: &AppState,
+pub(super) async fn refresh_subtask_from_writer(
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     subtask_id: i64,
 ) -> brz_mysql::MysqlResult<Option<brz_mysql::MysqlRow>> {
-    state
-        .mysql
-        .with_transaction(async |tx| {
-            state
-                .task_store
-                .refresh_subtask_on(tx, task_id, subtask_id)
-                .await
-        })
+    mysql
+        .with_transaction(async |tx| task_store.refresh_subtask_on(tx, task_id, subtask_id).await)
         .await
 }
 
+mod device_rest;
 mod handle;
-pub use handle::handle;
+pub(crate) use handle::handle;
 #[cfg(test)]
 mod tests;

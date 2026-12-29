@@ -236,6 +236,12 @@ fn build_cron(stored: Option<&Value>) -> Value {
             .cloned()
             .unwrap_or_else(|| json!("UTC")),
     );
+    out.insert(
+        "workday_only".to_string(),
+        cron.get("workday_only")
+            .cloned()
+            .unwrap_or(Value::Bool(false)),
+    );
     Value::Object(out)
 }
 
@@ -470,6 +476,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["type", "cron", "interval", "one_time", "event"]
         );
+        assert_eq!(trigger["cron"]["workday_only"], false);
+        let cron = json!({"expression": "0 9 * * *", "workday_only": true});
+        assert_eq!(build_cron(Some(&cron))["workday_only"], true);
         assert_eq!(
             trigger.get("cron").unwrap().get("expression"),
             Some(&json!("15 20 * * 5"))

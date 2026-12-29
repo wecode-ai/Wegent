@@ -1,8 +1,8 @@
 //! Author-source identity is an account capability, never a device assertion.
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, MysqlResult};
 use serde_json::Value;
 use std::collections::BTreeSet;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 #[derive(FromMysqlRow)]
 struct OwnedPlugin {
@@ -34,7 +34,7 @@ pub(super) fn valid_source(source: &Value) -> bool {
             .is_none_or(|value| value.as_str().is_some_and(|text| !text.trim().is_empty()))
 }
 
-pub(super) async fn owned_install<Q: MysqlQuery>(
+pub(super) async fn owned_install<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     document: &Value,
@@ -56,7 +56,7 @@ pub(super) async fn owned_install<Q: MysqlQuery>(
 ///
 /// The source renders the integers inline and projects only `Plugin.id`, so the
 /// statement stays on the recorded `COM_QUERY` text path.
-pub(super) async fn owns_personal_plugin<Q: MysqlQuery>(
+pub(super) async fn owns_personal_plugin<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     plugin_id: i64,
@@ -69,7 +69,7 @@ pub(super) async fn owns_personal_plugin<Q: MysqlQuery>(
     Ok(row.is_some())
 }
 
-pub(super) async fn mark_owned_payloads<Q: MysqlQuery>(
+pub(super) async fn mark_owned_payloads<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     payloads: &mut [Value],

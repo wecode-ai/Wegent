@@ -32,9 +32,10 @@ impl Server {
         // Expose the actual application pool for the database negative controls.
         let mysql = state.mysql.clone();
         let application = Application::build(state.clone()).await.unwrap();
+        let routes = Arc::new(application.routes);
         let server = wegent_backend_rs::http_server::Server::bind_with_authenticator(
             "127.0.0.1:0".parse().unwrap(),
-            application.routes,
+            Arc::clone(&routes),
             AppAuthenticator::new(state.authentication_services()),
         )
         .await
@@ -42,7 +43,7 @@ impl Server {
         let api_uri = format!("http://{}", server.local_addr().unwrap())
             .parse()
             .unwrap();
-        let config = hybrid_config();
+        let config = hybrid_config(RouteTable::from_router(routes, vec![]));
         let gateway = Gateway::new(
             config.routes,
             OriginService::new(&api_uri).unwrap(),
@@ -121,16 +122,12 @@ async fn application_state(mysql: MysqlService) -> Arc<AppState> {
     Arc::new(state)
 }
 
-fn hybrid_config() -> HybridConfig {
+fn hybrid_config(routes: RouteTable) -> HybridConfig {
     let config = HybridConfig::new(
         "127.0.0.1:0".parse().unwrap(),
         "http://127.0.0.1:1".parse().unwrap(),
-        RouteTable::empty(),
-    )
-    .with_routes_file(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml"),
-    )
-    .unwrap();
+        routes,
+    );
     for (method, path) in [
         (http::Method::GET, "/api/v1/loop-items/issue-1/assignments"),
         (

@@ -19,28 +19,46 @@ pub(crate) fn model_provider_routing(runtime: &str) -> Option<&'static str> {
     is_codex_runtime(runtime).then_some("thread")
 }
 
-pub(crate) fn execution_request(payload: &Value) -> Option<ExecutionRequest> {
+fn execution_request_value(payload: &Value) -> Option<&Value> {
     payload
         .get("executionRequest")
         .or_else(|| payload.get("execution_request"))
+}
+
+pub(crate) fn execution_request(payload: &Value) -> Option<ExecutionRequest> {
+    execution_request_value(payload)
         .cloned()
         .and_then(|value| serde_json::from_value::<ExecutionRequest>(value).ok())
 }
 
+pub(crate) const CONNECTION_EVENT_TIMER_MARKER: &str = "connection_event_timer";
+
 pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, payload: &Value) {
     request.extra.remove("resource_event_keys");
+    request.extra.remove(CONNECTION_EVENT_TIMER_MARKER);
     if let Some(keys) = payload.get("resourceEventKeys") {
         request
             .extra
             .insert("resource_event_keys".into(), keys.clone());
     }
-    if let Some(mode) = payload
-        .pointer("/modelOptions/commandApproval")
-        .or_else(|| payload.pointer("/modelSelection/options/commandApproval"))
+    let options = &payload["modelOptions"];
+    let selection = &payload["modelSelection"]["options"];
+    if let Some(mode) = options
+        .get("commandApproval")
+        .or_else(|| selection.get("commandApproval"))
     {
         request
             .extra
             .insert("runtime_command_approval".into(), mode.clone());
+    } else if options
+        .get("permissionMode")
+        .or_else(|| selection.get("permissionMode"))
+        .is_some()
+    {
+        // A composer selection carries the default reviewer even when it was omitted on disk.
+        request
+            .extra
+            .insert("runtime_command_approval".into(), json!("ai"));
     }
     // Conversation privacy belongs to this send, never to the task's immutable origin.
     request.extra.remove("conversationContext");
@@ -49,6 +67,13 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
             "conversationContext".to_owned(),
             Value::String("private_discussion".to_owned()),
         );
+    }
+    if payload["manualStandInDispatch"] == true {
+        request
+            .extra
+            .insert("standInManualDispatch".into(), json!(true));
+    } else {
+        request.extra.remove("standInManualDispatch");
     }
     if payload["manualStandInConfirmation"] == true {
         request
@@ -236,6 +261,8 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
             .extra
             .insert("client_user_message_id".to_owned(), client_user_message_id);
     }
+    // A saved execution request may describe the previous turn.
+    request.extra.remove("runtime_generated_user_message");
     if let Some(generated_user_message) = runtime_generated_user_message(payload) {
         request.extra.insert(
             "runtime_generated_user_message".to_owned(),
@@ -280,11 +307,18 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
 }
 
 pub(crate) fn is_private_discussion(request: &ExecutionRequest) -> bool {
-    request
-        .extra
-        .get("conversationContext")
-        .and_then(Value::as_str)
-        == Some("private_discussion")
+    private_context(&request.extra)
+}
+
+// The persisted request flattens extra fields. Status projection only needs this marker.
+pub(super) fn stored_private_discussion(handle: &Value) -> bool {
+    execution_request_value(handle)
+        .and_then(Value::as_object)
+        .is_some_and(private_context)
+}
+
+fn private_context(fields: &serde_json::Map<String, Value>) -> bool {
+    fields.get("conversationContext").and_then(Value::as_str) == Some("private_discussion")
 }
 
 pub(crate) fn set_runtime_task_title(request: &mut ExecutionRequest, title: &str) {
@@ -313,13 +347,16 @@ fn runtime_generated_user_message(payload: &Value) -> Option<Value> {
     let source = payload.get("source").filter(|value| value.is_object())?;
     if !matches!(
         string_field(source, "source").as_deref(),
-        Some("im" | "connection_event" | "connection_work")
+        Some("im" | "connection_event" | "connection_work" | "wework_control")
     ) {
         return None;
     }
     let id = string_field(payload, "clientUserMessageId")
         .or_else(|| string_field(payload, "client_user_message_id"))?;
-    let message = string_field(payload, "message").or_else(|| string_field(payload, "content"))?;
+    let message = ["message", "content"]
+        .into_iter()
+        .filter_map(|key| raw_string_field_ref(payload, key))
+        .find(|text| !text.trim().is_empty())?;
     let created_at = payload
         .get("createdAt")
         .or_else(|| payload.get("created_at"))
@@ -369,11 +406,14 @@ pub(crate) fn runtime_origin(runtime_handle: &Value) -> Option<&Value> {
         })
 }
 
-pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Value) {
-    if runtime_handle.pointer("/executionRequest/task_data/project_group_execution")
+pub(super) fn stored_group_execution(runtime_handle: &Value) -> bool {
+    runtime_handle.pointer("/executionRequest/task_data/project_group_execution")
         == Some(&Value::Bool(true))
         || runtime_origin(runtime_handle).is_some_and(ExecutionRequest::project_group_origin)
-    {
+}
+
+pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Value) {
+    if stored_group_execution(runtime_handle) {
         // A generic personal send does not grant its login or model session to this group.
         if !request.project_group_execution() {
             request.auth_token = None;
@@ -475,11 +515,20 @@ pub(crate) enum ExternalWorkKind {
 }
 
 pub(crate) fn external_work_kind(request: &ExecutionRequest) -> Option<ExternalWorkKind> {
-    external_work_kind_from_origin(
-        request.extra.get("origin"),
-        request.extra.contains_key("standInDelegation")
-            || scheduled_continuation(request).is_some(),
-    )
+    let origin = request.extra.get("origin");
+    let delegated_or_scheduled = request.extra.contains_key("standInDelegation")
+        || scheduled_continuation(request).is_some();
+    if let Some(kind) = external_work_kind_from_origin(origin, delegated_or_scheduled) {
+        return Some(kind);
+    }
+    if origin.is_some_and(|origin| origin["type"] == "issue_dispatch")
+        && (request.project_group_execution()
+            || request.extra.get("source").is_some_and(|v| !v.is_null())
+            || request.extra.contains_key("automation_info"))
+    {
+        return Some(ExternalWorkKind::Project);
+    }
+    None
 }
 
 pub(crate) fn saved_execution_origin(runtime_handle: &Value) -> (Option<&Value>, bool) {
@@ -519,7 +568,9 @@ pub(crate) fn external_work_kind_from_origin(
     ) || uses_calendar_connection_policy(origin)
     {
         Some(ExternalWorkKind::Message)
-    } else if origin["type"] == "issue_dispatch" {
+    } else if origin["type"] == "issue_dispatch"
+        && !crate::workbench_control::is_personal_issue_assignment(origin)
+    {
         Some(ExternalWorkKind::Project)
     } else {
         None
@@ -532,6 +583,21 @@ pub(crate) struct ExternalWorkPolicy {
     // None preserves the workspace profile's native network setting.
     pub(crate) network: Option<bool>,
     pub(crate) review: StandInCommandApproval,
+}
+
+pub(crate) fn custom_connection_work(origin: &Value) -> bool {
+    use crate::task_runtime::personal_stand_in::{
+        DINGTALK_PROVIDER, EMAIL_PROVIDER, ISSUE_COMMENTS_PROVIDER,
+    };
+    origin["type"] == "connection_work"
+        && origin["sourceProvider"].as_str().is_some_and(|provider| {
+            !provider.is_empty()
+                && !provider.starts_with(super::git_connections::PACKAGE)
+                && !matches!(
+                    provider,
+                    DINGTALK_PROVIDER | EMAIL_PROVIDER | ISSUE_COMMENTS_PROVIDER
+                )
+        })
 }
 
 pub(crate) fn external_work_policy(request: &ExecutionRequest) -> Option<ExternalWorkPolicy> {
@@ -550,6 +616,19 @@ pub(crate) fn external_work_policy(request: &ExecutionRequest) -> Option<Externa
             } else {
                 Manual
             },
+        });
+    }
+
+    // Reply authorization is not a filesystem or command grant.
+    if request
+        .extra
+        .get("origin")
+        .is_some_and(custom_connection_work)
+    {
+        return Some(ExternalWorkPolicy {
+            workspace: ReadOnly,
+            network: Some(true),
+            review: Manual,
         });
     }
 
@@ -1092,6 +1171,10 @@ fn prompt_is_blank(value: &Value) -> bool {
 }
 
 pub(crate) fn normalize_workspace_path(path: &str) -> String {
+    let root = Path::new(path.trim());
+    if root.is_absolute() && root.parent().is_none() {
+        return root.components().as_path().to_string_lossy().into_owned();
+    }
     let trimmed = path.trim().trim_end_matches(['/', '\\']);
     if trimmed.is_empty() {
         return String::new();
@@ -1318,6 +1401,12 @@ mod tests {
             })
         );
         assert_eq!(request.prompt, "Internal event delivery payload");
+
+        apply_runtime_payload_metadata(
+            &mut request,
+            &json!({"clientUserMessageId": "manual", "message": "Next request"}),
+        );
+        assert!(!request.extra.contains_key("runtime_generated_user_message"));
     }
 
     #[test]
@@ -1330,11 +1419,45 @@ mod tests {
             &json!({"conversationContext":"private_discussion"}),
         );
         assert!(is_private_discussion(&request));
+        assert!(stored_private_discussion(
+            &json!({"executionRequest": request})
+        ));
+        assert!(stored_private_discussion(
+            &json!({"execution_request": request})
+        ));
         assert_eq!(request.extra["origin"], origin);
         assert!(!request.ephemeral);
         apply_runtime_payload_metadata(&mut request, &json!({"message":"Public follow-up"}));
         assert!(!is_private_discussion(&request));
+        assert!(!stored_private_discussion(
+            &json!({"executionRequest": request})
+        ));
         assert_eq!(request.extra["origin"], origin);
+    }
+
+    #[test]
+    fn restricted_composer_defaults_and_legacy_automation_keep_review() {
+        for options in [
+            json!({"permissionMode":"read-only"}),
+            json!({"permissionMode":"read-only","commandApproval":"automatic"}),
+        ] {
+            let mut request: ExecutionRequest =
+                serde_json::from_value(json!({"runtime_permission_profile":":read-only"})).unwrap();
+            apply_runtime_payload_metadata(&mut request, &json!({"modelOptions":options}));
+            assert_eq!(
+                request.extra["runtime_command_approval"],
+                options
+                    .get("commandApproval")
+                    .cloned()
+                    .unwrap_or(json!("ai"))
+            );
+            assert_eq!(
+                crate::agents::codex_runtime_approval_policy(&request)["granular"]
+                    ["request_permissions"],
+                false
+            );
+            assert!(!crate::agents::CodexApprovalPolicy::resolve(&request).automatic_commands);
+        }
     }
 
     #[test]
@@ -1479,6 +1602,35 @@ mod tests {
         request.extra.insert("origin".into(), current.clone());
         restore_origin(&mut request, &old);
         assert_eq!(request.extra["origin"], current);
+    }
+
+    #[test]
+    fn custom_connection_reply_confirmation_never_grants_workspace_access() {
+        use crate::task_runtime::personal_stand_in::{DINGTALK_PROVIDER, EMAIL_PROVIDER};
+        use StandInCommandApproval::{Ai, Manual};
+        use StandInPermissionMode::{ReadOnly, WorkspaceWrite};
+        for ask in [false, true] {
+            for provider in ["example/mr", DINGTALK_PROVIDER, EMAIL_PROVIDER] {
+                let mut request = ExecutionRequest::default();
+                request.extra.insert(
+                    "origin".into(),
+                    json!({
+                        "type":"connection_work", "initiatedBy":"stand_in",
+                        "sourceProvider":provider, "askBeforeAct":ask
+                    }),
+                );
+                let direct = provider != "example/mr" && !ask;
+                assert_eq!(
+                    external_work_policy(&request),
+                    Some(ExternalWorkPolicy {
+                        workspace: if direct { WorkspaceWrite } else { ReadOnly },
+                        network: Some(true),
+                        review: if direct { Ai } else { Manual },
+                    })
+                );
+                assert_eq!(stand_in_requires_confirmation(&request), ask);
+            }
+        }
     }
 
     #[test]

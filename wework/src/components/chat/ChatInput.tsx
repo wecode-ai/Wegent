@@ -76,6 +76,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type Ref,
 } from 'react'
 import { createPortal } from 'react-dom'
 import { ConversationQueuePanel } from './ConversationQueuePanel'
@@ -89,7 +90,10 @@ import { ConversationEventContext } from './composer/ConversationEventContext'
 import { ProjectChatComposer } from './composer/ProjectChatComposer'
 import { TaskPlanProgress } from './composer/TaskPlanProgress'
 import type { ComposerCloudMentionCandidate } from './composer/composerMentionCandidates'
-import type { ComposerExternalMentionCandidate } from './composer/composerTextareaTypes'
+import type {
+  ComposerExternalMentionCandidate,
+  ComposerExternalMentionSource,
+} from './composer/composerTextareaTypes'
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
@@ -97,6 +101,7 @@ import {
   runtimePermissionMode,
 } from '@wegent/chat-core/runtime-permission'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export type ProjectCreateMode = 'scratch' | 'existing' | 'git'
 
@@ -136,6 +141,8 @@ export interface ProjectChatControls {
   isOptionsLocked: boolean
   parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
+  modelSelectorEmptyState?: ReactNode
+  modelSelectorCatalogNotice?: ReactNode
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   setSelectedModel: (model: UnifiedModel | null) => void
   setSelectedModelAndOptions?: (model: UnifiedModel, options: ModelOptions) => void
@@ -199,6 +206,7 @@ export interface ProjectWorkControls {
 
 export interface ChatInputProps {
   predictionAddress?: RuntimeTaskAddress | null
+  runtimeTokenMetricsAddress?: RuntimeTaskAddress | null
   presentation?: 'chat' | 'document' | 'configuration'
   value: string
   onChange: (value: string) => void
@@ -232,6 +240,7 @@ export interface ChatInputProps {
   sequenceMenu?: MessageSequenceMenu
   messageSequenceTarget?: ComposerMessageSequenceTarget
   sequenceQueueOnly?: boolean
+  draftEditorReadyRef?: Ref<boolean>
   projectChat?: ProjectChatControls
   projectWork?: ProjectWorkControls
   conversationMentionSource?: {
@@ -247,7 +256,9 @@ export interface ChatInputProps {
   codeComments?: CodeCommentContext[]
   onCancelQueuedMessage?: (id: string) => void
   onForceStartQueuedMessage?: (id: string) => void
+  onRetryQueuedMessage?: (id: string) => void
   onSendQueuedAsGuidance?: (id: string) => void
+  canExpediteQueuedMessage?: (id: string) => boolean
   onInterruptAndSendQueuedMessage?: (id: string) => void
   onEditQueuedMessage?: (id: string) => void
   onReorderQueuedMessages?: (sourceId: string, targetId: string) => void
@@ -264,7 +275,7 @@ export interface ChatInputProps {
   workspaceTarget?: WorkspaceTarget | null
   workspaceFileApi?: WorkspaceFileApi
   cloudMentionCandidates?: ComposerCloudMentionCandidate[]
-  externalMentionCandidates?: ComposerExternalMentionCandidate[]
+  externalMentionCandidates?: ComposerExternalMentionSource
   mentionScope?: 'all' | 'external'
   cloudProjectCandidates?: ComposerCloudMentionCandidate[]
   cloudSpaceEnabled?: boolean
@@ -361,6 +372,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
 const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatInputBody(
   {
     value,
+    runtimeTokenMetricsAddress,
     presentation,
     onChange,
     onBlur,
@@ -390,6 +402,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     sequenceMenu,
     messageSequenceTarget,
     sequenceQueueOnly = false,
+    draftEditorReadyRef,
     projectChat,
     projectWork,
     showProjectWorkBar = true,
@@ -400,7 +413,9 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     codeComments = [],
     onCancelQueuedMessage,
     onForceStartQueuedMessage,
+    onRetryQueuedMessage,
     onSendQueuedAsGuidance,
+    canExpediteQueuedMessage,
     onInterruptAndSendQueuedMessage,
     onEditQueuedMessage,
     onReorderQueuedMessages,
@@ -713,12 +728,22 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     mode: goalDraftActive ? 'goal' : planModeActive ? 'plan' : 'normal',
     attachments: controls.attachments,
     editorContext: sequenceEditorContext,
-    onReturn: () => window.requestAnimationFrame(() => composerRef.current?.focus()),
+    onReturn: () =>
+      window.requestAnimationFrame(() => {
+        const active = document.activeElement
+        if (active && active !== document.body && active !== document.documentElement) return
+        composerRef.current?.focus()
+      }),
     projectPhrases: projectQuickPhrases,
   })
 
   const availableMenu = sequenceMenu ?? messageSequence?.menu
   const editingQueuedStep = Boolean(activeQueuedEdit)
+  const draftEditorHidden =
+    hideDraftEditor || Boolean(messageSequence?.draftOpen && !editingQueuedStep)
+  const draftEditorReady =
+    !sequenceQueueOnly && !editingQueuedStep && !draftEditorHidden && !disabled
+  useImperativeHandle(draftEditorReadyRef, () => draftEditorReady, [draftEditorReady])
   const desktopSequenceMenu = useMemo(
     () =>
       editingQueuedStep && availableMenu ? { ...availableMenu, onOpen: undefined } : availableMenu,
@@ -755,16 +780,20 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
 
   const selectableModels = controls.fixedModelName ? [] : controls.models
   const fixedModel = controls.fixedModelName ? (
-    <span
-      className="min-w-0 truncate text-chat text-text-secondary"
-      data-testid="fixed-task-model"
-      title={t('workbench.fixed_task_model', { model: controls.fixedModelName })}
+    <Tooltip
+      label={t('workbench.fixed_task_model', { model: controls.fixedModelName }) ?? ''}
+      onlyWhenTruncated="not-full"
     >
-      <span className="sr-only">
-        {t('workbench.fixed_task_model', { model: controls.fixedModelName })}
+      <span
+        className="min-w-0 truncate text-chat text-text-secondary"
+        data-testid="fixed-task-model"
+      >
+        <span className="sr-only">
+          {t('workbench.fixed_task_model', { model: controls.fixedModelName })}
+        </span>
+        <span aria-hidden="true">{controls.fixedModelName}</span>
       </span>
-      <span aria-hidden="true">{controls.fixedModelName}</span>
-    </span>
+    </Tooltip>
   ) : undefined
   const requestModelSelection = (model: UnifiedModel | null, options?: ModelOptions) => {
     if (controls.fixedModelName) return false
@@ -909,6 +938,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }
 
   const composerProps = {
+    hasConversationContext: controls.hasConversationContext,
+    runtimeTokenMetricsAddress,
     presentation,
     value: activeQueuedEdit?.value ?? value,
     onChange: changeComposerValue,
@@ -967,7 +998,6 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             size="icon"
             className="h-11 w-11 shrink-0 text-current md:h-7 md:w-7"
             aria-label={t('workbench.dismiss_composer_error')}
-            title={t('workbench.dismiss_composer_error')}
             data-testid="dismiss-chat-input-error"
             onClick={dismissError}
           >
@@ -985,7 +1015,9 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     inlineGuidanceIds: inlineGuidanceMessageIds,
     onCancelQueuedMessage,
     onForceStartQueuedMessage,
+    onRetryQueuedMessage,
     onSendQueuedAsGuidance,
+    canExpediteQueuedMessage,
     onInterruptAndSendQueuedMessage,
     onEditQueuedMessage: onEditQueuedMessage ? handleEditQueuedMessage : undefined,
     onReorderQueuedMessages,
@@ -1134,15 +1166,14 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             isModelSelectionReady={
               Boolean(activeQueuedEdit) || (controls.isModelSelectionReady ?? true)
             }
-            hideDraftEditor={
-              hideDraftEditor || Boolean(messageSequence?.draftOpen && !activeQueuedEdit)
-            }
+            hideDraftEditor={draftEditorHidden}
             attachments={activeQueuedEdit || messageSequence?.draftOpen ? [] : controls.attachments}
             codeComments={activeQueuedEdit ? undefined : codeComments}
             uploadingFiles={controls.uploadingFiles}
             attachmentErrors={controls.errors}
             onDismissAttachmentError={controls.dismissAttachmentError}
             contextUsage={controls.contextUsage}
+            runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
             onSelectModel={model => requestModelSelection(model)}
             onSelectModelAndOptions={requestModelSelection}
             onSelectModelOption={controls.setSelectedModelOption}
@@ -1194,6 +1225,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             projectWorkBarTrailingContext={projectWorkBarTrailingContext}
             projectWorkBarEndContext={projectWorkBarEndContext}
             modelSelectorOverride={fixedModel ?? modelSelectorOverride}
+            modelSelectorEmptyState={controls.modelSelectorEmptyState}
+            modelSelectorCatalogNotice={controls.modelSelectorCatalogNotice}
             isStreaming={isStreaming}
             showPauseButton={showPauseButton}
             onPause={onPause}
@@ -1317,6 +1350,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           codeComments={codeComments}
           uploadingFiles={controls.uploadingFiles}
           attachmentErrors={controls.errors}
+          runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
           onDismissAttachmentError={controls.dismissAttachmentError}
           onFileSelect={files => controls.handleFileSelect(files)}
           planModeActive={planModeActive}

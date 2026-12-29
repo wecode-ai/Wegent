@@ -8,14 +8,21 @@ Generic streaming proxy and upgrade behavior live in `brz-http-gateway`.
 The root `Cargo.toml` pins dependency versions in `[workspace.dependencies]`.
 Member manifests inherit those versions and select the features they need.
 
-The route configuration selects the migrated public APIs. Requests without a
-matching method and path continue to the Python backend. The checked-in
-`config/routes.toml` activates only the APIs that have completed cutover, so
-every other request is forwarded to Python.
+The gateway uses the method and path registered by the composed application.
+Unmatched requests go to Python for knowledge base APIs and health probes.
+When configured, Python forwards remaining misses to the read-only Legacy
+service. [Migrate the full endpoint](AGENTS.md) before changing a Legacy API.
+A matched Rust response, including a 404,
+is final. The gateway and the loopback listener share the same router. Each
+resolves the request independently, and the handler reuses the listener's
+prepared route. Socket.IO uses its exact mount path with an optional trailing
+slash. The Replay image sets `WEGENT_RS_PYTHON_FALLBACK_ENABLED=false` so the
+Rust listener returns its local 404 or 405 on a miss. Normal deployments
+enable Python fallback by default.
 
 ## Run
 
-Both `backend/start.sh` and the repository-level `start.sh` default to hybrid
+Both `backend/start.sh` and the repository-level `start.sh` use hybrid
 mode: Rust listens on `0.0.0.0:8000` and Python on `127.0.0.1:8004`.
 
 ```bash
@@ -26,9 +33,13 @@ mode: Rust listens on `0.0.0.0:8000` and Python on `127.0.0.1:8004`.
 cd backend
 ./start.sh
 
-# Python-only debugging; Rust-owned APIs are unavailable in this mode.
-WEGENT_BACKEND_MODE=python ./start.sh
+# Use an existing Legacy service instead of the pinned local Docker container.
+LEGACY_BACKEND_URL=http://127.0.0.1:8010 ./start.sh
 ```
+
+The local launchers start the pinned Legacy image using Docker host networking
+for routes awaiting migration. On Docker Desktop, enable host networking or set
+`LEGACY_BACKEND_URL` to a service sharing the same database and Redis.
 
 Both launchers resolve the Rust backend directory from `WEGENT_BACKEND_RS_DIR`,
 which defaults to `backend-rs`. To select a different Rust backend, run from the
@@ -54,14 +65,15 @@ Direct gateway configuration uses these environment variables:
 | `WEGENT_RS_LISTEN_PORT` | `8000` | Public gateway bind port |
 | `WEGENT_PYTHON_UPSTREAM_URL` | `http://127.0.0.1:8004` | Python origin |
 | `WEGENT_BACKEND_RS_ENV_FILE` | `config/example.env` | Dotenv file read by the gateway; the launcher defaults it to the Python Backend's `.env` |
-| `WEGENT_RS_ROUTES_FILE` | unset | Optional TOML route file; unset forwards every request to Python |
+| `CLOUD_DEVICE_RESTART_BASE_URL` | unset | Optional sandbox controller base URL for cloud device upgrades |
+| `CLOUD_DEVICE_RESTART_TOKEN` | unset | Controller bearer token, required outside IP loopback |
 
-The launcher sets `WEGENT_RS_ROUTES_FILE` to the selected backend's
-[`config/routes.toml`](config/routes.toml). The internal backend's route file
-includes this public list and adds its own routes. Rules can match exact paths,
-path prefixes, or templates with `:parameter` and terminal `*path` segments.
-Named parameters match one nonempty path segment, so unrelated Python paths
-under the same prefix remain with Python.
+The public gateway returns HTTP 501 for a cloud restart until a controller
+is configured. The controller receives `POST {base}/sandboxes/{sandbox_id}/restart`
+with the sandbox ID encoded as one path segment and the device owner in
+`X-Device-Owner-Id`. The controller must check that the owner can restart the
+requested sandbox and return a 2xx response when it accepts the restart.
+Remote controllers require HTTPS. Redirects are disabled.
 
 Device registration is independent of whether `kinds` enforces uniqueness on
 (user_id, kind, name, namespace). A persistent Runtime ID keeps its record
@@ -119,9 +131,9 @@ registered Rust APIs.
 
 API 响应码与服务器超时统一导出到带 `status_code` 的 `brz_req_total`；每个请求仅计一次，不再输出无状态码的 API 总数或 `brz_api_resp_total`、`brz_api_timeout_total`。错误、慢请求及耗时仍按路由累计，超时仅在达到慢请求阈值时计为慢请求。
 
-`GET /metrics` streams the process registry in Prometheus text format. The
-default route configuration selects this handler for Rust. Request, error,
-slow-request and duration counters are cumulative. API request counts now use
+`GET /metrics` streams the process registry in Prometheus text format.
+Request, error, slow-request and duration counters are cumulative.
+API request counts now use
 `brz_req_total{type="API",name="...",status_code="200"}` and
 `status_code="timeout"` for server deadline expiry; each request increments one
 result counter. There is no unlabeled API total or separate `brz_api_resp_total` /
@@ -133,8 +145,7 @@ and successful establishments (`brz_conn_total`), from which Prometheus computes
 CPS with `rate(brz_conn_total[1m])`. Scrapes do not reset metrics or write a
 `profile.log`. Durations export seconds with two decimal places.
 
-A binary composing `Application` inherits the handler, and including this
-crate's route configuration activates it on the public gateway.
+A binary composing `Application` inherits the handler automatically.
 
 Redis 指标把业务资源名称与地址分开：`name` 统一读取 `REDIS_RESOURCE_NAME`，默认 `backend`，`endpoint` 保留配置中的 `host:port`（包括 DNS 名称）。请求的 `access` 为 `read` / `write`；读请求回退到 master 时仍计为读，混合 pipeline 按每条命令分别计数。连接使用独立的 `role=read` / `write` 标签，复用和 clone 不增加连接累计值。MySQL 使用 `read` / `write` / `other`（完整事务），不采集连接数。
 
@@ -166,11 +177,11 @@ allocate independently of metric recording.
 
 ## Background jobs
 
-Rust 后台任务复用 `SCHEDULED_TASKS_ENABLED`（本进程调度）和 `EMBEDDED_CELERY_ENABLED`（本进程原生 worker），默认均为 `true`。`WEGENT_RS_JOB_ALLOWLIST` 未配置时启用设备注册清理、托管 Issue 执行和外部智能体投递等原生作业；显式设置为空可禁用全部 Rust 任务，显式列表需包含该名称才启用清理。迁移任务族仍须逐项启用。Python 保留全部 Celery 行为，不转投任务，Rust 不消费 Celery 队列；部署时避免同一执行族并行调度。通用调度框架与 Redis provider 独立发布，业务适配留在 Wegent；配置与验证步骤见[中文指南](docs/zh/background-jobs.md)。
+Rust 后台任务默认启动全部已注册任务，调度与消费分别受 `SCHEDULED_TASKS_ENABLED` 和 `EMBEDDED_CELERY_ENABLED` 控制。两个开关默认为 true。详见[中文指南](docs/zh/background-jobs.md)。
 
 Rust background jobs reuse `SCHEDULED_TASKS_ENABLED` for this process's scheduler
 and `EMBEDDED_CELERY_ENABLED` for its native worker, both defaulting to `true`.
-`WEGENT_RS_JOB_ALLOWLIST` enables native device registration retention, managed Issue execution, and external agent delivery when unset. An explicit empty value disables all Rust jobs. Explicit lists must include `device_registration_retention` to enable retention. Migrated Python job families remain opt-in. Python retains all Celery behavior without task
+All registered jobs are enabled. Python and Rust use separate queues without task
 forwarding, and Rust does not consume Celery queues. Avoid scheduling the same
 family concurrently in both processes. The scheduling core and Redis provider
 are separate packages; Wegent owns its business adapters. See the
@@ -185,9 +196,8 @@ or modules into this crate. `run_hybrid` serves the composed application;
 `serve_hybrid` remains the lower-level entry point for custom matched services.
 
 Macro-exported Rust APIs run on a loopback-only Breeze listener in the gateway
-process. The public listener forwards configured Rust routes to it and sends
-all other requests to Python. An unset route file remains a full Python
-fallback for deployments that have not enabled the cutover.
+process. The public listener forwards requests matching registered Rust routes
+to this listener.
 
 The loopback listener exports explicit per-response CORS decisions, and only
 its matched `OriginService` trusts them. `FastApiError::unhandled()` bypasses

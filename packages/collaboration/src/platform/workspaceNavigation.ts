@@ -14,6 +14,15 @@ export function navigateWithin(
   patch: Partial<CollaborationPlatformLocation>
 ) {
   const location = { ...host.location, ...patch }
+  // A direct project Issue link resolves its workspace from the target project.
+  if (
+    patch.issueId &&
+    patch.projectId &&
+    patch.projectId !== host.location.projectId &&
+    patch.workspaceId === undefined
+  ) {
+    location.workspaceId = null
+  }
   if (patch.projectView && patch.projectView !== 'manage') {
     location.projectSettingsSection = null
   }

@@ -305,11 +305,11 @@ fn unread_count_sql(user_id: i64, category: Option<Category>) -> String {
 /// the process-lifetime application state.
 #[brz_http_server::get("/api/v1/wework-notifications")]
 async fn list_notifications(
-    #[inject(state)] mysql: &MysqlService,
+    #[inject(state)] state: &crate::NotificationInboxState,
     #[auth] user: wegent_identity::auth::SessionUser,
     query: brz_http_server::Query<InboxQuery>,
 ) -> Result<InboxView, FastApiError> {
-    inbox(mysql, &user, &query).await
+    inbox(&state.mysql, &user, &query).await
 }
 
 /// Handler body for `GET /api/v1/wework-notifications`.

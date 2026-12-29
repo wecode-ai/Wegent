@@ -117,6 +117,7 @@ export async function readLocalProjectImport(
     comments: [],
     attachments: [],
   }
+  const importedIssueIds = new Set(items.map(issue => issue.id))
   for (const issue of items) {
     snapshot.issues.push({
       id: issue.id,
@@ -124,7 +125,7 @@ export async function readLocalProjectImport(
       milestone_id: issue.milestone_id ?? null,
       security_level: issue.security_level ?? current.default_issue_security ?? 'open',
       assignee_user_id: issue.assignee_user_id,
-      parent_id: issue.parent_id ?? null,
+      parent_id: issue.parent_id && importedIssueIds.has(issue.parent_id) ? issue.parent_id : null,
       title: issue.title,
       description: issue.description ?? '',
       status: issue.status,

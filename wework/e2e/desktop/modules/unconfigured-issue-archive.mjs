@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 
+import { inArchive } from './collaboration-board-flows.mjs'
 import { readProjectChatMessages } from './project-chat-snapshot.mjs'
 import { createAndAssignCloudIssue, waitForValue } from './workspace-agent-setup.mjs'
 
@@ -128,17 +129,17 @@ async function verifyArchive(control, request, issue, options) {
     assert.deepEqual(cancelled.map(row => row.id).sort(), pending.runs.map(row => row.id).sort())
     assert.ok(cancelled.every(row => row.status === 'cancelled'))
     await control.command('click', scoped('collaboration-issue-archive-open'))
-    await control.command('waitFor', scoped(`collaboration-archived-issue-${issue.id}`), {
+    await control.command('waitFor', inArchive(`collaboration-archived-issue-${issue.id}`), {
       visible: true,
     })
     await control.command(
       'clickWhenEnabled',
-      scoped(`collaboration-archived-issue-restore-${issue.id}`)
+      inArchive(`collaboration-archived-issue-restore-${issue.id}`)
     )
-    await control.command('waitFor', scoped(`collaboration-archived-issue-${issue.id}`), {
+    await control.command('waitFor', inArchive(`collaboration-archived-issue-${issue.id}`), {
       visible: false,
     })
-    await control.command('click', scoped('collaboration-issue-archive-drawer-close'))
+    await control.command('click', inArchive('collaboration-issue-archive-drawer-close'))
     await control.command('waitFor', scoped(`collaboration-issue-${issue.id}`), { visible: true })
     assert.equal(
       (await messages()).find(row => row.messageId === activity.messageId)?.status,

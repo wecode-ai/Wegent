@@ -36,6 +36,8 @@ pub(super) async fn run<T: super::super::PluginAuthTransport>(transport: T, conf
         pending_logins,
         interval,
     } = config;
+    let resume_logins = pending_logins.clone();
+    let resume_transport = transport.clone();
     let login_cancel = cancel.clone();
     let source_cancel = cancel.clone();
     let (inventory_updates, source_inventory) = watch::channel(None);
@@ -52,6 +54,7 @@ pub(super) async fn run<T: super::super::PluginAuthTransport>(transport: T, conf
     // ordinary audit's provider calls. The reconciler serializes each installation.
     tokio::select! {
         biased;
+        _ = super::super::local_lifecycle::resume(resume_logins, || resume_transport.available(connected.load(Ordering::Acquire))), if !cloud => {},
         _ = run_logins(transport.clone(), &home, &connected, login_cancel, pending_logins) => {},
         _ = run_ordinary(transport.clone(), &home, &connected, ordinary) => {},
         _ = async {

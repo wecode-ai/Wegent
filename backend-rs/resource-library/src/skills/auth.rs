@@ -25,9 +25,13 @@ const API_KEY_PREFIX: &str = "wg-";
 #[derive(Debug, FromMysqlRow)]
 #[allow(dead_code)]
 pub struct UserRow {
+    #[mysql(rename = "users_id")]
     pub id: i32,
+    #[mysql(rename = "users_user_name")]
     pub user_name: String,
+    #[mysql(rename = "users_is_active")]
     pub is_active: i8,
+    #[mysql(rename = "users_role")]
     pub role: String,
 }
 
@@ -145,8 +149,8 @@ where
     }
     let user: Option<UserRow> = mysql
         .fetch_optional(
-            "SELECT id, user_name, is_active, role FROM users WHERE id = ? LIMIT 1",
-            (record.user_id,),
+            wegent_identity::flexible_auth::user_by_id_text_query(record.user_id),
+            (),
         )
         .await?;
     Ok(user.filter(|user| user.is_active != 0))
@@ -232,14 +236,15 @@ where
     let Some(user_name) = claims.username() else {
         return Ok(None);
     };
-    let user: Option<UserRow> = mysql
-        .fetch_optional(
-            "SELECT id, user_name, is_active, role FROM users \
-             WHERE user_name = ? LIMIT 1",
-            (user_name.as_str(),),
-        )
+    let user: Option<crate::auth::UserRow> = mysql
+        .fetch_optional(crate::auth::user_by_name_text_query(&user_name), ())
         .await?;
-    Ok(user.filter(|user| user.is_active != 0))
+    Ok(user.filter(|user| user.is_active != 0).map(|user| UserRow {
+        id: user.id,
+        user_name: user.user_name,
+        is_active: user.is_active,
+        role: user.role,
+    }))
 }
 
 /// `verify_task_token`: task-token JWT -> user by `user_id` claim.
@@ -260,8 +265,8 @@ where
     }
     let user: Option<UserRow> = mysql
         .fetch_optional(
-            "SELECT id, user_name, is_active, role FROM users WHERE id = ? LIMIT 1",
-            (claims.user_id as i32,),
+            wegent_identity::flexible_auth::user_by_id_text_query(claims.user_id as i32),
+            (),
         )
         .await?;
     Ok(user.filter(|user| user.is_active != 0))
@@ -384,8 +389,8 @@ where
             };
             let user: Option<UserRow> = mysql
                 .fetch_optional(
-                    "SELECT id, user_name, is_active, role FROM users WHERE id = ? LIMIT 1",
-                    (claims.user_id as i32,),
+                    wegent_identity::flexible_auth::user_by_id_text_query(claims.user_id as i32),
+                    (),
                 )
                 .await
                 .map_err(|_| AuthError::invalid_credentials())?;
@@ -656,7 +661,8 @@ mod python_compatibility {
             let queries = mysql.queries();
             assert_eq!(queries.len(), expected_queries, "{scheme}");
             if let Some(query) = queries.first() {
-                assert_eq!(query.first_integer, Some(7));
+                assert_eq!(query.args, 0);
+                assert!(query.sql.ends_with("WHERE users.id = 7 LIMIT 1"));
             }
             assert_eq!(
                 is_runtime_skill_download(&config(), &headers.view()),
@@ -768,5 +774,40 @@ mod python_compatibility {
                 "{delta}"
             );
         }
+    }
+}
+
+/// Publishing accepts a session or a Skill identity, never a generic task token.
+pub(super) struct Publisher(pub UserRow);
+
+impl brz_http_server::Authenticator<Publisher> for crate::auth::AppAuthenticator {
+    async fn authenticate<'a>(
+        &'a self,
+        request: brz_http_server::AuthRequest<'a>,
+    ) -> Result<Publisher, brz_http_server::AuthFailure> {
+        let denied = || brz_http_server::AuthFailure::invalid_credentials("Bearer");
+        let header = request
+            .header("authorization")
+            .and_then(|v| std::str::from_utf8(v).ok());
+        let token = crate::auth::bearer_credential(header).ok_or_else(denied)?;
+        let state = self.state();
+        if let Some(user) = verify_jwt_with_db(&state.auth, &state.mysql, token)
+            .await
+            .map_err(|_| denied())?
+        {
+            return Ok(Publisher(user));
+        }
+        let claims = verify_skill_identity_token(&state.auth, token).ok_or_else(denied)?;
+        let row: Option<UserRow> = state
+            .mysql
+            .fetch_optional(
+                wegent_identity::flexible_auth::user_by_id_text_query(claims.user_id as i32),
+                (),
+            )
+            .await
+            .map_err(|_| denied())?;
+        row.filter(|u| u.is_active != 0 && u.user_name == claims.user_name)
+            .map(Publisher)
+            .ok_or_else(denied)
     }
 }

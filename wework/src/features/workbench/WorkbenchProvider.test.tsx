@@ -1,3 +1,18 @@
+import {
+  projectWorkspace,
+  singleWorkspaceProject,
+  createRuntimeWork,
+  emptyMappedProjectWork,
+  idleProjectWork,
+  automationTargetWork,
+  runtimeTaskAddress,
+  acceptedRuntimeTask,
+  chatStartEvent,
+  chatDoneEvent,
+  initialTranscript,
+  streamingTranscript,
+  singleTaskWork,
+} from './runtimeWork.fixtures'
 import { useScopedDraft, type ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import { WorkbenchOwnerLeaseContext } from './workbenchContexts'
 import { WorkspaceTabSurface } from '@/AppWorkspaceRoutes'
@@ -20,6 +35,8 @@ import {
   RUNTIME_RETRY_CONTINUATION_PROMPT,
   useWorkbenchPaneSession,
 } from '@/components/layout/useWorkbenchPaneSession'
+import { useConversationToolCatalog } from './useConversationToolSelection'
+import { useDesktopPaneContext } from '@/components/layout/useDesktopPaneContext'
 import {
   getWorkbenchPaneKey,
   type WorkbenchPaneIdentity,
@@ -135,6 +152,7 @@ import { createRuntimeUserMessage } from './runtimeUserMessage'
 import { useWorkbench } from './useWorkbench'
 import { useWorkbenchTaskReminders, useWorkbenchSidebarReminders } from './runtimeTaskReminders'
 import { WorkbenchProvider, type WorkbenchServices } from './WorkbenchProvider'
+import type { SendCurrentInputOptions } from './workbenchContextTypes'
 import { findRuntimeTask, readLastProjectId, writeLastProjectId } from './workbenchRuntimeHelpers'
 
 const localExecutorMocks = vi.hoisted(() => ({
@@ -267,54 +285,6 @@ function createRuntimeGoal(overrides: Partial<RuntimeGoal> = {}): RuntimeGoal {
     timeUsedSeconds: 0,
     createdAt: 1780000000000,
     updatedAt: 1780000000000,
-    ...overrides,
-  }
-}
-
-function createRuntimeWork(
-  overrides: Partial<RuntimeWorkListResponse> = {}
-): RuntimeWorkListResponse {
-  return {
-    projects: [
-      {
-        project: { id: 7, name: 'Wegent' },
-        deviceWorkspaces: [
-          {
-            id: 22,
-            projectId: 7,
-            deviceId: 'device-1',
-            deviceName: 'Project Device',
-            deviceStatus: 'online',
-            workspacePath: '/workspace/project-alpha',
-            mapped: true,
-            available: true,
-            tasks: [
-              {
-                taskId: 'runtime-a',
-                workspacePath: '/workspace/project-alpha',
-                title: 'Runtime A',
-                runtime: 'claude_code',
-              },
-              {
-                taskId: 'runtime-b',
-                workspacePath: '/workspace/project-alpha',
-                title: 'Runtime B',
-                runtime: 'claude_code',
-              },
-              {
-                taskId: 'runtime-restored',
-                workspacePath: '/workspace/project-alpha',
-                title: 'Restored runtime',
-                runtime: 'codex',
-              },
-            ],
-          },
-        ],
-        totalTasks: 3,
-      },
-    ],
-    chats: [],
-    totalTasks: 3,
     ...overrides,
   }
 }
@@ -499,22 +469,10 @@ function createRuntimeWorkApiMock(overrides: Record<string, unknown> = {}) {
       runtime: 'claude_code',
       messages: [],
     })),
-    sendRuntimeMessage: vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    }),
-    interruptAndSendRuntimeMessage: vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    }),
-    compactRuntimeTask: vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    }),
-    editLastUserMessage: vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    }),
+    sendRuntimeMessage: vi.fn().mockResolvedValue(acceptedRuntimeTask()),
+    interruptAndSendRuntimeMessage: vi.fn().mockResolvedValue(acceptedRuntimeTask()),
+    compactRuntimeTask: vi.fn().mockResolvedValue(acceptedRuntimeTask()),
+    editLastUserMessage: vi.fn().mockResolvedValue(acceptedRuntimeTask()),
     guideRuntimeTask: vi.fn().mockResolvedValue({
       accepted: true,
       success: true,
@@ -582,10 +540,7 @@ function createRuntimeWorkApiMock(overrides: Record<string, unknown> = {}) {
       acceptedCount: 1,
       results: [],
     }),
-    cancelRuntimeTask: vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    }),
+    cancelRuntimeTask: vi.fn().mockResolvedValue(acceptedRuntimeTask()),
     revertRuntimeFileChanges: vi.fn().mockResolvedValue({
       fileChanges: {
         ...createTurnFileChanges(),
@@ -802,6 +757,46 @@ function createWorkbenchServices(overrides: Partial<WorkbenchServices> = {}): Wo
   } as WorkbenchServices
 }
 
+function renderRuntimeFollowUp(services: WorkbenchServices) {
+  return renderWorkbench(
+    <>
+      <RuntimeOpenProbe />
+      <FollowUpProbe />
+    </>,
+    services
+  )
+}
+
+function disconnectedCloud() {
+  return {
+    ...DISCONNECTED_STATE,
+    isConnected: false,
+    serviceKey: 'test-disconnected',
+    connectWithAuthorization: vi.fn(),
+    refreshUser: vi.fn(),
+    disconnect: vi.fn(),
+  }
+}
+
+function connectedCloud() {
+  return {
+    status: 'connected',
+    isConnected: true,
+    apiBaseUrl: 'https://cloud.example/api',
+    token: 'test-token',
+  }
+}
+
+function runtimeServices(
+  runtimeWorkApi: ReturnType<typeof createRuntimeWorkApiMock>,
+  subscribe?: WorkbenchServices['chatStream']['subscribe']
+) {
+  return createWorkbenchServices({
+    runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+    ...(subscribe ? { chatStream: { subscribe } as WorkbenchServices['chatStream'] } : {}),
+  })
+}
+
 function renderWorkbench(
   children: React.ReactNode,
   services = createWorkbenchServices(),
@@ -833,14 +828,7 @@ function renderWorkbenchWithLifecycleCoordinator(
   children: React.ReactNode,
   services = createWorkbenchServices()
 ) {
-  const cloudConnectionValue: CloudConnectionContextValue = {
-    ...DISCONNECTED_STATE,
-    isConnected: false,
-    serviceKey: 'test-disconnected',
-    connectWithAuthorization: vi.fn(),
-    refreshUser: vi.fn(),
-    disconnect: vi.fn(),
-  }
+  const cloudConnectionValue: CloudConnectionContextValue = disconnectedCloud()
   const lifecycleStore = new RuntimeTaskLifecycleStore('test')
   const subscribers = new Set<ChatStreamHandlers>()
   let unsubscribeUpstream: (() => void) | null = null
@@ -908,14 +896,7 @@ function renderWorkbenchForUser(
   user: User,
   services = createWorkbenchServices()
 ) {
-  const cloudConnectionValue: CloudConnectionContextValue = {
-    ...DISCONNECTED_STATE,
-    isConnected: false,
-    serviceKey: 'test-disconnected',
-    connectWithAuthorization: vi.fn(),
-    refreshUser: vi.fn(),
-    disconnect: vi.fn(),
-  }
+  const cloudConnectionValue: CloudConnectionContextValue = disconnectedCloud()
   return render(
     <CloudConnectionContext.Provider value={cloudConnectionValue}>
       <WorkbenchProvider taskRouteActive user={user} services={services}>
@@ -926,14 +907,7 @@ function renderWorkbenchForUser(
 }
 
 function renderStrictWorkbench(children: React.ReactNode, services = createWorkbenchServices()) {
-  const cloudConnectionValue: CloudConnectionContextValue = {
-    ...DISCONNECTED_STATE,
-    isConnected: false,
-    serviceKey: 'test-disconnected',
-    connectWithAuthorization: vi.fn(),
-    refreshUser: vi.fn(),
-    disconnect: vi.fn(),
-  }
+  const cloudConnectionValue: CloudConnectionContextValue = disconnectedCloud()
   return render(
     <CloudConnectionContext.Provider value={cloudConnectionValue}>
       <StrictMode>
@@ -946,14 +920,7 @@ function renderStrictWorkbench(children: React.ReactNode, services = createWorkb
 }
 
 function renderWorkbenchWithDefaultServices(children: React.ReactNode) {
-  const cloudConnectionValue: CloudConnectionContextValue = {
-    ...DISCONNECTED_STATE,
-    isConnected: false,
-    serviceKey: 'test-disconnected',
-    connectWithAuthorization: vi.fn(),
-    refreshUser: vi.fn(),
-    disconnect: vi.fn(),
-  }
+  const cloudConnectionValue: CloudConnectionContextValue = disconnectedCloud()
 
   return render(
     <CloudConnectionContext.Provider value={cloudConnectionValue}>
@@ -1105,7 +1072,11 @@ function RuntimeTaskPinProbe() {
   )
 }
 
-function RuntimeTaskForkProbe({ onForkSettled }: { onForkSettled: (created: boolean) => void }) {
+function RuntimeTaskForkProbe({
+  onForkSettled,
+}: {
+  onForkSettled: (created: boolean, code?: string) => void
+}) {
   const workbench = useWorkbench()
 
   return (
@@ -1135,13 +1106,7 @@ function RuntimeTaskForkProbe({ onForkSettled }: { onForkSettled: (created: bool
       <button
         type="button"
         data-testid="open-fork-source"
-        onClick={() =>
-          void workbench.openRuntimeTask({
-            deviceId: 'device-1',
-            workspacePath: '/workspace/project-alpha',
-            taskId: 'runtime-a',
-          })
-        }
+        onClick={() => void workbench.openRuntimeTask(runtimeTaskAddress())}
       >
         open fork source
       </button>
@@ -1156,7 +1121,11 @@ function RuntimeTaskForkProbe({ onForkSettled }: { onForkSettled: (created: bool
             })
             .then(
               () => onForkSettled(true),
-              () => onForkSettled(false)
+              error => {
+                const code =
+                  error && typeof error === 'object' && 'code' in error ? error.code : undefined
+                onForkSettled(false, typeof code === 'string' ? code : undefined)
+              }
             )
         }
       >
@@ -1287,9 +1256,7 @@ function ProjectSendProbe({
   prepareRuntimeTask,
   onPreparedEnvironmentOptimisticOpen,
 }: {
-  prepareRuntimeTask?: (
-    address: RuntimeTaskAddress
-  ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>
+  prepareRuntimeTask?: SendCurrentInputOptions['prepareRuntimeTask']
   onPreparedEnvironmentOptimisticOpen?: (address: RuntimeTaskAddress) => void
 } = {}) {
   const { workbench, paneSession, currentRuntimeTask } = useWorkbenchProbeSession()
@@ -1301,11 +1268,7 @@ function ProjectSendProbe({
     currentRuntimeTaskSummary?.modelSelection ??
     modelSelectionFromRuntimeHandle(currentRuntimeTask?.runtimeHandle)
   const backgroundRuntimeTaskModelSelection =
-    workbench.projectChat.resolveRuntimeTaskModelSelection({
-      deviceId: 'device-1',
-      workspacePath: '/workspace/project-alpha',
-      taskId: 'runtime-a',
-    })
+    workbench.projectChat.resolveRuntimeTaskModelSelection(runtimeTaskAddress())
 
   return (
     <div>
@@ -1339,6 +1302,9 @@ function ProjectSendProbe({
           ? `${paneSession.browserAnnotationCommand.sequence}:${paneSession.browserAnnotationCommand.reason}`
           : 'none'}
       </span>
+      <button data-testid="dismiss-trial" onClick={workbench.projectChat.dismissTrialGuide}>
+        Dismiss
+      </button>
       <span data-testid="trial-plugin-app">
         {workbench.projectChat.trialPluginApp?.pluginKey ?? 'none'}
       </span>
@@ -1455,22 +1421,16 @@ function ProjectSendProbe({
       <button type="button" onClick={() => workbench.startNewProjectChat(7)}>
         start new project chat
       </button>
+      <button type="button" onClick={() => workbench.startStandaloneChat('device-cloud')}>
+        start cloud standalone chat
+      </button>
       <button type="button" onClick={() => workbench.startStandaloneChat()}>
         start standalone chat
       </button>
       <button type="button" onClick={() => workbench.selectStandaloneDevice('device-1')}>
         select standalone device
       </button>
-      <button
-        type="button"
-        onClick={() =>
-          void workbench.openRuntimeTask({
-            deviceId: 'device-1',
-            workspacePath: '/workspace/project-alpha',
-            taskId: 'runtime-a',
-          })
-        }
-      >
+      <button type="button" onClick={() => void workbench.openRuntimeTask(runtimeTaskAddress())}>
         open project runtime task
       </button>
       <button
@@ -1924,11 +1884,7 @@ function RuntimePaneStackItem({ pane }: { pane: WorkbenchPaneIdentity }) {
 
 function RuntimePaneSessionIdentityProbe() {
   const [presentationActive, setPresentationActive] = useState(true)
-  const [address, setAddress] = useState<RuntimeTaskAddress>({
-    deviceId: 'device-1',
-    workspacePath: '/workspace/project-alpha',
-    taskId: 'runtime-a',
-  })
+  const [address, setAddress] = useState<RuntimeTaskAddress>(runtimeTaskAddress())
   const paneSession = useWorkbenchPaneSession({ currentRuntimeTask: address, presentationActive })
 
   return (
@@ -1953,16 +1909,7 @@ function RuntimePaneSessionIdentityProbe() {
       <button type="button" onClick={() => paneSession.setError('local pane event')}>
         publish a pane error
       </button>
-      <button
-        type="button"
-        onClick={() =>
-          setAddress({
-            deviceId: 'device-1',
-            workspacePath: '/workspace/project-alpha',
-            taskId: 'runtime-a',
-          })
-        }
-      >
+      <button type="button" onClick={() => setAddress(runtimeTaskAddress())}>
         rebuild same runtime address
       </button>
     </div>
@@ -2027,7 +1974,11 @@ function RuntimePlanScopeProbe() {
   )
 }
 
-function RuntimeProjectMutationProbe() {
+function RuntimeProjectMutationProbe({
+  onRuntimeWorkRefreshed,
+}: {
+  onRuntimeWorkRefreshed?: () => void
+}) {
   const workbench = useWorkbench()
   return (
     <div>
@@ -2073,7 +2024,10 @@ function RuntimeProjectMutationProbe() {
       <button type="button" onClick={() => void workbench.removeProject(7).catch(() => undefined)}>
         remove runtime project
       </button>
-      <button type="button" onClick={() => void workbench.refreshWorkLists()}>
+      <button
+        type="button"
+        onClick={() => void workbench.refreshWorkLists({ onRuntimeWorkRefreshed })}
+      >
         refresh runtime projects
       </button>
     </div>
@@ -2432,11 +2386,7 @@ function RuntimeOpenProbe({ runtime }: { runtime?: RuntimeTaskAddress['runtime']
 
 const BackgroundTaskModeProbe = memo(function BackgroundTaskModeProbe() {
   const workbench = useWorkbench()
-  const address = {
-    deviceId: 'device-1',
-    workspacePath: '/workspace/project-alpha',
-    taskId: 'runtime-a',
-  }
+  const address = runtimeTaskAddress()
   const selection = workbench.projectChat.resolveRuntimeTaskModelSelection(address)
 
   return (
@@ -2470,11 +2420,8 @@ function RuntimeModelSelectionProbe() {
   const workbench = useWorkbench()
   const mimoModel = workbench.projectChat.models.find(model => model.name === 'local-model:mimo')
   const gptModel = workbench.projectChat.models.find(model => model.name === 'gpt-5.5')
-  const backgroundTaskModel = workbench.projectChat.resolveRuntimeTaskModelSelection({
-    deviceId: 'device-1',
-    workspacePath: '/workspace/project-alpha',
-    taskId: 'runtime-a',
-  })
+  const backgroundTaskModel =
+    workbench.projectChat.resolveRuntimeTaskModelSelection(runtimeTaskAddress())
 
   return (
     <div>
@@ -2505,11 +2452,7 @@ function RuntimeModelSelectionProbe() {
         data-testid="set-background-task-mode"
         onClick={() =>
           workbench.projectChat.setRuntimeTaskSelectedModelOption(
-            {
-              deviceId: 'device-1',
-              workspacePath: '/workspace/project-alpha',
-              taskId: 'runtime-a',
-            },
+            runtimeTaskAddress(),
             'collaborationMode',
             'read-only'
           )
@@ -2540,16 +2483,7 @@ function RuntimeModelSelectionProbe() {
       >
         select gpt
       </button>
-      <button
-        type="button"
-        onClick={() =>
-          void workbench.openRuntimeTask({
-            deviceId: 'device-1',
-            workspacePath: '/workspace/project-alpha',
-            taskId: 'runtime-a',
-          })
-        }
-      >
+      <button type="button" onClick={() => void workbench.openRuntimeTask(runtimeTaskAddress())}>
         open runtime a
       </button>
       <button type="button" onClick={() => workbench.projectChat.setInput('继续排查失败原因')}>
@@ -2737,16 +2671,7 @@ function FollowUpProbe() {
       >
         add local image attachment
       </button>
-      <button
-        type="button"
-        onClick={() =>
-          void workbench.openRuntimeTask({
-            deviceId: 'device-1',
-            workspacePath: '/workspace/project-alpha',
-            taskId: 'runtime-a',
-          })
-        }
-      >
+      <button type="button" onClick={() => void workbench.openRuntimeTask(runtimeTaskAddress())}>
         open follow-up runtime a
       </button>
       <button
@@ -2761,16 +2686,7 @@ function FollowUpProbe() {
       >
         open follow-up runtime b
       </button>
-      <button
-        type="button"
-        onClick={() =>
-          void workbench.archiveRuntimeTask({
-            deviceId: 'device-1',
-            workspacePath: '/workspace/project-alpha',
-            taskId: 'runtime-a',
-          })
-        }
-      >
+      <button type="button" onClick={() => void workbench.archiveRuntimeTask(runtimeTaskAddress())}>
         archive follow-up runtime a
       </button>
       <button type="button" onClick={() => workbench.selectProject(null)}>
@@ -2894,11 +2810,7 @@ function ExternalRuntimeSendProbe() {
         const optimisticUserMessage = createRuntimeUserMessage('修复 PR #2631')
         void workbench.sendRuntimePaneMessage(
           {
-            address: {
-              deviceId: 'device-1',
-              workspacePath: '/workspace/project-alpha',
-              taskId: 'runtime-a',
-            },
+            address: runtimeTaskAddress(),
             message: optimisticUserMessage.content,
           },
           { optimisticUserMessage }
@@ -2984,11 +2896,7 @@ function ComposerDirectorySendProbe({ message }: { message: string }) {
           setResult('sending')
           void workbench
             .sendRuntimePaneMessage({
-              address: {
-                deviceId: 'device-1',
-                workspacePath: '/workspace/project-alpha',
-                taskId: 'runtime-a',
-              },
+              address: runtimeTaskAddress(),
               message,
             })
             .then(sent => setResult(sent ? 'sent' : 'failed'))
@@ -3049,6 +2957,71 @@ function StartSkillChatProbe() {
 }
 
 describe('WorkbenchProvider runtime tasks', () => {
+  test('projects the latest native start in reminders while lifecycle updates stay immediate', async () => {
+    let stream: ChatStreamHandlers
+    const services = createWorkbenchServices({
+      chatStream: {
+        subscribe: (handlers: ChatStreamHandlers) => {
+          stream = handlers
+          return vi.fn()
+        },
+      } as WorkbenchServices['chatStream'],
+    })
+    const address = { deviceId: 'device-1', taskId: 'runtime-restored' }
+    function ReminderReader() {
+      const row = useWorkbenchTaskReminders().items.find(
+        item => item.address.taskId === address.taskId
+      )
+      return (
+        <span data-testid="reminder-start">{row?.lifecycle?.task?.executionState?.startedAt}</span>
+      )
+    }
+    const { lifecycleStore, unmount } = renderWorkbenchWithLifecycleCoordinator(
+      <>
+        <BootstrapProbe />
+        <ReminderReader />
+      </>,
+      services
+    )
+    await waitFor(() => expect(screen.getByTestId('startup-ready')).toHaveTextContent('ready'))
+    const start = (revision: number) =>
+      stream.onRuntimeTurnUpdated?.({
+        ...address,
+        status: 'started',
+        turnId: 'turn',
+        task: {
+          ...address,
+          workspacePath: '/workspace/project-alpha',
+          title: 'Restored runtime',
+          runtime: 'codex',
+          running: true,
+          executionState: {
+            epoch: 'example',
+            revision: String(revision),
+            phase: 'running',
+            turnId: 'turn',
+            latestTurnId: 'turn',
+            startedAt: revision * 1000,
+            outcome: null,
+          },
+        },
+      })
+    act(() => lifecycleStore.sendAccepted(address))
+    for (const revision of [2, 4]) {
+      act(() => {
+        start(revision - 1)
+        start(revision)
+        start(revision - 1)
+      })
+      expect(lifecycleStore.getTask(address)?.task?.executionState?.revision).toBe(String(revision))
+      const row = screen.getByTestId('reminder-start')
+      expect(row).not.toHaveTextContent(String(revision * 1000))
+      await waitFor(() => expect(row).toHaveTextContent(String(revision * 1000)))
+    }
+    act(() => start(5))
+    unmount()
+  })
+
   test('publishes reminder items without invalidating workbench and sidebar consumers', async () => {
     const workbenchRender = vi.fn()
     const sidebarRender = vi.fn()
@@ -3269,14 +3242,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         },
       } as WorkbenchServices['chatStream'],
     })
-    const cloudConnectionValue: CloudConnectionContextValue = {
-      ...DISCONNECTED_STATE,
-      isConnected: false,
-      serviceKey: 'test-disconnected',
-      connectWithAuthorization: vi.fn(),
-      refreshUser: vi.fn(),
-      disconnect: vi.fn(),
-    }
+    const cloudConnectionValue: CloudConnectionContextValue = disconnectedCloud()
     const lifecycleStore = new RuntimeTaskLifecycleStore('retained-task-tab')
     const tab = {
       id: 'fixed-task',
@@ -3364,11 +3330,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           .mockReturnValueOnce(refreshRequest.promise),
         forkRuntimeTask: vi.fn().mockResolvedValue({
           accepted: true,
-          source: {
-            deviceId: 'device-1',
-            workspacePath: '/workspace/project-alpha',
-            taskId: 'runtime-a',
-          },
+          source: runtimeTaskAddress(),
           target: {
             deviceId: 'device-1',
             workspacePath: '/workspace/project-alpha',
@@ -3401,9 +3363,7 @@ describe('WorkbenchProvider runtime tasks', () => {
               },
         }),
       })
-      const services = createWorkbenchServices({
-        runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      })
+      const services = runtimeServices(runtimeWorkApi)
 
       const onForkSettled = vi.fn()
       renderWorkbench(<RuntimeTaskForkProbe onForkSettled={onForkSettled} />, services)
@@ -3445,30 +3405,19 @@ describe('WorkbenchProvider runtime tasks', () => {
       refreshRequest.resolve(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-fork',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime fork',
-                      runtime: 'codex',
-                    },
-                  ],
-                },
-              ],
+            singleWorkspaceProject({
               totalTasks: 1,
-            },
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-fork',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime fork',
+                    runtime: 'codex',
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -3479,46 +3428,40 @@ describe('WorkbenchProvider runtime tasks', () => {
     }
   )
 
+  test('preserves the executor error code when a fork response is rejected', async () => {
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      forkRuntimeTask: vi.fn().mockResolvedValue({
+        success: false,
+        accepted: false,
+        code: 'runtime_rpc_response_too_large',
+        error: 'Response exceeded the transport payload limit',
+      }),
+    })
+    const services = runtimeServices(runtimeWorkApi)
+
+    const onForkSettled = vi.fn()
+    renderWorkbench(<RuntimeTaskForkProbe onForkSettled={onForkSettled} />, services)
+
+    await userEvent.click(await screen.findByTestId('open-fork-source'))
+    await waitFor(() =>
+      expect(screen.getByTestId('fork-current-runtime-task')).toHaveTextContent('runtime-a')
+    )
+    await userEvent.click(screen.getByTestId('fork-current-runtime-task-action'))
+
+    await waitFor(() =>
+      expect(onForkSettled).toHaveBeenCalledWith(false, 'runtime_rpc_response_too_large')
+    )
+    expect(runtimeWorkApi.forkRuntimeTask).toHaveBeenCalledTimes(1)
+  })
+
   test('keeps a project task globally pinned while executor refresh is stale', async () => {
     const pinRequest = deferred<void>()
-    const runtimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: {
-            key: 'local:/workspace/project-alpha',
-            name: 'Wegent',
-            stateDeviceId: 'state-device',
-          },
-          deviceWorkspaces: [
-            {
-              deviceId: 'device-1',
-              workspacePath: '/workspace/project-alpha',
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  threadId: 'thread-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Pinned automation target',
-                  runtime: 'codex',
-                  pinned: false,
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        },
-      ],
-      chats: [],
-      totalTasks: 1,
-    })
+    const runtimeWork = automationTargetWork()
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork: vi.fn().mockResolvedValue(runtimeWork),
       setRuntimeTaskPinned: vi.fn(() => pinRequest.promise),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<RuntimeTaskPinProbe />, services)
 
@@ -3544,44 +3487,10 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('rolls back a project task pin when executor persistence fails', async () => {
     const pinRequest = deferred<void>()
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: {
-                key: 'local:/workspace/project-alpha',
-                name: 'Wegent',
-                stateDeviceId: 'state-device',
-              },
-              deviceWorkspaces: [
-                {
-                  deviceId: 'device-1',
-                  workspacePath: '/workspace/project-alpha',
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      threadId: 'thread-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Pinned automation target',
-                      runtime: 'codex',
-                      pinned: false,
-                    },
-                  ],
-                },
-              ],
-              totalTasks: 1,
-            },
-          ],
-          chats: [],
-          totalTasks: 1,
-        })
-      ),
+      listRuntimeWork: vi.fn().mockResolvedValue(automationTargetWork()),
       setRuntimeTaskPinned: vi.fn(() => pinRequest.promise),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<RuntimeTaskPinProbe />, services)
 
@@ -3609,47 +3518,13 @@ describe('WorkbenchProvider runtime tasks', () => {
     const pinRequest = deferred<void>()
     const unpinRequest = deferred<void>()
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: {
-                key: 'local:/workspace/project-alpha',
-                name: 'Wegent',
-                stateDeviceId: 'state-device',
-              },
-              deviceWorkspaces: [
-                {
-                  deviceId: 'device-1',
-                  workspacePath: '/workspace/project-alpha',
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      threadId: 'thread-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Pinned automation target',
-                      runtime: 'codex',
-                      pinned: false,
-                    },
-                  ],
-                },
-              ],
-              totalTasks: 1,
-            },
-          ],
-          chats: [],
-          totalTasks: 1,
-        })
-      ),
+      listRuntimeWork: vi.fn().mockResolvedValue(automationTargetWork()),
       setRuntimeTaskPinned: vi
         .fn()
         .mockReturnValueOnce(pinRequest.promise)
         .mockReturnValueOnce(unpinRequest.promise),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<RuntimeTaskPinProbe />, services)
 
@@ -3880,12 +3755,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         return {}
       }
     )
-    renderWorkbench(<RuntimeTaskSkillsProbe />, createWorkbenchServices(), {
-      status: 'connected',
-      isConnected: true,
-      apiBaseUrl: 'https://cloud.example/api',
-      token: 'test-token',
-    })
+    renderWorkbench(<RuntimeTaskSkillsProbe />, createWorkbenchServices(), connectedCloud())
     await userEvent.click(screen.getByText('list local apps'))
     await waitFor(() => expect(getComposerApps().map(app => app.pluginKey)).toEqual(['dingtalk']))
     expect(
@@ -4187,12 +4057,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       marketplaceItemIds: [101],
       pluginKeys: ['documents'],
     })
-    renderWorkbench(<RuntimeTaskSkillsProbe />, createWorkbenchServices(), {
-      status: 'connected',
-      isConnected: true,
-      apiBaseUrl: 'https://cloud.example/api',
-      token: 'test-token',
-    })
+    renderWorkbench(<RuntimeTaskSkillsProbe />, createWorkbenchServices(), connectedCloud())
 
     await userEvent.click(screen.getByText('list local apps'))
     await waitFor(() =>
@@ -4225,12 +4090,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       items: [createCloudComposerPlugin(routeId, routeId === 'runtime-record-70' ? 1 : 2)],
     }))
     const cacheKey = pluginMarketplaceCacheKey('https://cloud.example/api', 'test-token')
-    renderWorkbench(<RuntimeTaskSkillsProbe />, createWorkbenchServices(), {
-      status: 'connected',
-      isConnected: true,
-      apiBaseUrl: 'https://cloud.example/api',
-      token: 'test-token',
-    })
+    renderWorkbench(<RuntimeTaskSkillsProbe />, createWorkbenchServices(), connectedCloud())
 
     await userEvent.click(screen.getByText('list local apps'))
     await waitFor(() =>
@@ -4292,12 +4152,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       .mockResolvedValueOnce({ items: [createCloudComposerPlugin('runtime-record-70')] })
       .mockResolvedValue({ items: [] })
     const cacheKey = pluginMarketplaceCacheKey('https://cloud.example/api', 'test-token')
-    renderWorkbench(<RuntimeTaskSkillsProbe />, createWorkbenchServices(), {
-      status: 'connected',
-      isConnected: true,
-      apiBaseUrl: 'https://cloud.example/api',
-      token: 'test-token',
-    })
+    renderWorkbench(<RuntimeTaskSkillsProbe />, createWorkbenchServices(), connectedCloud())
     await userEvent.click(screen.getByText('list local apps'))
     await waitFor(() => expect(getComposerApps().map(app => app.id)).toEqual(['plugin:documents']))
     await waitFor(() =>
@@ -4340,12 +4195,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       renderWorkbench(
         <ComposerDirectorySendProbe message={message} />,
         createWorkbenchServices({ runtimeWorkApi }),
-        {
-          status: 'connected',
-          isConnected: true,
-          apiBaseUrl: 'https://cloud.example/api',
-          token: 'test-token',
-        }
+        connectedCloud()
       )
       await waitFor(() => expect(runtimeWorkApi.listRuntimeWork).toHaveBeenCalled())
       await userEvent.click(screen.getByText('list local apps'))
@@ -4369,11 +4219,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         expect(screen.getByTestId('composer-directory-send-result')).toHaveTextContent('sent')
       )
       expect(runtimeWorkApi.sendRuntimeMessage).toHaveBeenCalledExactlyOnceWith({
-        address: {
-          deviceId: 'device-1',
-          workspacePath: '/workspace/project-alpha',
-          taskId: 'runtime-a',
-        },
+        address: runtimeTaskAddress(),
         message,
       })
       expect(pluginApiMocks.cloudListInstalledPlugins).toHaveBeenCalledOnce()
@@ -4442,12 +4288,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 
     try {
-      renderWorkbench(<RuntimeTaskSkillsProbe />, createWorkbenchServices(), {
-        status: 'connected',
-        isConnected: true,
-        apiBaseUrl: 'https://cloud.example/api',
-        token: 'test-token',
-      })
+      renderWorkbench(<RuntimeTaskSkillsProbe />, createWorkbenchServices(), connectedCloud())
 
       await userEvent.click(screen.getByText('list local apps'))
       await waitFor(() =>
@@ -4725,12 +4566,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       .mockResolvedValueOnce({ items: [documentsPlugin] })
       .mockResolvedValue({ items: [] })
 
-    renderWorkbench(<RuntimeTaskSkillsProbe />, createWorkbenchServices(), {
-      status: 'connected',
-      isConnected: true,
-      apiBaseUrl: 'https://cloud.example/api',
-      token: 'test-token',
-    })
+    renderWorkbench(<RuntimeTaskSkillsProbe />, createWorkbenchServices(), connectedCloud())
 
     await userEvent.click(screen.getByText('list local apps'))
     await waitFor(() => expect(getComposerApps().map(app => app.id)).toContain('plugin:documents'))
@@ -4875,7 +4711,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
+            singleWorkspaceProject({
               project: {
                 id: 7,
                 key: 'project:7',
@@ -4892,21 +4728,8 @@ describe('WorkbenchProvider runtime tasks', () => {
                   ],
                 },
               },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
-            {
+            }),
+            singleWorkspaceProject({
               project: {
                 id: 8,
                 key: 'project:8',
@@ -4923,28 +4746,14 @@ describe('WorkbenchProvider runtime tasks', () => {
                   ],
                 },
               },
-              deviceWorkspaces: [
-                {
-                  id: 33,
-                  projectId: 8,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-beta',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
+              workspace: { id: 33, projectId: 8, workspacePath: '/workspace/project-beta' },
+            }),
           ],
           totalTasks: 0,
         })
       ),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectWorkPreferenceProbe />, services)
 
@@ -5098,30 +4907,19 @@ describe('WorkbenchProvider runtime tasks', () => {
       })
       const refreshedRuntimeWork = createRuntimeWork({
         projects: [
-          {
-            project: { id: 7, name: 'Wegent' },
-            deviceWorkspaces: [
-              {
-                id: 22,
-                projectId: 7,
-                deviceId: 'device-1',
-                deviceName: 'Project Device',
-                deviceStatus: 'online',
-                workspacePath: '/workspace/project-alpha',
-                mapped: true,
-                available: true,
-                tasks: [
-                  {
-                    taskId: 'runtime-created-elsewhere',
-                    workspacePath: '/workspace/project-alpha',
-                    title: 'Created elsewhere',
-                    runtime: 'codex',
-                  },
-                ],
-              },
-            ],
+          singleWorkspaceProject({
             totalTasks: 1,
-          },
+            workspace: {
+              tasks: [
+                {
+                  taskId: 'runtime-created-elsewhere',
+                  workspacePath: '/workspace/project-alpha',
+                  title: 'Created elsewhere',
+                  runtime: 'codex',
+                },
+              ],
+            },
+          }),
         ],
         chats: [],
         totalTasks: 1,
@@ -5275,53 +5073,24 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('does not let a stale cloud refresh remove a newer local runtime task', async () => {
     const cloudRuntimeWork = deferred<RuntimeWorkListResponse>()
     const emptyRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [],
-            },
-          ],
-          totalTasks: 0,
-        },
-      ],
+      projects: [singleWorkspaceProject({ totalTasks: 0 })],
       totalTasks: 0,
     })
     const refreshedRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-new-local',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'New local task',
-                  runtime: 'codex',
-                },
-              ],
-            },
-          ],
+        singleWorkspaceProject({
           totalTasks: 1,
-        },
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-new-local',
+                workspacePath: '/workspace/project-alpha',
+                title: 'New local task',
+                runtime: 'codex',
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
@@ -5361,33 +5130,22 @@ describe('WorkbenchProvider runtime tasks', () => {
     const runtimeWorkWithStatus = (status: 'active' | 'queued', queuePosition?: number) =>
       createRuntimeWork({
         projects: [
-          {
-            project: { id: 7, name: 'Wegent' },
-            deviceWorkspaces: [
-              {
-                id: 22,
-                projectId: 7,
-                deviceId: 'device-1',
-                deviceName: 'Project Device',
-                deviceStatus: 'online',
-                workspacePath: '/workspace/project-alpha',
-                mapped: true,
-                available: true,
-                tasks: [
-                  {
-                    taskId: 'runtime-queued',
-                    workspacePath: '/workspace/project-alpha',
-                    title: 'Queued task',
-                    runtime: 'codex',
-                    running: false,
-                    status,
-                    queuePosition,
-                  },
-                ],
-              },
-            ],
+          singleWorkspaceProject({
             totalTasks: 1,
-          },
+            workspace: {
+              tasks: [
+                {
+                  taskId: 'runtime-queued',
+                  workspacePath: '/workspace/project-alpha',
+                  title: 'Queued task',
+                  runtime: 'codex',
+                  running: false,
+                  status,
+                  queuePosition,
+                },
+              ],
+            },
+          }),
         ],
         totalTasks: 1,
       })
@@ -5433,30 +5191,19 @@ describe('WorkbenchProvider runtime tasks', () => {
     const cloudRuntimeWork = deferred<RuntimeWorkListResponse>()
     const localRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: '解决冲突',
-                  runtime: 'codex',
-                },
-              ],
-            },
-          ],
+        singleWorkspaceProject({
           totalTasks: 1,
-        },
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: '解决冲突',
+                runtime: 'codex',
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
@@ -6171,38 +5918,11 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, key: 'project:7', name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
-            {
+            singleWorkspaceProject({ project: { id: 7, key: 'project:7', name: 'Wegent' } }),
+            singleWorkspaceProject({
               project: { id: 8, key: 'project:8', name: 'Docs' },
-              deviceWorkspaces: [
-                {
-                  id: 33,
-                  projectId: 8,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-beta',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
+              workspace: { id: 33, projectId: 8, workspacePath: '/workspace/project-beta' },
+            }),
           ],
           totalTasks: 0,
         })
@@ -6319,9 +6039,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         },
       },
     }
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbenchForUser(<ProjectWorkPreferenceProbe />, user, services)
 
@@ -6493,34 +6211,23 @@ describe('WorkbenchProvider runtime tasks', () => {
         listRuntimeWork: vi.fn().mockResolvedValue(
           createRuntimeWork({
             projects: [
-              {
-                project: { id: 7, name: 'Wegent' },
-                deviceWorkspaces: [
-                  {
-                    id: 22,
-                    projectId: 7,
-                    deviceId: 'device-1',
-                    deviceName: 'Project Device',
-                    deviceStatus: 'online',
-                    workspacePath: '/workspace/project-alpha',
-                    mapped: true,
-                    available: true,
-                    tasks: [
-                      {
-                        taskId: 'runtime-a',
-                        workspacePath: '/workspace/project-alpha',
-                        title: 'Runtime A',
-                        runtime: 'codex',
-                        modelSelection: {
-                          modelName: 'gpt-5.6-sol',
-                          modelType: 'runtime',
-                          options: {},
-                        },
+              singleWorkspaceProject({
+                workspace: {
+                  tasks: [
+                    {
+                      taskId: 'runtime-a',
+                      workspacePath: '/workspace/project-alpha',
+                      title: 'Runtime A',
+                      runtime: 'codex',
+                      modelSelection: {
+                        modelName: 'gpt-5.6-sol',
+                        modelType: 'runtime',
+                        options: {},
                       },
-                    ],
-                  },
-                ],
-              },
+                    },
+                  ],
+                },
+              }),
             ],
             totalTasks: 1,
           })
@@ -6581,34 +6288,23 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      modelSelection: {
-                        modelName: 'gpt-5.6-sol',
-                        modelType: 'runtime',
-                        options: {},
-                      },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    modelSelection: {
+                      modelName: 'gpt-5.6-sol',
+                      modelType: 'runtime',
+                      options: {},
                     },
-                  ],
-                },
-              ],
-            },
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -6890,41 +6586,27 @@ describe('WorkbenchProvider runtime tasks', () => {
       provider: 'cloud',
       runtime: { family: 'openai.openai-responses' },
     }
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      modelSelection: {
-                        modelName: 'gpt-5.6-sol',
-                        modelType: 'runtime',
-                      },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    modelSelection: {
+                      modelName: 'gpt-5.6-sol',
+                      modelType: 'runtime',
                     },
-                  ],
-                },
-              ],
-            },
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -6980,33 +6662,22 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      modelSelection: {
-                        modelName: 'gpt-5.6-sol',
-                        modelType: 'runtime',
-                      },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    modelSelection: {
+                      modelName: 'gpt-5.6-sol',
+                      modelType: 'runtime',
                     },
-                  ],
-                },
-              ],
-            },
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -7036,42 +6707,28 @@ describe('WorkbenchProvider runtime tasks', () => {
       provider: 'cloud',
       runtime: { family: 'openai.openai-responses' },
     }
-    const interruptAndSendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const interruptAndSendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: true,
-                      modelSelection: {
-                        modelName: 'gpt-5.6-sol',
-                        modelType: 'runtime',
-                      },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    running: true,
+                    modelSelection: {
+                      modelName: 'gpt-5.6-sol',
+                      modelType: 'runtime',
                     },
-                  ],
-                },
-              ],
-            },
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -7091,13 +6748,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
     } as Partial<WorkbenchServices>)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() => expect(screen.getByTestId('follow-up-pane-busy')).toHaveTextContent('busy'))
@@ -7116,27 +6767,7 @@ describe('WorkbenchProvider runtime tasks', () => {
 
   test('creates a runtime task scoped to the selected project space', async () => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
-          ],
-          totalTasks: 0,
-        })
-      ),
+      listRuntimeWork: vi.fn().mockResolvedValue(emptyMappedProjectWork()),
       createRuntimeTask: vi.fn(async request => ({
         accepted: true,
         deviceId: request.deviceId,
@@ -7151,9 +6782,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         messages: [],
       })),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -7210,28 +6839,8 @@ describe('WorkbenchProvider runtime tasks', () => {
             {
               project: { id: 7, name: 'Wegent' },
               deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-                {
-                  id: 23,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-beta',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
+                projectWorkspace(),
+                projectWorkspace({ id: 23, workspacePath: '/workspace/project-beta' }),
               ],
             },
           ],
@@ -7252,9 +6861,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         messages: [],
       })),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -7285,24 +6892,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
-          ],
+          projects: [singleWorkspaceProject()],
           totalTasks: 0,
         })
       ),
@@ -7328,9 +6918,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         },
       },
     }
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbenchForUser(<ProjectSendProbe />, user, services)
 
@@ -7442,24 +7030,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
-          ],
+          projects: [singleWorkspaceProject()],
           totalTasks: 0,
         })
       ),
@@ -7472,9 +7043,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       })),
       prepareWorktree,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -7499,22 +7068,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 23,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-beta',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: { id: 23, workspacePath: '/workspace/project-beta' },
+            }),
           ],
           totalTasks: 0,
         })
@@ -7527,9 +7083,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         runtime: 'codex',
       })),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe prepareRuntimeTask={prepareRuntimeTask} />, services)
 
@@ -7551,31 +7105,16 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 23,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-beta',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: { id: 23, workspacePath: '/workspace/project-beta' },
+            }),
           ],
           totalTasks: 0,
         })
       ),
       createRuntimeTask: vi.fn(),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe prepareRuntimeTask={prepareRuntimeTask} />, services)
 
@@ -7593,22 +7132,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 23,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-beta',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: { id: 23, workspacePath: '/workspace/project-beta' },
+            }),
           ],
           totalTasks: 0,
         })
@@ -7620,9 +7146,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         error: 'executor rejected task',
       })),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe prepareRuntimeTask={prepareRuntimeTask} />, services)
 
@@ -7643,22 +7167,10 @@ describe('WorkbenchProvider runtime tasks', () => {
         qualifyLocalRuntimeWork(
           createRuntimeWork({
             projects: [
-              {
+              singleWorkspaceProject({
                 project: { key: '/workspace/project-alpha', id: 7, name: 'Wegent', active: true },
-                deviceWorkspaces: [
-                  {
-                    id: 22,
-                    projectId: 7,
-                    deviceId: 'device-1',
-                    deviceName: 'Local Device',
-                    deviceStatus: 'online',
-                    workspacePath: '/workspace/project-alpha',
-                    mapped: true,
-                    available: true,
-                    tasks: [],
-                  },
-                ],
-              },
+                workspace: { deviceName: 'Local Device' },
+              }),
             ],
             totalTasks: 0,
           }),
@@ -7710,9 +7222,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
       activateRuntimeProject,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -7793,7 +7303,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
   })
 
-  test.each(['regular', 'local troubleshooting'])(
+  test.each(['regular', 'local troubleshooting', 'standalone draft'])(
     'opens a %s chat in the destination task tab',
     async mode => {
       let activeTabId = 'task'
@@ -7840,7 +7350,15 @@ describe('WorkbenchProvider runtime tasks', () => {
       }
       window.addEventListener(WORKSPACE_NAVIGATION_EVENT, selectDestination)
       try {
-        if (mode === 'local troubleshooting') {
+        if (mode === 'standalone draft') {
+          act(() => {
+            navigateTo('/')
+            requestWorkbenchNewChat({ initialInput: 'Build a workbench', standalone: true })
+          })
+          expect(taskTab.getByTestId('current-project-name')).toHaveTextContent('none')
+          expect(taskTab.getByTestId('composer-input')).toHaveTextContent('Build a workbench')
+          expect(pluginTab.getByTestId('composer-input')).toBeEmptyDOMElement()
+        } else if (mode === 'local troubleshooting') {
           const initialInput = 'Troubleshoot this desktop problem'
           act(() => {
             navigateTo('/')
@@ -7882,32 +7400,10 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('does not navigate away from the board when a background task starts', async () => {
     const createResponse = deferred<RuntimeTaskCreateResponse>()
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
-          ],
-          totalTasks: 0,
-        })
-      ),
+      listRuntimeWork: vi.fn().mockResolvedValue(emptyMappedProjectWork()),
       createRuntimeTask: vi.fn(() => createResponse.promise),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     const taskTab = {
       id: 'task-tab',
@@ -8004,25 +7500,7 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('keeps a newly created task running across a stale accepted-task refresh', async () => {
     let createdTaskId = ''
     const initialRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [],
-            },
-          ],
-          totalTasks: 0,
-        },
-      ],
+      projects: [singleWorkspaceProject({ totalTasks: 0 })],
       totalTasks: 0,
     })
     const listRuntimeWork = vi.fn().mockImplementation(() => {
@@ -8030,32 +7508,21 @@ describe('WorkbenchProvider runtime tasks', () => {
       return Promise.resolve(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: createdTaskId,
-                      workspacePath: '/workspace/project-alpha',
-                      title: '修复 CI',
-                      runtime: 'codex',
-                      status: 'active',
-                      running: false,
-                    },
-                  ],
-                },
-              ],
+            singleWorkspaceProject({
               totalTasks: 1,
-            },
+              workspace: {
+                tasks: [
+                  {
+                    taskId: createdTaskId,
+                    workspacePath: '/workspace/project-alpha',
+                    title: '修复 CI',
+                    runtime: 'codex',
+                    status: 'active',
+                    running: false,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -8074,9 +7541,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         }
       }),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -8091,27 +7556,7 @@ describe('WorkbenchProvider runtime tasks', () => {
 
   test('keeps a failed runtime task record when project task creation is rejected', async () => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
-          ],
-          totalTasks: 0,
-        })
-      ),
+      listRuntimeWork: vi.fn().mockResolvedValue(emptyMappedProjectWork()),
       createRuntimeTask: vi.fn(async request => ({
         accepted: false,
         deviceId: request.deviceId,
@@ -8127,9 +7572,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         messages: [],
       })),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -8161,27 +7604,7 @@ describe('WorkbenchProvider runtime tasks', () => {
 
   test('archives a failed optimistic runtime task locally and keeps it hidden after refresh', async () => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
-          ],
-          totalTasks: 0,
-        })
-      ),
+      listRuntimeWork: vi.fn().mockResolvedValue(emptyMappedProjectWork()),
       createRuntimeTask: vi.fn(async request => ({
         accepted: false,
         deviceId: request.deviceId,
@@ -8191,9 +7614,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         error: 'executor-not-found:device-1',
       })),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -8386,12 +7807,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         messages: [],
       })),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -8541,9 +7957,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         runtime: 'codex',
       }),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -8566,27 +7980,7 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('enters goal draft mode when setting a goal without input', async () => {
     const services = createWorkbenchServices({
       runtimeWorkApi: createRuntimeWorkApiMock({
-        listRuntimeWork: vi.fn().mockResolvedValue(
-          createRuntimeWork({
-            projects: [
-              {
-                project: { id: 7, name: 'Wegent' },
-                deviceWorkspaces: [
-                  {
-                    deviceId: 'device-1',
-                    deviceName: 'Project Device',
-                    deviceStatus: 'online',
-                    workspacePath: '/workspace/project-alpha',
-                    mapped: true,
-                    available: true,
-                    tasks: [],
-                  },
-                ],
-              },
-            ],
-            totalTasks: 0,
-          })
-        ),
+        listRuntimeWork: vi.fn().mockResolvedValue(emptyMappedProjectWork()),
       }) as WorkbenchServices['runtimeWorkApi'],
     })
 
@@ -8634,27 +8028,7 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('reports a visible error when submitting an empty goal draft', async () => {
     const services = createWorkbenchServices({
       runtimeWorkApi: createRuntimeWorkApiMock({
-        listRuntimeWork: vi.fn().mockResolvedValue(
-          createRuntimeWork({
-            projects: [
-              {
-                project: { id: 7, name: 'Wegent' },
-                deviceWorkspaces: [
-                  {
-                    deviceId: 'device-1',
-                    deviceName: 'Project Device',
-                    deviceStatus: 'online',
-                    workspacePath: '/workspace/project-alpha',
-                    mapped: true,
-                    available: true,
-                    tasks: [],
-                  },
-                ],
-              },
-            ],
-            totalTasks: 0,
-          })
-        ),
+        listRuntimeWork: vi.fn().mockResolvedValue(emptyMappedProjectWork()),
       }) as WorkbenchServices['runtimeWorkApi'],
     })
 
@@ -8678,27 +8052,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       runtime: string
     }>()
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
-          ],
-          totalTasks: 0,
-        })
-      ),
+      listRuntimeWork: vi.fn().mockResolvedValue(emptyMappedProjectWork()),
       createRuntimeTask: vi.fn().mockReturnValue(createResponse.promise),
       getRuntimeTranscript: vi.fn().mockResolvedValue({
         taskId: 'runtime-created',
@@ -8707,9 +8061,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         messages: [],
       }),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -8736,27 +8088,7 @@ describe('WorkbenchProvider runtime tasks', () => {
 
   test('keeps default model options when creating a runtime task', async () => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
-          ],
-          totalTasks: 0,
-        })
-      ),
+      listRuntimeWork: vi.fn().mockResolvedValue(emptyMappedProjectWork()),
       createRuntimeTask: vi.fn(async request => ({
         accepted: true,
         deviceId: request.deviceId,
@@ -8771,9 +8103,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         messages: [],
       })),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -9693,25 +9023,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       >()
     const getRuntimeGoal = deferred<RuntimeGoalGetResponse>()
     const initialRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [],
-            },
-          ],
-          totalTasks: 0,
-        },
-      ],
+      projects: [singleWorkspaceProject({ totalTasks: 0 })],
       chats: [],
       totalTasks: 0,
     })
@@ -9726,9 +9038,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         messages: [],
       }),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderStrictWorkbench(<RuntimePaneSendProbe />, services)
 
@@ -9828,25 +9138,7 @@ describe('WorkbenchProvider runtime tasks', () => {
 
   test('returns to the committed project pane after creating a runtime task', async () => {
     const initialRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [],
-            },
-          ],
-          totalTasks: 0,
-        },
-      ],
+      projects: [singleWorkspaceProject({ totalTasks: 0 })],
       chats: [],
       totalTasks: 0,
     })
@@ -9866,9 +9158,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         messages: [],
       }),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<RuntimePaneSendProbe />, services)
 
@@ -9905,25 +9195,7 @@ describe('WorkbenchProvider runtime tasks', () => {
 
   test('sends through the selected project immediately after the project pane commits', async () => {
     const initialRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [],
-            },
-          ],
-          totalTasks: 0,
-        },
-      ],
+      projects: [singleWorkspaceProject({ totalTasks: 0 })],
       chats: [],
       totalTasks: 0,
     })
@@ -9961,24 +9233,14 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'remote-device',
-                  deviceName: 'Remote Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  workspaceSource: 'remote',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
+            singleWorkspaceProject({
               totalTasks: 0,
-            },
+              workspace: {
+                deviceId: 'remote-device',
+                deviceName: 'Remote Device',
+                workspaceSource: 'remote',
+              },
+            }),
           ],
           chats: [],
           totalTasks: 0,
@@ -10034,25 +9296,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         Awaited<ReturnType<NonNullable<WorkbenchServices['runtimeWorkApi']>['createRuntimeTask']>>
       >()
     const initialRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [],
-            },
-          ],
-          totalTasks: 0,
-        },
-      ],
+      projects: [singleWorkspaceProject({ totalTasks: 0 })],
       chats: [],
       totalTasks: 0,
     })
@@ -10066,12 +9310,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         messages: [],
       }),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbench(<RuntimePaneSendProbe />, services)
 
@@ -10147,32 +9386,10 @@ describe('WorkbenchProvider runtime tasks', () => {
           Awaited<ReturnType<NonNullable<WorkbenchServices['runtimeWorkApi']>['createRuntimeTask']>>
         >()
       const runtimeWorkApi = createRuntimeWorkApiMock({
-        listRuntimeWork: vi.fn().mockResolvedValue(
-          createRuntimeWork({
-            projects: [
-              {
-                project: { id: 7, name: 'Wegent' },
-                deviceWorkspaces: [
-                  {
-                    deviceId: 'device-1',
-                    deviceName: 'Project Device',
-                    deviceStatus: 'online',
-                    workspacePath: '/workspace/project-alpha',
-                    mapped: true,
-                    available: true,
-                    tasks: [],
-                  },
-                ],
-              },
-            ],
-            totalTasks: 0,
-          })
-        ),
+        listRuntimeWork: vi.fn().mockResolvedValue(emptyMappedProjectWork()),
         createRuntimeTask: vi.fn().mockReturnValue(createRuntimeTask.promise),
       })
-      const services = createWorkbenchServices({
-        runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      })
+      const services = runtimeServices(runtimeWorkApi)
 
       const lifecycleStore = new RuntimeTaskLifecycleStore('pending-create')
       const view = (sync: boolean) => (
@@ -10264,9 +9481,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         ],
       })),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -10301,9 +9516,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       createRuntimeTask: vi.fn().mockReturnValue(createResponse.promise),
       getRuntimeTranscript: vi.fn().mockReturnValue(transcript.promise),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -10348,9 +9561,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         error: 'create rejected',
       }),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -10512,7 +9723,10 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test('forwards the assigned Team without overriding it with the global model', async () => {
-    const prepareRuntimeTask = vi.fn(async () => undefined)
+    const prepareRuntimeTask = vi.fn(async () => ({
+      executionDeviceId: 'app-record-42',
+      rollback: async () => {},
+    }))
     const runtimeWorkApi = createRuntimeWorkApiMock({
       createRuntimeTask: vi.fn(async request => ({
         accepted: true,
@@ -10550,6 +9764,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledWith(
       expect.objectContaining({
         wegentTeamId: 1880,
+        executionDeviceId: 'app-record-42',
         modelId: undefined,
         modelSelection: null,
         message: 'Run assigned Team',
@@ -10571,9 +9786,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         runtime: 'codex',
       })),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(
       <ProjectSendProbe onPreparedEnvironmentOptimisticOpen={onOptimisticOpen} />,
@@ -10699,9 +9912,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           })
         ),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
     await userEvent.click(await screen.findByText('open multi-root workspace'))
@@ -10795,9 +10006,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         runtime: 'codex',
       }),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
     await userEvent.click(await screen.findByText('create named local project'))
@@ -10891,6 +10100,30 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
   })
 
+  test('sends an explicitly targeted standalone draft to the cloud after refresh', async () => {
+    const devices = [
+      createDevice({ device_id: 'device-local', device_type: 'local' }),
+      createDevice({ id: 21, device_id: 'device-cloud', device_type: 'cloud' }),
+    ]
+    const runtimeWorkApi = createRuntimeWorkApiMock()
+    const services = createWorkbenchServices({
+      deviceApi: {
+        listDevices: vi.fn().mockResolvedValue(devices),
+      } as WorkbenchServices['deviceApi'],
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+    })
+    renderWorkbench(<ProjectSendProbe />, services)
+    await userEvent.click(await screen.findByText('start cloud standalone chat'))
+    await userEvent.click(screen.getByText('refresh work lists'))
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('send'))
+    await waitFor(() =>
+      expect(runtimeWorkApi.createRuntimeTask.mock.calls[0]?.[0]).toMatchObject({
+        deviceId: 'device-cloud',
+      })
+    )
+  })
+
   test('keeps the opened cloud standalone workspace device after a work list refresh', async () => {
     const cloudDevice = createDevice({
       id: 21,
@@ -10980,23 +10213,17 @@ describe('WorkbenchProvider runtime tasks', () => {
     }
     const cloudRuntimeWork: RuntimeWorkListResponse = {
       projects: [
-        {
+        singleWorkspaceProject({
           project: { id: 50, key: 'cloud-project', name: 'Cloud Repo', source: 'legacy_root' },
-          deviceWorkspaces: [
-            {
-              id: 51,
-              projectId: 50,
-              deviceId: 'device-cloud',
-              deviceName: 'Cloud Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/cloud',
-              mapped: true,
-              available: true,
-              tasks: [],
-            },
-          ],
           totalTasks: 0,
-        },
+          workspace: {
+            id: 51,
+            projectId: 50,
+            deviceId: 'device-cloud',
+            deviceName: 'Cloud Device',
+            workspacePath: '/workspace/cloud',
+          },
+        }),
       ],
       chats: [],
       totalTasks: 0,
@@ -11048,9 +10275,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork: vi.fn().mockResolvedValue(createRuntimeWork()),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -11159,21 +10384,24 @@ describe('WorkbenchProvider runtime tasks', () => {
       ],
       totalTasks: 0,
     })
+    const stale = deferred<RuntimeWorkListResponse>()
+    const published = vi.fn()
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork: vi
         .fn()
         .mockResolvedValueOnce(multiRootRuntimeWork)
+        .mockReturnValueOnce(stale.promise)
         .mockResolvedValue(createRuntimeWork({ projects: [], totalTasks: 0 })),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
-    renderWorkbench(<RuntimeProjectMutationProbe />, services)
+    renderWorkbench(<RuntimeProjectMutationProbe onRuntimeWorkRefreshed={published} />, services)
 
     await waitFor(() =>
       expect(screen.getByTestId('mutation-project-order')).toHaveTextContent('Product')
     )
+    await userEvent.click(screen.getByText('refresh runtime projects'))
+    await waitFor(() => expect(runtimeWorkApi.listRuntimeWork).toHaveBeenCalledTimes(2))
     await userEvent.click(screen.getByText('remove runtime project'))
 
     await waitFor(() => expect(runtimeWorkApi.removeRuntimeWorkspace).toHaveBeenCalledTimes(1))
@@ -11185,6 +10413,11 @@ describe('WorkbenchProvider runtime tasks', () => {
     await waitFor(() =>
       expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(/^$/)
     )
+    // The removal invalidates this read. Only its replacement may report publication.
+    expect(published).not.toHaveBeenCalled()
+    await act(async () => stale.resolve(multiRootRuntimeWork))
+    await waitFor(() => expect(published).toHaveBeenCalledTimes(1))
+    expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(/^$/)
   })
 
   test('does not restore a removed workspace under different project and device identities', async () => {
@@ -11237,23 +10470,16 @@ describe('WorkbenchProvider runtime tasks', () => {
       cloudRuntimeWork.resolve(
         createRuntimeWork({
           projects: [
-            {
+            singleWorkspaceProject({
               project: { id: 8, key: 'cloud-project', name: 'Restored Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 23,
-                  projectId: 8,
-                  deviceId: 'cloud-device',
-                  deviceName: 'Cloud Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
               totalTasks: 0,
-            },
+              workspace: {
+                id: 23,
+                projectId: 8,
+                deviceId: 'cloud-device',
+                deviceName: 'Cloud Device',
+              },
+            }),
           ],
           totalTasks: 0,
         })
@@ -11268,32 +10494,17 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('renames and removes unavailable runtime projects through runtime-work metadata APIs', async () => {
     const unavailableRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'offline',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: false,
-              tasks: [],
-            },
-          ],
+        singleWorkspaceProject({
           totalTasks: 0,
-        },
+          workspace: { deviceStatus: 'offline', available: false },
+        }),
       ],
       totalTasks: 0,
     })
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork: vi.fn().mockResolvedValue(unavailableRuntimeWork),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<RuntimeProjectMutationProbe />, services)
 
@@ -11446,9 +10657,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       const runtimeWorkApi = createRuntimeWorkApiMock({
         listRuntimeWork: vi.fn().mockResolvedValue(runtimeWork),
       })
-      const services = createWorkbenchServices({
-        runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      })
+      const services = runtimeServices(runtimeWorkApi)
       let current!: ReturnType<typeof useWorkbench>
       const taskId =
         selectedProjectId === 7
@@ -12074,7 +11283,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     const initialRemoteProjectSync = deferred<{ accepted: boolean; deviceId: string }>()
     const remoteRuntimeWork = createRuntimeWork({
       projects: [
-        {
+        singleWorkspaceProject({
           project: {
             id: 7,
             key: '/srv/project-alpha',
@@ -12084,23 +11293,15 @@ describe('WorkbenchProvider runtime tasks', () => {
             source: 'remote_project',
             stateDeviceId: 'local-device',
           },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'remote-device',
-              remoteHostId: 'remote-device',
-              deviceName: 'Remote Device',
-              deviceStatus: 'online',
-              workspacePath: '/srv/project-alpha',
-              workspaceSource: 'remote',
-              mapped: true,
-              available: true,
-              tasks: [],
-            },
-          ],
           totalTasks: 0,
-        },
+          workspace: {
+            deviceId: 'remote-device',
+            remoteHostId: 'remote-device',
+            deviceName: 'Remote Device',
+            workspacePath: '/srv/project-alpha',
+            workspaceSource: 'remote',
+          },
+        }),
       ],
       totalTasks: 0,
     })
@@ -13317,9 +12518,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         })
       ),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
     const archivedAddress = {
       deviceId: 'device-1',
       taskId: 'runtime-worktree',
@@ -13365,9 +12564,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(createRuntimeWork()),
       archiveConversation: vi.fn().mockReturnValue(archiveRequest.promise),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ArchiveRuntimeTaskProbe />, services)
 
@@ -13404,9 +12601,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(createRuntimeWork()),
       archiveConversation: vi.fn().mockReturnValue(archiveRequest.promise),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ArchiveRuntimeTaskProbe />, services)
 
@@ -13477,9 +12672,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         })
       ),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ArchiveRuntimeTaskProbe />, services)
 
@@ -13558,9 +12751,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         })
       ),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ArchiveProjectConversationsProbe />, services)
 
@@ -13745,12 +12936,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       })),
       getRuntimeTranscript: vi.fn().mockReturnValue(transcript.promise),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -13875,9 +13061,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       ],
     } satisfies RuntimeTranscriptResponse)
     const runtimeWorkApi = createRuntimeWorkApiMock({ getRuntimeTranscript })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<RuntimeOpenProbe />, services)
 
@@ -14018,9 +13202,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       } satisfies RuntimeTranscriptResponse)
     })
     const runtimeWorkApi = createRuntimeWorkApiMock({ getRuntimeTranscript })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<RuntimeOpenProbe />, services)
 
@@ -14205,9 +13387,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       } satisfies RuntimeTranscriptResponse)
     })
     const runtimeWorkApi = createRuntimeWorkApiMock({ getRuntimeTranscript })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<RuntimeOpenProbe />, services)
 
@@ -14260,12 +13440,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'message a' }],
       } satisfies RuntimeTranscriptResponse),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     render(
       <WorkbenchProvider user={{ id: 1, user_name: 'alice', email: 'a@b.c' }} services={services}>
@@ -14290,11 +13465,7 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test('presents a finished conversation when an inactive pane becomes visible again', async () => {
-    const address = {
-      deviceId: 'device-1',
-      workspacePath: '/workspace/project-alpha',
-      taskId: 'runtime-a',
-    }
+    const address = runtimeTaskAddress()
     const runtimeWorkApi = createRuntimeWorkApiMock({
       getRuntimeTranscript: vi.fn().mockResolvedValue({
         taskId: address.taskId,
@@ -14335,11 +13506,7 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test('defers hidden stream text while publishing interaction requests and completed turns', async () => {
-    const address = {
-      deviceId: 'device-1',
-      workspacePath: '/workspace/project-alpha',
-      taskId: 'runtime-a',
-    }
+    const address = runtimeTaskAddress()
     let notifyWindowActivity: (activity: unknown) => void = () => undefined
     const previousLifecycle = window.weworkElectronLifecycle
     window.weworkElectronLifecycle = {
@@ -14517,17 +13684,12 @@ describe('WorkbenchProvider runtime tasks', () => {
     const task = work.projects[0].deviceWorkspaces[0].tasks[0]
     task.runtime = 'codex'
     task.modelSelection = modelSelection
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({ accepted: true, taskId: 'runtime-a' })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork: vi.fn().mockResolvedValue(work),
       sendRuntimeMessage,
     })
-    renderWorkbench(
-      <ExternalRuntimeSendProbe />,
-      createWorkbenchServices({
-        runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      })
-    )
+    renderWorkbench(<ExternalRuntimeSendProbe />, runtimeServices(runtimeWorkApi))
 
     await userEvent.click(await screen.findByText('repair pull request'))
 
@@ -14549,21 +13711,14 @@ describe('WorkbenchProvider runtime tasks', () => {
 
   test('removes an external optimistic user message when sending fails', async () => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'claude_code',
-        messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'first message' }],
-      }),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(initialTranscript()),
       sendRuntimeMessage: vi.fn().mockResolvedValue({
         accepted: false,
         taskId: 'runtime-a',
         error: 'send failed',
       }),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(
       <>
@@ -14590,10 +13745,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (hasRuntimeStreamHandler(handlers)) streamHandlers = handlers
       return vi.fn()
     })
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const guideRuntimeTask = vi.fn().mockResolvedValue({
       accepted: true,
       success: true,
@@ -14601,78 +13753,23 @@ describe('WorkbenchProvider runtime tasks', () => {
       guidanceId: 'browser-annotation-guidance',
     })
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'codex',
-        messages: [
-          { id: 'runtime-a:user:1', role: 'user', content: 'first message' },
-          {
-            id: 'runtime-a:assistant:1',
-            role: 'assistant',
-            content: 'working',
-            status: 'streaming',
-          },
-        ],
-      }),
+      listRuntimeWork: vi
+        .fn()
+        .mockResolvedValue(singleTaskWork({ runtime: 'codex', running: true })),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(streamingTranscript()),
       sendRuntimeMessage,
       guideRuntimeTask,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: { subscribe } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
       expect(screen.getByTestId('runtime-open-messages')).toHaveTextContent('first message')
     )
     await act(async () => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Chat',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(chatStartEvent())
     })
 
     await userEvent.click(screen.getByTestId('follow-up-add-browser-annotation'))
@@ -14706,25 +13803,12 @@ describe('WorkbenchProvider runtime tasks', () => {
       error: 'runtime send failed',
     })
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'claude_code',
-        messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'first message' }],
-      }),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(initialTranscript()),
       sendRuntimeMessage,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
@@ -14747,25 +13831,12 @@ describe('WorkbenchProvider runtime tasks', () => {
     const sendResponse = deferred<{ accepted: boolean; taskId: string }>()
     const sendRuntimeMessage = vi.fn().mockReturnValue(sendResponse.promise)
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'claude_code',
-        messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'first message' }],
-      }),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(initialTranscript()),
       sendRuntimeMessage,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
@@ -14780,7 +13851,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('current-runtime-task-running')).toHaveTextContent('running')
 
     await act(async () => {
-      sendResponse.resolve({ accepted: true, taskId: 'runtime-a' })
+      sendResponse.resolve(acceptedRuntimeTask())
       await sendResponse.promise
     })
   })
@@ -14796,9 +13867,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         })
       ),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<FollowUpProbe />, services)
 
@@ -14880,9 +13949,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'message runtime-a' }],
       }),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<ProjectSendProbe />, services)
 
@@ -14906,6 +13973,36 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('composer-input')).toHaveTextContent('修复 CI')
   })
 
+  test.each([
+    ['adding a local project', 'create named local project', 'Product'],
+    ['opening a workspace', 'open standalone workspace', 'direct-codex'],
+  ])('keeps blank chat draft written while %s', async (_name, action, projectName) => {
+    const registration = deferred<void>()
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      upsertLocalRuntimeProject: vi.fn(async (data: RuntimeLocalProjectUpsertRequest) => {
+        await registration.promise
+        return { ...data, accepted: true, runtime: 'codex' }
+      }),
+      openRuntimeWorkspace: vi.fn(async data => {
+        await registration.promise
+        return { ...data, accepted: true }
+      }),
+    })
+    const services = runtimeServices(runtimeWorkApi)
+    renderWorkbench(<ProjectSendProbe />, services)
+
+    await userEvent.click(await screen.findByText(action))
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('add image attachment'))
+    await act(async () => registration.resolve())
+
+    await waitFor(() =>
+      expect(screen.getByTestId('current-project-name')).toHaveTextContent(projectName)
+    )
+    expect(screen.getByTestId('composer-input')).toHaveTextContent('修复 CI')
+    expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
+  })
+
   test('starts standalone chat with a fresh blank draft scope', async () => {
     renderWorkbench(<ProjectSendProbe />)
 
@@ -14920,33 +14017,49 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('composer-input')).toHaveTextContent('')
   })
 
-  test('hydrates queued plugin trial input into a fresh standalone chat', async () => {
-    sessionStorage.setItem(
-      'wework:pending-plugin-trial',
-      JSON.stringify({
-        input: '[$Documents](plugin://documents@OpenAI Bundled) ',
-        pluginName: 'Documents',
-        app: {
-          id: 'plugin:documents',
-          name: 'Documents',
-          pluginKey: 'documents',
-        },
-        templates: [
-          {
-            name: 'Draft a document',
-            path: 'draft-document',
-            description: 'Draft a document from the current context',
+  test('hydrates a queued plugin trial independently in each tab’s first standalone chat', async () => {
+    for (const workspaceTabId of ['trial-first', 'trial-second']) {
+      sessionStorage.setItem(
+        'wework:pending-plugin-trial',
+        JSON.stringify({
+          input: '[$Documents](plugin://documents@OpenAI Bundled) ',
+          pluginName: 'Documents',
+          app: {
+            id: 'plugin:documents',
+            name: 'Documents',
+            pluginKey: 'documents',
           },
-        ],
-      })
-    )
+          templates: [
+            {
+              name: 'Draft a document',
+              path: 'draft-document',
+              description: 'Draft a document from the current context',
+            },
+          ],
+        })
+      )
 
-    renderWorkbench(<ProjectSendProbe />)
+      const view = render(
+        <WorkbenchProvider
+          taskRouteActive
+          workspaceTabId={workspaceTabId}
+          user={{ id: 1, user_name: 'alice', email: 'a@b.c' }}
+          services={createWorkbenchServices()}
+        >
+          <WorkbenchProbeSessionProvider>
+            <ProjectSendProbe />
+          </WorkbenchProbeSessionProvider>
+        </WorkbenchProvider>
+      )
 
-    await waitFor(() => expect(screen.getByTestId('standalone-chat-key')).toHaveTextContent('1'))
-    expect(screen.getByTestId('composer-input')).toHaveTextContent('Documents')
-    expect(screen.getByTestId('trial-plugin-app')).toHaveTextContent('documents')
-    expect(sessionStorage.getItem('wework:pending-plugin-trial')).toBeNull()
+      await waitFor(() => expect(screen.getByTestId('standalone-chat-key')).toHaveTextContent('1'))
+      expect(screen.getByTestId('composer-input')).toHaveTextContent('Documents')
+      expect(screen.getByTestId('trial-plugin-app')).toHaveTextContent('documents')
+      expect(sessionStorage.getItem('wework:pending-plugin-trial')).toBeNull()
+      await userEvent.click(screen.getByTestId('dismiss-trial'))
+      expect(screen.getByTestId('trial-plugin-app')).toHaveTextContent('none')
+      view.unmount()
+    }
   })
 
   test('lets only the active workspace tab consume a queued plugin trial', async () => {
@@ -15162,10 +14275,7 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test('sends a follow-up message after setting a goal in an existing runtime task', async () => {
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const setRuntimeGoal = vi.fn().mockImplementation(request =>
       Promise.resolve({
         accepted: true,
@@ -15176,26 +14286,13 @@ describe('WorkbenchProvider runtime tasks', () => {
       })
     )
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'claude_code',
-        messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'first message' }],
-      }),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(initialTranscript()),
       sendRuntimeMessage,
       setRuntimeGoal,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
@@ -15208,11 +14305,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(setRuntimeGoal).not.toHaveBeenCalled()
     await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(1))
     expect(sendRuntimeMessage).toHaveBeenCalledWith({
-      address: {
-        deviceId: 'device-1',
-        workspacePath: '/workspace/project-alpha',
-        taskId: 'runtime-a',
-      },
+      address: runtimeTaskAddress(),
       clientUserMessageId: expect.any(String),
       initialGoal: {
         objective: '继续修',
@@ -15242,41 +14335,9 @@ describe('WorkbenchProvider runtime tasks', () => {
         runtime: { family: 'openai', provider: 'openai' },
       },
     ]
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
+      listRuntimeWork: vi.fn().mockResolvedValue(singleTaskWork({ runtime: 'codex' })),
       getRuntimeTranscript: vi.fn().mockResolvedValue({
         taskId: 'runtime-a',
         workspacePath: '/workspace/project-alpha',
@@ -15292,13 +14353,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
     } as Partial<WorkbenchServices>)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
@@ -15327,41 +14382,9 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test('sends default model options with runtime follow-up messages', async () => {
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
+      listRuntimeWork: vi.fn().mockResolvedValue(singleTaskWork({ runtime: 'codex' })),
       getRuntimeTranscript: vi.fn().mockResolvedValue({
         taskId: 'runtime-a',
         workspacePath: '/workspace/project-alpha',
@@ -15377,13 +14400,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
     } as Partial<WorkbenchServices>)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
@@ -15403,41 +14420,9 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test('sends runtime model fields with implementation plan confirmations', async () => {
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
+      listRuntimeWork: vi.fn().mockResolvedValue(singleTaskWork({ runtime: 'codex' })),
       getRuntimeTranscript: vi.fn().mockResolvedValue({
         taskId: 'runtime-a',
         workspacePath: '/workspace/project-alpha',
@@ -15453,13 +14438,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
     } as Partial<WorkbenchServices>)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
@@ -15490,64 +14469,17 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (hasRuntimeStreamHandler(handlers)) streamHandlers = handlers
       return vi.fn()
     })
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'claude_code',
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'claude_code',
-        messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'first message' }],
-      }),
+      listRuntimeWork: vi
+        .fn()
+        .mockResolvedValue(singleTaskWork({ runtime: 'claude_code', running: true })),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(initialTranscript()),
       sendRuntimeMessage,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
@@ -15555,12 +14487,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
     await waitFor(() => expect(streamHandlers.onChatStart).toBeDefined())
     await act(async () => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Chat',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(chatStartEvent())
     })
     await userEvent.click(screen.getByText('set follow-up'))
     await userEvent.click(screen.getByText('send follow-up'))
@@ -15578,56 +14505,32 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (hasRuntimeStreamHandler(handlers)) streamHandlers = handlers
       return vi.fn()
     })
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runningRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'claude_code',
-                  running: true,
-                },
-              ],
-            },
-          ],
+        singleWorkspaceProject({
           totalTasks: 1,
-        },
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'claude_code',
+                running: true,
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork: vi.fn().mockResolvedValue(runningRuntimeWork),
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'claude_code',
-        messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'first message' }],
-      }),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(initialTranscript()),
       sendRuntimeMessage,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbenchWithLifecycleCoordinator(
       <>
@@ -15643,12 +14546,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
     await waitFor(() => expect(streamHandlers.onChatStart).toBeDefined())
     await act(async () => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Chat',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(chatStartEvent())
     })
     await userEvent.click(screen.getByText('set follow-up'))
     await userEvent.click(screen.getByText('send follow-up'))
@@ -15664,10 +14562,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (hasRuntimeStreamHandler(handlers)) streamHandlers = handlers
       return vi.fn()
     })
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
       getRuntimeTranscript: vi.fn().mockImplementation((address: RuntimeTaskAddress) =>
         Promise.resolve({
@@ -15685,24 +14580,14 @@ describe('WorkbenchProvider runtime tasks', () => {
       ),
       sendRuntimeMessage,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbenchWithLifecycleCoordinator(<FollowUpProbe />, services)
 
     await userEvent.click(await screen.findByText('open follow-up runtime a'))
     await waitFor(() => expect(streamHandlers.onChatStart).toBeDefined())
     act(() => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Chat',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(chatStartEvent())
     })
     await userEvent.click(screen.getByText('set follow-up'))
     await userEvent.click(screen.getByText('send follow-up'))
@@ -15740,12 +14625,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     })
     const listRuntimeWork = vi.fn().mockResolvedValue(createRuntimeWork())
     const runtimeWorkApi = createRuntimeWorkApiMock({ listRuntimeWork })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbench(
       <>
@@ -15912,12 +14792,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       goal: createRuntimeGoal({ objective: '实现目标', status: 'active' }),
     })
     const runtimeWorkApi = createRuntimeWorkApiMock({ getRuntimeGoal })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbench(<RuntimeOpenProbe />, services)
 
@@ -15957,45 +14832,12 @@ describe('WorkbenchProvider runtime tasks', () => {
         goal: null,
       })
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'claude_code',
-                      running: false,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
+      listRuntimeWork: vi
+        .fn()
+        .mockResolvedValue(singleTaskWork({ runtime: 'claude_code', running: false })),
       getRuntimeGoal,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbench(<RuntimeOpenProbe runtime="claude_code" />, services)
 
@@ -16039,12 +14881,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       }),
     })
     const runtimeWorkApi = createRuntimeWorkApiMock({ getRuntimeGoal })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbench(
       <>
@@ -16085,31 +14922,20 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: false,
-                      status: 'idle',
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    running: false,
+                    status: 'idle',
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -16119,9 +14945,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         goal: createRuntimeGoal({ status: 'active' }),
       }),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<RuntimeOpenProbe />, services)
 
@@ -16157,9 +14981,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       }),
       getRuntimeGoal: vi.fn().mockReturnValue(runtimeGoal.promise),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<RuntimeOpenProbe />, services)
 
@@ -16200,9 +15022,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       )
     )
     const runtimeWorkApi = createRuntimeWorkApiMock({ getRuntimeGoal })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<RuntimePaneAddressHydrationProbe />, services)
 
@@ -16235,31 +15055,20 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: false,
-                      status: 'active',
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    running: false,
+                    status: 'active',
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -16285,9 +15094,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         goal: createRuntimeGoal({ status: 'active' }),
       }),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<RuntimeOpenProbe />, services)
 
@@ -16305,35 +15112,7 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test('loads transcript history once while the live stream owns a running task', async () => {
-    const runningWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'codex',
-                  running: true,
-                },
-              ],
-            },
-          ],
-        },
-      ],
-      totalTasks: 1,
-    })
+    const runningWork = singleTaskWork({ runtime: 'codex', running: true })
     const getRuntimeTranscript = vi
       .fn()
       .mockResolvedValueOnce({
@@ -16393,31 +15172,20 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('restores partial output only after the local runtime transport is replaced', async () => {
     const runningWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'codex',
-                  running: true,
-                },
-              ],
-            },
-          ],
+        singleWorkspaceProject({
           totalTasks: 1,
-        },
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'codex',
+                running: true,
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
@@ -16511,47 +15279,17 @@ describe('WorkbenchProvider runtime tasks', () => {
       goal: createRuntimeGoal({ objective: '更新后的目标', status: 'active' }),
     })
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: false,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
+      listRuntimeWork: vi
+        .fn()
+        .mockResolvedValue(singleTaskWork({ runtime: 'codex', running: false })),
       getRuntimeGoal: vi.fn().mockResolvedValue({
         accepted: true,
         goal: createRuntimeGoal({ status: 'paused' }),
       }),
       setRuntimeGoal,
-      sendRuntimeMessage: vi.fn().mockResolvedValue({ accepted: true, taskId: 'runtime-a' }),
+      sendRuntimeMessage: vi.fn().mockResolvedValue(acceptedRuntimeTask()),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<RuntimeOpenProbe />, services)
 
@@ -16584,42 +15322,11 @@ describe('WorkbenchProvider runtime tasks', () => {
       accepted: true,
       goal: createRuntimeGoal({ objective: '继续 Claude 目标', status: 'active' }),
     })
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'claude_code',
-                      running: false,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
+      listRuntimeWork: vi
+        .fn()
+        .mockResolvedValue(singleTaskWork({ runtime: 'claude_code', running: false })),
       getRuntimeGoal: vi.fn().mockResolvedValue({
         accepted: true,
         goal: createRuntimeGoal({ objective: '继续 Claude 目标', status: 'paused' }),
@@ -16627,9 +15334,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       setRuntimeGoal,
       sendRuntimeMessage,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
     renderWorkbench(<RuntimeOpenProbe />, services)
 
@@ -16678,12 +15383,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         messages: [],
       }),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbench(<RuntimeOpenProbe />, services)
 
@@ -16768,12 +15468,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         })
       ),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbenchWithLifecycleCoordinator(<RuntimeTopLevelStreamLifecycleProbe />, services)
 
@@ -16784,31 +15479,37 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
     await waitFor(() => expect(streamHandlers.onChatStart).toBeDefined())
 
+    const summary = {
+      taskId: 'runtime-a',
+      subtaskId: '101',
+      shellType: 'Codex',
+      deviceId: 'device-1',
+      clientUserMessageId: 'summary',
+      runtimeGeneratedUserMessage: {
+        id: 'summary',
+        message: 'Apply the plan',
+        createdAt: 1000,
+        source: { source: 'wework_control' },
+      },
+    }
     act(() => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Codex',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(summary)
     })
     expect(screen.getByTestId('top-level-runtime-stream-lifecycle')).toHaveTextContent(
       'running:streaming'
     )
 
     act(() => {
-      streamHandlers.onChatDone?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        deviceId: 'device-1',
-        result: { value: 'done' },
-      })
+      streamHandlers.onChatDone?.(chatDoneEvent())
     })
     await waitFor(() =>
       expect(screen.getByTestId('top-level-runtime-stream-lifecycle')).toHaveTextContent(
         'idle:idle'
       )
     )
+
+    act(() => streamHandlers.onChatStart?.(summary))
+    expect(screen.getByTestId('top-level-runtime-stream-lifecycle')).toHaveTextContent('idle:idle')
 
     act(() => {
       streamHandlers.onChatStart?.({
@@ -16817,12 +15518,8 @@ describe('WorkbenchProvider runtime tasks', () => {
         shellType: 'Codex',
         deviceId: 'device-1',
       })
-      streamHandlers.onChatDone?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        deviceId: 'device-1',
-        result: { value: 'done' },
-      })
+      streamHandlers.onChatStart?.(summary)
+      streamHandlers.onChatDone?.(chatDoneEvent())
     })
     expect(screen.getByTestId('top-level-runtime-stream-lifecycle')).toHaveTextContent(
       'running:streaming'
@@ -16969,12 +15666,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     })
 
     act(() => {
-      streamHandlers.onChatDone?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        deviceId: 'device-1',
-        result: { value: 'done' },
-      })
+      streamHandlers.onChatDone?.(chatDoneEvent())
     })
     await waitFor(() => expect(listRuntimeWork).toHaveBeenCalledTimes(2))
     expect(screen.getByTestId('runtime-local-task-titles')).toHaveTextContent(
@@ -17052,68 +15744,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (hasRuntimeStreamHandler(handlers)) streamHandlers = handlers
       return vi.fn()
     })
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
-    const runningRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'claude_code',
-                  running: true,
-                },
-              ],
-            },
-          ],
-        },
-      ],
-      totalTasks: 1,
-    })
-    const idleRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'claude_code',
-                  running: false,
-                },
-              ],
-            },
-          ],
-        },
-      ],
-      totalTasks: 1,
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
+    const runningRuntimeWork = singleTaskWork({ runtime: 'claude_code', running: true })
+    const idleRuntimeWork = singleTaskWork({ runtime: 'claude_code', running: false })
     let executorSettling = false
     let settleSnapshotReads = 0
     const firstSettlementRead = deferred<RuntimeWorkListResponse>()
@@ -17127,12 +15760,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     })
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork,
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'claude_code',
-        messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'first message' }],
-      }),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(initialTranscript()),
       sendRuntimeMessage,
     })
     const services = createWorkbenchServices({
@@ -17159,12 +15787,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
     await waitFor(() => expect(streamHandlers.onChatStart).toBeDefined())
     await act(async () => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Chat',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(chatStartEvent())
     })
     await userEvent.click(screen.getByText('set follow-up'))
     await userEvent.click(screen.getByText('send follow-up'))
@@ -17175,12 +15798,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     const cloudListCallsBeforeSettlement = listCloudRuntimeWork.mock.calls.length
     executorSettling = true
     await act(async () => {
-      streamHandlers.onChatDone?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        deviceId: 'device-1',
-        result: { value: 'done' },
-      })
+      streamHandlers.onChatDone?.(chatDoneEvent())
     })
 
     await waitFor(() =>
@@ -17197,11 +15815,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(1))
     expect(settleSnapshotReads).toBeGreaterThanOrEqual(2)
     expect(sendRuntimeMessage).toHaveBeenCalledWith({
-      address: {
-        deviceId: 'device-1',
-        workspacePath: '/workspace/project-alpha',
-        taskId: 'runtime-a',
-      },
+      address: runtimeTaskAddress(),
       clientUserMessageId: expect.any(String),
       message: '继续修',
       modelOptions: { collaborationMode: 'default' },
@@ -17224,10 +15838,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       streamHandlers.push(handlers)
       return vi.fn()
     })
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const emptyRuntimeWork = createRuntimeWork({
       projects: [],
       chats: [],
@@ -17296,12 +15907,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     await waitFor(() => expect(streamHandlers.some(handlers => handlers.onChatStart)).toBe(true))
     act(() => {
       for (const handlers of streamHandlers) {
-        handlers.onChatStart?.({
-          taskId: 'runtime-a',
-          subtaskId: '101',
-          shellType: 'Chat',
-          deviceId: 'device-1',
-        })
+        handlers.onChatStart?.(chatStartEvent())
       }
     })
     await userEvent.click(screen.getByText('set follow-up'))
@@ -17313,12 +15919,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     executorSettling = true
     act(() => {
       for (const handlers of streamHandlers) {
-        handlers.onChatDone?.({
-          taskId: 'runtime-a',
-          subtaskId: '101',
-          deviceId: 'device-1',
-          result: { value: 'done' },
-        })
+        handlers.onChatDone?.(chatDoneEvent())
       }
     })
 
@@ -17347,64 +15948,8 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (hasRuntimeStreamHandler(handlers)) streamHandlers = handlers
       return vi.fn()
     })
-    const runningRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'claude_code',
-                  running: true,
-                },
-              ],
-            },
-          ],
-        },
-      ],
-      totalTasks: 1,
-    })
-    const idleRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'claude_code',
-                  running: false,
-                },
-              ],
-            },
-          ],
-        },
-      ],
-      totalTasks: 1,
-    })
+    const runningRuntimeWork = singleTaskWork({ runtime: 'claude_code', running: true })
+    const idleRuntimeWork = singleTaskWork({ runtime: 'claude_code', running: false })
     const staleIdleRefresh = deferred<RuntimeWorkListResponse>()
     let settlementPolling = false
     let settlementReads = 0
@@ -17432,12 +15977,7 @@ describe('WorkbenchProvider runtime tasks', () => {
 
     settlementPolling = true
     act(() => {
-      streamHandlers.onChatDone?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        deviceId: 'device-1',
-        result: { value: 'done' },
-      })
+      streamHandlers.onChatDone?.(chatDoneEvent())
     })
     await waitFor(() => expect(settlementReads).toBe(1))
 
@@ -17480,38 +16020,24 @@ describe('WorkbenchProvider runtime tasks', () => {
               taskId: 'runtime-a',
               error: 'runtime task is already running',
             }
-          : {
-              accepted: true,
-              taskId: 'runtime-a',
-            }
+          : acceptedRuntimeTask()
       )
     )
     const runningRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'claude_code',
-                  running: providerHasActiveTurn,
-                },
-              ],
-            },
-          ],
-        },
+        singleWorkspaceProject({
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'claude_code',
+                running: providerHasActiveTurn,
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
@@ -17531,28 +16057,12 @@ describe('WorkbenchProvider runtime tasks', () => {
           })),
         })
       ),
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'claude_code',
-        messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'first message' }],
-      }),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(initialTranscript()),
       sendRuntimeMessage,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
@@ -17560,24 +16070,14 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
     await waitFor(() => expect(streamHandlers.onChatStart).toBeDefined())
     await act(async () => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Chat',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(chatStartEvent())
     })
     await userEvent.click(screen.getByText('set follow-up'))
     await userEvent.click(screen.getByText('add image attachment'))
     await userEvent.click(screen.getByText('send follow-up'))
 
     await act(async () => {
-      streamHandlers.onChatDone?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        deviceId: 'device-1',
-        result: { value: 'done' },
-      })
+      streamHandlers.onChatDone?.(chatDoneEvent())
     })
 
     expect(sendRuntimeMessage).not.toHaveBeenCalled()
@@ -17616,32 +16116,21 @@ describe('WorkbenchProvider runtime tasks', () => {
     const runtimeWork = (running: boolean) =>
       createRuntimeWork({
         projects: [
-          {
-            project: { id: 7, name: 'Wegent' },
-            deviceWorkspaces: [
-              {
-                id: 22,
-                projectId: 7,
-                deviceId: 'device-1',
-                deviceName: 'Project Device',
-                deviceStatus: 'online',
-                workspacePath: '/workspace/project-alpha',
-                mapped: true,
-                available: true,
-                tasks: [
-                  {
-                    taskId: 'runtime-a',
-                    workspacePath: '/workspace/project-alpha',
-                    title: 'Runtime A',
-                    runtime: 'codex',
-                    running,
-                    continuable: true,
-                    status: running ? 'running' : 'active',
-                  },
-                ],
-              },
-            ],
-          },
+          singleWorkspaceProject({
+            workspace: {
+              tasks: [
+                {
+                  taskId: 'runtime-a',
+                  workspacePath: '/workspace/project-alpha',
+                  title: 'Runtime A',
+                  runtime: 'codex',
+                  running,
+                  continuable: true,
+                  status: running ? 'running' : 'active',
+                },
+              ],
+            },
+          }),
         ],
         totalTasks: 1,
       })
@@ -17655,10 +16144,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           error: 'runtime task is already running',
         }
       })
-      .mockResolvedValue({
-        accepted: true,
-        taskId: 'runtime-a',
-      })
+      .mockResolvedValue(acceptedRuntimeTask())
     const listRuntimeWork = vi
       .fn()
       .mockImplementation(() => Promise.resolve(runtimeWork(providerHasActiveTurn)))
@@ -17672,20 +16158,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       }),
       sendRuntimeMessage,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
@@ -17708,12 +16183,7 @@ describe('WorkbenchProvider runtime tasks', () => {
 
     providerHasActiveTurn = false
     await act(async () => {
-      streamHandlers.onChatDone?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        deviceId: 'device-1',
-        result: { value: 'done' },
-      })
+      streamHandlers.onChatDone?.(chatDoneEvent())
     })
 
     await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(2))
@@ -17738,37 +16208,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (hasRuntimeStreamHandler(handlers)) streamHandlers = handlers
       return vi.fn()
     })
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  deviceId: 'device-1',
-                  available: true,
-                  workspacePath: '/workspace/project-alpha',
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: false,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
+      listRuntimeWork: vi.fn().mockResolvedValue(idleProjectWork()),
       getRuntimeTranscript: vi.fn().mockResolvedValue({
         taskId: 'runtime-a',
         workspacePath: '/workspace/project-alpha',
@@ -17859,41 +16301,10 @@ describe('WorkbenchProvider runtime tasks', () => {
         status: 'queued',
         queuePosition: 1,
       })
-    const cancelRuntimeTask = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
-    const forceStartRuntimeTask = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const cancelRuntimeTask = vi.fn().mockResolvedValue(acceptedRuntimeTask())
+    const forceStartRuntimeTask = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  deviceId: 'device-1',
-                  available: true,
-                  workspacePath: '/workspace/project-alpha',
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: false,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
+      listRuntimeWork: vi.fn().mockResolvedValue(idleProjectWork()),
       getRuntimeTranscript: vi.fn().mockResolvedValue({
         taskId: 'runtime-a',
         workspacePath: '/workspace/project-alpha',
@@ -17904,12 +16315,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       cancelRuntimeTask,
       forceStartRuntimeTask,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
     appendRuntimeTerminalContext({
       taskId: 'runtime-a',
       sessionId: 'terminal-runtime-a',
@@ -17997,37 +16403,12 @@ describe('WorkbenchProvider runtime tasks', () => {
       taskId: string
       error?: string
     }>()
-    const sendRuntimeMessage = vi.fn().mockReturnValueOnce(busyResponse.promise).mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi
+      .fn()
+      .mockReturnValueOnce(busyResponse.promise)
+      .mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  deviceId: 'device-1',
-                  available: true,
-                  workspacePath: '/workspace/project-alpha',
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: false,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
+      listRuntimeWork: vi.fn().mockResolvedValue(idleProjectWork()),
       getRuntimeTranscript: vi.fn().mockResolvedValue({
         taskId: 'runtime-a',
         workspacePath: '/workspace/project-alpha',
@@ -18036,12 +16417,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       }),
       sendRuntimeMessage,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbenchWithLifecycleCoordinator(
       <>
@@ -18099,37 +16475,12 @@ describe('WorkbenchProvider runtime tasks', () => {
       taskId: string
       error?: string
     }>()
-    const sendRuntimeMessage = vi.fn().mockReturnValueOnce(busyResponse.promise).mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi
+      .fn()
+      .mockReturnValueOnce(busyResponse.promise)
+      .mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  deviceId: 'device-1',
-                  available: true,
-                  workspacePath: '/workspace/project-alpha',
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: false,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
+      listRuntimeWork: vi.fn().mockResolvedValue(idleProjectWork()),
       getRuntimeTranscript: vi.fn().mockResolvedValue({
         taskId: 'runtime-a',
         workspacePath: '/workspace/project-alpha',
@@ -18138,12 +16489,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       }),
       sendRuntimeMessage,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbenchWithLifecycleCoordinator(
       <>
@@ -18219,68 +16565,9 @@ describe('WorkbenchProvider runtime tasks', () => {
     const sendRuntimeMessage = vi
       .fn()
       .mockReturnValueOnce(firstQueuedSend.promise)
-      .mockResolvedValue({
-        accepted: true,
-        taskId: 'runtime-a',
-      })
-    const runningRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'claude_code',
-                  running: true,
-                },
-              ],
-            },
-          ],
-        },
-      ],
-      totalTasks: 1,
-    })
-    const idleRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'claude_code',
-                  running: false,
-                },
-              ],
-            },
-          ],
-        },
-      ],
-      totalTasks: 1,
-    })
+      .mockResolvedValue(acceptedRuntimeTask())
+    const runningRuntimeWork = singleTaskWork({ runtime: 'claude_code', running: true })
+    const idleRuntimeWork = singleTaskWork({ runtime: 'claude_code', running: false })
     let runtimeRunning = true
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork: vi
@@ -18288,20 +16575,10 @@ describe('WorkbenchProvider runtime tasks', () => {
         .mockImplementation(() =>
           Promise.resolve(runtimeRunning ? runningRuntimeWork : idleRuntimeWork)
         ),
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'claude_code',
-        messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'first message' }],
-      }),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(initialTranscript()),
       sendRuntimeMessage,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbench(
       <>
@@ -18317,12 +16594,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
     await waitFor(() => expect(streamHandlers.onChatStart).toBeDefined())
     await act(async () => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Chat',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(chatStartEvent())
     })
     await userEvent.click(screen.getByText('set follow-up'))
     await userEvent.click(screen.getByText('send follow-up'))
@@ -18333,12 +16605,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('queued-messages')).toHaveTextContent('queued:继续修|queued:执行ls')
 
     await act(async () => {
-      streamHandlers.onChatDone?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        deviceId: 'device-1',
-        result: { value: 'done' },
-      })
+      streamHandlers.onChatDone?.(chatDoneEvent())
     })
 
     expect(sendRuntimeMessage).not.toHaveBeenCalled()
@@ -18382,20 +16649,13 @@ describe('WorkbenchProvider runtime tasks', () => {
       })
     })
     expect(sendRuntimeMessage).toHaveBeenCalledTimes(1)
-    firstQueuedSend.resolve({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    firstQueuedSend.resolve(acceptedRuntimeTask())
     await act(async () => {
       await firstQueuedSend.promise
     })
-    expect(
-      getRuntimeConversationQueuedMessages({
-        deviceId: 'device-1',
-        workspacePath: '/workspace/project-alpha',
-        taskId: 'runtime-a',
-      })
-    ).toEqual([expect.objectContaining({ content: '执行ls', status: 'queued' })])
+    expect(getRuntimeConversationQueuedMessages(runtimeTaskAddress())).toEqual([
+      expect.objectContaining({ content: '执行ls', status: 'queued' }),
+    ])
 
     runtimeRunning = false
     await act(async () => {
@@ -18440,11 +16700,7 @@ describe('WorkbenchProvider runtime tasks', () => {
   ] as const)(
     'execution cancellation preserves a background queue ($outcome, initiallyPaused=$initiallyPaused)',
     async ({ outcome, initiallyPaused }) => {
-      const address = {
-        deviceId: 'device-1',
-        workspacePath: '/workspace/project-alpha',
-        taskId: 'runtime-a',
-      } satisfies RuntimeTaskAddress
+      const address = runtimeTaskAddress() satisfies RuntimeTaskAddress
       let runtimeRunning = true
       const cancellation = deferred<{ accepted: boolean; taskId: string; error?: string }>()
       const cancelRuntimeTask = vi.fn().mockReturnValue(cancellation.promise)
@@ -18503,9 +16759,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           <ExecutionQueueCancelProbe address={address} />
           <RuntimeRunningTasksProbe />
         </>,
-        createWorkbenchServices({
-          runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-        })
+        runtimeServices(runtimeWorkApi)
       )
       await userEvent.click(await screen.findByText('open follow-up runtime a'))
       await waitFor(() =>
@@ -18640,16 +16894,10 @@ describe('WorkbenchProvider runtime tasks', () => {
       totalTasks: 1,
     })
     let runtimeRunning = true
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const cancelRuntimeTask = vi.fn().mockImplementation(() => {
       runtimeRunning = false
-      return Promise.resolve({
-        accepted: true,
-        taskId: 'runtime-a',
-      })
+      return Promise.resolve(acceptedRuntimeTask())
     })
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork: vi
@@ -18657,21 +16905,11 @@ describe('WorkbenchProvider runtime tasks', () => {
         .mockImplementation(() =>
           Promise.resolve(runtimeRunning ? runningRuntimeWork : idleRuntimeWork)
         ),
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'claude_code',
-        messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'first message' }],
-      }),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(initialTranscript()),
       sendRuntimeMessage,
       cancelRuntimeTask,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbenchWithLifecycleCoordinator(
       <>
@@ -18793,20 +17031,10 @@ describe('WorkbenchProvider runtime tasks', () => {
           totalTasks: 1,
         })
       ),
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'claude_code',
-        messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'first message' }],
-      }),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(initialTranscript()),
       sendRuntimeMessage,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbenchWithLifecycleCoordinator(
       <>
@@ -18822,22 +17050,12 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
     await waitFor(() => expect(streamHandlers.onChatStart).toBeDefined())
     await act(async () => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Chat',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(chatStartEvent())
     })
     await userEvent.click(screen.getByText('set follow-up'))
     await userEvent.click(screen.getByText('send follow-up'))
     await act(async () => {
-      streamHandlers.onChatDone?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        deviceId: 'device-1',
-        result: { value: 'done' },
-      })
+      streamHandlers.onChatDone?.(chatDoneEvent())
     })
 
     await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(1))
@@ -18863,10 +17081,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('queued-messages')).toHaveTextContent('sending:继续修')
 
     await act(async () => {
-      queuedSend.resolve({
-        accepted: true,
-        taskId: 'runtime-a',
-      })
+      queuedSend.resolve(acceptedRuntimeTask())
       await queuedSend.promise
     })
     await waitFor(() => expect(screen.getByTestId('queued-messages')).toBeEmptyDOMElement())
@@ -18881,76 +17096,24 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (hasRuntimeStreamHandler(handlers)) streamHandlers = handlers
       return vi.fn()
     })
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'claude_code',
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'claude_code',
-        messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'first message' }],
-      }),
+      listRuntimeWork: vi
+        .fn()
+        .mockResolvedValue(singleTaskWork({ runtime: 'claude_code', running: true })),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(initialTranscript()),
       sendRuntimeMessage,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
       expect(screen.getByTestId('runtime-open-messages')).toHaveTextContent('first message')
     )
     await act(async () => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Chat',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(chatStartEvent())
     })
     await userEvent.click(screen.getByText('set follow-up'))
     await userEvent.click(screen.getByText('send follow-up'))
@@ -18966,44 +17129,27 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (hasRuntimeStreamHandler(handlers)) streamHandlers = handlers
       return vi.fn()
     })
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const guidanceResult = deferred<RuntimeGuidanceResponse>()
     const guideRuntimeTask = vi.fn().mockReturnValue(guidanceResult.promise)
-    const cancelRuntimeTask = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const cancelRuntimeTask = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime,
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime,
+                    running: true,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -19027,32 +17173,16 @@ describe('WorkbenchProvider runtime tasks', () => {
       guideRuntimeTask,
       cancelRuntimeTask,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
       expect(screen.getByTestId('runtime-open-messages')).toHaveTextContent('first message')
     )
     await act(async () => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Chat',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(chatStartEvent())
       streamHandlers.onChatChunk?.({
         taskId: 'runtime-a',
         subtaskId: '101',
@@ -19082,11 +17212,7 @@ describe('WorkbenchProvider runtime tasks', () => {
 
     await waitFor(() => expect(guideRuntimeTask).toHaveBeenCalledTimes(1))
     expect(guideRuntimeTask).toHaveBeenCalledWith({
-      address: {
-        deviceId: 'device-1',
-        workspacePath: '/workspace/project-alpha',
-        taskId: 'runtime-a',
-      },
+      address: runtimeTaskAddress(),
       message: '继续修',
       clientGuidanceId: expect.stringMatching(/^queued-runtime-pane-/),
     })
@@ -19195,10 +17321,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (hasRuntimeStreamHandler(handlers)) streamHandlers = handlers
       return vi.fn()
     })
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const guideRuntimeTask = vi.fn().mockResolvedValue({
       accepted: true,
       success: true,
@@ -19210,37 +17333,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       goal: createRuntimeGoal({ objective: '继续修', status: 'active' }),
     })
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
+      listRuntimeWork: vi
+        .fn()
+        .mockResolvedValue(singleTaskWork({ runtime: 'codex', running: true })),
       getRuntimeTranscript: vi.fn().mockResolvedValue({
         taskId: 'runtime-a',
         workspacePath: '/workspace/project-alpha',
@@ -19274,13 +17369,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       } as unknown as WorkbenchServices['chatStream'],
     })
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
@@ -19291,23 +17380,14 @@ describe('WorkbenchProvider runtime tasks', () => {
     await userEvent.click(screen.getByText('add local image attachment'))
     await userEvent.click(screen.getByTestId('capture-idle-follow-up-send'))
     await act(async () => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Chat',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(chatStartEvent())
     })
     await userEvent.click(screen.getByText('send follow-up as guidance'))
     const queuedMessageId = screen.getByTestId('queued-message-ids').textContent
 
     await waitFor(() => expect(guideRuntimeTask).toHaveBeenCalledTimes(1))
     expect(setRuntimeGoal).toHaveBeenCalledWith({
-      address: {
-        deviceId: 'device-1',
-        workspacePath: '/workspace/project-alpha',
-        taskId: 'runtime-a',
-      },
+      address: runtimeTaskAddress(),
       objective: '继续修',
       status: 'active',
     })
@@ -19355,10 +17435,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (hasRuntimeStreamHandler(handlers)) streamHandlers = handlers
       return vi.fn()
     })
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const setRuntimeGoal = vi.fn().mockResolvedValue({
       accepted: true,
       goal: createRuntimeGoal({ objective: '继续修', status: 'active' }),
@@ -19367,31 +17444,20 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: true,
-                      continuable: true,
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    running: true,
+                    continuable: true,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -19415,12 +17481,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       sendRuntimeMessage,
       setRuntimeGoal,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbenchWithLifecycleCoordinator(
       <>
@@ -19435,12 +17496,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       expect(screen.getByTestId('runtime-open-messages')).toHaveTextContent('first message')
     )
     await act(async () => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Chat',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(chatStartEvent())
     })
     await userEvent.click(screen.getByText('set follow-up goal'))
     await userEvent.click(screen.getByText('set follow-up'))
@@ -19467,21 +17523,12 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('runtime-goal-objective')).toHaveTextContent('继续修')
 
     await act(async () => {
-      streamHandlers.onChatDone?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        deviceId: 'device-1',
-        result: { value: 'done' },
-      })
+      streamHandlers.onChatDone?.(chatDoneEvent())
     })
 
     await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(1))
     expect(sendRuntimeMessage).toHaveBeenCalledWith({
-      address: {
-        deviceId: 'device-1',
-        workspacePath: '/workspace/project-alpha',
-        taskId: 'runtime-a',
-      },
+      address: runtimeTaskAddress(),
       clientUserMessageId: expect.any(String),
       initialGoal: expect.objectContaining({
         objective: '继续修',
@@ -19501,83 +17548,28 @@ describe('WorkbenchProvider runtime tasks', () => {
     })
     const guidanceResult = deferred<RuntimeGuidanceResponse>()
     const guideRuntimeTask = vi.fn().mockReturnValue(guidanceResult.promise)
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({ accepted: true, taskId: 'runtime-a' })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const interruptResult = deferred<{ accepted: boolean; taskId: string }>()
     const interruptAndSendRuntimeMessage = vi.fn().mockReturnValue(interruptResult.promise)
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'codex',
-        messages: [
-          { id: 'runtime-a:user:1', role: 'user', content: 'first message' },
-          {
-            id: 'runtime-a:assistant:1',
-            role: 'assistant',
-            content: 'working',
-            status: 'streaming',
-          },
-        ],
-      }),
+      listRuntimeWork: vi
+        .fn()
+        .mockResolvedValue(singleTaskWork({ runtime: 'codex', running: true })),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(streamingTranscript()),
       sendRuntimeMessage,
       guideRuntimeTask,
       interruptAndSendRuntimeMessage,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: { subscribe } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
       expect(screen.getByTestId('runtime-open-messages')).toHaveTextContent('first message')
     )
     await act(async () => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Chat',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(chatStartEvent())
     })
     await userEvent.click(screen.getByText('set follow-up'))
     await userEvent.click(screen.getByText('send follow-up'))
@@ -19620,13 +17612,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         appliedAtMs: Date.now(),
       })
     })
-    expect(
-      getRuntimeConversationMessages({
-        deviceId: 'device-1',
-        workspacePath: '/workspace/project-alpha',
-        taskId: 'runtime-a',
-      })
-    ).not.toContainEqual(
+    expect(getRuntimeConversationMessages(runtimeTaskAddress())).not.toContainEqual(
       expect.objectContaining({
         id: interruptedGuidanceId,
         runtimeGuidance: true,
@@ -19634,7 +17620,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
 
     await act(async () => {
-      interruptResult.resolve({ accepted: true, taskId: 'runtime-a' })
+      interruptResult.resolve(acceptedRuntimeTask())
     })
     await waitFor(() => expect(screen.getByTestId('queued-messages')).toHaveTextContent(''))
 
@@ -19663,37 +17649,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       error: 'interrupt failed',
     })
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'claude_code',
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
+      listRuntimeWork: vi
+        .fn()
+        .mockResolvedValue(singleTaskWork({ runtime: 'claude_code', running: true })),
       getRuntimeTranscript: vi.fn().mockResolvedValue({
         taskId: 'runtime-a',
         workspacePath: '/workspace/project-alpha',
@@ -19710,30 +17668,16 @@ describe('WorkbenchProvider runtime tasks', () => {
       }),
       interruptAndSendRuntimeMessage,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: { subscribe } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
       expect(screen.getByTestId('runtime-open-messages')).toHaveTextContent('first message')
     )
     await act(async () => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Chat',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(chatStartEvent())
     })
     await userEvent.click(screen.getByTestId('follow-up-add-code-comment'))
     await userEvent.click(screen.getByText('set follow-up'))
@@ -19757,95 +17701,32 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (hasRuntimeStreamHandler(handlers)) streamHandlers = handlers
       return vi.fn()
     })
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const guideRuntimeTask = vi.fn().mockResolvedValue({
       accepted: false,
       success: false,
       error,
     })
-    const cancelRuntimeTask = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const cancelRuntimeTask = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'codex',
-        messages: [
-          { id: 'runtime-a:user:1', role: 'user', content: 'first message' },
-          {
-            id: 'runtime-a:assistant:1',
-            role: 'assistant',
-            content: 'working',
-            status: 'streaming',
-          },
-        ],
-      }),
+      listRuntimeWork: vi
+        .fn()
+        .mockResolvedValue(singleTaskWork({ runtime: 'codex', running: true })),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(streamingTranscript()),
       sendRuntimeMessage,
       guideRuntimeTask,
       cancelRuntimeTask,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
       expect(screen.getByTestId('runtime-open-messages')).toHaveTextContent('first message')
     )
     await act(async () => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Chat',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(chatStartEvent())
     })
     await userEvent.click(screen.getByText('set follow-up'))
     await userEvent.click(screen.getByText('send follow-up'))
@@ -19867,10 +17748,10 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (hasRuntimeStreamHandler(handlers)) streamHandlers = handlers
       return vi.fn()
     })
-    const sendRuntimeMessage = vi.fn().mockResolvedValueOnce(false).mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi
+      .fn()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(acceptedRuntimeTask())
     const guideRuntimeTask = vi.fn().mockResolvedValue({
       accepted: false,
       success: false,
@@ -19885,30 +17766,19 @@ describe('WorkbenchProvider runtime tasks', () => {
         Promise.resolve(
           createRuntimeWork({
             projects: [
-              {
-                project: { id: 7, name: 'Wegent' },
-                deviceWorkspaces: [
-                  {
-                    id: 22,
-                    projectId: 7,
-                    deviceId: 'device-1',
-                    deviceName: 'Project Device',
-                    deviceStatus: 'online',
-                    workspacePath: '/workspace/project-alpha',
-                    mapped: true,
-                    available: true,
-                    tasks: [
-                      {
-                        taskId: 'runtime-a',
-                        workspacePath: '/workspace/project-alpha',
-                        title: 'Runtime A',
-                        runtime: 'codex',
-                        running: executorRunning,
-                      },
-                    ],
-                  },
-                ],
-              },
+              singleWorkspaceProject({
+                workspace: {
+                  tasks: [
+                    {
+                      taskId: 'runtime-a',
+                      workspacePath: '/workspace/project-alpha',
+                      title: 'Runtime A',
+                      runtime: 'codex',
+                      running: executorRunning,
+                    },
+                  ],
+                },
+              }),
             ],
             totalTasks: 1,
           })
@@ -19935,12 +17805,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       sendRuntimeMessage,
       guideRuntimeTask,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbenchWithLifecycleCoordinator(
       <>
@@ -19968,12 +17833,7 @@ describe('WorkbenchProvider runtime tasks', () => {
 
     turnRunning = false
     await act(async () => {
-      streamHandlers.onChatDone?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        deviceId: 'device-1',
-        result: { value: 'done' },
-      })
+      streamHandlers.onChatDone?.(chatDoneEvent())
     })
     await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(1))
     await waitFor(() =>
@@ -19986,11 +17846,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(2))
     expect(guideRuntimeTask).not.toHaveBeenCalled()
     expect(sendRuntimeMessage).toHaveBeenLastCalledWith({
-      address: {
-        deviceId: 'device-1',
-        workspacePath: '/workspace/project-alpha',
-        taskId: 'runtime-a',
-      },
+      address: runtimeTaskAddress(),
       clientUserMessageId: expect.any(String),
       message: '继续修',
       modelOptions: { collaborationMode: 'default' },
@@ -20006,61 +17862,39 @@ describe('WorkbenchProvider runtime tasks', () => {
     })
     const runningRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'codex',
-                  running: true,
-                  goalStatus: 'active',
-                },
-              ],
-            },
-          ],
-        },
+        singleWorkspaceProject({
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'codex',
+                running: true,
+                goalStatus: 'active',
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
     const idleRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'codex',
-                  running: false,
-                  status: 'cancelled',
-                },
-              ],
-            },
-          ],
-        },
+        singleWorkspaceProject({
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'codex',
+                running: false,
+                status: 'cancelled',
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
@@ -20072,11 +17906,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       )
     const cancelRuntimeTask = vi.fn().mockImplementation(() => {
       expect(setRuntimeGoal).toHaveBeenCalledWith({
-        address: {
-          deviceId: 'device-1',
-          workspacePath: '/workspace/project-alpha',
-          taskId: 'runtime-a',
-        },
+        address: runtimeTaskAddress(),
         status: 'paused',
       })
       runtimeRunning = false
@@ -20087,10 +17917,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         type: 'cancelled',
         error: 'Interrupted',
       })
-      return Promise.resolve({
-        accepted: true,
-        taskId: 'runtime-a',
-      })
+      return Promise.resolve(acceptedRuntimeTask())
     })
     const setRuntimeGoal = vi.fn().mockResolvedValue({
       accepted: true,
@@ -20117,32 +17944,16 @@ describe('WorkbenchProvider runtime tasks', () => {
       getRuntimeGoal: vi.fn().mockReturnValue(new Promise(() => undefined)),
       setRuntimeGoal,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
       expect(screen.getByTestId('current-runtime-task-running')).toHaveTextContent('running')
     )
     await act(async () => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Chat',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(chatStartEvent())
     })
     await waitFor(() => expect(runtimeWorkApi.getRuntimeGoal).toHaveBeenCalledTimes(1))
     const listCallsBeforeCancel = listRuntimeWork.mock.calls.length
@@ -20156,11 +17967,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     })
     await waitFor(() =>
       expect(setRuntimeGoal).toHaveBeenCalledWith({
-        address: {
-          deviceId: 'device-1',
-          workspacePath: '/workspace/project-alpha',
-          taskId: 'runtime-a',
-        },
+        address: runtimeTaskAddress(),
         status: 'paused',
       })
     )
@@ -20184,64 +17991,8 @@ describe('WorkbenchProvider runtime tasks', () => {
       return vi.fn()
     })
     let runtimeRunning = false
-    const idleRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'codex',
-                  running: false,
-                },
-              ],
-            },
-          ],
-        },
-      ],
-      totalTasks: 1,
-    })
-    const runningRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'codex',
-                  running: true,
-                },
-              ],
-            },
-          ],
-        },
-      ],
-      totalTasks: 1,
-    })
+    const idleRuntimeWork = singleTaskWork({ runtime: 'codex', running: false })
+    const runningRuntimeWork = singleTaskWork({ runtime: 'codex', running: true })
     const listRuntimeWork = vi
       .fn()
       .mockImplementation(() =>
@@ -20249,10 +18000,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       )
     const sendRuntimeMessage = vi.fn().mockImplementation(() => {
       runtimeRunning = true
-      return Promise.resolve({
-        accepted: true,
-        taskId: 'runtime-a',
-      })
+      return Promise.resolve(acceptedRuntimeTask())
     })
     const cancellation = deferred<{ accepted: boolean; taskId: string }>()
     const cancelRuntimeTask = vi.fn().mockImplementation(async () => {
@@ -20271,18 +18019,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       sendRuntimeMessage,
       cancelRuntimeTask,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: { subscribe } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
@@ -20300,10 +18039,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     await waitFor(() => expect(cancelRuntimeTask).toHaveBeenCalledTimes(1))
     expect(screen.queryByTestId('assistant-stopped-notice')).not.toBeInTheDocument()
 
-    cancellation.resolve({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    cancellation.resolve(acceptedRuntimeTask())
     await waitFor(() =>
       expect(screen.getByTestId('current-runtime-task-running')).toHaveTextContent('idle')
     )
@@ -20375,52 +18111,18 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (hasRuntimeStreamHandler(handlers)) streamHandlers = handlers
       return vi.fn()
     })
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const guideRuntimeTask = vi.fn().mockResolvedValue({
       accepted: true,
       success: true,
       taskId: 'runtime-a',
       guidanceId: 'queued-runtime-guidance',
     })
-    const cancelRuntimeTask = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const cancelRuntimeTask = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork: vi.fn().mockResolvedValue(
-        createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
-        })
-      ),
+      listRuntimeWork: vi
+        .fn()
+        .mockResolvedValue(singleTaskWork({ runtime: 'codex', running: true })),
       getRuntimeTranscript: vi.fn().mockResolvedValue({
         taskId: 'runtime-a',
         workspacePath: '/workspace/project-alpha',
@@ -20431,20 +18133,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       guideRuntimeTask,
       cancelRuntimeTask,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
@@ -20465,11 +18156,7 @@ describe('WorkbenchProvider runtime tasks', () => {
 
     await waitFor(() => expect(guideRuntimeTask).toHaveBeenCalledTimes(1))
     expect(guideRuntimeTask).toHaveBeenCalledWith({
-      address: {
-        deviceId: 'device-1',
-        workspacePath: '/workspace/project-alpha',
-        taskId: 'runtime-a',
-      },
+      address: runtimeTaskAddress(),
       message: '执行ls',
       clientGuidanceId: expect.stringMatching(/^queued-runtime-pane-/),
     })
@@ -20494,30 +18181,14 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test('sends image attachments with current runtime task follow-up messages', async () => {
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'claude_code',
-        messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'first message' }],
-      }),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(initialTranscript()),
       sendRuntimeMessage,
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-    })
+    const services = runtimeServices(runtimeWorkApi)
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
@@ -20531,11 +18202,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(1))
     expect(screen.getByTestId('runtime-attachment-count')).toHaveTextContent('0')
     expect(sendRuntimeMessage).toHaveBeenCalledWith({
-      address: {
-        deviceId: 'device-1',
-        workspacePath: '/workspace/project-alpha',
-        taskId: 'runtime-a',
-      },
+      address: runtimeTaskAddress(),
       clientUserMessageId: expect.any(String),
       message: '继续修',
       modelOptions: { collaborationMode: 'default' },
@@ -20546,17 +18213,9 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test('uploads local image attachments before cloud runtime task follow-up messages', async () => {
-    const sendRuntimeMessage = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'runtime-a',
-    })
+    const sendRuntimeMessage = vi.fn().mockResolvedValue(acceptedRuntimeTask())
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      getRuntimeTranscript: vi.fn().mockResolvedValue({
-        taskId: 'runtime-a',
-        workspacePath: '/workspace/project-alpha',
-        runtime: 'claude_code',
-        messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'first message' }],
-      }),
+      getRuntimeTranscript: vi.fn().mockResolvedValue(initialTranscript()),
       sendRuntimeMessage,
     })
     const uploadLocalAttachmentToCloud = vi
@@ -20570,13 +18229,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       },
     })
 
-    renderWorkbench(
-      <>
-        <RuntimeOpenProbe />
-        <FollowUpProbe />
-      </>,
-      services
-    )
+    renderRuntimeFollowUp(services)
 
     await userEvent.click(await screen.findByText('open runtime a'))
     await waitFor(() =>
@@ -20595,11 +18248,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       })
     )
     expect(sendRuntimeMessage).toHaveBeenCalledWith({
-      address: {
-        deviceId: 'device-1',
-        workspacePath: '/workspace/project-alpha',
-        taskId: 'runtime-a',
-      },
+      address: runtimeTaskAddress(),
       clientUserMessageId: expect.any(String),
       message: '继续修',
       modelOptions: { collaborationMode: 'default' },
@@ -20808,12 +18457,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         messages: [],
       }),
     })
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      chatStream: {
-        subscribe,
-      } as unknown as WorkbenchServices['chatStream'],
-    })
+    const services = runtimeServices(runtimeWorkApi, subscribe)
 
     renderWorkbench(<RuntimeOpenProbe />, services)
 
@@ -20899,32 +18543,21 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-left',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Left active task',
-                      runtime: 'codex',
-                      running: false,
-                      continuable: true,
-                    },
-                  ],
-                },
-              ],
+            singleWorkspaceProject({
               totalTasks: 1,
-            },
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-left',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Left active task',
+                    runtime: 'codex',
+                    running: false,
+                    continuable: true,
+                  },
+                ],
+              },
+            }),
           ],
         })
       ),
@@ -21065,5 +18698,598 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(createRuntimeTask.mock.calls[0]?.[0]?.clientUserMessageId).toBe(pendingMessageId)
     await waitFor(() => expect(screen.getByTestId('blank-sending')).toHaveTextContent('idle'))
     expect(screen.getByTestId('blank-messages')).toHaveTextContent('')
+  })
+
+  test('split panes on another device use their target device catalog for display, default model, and send validation', async () => {
+    const modelA: UnifiedModel = {
+      name: 'codex-only-on-device-a',
+      displayName: 'Device A Codex',
+      type: 'runtime',
+      provider: 'local',
+      runtime: { family: 'openai.openai-responses' },
+      config: { modelPickerDefault: true },
+    }
+    const modelB: UnifiedModel = {
+      name: 'acp:["antigravity","gemini-4-carbon"]',
+      displayName: 'Gemini 4 Carbon',
+      type: 'runtime',
+      provider: 'antigravity',
+      runtime: { family: 'acp', provider: 'antigravity' },
+      config: {
+        providerInstanceId: 'antigravity',
+        nativeModelId: 'gemini-4-carbon',
+        modelPickerDefault: true,
+      },
+    }
+    const localOptions = { providerInstanceId: 'antigravity', nativeModelId: 'gemini-4-neon' }
+    const localModel: UnifiedModel = {
+      ...modelB,
+      name: 'acp:["antigravity","gemini-4-neon"]',
+      displayName: 'Gemini 4 Neon',
+      config: localOptions,
+    }
+    const taskA: RuntimeTaskAddress = {
+      deviceId: 'device-a',
+      taskId: 'task-on-device-a',
+      workspacePath: '/workspace/a',
+      runtime: 'codex',
+    }
+    const localSide: RuntimeTaskAddress = {
+      ...taskA,
+      taskId: 'local-side',
+      runtime: 'acp',
+      runtimeHandle: {
+        providerInstanceId: 'antigravity',
+        modelSelection: { modelName: localModel.name, modelType: 'runtime', options: localOptions },
+      },
+    }
+    const taskBValid: RuntimeTaskAddress = {
+      deviceId: 'device-b',
+      taskId: 'task-on-device-b-valid',
+      runtimeHandle: { providerInstanceId: 'antigravity' },
+      workspacePath: '/workspace/b',
+      runtime: 'acp',
+    }
+    const taskBUnavailable: RuntimeTaskAddress = {
+      deviceId: 'device-b',
+      taskId: 'task-on-device-b-unavailable',
+      workspacePath: '/workspace/b',
+      runtime: 'codex',
+    }
+    const projectB: ProjectWithTasks = {
+      id: 902,
+      name: 'Remote Project B',
+      user_id: 1,
+      is_active: true,
+      sort_order: 0,
+      is_expanded: true,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+      tasks: [],
+      deviceId: 'device-b',
+      localPath: '/workspace/b',
+      source: 'runtime_local',
+      projectKey: 'project-b',
+      runtimeKind: 'device',
+    }
+    const sendRuntimeMessage = vi
+      .fn()
+      .mockResolvedValue({ accepted: true, taskId: taskBValid.taskId })
+    const createRuntimeTask = vi.fn().mockResolvedValue({
+      accepted: true,
+      taskId: 'created-on-device-b',
+      deviceId: 'device-b',
+      workspacePath: '/workspace/b',
+      runtime: 'acp',
+    })
+    let useAppKey = false
+    const listModels = vi
+      .fn()
+      .mockImplementation(async (options?: { deviceId?: string | null }) => ({
+        data: options?.deviceId === 'device-b-host' ? [modelB] : [modelA, localModel],
+        providerInstances:
+          options?.deviceId === 'device-b-host'
+            ? [
+                {
+                  id: 'antigravity',
+                  label: 'Antigravity',
+                  runtime: 'acp' as const,
+                  available: true,
+                  managed_model_available: true,
+                },
+                {
+                  id: 'antigravity_app',
+                  label: 'Antigravity App Key',
+                  runtime: 'acp' as const,
+                  available: true,
+                  use_for_new_chats: useAppKey,
+                },
+              ]
+            : undefined,
+      }))
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      listRuntimeWork: vi.fn().mockResolvedValue(
+        createRuntimeWork({
+          projects: [
+            {
+              project: { id: projectB.id, name: 'Remote Project B' },
+              deviceWorkspaces: [
+                {
+                  id: 9020,
+                  projectId: projectB.id,
+                  deviceId: 'device-b',
+                  deviceName: 'Remote Device B',
+                  deviceStatus: 'online',
+                  workspacePath: '/workspace/b',
+                  mapped: true,
+                  available: true,
+                  tasks: [
+                    {
+                      taskId: taskBValid.taskId,
+                      workspacePath: '/workspace/b',
+                      runtime: 'acp',
+                      title: 'Valid Remote Task',
+                      running: false,
+                      continuable: true,
+                      updatedAt: '2026-01-02T00:00:00Z',
+                      modelSelection: {
+                        modelName: modelB.name,
+                        modelType: 'runtime',
+                        options: {
+                          providerInstanceId: 'antigravity',
+                          nativeModelId: 'gemini-4-carbon',
+                        },
+                      },
+                    },
+                    {
+                      taskId: taskBUnavailable.taskId,
+                      workspacePath: '/workspace/b',
+                      runtime: 'codex',
+                      title: 'Unavailable Remote Task',
+                      running: false,
+                      continuable: true,
+                      updatedAt: '2026-01-02T00:00:00Z',
+                      modelSelection: {
+                        modelName: modelA.name,
+                        modelType: 'runtime',
+                        options: {},
+                      },
+                    },
+                  ],
+                },
+              ],
+              totalTasks: 2,
+            },
+          ],
+          chats: [
+            {
+              deviceId: 'device-a',
+              deviceName: 'Local Device A',
+              deviceStatus: 'online',
+              workspacePath: '/workspace/a',
+              available: true,
+              tasks: [
+                {
+                  taskId: taskA.taskId,
+                  workspacePath: '/workspace/a',
+                  runtime: 'codex',
+                  title: 'Local Task A',
+                  running: false,
+                  continuable: true,
+                  updatedAt: '2026-01-02T00:00:00Z',
+                  modelSelection: {
+                    modelName: modelA.name,
+                    modelType: 'runtime',
+                    options: {},
+                  },
+                },
+              ],
+            },
+          ],
+          totalTasks: 3,
+        })
+      ),
+      getRuntimeTranscript: vi.fn().mockResolvedValue({
+        taskId: taskA.taskId,
+        workspacePath: '/workspace/a',
+        runtime: 'codex',
+        messages: [],
+      }),
+      sendRuntimeMessage,
+      createRuntimeTask,
+    })
+    const services = createWorkbenchServices({
+      modelApi: { listModels },
+      standInApi: {
+        readTask: vi.fn().mockResolvedValue({ success: false }),
+        catalog: vi.fn().mockResolvedValue({
+          models: [],
+          provider_instances: [
+            {
+              id: 'antigravity_app',
+              label: 'App Key',
+              runtime: 'acp',
+              available: true,
+              use_for_new_chats: false,
+            },
+          ],
+        }),
+      } as Partial<NonNullable<WorkbenchServices['standInApi']>> as WorkbenchServices['standInApi'],
+      deviceApi: {
+        listDevices: vi.fn().mockResolvedValue([
+          createDevice({ device_id: 'device-a', device_type: 'local', status: 'online' }),
+          createDevice({
+            device_id: 'device-b-host',
+            execution_target_id: 'device-b',
+            device_type: 'remote',
+            status: 'online',
+          }),
+        ]),
+      } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+    })
+
+    function DualDeviceSplitPaneProbe() {
+      const workbench = useWorkbench()
+      const localCatalog = useConversationToolCatalog(
+        taskA.deviceId,
+        services.standInApi?.catalog,
+        true,
+        false
+      )
+      const localPane = useDesktopPaneContext({
+        pane: {
+          currentProject: null,
+          currentRuntimeTask: localSide,
+          newChatScopeKey: 'runtime:local-side',
+        },
+        workbenchVisible: true,
+        presentation: 'inline',
+        environmentInfoVisibilityByPane: {},
+        activeLocalHarnessSession: null,
+      })
+      const validRemotePane = useDesktopPaneContext({
+        pane: {
+          currentProject: null,
+          currentRuntimeTask: taskBValid,
+          newChatScopeKey: 'runtime:device-b:valid',
+        },
+        workbenchVisible: true,
+        presentation: 'inline',
+        environmentInfoVisibilityByPane: {},
+        activeLocalHarnessSession: null,
+      })
+      const unavailableRemotePane = useDesktopPaneContext({
+        pane: {
+          currentProject: null,
+          currentRuntimeTask: taskBUnavailable,
+          newChatScopeKey: 'runtime:device-b:unavailable',
+        },
+        workbenchVisible: true,
+        presentation: 'inline',
+        environmentInfoVisibilityByPane: {},
+        activeLocalHarnessSession: null,
+      })
+      const blankRemotePane = useDesktopPaneContext({
+        pane: {
+          currentProject: projectB,
+          currentRuntimeTask: null,
+          newChatScopeKey: 'blank:remote-b',
+        },
+        workbenchVisible: true,
+        presentation: 'inline',
+        environmentInfoVisibilityByPane: {},
+        activeLocalHarnessSession: null,
+      })
+      return (
+        <div>
+          <button type="button" onClick={() => void workbench.openRuntimeTask(taskBValid)}>
+            open task b
+          </button>
+          <button
+            type="button"
+            disabled={
+              localCatalog.useAppKey !== false || !localPane.paneModelChat.isModelSelectionReady
+            }
+            onClick={() => void localPane.paneSession.send('Continue on Device A')}
+          >
+            send local side
+          </button>
+          <span data-testid="active-models">
+            {workbench.projectChat.models.map(m => m.name).join(',')}
+          </span>
+          <span data-testid="valid-pane-models">
+            {validRemotePane.paneModelChat.models.map(m => m.name).join(',')}
+          </span>
+          <span data-testid="valid-pane-selected">
+            {validRemotePane.paneModelChat.selectedModel?.name ?? ''}
+          </span>
+          <button
+            type="button"
+            onClick={() => validRemotePane.paneProjectChat.onModelSelectorOpenChange?.(true)}
+          >
+            refresh device b
+          </button>
+          <span data-testid="valid-pane-ready">
+            {String(validRemotePane.paneModelChat.isModelSelectionReady)}
+          </span>
+          <span data-testid="unavailable-pane-ready">
+            {String(unavailableRemotePane.paneModelChat.isModelSelectionReady)}
+          </span>
+          <span data-testid="unavailable-pane-error">
+            {unavailableRemotePane.paneSession.error ?? ''}
+          </span>
+          <span data-testid="blank-pane-selected">
+            {blankRemotePane.paneModelChat.selectedModel?.name ?? ''}
+          </span>
+          <button type="button" onClick={() => void workbench.openRuntimeTask(taskA)}>
+            open task a
+          </button>
+          <button
+            type="button"
+            onClick={() => void validRemotePane.paneSession.send('Continue on Device B')}
+          >
+            send valid b
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void unavailableRemotePane.paneSession.send('Should block unavailable model')
+            }
+          >
+            send unavailable b
+          </button>
+          <button
+            type="button"
+            onClick={() => void blankRemotePane.paneSession.send('Start new chat on Device B')}
+          >
+            send blank b
+          </button>
+        </div>
+      )
+    }
+
+    renderWorkbench(<DualDeviceSplitPaneProbe />, services)
+    await waitFor(() => expect(runtimeWorkApi.listRuntimeWork).toHaveBeenCalledTimes(1))
+    await userEvent.click(screen.getByText('open task a'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('active-models')).toHaveTextContent(modelA.name)
+      expect(screen.getByTestId('valid-pane-models')).toHaveTextContent(modelB.name)
+      expect(screen.getByTestId('valid-pane-selected')).toHaveTextContent(modelB.name)
+      expect(screen.getByTestId('valid-pane-ready')).toHaveTextContent('true')
+      expect(screen.getByTestId('unavailable-pane-ready')).toHaveTextContent('false')
+      expect(screen.getByTestId('blank-pane-selected')).toHaveTextContent(modelB.name)
+    })
+
+    // Only the subscription on B offers Carbon. Refreshing B must not use A's inventory.
+    for (const enabled of [true, false, true, false]) {
+      useAppKey = enabled
+      await userEvent.click(screen.getByText('refresh device b'))
+      await waitFor(() =>
+        expect(screen.getByTestId('valid-pane-ready')).toHaveTextContent(String(!enabled))
+      )
+      if (enabled) {
+        await userEvent.click(screen.getByText('send valid b'))
+        expect(sendRuntimeMessage).not.toHaveBeenCalled()
+      }
+    }
+
+    // 1. Continuation on Device B with Device B's model must succeed even though Device A lacks it.
+    await userEvent.click(screen.getByText('send valid b'))
+    await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(1))
+    expect(sendRuntimeMessage.mock.calls[0]?.[0]).toMatchObject({
+      address: expect.objectContaining({ deviceId: 'device-b', taskId: taskBValid.taskId }),
+      modelId: modelB.name,
+      modelOptions: expect.objectContaining({
+        providerInstanceId: 'antigravity',
+        nativeModelId: 'gemini-4-carbon',
+      }),
+    })
+
+    // 2. Continuation on Device B with Device A's model must be blocked because Device B lacks it.
+    await userEvent.click(screen.getByText('send unavailable b'))
+    await waitFor(() =>
+      expect(screen.getByTestId('unavailable-pane-error')).toHaveTextContent(
+        i18n.t('workbench.harness_model_required')
+      )
+    )
+    expect(sendRuntimeMessage).toHaveBeenCalledTimes(1)
+
+    // 3. Blank split pane on Device B must launch with Device B's default model and inferred runtime.
+    await userEvent.click(screen.getByText('send blank b'))
+    await waitFor(() => expect(createRuntimeTask).toHaveBeenCalledTimes(1))
+    expect(createRuntimeTask.mock.calls[0]?.[0]).toMatchObject({
+      runtime: 'acp',
+      modelId: modelB.name,
+      modelOptions: expect.objectContaining({
+        providerInstanceId: 'antigravity',
+        nativeModelId: 'gemini-4-carbon',
+      }),
+    })
+
+    // With B focused, its catalog must not veto a local side chat's explicit model.
+    await userEvent.click(screen.getByText('open task b'))
+    await waitFor(() => {
+      expect(screen.getByTestId('active-models')).toHaveTextContent(modelB.name)
+      expect(screen.getByText('send local side')).toBeEnabled()
+    })
+    await userEvent.click(screen.getByText('send local side'))
+    await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(2))
+    expect(sendRuntimeMessage.mock.calls[1]?.[0]).toMatchObject({
+      address: expect.objectContaining({ deviceId: taskA.deviceId, taskId: localSide.taskId }),
+      modelId: localModel.name,
+      modelOptions: expect.objectContaining(localOptions),
+    })
+  })
+
+  test('keeps settled deviceInventory stable during background refreshes and only re-enters syncing from idle or unavailable', async () => {
+    let pendingListDevices = deferred<DeviceInfo[]>()
+    const listDevices = vi.fn().mockImplementation(() => pendingListDevices.promise)
+    const listTeams = vi.fn().mockResolvedValue([])
+    const listRuntimeWork = vi.fn().mockResolvedValue(createRuntimeWork({ projects: [] }))
+    const services = createWorkbenchServices({
+      deviceApi: {
+        listDevices: vi
+          .fn()
+          .mockResolvedValue([createDevice({ device_id: 'local-device', device_type: 'local' })]),
+      } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      cloudBackgroundApi: { listTeams, listDevices, listRuntimeWork },
+    })
+
+    const observed: string[] = []
+    const statusRefs: unknown[] = []
+    function DeviceInventoryProbe() {
+      const { cloudWorkStatus, refreshDevices } = useWorkbench()
+      if (statusRefs.at(-1) !== cloudWorkStatus) {
+        statusRefs.push(cloudWorkStatus)
+      }
+      if (observed.at(-1) !== cloudWorkStatus.deviceInventory) {
+        observed.push(cloudWorkStatus.deviceInventory)
+      }
+      return (
+        <div>
+          <span data-testid="device-inventory-status">{cloudWorkStatus.deviceInventory}</span>
+          <span data-testid="inventory-cloud-status">{cloudWorkStatus.availability}</span>
+          <button type="button" onClick={() => void refreshDevices({ cloudOnly: true })}>
+            refresh cloud only
+          </button>
+          <button type="button" onClick={() => void refreshDevices()}>
+            refresh all devices
+          </button>
+        </div>
+      )
+    }
+
+    render(
+      <WorkbenchProvider user={{ id: 1, user_name: 'alice', email: 'a@b.c' }} services={services}>
+        <DeviceInventoryProbe />
+      </WorkbenchProvider>
+    )
+
+    // 1. Initial load enters syncing from idle, then settles to available.
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('syncing')
+    )
+    const cloudDevice = createDevice({
+      id: 101,
+      device_id: 'cloud-device-1',
+      name: 'Cloud Device 1',
+      status: 'online',
+      device_type: 'cloud',
+    })
+    await act(async () => {
+      pendingListDevices.resolve([cloudDevice])
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('available')
+    )
+
+    // 2. Subsequent cloud-only refresh keeps deviceInventory and cloudWorkStatus reference stable while unchanged.
+    observed.length = 0
+    const settledStatusRef = statusRefs.at(-1)
+    pendingListDevices = deferred<DeviceInfo[]>()
+    await userEvent.click(screen.getByText('refresh cloud only'))
+    await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('available')
+    expect(observed).not.toContain('syncing')
+    expect(statusRefs.at(-1)).toBe(settledStatusRef)
+    await act(async () => {
+      pendingListDevices.resolve([cloudDevice])
+    })
+    expect(statusRefs.at(-1)).toBe(settledStatusRef)
+
+    // 3. Settling to an empty list transitions directly to empty, and a follow-up full refresh stays empty while in-flight.
+    pendingListDevices = deferred<DeviceInfo[]>()
+    await userEvent.click(screen.getByText('refresh cloud only'))
+    await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(3))
+    await act(async () => {
+      pendingListDevices.resolve([])
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('empty')
+    )
+    observed.length = 0
+    pendingListDevices = deferred<DeviceInfo[]>()
+    expect(listRuntimeWork).toHaveBeenCalledTimes(1)
+    listTeams.mockRejectedValueOnce(new Error('gateway unavailable'))
+    listRuntimeWork.mockRejectedValueOnce(new Error('gateway unavailable'))
+    await userEvent.click(screen.getByText('refresh all devices'))
+    await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(4))
+    expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('empty')
+    expect(observed).not.toContain('syncing')
+
+    // 4. Failure transitions to unavailable, and retrying from unavailable enters syncing before recovering.
+    await act(async () => {
+      pendingListDevices.reject(new Error('gateway unavailable'))
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('unavailable')
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('inventory-cloud-status')).toHaveTextContent('unavailable')
+    )
+    pendingListDevices = deferred<DeviceInfo[]>()
+    await userEvent.click(screen.getByText('refresh cloud only'))
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('syncing')
+    )
+    await act(async () => {
+      pendingListDevices.resolve([cloudDevice])
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent(/^available$/)
+    )
+    // Device-only recovery must also clear the project and team failures from the outage.
+    await waitFor(() =>
+      expect(screen.getByTestId('inventory-cloud-status')).toHaveTextContent(/^available$/)
+    )
+    expect(listTeams).toHaveBeenCalledTimes(3)
+    expect(listRuntimeWork).toHaveBeenCalledTimes(3)
+    expect(listDevices).toHaveBeenCalledTimes(5)
+
+    // A project read started before the outage may fail after a successful device retry.
+    // Only the latest inventory can be used, even if the gateway goes offline again.
+    for (const disconnectAgain of [false, true]) {
+      const readsBefore = listRuntimeWork.mock.calls.length
+      const teamsBefore = listTeams.mock.calls.length
+      const delayedProjects = deferred<RuntimeWorkListResponse>()
+      listRuntimeWork.mockImplementationOnce(() => delayedProjects.promise)
+      pendingListDevices = deferred<DeviceInfo[]>()
+      await userEvent.click(screen.getByText('refresh all devices'))
+      await waitFor(() => expect(listRuntimeWork).toHaveBeenCalledTimes(readsBefore + 1))
+      await act(async () => pendingListDevices.reject(new Error('offline')))
+      await waitFor(() =>
+        expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('unavailable')
+      )
+      pendingListDevices = deferred<DeviceInfo[]>()
+      await userEvent.click(screen.getByText('refresh cloud only'))
+      await act(async () => pendingListDevices.resolve([cloudDevice]))
+      await waitFor(() =>
+        expect(screen.getByTestId('device-inventory-status')).toHaveTextContent(/^available$/)
+      )
+      if (disconnectAgain) {
+        pendingListDevices = deferred<DeviceInfo[]>()
+        await userEvent.click(screen.getByText('refresh cloud only'))
+        await act(async () => pendingListDevices.reject(new Error('offline again')))
+        expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('unavailable')
+      }
+      await act(async () => delayedProjects.reject(new Error('old gateway request failed')))
+      if (disconnectAgain) {
+        expect(listRuntimeWork).toHaveBeenCalledTimes(readsBefore + 1)
+        pendingListDevices = deferred<DeviceInfo[]>()
+        await userEvent.click(screen.getByText('refresh cloud only'))
+        await act(async () => pendingListDevices.resolve([cloudDevice]))
+      }
+      await waitFor(() =>
+        expect(screen.getByTestId('inventory-cloud-status')).toHaveTextContent(/^available$/)
+      )
+      expect(listRuntimeWork).toHaveBeenCalledTimes(readsBefore + 2)
+      expect(listTeams).toHaveBeenCalledTimes(teamsBefore + 1)
+      expect(listRuntimeWork.mock.calls.at(-1)?.[0].signal).toBe(
+        listDevices.mock.calls.at(-1)?.[0].signal
+      )
+    }
+    expect(listDevices).toHaveBeenCalledTimes(11)
   })
 })

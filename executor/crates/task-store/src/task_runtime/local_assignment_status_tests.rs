@@ -72,6 +72,7 @@ fn assert_manual_assignment_preserves_board_status(group: bool, assign_on_create
                     TaskUpdate {
                         version: task.version,
                         status: (status != "inbox").then(|| status.to_owned()),
+                        priority: Some("urgent".into()),
                         assignee_agent_id: (!group).then(|| Some(agent.id.clone())),
                         assignee_group_id: group.then(|| Some("group".to_owned())),
                         ..Default::default()
@@ -96,6 +97,33 @@ fn assert_manual_assignment_preserves_board_status(group: bool, assign_on_create
         assert_eq!(executions[0].loop_item_id, task.id);
         assert_eq!(executions[0].agent_id, agent.id);
         assert_eq!(executions[0].status, "queued");
+        if assign_on_create {
+            let saved = store
+                .update_task(
+                    &project.id,
+                    &task.id,
+                    TaskUpdate {
+                        version: persisted.version,
+                        priority: Some("urgent".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let queued = store
+                .list_executions(&project.id, None, None, true)
+                .unwrap();
+            assert_eq!(queued.len(), 1);
+            assert_eq!(queued[0].id, executions[0].id);
+            assert_eq!(queued[0].queued_at, executions[0].queued_at);
+            assert_eq!(queued[0].priority_weight, 40);
+            assert_eq!(
+                saved.metadata["assignment_history"],
+                persisted.metadata["assignment_history"]
+            );
+        } else {
+            assert_eq!(persisted.priority.as_deref(), Some("urgent"));
+            assert_eq!(executions[0].priority_weight, 40);
+        }
         if group {
             assert_eq!(
                 executions[0].execution_payload.as_ref().unwrap()["dispatch_role"],
@@ -111,6 +139,7 @@ fn assert_manual_assignment_preserves_board_status(group: bool, assign_on_create
                 TaskUpdate {
                     version: persisted.version,
                     title: Some("Edited assigned Issue".to_owned()),
+                    priority: Some("low".into()),
                     status: persisted.status,
                     ..Default::default()
                 },
@@ -118,13 +147,12 @@ fn assert_manual_assignment_preserves_board_status(group: bool, assign_on_create
             .unwrap();
         assert_eq!(saved.status.as_deref(), Some(status));
         assert_eq!(saved.title.as_deref(), Some("Edited assigned Issue"));
-        assert_eq!(
-            store
-                .list_executions(&project.id, None, None, true)
-                .unwrap()
-                .len(),
-            1
-        );
+        let history = store
+            .list_executions(&project.id, None, None, true)
+            .unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(saved.priority.as_deref(), Some("low"));
+        assert_eq!(history[0].priority_weight, 40);
         let listed = store.list_tasks(&project.id).unwrap();
         let card = listed.iter().find(|item| item.id == task.id).unwrap();
         let column = project.metadata["board_config"]["statuses"]
@@ -205,6 +233,178 @@ fn update_with_agent_preserves_custom_board_status_without_in_progress() {
 #[test]
 fn update_with_group_preserves_custom_board_status_without_in_progress() {
     assert_manual_assignment_preserves_board_status(true, false);
+}
+
+#[test]
+fn an_explicit_null_clears_only_the_assigned_agent_and_cancels_its_job() {
+    let (_dir, store, project, agent) = fixture();
+    let task = store
+        .create_task(
+            &project.id,
+            serde_json::from_value(json!({"title": "Review", "assignee_agent_id": agent.id}))
+                .unwrap(),
+        )
+        .unwrap();
+    let update = |patch| {
+        store.update_task(
+            &project.id,
+            &task.id,
+            serde_json::from_value(patch).unwrap(),
+        )
+    };
+    let mixed = update(json!({
+        "version": task.version, "assignee_agent_id": agent.id, "assignee_group_id": "group"
+    }));
+    assert!(matches!(mixed, Err(TaskRuntimeError::Invalid(_))));
+    let same = update(json!({"version": task.version, "assignee_agent_id": agent.id})).unwrap();
+    assert_eq!(
+        same.metadata["assignment_history"],
+        task.metadata["assignment_history"]
+    );
+    let edited = update(json!({
+        "version": same.version, "title": "Second edition", "priority": "urgent"
+    }))
+    .unwrap();
+    assert_eq!(edited.assignee_agent_id.as_deref(), Some(agent.id.as_str()));
+    let unassigned = update(json!({
+        "version": edited.version, "assignee_agent_id": null, "priority": "low"
+    }))
+    .unwrap();
+    assert!(unassigned.assignee_agent_id.is_none());
+    assert_eq!(
+        unassigned.metadata["assignment_history"][1]["action"],
+        "unassign"
+    );
+    let jobs = store
+        .list_executions(&project.id, None, None, true)
+        .unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].status, "cancelled");
+    assert_eq!(jobs[0].priority_weight, 40);
+    assert_eq!(unassigned.priority.as_deref(), Some("low"));
+}
+
+#[test]
+fn reassignment_cancels_all_pending_comments_and_retires_only_their_badges() {
+    let (_dir, store, project, agent) = fixture();
+    let issue_url = "https://github.com/org/app/pull/1";
+    let issue = store
+        .create_task(
+            &project.id,
+            serde_json::from_value(json!({
+                "title": "Review", "description": issue_url, "assignee_agent_id": agent.id,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let second = store
+        .enqueue_execution(&project.id, &issue.id, &agent.id, json!({}), None)
+        .unwrap();
+    store
+        .create_comment(&LocalCommentCreate {
+            project_id: project.id.clone(),
+            task_id: issue.id.clone(),
+            client_message_id: None,
+            sender_type: "agent".into(),
+            sender_id: agent.id,
+            sender_name: agent.name,
+            content: "https://github.com/org/app/pull/2".into(),
+            metadata: json!({"execution_id": second.id}),
+            reply_to_message_id: None,
+        })
+        .unwrap();
+    let issue = store.get_task(&project.id, &issue.id).unwrap();
+    assert_eq!(issue.metadata["badges"].as_array().unwrap().len(), 2);
+    let updated = store
+        .update_task(
+            &project.id,
+            &issue.id,
+            TaskUpdate {
+                version: issue.version,
+                assignee_user_id: Some(Some(7)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let comments = store.list_comments(&project.id, &issue.id, 0).unwrap();
+    assert_eq!(comments.len(), 3);
+    assert!(comments.iter().all(|comment| comment.status == "cancelled"));
+    assert_eq!(updated.metadata["badges"].as_array().unwrap().len(), 1);
+    assert_eq!(updated.metadata["badges"][0]["url"], issue_url);
+}
+
+#[test]
+fn reassignment_keeps_only_the_selected_roster_pending() {
+    let (_dir, store, project, _) = fixture();
+    let task = store
+        .create_task(
+            &project.id,
+            serde_json::from_value(json!({
+                "title":"Verify the source", "assignee_group_id":"group"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let pending = || {
+        store
+            .list_executions(&project.id, None, None, false)
+            .unwrap()
+    };
+    let original = pending()[0].id;
+    let mut groups = project.metadata["collaboration_groups"].clone();
+    groups[0]["version"] = json!(2);
+    groups[0]["instructions"] = json!("Verify the revised edition");
+    store
+        .update_project(
+            &project.id,
+            ProjectUpdate {
+                version: project.version,
+                collaboration_groups: Some(groups.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let update = |input| store.update_task(&project.id, &task.id, input).unwrap();
+    let edited = update(TaskUpdate {
+        version: task.version,
+        title: Some("Source review".into()),
+        ..Default::default()
+    });
+    assert_eq!(pending()[0].id, original);
+    assert_eq!(
+        edited.metadata["collaboration_group"],
+        task.metadata["collaboration_group"]
+    );
+    let reassign = |version| {
+        update(TaskUpdate {
+            version,
+            assignee_group_id: Some(Some("group".into())),
+            ..Default::default()
+        })
+    };
+    let revised = reassign(edited.version);
+    let active = pending();
+    assert_eq!(active.len(), 1);
+    assert_ne!(active[0].id, original);
+    assert_eq!(revised.metadata["collaboration_group"], groups[0]);
+    assert_eq!(
+        active[0].execution_payload.as_ref().unwrap()["collaboration_group"],
+        groups[0]
+    );
+    let unchanged = reassign(revised.version);
+    assert_eq!(pending()[0].id, active[0].id);
+    let handed_off = update(TaskUpdate {
+        version: unchanged.version,
+        assignee_user_id: Some(Some(7)),
+        ..Default::default()
+    });
+    assert!(pending().is_empty());
+    assert!(handed_off.metadata["collaboration_group"].is_null());
+    let history = handed_off.metadata["assignment_history"]
+        .as_array()
+        .unwrap();
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[2]["to_type"], "user");
 }
 
 #[test]

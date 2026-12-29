@@ -77,7 +77,7 @@ test('nests streamed child blocks under their subagent', () => {
   })
 })
 
-test('projects persisted spawn and wait tools into a completed subagent activity', () => {
+test('only completes the targeted child while parallel assignments are starting or waiting', () => {
   const projected = projectWorkbenchSubagentActivity([
     {
       id: 'spawn-1',
@@ -93,6 +93,32 @@ test('projects persisted spawn and wait tools into a completed subagent activity
       createdAt: 1
     },
     {
+      id: 'spawn-2',
+      subtaskId: 'turn-1',
+      type: 'tool',
+      toolName: 'spawnAgent',
+      toolOutput: { agentId: 'agent-2' },
+      status: 'done',
+      createdAt: 1
+    },
+    {
+      id: 'spawn-3',
+      subtaskId: 'turn-1',
+      type: 'tool',
+      toolName: 'spawnAgent',
+      status: 'streaming',
+      createdAt: 1
+    },
+    {
+      id: 'wait-timeout',
+      subtaskId: 'turn-1',
+      type: 'tool',
+      toolName: 'waitAgent',
+      toolOutput: JSON.stringify({ timed_out: true }),
+      status: 'done',
+      createdAt: 2
+    },
+    {
       id: 'wait-1',
       subtaskId: 'turn-1',
       type: 'tool',
@@ -104,6 +130,11 @@ test('projects persisted spawn and wait tools into a completed subagent activity
     }
   ])
 
+  expect(nestWorkbenchProcessingBlocks(projected)).toMatchObject([
+    { assignmentIndex: 0, assignmentGroup: 'spawn-1' },
+    { assignmentIndex: 1, assignmentGroup: 'spawn-1' },
+    { assignmentIndex: 2, assignmentGroup: 'spawn-1' }
+  ])
   expect(projected).toEqual([
     expect.objectContaining({
       id: 'subagent-agent-1',
@@ -113,7 +144,9 @@ test('projects persisted spawn and wait tools into a completed subagent activity
       description: 'Say hello',
       status: 'done',
       agentStatus: 'done'
-    })
+    }),
+    expect.objectContaining({ anchorBlockId: 'spawn-2', status: 'streaming' }),
+    expect.objectContaining({ anchorBlockId: 'spawn-3', status: 'streaming' })
   ])
 })
 
@@ -1124,6 +1157,72 @@ describe('reduceWorkbenchMessages', () => {
         toolOutput: 'hello world'
       }
     ])
+  })
+
+  test('counts visible Unicode output independently across replacement and replay', () => {
+    const initial = reduceWorkbenchMessages([], {
+      type: 'block_created',
+      subtaskId: '9',
+      block: {
+        id: 'call_1',
+        subtaskId: '9',
+        type: 'tool',
+        toolName: 'bash',
+        status: 'streaming',
+        createdAt: 1,
+        toolOutput: '旧🙂'
+      }
+    })
+    const update = { type: 'block_updated' as const, subtaskId: '9', blockId: 'call_1' }
+    const first = reduceWorkbenchMessages(initial, {
+      ...update,
+      updates: { toolOutputDelta: '文' }
+    })
+    const body = '文'.repeat(64 * 1024 - 1)
+    const replaced = reduceWorkbenchMessages(first, {
+      ...update,
+      updates: { toolOutput: '🙂' + body, toolOutputDelta: '🚀' }
+    })
+    expect(replaced[0].blocks?.[0]).toMatchObject({
+      toolOutput: body + '🚀',
+      toolOutputTruncated: true,
+      toolOutputOriginalChars: 65_537
+    })
+    const append = { ...update, updates: { toolOutputDelta: '完' } }
+    expect(reduceWorkbenchMessages(replaced, append)[0].blocks?.[0]).toMatchObject({
+      toolOutput: body.slice(1) + '🚀完',
+      toolOutputOriginalChars: 65_538
+    })
+    expect(reduceWorkbenchMessages(first, append)[0].blocks?.[0]).toMatchObject({
+      toolOutput: '旧🙂文完',
+      toolOutputOriginalChars: 4
+    })
+  })
+
+  test('positions a plan delta against the replacement after a truncated plan', () => {
+    const initial = reduceWorkbenchMessages([], {
+      type: 'block_created',
+      subtaskId: '9',
+      block: {
+        id: 'plan',
+        subtaskId: '9',
+        type: 'plan',
+        content: 'x'.repeat(120_001),
+        status: 'streaming',
+        createdAt: 1
+      }
+    })
+    expect(initial[0].blocks?.[0].contentTruncated).toBe(true)
+    const update = { type: 'block_updated' as const, subtaskId: '9', blockId: 'plan' }
+    const replaced = reduceWorkbenchMessages(initial, {
+      ...update,
+      updates: { content: '新🙂' }
+    })
+    const next = reduceWorkbenchMessages(replaced, {
+      ...update,
+      updates: { contentDelta: '完', contentOffset: 2 }
+    })
+    expect(next[0].blocks?.[0]).toMatchObject({ content: '新🙂完', contentTruncated: undefined })
   })
 
   test('appends text block content deltas without replacing existing content', () => {

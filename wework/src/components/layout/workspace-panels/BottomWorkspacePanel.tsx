@@ -261,7 +261,7 @@ export const BottomWorkspacePanel = memo(function BottomWorkspacePanel({
                 showWorkbenchBackground ? 'bg-transparent' : 'bg-background'
               )}
             >
-              <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
+              <div className="flex min-w-0 items-center gap-1 overflow-x-auto overflow-y-hidden scrollbar-none">
                 {tabs.map(tab => (
                   <BottomWorkspaceTitleTab
                     id={tab.id}

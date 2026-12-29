@@ -6,6 +6,7 @@
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
+use wegent_project_notifications::IssueImRecipientResolver;
 
 use tokio::sync::mpsc;
 use wegent_runtime_execution::device_reconcile::{ReconcileServices, reconcile_after_register};
@@ -14,7 +15,7 @@ use super::{
     runtime::SocketRuntime,
     runtime_projection::{self, ProjectActivities},
 };
-use crate::state::AppState;
+use wegent_devices::DevicesState;
 
 pub use wegent_runtime_execution::device_reconcile::ReconcileJob;
 pub(super) use wegent_runtime_execution::device_reconcile::apply_snapshot;
@@ -37,14 +38,16 @@ pub(super) async fn next_job(
 /// The reconcile worker. Runs until the queue closes or the service stops.
 pub(crate) async fn run_worker(
     jobs: Arc<tokio::sync::Mutex<mpsc::Receiver<ReconcileJob>>>,
-    state: Arc<AppState>,
+    state: Arc<DevicesState>,
+    shutdown: Arc<crate::shutdown_state::ShutdownState>,
+    recipient: Option<Arc<dyn IssueImRecipientResolver>>,
     runtime: Weak<SocketRuntime>,
 ) {
     loop {
         let job = tokio::select! {
             job = next_job(&jobs) => job,
             () = tokio::time::sleep(Duration::from_secs(1)) => {
-                if state.shutdown.is_shutting_down() {
+                if shutdown.is_terminating() {
                     return;
                 }
                 continue;
@@ -53,7 +56,7 @@ pub(crate) async fn run_worker(
         let Some(job) = job else {
             return;
         };
-        if state.shutdown.is_shutting_down() {
+        if shutdown.is_terminating() {
             return;
         }
         let Some(runtime) = runtime.upgrade() else {
@@ -61,19 +64,39 @@ pub(crate) async fn run_worker(
         };
         reconcile_after_register(
             &ReconcileServices {
+                cursors: &runtime.reconcile_cursors,
                 mysql: &state.mysql,
-                transport: crate::runtime_work::transport(&state),
+                transport: crate::runtime_work::transport(
+                    state.redis.as_ref(),
+                    &state.socketio_rpc,
+                    state.socketio_redis.as_ref(),
+                ),
             },
             &ProjectActivities,
             job.user_id,
             &job.device_id,
             job.needs_confirmation_only,
-            |effects| {
+            |mut effects| {
                 super::runtime_projection_metrics::record_row(
                     effects.matched.as_ref(),
                     Some(effects.detail.as_str()),
                 );
-                runtime_projection::deliver(effects, &state, &runtime)
+                // Snapshot diagnostics belong to metrics, not the notification.
+                // A server-requested stop retains its reason on the execution.
+                if effects
+                    .matched
+                    .as_ref()
+                    .is_some_and(|row| matches!(row.status_or_empty(), "failed" | "cancelled"))
+                {
+                    effects.detail.clear();
+                }
+                runtime_projection::deliver(
+                    effects,
+                    &state.mysql,
+                    state.redis.as_ref(),
+                    recipient.as_deref(),
+                    &runtime,
+                )
             },
         )
         .await;
@@ -84,6 +107,7 @@ pub(crate) async fn run_worker(
 pub(crate) async fn verify_reconnect_projection(
     mysql: &brz_mysql::MysqlService,
 ) -> anyhow::Result<()> {
+    super::project_chat_snapshot::verify_revoked_snapshot(mysql).await?;
     wegent_runtime_execution::device_reconcile::verify_reconnect_projection(
         mysql,
         &ProjectActivities,

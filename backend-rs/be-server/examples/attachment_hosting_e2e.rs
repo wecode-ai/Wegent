@@ -165,13 +165,20 @@ impl AttachmentUploadBackend for MediaHosting {
         self.ordinary.backend_type()
     }
     async fn ensure_ready(&self) -> Result<(), UploadBackendError> {
-        self.ordinary.ensure_ready().await
+        // The ordinary bucket is intentionally absent. Ordinary writes still
+        // fail at store_object; images use the nearby media bucket.
+        Ok(())
     }
     async fn store_object(
         &self,
         request: StoreObjectRequest<'_>,
     ) -> Result<bool, UploadBackendError> {
-        self.ordinary.store_object(request).await
+        let backend = if request.mime_type.starts_with("image/") {
+            &self.media
+        } else {
+            &self.ordinary
+        };
+        backend.store_object(request).await
     }
     async fn upload_image_pid(&self, _request: ImageUploadRequest<'_>) -> Option<ImagePid> {
         None

@@ -88,9 +88,9 @@ export function WorkbenchRouteLayout({
     navigateTo('/')
     startNewChat()
   }
-  const handleStandaloneChat = () => {
+  const handleStandaloneChat = (deviceId?: string) => {
     navigateTo('/')
-    startStandaloneChat()
+    startStandaloneChat(deviceId)
   }
 
   const openSettings: ComponentProps<typeof DesktopSidebar>['onOpenSettings'] =
@@ -113,6 +113,7 @@ export function WorkbenchRouteLayout({
           user={state.user}
           projects={state.projects}
           devices={state.devices}
+          registeredDeviceNames={state.registeredDeviceNames}
           runtimeWork={state.runtimeWork}
           currentRuntimeTask={state.currentRuntimeTask}
           cloudWorkStatus={cloudWorkStatus}

@@ -173,7 +173,7 @@ async fn team_detail_reads_the_owner_once_when_a_team_resolves() {
     let queries = mysql.queries();
     assert_eq!(queries.len(), 1, "{queries:?}");
     assert!(
-        queries[0].sql.contains("SELECT id, user_id")
+        queries[0].sql.contains("tasks.user_id AS tasks_user_id")
             && queries[0].sql.contains("is_active IN (1, 2)"),
         "{}",
         queries[0].sql

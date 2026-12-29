@@ -36,7 +36,6 @@ fn client(provider: Arc<MemoryProvider>) -> BackgroundJobsClient {
     let client = BackgroundJobsClient::new(BackgroundJobsConfig {
         scheduler_enabled: false,
         worker_enabled: true,
-        job_allowlist: [super::super::POLL.to_owned()].into(),
         shutdown_grace: Duration::from_secs(1),
     });
     client
@@ -68,7 +67,7 @@ async fn worker_shutdown_during_polling_keeps_the_cursor_and_failure_budget() {
                     &context,
                     "wegent:lock:video:poll:42",
                     Duration::from_secs(5),
-                    async move {
+                    || async move {
                         started.notify_one();
                         std::future::pending::<Result<Completion>>().await
                     },
@@ -147,4 +146,16 @@ async fn a_watchdog_error_without_shutdown_still_consumes_a_failed_attempt() {
             .unwrap()
             .contains("business lock ownership lost")
     );
+}
+
+#[test]
+fn unexpected_errors_retry_only_for_cards_with_budget() {
+    let mut poll = input();
+    poll.card_context = None;
+    poll.poll_count = 0;
+    assert!(!retry_card(&poll));
+    poll.card_context = Some(json!({}));
+    assert!(retry_card(&poll));
+    poll.poll_count = super::super::maximum();
+    assert!(!retry_card(&poll));
 }

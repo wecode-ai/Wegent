@@ -4,13 +4,16 @@
 
 //! Persist one automation and its optional workflow association while locked.
 use super::{
-    ApiResult, NaiveDateTime, Rule, Value, dispatch, internal_error, invalid, json, literal,
-    schedule::next_occurrence, text, triggers, write::Project,
+    ApiResult, NaiveDateTime, Rule, Value, dispatch, feedback_handoff, internal_error, invalid,
+    json, literal, schedule::next_occurrence, text, triggers, write::Project,
 };
 use crate::{
     ProjectState,
     auth::UserRow,
+    board_snapshot::repository::ProjectRow,
+    loop_item_executions::TransactionView,
     loop_node_storage::{LoopNodeSchema, MYSQL_UNSET_DATETIME_SQL, json_literal},
+    project_change_requests::rule_route,
     project_store,
 };
 use brz_mysql::{MysqlTransaction, MysqlTransactionService};
@@ -30,6 +33,7 @@ pub(super) async fn save(
     tx: &mut MysqlTransactionService,
     state: &ProjectState,
     project: i64,
+    source: &ProjectRow,
     user: &UserRow,
     input: Value,
     rule: Option<Rule>,
@@ -70,7 +74,7 @@ pub(super) async fn save(
             cron = None
         }
     }
-    let cfg = triggers::canonical(
+    let mut cfg = triggers::canonical(
         event,
         input
             .get("eventConfig")
@@ -79,6 +83,25 @@ pub(super) async fn save(
     );
     triggers::validate_config(tx, project, event, &cfg, enabled).await?;
     let mut metadata = old.as_object().cloned().unwrap_or_default();
+    let id = previous.map_or_else(project_store::id, |rule| rule.id.clone());
+    metadata.remove("feedback_handoff_grant");
+    metadata.remove("last_feedback_handoff_status");
+    if event != Some("task.created") && input["eventConfig"].get("feedback_handoff").is_none() {
+        cfg.as_object_mut().unwrap().remove("feedback_handoff");
+    }
+    if let Some(destination) = feedback_handoff::destination(event, &mut cfg, old, project)?
+        && enabled
+    {
+        if source.task_provider() != "local" {
+            return Err(invalid("Feedback handoff requires a native Issue source"));
+        }
+        let view = TransactionView::new(tx, &state.mysql);
+        feedback_handoff::validate_destination(&view, user.id, &destination).await?;
+        metadata.insert(
+            "feedback_handoff_grant".into(),
+            destination.grant(&id, project, user.id),
+        );
+    }
     for (k, v) in [
         ("trigger_type", json!(trigger)),
         ("event_type", json!(event)),
@@ -123,7 +146,7 @@ pub(super) async fn save(
         update(tx, row, &changed, None).await?;
         Ok(row.id.clone())
     } else {
-        insert(tx, project, changed).await
+        insert(tx, project, id, changed).await
     }
 }
 
@@ -142,14 +165,17 @@ fn status(enabled: bool) -> &'static str {
 async fn insert(
     tx: &mut impl MysqlTransaction,
     project: i64,
+    id: String,
     mut values: Changes<'_>,
 ) -> ApiResult<String> {
-    let id = project_store::id();
     let schema = LoopNodeSchema::load(tx).await.map_err(internal_error)?;
     let mut fields = BTreeMap::from([
         ("id", literal(&id)),
         ("resource_type", "'automation_rule'".into()),
         ("cloud_project_id", format!("'{project}'")),
+        // New rules belong to the project, independently of hook deletion.
+        // Keep internal and scheduled rules out of the legacy parentless range.
+        ("parent_id", format!("'{project}'")),
         ("title", literal(values.title)),
         ("description", literal(values.description)),
         ("status", status(values.enabled).into()),
@@ -159,6 +185,11 @@ async fn insert(
     ]);
     if let Some(due) = values.due_at {
         fields.insert("due_at", date_sql(due));
+    }
+    if values.enabled
+        && let Some(path) = rule_route(&values.metadata)
+    {
+        fields.insert("path", literal(&path));
     }
     schema.insert(tx, fields).await.map_err(internal_error)?;
     if triggers::bind_workflow(&mut values.metadata, &id)? {
@@ -213,6 +244,13 @@ fn update_sql(
     if row.enabled != values.enabled {
         set.push(format!("status={}", status(values.enabled)));
     }
+    let route = rule_route(&values.metadata).filter(|_| values.enabled);
+    if deleted.is_none() {
+        set.push("parent_id=cloud_project_id".into());
+    }
+    // A backfilled numeric subscription has a path even though the original
+    // metadata still holds a number. Derive the path only from the new rule.
+    set.push(format!("path={}", literal(route.as_deref().unwrap_or(""))));
     if row.due_at != due {
         set.push(format!(
             "due_at={}",
@@ -276,4 +314,50 @@ pub(super) async fn delete(
         tx.execute(sql, ()).await.map_err(internal_error)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_repairs_and_clears_legacy_rule_routes() {
+        let mut row = Rule {
+            id: "rule".into(),
+            project_id: "42".into(),
+            title: "Checks".into(),
+            description: "Continue".into(),
+            agent_id: String::new(),
+            updated_by: Some(7),
+            enabled: true,
+            due_at: None,
+            version: 1,
+            created_at: NaiveDateTime::default(),
+            updated_at: NaiveDateTime::default(),
+            deleted_at: None,
+            metadata: json!({"trigger_type":"event","event_type":"change_request.checks_completed",
+                "event_config":{"subscription_id":"hook","execution_target":"continue_binding",
+                    "require_head_match":true}}),
+        };
+        let mut values = Changes {
+            actor: 7,
+            title: &row.title,
+            description: &row.description,
+            enabled: true,
+            due_at: None,
+            metadata: row.metadata.clone(),
+        };
+        let save = update_sql(&row, &values, None, None);
+        assert!(save.contains("path='pr-webhook:check:hook'"));
+        values.enabled = false;
+        let disable = update_sql(&row, &values, None, None);
+        assert!(disable.contains("path=''"));
+
+        row.metadata["event_type"] = json!("change_request.checks_failed");
+        row.metadata["event_config"] = json!({"subscription_id":17});
+        values.enabled = true;
+        values.metadata = json!({"trigger_type":"event","event_type":"task.created"});
+        let internal = update_sql(&row, &values, None, None);
+        assert!(internal.contains("path=''"));
+    }
 }

@@ -78,8 +78,9 @@ enum DirectoryMode {
 }
 
 struct GitProcess {
-    child: tokio::process::Child,
+    // The guard must see the tree before dropping Child kills the root.
     tree: ProcessTreeGuard,
+    child: tokio::process::Child,
     attached: std::io::Result<()>,
 }
 
@@ -261,7 +262,7 @@ async fn capture_git(
 }
 
 async fn supervise_git(
-    process: GitProcess,
+    mut process: GitProcess,
     access: Option<DirectoryGuard>,
     cwd: Option<std::path::PathBuf>,
     input: Option<Vec<u8>>,
@@ -269,11 +270,8 @@ async fn supervise_git(
     max_output_bytes: usize,
     mut cancelled: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<GitCapture, GitRunError> {
-    let GitProcess {
-        mut child,
-        mut tree,
-        attached,
-    } = process;
+    let child = &mut process.child;
+    let tree = &mut process.tree;
     let pid = child.id();
     let access = Arc::new(access);
     log_git_directory_use("native git directory acquired", cwd.as_deref(), pid);
@@ -282,9 +280,9 @@ async fn supervise_git(
     let stdin = child.stdin.take();
     let result = {
         let capture = async {
-            attached?;
+            process.attached?;
             let (status, stdout, stderr, ()) = tokio::try_join!(
-                child.wait(),
+                tree.wait_child(child),
                 finish_pipe(stdout),
                 finish_pipe(stderr),
                 write_input(stdin, input)
@@ -306,6 +304,8 @@ async fn supervise_git(
         }
     };
     if let Err(original) = &result {
+        // Terminate reachable descendants before any diagnostic try_wait() can reap the root.
+        tree.terminate();
         if original.timed_out
             && std::env::var("WEWORK_PROJECT_INDEX_DIAGNOSTICS").as_deref() == Ok("1")
         {
@@ -321,12 +321,12 @@ async fn supervise_git(
                 ],
             );
         }
-        tree.terminate();
         if let Err(error) = child.kill().await {
             if child.try_wait().ok().flatten().is_none() {
                 // Reporting the failed kill must not release a still-running
                 // child's directory, even if it has already closed its pipes.
                 let pending_access = Arc::clone(&access);
+                let mut child = process.child;
                 tokio::spawn(async move {
                     let _access = pending_access;
                     let _ = child.wait().await;

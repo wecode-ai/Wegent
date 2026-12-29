@@ -402,7 +402,7 @@ pub async fn handle(
             &method,
             params,
             timeout_seconds,
-            project_transcript,
+            crate::runtime_rpc_policy::TaskScope::for_read(project_transcript),
             identity
                 .credential_expires_at
                 .map(|expires_at| (identity.user_name.trim(), expires_at)),
@@ -410,6 +410,8 @@ pub async fn handle(
                 .personal_device_read
                 .then_some(user_id)
                 .filter(|_| !project_transcript),
+            false,
+            false,
         )
         .await;
         if let Some((retain, instance)) = owned_app {

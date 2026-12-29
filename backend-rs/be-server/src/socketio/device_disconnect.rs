@@ -13,6 +13,7 @@
 //! request session and commits once; the emissions happen after the database
 //! connection is released. Errors are logged, never propagated.
 
+use brz_redis::RedisService;
 use std::sync::Arc;
 
 use brz_mysql::{MysqlResult, MysqlRow, MysqlTransaction as _};
@@ -21,7 +22,7 @@ use serde::Serialize;
 
 use crate::socketio::device_lifecycle::publish_room_event;
 use crate::socketio::runtime::{CHAT_NAMESPACE, SocketRuntime};
-use crate::state::AppState;
+use wegent_task_mutations::TaskMutationsState;
 use wegent_task_mutations::{TaskUpdateBody, update_task};
 
 /// `executor_name` of one device's work (`f"device-{device_id}"`).
@@ -52,10 +53,11 @@ impl FailedSubtask {
 /// `_handle_device_disconnect`: fail the device's RUNNING subtasks and their
 /// parent tasks.
 pub async fn fail_running_subtasks(
-    state: &AppState,
+    mutations: &TaskMutationsState,
     user_id: i64,
     route_id: &str,
 ) -> Vec<FailedSubtask> {
+    let state = &mutations.views;
     let executor_name = format!("{DEVICE_EXECUTOR_PREFIX}{route_id}");
     // The source's sharded session fans a filter without a task id out across
     // every `subtasks` shard, so the deployment's table list decides the reads.
@@ -113,15 +115,7 @@ pub async fn fail_running_subtasks(
     for task_id in task_ids {
         let mut body = TaskUpdateBody::default();
         body.status.set("FAILED".to_owned());
-        if let Err(error) = update_task(
-            &crate::task_view_state::mutations(state),
-            user_id,
-            task_id,
-            None,
-            &body,
-        )
-        .await
-        {
+        if let Err(error) = update_task(mutations, user_id, task_id, None, &body).await {
             tracing::error!(
                 ?error,
                 user_id,
@@ -146,7 +140,7 @@ struct ChatError<'a> {
 /// `extended_emitter.emit_chat_error`: local delivery plus the adapter publish
 /// for the task room.
 pub async fn emit_chat_errors(
-    state: &AppState,
+    redis: Option<&RedisService>,
     runtime: &Arc<SocketRuntime>,
     failed: &[FailedSubtask],
 ) {
@@ -166,7 +160,7 @@ pub async fn emit_chat_errors(
             tracing::warn!(%error, task_id = subtask.task_id, "chat:error local delivery failed");
         }
         let room = format!("task:{}", subtask.task_id);
-        publish_room_event(state, "chat:error", &payload, CHAT_NAMESPACE, &room).await;
+        publish_room_event(redis, "chat:error", &payload, CHAT_NAMESPACE, &room).await;
     }
 }
 
@@ -245,6 +239,9 @@ mod tests {
                 let row = vec![
                     ("id", Value::I64(7)),
                     ("user_id", Value::I64(1)),
+                    ("kind", Value::Text("Task".into())),
+                    ("name", Value::Text("task".into())),
+                    ("namespace", Value::Text("default".into())),
                     (
                         "json",
                         Value::Text(r#"{"status":{"status":"RUNNING"}}"#.into()),
@@ -261,7 +258,7 @@ mod tests {
         .await;
         let state = crate::app_test_support::app(fixture.mysql.clone());
 
-        let failed = fail_running_subtasks(&state, 1, "runner").await;
+        let failed = fail_running_subtasks(&state.completion_hooks().mutations, 1, "runner").await;
 
         assert_eq!(failed.len(), 2);
         assert_eq!(failed[0].subtask_id, 4);

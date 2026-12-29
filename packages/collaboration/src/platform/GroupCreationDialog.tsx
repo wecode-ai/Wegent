@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useMemo, useRef } from 'react'
 import { DialogSurface } from '../controls/DialogSurface'
 import { TextField as ControlInput } from '../controls/TextField'
 import { Button as ControlButton } from '../markdown/Button'
@@ -19,6 +19,7 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
     agentActionBusy,
     agentConfiguration,
     candidates,
+    candidatesByKey,
     commands,
     createMembers,
     currentUserId,
@@ -46,8 +47,23 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
     workspace,
   } = model
   const dialogRef = useRef<HTMLFormElement>(null)
-  const selectedLeader = candidates.find(
-    candidate => candidate.value === leader && (!model.projectRoles || candidate.kind === 'agent')
+  const leadCandidate = candidatesByKey.get(leader)?.candidate
+  const selectedLeader =
+    !model.projectRoles || leadCandidate?.kind === 'agent' ? leadCandidate : null
+  const templateCandidates = useMemo(
+    () =>
+      model.fixedLeader
+        ? []
+        : Array.from(candidatesByKey.values(), ({ candidate, label }) => ({
+            ...candidate,
+            label,
+            responsibility: '',
+          })),
+    [candidatesByKey, model.fixedLeader]
+  )
+  const existingNames = useMemo(
+    () => (model.fixedLeader ? [] : groups.map(group => group.name)),
+    [groups, model.fixedLeader]
   )
   return (
     <div
@@ -159,13 +175,9 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
                   }
                   listEnvironments={commands.listTemplateEnvironments}
                   locale={locale}
-                  candidates={candidates.map(candidate => ({
-                    ...candidate,
-                    label: candidate.name,
-                    responsibility: '',
-                  }))}
+                  candidates={templateCandidates}
                   currentUserId={currentUserId}
-                  existingNames={groups.map(group => group.name)}
+                  existingNames={existingNames}
                   disabled={saving || participantsPending}
                   onApply={async (drafts, document, resolveRouting) => {
                     const created = commands.createTemplateGroups
@@ -233,11 +245,7 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
                           })
                         }
                       }
-                      return next.map(member =>
-                        `${member.kind}:${member.id}` === candidate.value
-                          ? { ...member, responsibility: '' }
-                          : member
-                      )
+                      return next
                     })
                     setLeader(candidate.value)
                   }}

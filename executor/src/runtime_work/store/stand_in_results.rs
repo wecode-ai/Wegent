@@ -1,33 +1,40 @@
 //! Bounded pending-result reads shared by JSON and SQLite indexes.
-use super::{Reverse, RuntimeTaskLink, RuntimeWorkIndex, RuntimeWorkStore};
+use super::super::stand_in_result::PendingAt;
+use super::{RuntimeTaskLink, RuntimeWorkIndex, RuntimeWorkStore};
 use std::ops::Bound::{Excluded, Unbounded};
 
-pub(super) type ResultKey = (Reverse<i64>, String);
+pub(super) type ResultKey = (PendingAt, String);
 
 impl RuntimeWorkIndex {
     pub(super) fn update_stand_in_result(
         &mut self,
         id: &str,
-        previous: Option<i64>,
-        current: Option<i64>,
+        previous: Option<PendingAt>,
+        current: Option<PendingAt>,
     ) {
         if previous == current {
             return;
         }
         if let Some(previous) = previous {
-            self.stand_in_results
-                .remove(&(Reverse(previous), id.to_owned()));
+            self.stand_in_results.remove(&(previous, id.to_owned()));
         }
         if let Some(current) = current {
-            self.stand_in_results
-                .insert((Reverse(current), id.to_owned()));
+            self.stand_in_results.insert((current, id.to_owned()));
         }
     }
 }
 
 impl RuntimeWorkStore {
     pub(in crate::runtime_work) fn pending_stand_in_results(&self) -> Vec<RuntimeTaskLink> {
+        self.pending_stand_in_results_at(super::super::util::now_ms())
+    }
+
+    pub(in crate::runtime_work) fn pending_stand_in_results_at(
+        &self,
+        now: i64,
+    ) -> Vec<RuntimeTaskLink> {
         const LIMIT: usize = 32;
+        let due = |key: &&ResultKey| key.0 <= PendingAt::FollowUp(now);
         self.refresh_index_from_disk_if_changed();
         let (Ok(mut cursor), Ok(index)) = (self.stand_in_result_cursor.lock(), self.index.lock())
         else {
@@ -39,12 +46,14 @@ impl RuntimeWorkStore {
                 .range::<ResultKey, _>((Excluded(after), Unbounded)),
             None => index.stand_in_results.range::<ResultKey, _>(..),
         }
+        .take_while(due)
         .take(LIMIT)
         .peekable();
         if pending.peek().is_none() && cursor.is_some() {
             pending = index
                 .stand_in_results
                 .range::<ResultKey, _>(..)
+                .take_while(due)
                 .take(LIMIT)
                 .peekable();
         }

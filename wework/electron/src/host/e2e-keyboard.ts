@@ -25,8 +25,11 @@ const KEYS: Record<string, string> = {
   B: 'B',
   C: 'C',
   F: 'F',
+  F3: 'F3',
+  G: 'G',
   J: 'J',
   M: 'M',
+  P: 'P',
   R: 'R',
   S: 'S',
   T: 'T',
@@ -56,13 +59,83 @@ function requireAvailableContents(contents: WebContents) {
   }
 }
 
+const FOCUS_SETTLE_TIMEOUT_MS = 2000
+const FOCUS_POLL_INTERVAL_MS = 10
+
+function requireFocusedContents(contents: WebContents) {
+  requireAvailableContents(contents)
+  if (!contents.isFocused()) {
+    throw new HostCapabilityError(
+      'e2e_focus_timeout',
+      `Verification view did not acquire focus within ${FOCUS_SETTLE_TIMEOUT_MS}ms`
+    )
+  }
+}
+
+async function focusAndWaitForContentsFocus(contents: WebContents) {
+  if (contents.isFocused()) return
+  if (typeof contents.on !== 'function' || typeof contents.off !== 'function') {
+    contents.focus()
+    requireFocusedContents(contents)
+    return
+  }
+  await new Promise<void>((resolve, reject) => {
+    let settled = false
+    const finish = (error?: Error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeout)
+      clearInterval(poll)
+      contents.off('focus', onFocus)
+      contents.off('destroyed', onDestroyed)
+      if (error) reject(error)
+      else resolve()
+    }
+    const onDestroyed = () =>
+      finish(new HostCapabilityError('e2e_view_unavailable', 'Verification view is unavailable'))
+    const onFocus = () => {
+      if (contents.isDestroyed()) {
+        onDestroyed()
+        return
+      }
+      if (contents.isFocused()) finish()
+    }
+    contents.on('focus', onFocus)
+    contents.on('destroyed', onDestroyed)
+    const poll = setInterval(onFocus, FOCUS_POLL_INTERVAL_MS)
+    const timeout = setTimeout(() => {
+      if (contents.isDestroyed()) {
+        onDestroyed()
+        return
+      }
+      if (contents.isFocused()) {
+        finish()
+        return
+      }
+      finish(
+        new HostCapabilityError(
+          'e2e_focus_timeout',
+          `Verification view did not acquire focus within ${FOCUS_SETTLE_TIMEOUT_MS}ms`
+        )
+      )
+    }, FOCUS_SETTLE_TIMEOUT_MS)
+    try {
+      contents.focus()
+      onFocus()
+    } catch (error) {
+      finish(error instanceof Error ? error : new Error(String(error)))
+    }
+  })
+  requireFocusedContents(contents)
+}
+
 async function focusInputContents(contents: WebContents, focusWindow: () => void | Promise<void>) {
   // The renderer may already have focused an exact editor. Re-activating
   // its window here can replace that focus before native input is delivered.
   if (contents.isFocused()) return
   await focusWindow()
   requireAvailableContents(contents)
-  contents.focus()
+  await focusAndWaitForContentsFocus(contents)
 }
 
 export async function sendE2EKey(

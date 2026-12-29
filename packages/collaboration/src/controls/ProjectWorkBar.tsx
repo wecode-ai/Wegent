@@ -21,16 +21,9 @@ import {
   Search,
   X,
 } from 'lucide-react'
-import {
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-  type ReactElement,
-} from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode, type ReactElement } from 'react'
 import { ComposerContextButton } from '../composer/ComposerContextButton'
-import { useFocusRequest } from '../dom-events'
+import { useFocusRequest, useHorizontalScrollFade } from '../dom-events'
 import type { CollaborationTranslate } from '../i18n'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { Button as ControlButton } from '../markdown/Button'
@@ -43,6 +36,7 @@ import {
 } from './project-work-bar-utils'
 import { ProjectFolderIcon } from './ProjectFolderIcon'
 import { DialogSurface } from './DialogSurface'
+import { Tooltip } from './Tooltip'
 import { Popover, PopoverContent, PopoverTrigger } from './Popover'
 import { TextField as ControlInput } from './TextField'
 export type ProjectCreateMode = 'scratch' | 'existing' | 'git'
@@ -142,10 +136,15 @@ export function ProjectWorkBar({
   endContext,
 }: ProjectWorkBarProps) {
   const portalTheme = useCollaborationPortalTheme()
+  const [trackElement, setTrackElement] = useState<HTMLDivElement | null>(null)
   const [containerElement, setContainerElement] = useState<HTMLDivElement | null>(null)
+  useHorizontalScrollFade(trackElement)
   const menuRef = useRef<HTMLDivElement>(null)
   const [triggerElement, setTriggerElement] = useState<HTMLButtonElement | null>(null)
-  const [handledOpenSignals, setHandledOpenSignals] = useState<{project?: number; external?: number}>({})
+  const [handledOpenSignals, setHandledOpenSignals] = useState<{
+    project?: number
+    external?: number
+  }>({})
 
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [open, setOpen] = useState(false)
@@ -302,12 +301,15 @@ export function ProjectWorkBar({
       project: projectOpenRequested ? projectMenuOpenSignal : handledOpenSignals.project,
       external: externalOpenRequested ? externalMenuOpenSignal : handledOpenSignals.external,
     })
-    setExternalMenuAnchorElement(externalOpenRequested || isMobile ? null : projectMenuAnchorElement)
+    setExternalMenuAnchorElement(
+      externalOpenRequested || isMobile ? null : projectMenuAnchorElement
+    )
     setOpen(true)
   }
 
   useFocusRequest(searchInputRef, projectMenuOpenSignal ?? externalMenuOpenSignal, {
-    enabled: open && !isMobile && Boolean(handledOpenSignals.project || handledOpenSignals.external),
+    enabled:
+      open && !isMobile && Boolean(handledOpenSignals.project || handledOpenSignals.external),
   })
 
   const handleSelectProject = (projectId: number) => {
@@ -549,45 +551,51 @@ export function ProjectWorkBar({
                           {project.name}
                         </span>
                         <span className="flex min-w-0 items-center gap-1.5 text-xs leading-4 text-text-secondary">
-                          <span
-                            data-testid={`project-option-detail-${project.id}`}
-                            className="min-w-0 flex-1 truncate"
-                            title={workspacePath ?? projectDetail}
+                          <Tooltip
+                            label={workspacePath ?? projectDetail}
+                            onlyWhenTruncated={(workspacePath ?? projectDetail) === projectDetail}
                           >
-                            {projectDetail}
-                          </span>
+                            <span
+                              data-testid={`project-option-detail-${project.id}`}
+                              className="min-w-0 flex-1 truncate"
+                            >
+                              {projectDetail}
+                            </span>
+                          </Tooltip>
                           {bindRequired && (workspacePath || projectDescription) && (
                             <span className="shrink-0">{unboundWorkspaceLabel}</span>
                           )}
                           {!bindRequired && deviceLabel && (
-                            <span
-                              className="flex min-w-0 items-center gap-1"
-                              title={
+                            <Tooltip
+                              label={
                                 deviceIp && deviceIp !== deviceLabel
                                   ? `${deviceLabel} · ${deviceIp}`
                                   : deviceLabel
                               }
+                              onlyWhenTruncated={!(deviceIp && deviceIp !== deviceLabel)}
                             >
-                              <DeviceIcon className="h-3.5 w-3.5 shrink-0" />
-                              <span className="min-w-0 max-w-24 truncate text-text-secondary">
-                                {deviceLabel}
+                              <span className="flex min-w-0 items-center gap-1">
+                                <DeviceIcon className="h-3.5 w-3.5 shrink-0" />
+                                <span className="min-w-0 max-w-24 truncate text-text-secondary">
+                                  {deviceLabel}
+                                </span>
+                                {(!localDevice ||
+                                  deviceStatus !== 'online' ||
+                                  !versionCompatible) && (
+                                  <>
+                                    <span
+                                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${getWorkspaceStatusDotClass(deviceStatus)}`}
+                                    />
+                                    <span className="shrink-0">
+                                      {getCompactWorkspaceStatusLabel(
+                                        deviceStatus,
+                                        versionCompatible
+                                      )}
+                                    </span>
+                                  </>
+                                )}
                               </span>
-                              {(!localDevice ||
-                                deviceStatus !== 'online' ||
-                                !versionCompatible) && (
-                                <>
-                                  <span
-                                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${getWorkspaceStatusDotClass(deviceStatus)}`}
-                                  />
-                                  <span className="shrink-0">
-                                    {getCompactWorkspaceStatusLabel(
-                                      deviceStatus,
-                                      versionCompatible
-                                    )}
-                                  </span>
-                                </>
-                              )}
-                            </span>
+                            </Tooltip>
                           )}
                         </span>
                       </div>
@@ -663,12 +671,22 @@ export function ProjectWorkBar({
                               }`}
                             />
                           )}
-                          <span className="min-w-0 flex-1 truncate" title={workspace.workspacePath}>
-                            {localWorkspace
-                              ? workspaceFolderName(workspace.workspacePath)
-                              : workspace.deviceName?.trim() ||
-                                t('workbench.environment_device_unknown', '未知设备')}
-                          </span>
+                          <Tooltip
+                            label={workspace.workspacePath}
+                            onlyWhenTruncated={
+                              localWorkspace
+                                ? workspaceFolderName(workspace.workspacePath) ===
+                                  workspace.workspacePath
+                                : false
+                            }
+                          >
+                            <span className="min-w-0 flex-1 truncate">
+                              {localWorkspace
+                                ? workspaceFolderName(workspace.workspacePath)
+                                : workspace.deviceName?.trim() ||
+                                  t('workbench.environment_device_unknown', '未知设备')}
+                            </span>
+                          </Tooltip>
                           {!localWorkspace && (
                             <span className="min-w-0 max-w-[7rem] truncate text-xs text-text-secondary">
                               {workspace.workspacePath}
@@ -738,140 +756,194 @@ export function ProjectWorkBar({
       <div
         data-testid="project-work-bar"
         className={cn(
-          'project-work-bar flex min-h-[56px] w-full min-w-0 flex-wrap items-center gap-2 px-6',
+          'project-work-bar flex min-h-[56px] w-full min-w-0 items-center px-6',
           className
         )}
       >
-        {showProjectSelector ? (
-          <div
-            ref={setContainerElement}
-            className={cn('relative min-w-0 max-w-full', !isMobile && 'max-w-[18rem] shrink')}
-          >
-            {isMobile ? (
-              open && (
-                <DialogSurface
-                  inline={false}
-                  onClose={closeMenu}
-                  initialFocus={() => menuRef.current}
-                  finalFocus={() => externalMenuAnchorElement ?? triggerElement}
-                  render={
+        <div
+          ref={setTrackElement}
+          data-testid="project-work-bar-track"
+          className="project-work-bar-track scrollbar-none"
+        >
+          {showProjectSelector ? (
+            <div
+              ref={setContainerElement}
+              className={cn('relative min-w-0 max-w-full', !isMobile && 'max-w-[11rem] shrink-0')}
+            >
+              {isMobile ? (
+                open && (
+                  <DialogSurface
+                    inline={false}
+                    onClose={closeMenu}
+                    initialFocus={() => menuRef.current}
+                    finalFocus={() => externalMenuAnchorElement ?? triggerElement}
+                    render={
+                      <div
+                        {...portalTheme}
+                        aria-label={selectorLabel ?? t('workbench.project_sheet_title', '选择项目')}
+                        data-testid="project-work-mobile-sheet"
+                        className={cn(
+                          portalTheme.className,
+                          'fixed inset-0 m-0 flex h-full max-h-none items-end bg-black/25'
+                        )}
+                        onClick={event => {
+                          if (event.target === event.currentTarget) closeMenu()
+                        }}
+                      />
+                    }
+                  >
                     <div
-                      {...portalTheme}
-                      aria-label={selectorLabel ?? t('workbench.project_sheet_title', '选择项目')}
-                      data-testid="project-work-mobile-sheet"
-                      className={cn(
-                        portalTheme.className,
-                        'fixed inset-0 m-0 flex h-full max-h-none items-end bg-black/25'
-                      )}
-                      onClick={event => {
-                        if (event.target === event.currentTarget) closeMenu()
-                      }}
-                    />
-                  }
+                      ref={menuRef}
+                      tabIndex={-1}
+                      data-testid="project-work-menu"
+                      data-mobile="true"
+                      className="flex max-h-[45dvh] w-full flex-col rounded-t-xl border border-border bg-popover text-text-primary shadow-lg outline-none"
+                    >
+                      {menuContent}
+                    </div>
+                  </DialogSurface>
+                )
+              ) : (
+                <PopoverContent
+                  ref={menuRef}
+                  data-testid="project-work-menu"
+                  aria-label={selectorLabel ?? t('workbench.project_sheet_title', '选择项目')}
+                  anchor={externalMenuAnchorElement ?? containerElement}
+                  align={externalMenuAnchorElement ? 'center' : 'start'}
+                  side="top"
+                  sideOffset={8}
+                  collisionPadding={16}
+                  initialFocus={() => searchInputRef.current}
+                  finalFocus={() => externalMenuAnchorElement ?? triggerElement}
+                  className={cn('flex w-80 flex-col overflow-hidden p-1.5', menuClassName)}
+                  style={{
+                    maxHeight: `min(${PROJECT_MENU_MAX_HEIGHT}px, var(--available-height))`,
+                  }}
                 >
-                  <div
-                    ref={menuRef}
-                    tabIndex={-1}
-                    data-testid="project-work-menu"
-                    data-mobile="true"
-                    className="flex max-h-[45dvh] w-full flex-col rounded-t-xl border border-border bg-popover text-text-primary shadow-lg outline-none"
-                  >
-                    {menuContent}
-                  </div>
-                </DialogSurface>
-              )
-            ) : (
-              <PopoverContent
-                ref={menuRef}
-                data-testid="project-work-menu"
-                aria-label={selectorLabel ?? t('workbench.project_sheet_title', '选择项目')}
-                anchor={externalMenuAnchorElement ?? containerElement}
-                align={externalMenuAnchorElement ? 'center' : 'start'}
-                side="top"
-                sideOffset={8}
-                collisionPadding={16}
-                initialFocus={() => searchInputRef.current}
-                finalFocus={() => externalMenuAnchorElement ?? triggerElement}
-                className={cn('flex w-80 flex-col overflow-hidden p-1.5', menuClassName)}
-                style={{
-                  maxHeight: `min(${PROJECT_MENU_MAX_HEIGHT}px, var(--available-height))`,
-                }}
-              >
-                {menuContent}
-              </PopoverContent>
-            )}
-            {isMobile ? (
-              renderTrigger(
-                <ControlButton
-                  variant="unstyled"
-                  ref={setTriggerElement}
-                  type="button"
-                  data-testid="project-work-button"
-                  onClick={isMobile ? handleToggleMenu : undefined}
-                  className={cn(
-                    'flex h-11 min-w-[44px] items-center gap-2 rounded-full px-2 text-base font-medium leading-5 text-text-secondary transition-[background-color,color,box-shadow] hover:bg-background/70 hover:text-text-primary hover:shadow-[0_8px_22px_rgba(0,0,0,0.10)] focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-[color-mix(in_srgb,rgb(var(--color-focus-ring))_80%,rgb(var(--color-text-primary))_20%)]',
-                    open &&
-                      'bg-background/70 text-text-primary shadow-[0_8px_22px_rgba(0,0,0,0.10)]',
-                    buttonClassName
-                  )}
-                  aria-expanded={open}
-                  aria-label={projectWorkTriggerAriaLabel}
-                >
-                  {currentProject ? (
-                    <>
-                      <ProjectFolderIcon project={currentProject} className="h-4 w-4" />
-                      <span className="max-w-[12rem] truncate">{selectedProjectLabel}</span>
-                    </>
-                  ) : (
-                    <>
-                      <FolderPlus className="h-5 w-5" />
-                      <span className="min-w-0 truncate">{projectWorkTriggerLabel}</span>
-                    </>
-                  )}
-                  <ChevronDown className="h-4 w-4" />
-                </ControlButton>
-              )
-            ) : currentProject ? (
-              <div className="flex h-11 w-full min-w-0 items-center rounded-full md:h-7">
-                {showClearButton ? (
-                  <ComposerContextButton
-                    data-testid="clear-project-button"
-                    onClick={handleClearProject}
-                    title={menuLabels?.clear ?? t('workbench.no_project', '不使用项目')}
-                    aria-label={menuLabels?.clear ?? t('workbench.no_project', '不使用项目')}
-                    className="group w-11 shrink-0 justify-center px-0 md:w-7"
-                  >
-                    <ProjectFolderIcon
-                      project={currentProject}
-                      className="h-4 w-4 group-hover:hidden group-focus-visible:hidden"
-                    />
-                    <X className="hidden h-4 w-4 group-hover:block group-focus-visible:block" />
-                  </ComposerContextButton>
-                ) : (
-                  <span className="flex h-11 w-11 shrink-0 items-center justify-center text-text-secondary md:h-7 md:w-7">
-                    <ProjectFolderIcon project={currentProject} className="h-4 w-4" />
-                  </span>
-                )}
-                {renderTrigger(
-                  <ComposerContextButton
+                  {menuContent}
+                </PopoverContent>
+              )}
+              {isMobile ? (
+                renderTrigger(
+                  <ControlButton
+                    variant="unstyled"
                     ref={setTriggerElement}
                     type="button"
                     data-testid="project-work-button"
                     onClick={isMobile ? handleToggleMenu : undefined}
-                    title={t('workbench.change_project', '更改项目')}
-                    className="w-full px-1.5"
+                    className={cn(
+                      'flex h-11 min-w-[44px] items-center gap-2 rounded-full px-2 text-base font-medium leading-5 text-text-secondary transition-[background-color,color,box-shadow] hover:bg-background/70 hover:text-text-primary hover:shadow-[0_8px_22px_rgba(0,0,0,0.10)] focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-[color-mix(in_srgb,rgb(var(--color-focus-ring))_80%,rgb(var(--color-text-primary))_20%)]',
+                      open &&
+                        'bg-background/70 text-text-primary shadow-[0_8px_22px_rgba(0,0,0,0.10)]',
+                      buttonClassName
+                    )}
                     aria-expanded={open}
                     aria-label={projectWorkTriggerAriaLabel}
                   >
-                    <span className="min-w-0 truncate">{selectedProjectLabel}</span>
-                    {pendingWorkspaceSelection ? (
+                    {currentProject ? (
                       <>
-                        <span className="text-text-muted">·</span>
-                        <span className="shrink-0 text-text-secondary">
-                          {t('workbench.select_workspace', '选择工作区')}
-                        </span>
+                        <ProjectFolderIcon project={currentProject} className="h-4 w-4" />
+                        <span className="max-w-[12rem] truncate">{selectedProjectLabel}</span>
                       </>
-                    ) : null}
+                    ) : (
+                      <>
+                        <FolderPlus className="h-5 w-5" />
+                        <span className="min-w-0 truncate">{projectWorkTriggerLabel}</span>
+                      </>
+                    )}
+                    <ChevronDown className="h-4 w-4" />
+                  </ControlButton>
+                )
+              ) : currentProject ? (
+                showClearButton ? (
+                  <div className="flex h-11 w-full min-w-0 items-center rounded-full md:h-7">
+                    <ComposerContextButton
+                      data-testid="clear-project-button"
+                      onClick={handleClearProject}
+                      aria-label={menuLabels?.clear ?? t('workbench.no_project', '不使用项目')}
+                      className="group ml-1 h-11 w-11 shrink-0 justify-center px-0 md:h-6 md:min-h-6 md:w-6"
+                    >
+                      <ProjectFolderIcon
+                        project={currentProject}
+                        className="h-4 w-4 group-hover:hidden group-focus-visible:hidden"
+                      />
+                      <X className="hidden h-4 w-4 group-hover:block group-focus-visible:block" />
+                    </ComposerContextButton>
+                    {renderTrigger(
+                      <ComposerContextButton
+                        ref={setTriggerElement}
+                        type="button"
+                        data-testid="project-work-button"
+                        onClick={isMobile ? handleToggleMenu : undefined}
+                        className="min-w-0 flex-1 pl-1 pr-2"
+                        aria-expanded={open}
+                        aria-label={projectWorkTriggerAriaLabel}
+                      >
+                        <Tooltip label={selectedProjectLabel} disabled={open} onlyWhenTruncated>
+                          <span className="min-w-0 truncate">{selectedProjectLabel}</span>
+                        </Tooltip>
+                        {pendingWorkspaceSelection ? (
+                          <>
+                            <span className="text-text-muted">·</span>
+                            <span className="shrink-0 text-text-secondary">
+                              {t('workbench.select_workspace', '选择工作区')}
+                            </span>
+                          </>
+                        ) : null}
+                        <ChevronDown
+                          className={cn(
+                            'h-4 w-4 shrink-0 transition-transform motion-reduce:transition-none',
+                            open && 'rotate-180'
+                          )}
+                          aria-hidden="true"
+                        />
+                      </ComposerContextButton>
+                    )}
+                  </div>
+                ) : (
+                  renderTrigger(
+                    <ComposerContextButton
+                      ref={setTriggerElement}
+                      type="button"
+                      data-testid="project-work-button"
+                      onClick={isMobile ? handleToggleMenu : undefined}
+                      className="w-full"
+                      aria-expanded={open}
+                      aria-label={projectWorkTriggerAriaLabel}
+                    >
+                      <ProjectFolderIcon project={currentProject} className="h-4 w-4 shrink-0" />
+                      <Tooltip label={selectedProjectLabel} disabled={open} onlyWhenTruncated>
+                        <span className="min-w-0 truncate">{selectedProjectLabel}</span>
+                      </Tooltip>
+                      {pendingWorkspaceSelection ? (
+                        <>
+                          <span className="text-text-muted">·</span>
+                          <span className="shrink-0 text-text-secondary">
+                            {t('workbench.select_workspace', '选择工作区')}
+                          </span>
+                        </>
+                      ) : null}
+                      <ChevronDown
+                        className={cn(
+                          'h-4 w-4 shrink-0 transition-transform motion-reduce:transition-none',
+                          open && 'rotate-180'
+                        )}
+                        aria-hidden="true"
+                      />
+                    </ComposerContextButton>
+                  )
+                )
+              ) : (
+                renderTrigger(
+                  <ComposerContextButton
+                    ref={setTriggerElement}
+                    data-testid="project-work-button"
+                    className="w-full"
+                    aria-expanded={open}
+                    aria-label={projectWorkTriggerAriaLabel}
+                  >
+                    <FolderPlus className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 truncate">{projectWorkTriggerLabel}</span>
                     <ChevronDown
                       className={cn(
                         'h-4 w-4 shrink-0 transition-transform motion-reduce:transition-none',
@@ -880,48 +952,28 @@ export function ProjectWorkBar({
                       aria-hidden="true"
                     />
                   </ComposerContextButton>
-                )}
-              </div>
-            ) : (
-              renderTrigger(
-                <ComposerContextButton
-                  ref={setTriggerElement}
-                  data-testid="project-work-button"
-                  className="w-full"
-                  aria-expanded={open}
-                  aria-label={projectWorkTriggerAriaLabel}
-                >
-                  <FolderPlus className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span className="min-w-0 truncate">{projectWorkTriggerLabel}</span>
-                  <ChevronDown
-                    className={cn(
-                      'h-4 w-4 shrink-0 transition-transform motion-reduce:transition-none',
-                      open && 'rotate-180'
-                    )}
-                    aria-hidden="true"
-                  />
-                </ComposerContextButton>
-              )
-            )}
-          </div>
-        ) : null}
-        {middleContext}
-        {trailingContext}
-        {renderWorkSection?.(currentProject)}
-        {endContext}
-        {selectedWorkspaceIsRemote && selectedWorkspaceDeviceIp && (
-          <div
-            data-testid="project-work-remote-status"
-            className="ml-auto flex min-w-0 items-center gap-2 text-sm font-medium leading-[18px] text-text-primary"
-          >
-            <span className="truncate">{selectedWorkspaceDeviceIp}</span>
-            <span
-              className={`h-1.5 w-1.5 shrink-0 rounded-full ${getWorkspaceStatusDotClass(
-                selectedDeviceWorkspace?.deviceStatus ?? selectedWorkspaceDevice?.status
-              )}`}
-            />
-          </div>
-        )}
+                )
+              )}
+            </div>
+          ) : null}
+          {middleContext}
+          {trailingContext}
+          {renderWorkSection?.(currentProject)}
+          {endContext}
+          {selectedWorkspaceIsRemote && selectedWorkspaceDeviceIp && (
+            <div
+              data-testid="project-work-remote-status"
+              className="ml-auto flex min-w-0 max-w-full shrink-0 items-center gap-2 text-sm font-medium leading-[18px] text-text-primary"
+            >
+              <span className="truncate">{selectedWorkspaceDeviceIp}</span>
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${getWorkspaceStatusDotClass(
+                  selectedDeviceWorkspace?.deviceStatus ?? selectedWorkspaceDevice?.status
+                )}`}
+              />
+            </div>
+          )}
+        </div>
       </div>
     </Popover>
   )

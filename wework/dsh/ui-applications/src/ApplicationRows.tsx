@@ -20,6 +20,7 @@ import { useMemo, useState, useSyncExternalStore } from 'react'
 import { createMiniProgramLinkCopy } from './miniProgramLinkCopy'
 import { createQrCodeModules, qrCodeOffset, qrCodeViewBox } from './qrCodeSvg'
 import { SiteActionsMenu } from './SiteActionsMenu'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 export interface ApplicationRowContext {
   capabilities: ReadonlySet<ApplicationCapability>
@@ -390,7 +391,9 @@ export function MiniProgramApplicationRow({
       </div>
       <div className="flex items-center justify-between gap-4 pl-[62px] text-sm text-text-secondary md:block md:pl-0">
         <span className="text-text-muted md:hidden">{t('updated_column', '最近更新')}</span>
-        <span title={program.updated_at}>{updatedAt}</span>
+        <Tooltip label={program.updated_at ?? ''} onlyWhenTruncated="not-full">
+          <span>{updatedAt}</span>
+        </Tooltip>
         {program.version ? <span className="ml-2 text-text-muted">v{program.version}</span> : null}
       </div>
     </article>

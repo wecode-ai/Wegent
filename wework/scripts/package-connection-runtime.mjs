@@ -7,6 +7,7 @@ import {
   prepareRemoteConnectionProfile,
 } from '../dsh/connection-host/remote-profile.js'
 import { assertPortableHarnessRuntime } from './lib/portable-runtime.mjs'
+import { packageCollectors } from './lib/package-collectors.mjs'
 import { packagedHarnessRuntimeCatalog } from './lib/packaged-harness-runtime.mjs'
 
 const readJson = async path => JSON.parse(await readFile(path, 'utf8'))
@@ -17,6 +18,8 @@ export async function packageConnectionRuntime({
   dshRoot,
   nodeExecutable,
   destination,
+  preparedCollectors,
+  shellOnly = false,
 }) {
   runtimeRoot = resolve(runtimeRoot)
   dshRoot = resolve(dshRoot)
@@ -45,7 +48,11 @@ export async function packageConnectionRuntime({
     '@wegent/dsh-coordination-runtime',
     '@wegent/dsh-executor-runtime',
     '@wegent/dsh-plugin-runtime',
-    ...[...packages].filter(([, item]) => item.manifest.wework?.connections).map(([name]) => name),
+    ...(shellOnly
+      ? []
+      : [...packages]
+          .filter(([, item]) => item.manifest.wework?.connections)
+          .map(([name]) => name)),
   ])
   for (const name of selected) {
     const item = packages.get(name)
@@ -71,6 +78,7 @@ export async function packageConnectionRuntime({
       await copyConnectionPackage(item.root, join(destination, root))
       packageRoots.push(root.split(sep).join('/'))
     }
+    await packageCollectors(join(destination, 'collectors'), preparedCollectors)
     await mkdir(join(destination, 'node'))
     const nodeName = process.platform === 'win32' ? 'node.exe' : 'node'
     await cp(nodeExecutable, join(destination, 'node', nodeName))
@@ -103,7 +111,9 @@ export async function packageConnectionRuntime({
 export async function packageDeviceConnectionRuntime(
   materializedRoot,
   nodeExecutable,
-  destination
+  destination,
+  preparedCollectors,
+  { shellOnly = false } = {}
 ) {
   const catalog = packagedHarnessRuntimeCatalog(
     await readJson(join(materializedRoot, 'runtimes.json'))
@@ -114,14 +124,29 @@ export async function packageDeviceConnectionRuntime(
     dshRoot: resolve(dirname(fileURLToPath(import.meta.url)), '../dsh'),
     nodeExecutable,
     destination,
+    preparedCollectors,
+    shellOnly,
   })
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const [materializedRoot, nodeExecutable, destination, ...extra] = process.argv.slice(2)
+  let shellOnly = false
+  const positional = []
+  for (const arg of process.argv.slice(2)) {
+    if (arg === '--shell-only') {
+      shellOnly = true
+    } else if (arg.startsWith('--')) {
+      throw new Error(`Unsupported option: ${arg}`)
+    } else {
+      positional.push(arg)
+    }
+  }
+  const [materializedRoot, nodeExecutable, destination, ...extra] = positional
   if (!materializedRoot || !nodeExecutable || !destination || extra.length)
     throw new Error(
       'Expected the materialized runtime root, delivered Node executable and output directory'
     )
-  await packageDeviceConnectionRuntime(materializedRoot, nodeExecutable, destination)
+  await packageDeviceConnectionRuntime(materializedRoot, nodeExecutable, destination, undefined, {
+    shellOnly,
+  })
 }

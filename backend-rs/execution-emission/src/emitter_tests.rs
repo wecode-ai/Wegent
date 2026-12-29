@@ -311,6 +311,21 @@ fn error_frame_keeps_the_source_payload_order() {
     );
 }
 
+#[tokio::test]
+async fn direct_websocket_error_uses_the_supplied_type() {
+    let mut event = ExecutionEvent::new(wegent_execution_events::event::EventType::Error, 7, 9);
+    event.error = Some("timeout".into());
+    event.error_code = Some("executor_not_started".into());
+    assert_eq!(
+        websocket_error_payload(&event),
+        serde_json::json!({"subtask_id":9,"task_id":7,"error":"timeout","type":"executor_not_started"})
+    );
+    assert_eq!(
+        task_status_payload(&event, "FAILED").await.unwrap()["status"],
+        "FAILED"
+    );
+}
+
 /// `emit_chat_cancelled`'s payload carries only the two ids.
 #[test]
 fn cancelled_frame_carries_task_and_subtask_ids() {
@@ -323,11 +338,11 @@ fn cancelled_frame_carries_task_and_subtask_ids() {
 }
 
 /// The `task:status` frame always carries the event-derived status.
-#[test]
-fn task_status_frame_matches_the_terminal_status() {
+#[tokio::test]
+async fn task_status_frame_matches_the_terminal_status() {
     let mut event = ExecutionEvent::new(wegent_execution_events::event::EventType::Error, 7, 9);
     event.message_id = Some(2);
-    let payload = task_status_payload(&event, "FAILED");
+    let payload = task_status_payload(&event, "FAILED").await.unwrap();
     let object = payload.as_object().expect("object payload");
     assert_eq!(object["task_id"], json!(7));
     assert_eq!(object["status"], json!("FAILED"));
@@ -499,4 +514,158 @@ async fn the_done_frame_publishes_the_contexts_field() {
         .find(|message| message["event"] == "chat:error")
         .expect("chat:error publish");
     assert!(error["data"][0].get("contexts").is_none(), "{error}");
+}
+
+#[tokio::test]
+async fn activity_throttle_refreshes_only_after_the_interval() {
+    let mut emitter = StatusUpdatingEmitter::new(RecordingRedis::default(), 1, 2);
+    let recent = Instant::now();
+    emitter.last_activity_touch = Some(recent);
+    emitter.touch_if_due().await.unwrap();
+    assert_eq!(emitter.last_activity_touch, Some(recent));
+    emitter.last_activity_touch = Some(recent - TASK_STREAMING_ACTIVITY_TOUCH_INTERVAL);
+    emitter.touch_if_due().await.unwrap();
+    assert!(emitter.last_activity_touch.unwrap() >= recent);
+}
+
+#[tokio::test]
+async fn stream_reads_keep_one_wait_until_the_batch_is_flushed() {
+    let mut emitter = StatusUpdatingEmitter::new(RecordingRedis::default(), 1, 2);
+    emitter.buffer_content(StreamContentType::Text, "first", None, None);
+    async fn read_before_deadline(emitter: &mut StatusUpdatingEmitter<RecordingRedis>) {
+        tokio::select! {
+            biased;
+            _ = emitter.wait_for_flush() => panic!("early flush"),
+            _ = std::future::ready(()) => {}
+        }
+    }
+    read_before_deadline(&mut emitter).await;
+    let timer = |e: &StatusUpdatingEmitter<RecordingRedis>| {
+        e.flush_wait.as_ref().unwrap().as_ref().get_ref() as *const _ as *const ()
+    };
+    let first = timer(&emitter);
+    emitter.buffer_content(StreamContentType::Text, "second", None, None);
+    read_before_deadline(&mut emitter).await;
+    assert_eq!(timer(&emitter), first);
+    emitter.flush_due().await;
+    assert!(emitter.flush_wait.is_none());
+    assert!(emitter.flush_deadline().is_none());
+}
+
+#[tokio::test]
+async fn boundary_writes_next_batch_while_prior_activity_is_pending() {
+    let redis = RecordingRedis::default();
+    let mut emitter = StatusUpdatingEmitter::new(redis.clone(), 7, 9);
+    emitter.buffer_content(StreamContentType::Text, "first", None, None);
+    emitter.take_delayed_batch().await;
+    let activity = emitter.delayed_activity();
+    emitter.buffer_content(StreamContentType::Text, "second", None, None);
+    let outstanding = async {
+        tokio::task::yield_now().await;
+        assert!(emitter_has_written_both(&redis));
+        activity.await;
+    };
+    emitter.finish_delayed_flush(outstanding).await;
+    assert!(emitter.buffer.is_empty());
+    assert_eq!(
+        redis
+            .state
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|s| s.starts_with("GET chat:task_streaming:"))
+            .count(),
+        2
+    );
+}
+fn emitter_has_written_both(redis: &RecordingRedis) -> bool {
+    redis
+        .state
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .filter(|s| s.starts_with("GET chat:streaming:thinking_block:"))
+        .count()
+        == 2
+}
+
+#[tokio::test]
+async fn same_chunk_boundary_cancels_an_already_armed_batch() {
+    use wegent_execution_events::event::EventType;
+    let mut emitter = StatusUpdatingEmitter::new(RecordingRedis::default(), 1, 2);
+    let mut chunk = ExecutionEvent::new(EventType::Chunk, 1, 2);
+    chunk.content = "text".into();
+    emitter.persist(&mut chunk).await.unwrap();
+    assert!(emitter.flush_wait.is_some());
+    let mut boundary = ExecutionEvent::new(EventType::ToolStart, 1, 2);
+    emitter.persist(&mut boundary).await.unwrap();
+    assert!(emitter.flush_wait.is_none());
+    emitter.persist(&mut chunk).await.unwrap();
+    assert!(emitter.flush_wait.is_some());
+}
+
+#[tokio::test]
+async fn detached_batch_does_not_take_later_deltas_or_block_activity() {
+    let redis = RecordingRedis::default();
+    let mut emitter = StatusUpdatingEmitter::new(redis.clone(), 7, 9);
+    emitter.buffer_content(StreamContentType::Text, "first", None, None);
+    let write = emitter.take_delayed_batch();
+    assert!(!emitter.has_buffered_content());
+    emitter.touch_if_due().await.unwrap();
+    assert!(
+        redis
+            .state
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|s| s.starts_with("GET chat:task_streaming:"))
+    );
+    emitter.buffer_content(StreamContentType::Text, "later", None, None);
+    write.await;
+    assert!(emitter.has_buffered_content());
+    assert_eq!(emitter.buffer[0].content, "later");
+    let activity = emitter.delayed_activity();
+    emitter.finish_delayed_flush(activity).await;
+    assert!(emitter_has_written_both(&redis));
+}
+
+#[tokio::test]
+async fn boundary_activity_can_progress_before_delayed_content_finishes() {
+    use wegent_execution_events::event::EventType;
+    let redis = RecordingRedis::default();
+    let mut emitter = StatusUpdatingEmitter::new(redis.clone(), 7, 9);
+    emitter.buffer_content(StreamContentType::Text, "first", None, None);
+    let batch = emitter.take_delayed_batch();
+    let write = async {
+        tokio::task::yield_now().await;
+        assert!(
+            redis
+                .state
+                .lock()
+                .unwrap()
+                .calls
+                .iter()
+                .any(|s| s.starts_with("GET chat:task_streaming:"))
+        );
+        batch.await;
+    };
+    let mut event = ExecutionEvent::new(EventType::ToolStart, 7, 9);
+    emitter
+        .finish_boundary_during_batch(write, &mut event, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        redis
+            .state
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|s| s.starts_with("GET chat:task_streaming:"))
+            .count(),
+        2
+    );
 }

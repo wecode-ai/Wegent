@@ -85,19 +85,33 @@ pub(super) async fn history_cache_contract(
             2,
             "one fixed projection and one primary-key read"
         );
-        let warm_plan:String=mysql.fetch_one("EXPLAIN ANALYZE SELECT id FROM kinds FORCE INDEX(PRIMARY) WHERE id IN (110001,110002,110003) AND user_id=41 AND kind='InstalledPlugin' AND namespace='default' ORDER BY id",()).await.unwrap();
+        let warm_plan: String = mysql
+            .fetch_one(
+                format!("EXPLAIN ANALYZE {}", history_cache::rows_statement()),
+                (brz_mysql::Json([110001_i64, 110002, 110003]), user_id),
+            )
+            .await
+            .unwrap();
         assert!(
-            warm_plan.contains("PRIMARY") && largest_actual_rows(&warm_plan) == 3,
+            warm_plan.contains("Single-row index lookup on kinds")
+                && largest_actual_rows(&warm_plan) == 3,
             "{warm_plan}"
         );
-        for cursor in [0, 9_000_000_000_000_i64] {
+        for cursor in [None, Some(9_000_000_000_000_i64)] {
             let (sql, args) = history_cache::refresh::page_statement(user_id, Some(0), cursor, &[]);
             let plan: String = mysql
                 .fetch_one(format!("EXPLAIN ANALYZE {sql}"), args)
                 .await
                 .unwrap();
-            println!("builtin_history_page distribution={count} cursor={cursor}: {plan}");
-            assert!(plan.contains("ix_kinds_user_kind_ns_active"), "{plan}");
+            println!("builtin_history_page distribution={count} cursor={cursor:?}: {plan}");
+            // Check the access path and row budget independently of physical index names.
+            let access = plan.to_ascii_lowercase();
+            assert!(
+                (access.contains("index range scan on kinds")
+                    || access.contains("index lookup on kinds"))
+                    && !access.contains("table scan on kinds"),
+                "{plan}"
+            );
             assert!(
                 largest_actual_rows(&plan) <= history_cache::refresh::PAGE_SIZE,
                 "bounded indexed page: {plan}"
@@ -275,7 +289,28 @@ struct MoveAfterInactive<'a, Tx: MysqlTransaction> {
     mysql: &'a brz_mysql::MysqlService,
     moved: bool,
 }
-impl<Tx: MysqlTransaction> MysqlQuery for MoveAfterInactive<'_, Tx> {
+impl<Tx: MysqlTransaction> MysqlExecutor for MoveAfterInactive<'_, Tx> {
+    async fn fetch_one<S: AsRef<str> + Send, A: MysqlArgs + Send, T: FromMysqlRow + Send>(
+        &mut self,
+        sql: S,
+        args: A,
+    ) -> MysqlResult<T> {
+        MysqlTransaction::fetch_one(self.transaction, sql, args).await
+    }
+
+    fn fetch<'a, S, A, T>(
+        &'a mut self,
+        sql: S,
+        args: A,
+    ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'a
+    where
+        S: AsRef<str> + Send + 'a,
+        A: MysqlArgs + Send + 'a,
+        T: FromMysqlRow + Send + 'a,
+    {
+        MysqlTransaction::fetch(self.transaction, sql, args)
+    }
+
     async fn fetch_all<S, A, T>(&mut self, sql: S, args: A) -> MysqlResult<Vec<T>>
     where
         S: AsRef<str> + Send,

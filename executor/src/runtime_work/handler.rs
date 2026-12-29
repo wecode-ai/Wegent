@@ -41,7 +41,7 @@ use crate::{
         host::HookService,
         model::HookUser,
     },
-    local::app_ipc::{AppIpcError, RuntimeWorkHandler},
+    local::app_ipc::{AppIpcError, LocalEndpointRole, RuntimeWorkHandler},
     logging::log_executor_event,
     protocol::ExecutionRequest,
     runner::ExecutionOutcome,
@@ -123,6 +123,7 @@ impl RestoreStartupGate {
     }
 }
 
+mod a2a;
 #[path = "handler/providers/acp/acp_providers.rs"]
 mod acp_providers;
 #[path = "handler/providers/acp/acp_sessions.rs"]
@@ -170,15 +171,18 @@ mod git_source_workspace;
 mod git_webhook_setup;
 mod goal_model_route;
 mod goal_status;
+mod group_model_turn;
 mod history_inventory;
 mod history_maintenance;
 mod hooks;
 pub(super) mod lifecycle;
+mod manager_event;
 mod mcp_app_source;
 mod mcp_approval_context;
 mod mcp_apps;
 mod multi_worktree;
 mod notifications;
+mod order_queue;
 mod orphan_archives;
 mod personal_pipeline;
 mod personal_stand_in;
@@ -191,6 +195,7 @@ mod project_coordination_commands;
 mod project_coordination_execution;
 mod project_coordinator;
 mod project_preparation;
+mod project_programs;
 mod project_router;
 mod queries;
 mod queries_projection;
@@ -236,6 +241,7 @@ mod stand_in_review;
 mod stand_in_role_cancellation;
 mod stand_in_role_delegation;
 mod stand_in_role_dependencies;
+mod stand_in_role_grant;
 mod stand_in_role_results;
 mod stand_in_schedules;
 mod stand_in_share_sync;
@@ -245,6 +251,7 @@ mod stand_in_subagents;
 pub(super) use stand_in_subagents::{
     NATIVE_CHILDREN, NATIVE_CHILD_PARENT_OUTCOME, NATIVE_CHILD_RESULTS,
 };
+mod stand_in_outcome;
 mod stand_in_task_permissions;
 mod stand_in_task_results;
 mod stand_in_tasks;
@@ -256,10 +263,13 @@ mod stand_in_work;
 mod stand_in_workspace;
 mod submitted_model;
 mod supervisor;
-use concurrency::{ReservationOwner, RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler};
+use concurrency::{
+    QueuedTurnSnapshot, ReservationOwner, RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler,
+};
 
 mod assistant_history_pagination;
 mod generated_issue_title;
+mod keybindings;
 mod system;
 mod tasks;
 mod text_generation;
@@ -307,9 +317,9 @@ use super::{
         RuntimeWorkspaceLink, SearchResultMatch,
     },
     runtime_handle_messages::{
-        append_runtime_handle_message, append_runtime_handle_user_message_presentation,
-        append_unique_transcript_messages, bind_runtime_handle_user_message_presentation_to_turn,
-        cached_messages, clear_completed_transcript_messages, clear_runtime_handle_messages,
+        append_runtime_handle_user_message_presentation, append_unique_transcript_messages,
+        bind_runtime_handle_user_message_presentation_to_turn, cached_messages,
+        clear_completed_transcript_messages, clear_runtime_handle_messages,
         clear_transcript_snapshot_messages, completed_transcript_messages,
         merge_assistant_transcript_message, set_runtime_handle_messages,
         set_transcript_snapshot_messages, transcript_snapshot_message_refs,
@@ -607,6 +617,12 @@ fn hook_rpc_error(error: String) -> AppIpcError {
     AppIpcError::new("hook_error", error)
 }
 
+enum RpcControl {
+    Unscoped,
+    Desktop,
+    Personal(Option<turns::ControlAccountScope>),
+}
+
 #[derive(Clone)]
 pub struct RuntimeWorkRpcHandler {
     #[cfg(test)]
@@ -622,14 +638,17 @@ pub struct RuntimeWorkRpcHandler {
     event_tx: Option<broadcast::Sender<Value>>,
     next_execution_id: Arc<AtomicU64>,
     task_send_gates: collection::TaskSendGates,
+    diff_pages: Arc<crate::local::git_commands::file_pages::FilePages>,
     worktree_lifecycle_gates: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
     goal_status_revisions:
         Arc<Mutex<HashMap<String, Weak<Mutex<goal_status::GoalStatusRevision>>>>>,
     cancelled_pending_sends: Arc<Mutex<HashMap<String, HashSet<String>>>>,
+    archiving_tasks: Arc<Mutex<HashMap<String, usize>>>,
     stand_in_lifecycle_gate: Arc<Mutex<()>>,
     assistant_execution_placements: Arc<Mutex<stand_in_lifecycle::ExecutionPlacements>>,
     remote_role_result_hints:
         Arc<Mutex<std::collections::VecDeque<stand_in_role_results::RemoteRoleResultHint>>>,
+    dispatch_waits: Arc<stand_in_dispatches::DispatchWaits>,
     local_role_dispatch_wakeup: Arc<tokio::sync::Notify>,
     remote_role_result_wakeup: Arc<tokio::sync::Notify>,
     device_role_relay: Arc<Mutex<Option<super::reader::DeviceRoleConnection>>>,
@@ -695,6 +714,8 @@ pub struct RuntimeWorkRpcHandler {
     backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
     verified_connection_owner: runtime_owner::ConnectionOwnerCache,
     connection_owner_initialization: Arc<AsyncMutex<()>>,
+    project_programs: project_programs::Host,
+    connection_owner_verification: Arc<runtime_owner::OwnerVerification>,
     remote_comment_scope_cache:
         Arc<Mutex<Option<stand_in_issue_follow::passive::RemoteCommentScopeCache>>>,
     portable_scope: Arc<Mutex<Option<(String, String)>>>,
@@ -703,7 +724,10 @@ pub struct RuntimeWorkRpcHandler {
     cloud_connection_observations: Arc<AtomicBool>,
     connection_dispatcher_started: Arc<AtomicBool>,
     connection_event_store_preparation_pending: Arc<AtomicBool>,
+    connection_event_recovery_deferred: Arc<AtomicBool>,
+    ci_turn_released: broadcast::Sender<String>,
     connection_subscribers: Arc<Mutex<stand_in_ingress::ConnectionSubscribers>>,
+    timer_schedule_changed: Arc<tokio::sync::Notify>,
     connection_observation_wakeup: Arc<tokio::sync::Notify>,
 }
 
@@ -728,18 +752,29 @@ struct WorktreeReconciliationState {
 }
 
 struct ActiveLocalExecution {
+    delegation: Option<Box<stand_in_outcome::AcceptedDelegation>>,
     platform_task: Option<(
         String,
         Arc<dyn wegent_execution_contracts::ipc::PlatformTurn>,
     )>,
     execution_id: u64,
     request: Option<ExecutionRequest>,
+    generated_user_start: Option<Arc<std::sync::Once>>,
     stop_requested: bool,
     stop_acknowledged: bool,
     cancel: oneshot::Sender<()>,
     stopped: oneshot::Receiver<()>,
     claude_approvals: HashMap<String, claude_turns::PendingApproval>,
     codex_turn: Option<CountedCodexTurn>,
+    native_turn_settled: bool,
+    settled: watch::Sender<()>,
+    running_commands: Arc<background_terminals::RunningCommands>,
+}
+
+enum ActiveLocalExecutionSettlement {
+    Inactive,
+    Running,
+    Settling(watch::Receiver<()>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -747,6 +782,7 @@ struct PreparingTurn {
     client_user_message_id: Option<String>,
     owner_request: Option<Value>,
     quota_recheck: Option<Arc<quota_recovery::QuotaRecheckCancellation>>,
+    reservation_owner: Option<ReservationOwner>,
     issue_grant_owner: Option<ReservationOwner>,
     cancellation_requested: bool,
 }
@@ -793,6 +829,7 @@ struct ActiveCodexTranscriptItems {
     // Keep settled request IDs until the turn ends so replay cannot reopen them.
     user_input_requests: HashMap<String, bool>,
     guidance_references: HashMap<String, Value>,
+    running_commands: Arc<background_terminals::RunningCommands>,
 }
 
 #[derive(Clone)]
@@ -802,7 +839,10 @@ struct CachedCodexTranscriptNavigation {
 }
 
 struct RuntimeThreadEventRoute {
+    chat_delivery: Option<crate::plugin_account_auth::broker::chat::Delivery>,
+    approvals: crate::agents::CodexApprovalPolicy,
     goal_model_route: Option<crate::agents::ModelActionRegistration>,
+    goal_route_revision: u64,
     local_task_id: String,
     request: ExecutionRequest,
     event_mapper: Arc<Mutex<CodexNotificationEventMapper>>,
@@ -1019,12 +1059,15 @@ struct SideSourceThread {
 impl RuntimeThreadEventRoute {
     fn new(
         local_task_id: String,
-        request: ExecutionRequest,
+        (request, approvals): (ExecutionRequest, crate::agents::CodexApprovalPolicy),
         active: bool,
         generation: u64,
     ) -> Self {
         Self {
+            chat_delivery: None,
+            approvals,
             goal_model_route: None,
+            goal_route_revision: 0,
             local_task_id,
             request,
             event_mapper: Arc::new(Mutex::new(CodexNotificationEventMapper::default())),
@@ -1037,32 +1080,68 @@ impl RuntimeThreadEventRoute {
     }
 }
 
+struct RuntimeWorkResources {
+    device_id: String,
+    codex_app_server: CodexAppServerClient,
+    runtime_settings: RuntimeSettings,
+    store: RuntimeWorkStore,
+    worktrees: WorktreeManager,
+    turn_queue_path: PathBuf,
+    automation_store: AutomationStore,
+    task_store_path: PathBuf,
+    hook_service: HookService,
+}
+
+impl RuntimeWorkResources {
+    fn from_env(device_id: impl Into<String>, codex_binary: impl Into<String>) -> Self {
+        let device_id = normalize_device_id(device_id.into());
+        Self {
+            codex_app_server: CodexAppServerClient::new(codex_binary),
+            runtime_settings: system::read_runtime_settings(),
+            store: RuntimeWorkStore::from_env(),
+            worktrees: WorktreeManager::from_env(&device_id),
+            device_id,
+            turn_queue_path: turns::runtime_turn_queue_path(),
+            automation_store: AutomationStore::new(
+                super::store::runtime_work_dir().join("automations.json"),
+            ),
+            task_store_path: LocalTaskStore::default_path(),
+            hook_service: HookService::new(
+                crate::hooks::registry::HookRegistryStore::from_env(),
+                crate::agents::wework_codex_home(),
+            ),
+        }
+    }
+}
+
 impl RuntimeWorkRpcHandler {
     pub fn new(device_id: impl Into<String>, codex_binary: impl Into<String>) -> Self {
-        Self::with_optional_event_sender(
-            device_id,
-            codex_binary,
+        Self::from_resources(
+            RuntimeWorkResources::from_env(device_id, codex_binary),
             None,
             Arc::new(Mutex::new(None)),
             None,
         )
     }
 
-    fn with_optional_event_sender(
-        device_id: impl Into<String>,
-        codex_binary: impl Into<String>,
+    fn from_resources(
+        resources: RuntimeWorkResources,
         event_tx: Option<broadcast::Sender<Value>>,
         backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
         backend_device_route: Option<Arc<Mutex<Option<String>>>>,
     ) -> Self {
-        let codex_binary = codex_binary.into();
-        let device_id = normalize_device_id(device_id.into());
+        let RuntimeWorkResources {
+            device_id,
+            codex_app_server,
+            runtime_settings,
+            store,
+            worktrees,
+            turn_queue_path,
+            automation_store,
+            task_store_path,
+            hook_service,
+        } = resources;
         let (archived_delete_tx, archived_delete_rx) = mpsc::unbounded_channel();
-        let codex_app_server = CodexAppServerClient::new(codex_binary);
-        let runtime_settings = system::read_runtime_settings();
-        let store = RuntimeWorkStore::from_env();
-        let worktrees = WorktreeManager::from_env(&device_id);
-        let turn_queue_path = turns::runtime_turn_queue_path();
         let persisted_turns = turns::read_runtime_turn_state(&turn_queue_path);
         let turn_queue_read = persisted_turns.is_ok();
         let mut persisted_turns = persisted_turns.unwrap_or_else(|error| {
@@ -1157,13 +1236,11 @@ impl RuntimeWorkRpcHandler {
         let legacy_owner_replays =
             command_journal::restore_interrupted_turns(&store, &mut persisted_turns, &device_id);
         let active_goal_turns = persisted_turns.active_goal_turns.clone();
-        let command_journal = persisted_turns.commands;
+        let mut command_journal = persisted_turns.commands;
         for turn in persisted_turns.active_goal_turns.values_mut() {
             turn.initial_thread_goal = None;
             turn.request.prompt = Value::String(String::new());
-            // Goal continuation is not a resubmission of its original user command.
-            turn.request.extra.remove("runtime_command_id");
-            turn.request.extra.remove("runtime_command_input");
+            turns::clear_previous_input(&mut turn.request);
             turn.request
                 .extra
                 .insert(RESUME_GOAL_ONLY_MARKER.to_owned(), Value::Bool(true));
@@ -1210,8 +1287,11 @@ impl RuntimeWorkRpcHandler {
                 ],
             );
         }
-        let removed_worktree_turn_count =
-            turns::remove_worktree_turns_after_restart(&worktrees, &mut queued_turns);
+        let removed_worktree_turn_count = turns::remove_worktree_turns_after_restart(
+            &worktrees,
+            &mut queued_turns,
+            &mut command_journal,
+        );
         if removed_worktree_turn_count > 0 {
             log_executor_event(
                 "persisted worktree turns removed after executor restart",
@@ -1236,8 +1316,6 @@ impl RuntimeWorkRpcHandler {
             None if queued_goals.contains(task) => Some("recovering"),
             None => None,
         });
-        let automation_store =
-            AutomationStore::new(super::store::runtime_work_dir().join("automations.json"));
         if turn_queue_read {
             automation_rpc::reconcile_interrupted_runs(
                 &automation_store,
@@ -1263,12 +1341,15 @@ impl RuntimeWorkRpcHandler {
             event_tx,
             next_execution_id: Arc::new(AtomicU64::new(1)),
             task_send_gates: collection::TaskSendGates::default(),
+            diff_pages: Default::default(),
             worktree_lifecycle_gates: Arc::new(Mutex::new(HashMap::new())),
             goal_status_revisions: Arc::new(Mutex::new(HashMap::new())),
             cancelled_pending_sends: Arc::new(Mutex::new(HashMap::new())),
+            archiving_tasks: Arc::default(),
             stand_in_lifecycle_gate: Arc::new(Mutex::new(())),
             assistant_execution_placements: Arc::default(),
             remote_role_result_hints: Arc::default(),
+            dispatch_waits: Arc::default(),
             local_role_dispatch_wakeup: Arc::default(),
             remote_role_result_wakeup: Arc::default(),
             device_role_relay: Arc::default(),
@@ -1324,7 +1405,7 @@ impl RuntimeWorkRpcHandler {
             local_binding_reconciliation_gate: Arc::new(AsyncMutex::new(())),
             archived_delete_tx,
             automation_store,
-            task_store_path: Arc::new(LocalTaskStore::default_path()),
+            task_store_path: Arc::new(task_store_path),
             task_list_encoder: Arc::default(),
             issue_store_pool: Arc::default(),
             store,
@@ -1334,13 +1415,12 @@ impl RuntimeWorkRpcHandler {
             )),
             worktree_cleanup_wake: Arc::new(Mutex::new(watch::channel(()).0)),
             opened_workspace_roots: Arc::new(Mutex::new(HashSet::new())),
-            hook_service: HookService::new(
-                crate::hooks::registry::HookRegistryStore::from_env(),
-                crate::agents::wework_codex_home(),
-            ),
+            hook_service,
             backend_connection,
             verified_connection_owner,
             connection_owner_initialization: Arc::new(AsyncMutex::new(())),
+            project_programs: Default::default(),
+            connection_owner_verification: Arc::default(),
             remote_comment_scope_cache: Arc::new(Mutex::new(None)),
             portable_scope: Arc::new(Mutex::new(None)),
             stand_in_intake_workers: Arc::new(Mutex::new(Default::default())),
@@ -1348,7 +1428,10 @@ impl RuntimeWorkRpcHandler {
             cloud_connection_observations: Arc::new(AtomicBool::new(false)),
             connection_dispatcher_started: Arc::new(AtomicBool::new(false)),
             connection_event_store_preparation_pending: Arc::new(AtomicBool::new(false)),
+            connection_event_recovery_deferred: Arc::new(AtomicBool::new(false)),
+            ci_turn_released: broadcast::channel(64).0,
             connection_subscribers: Arc::new(Mutex::new(Default::default())),
+            timer_schedule_changed: Arc::new(tokio::sync::Notify::new()),
             connection_observation_wakeup: Arc::new(tokio::sync::Notify::new()),
         };
         let queued = handler
@@ -1358,7 +1441,7 @@ impl RuntimeWorkRpcHandler {
             .queued_turns
             .clone();
         handler.project_quota_waits(&queued);
-        handler.prepare_connection_event_store();
+        handler.schedule_connection_event_indexes();
         handler.reconcile_command_recovery();
         handler.spawn_archived_delete_worker(archived_delete_rx);
         crate::workbench_control::register(&handler.device_id, Arc::new(handler.clone()));
@@ -1413,10 +1496,10 @@ impl RuntimeWorkRpcHandler {
         backend_connection: Option<Arc<Mutex<Option<ConnectionConfig>>>>,
         backend_device_route: Option<Arc<Mutex<Option<String>>>>,
     ) -> Self {
+        super::connection_host::ensure_channel_resolver_registered();
         let has_backend = backend_connection.is_some();
-        let handler = Self::with_optional_event_sender(
-            device_id,
-            codex_binary,
+        let handler = Self::from_resources(
+            RuntimeWorkResources::from_env(device_id, codex_binary),
             Some(event_tx),
             backend_connection.unwrap_or_else(|| Arc::new(Mutex::new(None))),
             backend_device_route,
@@ -1533,23 +1616,18 @@ impl RuntimeWorkRpcHandler {
     }
 
     fn apply_backend_connection(&self, request: &mut ExecutionRequest) {
-        self.apply_backend_connection_with_snapshot(request, None, false);
+        let connection = self.backend_connection_for_launch(request);
+        Self::apply_backend_connection_with_snapshot(request, connection, false);
     }
 
-    fn apply_backend_connection_with_snapshot(
+    fn backend_connection_for_launch(
         &self,
-        request: &mut ExecutionRequest,
-        pinned_connection: Option<ConnectionConfig>,
-        replace_unscoped_credentials: bool,
-    ) {
+        request: &ExecutionRequest,
+    ) -> Option<ConnectionConfig> {
         if request.is_local_project() {
-            request.clear_backend_credentials();
-            return;
+            return None;
         }
-        let project_credentials = Self::preserves_saved_grant_credentials(request);
-        let replace_connection_credentials =
-            replace_unscoped_credentials && pinned_connection.is_some() && !project_credentials;
-        let connection = pinned_connection.or_else(|| match self.backend_connection_snapshot() {
+        match self.backend_connection_snapshot() {
             Ok(connection) => connection,
             Err(error) => {
                 log_executor_event(
@@ -1558,7 +1636,22 @@ impl RuntimeWorkRpcHandler {
                 );
                 None
             }
-        });
+        }
+    }
+
+    // None is an offline snapshot, never a request to look up a later account.
+    fn apply_backend_connection_with_snapshot(
+        request: &mut ExecutionRequest,
+        connection: Option<ConnectionConfig>,
+        replace_unscoped_credentials: bool,
+    ) {
+        if request.is_local_project() {
+            request.clear_backend_credentials();
+            return;
+        }
+        let project_credentials = Self::preserves_saved_grant_credentials(request);
+        let replace_connection_credentials =
+            replace_unscoped_credentials && connection.is_some() && !project_credentials;
         // A saved assistant execution profile keeps its model route without its bearer.
         if let Some(connection) = connection.as_ref() {
             runner_cloud_models::restore_stand_in_gateway_credential(request, connection);
@@ -1663,34 +1756,24 @@ impl RuntimeWorkRpcHandler {
         method: &'a str,
         payload: Value,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
-        self.dispatch_with_personal_control(method, payload, false, None, None)
+        self.dispatch_with_personal_control(method, payload, RpcControl::Unscoped, None)
     }
 
     fn dispatch_with_personal_control<'a>(
         &'a self,
         method: &'a str,
         payload: Value,
-        personal_control: bool,
-        continuation_scope: Option<turns::ControlAccountScope>,
+        control: RpcControl,
         submitted_send: Option<submitted_model::SubmittedInterfaceSource<'a>>,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
-        dispatch::boxed_rpc(move || {
-            self.dispatch_inner(
-                method,
-                payload,
-                personal_control,
-                continuation_scope,
-                submitted_send,
-            )
-        })
+        dispatch::boxed_rpc(move || self.dispatch_inner(method, payload, control, submitted_send))
     }
 
     async fn dispatch_inner(
         &self,
         method: &str,
         payload: Value,
-        personal_control: bool,
-        continuation_scope: Option<turns::ControlAccountScope>,
+        control: RpcControl,
         submitted_send: Option<submitted_model::SubmittedInterfaceSource<'_>>,
     ) -> Result<Value, AppIpcError> {
         if method.starts_with("runtime.codex.plugin.")
@@ -1721,26 +1804,49 @@ impl RuntimeWorkRpcHandler {
         }
         let stand_in_operation = self.stand_in_operation(method, &payload);
         let receipt = self.conversation_receipt(method, &payload);
-        let result = match method {
-            "runtime.tasks.create" if personal_control => dispatch::boxed_rpc(|| async {
-                self.create_personal_control_task(payload, continuation_scope)
-                    .await
+        let result = match (method, control) {
+            ("runtime.tasks.create", RpcControl::Desktop) => dispatch::boxed_rpc(|| {
+                self.create_task_with_initial_permissions(
+                    payload,
+                    tasks::TaskStartInput::DesktopCreate,
+                    None,
+                    None,
+                )
             }),
-            "runtime.tasks.create_from_intent" if personal_control => {
+            ("runtime.tasks.create", RpcControl::Personal(scope)) => {
+                dispatch::boxed_rpc(|| self.create_personal_control_task(payload, scope))
+            }
+            ("runtime.tasks.create_from_intent", RpcControl::Personal(scope)) => {
                 dispatch::boxed_rpc(|| async {
                     let compiled = self.compile_creation_intent(payload).await?;
-                    self.create_personal_control_task(compiled, continuation_scope)
-                        .await
+                    self.create_personal_control_task(compiled, scope).await
                 })
             }
-            "runtime.tasks.send" if personal_control || submitted_send.is_some() => {
-                let owner = if personal_control {
-                    continuation_scope.map(tasks::OwnerMessage::AuthenticatedControl)
-                } else {
-                    Some(tasks::OwnerMessage::Direct)
-                };
+            ("runtime.tasks.send", RpcControl::Personal(scope)) => {
+                let owner = scope.map(tasks::OwnerMessage::AuthenticatedControl);
                 dispatch::boxed_rpc(|| self.send_owner_message(payload, owner, submitted_send))
             }
+            ("runtime.tasks.send", route)
+                if matches!(route, RpcControl::Desktop) || submitted_send.is_some() =>
+            {
+                let owner = tasks::OwnerMessage::Direct {
+                    desktop: matches!(route, RpcControl::Desktop),
+                };
+                dispatch::boxed_rpc(|| {
+                    self.send_owner_message(payload, Some(owner), submitted_send)
+                })
+            }
+            ("runtime.tasks.interrupt_and_send", RpcControl::Desktop) => {
+                dispatch::boxed_rpc(|| {
+                    self.interrupt_and_send_from(
+                        payload,
+                        tasks::OwnerMessage::Interrupt { desktop: true },
+                    )
+                })
+            }
+            ("runtime.tasks.rollback", route) => dispatch::boxed_rpc(|| {
+                self.rollback_task(payload, matches!(route, RpcControl::Desktop))
+            }),
             _ => self.dispatch_method(method, payload),
         }
         .await;
@@ -1810,9 +1916,11 @@ fn should_resume_persisted_turns_before_rpc(method: &str) -> bool {
             | "runtime.python.has_demand"
             | "runtime.stand_in.assignment_tasks"
             | "runtime.tasks.inspect_live_diagnostics"
+            | "runtime.diagnostics.tail_logs"
             | "runtime.tasks.get"
             | "runtime.tasks.list"
             | "runtime.composer.catalog.read"
+            | "runtime.composer.plugin_image.read"
             | "runtime.worktrees.capabilities"
             | "runtime.worktrees.preflight"
             | "runtime.codex.runtime_config.update"
@@ -1828,6 +1936,7 @@ include!("handler/helpers.rs");
 
 mod collaboration;
 mod composer_catalog;
+mod diagnostics_logs;
 mod dispatch;
 mod live_diagnostics;
 mod plugin_catalog;

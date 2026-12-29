@@ -87,7 +87,10 @@ if [ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" != "1" ] || [ "$XDG_CONFIG_HOME" != "$H
 fi
 printf 'x\n' >> '{}'
 sleep 0.15
-token_file="$HOME/.gemini/antigravity-cli/authstore.enc"
+token_file="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+if [ ! -f "$token_file" ]; then
+  token_file="$HOME/.gemini/antigravity-cli/authstore.enc"
+fi
 if [ ! -f "$token_file" ]; then
   echo "Error: Please sign in to view account usage." >&2
   exit 1
@@ -384,6 +387,157 @@ printf '{{"status":"SUCCESS","command":{{"name":"usage","data":{{"groups":[{{"na
         assert_eq!(
             handler.read_antigravity_usage().await.unwrap_err().code,
             "quota_unavailable"
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn stages_file_backed_oauth_tokens_without_expiring_signed_in_account() {
+    use std::os::unix::fs::PermissionsExt;
+
+    crate::test_env::run_with_executor_home(async {
+        let cli_dir = tempfile::tempdir().unwrap();
+        let cli = cli_dir.path().join("fake-agy-oauth");
+        fs::write(
+            &cli,
+            r#"#!/bin/sh
+if [ "$1" != "usage" ] || [ "$2" != "--json" ]; then
+  exit 2
+fi
+cli_dir="$HOME/.gemini/antigravity-cli"
+if [ -f "$cli_dir/antigravity-oauth-token-unified-session" ]; then
+  token_file="$cli_dir/antigravity-oauth-token-unified"
+else
+  token_file="$cli_dir/antigravity-oauth-token"
+fi
+if [ ! -f "$token_file" ]; then
+  echo "Error: Please sign in to view account usage." >&2
+  exit 1
+fi
+token_marker=$(cat "$token_file")
+printf '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"%s","buckets":[{"id":"g-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.91}]}]}}}\n' "$token_marker"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let profile_root = antigravity_profile_root();
+        let profile_app_dir = profile_root.join("profile-oauth/antigravity-acp");
+        fs::create_dir_all(&profile_app_dir).unwrap();
+        for (name, content) in [
+            ("antigravity-oauth-token", "Gemini Models"),
+            ("antigravity-oauth-token-unified", "Unified Models"),
+            ("antigravity-oauth-token-unified-session", "1"),
+            ("jetski-standalone-oauth-token", "standalone-marker"),
+            (
+                "jetski-standalone-oauth-token-unified",
+                "standalone-unified-marker",
+            ),
+            ("jetski-standalone-oauth-token-unified-session", "1"),
+        ] {
+            fs::write(profile_app_dir.join(name), content).unwrap();
+        }
+
+        let staged_home = prepare_isolated_usage_home(Some("profile-oauth")).unwrap();
+        let staged_cli_dir = staged_home.path().join(".gemini/antigravity-cli");
+        for (name, expected) in [
+            ("antigravity-oauth-token", "Gemini Models"),
+            ("antigravity-oauth-token-unified", "Unified Models"),
+            ("antigravity-oauth-token-unified-session", "1"),
+            ("jetski-standalone-oauth-token", "standalone-marker"),
+            (
+                "jetski-standalone-oauth-token-unified",
+                "standalone-unified-marker",
+            ),
+            ("jetski-standalone-oauth-token-unified-session", "1"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(staged_cli_dir.join(name)).unwrap(),
+                expected
+            );
+        }
+
+        // Standard OAuth profile (without unified session marker) reads antigravity-oauth-token.
+        fs::remove_file(profile_app_dir.join("antigravity-oauth-token-unified-session")).unwrap();
+        let handler = RuntimeWorkRpcHandler::new("mac", "unused");
+        let mut provider = AcpProvider::antigravity();
+        provider.executable = cli.to_string_lossy().into_owned();
+        provider.profile_directory = Some("profile-oauth".into());
+        handler
+            .persist_acp_provider(&provider, &Discovery::available_for_test(), None)
+            .unwrap();
+
+        let usage = handler.read_antigravity_usage().await.unwrap();
+        assert_eq!(usage["groups"][0]["name"], "Gemini Models");
+        assert_eq!(usage["groups"][0]["buckets"][0]["remainingFraction"], 0.91);
+        assert_eq!(
+            handler
+                .antigravity_usage_rpc(json!({"checkOnly": true}))
+                .await
+                .unwrap()["available"],
+            true
+        );
+
+        // Unified OAuth profile (only unified token + unified session marker, no standard token)
+        // must select antigravity-oauth-token-unified without losing the signed-in account.
+        let unified_app_dir = profile_root.join("profile-unified/antigravity-acp");
+        fs::create_dir_all(&unified_app_dir).unwrap();
+        fs::write(
+            unified_app_dir.join("antigravity-oauth-token-unified"),
+            "Unified Models",
+        )
+        .unwrap();
+        fs::write(
+            unified_app_dir.join("antigravity-oauth-token-unified-session"),
+            "",
+        )
+        .unwrap();
+        let current_generation =
+            crate::runtime_work::handler::acp_providers::provider_generation(ANTIGRAVITY_ID)
+                .unwrap();
+        let mut unified_provider = provider.clone();
+        unified_provider.profile_directory = Some("profile-unified".into());
+        handler
+            .persist_acp_provider(
+                &unified_provider,
+                &Discovery::available_for_test(),
+                current_generation.as_deref(),
+            )
+            .unwrap();
+
+        let unified_usage = handler.read_antigravity_usage().await.unwrap();
+        assert_eq!(unified_usage["groups"][0]["name"], "Unified Models");
+        assert_eq!(
+            unified_usage["groups"][0]["buckets"][0]["remainingFraction"],
+            0.91
+        );
+        assert_eq!(
+            handler
+                .antigravity_usage_rpc(json!({"checkOnly": true}))
+                .await
+                .unwrap()["available"],
+            true
+        );
+
+        let outside = cli_dir.path().join("outside-oauth-token");
+        fs::write(&outside, "secret").unwrap();
+        fs::remove_file(unified_app_dir.join("antigravity-oauth-token-unified-session")).unwrap();
+        std::os::unix::fs::symlink(
+            &outside,
+            unified_app_dir.join("antigravity-oauth-token-unified-session"),
+        )
+        .unwrap();
+        assert_eq!(
+            handler.read_antigravity_usage().await.unwrap_err().code,
+            "antigravity_usage_unavailable"
+        );
+        assert_eq!(
+            handler
+                .antigravity_usage_rpc(json!({"checkOnly": true}))
+                .await
+                .unwrap()["available"],
+            true
         );
     });
 }

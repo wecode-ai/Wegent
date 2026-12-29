@@ -272,6 +272,25 @@ async function verifyProjectAssistants(control, helperId, timeoutMs) {
   await control.command('fill', selector('agent-team-role-duty'), { value: duty })
   await click('agent-team-assignee')
   await click(`agent-team-assign-agent-${helperId}`)
+  // Changing the assignee must clear an unsaved model. Reopen the group to verify persistence.
+  const model = selector('agent-team-model')
+  const chooseModel = async () => {
+    await click('agent-team-model')
+    const option =
+      selector('agent-team-model-menu') +
+      ' [role="option"]:not([data-testid="agent-team-model-option-inherit"])'
+    await control.command('clickWhenEnabled', option, { timeoutMs: 5000 })
+    await control.command('waitFor', model + ':not([data-value="inherit"])', { timeoutMs: 5000 })
+    return control.command('getAttribute', model, { value: 'data-value' })
+  }
+  await chooseModel()
+  await click('agent-team-assignee')
+  await click('agent-team-assign-later')
+  await control.command('waitFor', model, { visible: false, timeoutMs: 3000 })
+  await click('agent-team-assignee')
+  await click('agent-team-assign-agent-' + helperId)
+  await control.command('waitFor', model + '[data-value="inherit"]', { timeoutMs: 3000 })
+  const selection = await chooseModel()
   await click('agent-team-save-role')
   const roleId = await waitForTestIdByText(
     control,
@@ -298,5 +317,6 @@ async function verifyProjectAssistants(control, helperId, timeoutMs) {
     }
   )
   assert.equal(await control.command('getValue', selector('agent-team-role-duty')), duty)
+  assert.equal(await control.command('getAttribute', model, { value: 'data-value' }), selection)
   await close()
 }

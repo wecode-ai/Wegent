@@ -41,6 +41,13 @@ const group = {
 } as CollaborationGroup
 const member = { id: 1, user_id: 1, user_name: 'Alice' } as CollaborationMember
 const agent = { id: 'agent-1', name: 'Reviewer' }
+const project = {
+  id: 'project-1',
+  workspace_id: 'workspace-1',
+  project_store: 'backend',
+  task_provider: 'backend',
+  version: 1,
+} as CollaborationProject
 let root: Root | undefined
 let container: HTMLDivElement
 
@@ -58,8 +65,7 @@ function apiFor(listMembers = vi.fn(async () => [member])) {
 
 async function render(
   api: SharedWorkspaceApi,
-  projectId = 'project-1',
-  workspaceId = 'workspace-1',
+  selectedProject = project,
   onProjectChanged?: (project: CollaborationProject) => void
 ) {
   if (!root) {
@@ -71,8 +77,7 @@ async function render(
     root!.render(
       <ProjectCollaborationGroups
         api={api}
-        projectId={projectId}
-        workspaceId={workspaceId}
+        project={selectedProject}
         members={[]}
         agents={[]}
         locale="en"
@@ -96,7 +101,7 @@ describe('project collaboration-group loading', () => {
     const latest = { id: 'project-1', version: 5 } as CollaborationProject
     api.projects.get = vi.fn().mockRejectedValueOnce(new Error('Offline')).mockResolvedValue(latest)
     const onProjectChanged = vi.fn()
-    await render(api, 'project-1', 'workspace-1', onProjectChanged)
+    await render(api, project, onProjectChanged)
     await act(async () =>
       view.props!.commands.createCollaborationGroup!({
         name: 'Delivery',
@@ -167,9 +172,20 @@ describe('project collaboration-group loading', () => {
     await render(api)
     expect(view.props!.groups).toEqual([group])
     expect(view.props!.agents).toEqual([agent])
-    await render(api, 'project-2')
+    await render(api, { ...project, id: 'project-2' })
     await act(async () => resolveOld([member]))
     expect(view.props!.members[0].user_name).toBe('Bob')
+  })
+
+  it('keeps project groups available without parent workspace access', async () => {
+    const api = apiFor()
+    api.workspaces = {
+      listCollaborationGroups: vi.fn().mockRejectedValue({ status: 404 }),
+    } as unknown as SharedWorkspaceApi['workspaces']
+    await render(api)
+    expect(view.props!.collectionState).toBe('ready')
+    expect(view.props!.groups).toEqual([group])
+    expect(view.props!.availableGroups).toEqual([])
   })
 
   it('distinguishes a failed collection from an empty result and recovers with a read-only retry', async () => {
@@ -229,8 +245,8 @@ it.each(['success', 'failure'] as const)(
         return [bGroup]
       })
     vi.mocked(api.agents.list).mockImplementation(async id => [{ ...agent, id }])
-    await render(api, 'a', 'workspace-a')
-    await render(api, 'b', 'workspace-b')
+    await render(api, { ...project, id: 'a', workspace_id: 'workspace-a' })
+    await render(api, { ...project, id: 'b', workspace_id: 'workspace-b' })
     await act(async () => a.resolve([group]))
     expect(view.props!.groups).toEqual(outcome === 'success' ? [bGroup] : [])
     expect(view.props!.availableGroups).toEqual(
@@ -259,13 +275,13 @@ it('clears loaded A members and editor selections while B is pending, rejected, 
     .mockReturnValueOnce(b.promise)
     .mockResolvedValueOnce([{ ...member, user_id: 2, user_name: 'Bob' }])
   const api = apiFor(list)
-  await render(api, 'a')
+  await render(api, { ...project, id: 'a' })
   expect(view.props!.members).toEqual([member])
   await act(async () =>
     container.querySelector<HTMLButtonElement>('[data-testid="select-member"]')!.click()
   )
   expect(container.querySelector<HTMLInputElement>('input')!.value).toBe('human:1')
-  await render(api, 'b')
+  await render(api, { ...project, id: 'b' })
   expect(view.props!.members).toEqual([])
   expect(container.querySelector<HTMLInputElement>('input')!.value).toBe('')
   await act(async () => b.reject('B members unavailable'))
@@ -280,15 +296,19 @@ it('clears loaded A members and editor selections while B is pending, rejected, 
   expect(container.querySelector<HTMLInputElement>('input')!.value).toBe('')
 })
 
-it.each(['workspace', 'api'] as const)(
+it.each(['workspace', 'api', 'store'] as const)(
   'invalidates directories and drafts when the %s identity changes',
   async identity => {
     const api = apiFor()
     await render(api)
     const oldCommands = view.props!.commands
     const nextApi = identity === 'api' ? apiFor(vi.fn(() => new Promise(() => {}))) : api
-    if (identity === 'workspace') vi.mocked(api.members.list).mockReturnValue(new Promise(() => {}))
-    await render(nextApi, 'project-1', identity === 'workspace' ? 'workspace-2' : 'workspace-1')
+    if (identity !== 'api') vi.mocked(api.members.list).mockReturnValue(new Promise(() => {}))
+    await render(nextApi, {
+      ...project,
+      workspace_id: identity === 'workspace' ? 'workspace-2' : project.workspace_id,
+      project_store: identity === 'store' ? 'local' : project.project_store,
+    })
     expect(view.props!.members).toEqual([])
     await expect(oldCommands.createCollaborationGroup!({ name: 'Stale' })).rejects.toThrow(
       'no longer active'
@@ -301,14 +321,14 @@ it('does not reload A when its pending save completes after navigating to B', as
   const save = deferred<CollaborationGroup>()
   const api = apiFor()
   vi.mocked(api.projects.updateCollaborationGroup!).mockReturnValueOnce(save.promise)
-  await render(api, 'a')
+  await render(api, { ...project, id: 'a' })
   let pending!: Promise<unknown>
   act(() => {
     pending = view.props!.commands.updateCollaborationGroup!(group.id, {
       name: 'Edited A',
     })
   })
-  await render(api, 'b')
+  await render(api, { ...project, id: 'b' })
   const count = vi.mocked(api.projects.listCollaborationGroups!).mock.calls.length
   await act(async () => {
     save.resolve(group)
@@ -371,8 +391,7 @@ it('keeps groups scoped when the real metadata-only controller switches cached p
     return state.loading || !state.project ? null : (
       <ProjectCollaborationGroups
         api={api}
-        projectId={state.project.id}
-        workspaceId={state.project.workspace_id}
+        project={state.project}
         members={state.members}
         agents={state.agents}
         locale="en"
@@ -394,7 +413,7 @@ it('keeps groups scoped when the real metadata-only controller switches cached p
 it('ignores A post-save reload already in flight when B becomes active', async () => {
   const reloadA = deferred<CollaborationGroup[]>()
   const api = apiFor()
-  await render(api, 'a')
+  await render(api, { ...project, id: 'a' })
   vi.mocked(api.projects.listCollaborationGroups!)
     .mockReturnValueOnce(reloadA.promise)
     .mockResolvedValue([{ ...group, id: 'b-group', name: 'B' }])
@@ -403,7 +422,7 @@ it('ignores A post-save reload already in flight when B becomes active', async (
     pending = view.props!.commands.updateCollaborationGroup!(group.id, { name: 'Saved A' })
     await Promise.resolve()
   })
-  await render(api, 'b')
+  await render(api, { ...project, id: 'b' })
   await act(async () => {
     reloadA.resolve([{ ...group, name: 'Saved A' }])
     await pending
@@ -411,16 +430,18 @@ it('ignores A post-save reload already in flight when B becomes active', async (
   expect(view.props!.groups.map(value => value.id)).toEqual(['b-group'])
 })
 
-it('accepts updated agent props without restarting member or group reads', async () => {
+it('accepts new project versions and agents without resetting the editor or reloading directories', async () => {
   const api = apiFor()
   await render(api)
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[data-testid="select-member"]')!.click()
+  )
   const updated = { ...agent, name: 'Updated agent' }
   await act(async () =>
     root!.render(
       <ProjectCollaborationGroups
         api={api}
-        projectId="project-1"
-        workspaceId="workspace-1"
+        project={{ ...project, version: 2 }}
         members={[{ ...member, user_name: 'Seed changed' }]}
         agents={[updated]}
         locale="en"
@@ -428,6 +449,7 @@ it('accepts updated agent props without restarting member or group reads', async
       />
     )
   )
+  expect(container.querySelector<HTMLInputElement>('input')!.value).toBe('human:1')
   expect(view.props!.agents).toEqual([updated])
   expect(view.props!.members).toEqual([member])
   expect(api.projects.listCollaborationGroups).toHaveBeenCalledOnce()
@@ -446,12 +468,11 @@ it.each([1, 2])(
       root!.render(
         <ProjectCollaborationGroups
           api={api}
-          projectId="project"
+          project={{ id: 'project', project_store: 'local' } as CollaborationProject}
           agents={[agent]}
           members={[]}
           canManage
           locale="en"
-          location="local"
           agentConfiguration={{
             renderLocalAgentCreator: ({ onCreated }) => {
               acknowledge = onCreated

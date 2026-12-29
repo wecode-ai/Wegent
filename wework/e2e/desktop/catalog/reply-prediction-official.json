@@ -11,6 +11,11 @@
     }
   },
   "paths": [
+    "wework-mobile/src/services/replyPrediction*",
+    "wework-mobile/src/services/runtimeModelConfig.ts",
+    "wework-mobile/src/domain/replyPrediction.ts",
+    "wework-mobile/src/hooks/useReplyPrediction*",
+    "wework-mobile/src/components/ChatComposer*",
     "executor/src/agents/codex/reply_prediction.rs",
     "executor/src/agents/codex/provider_routing.rs",
     "executor/crates/model-proxy/src/local_model_proxy/mod.rs",

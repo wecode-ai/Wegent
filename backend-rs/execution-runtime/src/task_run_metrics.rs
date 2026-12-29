@@ -133,6 +133,16 @@ pub async fn record_events<R: Redis>(redis: &R, events: &[SubtaskMetricEvent]) -
     if events.is_empty() {
         return Ok(());
     }
+    let published = Local::now();
+    record_events_at(redis, events, published.naive_local()).await
+}
+
+/// Publish one batch with the same observation time for all failure counters.
+pub async fn record_events_at<R: Redis>(
+    redis: &R,
+    events: &[SubtaskMetricEvent],
+    published_at: NaiveDateTime,
+) -> RedisResult<()> {
     let retention_seconds = retention_seconds();
     // `total_members`: one ordered entry per bucket key; members append per
     // event like the source's `defaultdict(list)`.
@@ -150,15 +160,23 @@ pub async fn record_events<R: Redis>(redis: &R, events: &[SubtaskMetricEvent]) -
             }
         }
     }
-    let now_timestamp = python_float_str(local_epoch_seconds(now_local()));
+    let now_timestamp = python_float_str(local_epoch_seconds(published_at));
     for (key, members) in &totals {
         redis.pfadd(key.as_str(), members.as_slice()).await?;
         redis
             .expire(key.as_str(), seconds(retention_seconds))
             .await?;
     }
-    for event in events.iter().filter(|event| event.sync_failure) {
-        sync_failure(redis, event, &now_timestamp, retention_seconds).await?;
+    let mut digest = None;
+    for event in events {
+        if !event.sync_failure {
+            continue;
+        }
+        let digest = match &digest {
+            Some(value) => value,
+            None => digest.insert(failure_digest(redis).await?),
+        };
+        sync_failure(redis, digest, event, &now_timestamp, retention_seconds).await?;
     }
     if !totals.is_empty() {
         redis
@@ -194,10 +212,27 @@ pub async fn record_inserted_assistant_subtask<R: Redis>(
     record_events(redis, std::slice::from_ref(&event)).await
 }
 
-/// `TaskRunMetricsStore._queue_failure_sync` plus the pipeline's script cache
-/// check.
+async fn failure_digest<R: Redis>(redis: &R) -> RedisResult<String> {
+    // `redis.client.Pipeline.load_scripts`: one `SCRIPT EXISTS` probe for the
+    // queued script, then `SCRIPT LOAD` when the server lost that digest.
+    let digest = sync_failure_sha1().to_string();
+    let mut probe = cmd("SCRIPT");
+    probe.arg("EXISTS").arg(digest.as_str());
+    let exists: Vec<i64> = redis.command(probe).await?;
+    let digest: String = if exists.iter().all(|present| *present == 1) {
+        digest
+    } else {
+        let mut load = cmd("SCRIPT");
+        load.arg("LOAD").arg(SYNC_FAILURE_SCRIPT);
+        redis.command(load).await?
+    };
+    Ok(digest)
+}
+
+/// `TaskRunMetricsStore._queue_failure_sync`.
 async fn sync_failure<R: Redis>(
     redis: &R,
+    digest: &str,
     event: &SubtaskMetricEvent,
     now_timestamp: &str,
     retention_seconds: i64,
@@ -217,22 +252,9 @@ async fn sync_failure<R: Redis>(
         retention_seconds.to_string(),
         now_timestamp.to_string(),
     ];
-    // `redis.client.Pipeline.load_scripts`: one `SCRIPT EXISTS` probe for the
-    // queued script, then `SCRIPT LOAD` when the server lost that digest.
-    let digest = sync_failure_sha1().to_string();
-    let mut probe = cmd("SCRIPT");
-    probe.arg("EXISTS").arg(digest.as_str());
-    let exists: Vec<i64> = redis.command(probe).await?;
-    let digest: String = if exists.iter().all(|present| *present == 1) {
-        digest
-    } else {
-        let mut load = cmd("SCRIPT");
-        load.arg("LOAD").arg(SYNC_FAILURE_SCRIPT);
-        redis.command(load).await?
-    };
     let _: i64 = redis
         .evalsha(
-            digest.as_str(),
+            digest,
             failure_sync_keys(event.created_at).as_slice(),
             arguments.as_slice(),
         )
@@ -899,41 +921,7 @@ mod tests {
         assert!(argv[8].parse::<f64>().is_ok(), "{argv:?}");
     }
 
-    /// A server that lost the script is loaded before the sync runs.
-    #[tokio::test]
-    async fn a_missing_digest_is_loaded_before_the_sync() {
-        let redis = ScriptCapture::missing_digest();
-        let event = SubtaskMetricEvent {
-            subtask_id: 7,
-            created_at: at(16, 10, 56, 4),
-            failed: true,
-            state_changed_at: at(16, 10, 56, 5),
-            message: Some("execution failed".to_string()),
-            record_total: false,
-            sync_failure: true,
-        };
-        record_events(&redis, std::slice::from_ref(&event))
-            .await
-            .expect("metrics published");
-        let captured = redis.captured();
-        assert_eq!(captured.len(), 3, "{captured:?}");
-        assert_eq!(captured[0].0, "SCRIPT");
-        assert_eq!(captured[0].1[0], "EXISTS");
-        assert_eq!(captured[1].0, "SCRIPT");
-        assert_eq!(captured[1].1[0], "LOAD");
-        assert_eq!(captured[1].1[1], SYNC_FAILURE_SCRIPT);
-        assert_eq!(captured[2].0, "EVALSHA");
-        assert_eq!(captured[2].1[0], sync_failure_sha1());
-        // digest, numkeys, seven keys, then ARGV[1..9].
-        assert_eq!(captured[2].1.len(), 18, "{:?}", captured[2].1);
-        assert_eq!(captured[2].1[10], "1");
-        assert_eq!(
-            captured[2].1[11],
-            failure_reason_id(Some("execution failed"))
-        );
-        assert_eq!(captured[2].1[12], "execution failed");
-    }
-
+    mod batch_tests;
     #[tokio::test]
     async fn no_events_touch_redis() {
         let redis = ScriptCapture::default();

@@ -303,9 +303,10 @@ describe('project tag view integration', () => {
         tree = renderView(api, host, current, onUpdated)
         findByTestId(tree, 'cloud-project-tag-rename-input-测试')!.props.onKeyDown({ key: 'Enter' })
       } else {
-        await act(async () => {
-          await menu.onSelect()
-        })
+        vi.spyOn(host, 'confirm').mockResolvedValueOnce(false)
+        await act(async () => menu.onSelect())
+        expect(api.updateProject).not.toHaveBeenCalled()
+        await act(async () => menu.onSelect())
       }
       await vi.waitFor(() => expect(onUpdated).toHaveBeenCalledOnce())
       expect(api.updateProject).toHaveBeenCalledWith('project-a', {

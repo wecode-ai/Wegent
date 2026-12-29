@@ -3,6 +3,8 @@ import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { browserMarkdownServices } from '../markdown/MarkdownServices'
+import { codeHighlightClient } from '../markdown/codeHighlightClient'
+import { highlightCode } from '../markdown/highlightCode'
 import { WindowedMarkdownChunk } from "../markdown/WindowedMarkdownChunk";
 import {
   createMarkdownWindowingScope,
@@ -25,6 +27,8 @@ import { AssistantErrorCard } from "./AssistantErrorCard";
 import { GitAccountConfigurationProvider } from "../controls/GitAccountConfiguration";
 import { projectRuntimePaneTranscript } from "@wegent/chat-core/runtime-transcript-page";
 import { AssistantMessage } from "./AssistantMessage";
+import { getAssistantRenderProjection, getAssistantSearchRegions } from './assistantMessagePresentation'
+import { projectConversationSearchRegion } from './conversationSearchProjection'
 
 let container: HTMLDivElement;
 let root: Root;
@@ -77,6 +81,67 @@ const summary: TurnFileChangesSummary = {
 };
 
 describe("shared conversation cards without Electron", () => {
+  it('removes one authorization record split across a processing step', () => {
+    const before = 'Saved.\n\nconnector_auth_required'
+    const after = 'connectorSlug=docs\nSign in to continue.'
+    const message = {
+      id: 'split',
+      role: 'assistant' as const,
+      status: 'done' as const,
+      createdAt: '',
+      content: `${before}\n\n${after}`,
+      blocks: [{
+        type: 'text' as const, id: 'step', subtaskId: 'turn', status: 'done' as const,
+        content: 'Checking access', createdAt: 0,
+      }],
+      runtimeDisplayItems: [
+        { type: 'assistant_text' as const, id: 'first', content: before },
+        { type: 'block' as const, id: 'step' },
+        { type: 'assistant_text' as const, id: 'last', content: after },
+      ],
+    }
+    const { segments } = getAssistantRenderProjection(message)
+    expect(segments.map(item => item.kind === 'content' ? item.content : item.id))
+      .toEqual(['Saved.', 'step', 'Sign in to continue.'])
+    const regions = getAssistantSearchRegions(message).map(item => projectConversationSearchRegion(item))
+    expect(regions.map(item => item.text)).toEqual(['Saved.', 'Checking access', 'Sign in to continue.'])
+    expect(regions[2].sources[0].sourceStart).toBe(after.indexOf('Sign in'))
+  })
+
+  it('keeps example code and original search offsets when a reply also requests authorization', async ({ onTestFinished }) => {
+    // The code block's scroll area observes its viewport in a browser.
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
+    const highlight = vi.spyOn(codeHighlightClient, 'highlight').mockImplementation(
+      async (code, language) => highlightCode(code, language)
+    )
+    const copy = vi.spyOn(browserMarkdownServices, 'copyText').mockResolvedValueOnce(undefined)
+    onTestFinished(() => {
+      copy.mockRestore()
+      highlight.mockRestore()
+      vi.unstubAllGlobals()
+    })
+    const example = '```text\nconnector_auth_required connectorSlug=example\n```'
+    const record = 'connector_auth_required\npluginKey=gitlab\nconnectorSlug=wework-gitlab-cli-' +
+      'a'.repeat(64) + '\ninstance=https://git.example.com'
+    const prose = 'Merge request created'
+    const content = `${example}\n\n${record}\n${prose}`
+    const message = { id: 'mixed', role: 'assistant', status: 'done', createdAt: '', content } as const
+    render(<AssistantMessage message={message} devices={[]} imageServices={{} as never} />)
+    const body = element('assistant-message-content').textContent
+    expect(body).toContain('connectorSlug=example')
+    expect(body).toContain(prose)
+    expect(body).not.toContain('wework-gitlab-cli-')
+    const search = projectConversationSearchRegion(getAssistantSearchRegions(message)[0])
+    expect(search.text).not.toContain('git.example.com')
+    expect(search.sources.at(-1)?.sourceStart).toBe(content.indexOf(prose))
+    await act(async () => element('copy-message-button').click())
+    expect(copy).toHaveBeenCalledWith(`${example}\n\n${prose}`)
+  })
+
   it("renders an external assistant message as a standalone assistant bubble", () => {
     const transcript = projectRuntimePaneTranscript({
       runtime: "codex",
@@ -469,6 +534,44 @@ describe("shared conversation cards without Electron", () => {
       detach();
     }
   });
+
+  it('forwards only the selected prose of one message and keeps tool output out', () => {
+    container.innerHTML = `<article data-message-id="first">
+      <section><div data-message-selectable-text>before <strong>one</strong></div>
+      <div>tool output</div><div data-message-selectable-text>two after</div></section>
+      <div data-message-id="nested"><div data-message-selectable-text>nested reply</div></div>
+      <div data-message-selectable-text>final answer</div>
+    </article><article data-message-id="next"><div data-message-selectable-text>other</div></article>`
+    const [first, last, , answer, other] = container.querySelectorAll('[data-message-selectable-text]')
+    const range = document.createRange()
+    range.selectNodeContents(first.querySelector('strong')!)
+    range.getBoundingClientRect = () => new DOMRect(100, 100, 40, 20)
+    const selection = document.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    const state = createMessageTextSelectionState('side', false, true, 'text')
+    const detach = state.attach(container)
+    try {
+      state.update()
+      expect(state.getSnapshot().textSelection?.text).toBe('one')
+      range.setEnd(last.firstChild!, 3)
+      state.update()
+      expect(state.getSnapshot().textSelection?.text).toBe('one\n\ntwo')
+      expect(state.getSnapshot().textSelection).not.toHaveProperty('content')
+      range.getBoundingClientRect = () => new DOMRect(100, 200, 40, 20)
+      state.reposition()
+      expect(state.getSnapshot().textSelection).toMatchObject({ text: 'one\n\ntwo', top: 192 })
+      range.setEnd(answer.firstChild!, 5)
+      state.update()
+      expect(state.getSnapshot().textSelection?.text).toBe('one\n\ntwo after\n\nfinal')
+      range.setEnd(other.firstChild!, 5)
+      state.update()
+      expect(state.getSnapshot().textSelection).toBeNull()
+    } finally {
+      selection.removeAllRanges()
+      detach()
+    }
+  })
 
   it('copies the live range across messages without claiming editor or cleared selections', () => {
     container.innerHTML = '<article>first</article><article>second</article><textarea></textarea>'

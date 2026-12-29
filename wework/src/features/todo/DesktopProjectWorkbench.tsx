@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useContext, useMemo, useState } from 'react'
 import {
   canAccessCollaborationProjectView,
   workbenchNativeViews,
@@ -8,23 +8,29 @@ import {
 import {
   IssueWorkbenchScope,
   createWorkbenchClient,
+  leaveWorkbench,
   notifyWorkbenchIssue,
   ProjectWorkbenchHost,
   WorkbenchMemberPicker,
   useWorkbenchActions,
   ProjectWorkbenchSettings,
+  type FeedDevice,
   type WorkbenchLocation,
 } from '@wegent/collaboration/project-workbench'
 import { useDocumentTheme } from '@wegent/collaboration/theme'
+import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { workspaceTabRoute } from '@/features/workspace-tabs/workspaceTabs'
+import { openProjectWorkbenchTask } from '@/features/harness-apps/smartAppBuilder'
 import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo, replaceTo } from '@/lib/navigation'
+import { useProgramAccount } from './programAccount'
 import { ProjectSpaceChatSidebar } from './ProjectSpaceChatSidebar'
 import { toWeworkCloudProject } from './cloudTodoWorkspaceSupport'
 import { CloudTodoModal } from './CloudTodoModal'
 import { WeworkSharedProject } from './WeworkSharedProject'
 import { projectSpaceContentRoute, projectSpaceRouteParam } from './projectSpaceRoute'
+import { routeProjectLocation } from './weworkCollaborationRuntime'
 import type { WeworkSharedProjectProps } from './weworkCollaborationTypes'
 
 export function DesktopProjectWorkbench(props: WeworkSharedProjectProps) {
@@ -45,6 +51,20 @@ function CloudWorkbench(
   const theme = useDocumentTheme()
   const projectId = String(project.id)
   const client = useMemo(() => createWorkbenchClient(projectId, request), [projectId, request])
+  const cloud = useContext(CloudConnectionContext)
+  const account = useProgramAccount()
+  const userId = cloud?.user?.id
+  const apiBaseUrl = cloud?.apiBaseUrl
+  const token = cloud?.token
+  const { services } = props
+  const feedDevice = useMemo<FeedDevice | undefined>(() => {
+    if (!account || userId == null) return
+    return {
+      account,
+      userId: String(userId),
+      models: async () => (await import('./workbenchFeedModels')).workbenchFeedModels(services),
+    }
+  }, [account, services, userId])
   const tabs = useOptionalWorkspaceTabs()
   const tab = tabs?.activeTab
   const active = props.workspaceActive !== false
@@ -167,8 +187,34 @@ function CloudWorkbench(
           <div data-testid="desktop-project-workbench-manage">
             <ProjectWorkbenchSettings
               client={client}
+              discoverConnectors={
+                apiBaseUrl && token && account
+                  ? async () => {
+                      const { listWegentConnectorApps, listReadOnlyConnectorTools } =
+                        await import('@/api/cloud/connectorApps')
+                      account.throwIfAborted()
+                      const apps = await listWegentConnectorApps(apiBaseUrl, token)
+                      account.throwIfAborted()
+                      return apps
+                        .filter(
+                          app => app.auth_type === 'none' || app.connection.status === 'connected'
+                        )
+                        .map(({ slug, name }) => ({
+                          slug,
+                          name,
+                          tools: () => listReadOnlyConnectorTools(apiBaseUrl, token, slug, account),
+                        }))
+                    }
+                  : undefined
+              }
               locale={locale}
               nativeViews={nativeViews}
+              onCreateWithAI={() =>
+                openProjectWorkbenchTask(
+                  t('workbench.smart_apps_builder_name'),
+                  t('workbench.project_workbench_task_prompt', { project: project.name })
+                )
+              }
               onNativeView={openNative}
               onOpen={installationId => navigate({ installationId })}
             />
@@ -193,6 +239,7 @@ function CloudWorkbench(
     >
       <div ref={attach} className="relative flex h-full min-h-0 min-w-0 flex-1">
         <ProjectWorkbenchHost
+          feedDevice={feedDevice}
           currentView={location.projectView}
           nativeViews={nativeViews}
           onNativeView={openNative}
@@ -239,7 +286,15 @@ function CloudWorkbench(
                   setIssue(updated)
                   notifyWorkbenchIssue(client, updated.id, updated.version)
                 },
-                onOpenIssue: showIssue,
+                onOpenIssue: related => {
+                  if (related.cloud_project_id === project.id) return showIssue(related)
+                  if (!related.cloud_project_id || related.can_view_detail !== true) return
+                  const target = routeProjectLocation(
+                    { projectStore: project.project_store, projectId: related.cloud_project_id },
+                    related.id
+                  )
+                  if (target) leaveWorkbench(projectId, () => setLocation(target))
+                },
                 onClose: () => setIssue(null),
               }}
             />

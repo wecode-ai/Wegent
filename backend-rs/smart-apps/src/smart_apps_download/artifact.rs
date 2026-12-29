@@ -61,7 +61,7 @@ pub enum ArtifactError {
 /// Every configuration or signing failure is the source's
 /// `MarketplaceArtifactStorageError`, which both Smart app endpoints map to
 /// their 503 body.
-pub(crate) fn presign_download_url(storage_key: &str) -> Result<String, PresignError> {
+pub(crate) async fn presign_download_url(storage_key: &str) -> Result<String, PresignError> {
     let config = plugin_storage_config();
     if config.host().is_empty() || config.access_key.is_empty() || config.secret_key.is_empty() {
         return Err(PresignError);

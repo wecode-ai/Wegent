@@ -18,6 +18,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.ipc.mcp import configured_services
 from app.models.dingtalk_doc import DingTalkNodeSource, DingtalkSyncedNode
 from app.models.user import User
 from app.services.user_mcp_oauth import UserMcpOAuthService
@@ -65,9 +66,19 @@ class DingTalkDocService:
         return url if url else None
 
     @staticmethod
-    def is_configured(user: User) -> bool:
-        """Check if the user has DingTalk Docs MCP configured and enabled."""
-        return DingTalkDocService.get_user_dingtalk_mcp_url(user) is not None
+    def is_configured(
+        user: User, db: Session, service_id: str = DOCS_SERVICE_ID
+    ) -> bool:
+        return configured_services(db, user.id, DINGTALK_PROVIDER_ID, [service_id])[
+            service_id
+        ]
+
+    @staticmethod
+    def get_spreadsheet_sync_status(user: User, db: Session) -> dict[str, bool]:
+        flags = configured_services(
+            db, user.id, DINGTALK_PROVIDER_ID, ["table", "ai_table"]
+        )
+        return {f"{key}_configured": value for key, value in flags.items()}
 
     @staticmethod
     def is_online_document(node: dict[str, Any]) -> bool:
@@ -600,7 +611,7 @@ class DingTalkDocService:
     @staticmethod
     def get_sync_status(user: User, db: Session) -> dict[str, Any]:
         """Get sync status for a user's DingTalk documents."""
-        is_configured = DingTalkDocService.is_configured(user)
+        is_configured = DingTalkDocService.is_configured(user, db)
 
         last_synced = (
             db.query(DingtalkSyncedNode.last_synced_at)
@@ -627,12 +638,7 @@ class DingTalkDocService:
             "last_synced_at": last_synced[0] if last_synced else None,
             "total_nodes": total,
             "is_configured": is_configured,
-            "ai_table_configured": bool(
-                DingTalkDocService.get_user_dingtalk_mcp_url(user, "ai_table")
-            ),
-            "table_configured": bool(
-                DingTalkDocService.get_user_dingtalk_mcp_url(user, "table")
-            ),
+            **DingTalkDocService.get_spreadsheet_sync_status(user, db),
         }
 
     @staticmethod

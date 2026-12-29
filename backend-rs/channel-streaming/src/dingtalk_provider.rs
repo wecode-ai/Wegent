@@ -7,6 +7,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -22,7 +23,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use crate::dingtalk_card_inbox::{CardActionInbox, native_delivery_field};
-use crate::dingtalk_gateway::StreamGateway;
+use crate::dingtalk_gateway::{StreamGateway, is_invalid_stream_configuration};
 use crate::dingtalk_socket::{CallbackResponse, StreamCallback, StreamEvent, run_stream};
 use crate::messager_config::{ConfiguredDingTalkChannel, active_dingtalk_streams};
 
@@ -129,6 +130,23 @@ impl DingTalkProviders {
             .count()
     }
 
+    pub fn connection_status(&self) -> Option<(bool, f64)> {
+        let worker = self.channels.iter().find(|c| !c.stream.is_finished())?;
+        Some((
+            worker.connected.load(Ordering::Relaxed),
+            worker.started.elapsed().as_secs_f64(),
+        ))
+    }
+
+    /// Whether one channel stopped on configuration that reconnecting cannot
+    /// repair. The inventory must not restart it until its credentials change
+    /// or an explicit restart is requested.
+    pub fn permanently_failed(&self, channel_id: i64) -> bool {
+        self.channels
+            .iter()
+            .any(|channel| channel.id == channel_id && channel.permanent.load(Ordering::Relaxed))
+    }
+
     /// Stop receiving callbacks and give claimed actions time to complete.
     pub async fn shutdown(mut self) {
         for channel in &mut self.channels {
@@ -145,7 +163,11 @@ impl DingTalkProviders {
 }
 
 struct ChannelWorker {
+    connected: Arc<AtomicBool>,
+    started: std::time::Instant,
+    id: i64,
     stream: JoinHandle<()>,
+    permanent: Arc<AtomicBool>,
     recovery: JoinHandle<()>,
     stop_recovery: Option<oneshot::Sender<()>>,
 }
@@ -160,22 +182,33 @@ impl ChannelWorker {
         let (receipt, queued) = mpsc::channel(MAX_ACTIONS);
         let (stop_recovery, stop) = oneshot::channel();
         let inbox = Arc::new(CardActionInbox::new(redis, channel.id));
+        let connected = Arc::new(AtomicBool::new(false));
         let callback = ProviderCallback {
+            connected: Arc::clone(&connected),
             channel_id: channel.id,
             inbox: Arc::clone(&inbox),
             receipt,
             owner: Arc::clone(&owner),
         };
+        let id = channel.id;
+        let permanent = Arc::new(AtomicBool::new(false));
+        let stream_permanent = Arc::clone(&permanent);
         Self {
+            connected,
+            started: std::time::Instant::now(),
+            id,
             stream: spawn(async move {
-                if let Err(error) =
-                    run_stream(channel.id, &gateway, &channel.credentials, &callback).await
+                if let Err(error) = run_stream(id, &gateway, &channel.credentials, &callback).await
                 {
-                    tracing::warn!(channel_id = channel.id, %error, "DingTalk Stream worker exited");
+                    if is_invalid_stream_configuration(&error) {
+                        stream_permanent.store(true, Ordering::Relaxed);
+                    }
+                    tracing::warn!(channel_id = id, %error, "DingTalk Stream worker exited");
                 }
             }),
+            permanent,
             recovery: spawn(async move {
-                recover(channel.id, &inbox, owner.as_ref(), queued, stop).await;
+                recover(id, &inbox, owner.as_ref(), queued, stop).await;
             }),
             stop_recovery: Some(stop_recovery),
         }
@@ -190,6 +223,7 @@ impl Drop for ChannelWorker {
 }
 
 struct ProviderCallback<T> {
+    connected: Arc<AtomicBool>,
     channel_id: i64,
     inbox: Arc<CardActionInbox>,
     receipt: mpsc::Sender<String>,
@@ -197,6 +231,9 @@ struct ProviderCallback<T> {
 }
 
 impl<T: ProviderOwner> StreamCallback for ProviderCallback<T> {
+    fn connection_changed(&self, connected: bool) {
+        self.connected.store(connected, Ordering::Relaxed);
+    }
     async fn handle(&self, event: StreamEvent) -> CallbackResponse {
         match self
             .owner

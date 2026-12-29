@@ -1,7 +1,5 @@
 import { getRuntimeConfig } from '@/config/runtime'
-import type { DesktopAppKey } from '@/components/layout/DesktopAppSwitcher'
 import { resolveDshApp } from '@/features/dsh-runtime/dshApps'
-import { canonicalAssistantRoute } from '../../dsh/ui-collaboration-exp/routing'
 import {
   resolveWorkspaceTabKind,
   type WorkspaceTabKind,
@@ -26,8 +24,7 @@ export function toBrowserPath(path: string): string {
   return joinBrowserPath(getRuntimeConfig().appBasePath, path)
 }
 
-export function navigateTo(requestedPath: string) {
-  const path = canonicalAssistantRoute(requestedPath)
+export function navigateTo(path: string) {
   const [pathname, search] = path.split('?')
   const kind = isSettingsRoute(pathname) ? null : resolveWorkspaceTabKind(pathname)
   if (kind && !new URLSearchParams(search).has('workspaceTab')) {
@@ -54,7 +51,7 @@ export function replaceTo(path: string) {
   window.dispatchEvent(new PopStateEvent('popstate'))
 }
 
-export function resolveDesktopAppRoute(app: DesktopAppKey): string {
+export function resolveDesktopAppRoute(app: string): string {
   const contribution = resolveDshApp(app)
   if (!contribution) return '/'
   return contribution.mode === 'native'

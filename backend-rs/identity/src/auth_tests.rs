@@ -307,6 +307,25 @@ fn user_sql_row(
     ]
 }
 
+#[tokio::test]
+async fn session_user_without_git_credentials_accepts_sql_null() {
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+
+    let db = MysqlRows::start(|_| {
+        let mut row = user_sql_row(7, "alice", 1);
+        row.iter_mut()
+            .find(|(name, _)| *name == "users_git_info")
+            .unwrap()
+            .1 = Value::Null;
+        row
+    })
+    .await;
+
+    let user = active_user_by_name(&db.mysql, "alice").await.unwrap();
+    assert_eq!(user.id, 7);
+    assert!(user.git_info.0.to_value().is_null());
+}
+
 fn api_key_sql_schema() -> crate::sql_test_support::mysql_rows::Row {
     use crate::sql_test_support::mysql_rows::Value as SqlValue;
     vec![
@@ -560,7 +579,7 @@ async fn model_proxy_personal_key_reads_on_the_request_transaction() {
     let principal = TransactionRuntimeModelUser::PersonalKeyHash(crate::flexible_auth::hex_sha256(
         b"wg-valid-device-key",
     ));
-    let (user, model) = run(
+    let (user, model, usage) = run(
         &fixture.mysql,
         async |transaction| {
             Ok(Completion::Rollback(
@@ -572,6 +591,7 @@ async fn model_proxy_personal_key_reads_on_the_request_transaction() {
     .await
     .unwrap();
     assert_eq!(user.user_name, "alice");
+    assert!(usage.is_none());
     assert_eq!(model, None);
     let requests: Vec<_> = fixture
         .requests()
@@ -588,7 +608,7 @@ async fn model_proxy_personal_key_reads_on_the_request_transaction() {
 
 /// Verify the owner is checked again after the bookkeeping transaction.
 #[tokio::test]
-async fn api_key_update_reloads_only_the_owner_after_commit() {
+async fn api_key_update_reloads_key_then_owner_after_commit() {
     let fixture = crate::sql_test_support::mysql_rows::MysqlRows::start_results(|sql| {
         if sql.contains("FROM api_keys") {
             (api_key_sql_schema(), vec![api_key_sql_row(42, "personal")])
@@ -630,10 +650,14 @@ async fn api_key_update_reloads_only_the_owner_after_commit() {
             .any(|sql| sql.starts_with("UPDATE api_keys SET last_used_at=")),
         "reload transaction must follow the last_used_at write: {requests:?}"
     );
-    assert_eq!(reload_begin + 2, requests.len() - 1, "{requests:?}");
+    assert_eq!(reload_begin + 3, requests.len() - 1, "{requests:?}");
     assert!(
-        requests[reload_begin + 1].contains("FROM users")
-            && requests[reload_begin + 1].contains("WHERE users.id = 42"),
+        requests[reload_begin + 1].contains("WHERE api_keys.id = 7"),
+        "{requests:?}"
+    );
+    assert!(
+        requests[reload_begin + 2].contains("FROM users")
+            && requests[reload_begin + 2].contains("WHERE users.id = 42"),
         "users reload: {requests:?}"
     );
     assert!(
@@ -721,4 +745,54 @@ async fn deferred_api_key_reloads_run_inside_the_request_transaction() {
             .is_some_and(|sql| sql.eq_ignore_ascii_case("COMMIT")),
         "the request transaction commits: {request_phase:?}"
     );
+}
+
+#[tokio::test]
+async fn device_inference_preserves_the_model_actor_and_rejects_another_devices_key() {
+    use crate::runtime_model_auth::{
+        TransactionRuntimeModelUser, runtime_model_user_in_transaction,
+    };
+    use wegent_backend_persistence::transaction_outcome::{Completion, run};
+
+    let proof = token_for(serde_json::json!({
+        "execution":{"id":10,"project":"p","issue":"i","actor":8,"owner":7,
+                     "device":"d","instance":"r","runner":1,"task":"t","claim":2},
+        "model_kind_id":42,"model_user_id":8,"model_user_name":"actor"
+    }));
+    let token = format!("wec1.{proof}~wg-device");
+    for key_owner in [7, 9] {
+        let fixture = crate::sql_test_support::mysql_rows::MysqlRows::start_results(move |sql| {
+            if sql.contains("FROM api_keys") {
+                (
+                    api_key_sql_schema(),
+                    vec![api_key_sql_row(key_owner, "personal")],
+                )
+            } else {
+                let row = if sql.contains("actor") {
+                    user_sql_row(8, "actor", 1)
+                } else {
+                    user_sql_row(key_owner, "device", 1)
+                };
+                (row.clone(), vec![row])
+            }
+        })
+        .await;
+        let principal = TransactionRuntimeModelUser::from_bearer(&config(), &token).unwrap();
+        let result = run(
+            &fixture.mysql,
+            async |tx| {
+                Ok(Completion::Rollback(
+                    runtime_model_user_in_transaction(tx, principal).await?,
+                ))
+            },
+            crate::http_compat::FastApiError::unhandled,
+        )
+        .await;
+        if key_owner == 7 {
+            let (user, model, _) = result.unwrap();
+            assert_eq!((user.id, model), (8, Some(42)));
+        } else {
+            assert!(result.is_err());
+        }
+    }
 }

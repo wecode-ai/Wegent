@@ -62,8 +62,12 @@ pub(super) struct RetryWait {
 }
 
 impl RetryWait {
-    pub(super) fn for_request(body: &[u8]) -> Option<Self> {
-        let identity = super::request_thread_identity(body)?;
+    #[cfg(test)]
+    fn for_request(body: &[u8]) -> Option<Self> {
+        Self::for_identity(super::request_thread_identity(body)?)
+    }
+
+    pub(super) fn for_identity(identity: super::RequestThreadIdentity) -> Option<Self> {
         let listeners = listeners()
             .lock()
             .expect("model retry listeners should not be poisoned");

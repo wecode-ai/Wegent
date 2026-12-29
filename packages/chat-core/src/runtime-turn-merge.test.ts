@@ -26,12 +26,31 @@ describe('native assistant text identity reconciliation', () => {
     }
   })
 
+  it('reconciles each provisional reply once when a legacy history page overlaps a live turn', () => {
+    const live = turn('live-answer')
+    const history = { ...turn('item-4', 4), itemMerge: 'prepend' as const }
+    const merged = mergeRuntimeConversationTurns([live], [history])
+    expect(merged[0].items).toEqual(history.items)
+    const earlier = { ...turn('item-3', 3), itemMerge: 'prepend' as const }
+    const repeated = mergeRuntimeConversationTurns(merged, [earlier])
+    expect(repeated[0].items.map(item => item.id)).toEqual(['item-3', 'item-4'])
+  })
+
   it('preserves equal text at distinct native positions', () => {
     const first = turn('first-answer', 1)
     const second = turn('second-answer', 2)
     const merged = mergeRuntimeConversationTurns([first], [second])
     expect(merged[0].items.map(item => item.id)).toEqual(['first-answer', 'second-answer'])
     expect(projectRuntimeConversationTurns(merged)[0].content).toBe(`${content}\n\n${content}`)
+  })
+
+  it('keeps a repeated live answer after the shared boundary of a legacy page', () => {
+    const page = { ...turn('item-4', 4), itemMerge: 'prepend' as const }
+    const live = turn('boundary', 5)
+    page.items.push(...live.items)
+    live.items.push(...turn('new-answer').items)
+    const [merged] = mergeRuntimeConversationTurns([live], [page])
+    expect(merged.items.map(item => item.id)).toEqual(['item-4', 'boundary', 'new-answer'])
   })
 
   it('preserves same-text provisional items outside a page with an exact identity boundary', () => {
@@ -216,4 +235,57 @@ describe('MCP output history reconciliation', () => {
       toolOutput: 'history',
     })
   })
+})
+
+it('does not alias distinct user turns that reuse a tool call id across a partial tail snapshot', () => {
+  const userTurn = (
+    turnId: string,
+    userId: string,
+    answer: string,
+    position: number,
+  ): RuntimeConversationTurn => ({
+    id: turnId,
+    clientUserMessageId: userId,
+    position,
+    status: 'done',
+    items: [
+      {
+        id: userId,
+        type: 'user_message',
+        position,
+        message: { id: userId, role: 'user', content: `prompt-${turnId}`, turnId },
+      },
+      {
+        id: 'call_shared_shell',
+        type: 'block',
+        position: position + 1,
+        block: {
+          id: 'call_shared_shell',
+          type: 'tool',
+          toolName: 'run_command',
+          status: 'done',
+          createdAt: position,
+        },
+      },
+      {
+        id: `answer-${turnId}`,
+        type: 'assistant_text',
+        position: position + 2,
+        content: answer,
+      },
+    ],
+  })
+
+  const first = userTurn('turn-1', 'user-1', 'FIRST_ANSWER', 1)
+  const middle = userTurn('turn-2', 'user-2', 'MIDDLE_ANSWER', 4)
+  const latest = userTurn('turn-3', 'user-3', 'LATEST_ANSWER', 7)
+
+  const reconciled = mergeRuntimeConversationTurns([first, middle, latest], [middle, latest])
+
+  expect(reconciled.map((turn) => turn.id)).toEqual(['turn-1', 'turn-2', 'turn-3'])
+  expect(
+    projectRuntimeConversationTurns(reconciled)
+      .filter((message) => message.role === 'assistant')
+      .map((message) => message.content),
+  ).toEqual(['FIRST_ANSWER', 'MIDDLE_ANSWER', 'LATEST_ANSWER'])
 })

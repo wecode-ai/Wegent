@@ -14,6 +14,8 @@ wegent-subprocess = { path = "../subprocess" }
 wegent-runtime-logging = { path = "../logging" }
 wegent-filesystem = { path = "../../../shared/rust/filesystem" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+chardetng = "1.0.0"
+encoding_rs = "0.8.35"
 flate2 = "1.0"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"

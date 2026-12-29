@@ -7,7 +7,11 @@ import {
 import { isLocalHarnessAvailable, listLocalHarnesses } from '@/lib/local-terminal'
 import type { LocalHarnessId, LocalHarnessPreference } from '@/lib/local-harness'
 
-export function useLocalHarnessCatalog(enabled: boolean, preferences: LocalHarnessPreference[]) {
+export function useLocalHarnessCatalog(
+  enabled: boolean,
+  preferences: LocalHarnessPreference[],
+  detect: boolean
+) {
   const executableOverridesKey = JSON.stringify(
     Object.fromEntries(preferences.map(preference => [preference.id, preference.executablePath]))
   )
@@ -15,7 +19,7 @@ export function useLocalHarnessCatalog(enabled: boolean, preferences: LocalHarne
     () => (enabled ? preferences.filter(preference => preference.enabled) : []),
     [enabled, preferences]
   )
-  const available = enabled && isLocalHarnessAvailable()
+  const available = detect && enabledLocalHarnesses.length > 0 && isLocalHarnessAvailable()
   const resource = useMemo(() => {
     const executableOverrides: Partial<Record<LocalHarnessId, string | null>> =
       JSON.parse(executableOverridesKey)
@@ -23,7 +27,6 @@ export function useLocalHarnessCatalog(enabled: boolean, preferences: LocalHarne
       executableOverridesKey,
       () => listLocalHarnesses(executableOverrides),
       {
-        refreshOnSubscribe: true,
         failure: error => console.error('Failed to detect local harnesses:', error),
       }
     )

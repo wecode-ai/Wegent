@@ -11,24 +11,35 @@
 //! (`_cancel_chat_shell_task`) and the executor branch
 //! (`_cancel_executor_task`).
 //!
-//! The chat-shell branch commits the running subtask's terminal state first;
-//! the session's after-commit metrics hook then publishes the committed
-//! subtask state, and `update_task` rewrites the task CRD in a second
-//! transaction. The cross-worker cancellation flag is set last, exactly like
-//! the route's `BackgroundTasks` entry.
+//! The chat-shell branch locks the owner's task row, then either finalizes a
+//! stuck PENDING cancellation (every PENDING/RUNNING assistant subtask plus
+//! the task CRD) or cancels the running assistant subtask and rewrites the
+//! task CRD in that same transaction. The session's after-commit metrics hook
+//! publishes the committed subtask state; the cross-worker cancellation flag is
+//! set last, exactly like the route's `BackgroundTasks` entry.
 
+mod device;
 use brz_http_server::StatusCode;
-use brz_mysql::Json;
-use chrono::NaiveDateTime;
-use serde_json::Value;
+use brz_mysql::{Json, MysqlRow, MysqlTransaction};
+use chrono::{Local, NaiveDateTime};
+use serde_json::{Value, json};
 use tracing::warn;
 
 use super::models::{TaskCancelResponse, TaskUpdateBody};
+use super::task_crd;
 use super::update_task;
 use crate::TaskMutationsState;
+use wegent_backend_persistence::transaction_outcome::{self, Completion};
 use wegent_http_compat::FastApiError;
+use wegent_python_compat::py_json::python_dumps;
 use wegent_resource_store::crd::CrdDocument;
-use wegent_task_store::task_store::task_update_timestamp;
+use wegent_task_store::task_store::{task_column_index, task_update_timestamp};
+use wegent_task_store::task_store_cancel_statements::{
+    active_task_for_cancel_statement, regular_task_for_cancel_statement,
+    subtasks_by_task_statuses_statement, task_for_update_owned_statement,
+    update_subtask_on_cancel_statement, update_task_on_cancel_statement,
+};
+use wegent_task_store::task_store_statements::subtask_column_index;
 use wegent_task_views::task_detail_api::assembly::{TaskNotFound, build_task_detail};
 
 /// `cancel_task`'s `final_states`: a task in one of these cannot be cancelled.
@@ -42,7 +53,10 @@ pub async fn cancel_task(
 ) -> Result<TaskCancelResponse, FastApiError> {
     // `get_task_detail(db, task_id, user_id)` with no `client_origin`, then
     // `task_dict.get("status", "")`.
-    let status = task_status(state, task_id, user_id).await?;
+    let (status, device) = task_status(state, task_id, user_id).await?;
+    if let Some(device) = device {
+        return device::cancel(state, task_id, &device).await;
+    }
 
     if let Some(error) = final_state_error(&status) {
         return Err(error);
@@ -56,22 +70,24 @@ pub async fn cancel_task(
         return Ok(TaskCancelResponse::already_cancelling());
     }
 
-    if is_chat_shell_task(state, task_id).await? {
-        cancel_chat_shell_task(state, task_id, user_id).await
-    } else {
-        cancel_executor_task(state, task_id, user_id).await
-    }
+    cancel_active_task(state, task_id, user_id).await
 }
 
 /// `get_task_detail` through the shared detail chain; only the status is
-/// consumed, but the source issues every related read before the state gate.
+/// and device binding are consumed, after all access checks.
 async fn task_status(
     state: &TaskMutationsState,
     task_id: i64,
     user_id: i64,
-) -> Result<String, FastApiError> {
+) -> Result<(String, Option<String>), FastApiError> {
     match build_task_detail(&state.views, task_id, user_id, None, false).await {
-        Ok(outcome) => Ok(outcome.body.status),
+        Ok(outcome) => {
+            let device = serde_json::from_str::<Option<String>>(outcome.body.device_id.get())
+                .map_err(internal)?
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            Ok((outcome.body.status, device))
+        }
         Err(error) => {
             if error.downcast_ref::<TaskNotFound>().is_some() {
                 return Err(FastApiError::detail(
@@ -98,23 +114,23 @@ fn final_state_error(status: &str) -> Option<FastApiError> {
     })
 }
 
-/// `_is_chat_shell_task`: `task_store.get_active_task` then the stored CRD's
-/// `metadata.labels.source`.
+/// Read the full projection by index because the labels include the shard.
 async fn is_chat_shell_task(
-    state: &TaskMutationsState,
+    tx: &mut impl MysqlTransaction,
+    table: &str,
     task_id: i64,
 ) -> Result<bool, FastApiError> {
-    let Some(row) = state
-        .views
-        .task_store
-        .get_active_task(task_id)
+    let row: Option<MysqlRow> = tx
+        .fetch_optional(active_task_for_cancel_statement(table, task_id), ())
         .await
-        .map_err(internal)?
-    else {
+        .map_err(internal)?;
+    let Some(row) = row else {
         return Ok(false);
     };
-    let json = row.get_required::<Json<Value>>("json").map_err(internal)?.0;
-    Ok(is_chat_shell_document(&json))
+    let json: Option<Json<Value>> = row
+        .get_at(task_column_index("json").ok_or_else(FastApiError::internal)?)
+        .map_err(internal)?;
+    Ok(json.is_some_and(|v| is_chat_shell_document(&v.0)))
 }
 
 /// `task_crd.metadata.labels.get("source") == "chat_shell"`, with a missing
@@ -130,8 +146,236 @@ fn is_chat_shell_document(task_json: &Value) -> bool {
         .is_some_and(|source| source == "chat_shell")
 }
 
-/// `_cancel_chat_shell_task`: cancel the caller's running assistant stream.
-async fn cancel_chat_shell_task(
+/// One finalized subtask captured before the locked transaction commits, for
+/// the after-commit task-run metric publish.
+struct FinalizedSubtask {
+    id: i64,
+    created_at: Option<NaiveDateTime>,
+    state_changed_at: NaiveDateTime,
+}
+
+/// Select the executor path or finish the owner-locked chat transaction.
+enum ChatCancel {
+    Executor,
+    /// `get_by_id_for_update` found no owned task.
+    NotFound,
+    /// The task already reached a terminal state after the detail gate.
+    Final(String),
+    /// The task was PENDING: every non-final assistant subtask and the task
+    /// CRD were finalized in the locked transaction.
+    Finalized(Vec<FinalizedSubtask>),
+    /// Not PENDING: fall through to the running/no-stream branches.
+    Running,
+}
+
+/// `_cancel_chat_shell_task`: lock the owner's task, finalize a stuck PENDING
+/// cancellation, or cancel the caller's running assistant stream.
+async fn cancel_active_task(
+    state: &TaskMutationsState,
+    task_id: i64,
+    user_id: i64,
+) -> Result<TaskCancelResponse, FastApiError> {
+    let tables = state
+        .views
+        .task_store
+        .message_edit_tables(task_id)
+        .await
+        .map_err(internal)?;
+    let outcome = transaction_outcome::run(
+        &state.views.mysql,
+        async |tx| {
+            if !is_chat_shell_task(tx, &tables.tasks, task_id).await? {
+                return Ok(Completion::Rollback(ChatCancel::Executor));
+            }
+            let task: Option<MysqlRow> = tx
+                .fetch_optional(
+                    task_for_update_owned_statement(&tables.tasks, task_id, user_id),
+                    (),
+                )
+                .await
+                .map_err(|_| FastApiError::internal())?;
+            let Some(task) = task else {
+                return Ok(Completion::Rollback(ChatCancel::NotFound));
+            };
+            let active: i64 = task
+                .get_at(task_column_index("is_active").ok_or_else(FastApiError::internal)?)
+                .map_err(internal)?;
+            if active != 1 {
+                return Ok(Completion::Rollback(ChatCancel::NotFound));
+            }
+            let status = task_status_from_row(&task)?;
+            if status == "PENDING" {
+                return finalize_stuck_cancellation(tx, &tables, task_id).await;
+            }
+            if FINAL_STATES.contains(&status.as_str()) {
+                return Ok(Completion::Rollback(ChatCancel::Final(status)));
+            }
+            Ok(Completion::Rollback(ChatCancel::Running))
+        },
+        FastApiError::internal,
+    )
+    .await?;
+
+    match outcome {
+        ChatCancel::Executor => cancel_executor_task(state, task_id, user_id).await,
+        ChatCancel::NotFound => Err(FastApiError::detail(
+            StatusCode::NOT_FOUND,
+            "Task not found",
+        )),
+        ChatCancel::Final(status) => {
+            Err(final_state_error(&status).unwrap_or_else(FastApiError::internal))
+        }
+        ChatCancel::Finalized(finalized) => {
+            // `TaskRunMetricHooks._after_commit`: publish each committed
+            // subtask's terminal state after the task CRD was committed. The
+            // source batches the tracked rows into one `record_events` call.
+            let result = json!({"value": ""});
+            let events = finalized
+                .iter()
+                .filter_map(|subtask| {
+                    subtask_metric_event(
+                        subtask.id,
+                        subtask.created_at,
+                        Some(&result),
+                        subtask.state_changed_at,
+                    )
+                })
+                .collect::<Vec<_>>();
+            publish_subtask_metrics(state, &events).await;
+            for subtask in finalized {
+                super::cancel_after_commit::publish_cancelled(state, task_id, subtask.id, user_id)
+                    .await;
+            }
+            Ok(TaskCancelResponse::chat_stopped())
+        }
+        ChatCancel::Running => cancel_running_chat_shell(state, task_id, user_id).await,
+    }
+}
+
+/// `finalize_stuck_cancellation`: mark every PENDING/RUNNING assistant subtask
+/// CANCELLED and rewrite the task CRD in the caller's transaction. The source
+/// returns no finalized ids when the regular-active task is missing or already
+/// terminal, and then performs no write.
+async fn finalize_stuck_cancellation(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    tables: &wegent_task_store::task_store_edit::MessageEditTables,
+    task_id: i64,
+) -> Result<Completion<ChatCancel>, FastApiError> {
+    let regular: Option<MysqlRow> = tx
+        .fetch_optional(
+            regular_task_for_cancel_statement(&tables.tasks, task_id),
+            (),
+        )
+        .await
+        .map_err(|_| FastApiError::internal())?;
+    let Some(regular) = regular else {
+        return Ok(Completion::Rollback(ChatCancel::Finalized(Vec::new())));
+    };
+    let task_json: Option<Json<Value>> = regular
+        .get_at(task_column_index("json").ok_or_else(FastApiError::internal)?)
+        .map_err(internal)?;
+    let Some(task_json) =
+        task_json.filter(|json| json.0.as_object().is_some_and(|object| !object.is_empty()))
+    else {
+        return Ok(Completion::Rollback(ChatCancel::Finalized(Vec::new())));
+    };
+    let current_status = task_json.0["status"]["status"].as_str().unwrap_or_default();
+    if FINAL_STATES.contains(&current_status) {
+        return Ok(Completion::Rollback(ChatCancel::Finalized(Vec::new())));
+    }
+
+    let rows: Vec<MysqlRow> = tx
+        .fetch_all(
+            subtasks_by_task_statuses_statement(&tables.subtasks, task_id),
+            (),
+        )
+        .await
+        .map_err(|_| FastApiError::internal())?;
+    let mut pending = Vec::new();
+    for row in rows {
+        let role: String = row
+            .get_at(subtask_column_index("role").ok_or_else(FastApiError::internal)?)
+            .map_err(internal)?;
+        if role != "ASSISTANT" {
+            continue;
+        }
+        let id: i64 = row
+            .get_at(subtask_column_index("id").ok_or_else(FastApiError::internal)?)
+            .map_err(internal)?;
+        let created_at: Option<NaiveDateTime> = row
+            .get_at(subtask_column_index("created_at").ok_or_else(FastApiError::internal)?)
+            .map_err(internal)?;
+        // The update timestamp is sampled separately after completion.
+        let completed_at = Local::now();
+        let updated_at = Local::now();
+        pending.push((id, created_at, updated_at, completed_at));
+    }
+
+    // `update_task_on_cancel`: two `datetime.now()` clocks render the CRD
+    // timestamps, and `update_json` stamps the row's `updated_at` last.
+    let status_updated_at = Local::now();
+    let status_completed_at = Local::now();
+    let payload = task_crd::dump_on_cancel(
+        &task_json.0,
+        &update_task::crd_timestamp(status_updated_at),
+        &update_task::crd_timestamp(status_completed_at),
+    );
+    let row_updated_at = Local::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+    // SQLAlchemy observes one flush instant for all dirty assistant rows,
+    // after both models have their own timestamps and before the first write.
+    let mut finalized = Vec::with_capacity(pending.len());
+    if !pending.is_empty() {
+        let state_changed_at = Local::now().naive_local();
+        let result = json!({"value": ""});
+        let result_json = python_dumps(&result);
+        for (id, created_at, updated_at, completed_at) in pending {
+            let sql = update_subtask_on_cancel_statement(
+                &tables.subtasks,
+                id,
+                &result_json,
+                &sql_datetime(updated_at),
+                &sql_datetime(completed_at),
+            );
+            tx.execute(sql, ()).await.map_err(internal)?;
+            finalized.push(FinalizedSubtask {
+                id,
+                created_at,
+                state_changed_at,
+            });
+        }
+    }
+    tx.execute(
+        update_task_on_cancel_statement(&tables.tasks, task_id, &payload, &row_updated_at),
+        (),
+    )
+    .await
+    .map_err(internal)?;
+    Ok(Completion::Commit(ChatCancel::Finalized(finalized)))
+}
+
+/// The stored task document's `status.status` (the detail gate reads the same
+/// field).
+fn task_status_from_row(row: &MysqlRow) -> Result<String, FastApiError> {
+    let json: Json<Value> = row
+        .get_at(task_column_index("json").ok_or_else(FastApiError::internal)?)
+        .map_err(internal)?;
+    Ok(json.0["status"]["status"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned())
+}
+
+/// `datetime.now()` rendered for a MySQL `DATETIME` column.
+fn sql_datetime(value: chrono::DateTime<Local>) -> String {
+    value
+        .naive_local()
+        .format("%Y-%m-%d %H:%M:%S%.6f")
+        .to_string()
+}
+
+/// `_cancel_chat_shell_task`'s running-stream branch: cancel the caller's
+/// running assistant subtask, then rewrite the task CRD.
+async fn cancel_running_chat_shell(
     state: &TaskMutationsState,
     task_id: i64,
     user_id: i64,
@@ -229,26 +473,42 @@ async fn publish_subtask_metric(
     result: Option<&Value>,
     state_changed_at: NaiveDateTime,
 ) {
-    let Some(redis) = state.views.redis.as_ref() else {
-        return;
-    };
-    // The committed status is `CANCELLED`; only `FAILED` sets the flag. The
-    // row's `error_message` was just reset to the empty string.
-    let Some(event) = wegent_execution_runtime::task_run_metric_hooks::committed_status_change(
+    let event = subtask_metric_event(subtask_id, created_at, result, state_changed_at);
+    if let Some(event) = event {
+        publish_subtask_metrics(state, std::slice::from_ref(&event)).await;
+    }
+}
+
+/// One `TaskRunMetricHooks._before_flush`/`_after_flush_postexec` event for a
+/// committed CANCELLED subtask. Only `FAILED` sets the failure flag; the
+/// running branch just reset `error_message` to the empty string.
+fn subtask_metric_event(
+    subtask_id: i64,
+    created_at: Option<NaiveDateTime>,
+    result: Option<&Value>,
+    state_changed_at: NaiveDateTime,
+) -> Option<wegent_execution_runtime::task_run_metrics::SubtaskMetricEvent> {
+    wegent_execution_runtime::task_run_metric_hooks::committed_status_change(
         created_at,
         subtask_id,
         false,
         Some(""),
         result,
         state_changed_at,
-    ) else {
+    )
+}
+
+/// Publish the committed subtask metric batch; a Redis failure is logged and
+/// never changes the committed cancel result.
+async fn publish_subtask_metrics(
+    state: &TaskMutationsState,
+    events: &[wegent_execution_runtime::task_run_metrics::SubtaskMetricEvent],
+) {
+    let Some(redis) = state.views.redis.as_ref() else {
         return;
     };
-    if let Err(error) = wegent_execution_runtime::task_run_metrics::record_events(
-        redis,
-        std::slice::from_ref(&event),
-    )
-    .await
+    if let Err(error) =
+        wegent_execution_runtime::task_run_metrics::record_events(redis, events).await
     {
         warn!(%error, "[cancel] task run metrics publish failed");
     }

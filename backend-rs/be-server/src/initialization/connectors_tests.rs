@@ -222,7 +222,9 @@ async fn failed_seeding_never_marks_completion_and_can_be_retried() {
 #[tokio::test]
 async fn persisted_completion_skips_all_catalog_reads_and_writes() {
     let database = MysqlRows::start_results(|sql| {
-        assert!(sql.starts_with("SELECT system_configs.config_value AS system_configs_config_value FROM system_configs"));
+        assert!(sql.starts_with("SELECT system_configs.id AS system_configs_id, "));
+        assert!(sql.contains("system_configs.config_value AS system_configs_config_value"));
+        assert!(sql.contains("system_configs.updated_at AS system_configs_updated_at FROM system_configs"));
         assert!(sql.ends_with(
             "WHERE system_configs.config_key = 'builtin_connector_apps_initialized' LIMIT 1 FOR UPDATE"
         ));

@@ -13,7 +13,10 @@ import {
 } from '../modules/subagent-request.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { createNativeSubagentResumeStory } from '../modules/stand-in-native-subagent-resume.mjs'
-import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
+import {
+  openStandInSettings,
+  startTaskFromStandIn,
+} from '../modules/stand-in-profile-navigation.mjs'
 import {
   updateIssueAssistantDefinitions,
   verifyStandInRoleDeviceChange,
@@ -84,6 +87,7 @@ export function createDesktopScenario({
     localRoleId: DEV_ROLE,
     testRoleId: TEST_ROLE,
     remoteRoleId: REMOTE_DEV_ROLE,
+    resultDir,
   })
   const waitOutputs = []
   const messageVisibility = []
@@ -142,6 +146,9 @@ export function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
+    prepareApp(context) {
+      return delegation.prepareApp(context)
+    },
     async prepareCloud(value) {
       cloud = value
       user = await assignmentFixtureOwner(cloud, uiTimeoutMs)
@@ -825,7 +832,7 @@ export function createDesktopScenario({
       })
       await control.command('waitFor', assistantReply, { visible: true, timeoutMs: uiTimeoutMs })
       await control.command('waitFor', roleBadge, { visible: false, timeoutMs: uiTimeoutMs })
-      await control.command('click', '[data-testid="new-chat-button"]')
+      await startTaskFromStandIn(control)
       await control.command('waitFor', '[data-testid="stand-in-overview"]', {
         visible: false,
         timeoutMs: uiTimeoutMs,
@@ -890,6 +897,7 @@ export function createDesktopScenario({
                   ...role,
                   collaboration: {
                     ...role.collaboration,
+                    projectCommentMode: 'off',
                     policy: {
                       ...role.collaboration.policy,
                       askBeforeAct: false,
@@ -901,6 +909,8 @@ export function createDesktopScenario({
         },
       })
       await nativeSubagentResume.verify({
+        control,
+        executorHome,
         rpc,
         request,
         until,
@@ -911,7 +921,7 @@ export function createDesktopScenario({
         participantToken: participantSession.access_token,
       })
       const afterResume = await rpc('runtime.stand_in.personal.get', { userId: user.id })
-      const previousPolicy = beforeResume.roles.find(role => role.id === ROLE).collaboration.policy
+      const previous = beforeResume.roles.find(role => role.id === ROLE).collaboration
       await rpc('runtime.stand_in.personal.save', {
         userId: user.id,
         settings: {
@@ -922,9 +932,10 @@ export function createDesktopScenario({
                   ...role,
                   collaboration: {
                     ...role.collaboration,
+                    projectCommentMode: previous.projectCommentMode,
                     policy: {
                       ...role.collaboration.policy,
-                      askBeforeAct: previousPolicy.askBeforeAct,
+                      askBeforeAct: previous.policy.askBeforeAct,
                     },
                   },
                 }
@@ -979,7 +990,7 @@ export function createDesktopScenario({
     async cleanup() {
       heldChild?.destroy()
       heldChild = null
-      delegation.cleanup()
+      await delegation.cleanup()
       try {
         if (duplicateExecutor) await stopProcessGroup(duplicateExecutor)
         if (duplicateDeviceId) {

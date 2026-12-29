@@ -1202,7 +1202,7 @@ impl WorktreeManager {
             .map_err(|_| "Worktree mutation lock is unavailable".to_owned())?;
         let mut state = self.load();
         discover_worktrees(&mut state, &self.device_id);
-        reconcile_worktree_state(&mut state)?;
+        reconcile_worktree_state(state.records.values_mut());
         let mut tasks_by_path = HashMap::<_, Vec<_>>::new();
         for task in tasks {
             for associated in task.associated_worktree_paths() {
@@ -1264,9 +1264,18 @@ impl WorktreeManager {
             .mutation_lock
             .lock()
             .map_err(|_| "Worktree mutation lock is unavailable".to_owned())?;
-        let mut state = self.load();
-        discover_worktrees(&mut state, &self.device_id);
-        let reconciled = reconcile_worktree_state(&mut state)?;
+        let (mut state, metadata_changed) = self.load_registry();
+        // Only interrupted mutations gate turn recovery. Inventory and cleanup discover
+        // and validate all checkouts separately, including unregistered directories.
+        let mut interrupted = state
+            .records
+            .values_mut()
+            .filter(|record| record.state == STATE_PREPARING || record.pending_snapshot.is_some())
+            .peekable();
+        if !metadata_changed && interrupted.peek().is_none() {
+            return Ok(Vec::new());
+        }
+        let reconciled = reconcile_worktree_state(interrupted);
         self.save(&state)?;
         Ok(reconciled)
     }
@@ -1822,18 +1831,26 @@ impl WorktreeManager {
     }
 
     fn load(&self) -> WorktreeState {
-        let mut state = self
-            .read_state()
-            .unwrap_or_else(|| initial_worktree_state(&self.state_path));
-        state.version = STATE_VERSION;
-        state.settings.resolved_worktree_root =
-            resolve_worktree_root(&state.settings.worktree_root)
-                .display()
-                .to_string();
-        let root = PathBuf::from(&state.settings.resolved_worktree_root);
-        remember_root(&mut state.known_roots, &root);
+        let (mut state, _) = self.load_registry();
         state.rebuild_target_identity_index();
         state
+    }
+
+    fn load_registry(&self) -> (WorktreeState, bool) {
+        let stored = self.read_state();
+        let missing = stored.is_none();
+        let mut state = stored.unwrap_or_else(|| initial_worktree_state(&self.state_path));
+        let root = resolve_worktree_root(&state.settings.worktree_root);
+        let resolved = root.display().to_string();
+        let previous_roots = state.known_roots.len();
+        remember_root(&mut state.known_roots, &root);
+        let changed = missing
+            || state.version != STATE_VERSION
+            || state.settings.resolved_worktree_root != resolved
+            || state.known_roots.len() != previous_roots;
+        state.version = STATE_VERSION;
+        state.settings.resolved_worktree_root = resolved;
+        (state, changed)
     }
 
     fn save(&self, state: &WorktreeState) -> Result<(), String> {
@@ -2844,6 +2861,10 @@ fn validate_existing_worktree_identity(
             path.display()
         )));
     }
+    // Record validation uses the checkout itself as its source.
+    if source_path == path {
+        return Ok(());
+    }
     let source_repository = repository_info(source_path)
         .map_err(|error| format!("{}: {}", error.code, error.message))?;
     if canonical_or_normalized(&source_repository.git_common_dir)
@@ -2886,12 +2907,15 @@ fn validate_record_worktree_identity(record: &ManagedWorktree, path: &Path) -> R
     validate_existing_worktree_identity(path, path, &record.worktree_id, &expected_git_common_dir)
 }
 
-fn reconcile_worktree_state(
-    state: &mut WorktreeState,
-) -> Result<Vec<WorktreeReconciliation>, String> {
+fn reconcile_worktree_state<'a>(
+    records: impl Iterator<Item = &'a mut ManagedWorktree>,
+) -> Vec<WorktreeReconciliation> {
     let mut reconciled = Vec::new();
-    for record in state.records.values_mut() {
+    for record in records {
         let path = PathBuf::from(&record.path);
+        if record.source_path.is_none() && path.exists() {
+            record.source_path = source_repository_path(&path);
+        }
         if record.pending_snapshot.is_some() && !path.exists() {
             if let Err(error) = record.reconcile_pending_snapshot() {
                 record.last_error = Some(error);
@@ -2943,7 +2967,7 @@ fn reconcile_worktree_state(
             }
         }
     }
-    Ok(reconciled)
+    reconciled
 }
 
 fn canonical_or_normalized(path: &Path) -> String {
@@ -2999,12 +3023,6 @@ fn discover_worktrees(state: &mut WorktreeState, device_id: &str) {
             }
             let _ = remove_empty_directory(&id_path);
         }
-    }
-    for record in state.records.values_mut() {
-        if record.source_path.is_some() || !Path::new(&record.path).exists() {
-            continue;
-        }
-        record.source_path = source_repository_path(Path::new(&record.path));
     }
 }
 
@@ -3848,10 +3866,30 @@ mod tests {
                 ..ManagedWorktree::default()
             },
         );
+        // A damaged, unrelated checkout must be diagnosed by inventory, without
+        // adding its repository checks to interrupted turn recovery.
+        let unrelated = root.join("managed/task-2/source");
+        fs::create_dir_all(&unrelated).unwrap();
+        let unrelated_key = normalized_path_key(&unrelated);
+        state.records.insert(
+            unrelated_key.clone(),
+            ManagedWorktree {
+                worktree_id: "task-2".to_owned(),
+                path: unrelated.display().to_string(),
+                source_path: Some(source.display().to_string()),
+                git_common_dir: Some(repository.git_common_dir.display().to_string()),
+                ..ManagedWorktree::default()
+            },
+        );
         manager.save(&state).unwrap();
 
         let reconciled = manager.reconcile().unwrap();
 
+        assert_eq!(manager.load().records[&unrelated_key].state, STATE_ACTIVE);
+        let inventory = manager.list(&[]).unwrap();
+        assert!(inventory
+            .iter()
+            .any(|(record, _)| { record.worktree_id == "task-2" && record.state == STATE_FAILED }));
         assert_eq!(reconciled.len(), 1);
         assert!(reconciled[0].interrupted_preparation);
         assert_eq!(reconciled[0].record.state, STATE_ACTIVE);

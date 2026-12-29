@@ -46,6 +46,22 @@ pub enum ListError {
     Storage,
 }
 
+/// The owner sees every published app, including unlisted ones, in database order.
+pub async fn list_owned<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+    user_name: &str,
+) -> Result<SmartAppMarketplaceListResponse, ListError> {
+    let apps = db::find_owned_apps(mysql, user_id)
+        .await
+        .map_err(|_| ListError::Dependency)?;
+    let mut items = Vec::with_capacity(apps.len());
+    for app in &apps {
+        items.push(item(mysql, app, "owner", Some(user_name)).await?);
+    }
+    Ok(SmartAppMarketplaceListResponse { items })
+}
+
 /// One visible catalog entry with the source sort key.
 struct RankedItem {
     featured_rank: i64,
@@ -62,6 +78,7 @@ pub async fn list_marketplace<M, R>(
     redis: Option<&R>,
     resolvers: &EntityResolvers<R>,
     user_id: i64,
+    user_name: &str,
     query: &MarketplaceQuery,
 ) -> Result<SmartAppMarketplaceListResponse, ListError>
 where
@@ -114,7 +131,13 @@ where
             featured_rank: app.featured_rank,
             is_official: app.source_type == "official",
             updated_at: app.updated_at,
-            item: item(mysql, app, role).await?,
+            item: item(
+                mysql,
+                app,
+                role,
+                (app.owner_user_id == user_id).then_some(user_name),
+            )
+            .await?,
         });
     }
     ranked.sort_by(|left, right| {
@@ -122,6 +145,8 @@ where
             (
                 row.featured_rank,
                 row.is_official,
+                // `updatedAt.timestamp()` is a float: whole seconds plus the
+                // microsecond fraction, so the comparison keeps full precision.
                 row.updated_at,
                 row.item.id,
             )
@@ -178,6 +203,7 @@ async fn item<M>(
     mysql: &M,
     app: &PublishedSmartAppRow,
     role: &str,
+    current_owner: Option<&str>,
 ) -> Result<SmartAppMarketplaceItem, ListError>
 where
     M: Mysql,
@@ -186,19 +212,68 @@ where
         .await
         .map_err(|_| ListError::Dependency)?
         .ok_or(ListError::NotFound("Smart app release not found"))?;
-    let owner_display_name = owner_display_name(mysql, app.owner_user_id).await?;
+    let owner_display_name = if let Some(user_name) = current_owner {
+        user_name.to_owned()
+    } else {
+        owner_display_name(mysql, app.owner_user_id).await?
+    };
+    item_for_release(app, release.into(), role, owner_display_name).await
+}
+
+/// Only the release fields displayed in the marketplace. Publication already has
+/// these values and need not fetch the manifest and scan report back from MySQL.
+pub(crate) struct ItemRelease {
+    pub id: i64,
+    pub version: String,
+    pub release_notes: String,
+    pub size_bytes: i64,
+    pub requirements: Value,
+    pub extensions: Value,
+    pub published_at: NaiveDateTime,
+}
+
+impl From<SmartAppReleaseRow> for ItemRelease {
+    fn from(row: SmartAppReleaseRow) -> Self {
+        let mut manifest = row.manifest_json.0.to_value();
+        Self {
+            id: row.id,
+            version: row.version,
+            release_notes: row.release_notes,
+            size_bytes: row.size_bytes,
+            requirements: manifest
+                .get_mut("requirements")
+                .map(Value::take)
+                .unwrap_or_default(),
+            extensions: object_or_empty(&row.extensions_json),
+            published_at: row.published_at,
+        }
+    }
+}
+
+pub(crate) async fn item_for_release(
+    app: &PublishedSmartAppRow,
+    release: ItemRelease,
+    role: &str,
+    owner_display_name: String,
+) -> Result<SmartAppMarketplaceItem, ListError> {
     let icon_url = if app.icon_storage_key.is_empty() {
         String::new()
     } else {
-        presign_download_url(&app.icon_storage_key).map_err(|_| ListError::Storage)?
+        presign_download_url(&app.icon_storage_key)
+            .await
+            .map_err(|_| ListError::Storage)?
     };
     let mut screenshot_urls = Vec::new();
     for storage_key in string_list(&app.screenshots_json) {
-        screenshot_urls.push(presign_download_url(&storage_key).map_err(|_| ListError::Storage)?);
+        screenshot_urls.push(
+            presign_download_url(&storage_key)
+                .await
+                .map_err(|_| ListError::Storage)?,
+        );
     }
     Ok(render_item(
         app,
-        &release,
+        release,
         role,
         owner_display_name,
         icon_url,
@@ -224,18 +299,17 @@ where
 /// The pure `SmartAppMarketplaceItem` construction of `_item`.
 fn render_item(
     app: &PublishedSmartAppRow,
-    release: &SmartAppReleaseRow,
+    release: ItemRelease,
     role: &str,
     owner_display_name: String,
     icon_url: String,
     screenshot_urls: Vec<String>,
 ) -> SmartAppMarketplaceItem {
-    let manifest = release.manifest_json.0.to_value();
-    let requirements: Value = manifest
-        .get("requirements")
-        .filter(|value| json_truthy(value))
-        .cloned()
-        .unwrap_or_else(empty_object);
+    let requirements = if json_truthy(&release.requirements) {
+        release.requirements
+    } else {
+        empty_object()
+    };
     let published_at = if is_epoch(app.published_at) {
         release.published_at
     } else {
@@ -257,12 +331,12 @@ fn render_item(
         screenshot_urls,
         featured: app.featured_rank != 0,
         latest_release_id: release.id,
-        version: release.version.clone(),
-        release_notes: release.release_notes.clone(),
+        version: release.version,
+        release_notes: release.release_notes,
         size_bytes: release.size_bytes,
         requirements,
         extensions: object_or_empty(&app.extensions_json),
-        release_extensions: object_or_empty(&release.extensions_json),
+        release_extensions: release.extensions,
         scan_status: "passed".to_owned(),
         updated_at: pydantic_datetime(app.updated_at),
         published_at: pydantic_datetime(published_at),
@@ -339,7 +413,7 @@ mod tests {
     fn renders_the_recorded_item_without_assets() {
         let item = render_item(
             &app("public", "user", true),
-            &release(datetime(10, 10)),
+            release(datetime(10, 10)).into(),
             "public",
             "jiangyang7".to_owned(),
             String::new(),
@@ -369,7 +443,7 @@ mod tests {
             .expect("valid time");
         let item = render_item(
             &row,
-            &release(datetime(12, 11)),
+            release(datetime(12, 11)).into(),
             "public",
             "jiangyang7".to_owned(),
             String::new(),

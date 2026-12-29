@@ -15,9 +15,9 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.db.timezone import database_datetime_timezone
-from app.models.kind import Kind
+from app.ipc import launch as task_ipc
 from app.models.knowledge import DocumentIndexStatus, KnowledgeDocument
-from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
+from app.models.subtask import SubtaskStatus
 from app.models.user import User
 from app.schemas.knowledge_artifact import (
     KnowledgeArtifact,
@@ -35,7 +35,6 @@ from app.services.knowledge.knowledge_service import (
     KnowledgeDocumentScopeValidationError,
     KnowledgeService,
 )
-from app.stores.tasks import SubtaskStore, TaskStore, subtask_store, task_store
 
 _JSON_BLOCK = re.compile(r"```json\s*(.*?)```", re.IGNORECASE | re.DOTALL)
 _ACTIVE_STATUSES = {
@@ -72,15 +71,11 @@ class ArtifactService:
         repository: KnowledgeArtifactRepository,
         *,
         launcher: ArtifactTaskLauncher | None = None,
-        task_resource_store: TaskStore = task_store,
-        subtask_resource_store: SubtaskStore = subtask_store,
     ) -> None:
         self.db = db
         self.user = user
         self.repository = repository
         self.launcher = launcher or ArtifactTaskLauncher(db, user)
-        self.task_store = task_resource_store
-        self.subtask_store = subtask_resource_store
 
     async def create(
         self,
@@ -292,7 +287,7 @@ class ArtifactService:
         self,
         artifact: KnowledgeArtifact,
         *,
-        prepared_team: Kind,
+        prepared_team: task_ipc.Agent,
     ) -> KnowledgeArtifact:
         try:
             launch = await self.launcher.launch(
@@ -328,11 +323,8 @@ class ArtifactService:
                 return self._apply_execution_health(artifact)
             execution_ids_changed = True
 
-        subtask = self.subtask_store.get_by_id_and_role(
-            self.db,
-            subtask_id=artifact.assistant_subtask_id,
-            role=SubtaskRole.ASSISTANT,
-        )
+        rows = task_ipc.assistants(self.db, [artifact.assistant_subtask_id])
+        subtask = next(iter(rows), None)
         if subtask is None:
             if execution_ids_changed:
                 artifact.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -365,11 +357,7 @@ class ArtifactService:
             if artifact.status in _ACTIVE_STATUSES
             and artifact.assistant_subtask_id is not None
         }
-        subtasks = self.subtask_store.list_by_ids_and_role(
-            self.db,
-            subtask_ids=list(subtask_ids),
-            role=SubtaskRole.ASSISTANT,
-        )
+        subtasks = task_ipc.assistants(self.db, list(subtask_ids))
         subtasks_by_id = {subtask.id: subtask for subtask in subtasks}
         reconciled: list[KnowledgeArtifact] = []
         for artifact in artifacts:
@@ -396,7 +384,7 @@ class ArtifactService:
     async def _apply_subtask_status(
         self,
         artifact: KnowledgeArtifact,
-        subtask: Subtask,
+        subtask: task_ipc.Assistant,
         *,
         changed: bool,
     ) -> KnowledgeArtifact:
@@ -436,7 +424,7 @@ class ArtifactService:
     def _apply_completed_result(
         self,
         artifact: KnowledgeArtifact,
-        subtask: Subtask,
+        subtask: task_ipc.Assistant,
     ) -> None:
         result = subtask.result if isinstance(subtask.result, dict) else {}
         raw_content = result.get("value")
@@ -481,7 +469,7 @@ class ArtifactService:
         return aware_value.astimezone(timezone.utc).replace(tzinfo=None)
 
     @staticmethod
-    def _subtask_status(subtask: Subtask) -> str:
+    def _subtask_status(subtask: task_ipc.Assistant) -> str:
         return (
             subtask.status.value
             if isinstance(subtask.status, SubtaskStatus)
@@ -518,24 +506,13 @@ class ArtifactService:
         return mind_map.model_dump_json()
 
     def _repair_execution_ids(self, artifact: KnowledgeArtifact) -> None:
-        task = self.task_store.get_owned_task_by_name(
-            self.db,
-            user_id=artifact.user_id,
-            name=f"knowledge-artifact-{artifact.artifact_id}-{artifact.attempt}",
-            namespace="default",
+        ids = task_ipc.repair(
+            artifact.user_id,
+            f"knowledge-artifact-{artifact.artifact_id}-{artifact.attempt}",
         )
-        if task is None:
-            return
-        assistant = self.subtask_store.get_latest_assistant_by_statuses(
-            self.db,
-            task_id=task.id,
-            statuses=list(SubtaskStatus),
-            owner_user_id=artifact.user_id,
-        )
-        if assistant is None:
-            return
-        artifact.task_id = task.id
-        artifact.assistant_subtask_id = assistant.id
+        if ids is not None:
+            artifact.task_id = ids.task_id
+            artifact.assistant_subtask_id = ids.assistant_subtask_id
 
     def _resolve_document_ids(
         self,

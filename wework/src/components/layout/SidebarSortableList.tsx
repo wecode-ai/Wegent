@@ -19,8 +19,8 @@ interface SidebarSortableListProps<T> {
   getExternalDragData?(item: T): WorkbenchSidebarPaneDragData
   renderItem(item: T): ReactNode
   onMove(item: T, beforeItem: T | null): Promise<void>
-  className?: string
   testId: string
+  handleTestIdPrefix?: string
   accessibleLabel: string
 }
 
@@ -49,8 +49,8 @@ export function SidebarSortableList<T>({
   getExternalDragData,
   renderItem,
   onMove,
-  className,
   testId,
+  handleTestIdPrefix = testId,
   accessibleLabel,
 }: SidebarSortableListProps<T>) {
   const sourceIds = useMemo(() => items.map(getId), [getId, items])
@@ -95,7 +95,6 @@ export function SidebarSortableList<T>({
       autoScroll={!getExternalDragData}
       aria-label={accessibleLabel}
       data-testid={testId}
-      className={className}
       canStartPointer={(event, key) => {
         if (!event.isPrimary || event.button !== 0 || !isSidebarDragActivatorTarget(event.target))
           return false
@@ -130,7 +129,10 @@ export function SidebarSortableList<T>({
                 className="rounded-lg has-[>[data-slot=sortable-handle]:focus-visible]:outline has-[>[data-slot=sortable-handle]:focus-visible]:outline-2 has-[>[data-slot=sortable-handle]:focus-visible]:-outline-offset-2 has-[>[data-slot=sortable-handle]:focus-visible]:outline-focus"
               >
                 {reorderable && (
-                  <SidebarReorderHandle label={label} testId={`${testId}-handle-${id}`} />
+                  <SidebarReorderHandle
+                    label={label}
+                    testId={`${handleTestIdPrefix}-handle-${id}`}
+                  />
                 )}
                 <SortableDragArea className="touch-none">{renderItem(item)}</SortableDragArea>
               </SortableItem>

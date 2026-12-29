@@ -31,10 +31,8 @@ fn options(cancellation: Option<oneshot::Receiver<()>>) -> SharedTurnNotificatio
         active_turn_started: None,
         active_turn_finished: None,
         wait_for_goal_continuation: false,
-        mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
-        auto_approve_commands: false,
+        approvals: Default::default(),
         route_command_approvals: false,
-        stand_in_single_approval: false,
     }
 }
 
@@ -197,7 +195,7 @@ async fn cancelled_prediction_does_not_wait_for_marketplace_or_start_the_process
     let _editing = client.state.begin_marketplace_edit().await.unwrap();
     let (cancel, cancelled) = oneshot::channel();
     let request = ExecutionRequest::default();
-    let mut prediction = Box::pin(client.predict_reply("source", None, &request, cancelled));
+    let mut prediction = Box::pin(client.predict_reply("source", None, &request, None, cancelled));
     assert!(futures_util::poll!(&mut prediction).is_pending());
     cancel.send(()).unwrap();
     assert_eq!(

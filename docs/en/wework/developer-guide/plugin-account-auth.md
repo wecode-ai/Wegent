@@ -279,6 +279,12 @@ not sandbox malicious processes running as the same OS user.
 
 ## DWS and downloads
 
+Codex assistant turns triggered by DingTalk revalidate their source before launch. When all
+records refer to one DingTalk account, the standard DWS wrapper uses that account. The broker
+checks the current owner, installed plugin and source account without exposing the device-wide
+broker key or DingTalk credentials. The grant expires when the turn ends. Ordinary and project
+tasks are unchanged. Existing approval, DingTalk permission and adapter restrictions still apply.
+
 The official DWS v1.0.58 portable store does not support Windows DPAPI / Registry export
 or direct export from the default macOS Keychain mode. Do not reset, force re-login or
 copy partial files to claim successful migration. The

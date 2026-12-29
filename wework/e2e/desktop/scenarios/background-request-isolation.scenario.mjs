@@ -181,7 +181,7 @@ async function verifyClipboardCopies(control, logDirectory) {
   const path = '[data-testid="environment-workspace-path-button"]'
   await control.command('waitFor', path, { visible: true })
   const workspacePath = await control.command('getAttribute', path, {
-    value: 'title',
+    value: 'data-tooltip-label',
     visible: true,
   })
   assert.ok(workspacePath, 'The environment must expose its full workspace path')

@@ -38,6 +38,9 @@ describe('buildAiVerifyEnvironment', () => {
         CODEX_BINARY_PATH: '/Applications/WeWork.app/Contents/Resources/codex',
         DWS_BINARY_PATH: '/Applications/WeWork.app/Contents/Resources/dws',
         PATH: '/usr/bin',
+        WORKSPACE_ROOT: '/personal/workspace',
+        WEGENT_WORKSPACE_ROOT: '/other/workspace',
+        LOCAL_WORKSPACE_ROOT: '/personal/local',
         WEGENT_APP_LIFECYCLE_FD: '3',
         WEGENT_EXECUTOR_APP_IPC_ADDR: '127.0.0.1:7777',
         WEGENT_EXECUTOR_APP_IPC_ADDR_FILE: '/tmp/foreign.addr',
@@ -95,6 +98,11 @@ describe('buildAiVerifyEnvironment', () => {
     expect(environment.WEGENT_EXECUTOR_HOME).toBe('/tmp/session/executor-home')
     expect(environment.DEVICE_ID).toBe('device-1')
     expect(environment.WEGENT_APP_IPC_DEVICE_ID).toBe(environment.DEVICE_ID)
+    expect(environment.WORKSPACE_ROOT).toBeUndefined()
+    expect(environment.WEGENT_WORKSPACE_ROOT).toBeUndefined()
+    expect(environment.LOCAL_WORKSPACE_ROOT).toBe(
+      path.join('/tmp/session/executor-home', 'workspace')
+    )
     expect(environment.WEGENT_EXECUTOR_PROJECTS_DIR).toBe(
       path.join('/tmp/session/executor-home', 'workspace', 'projects')
     )

@@ -136,7 +136,7 @@ export function IssueComposerFields({
           })),
         ]}
         disabled={busy || selectedProjectMembers.length === 0}
-        onChange={value => setField('assigneeUserId', Number(value) || null)}
+        onChange={value => setField('assigneeUserId', value === '' ? null : Number(value))}
         triggerContent={
           <>
             <span className="flex min-w-0 items-center gap-2">

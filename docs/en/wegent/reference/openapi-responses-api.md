@@ -25,6 +25,12 @@ All endpoints require authentication via one of the following methods:
 4. Click the **Create Personal Key** button
 5. Copy the generated API Key for API calls
 
+### Calling a marketplace agent directly
+
+A personal API key can call an active, publicly listed agent that allows personal installation. Use the publisher's namespace and agent name in the existing `model: "namespace#team_name"` or `"namespace#team_name#model_id"` format. The key owner's account owns the task. The request leaves subscriptions and installation counts untouched.
+
+Agents the caller can already use take precedence. If multiple eligible marketplace agents match the same name, a new request returns `409`. A follow-up using `previous_response_id` rechecks access to the agent bound to the original conversation. Requests that rely on marketplace access return `404` after the agent is delisted, disabled, made non-public, or closed to personal installation.
+
 ## Base URL
 
 ```
@@ -32,6 +38,34 @@ All endpoints require authentication via one of the following methods:
 ```
 
 ## Endpoints
+
+### List candidate models by Shell type
+
+`GET /api/v1/shell-models` uses the same authentication as the Responses API. The required
+`shell_type` accepts `ClaudeCode`, `Codex`, `ACP`, `Agno`, `Dify`, and `Chat`, case-insensitively.
+
+```bash
+curl -G 'https://your-domain/api/v1/shell-models' \
+  -H "X-API-Key: $WEGENT_API_KEY" \
+  --data-urlencode 'shell_type=Codex'
+```
+
+```json
+{ "models": ["fast-model", "reasoning-model"] }
+```
+
+The endpoint considers active models from the caller’s personal models, visible public models,
+and models shared directly with the caller. Each model ID appears once. An enabled user allowlist includes
+the model only for callers on the list. An enabled empty allowlist excludes the model.
+An empty result returns `200 OK` with `{"models":[]}`.
+
+Verify that a candidate works with your agent and configuration before selecting it.
+Then pass `"model": "default#my-assistant#fast-model"` in `POST /api/v1/responses`.
+POST validates Bot model restrictions, bindings, and execution configuration.
+
+An omitted or blank `shell_type` returns `400 Bad Request` with `{"detail":"shell_type is required"}`.
+An unsupported type returns `400 Bad Request` with `{"detail":"unsupported shell_type"}`.
+Exceeding the request rate limit returns `429 Too Many Requests`.
 
 ### Create Response
 
@@ -490,6 +524,7 @@ data: {"type":"response.completed","response":{"id":"resp_123","status":"complet
 | 400 | Bad request (invalid parameters) |
 | 401 | Unauthorized (missing or invalid authentication) |
 | 404 | Resource not found |
+| 409 | Multiple eligible marketplace agents match the model name |
 | 500 | Internal server error |
 
 ### Error Response Format

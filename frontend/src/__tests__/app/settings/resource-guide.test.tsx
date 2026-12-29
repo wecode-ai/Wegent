@@ -65,7 +65,7 @@ jest.mock('@/features/settings/components/groups/GroupManager', () => ({
   GroupManager: () => <div>Group Manager</div>,
 }))
 
-jest.mock('@/features/settings/components/DeveloperCredentials', () => ({
+jest.mock('@/features/settings/components/ApiKeyList', () => ({
   __esModule: true,
   default: () => <div>Developer Credentials</div>,
 }))

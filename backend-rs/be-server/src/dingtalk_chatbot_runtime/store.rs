@@ -49,6 +49,9 @@ pub(super) enum Phase {
     Registered,
     SendingExecution,
     Acknowledged,
+    RegisterRejectedCard,
+    ModelNotFound,
+    Failed,
 }
 
 impl Phase {
@@ -60,6 +63,9 @@ impl Phase {
             Self::Registered => "registered",
             Self::SendingExecution => "sending_execution",
             Self::Acknowledged => "acknowledged",
+            Self::RegisterRejectedCard => "register_rejected_card",
+            Self::ModelNotFound => "model_not_found",
+            Self::Failed => "failed",
         }
     }
 
@@ -68,9 +74,17 @@ impl Phase {
             (self, next),
             (Self::Pending, Self::OpeningCard | Self::Registered)
                 | (Self::OpeningCard, Self::Delivered)
-                | (Self::Delivered, Self::Registered)
+                | (
+                    Self::Delivered,
+                    Self::Registered | Self::RegisterRejectedCard
+                )
                 | (Self::Registered, Self::SendingExecution)
                 | (Self::SendingExecution, Self::Acknowledged)
+                | (
+                    Self::Pending | Self::RegisterRejectedCard | Self::Registered,
+                    Self::ModelNotFound
+                )
+                | (Self::ModelNotFound, Self::Failed)
         )
     }
 }
@@ -81,6 +95,9 @@ pub(super) enum Progress {
     Registered,
     SendingExecution,
     Acknowledged,
+    RegisterRejectedCard,
+    ModelNotFound,
+    Failed,
 }
 
 impl Progress {
@@ -91,6 +108,9 @@ impl Progress {
             Self::Registered => Phase::Registered,
             Self::SendingExecution => Phase::SendingExecution,
             Self::Acknowledged => Phase::Acknowledged,
+            Self::RegisterRejectedCard => Phase::RegisterRejectedCard,
+            Self::ModelNotFound => Phase::ModelNotFound,
+            Self::Failed => Phase::Failed,
         }
     }
 }
@@ -132,17 +152,25 @@ impl Delivery {
             Progress::Delivered(card) => serde_json::to_value(card)?,
             _ => Value::Null,
         };
-        let changed = mysql.execute(
-            "UPDATE kinds SET json=JSON_SET(json, '$.phase', ?, '$.delivered', CAST(? AS JSON)), is_active=?, updated_at=NOW() WHERE kind='DingTalkDelivery' AND namespace='internal' AND user_id=0 AND id=? AND is_active=true AND json->>'$.phase'=?",
-            (next.as_str(), Json(receipt), next != Phase::Acknowledged, self.id, self.phase.as_str()),
-        ).await?;
+        let changed = if next == Phase::RegisterRejectedCard {
+            mysql.execute(
+                "UPDATE kinds SET json=JSON_SET(json, '$.phase', ?), updated_at=NOW() WHERE kind='DingTalkDelivery' AND namespace='internal' AND user_id=0 AND id=? AND is_active=true AND json->>'$.phase'=?",
+                (next.as_str(), self.id, self.phase.as_str()),
+            ).await?
+        } else {
+            mysql.execute(
+                "UPDATE kinds SET json=JSON_SET(json, '$.phase', ?, '$.delivered', CAST(? AS JSON)), is_active=?, updated_at=NOW() WHERE kind='DingTalkDelivery' AND namespace='internal' AND user_id=0 AND id=? AND is_active=true AND json->>'$.phase'=?",
+                (next.as_str(), Json(receipt), !matches!(next, Phase::Acknowledged | Phase::Failed), self.id, self.phase.as_str()),
+            ).await?
+        };
         if changed.rows_affected != 1 {
             return Ok(false);
         }
-        self.delivered = match progress {
-            Progress::Delivered(card) => Some(*card),
-            _ => None,
-        };
+        match progress {
+            Progress::Delivered(card) => self.delivered = Some(*card),
+            Progress::RegisterRejectedCard => {}
+            _ => self.delivered = None,
+        }
         self.phase = next;
         Ok(true)
     }
@@ -320,13 +348,14 @@ pub(super) async fn indexed(
     );
     match doc.phase {
         Phase::OpeningCard | Phase::SendingExecution => return Ok(IndexedDelivery::Uncertain),
-        Phase::Acknowledged => return Ok(IndexedDelivery::Absent),
+        Phase::Acknowledged | Phase::Failed => return Ok(IndexedDelivery::Absent),
         _ => {}
     }
+    let requires_receipt = matches!(doc.phase, Phase::Delivered | Phase::RegisterRejectedCard);
     ensure!(
         match &doc.delivered {
-            Some(receipt) => doc.phase == Phase::Delivered && receipt.confirms(&doc.plan.card),
-            None => doc.phase != Phase::Delivered,
+            Some(receipt) => requires_receipt && receipt.confirms(&doc.plan.card),
+            None => !requires_receipt,
         },
         "DingTalk delivery inventory has an invalid receipt"
     );
@@ -351,6 +380,19 @@ mod tests {
         assert!(Phase::Registered.may_advance(Phase::SendingExecution));
         assert!(!Phase::SendingExecution.may_advance(Phase::Registered));
         assert!(Phase::SendingExecution.may_advance(Phase::Acknowledged));
+        assert!(Phase::Delivered.may_advance(Phase::RegisterRejectedCard));
+        assert!(!Phase::Delivered.may_advance(Phase::ModelNotFound));
+        for phase in [
+            Phase::Pending,
+            Phase::RegisterRejectedCard,
+            Phase::Registered,
+        ] {
+            assert!(phase.may_advance(Phase::ModelNotFound));
+        }
+        assert!(!Phase::OpeningCard.may_advance(Phase::ModelNotFound));
+        assert!(!Phase::SendingExecution.may_advance(Phase::ModelNotFound));
+        assert!(!Phase::ModelNotFound.may_advance(Phase::SendingExecution));
+        assert!(Phase::ModelNotFound.may_advance(Phase::Failed));
     }
 
     #[tokio::test]
@@ -441,7 +483,20 @@ mod tests {
             );
             assert_ne!(first?, stale?);
             assert!(matches!(indexed(mysql, 8971, id).await?, IndexedDelivery::Uncertain));
-            assert!(matches!(indexed(mysql, 8972, other).await?, IndexedDelivery::Ready(_)));
+            let IndexedDelivery::Ready(mut rejected) = indexed(mysql, 8972, other).await? else {
+                panic!("Expected pending delivery")
+            };
+            let IndexedDelivery::Ready(mut competitor) = indexed(mysql, 8972, other).await? else {
+                panic!("Expected concurrent reader")
+            };
+            assert!(rejected.advance(mysql, Progress::ModelNotFound).await?);
+            assert!(!competitor.advance(mysql, Progress::OpeningCard).await?);
+            let IndexedDelivery::Ready(mut resumed) = indexed(mysql, 8972, other).await? else {
+                panic!("Expected unfinished settlement after worker restart")
+            };
+            assert_eq!(resumed.phase(), Phase::ModelNotFound);
+            assert!(resumed.advance(mysql, Progress::Failed).await?);
+            assert!(matches!(indexed(mysql, 8972, other).await?, IndexedDelivery::Absent));
             resolves_rolled_back_index(mysql, &document).await
 
         }).await

@@ -103,6 +103,7 @@ export interface SharedIssueDetailAgent {
   name: string;
   status?: string;
   teamId?: number;
+  canUse?: boolean
 }
 
 export interface SharedIssueDetailCreateInput {
@@ -118,6 +119,7 @@ export interface SharedIssueDetailCreateInput {
   tags?: string[];
   local_project_id?: number | null;
   local_project_name?: string | null;
+  assignment_pending?: boolean;
   assignee_user_id?: number | null;
   assignee_agent_id?: string | null;
   assignee_group_id?: string | null;
@@ -146,6 +148,10 @@ export interface SharedIssueDetailUpdateInput {
 }
 
 export interface SharedIssueDetailPort {
+  hierarchy?: {
+    projects: SharedWorkspaceApi["projects"]["list"];
+    issues: SharedWorkspaceApi["issues"]["list"];
+  };
   milestones?: SharedWorkspaceApi["milestones"];
   issues: Pick<SharedWorkspaceApi["issues"], "submitRound" | "decideRound"> & {
     get(issueId: string): Promise<CollaborationIssue>;
@@ -232,6 +238,7 @@ export type SharedIssueDetailWorkspaceApi = Omit<
   agents: Pick<SharedWorkspaceApi["agents"], "list"> &
     Partial<Pick<SharedWorkspaceApi["agents"], "create">>;
   workspaces?: SharedWorkspaceApi["workspaces"];
+  projects?: Partial<Pick<SharedWorkspaceApi["projects"], "list" | "listForIssueHierarchy" | "listCollaborationGroups">>;
   runtime?: SharedWorkspaceApi["runtime"];
 };
 
@@ -330,16 +337,13 @@ export function createSharedIssueDetailPort(
   getTranscript = api.runtime?.getTranscript,
   attachmentContext?: IssueAttachmentContext,
 ): SharedIssueDetailPort {
-  const projects = (
-    api as SharedIssueDetailWorkspaceApi & {
-      projects?: Pick<
-        SharedWorkspaceApi["projects"],
-        "listCollaborationGroups"
-      >;
-    }
-  ).projects;
+  const { projects } = api;
+  const listProjects = projects?.listForIssueHierarchy ?? projects?.list;
 
   return {
+    hierarchy: listProjects && api.issues.list
+      ? { projects: listProjects, issues: api.issues.list }
+      : undefined,
     milestones: api.milestones,
     issues: {
       submitRound: api.issues.submitRound,
@@ -369,6 +373,7 @@ export function createSharedIssueDetailPort(
           ...(input.local_project_name !== undefined
             ? { localProjectName: input.local_project_name }
             : {}),
+          ...(input.assignment_pending ? { assignmentPending: true } : {}),
           ...(input.assignee_user_id !== undefined
             ? { assigneeUserId: input.assignee_user_id }
             : {}),
@@ -443,6 +448,7 @@ export function createSharedIssueDetailPort(
           agents.map((agent) => ({
             id: agent.id,
             runtime: agent.runtime,
+            ...((agent.canUse ?? agent.can_use) === false ? { canUse: false } : {}),
             name: String(agent.displayName || agent.display_name || agent.name),
             status: typeof agent.status === "string" ? agent.status : undefined,
             ...((agent.team_id ?? agent.wegentTeamId ?? agent.wegent_team_id) ==

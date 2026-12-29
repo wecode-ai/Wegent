@@ -351,8 +351,8 @@ fn process_reply_to() -> String {
     uuid3_oid(&name)
 }
 
-/// `celery` task ids and `kombu` delivery tags are fresh UUIDv4 strings.
-fn uuid4() -> String {
+/// Celery task IDs, delivery tags and poll reservations use hyphenated UUIDv4 strings.
+pub fn uuid4() -> String {
     let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes).expect("OS randomness is available");
     bytes[6] = (bytes[6] & 0x0f) | 0x40;

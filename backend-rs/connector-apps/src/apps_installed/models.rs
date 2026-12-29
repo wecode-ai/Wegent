@@ -36,6 +36,9 @@ pub struct ToolSummary {
     pub title: Option<String>,
     pub description: String,
     pub raw_tool_name: Option<String>,
+    /// Private directory revision and runtime tool annotations.
+    #[serde(skip)]
+    pub runtime_metadata: Option<brz_json::OpaqueJson>,
     /// `summary["inputSchema"]`: the cache keeps it so a cached surface can
     /// still drive a tool call, but `ConnectorToolSummary` does not expose it.
     #[serde(skip)]

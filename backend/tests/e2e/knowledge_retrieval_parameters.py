@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Temporary query settings must affect retrieval without changing saved settings."""
+"""Real indexing and retrieval with saved and per-request configuration."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import httpx
 from knowledge_remote_index_support import (
     EMBEDDING_MODEL_URL,
     INTERNAL_SERVICE_TOKEN,
+    _assert_records_reference_document,
     _auth_headers,
     _check,
     _chunk_contents,
@@ -22,11 +23,51 @@ from knowledge_remote_index_support import (
     _delete_document,
     _delete_knowledge_base,
     _document_chunks,
+    _internal_retrieve,
     _internal_retrieve_knowledge_base,
     _log,
     _upload_attachment,
     _wait_for_index_status,
 )
+
+
+def run_fixed_dimension_retrieval(
+    client: httpx.Client, token: str, owner_user_id: int
+) -> None:
+    """Both indexing and query must omit dimensions for a fixed-size model."""
+    # This model ID selects the mock provider that rejects any dimensions key.
+    name = f"e2e-fixed-dim-{uuid.uuid4().hex[:10]}"
+    headers = _auth_headers(token)
+    with ExitStack() as cleanup:
+        _create_retrieval_resources(
+            client,
+            token,
+            name,
+            embedding_url=EMBEDDING_MODEL_URL,
+            embedding_model_id=name,
+            send_dimensions=False,
+            on_created=lambda path: cleanup.callback(
+                _delete_resource, client, headers, path
+            ),
+        )
+        kb_id = int(_create_knowledge_base(client, token, name, name)["id"])
+        cleanup.callback(_delete_knowledge_base, client, token, kb_id)
+        attachment_id, _ = _upload_attachment(client, token, name)
+        document_id = int(_create_document(client, token, kb_id, attachment_id)["id"])
+        cleanup.callback(_delete_document, client, token, document_id)
+        _wait_for_index_status(client, token, kb_id, document_id, "success")
+
+        query = _internal_retrieve(
+            client, kb_id, document_id, name, user_id=owner_user_id
+        )
+        _check(
+            query.status_code == 200,
+            f"fixed-dimension retrieval failed: {query.status_code} {query.text}",
+        )
+        _assert_records_reference_document(
+            query.json().get("records", []), kb_id, document_id, name
+        )
+        _log("fixed-dimension indexing and retrieval omitted the dimensions parameter")
 
 
 def run_retrieval_parameters(

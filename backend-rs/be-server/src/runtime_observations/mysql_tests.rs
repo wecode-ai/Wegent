@@ -167,13 +167,21 @@ async fn verify_http(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
         .unwrap()
         .internal_chat
         .internal_service_token = Some("observation-test-service".into());
-    let app = crate::Application::build(state.clone()).await?;
+    let auth = state.auth.clone();
+    let startup = Arc::downgrade(&state);
+    let app = crate::Application::build(state).await?;
     let server = crate::http_server::Server::bind_with_authenticator(
         "127.0.0.1:0".parse()?,
         app.routes,
-        crate::auth::AppAuthenticator::new(state.authentication_services()),
+        crate::auth::AppAuthenticator::new(app.state.authentication_services()),
     )
     .await?;
+    // Exercise the live router after dropping the listener's assembly resources.
+    drop(app.state);
+    anyhow::ensure!(
+        startup.upgrade().is_none(),
+        "The router and registered jobs must release the startup state before serving"
+    );
     let address = server.local_addr()?;
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let serving = tokio::spawn(async move {
@@ -206,9 +214,9 @@ async fn verify_http(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
         }
     };
     let result=async {
-        let user=jsonwebtoken::encode(&jsonwebtoken::Header::default(),&json!({"sub":"observation-user-981002","exp":chrono::Utc::now().timestamp()+300}),&jsonwebtoken::EncodingKey::from_secret(state.auth.jwt_key.as_bytes()))?;
-        let task_token=jsonwebtoken::encode(&jsonwebtoken::Header::default(),&json!({"type":"task_token","task_id":42,"subtask_id":43,"user_id":981002,"user_name":"observation-user-981002","exp":chrono::Utc::now().timestamp()+300}),&jsonwebtoken::EncodingKey::from_secret(state.auth.jwt_key.as_bytes()))?;
-        anyhow::ensure!(wegent_identity::task_token::verify(&state.auth,Some(&format!("Bearer {task_token}"))).is_some(),"The rejected task token must carry a valid signed task identity");
+        let user=jsonwebtoken::encode(&jsonwebtoken::Header::default(),&json!({"sub":"observation-user-981002","exp":chrono::Utc::now().timestamp()+300}),&jsonwebtoken::EncodingKey::from_secret(auth.jwt_key.as_bytes()))?;
+        let task_token=jsonwebtoken::encode(&jsonwebtoken::Header::default(),&json!({"type":"task_token","task_id":42,"subtask_id":43,"user_id":981002,"user_name":"observation-user-981002","exp":chrono::Utc::now().timestamp()+300}),&jsonwebtoken::EncodingKey::from_secret(auth.jwt_key.as_bytes()))?;
+        anyhow::ensure!(wegent_identity::task_token::verify(&auth,Some(&format!("Bearer {task_token}"))).is_some(),"The rejected task token must carry a valid signed task identity");
         for credential in ["wg-observation-revoked", "wg-observation-expired", "wg-observation-service", task_token.as_str(), "observation-test-service"] {
             let denied=post("/api/runtime-observations/command",credential,json!({"action":"list"})).await?;
             anyhow::ensure!(denied.status().as_u16()==401,"Revoked, expired, non-personal, task-scoped and service credentials cannot access an account observation ledger");
@@ -327,7 +335,7 @@ async fn verify_http(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
         anyhow::ensure!(observing["ownerId"]==981002 && observing["observer"]["expiresAt"].as_i64().is_some());
         for field in ["checkpoint","events","lease"] { anyhow::ensure!(observing["observation"].get(field).is_none()); }
         let renew_observer=json!({"action":"renew_observer","observerId":observing["observer"]["id"],"deviceId":"owned-device","generation":"window-activation"});
-        let another=jsonwebtoken::encode(&jsonwebtoken::Header::default(),&json!({"sub":"observation-user-981001","exp":chrono::Utc::now().timestamp()+300}),&jsonwebtoken::EncodingKey::from_secret(state.auth.jwt_key.as_bytes()))?;
+        let another=jsonwebtoken::encode(&jsonwebtoken::Header::default(),&json!({"sub":"observation-user-981001","exp":chrono::Utc::now().timestamp()+300}),&jsonwebtoken::EncodingKey::from_secret(auth.jwt_key.as_bytes()))?;
         anyhow::ensure!(post("/api/runtime-observations/command",&another,renew_observer.clone()).await?.status().as_u16()==404,"Observer identifiers cannot cross account ledgers");
         anyhow::ensure!(post("/api/runtime-observations/collector",token,renew_observer.clone()).await?.status().as_u16()==403,"Collector credentials cannot keep UI consumers alive");
         let renewed=post("/api/runtime-observations/command",&user,renew_observer).await?;

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "id": "support",
+  "name": "旧工单系统 · 网页采集",
+  "issues": true,
+  "sources": [
+    {
+      "id": "incidents",
+      "kind": "table",
+      "url": "http://127.0.0.1:47633/desk",
+      "columns": ["工单号", "故障描述", "处理进度", "影响人数"]
+    }
+  ]
+}

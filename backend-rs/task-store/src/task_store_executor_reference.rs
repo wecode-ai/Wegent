@@ -137,10 +137,12 @@ fn pop_label_string(labels: &mut Map<String, Value>, key: &str) -> String {
 /// hook reads `subtask.created_at`, which loads the ORM's expired timestamp
 /// group before the enclosing savepoint is released.
 ///
-/// Recorded: `SELECT subtasks_0438.created_at, subtasks_0438.updated_at
+/// Recorded: `SELECT subtasks_0438.created_at AS subtasks_0438_created_at, subtasks_0438.updated_at AS subtasks_0438_updated_at
 /// \nFROM subtasks_0438 \nWHERE subtasks_0438.id = 904623193040252`.
 pub fn inserted_subtask_timestamps_statement(table: &str) -> String {
-    format!("SELECT {table}.created_at, {table}.updated_at \nFROM {table} \nWHERE {table}.id = ?")
+    format!(
+        "SELECT {table}.created_at AS {table}_created_at, {table}.updated_at AS {table}_updated_at \nFROM {table} \nWHERE {table}.id = ?"
+    )
 }
 
 /// The paired insert result and the executor fields the assistant row carries.
@@ -402,6 +404,34 @@ pub(crate) async fn insert_subtask_row<T: MysqlTransaction>(
     })
 }
 
+/// Manual archive selects the newest live executor regardless of message role.
+pub async fn latest_archive_executor(
+    mysql: &brz_mysql::MysqlService,
+    tables: crate::task_store_tables::TableTemplates,
+    task_id: i64,
+    owner_id: i64,
+) -> MysqlResult<Option<(String, String)>> {
+    use wegent_backend_persistence::task_routing::ByTaskId;
+    let query = format!(
+        "SELECT s.executor_name, s.executor_namespace FROM {} s \
+         JOIN {} t ON t.id = s.task_id WHERE s.task_id = ? AND t.user_id = ? \
+         AND s.executor_name IS NOT NULL AND s.executor_name <> '' \
+         AND s.executor_deleted_at = 0 ORDER BY s.id DESC LIMIT 1",
+        tables.subtasks, tables.tasks
+    );
+    let row: Option<MysqlRow> = mysql
+        .route(ByTaskId(task_id as u64))
+        .fetch_optional(query, (task_id, owner_id))
+        .await?;
+    row.map(|r| {
+        Ok((
+            r.get_at(0)?,
+            r.get_at::<Option<String>>(1)?.unwrap_or_default(),
+        ))
+    })
+    .transpose()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,7 +453,7 @@ mod tests {
     fn the_expired_timestamp_read_matches_the_recorded_statement() {
         assert_eq!(
             inserted_subtask_timestamps_statement("subtasks_0438"),
-            "SELECT subtasks_0438.created_at, subtasks_0438.updated_at \n\
+            "SELECT subtasks_0438.created_at AS subtasks_0438_created_at, subtasks_0438.updated_at AS subtasks_0438_updated_at \n\
              FROM subtasks_0438 \nWHERE subtasks_0438.id = ?"
         );
     }

@@ -155,6 +155,13 @@ export function modelSelectionIdentityOptions(
   if (codexProviderId) {
     options.codexProviderId = codexProviderId;
   }
+  const runnerModelProvider = getRawStringConfigValue(
+    model.config,
+    "runnerModelProvider",
+  );
+  if (runnerModelProvider) {
+    options.runnerModelProvider = runnerModelProvider;
+  }
   if (model.namespace) {
     options[CLOUD_MODEL_NAMESPACE_OPTION] = model.namespace;
   }
@@ -222,6 +229,8 @@ export function inferRuntimeName(
   model: UnifiedModel | null,
 ): "codex" | "claude_code" | "acp" {
   if (model?.runtime?.family === "acp") return "acp";
+  if (model?.runtime?.family === "codex") return "codex";
+  if (model?.runtime?.family === "claude_code") return "claude_code";
   if (model && isCodexCompatibleModel(model)) return "codex";
   return "claude_code";
 }
@@ -240,11 +249,28 @@ export function selectedModelExecutionFields(
   if (!selectedModel) {
     return { modelOptions };
   }
-  Object.assign(modelOptions, modelSelectionIdentityOptions(selectedModel, modelOptions));
+  const identityOptions = modelSelectionIdentityOptions(selectedModel, modelOptions);
   const codexProviderId = getRawStringConfigValue(
     selectedModel.config,
     "codexProviderId",
   );
+  const providerInstanceId = getRawStringConfigValue(
+    selectedModel.config,
+    "providerInstanceId",
+  );
+  if (
+    selectedModel.type !== "runtime" ||
+    (codexProviderId &&
+      modelOptions.runnerModelProvider &&
+      modelOptions.runnerModelProvider !== codexProviderId) ||
+    (selectedModel.runtime?.family === "acp" &&
+      providerInstanceId &&
+      modelOptions.runnerModelProvider &&
+      modelOptions.runnerModelProvider !== providerInstanceId)
+  ) {
+    delete modelOptions.runnerModelProvider;
+  }
+  Object.assign(modelOptions, identityOptions);
   const codexProviderName = getRawStringConfigValue(
     selectedModel.config,
     "codexProviderName",

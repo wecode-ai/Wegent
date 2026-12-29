@@ -197,6 +197,9 @@ fn merge_filter_for_intent(filter: &Value, intent: &Value) -> Value {
     for predicate in [&mut current, &mut candidate] {
         if let Some(branches) = predicate.get_mut("$any").and_then(Value::as_array_mut) {
             branches.retain(|branch| branch["/external/payload/ciSuccessTransition"] != true);
+            if github {
+                merge_failure::normalize(branches);
+            }
             for branch in branches {
                 if branch["/external/eventType"] == "tracked.status"
                     && (branch["/external/payload/statusCheckRollup/state"] == "SUCCESS"
@@ -256,7 +259,23 @@ fn outcomes(pointer: &str, values: &[&str]) -> Value {
     Value::Array(values.iter().map(|value| json!({pointer:*value})).collect())
 }
 
-fn selection(source: &Value, preset: &str) -> Result<(String, u64, bool), AppIpcError> {
+pub(super) fn valid_repository(repo: &str, github: bool) -> bool {
+    if repo.len() > crate::runtime_work::git_connections::MAX_REPOSITORY_BYTES {
+        return false;
+    }
+    let mut parts = repo.split('/');
+    let count = parts.clone().count();
+    count >= 2
+        && (!github || count == 2)
+        && parts.all(|part| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        })
+}
+
+pub(super) fn selection(source: &Value, preset: &str) -> Result<(String, u64, bool), AppIpcError> {
     let github = match source["providerId"].as_str() {
         Some("@wegent/dsh-connection-git/github") => true,
         Some("@wegent/dsh-connection-git/gitlab") => false,
@@ -303,18 +322,7 @@ fn selection(source: &Value, preset: &str) -> Result<(String, u64, bool), AppIpc
         return Err(invalid("Invalid Git instance"));
     }
     let repo = source["name"].as_str().unwrap_or_default();
-    let parts: Vec<_> = repo.split('/').collect();
-    if parts.len() < 2
-        || (github && parts.len() != 2)
-        || parts.iter().any(|p| {
-            p.is_empty()
-                || *p == "."
-                || *p == ".."
-                || !p
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-        })
-    {
+    if !valid_repository(repo, github) {
         return Err(invalid("Invalid Git repository"));
     }
     let route = match (github, preset == "run") {

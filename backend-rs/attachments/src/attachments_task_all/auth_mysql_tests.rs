@@ -16,6 +16,12 @@ async fn seed(mysql: &MysqlService) {
                 id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
                 user_id BIGINT NOT NULL,
                 key_hash VARCHAR(256) NOT NULL UNIQUE,
+                key_prefix VARCHAR(20),
+                name VARCHAR(100),
+                description TEXT,
+                last_used_at DATETIME(6),
+                created_at DATETIME,
+                updated_at DATETIME,
                 key_type VARCHAR(20) NOT NULL,
                 expires_at DATETIME NOT NULL,
                 is_active BOOLEAN NOT NULL DEFAULT TRUE
@@ -87,6 +93,7 @@ async fn assert_authentication(mysql: &MysqlService) {
             assert_eq!(user.id, 7);
             assert_eq!(user.user_name, "attachment-owner");
             assert_eq!(user.subtask_id, None);
+            assert_eq!(user.scope, ExecutionScope::Personal);
         }
     }
     for key in ["wg-expired", "wg-service", "wg-inactive", "wg-missing"] {

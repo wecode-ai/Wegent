@@ -31,6 +31,7 @@ pub use attachments::external_media::{
     ExternalPlayback, ExternalPlaybackResolver, MediaStream, NoExternalPlaybackResolver,
     PlaybackDeliveryMode,
 };
+pub use attachments::open_download::generated_video_client;
 pub use attachments::share_token::ShareInfo;
 pub use attachments::storage::get_attachment_binary_data;
 pub use attachments::upload::{
@@ -65,6 +66,7 @@ pub struct AttachmentState {
     pub auth: config::AuthConfig,
     pub frontend_url: String,
     pub attachment_http: brz_http::Client,
+    pub generated_video_http: brz_http::Client,
     pub attachment_upload: Arc<dyn AttachmentUploadBackend>,
     pub media_policy: Arc<dyn media_policy::MediaPolicy>,
     pub external_media: Arc<dyn ExternalMediaRelay>,

@@ -1,5 +1,5 @@
 import { Slice, type Node as ProseMirrorNode } from 'prosemirror-model'
-import { EditorState, TextSelection } from 'prosemirror-state'
+import { EditorState, Selection, TextSelection } from 'prosemirror-state'
 import type { EditorView } from 'prosemirror-view'
 import type {
   ComposerProseMirrorEditorProps,
@@ -12,9 +12,12 @@ import {
 } from './composerProseMirrorModel'
 import {
   positionFromSerializedOffset,
+  reuseComposerSerialization,
+  serializeMarkdownDocument,
   serializedOffsetFromPosition,
 } from './composerMarkdownSerializer'
 import { parseComposerMentions } from './composerMentions'
+import { nextComposerLinkInstance } from './composerLinks'
 export const EXTERNAL_VALUE_META = 'composer-external-value'
 export const REPLACE_VALUE_META = 'composer-replace-value'
 export function editorAttributes(props: ComposerProseMirrorEditorProps): Record<string, string> {
@@ -100,20 +103,41 @@ export function containsObjectReplacementCharacter(doc: ProseMirrorNode): boolea
   return containsCharacter
 }
 
+function selectionAtOffset(doc: ProseMirrorNode, offset: number) {
+  // A caret at the editable end needs no reverse index of the whole draft.
+  if (doc.lastChild?.isTextblock && offset === serializeComposerDocument(doc).length) {
+    return Selection.atEnd(doc)
+  }
+  return TextSelection.create(doc, positionFromSerializedOffset(doc, offset))
+}
+
+export function composerReplacementRange(before: string, after: string) {
+  let start = 0
+  let beforeEnd = before.length
+  let afterEnd = after.length
+  if (after.startsWith(before)) return { start: beforeEnd, beforeEnd, afterEnd }
+  const commonLength = Math.min(beforeEnd, afterEnd)
+  while (start < commonLength && before[start] === after[start]) start++
+  while (beforeEnd > start && afterEnd > start && before[beforeEnd - 1] === after[afterEnd - 1]) {
+    beforeEnd--
+    afterEnd--
+  }
+  return { start, beforeEnd, afterEnd }
+}
+
 export function replaceComposerValue(
   view: EditorView,
   value: string,
   selectionOffset?: number,
   external = false,
-  scrollSelectionIntoView = false
+  scrollSelectionIntoView = false,
+  preserveDraftSource = false
 ): void {
   if (view.isDestroyed) return
-  if (serializeComposerDocument(view.state.doc) === value) {
+  const current = serializeMarkdownDocument(view.state.doc)
+  if (current.text === value) {
     if (selectionOffset === undefined) return
-    const selection = TextSelection.create(
-      view.state.doc,
-      positionFromSerializedOffset(view.state.doc, selectionOffset)
-    )
+    const selection = selectionAtOffset(view.state.doc, selectionOffset)
     if (selection.eq(view.state.selection)) {
       if (scrollSelectionIntoView) view.dispatch(view.state.tr.scrollIntoView())
       return
@@ -125,17 +149,45 @@ export function replaceComposerValue(
     return
   }
 
-  const nextDoc = createComposerDocument(value)
-  let transaction = view.state.tr
-    .replaceWith(0, view.state.doc.content.size, nextDoc.content)
-    .setMeta(REPLACE_VALUE_META, true)
+  // Match unchanged links on both sides of the edit, including repeated URLs.
+  const instances = current.links.instancesByOffset
+  const range = instances && composerReplacementRange(current.text, value)
+  const linkInstanceAt = (offset?: number) => {
+    if (offset === undefined || !range || !instances) return nextComposerLinkInstance()
+    if (offset >= range.afterEnd) offset += range.beforeEnd - range.afterEnd
+    else if (offset >= range.start) return nextComposerLinkInstance()
+    return instances.get(offset) ?? nextComposerLinkInstance()
+  }
+  // A new paragraph cannot complete a destination in the previous paragraph.
+  const labels = current.parsedLinks?.labels
+  // Either draft may supply one of the two line breaks at the join.
+  const join = current.text.length
+  const appended = labels?.length && value.startsWith(current.text) &&
+    value.slice(Math.max(0, join - 2), join + 2).includes('\n\n')
+  const nextDoc = createComposerDocument(value, preserveDraftSource, linkInstanceAt, appended ? labels : undefined)
+  // Keep unchanged nodes by identity. The table plugin otherwise searches
+  // the old siblings again for every inline node in an unchanged paragraph.
+  const before = view.state.doc.content
+  const start = before.findDiffStart(nextDoc.content)
+  let transaction = view.state.tr.setMeta(REPLACE_VALUE_META, { value, range, preserveDraftSource })
+  if (start !== null) {
+    const end = before.findDiffEnd(nextDoc.content)!
+    // Repeated text can make the common prefix and suffix overlap.
+    const overlap = Math.max(0, start - Math.min(end.a, end.b))
+    const from = view.state.doc.resolve(start)
+    const oldEnd = view.state.doc.resolve(end.a + overlap)
+    const newEnd = nextDoc.resolve(end.b + overlap)
+    // A partial slice crossing cells or list items would be fitted as pasted
+    // content. Replace complete children of the shared container instead.
+    const depth = Math.min(from.sharedDepth(oldEnd.pos), nextDoc.resolve(start).sharedDepth(newEnd.pos))
+    const left = from.depth > depth ? from.before(depth + 1) : start
+    const right = oldEnd.depth > depth ? oldEnd.after(depth + 1) : oldEnd.pos
+    const nextRight = newEnd.depth > depth ? newEnd.after(depth + 1) : newEnd.pos
+    transaction.replace(left, right, nextDoc.slice(left, nextRight))
+  }
+  reuseComposerSerialization(nextDoc, transaction.doc)
   if (selectionOffset !== undefined) {
-    transaction = transaction.setSelection(
-      TextSelection.create(
-        transaction.doc,
-        positionFromSerializedOffset(transaction.doc, selectionOffset)
-      )
-    )
+    transaction = transaction.setSelection(selectionAtOffset(transaction.doc, selectionOffset))
   }
   if (external) transaction = transaction.setMeta(EXTERNAL_VALUE_META, true)
   if (scrollSelectionIntoView) transaction = transaction.scrollIntoView()

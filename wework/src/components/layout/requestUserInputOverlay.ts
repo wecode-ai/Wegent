@@ -11,7 +11,8 @@ import {
   requestUserInputPayloadKey,
 } from '@/components/chat/requestUserInputMessages'
 import type { WorkbenchMessage } from '@/types/workbench'
-import { isDeliveredRequestUserInputReply } from '@wegent/chat-core/runtime-user-input'
+import { isDeliveredHumanMessage } from '@wegent/chat-core/runtime-user-input'
+import { lastHistoryIndex } from '@wegent/chat-core/runtime-conversation-turns'
 
 type QuestionTarget = { payload: RequestUserInputPayload; questionId: string }
 type GroupedInput = RequestUserInputPayload & { questionTargets?: Record<string, QuestionTarget> }
@@ -67,6 +68,33 @@ function groupedQuestionId(
   return JSON.stringify([key, questionId, questionIndex])
 }
 
+/** A grouped form uses synthetic field names. Send their original identities with the answers. */
+export function bindQuestionTargets(
+  payload: RequestUserInputPayload,
+  response: RequestUserInputResponse
+): RequestUserInputResponse {
+  const targets = (payload as GroupedInput).questionTargets
+  if (!targets) return response
+  const questionTargets = Object.fromEntries(
+    Object.keys(response.answers).flatMap(key => {
+      const target = targets[key]
+      const questionItemId = target?.payload.itemId ?? target?.payload.item_id
+      if (!questionItemId) return []
+      return [
+        [
+          key,
+          {
+            questionItemId,
+            interactionScope: target.payload.interactionScope,
+            questionId: target.questionId,
+          },
+        ],
+      ]
+    })
+  )
+  return { ...response, questionTargets }
+}
+
 /** Capture each request and its own answers before asynchronous delivery. */
 export function pendingRequestUserInputResponses(
   response: RequestUserInputResponse,
@@ -98,15 +126,15 @@ export function pendingRequestUserInputPayloads(
   const asyncPayloads: RequestUserInputPayload[] = []
   let planPayload: RequestUserInputPayload | null = null
   let humanReplySeen = false
-  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex--) {
-    const message = messages[messageIndex]
-    if (isDeliveredRequestUserInputReply(message)) {
+  const blocking: RequestUserInputPayload[] = []
+  lastHistoryIndex(messages, message => {
+    if (isDeliveredHumanMessage(message)) {
       if (message.runtimeGuidance === true) {
         // Steered guidance can answer async questions without settling a still-blocking approval.
         humanReplySeen = true
-        continue
+        return false
       }
-      break
+      return true
     }
 
     const blocks = message.blocks
@@ -115,7 +143,10 @@ export function pendingRequestUserInputPayloads(
         const block = blocks[blockIndex]
         if (!isPendingRequestUserInputBlock(block, hiddenRequestUserInputIds)) continue
         const payload = block.renderPayload
-        if (!isAsyncRequestUserInputPayload(payload)) return [payload]
+        if (!isAsyncRequestUserInputPayload(payload)) {
+          blocking.push(payload)
+          return true
+        }
         if (!humanReplySeen) asyncPayloads.push(payload)
       }
     }
@@ -123,7 +154,9 @@ export function pendingRequestUserInputPayloads(
     if (!humanReplySeen) {
       planPayload ??= pendingImplementationPlanPayload(message, hiddenRequestUserInputIds)
     }
-  }
+    return false
+  })
+  if (blocking.length) return blocking
   if (asyncPayloads.length === 0) return planPayload ? [planPayload] : []
   const seen = new Set<string>()
   return asyncPayloads.reverse().filter(payload => {

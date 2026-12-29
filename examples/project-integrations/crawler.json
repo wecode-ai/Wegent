@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "id": "equipment",
+  "name": "拍摄设备 · 网页爬虫",
+  "sources": [
+    {
+      "id": "site",
+      "kind": "browser",
+      "url": "http://127.0.0.1:47640/sample/cards",
+      "access": "interact"
+    }
+  ],
+  "issues": true,
+  "program": "async ({ browser, project }) => {\n  const page = browser('site')\n  const issues = new Map()\n  await page.watch('/sample/list')\n  for (;;) {\n    const result = await page.response()\n    if (result.status !== 200) throw Error('List failed')\n    const { items, next } = JSON.parse(result.body)\n    if (!items.length) break\n    await page.waitFor({ text: items[0].id })\n    const cards = await page.queryAll('article', ['a', 'h2'])\n    for (const card of cards) {\n      const key = card.attributes['data-id']\n      const title = card.children.h2[0].text\n      const link = card.children.a[0].href\n      if (!key || !link) throw Error('Invalid card')\n      issues.set(key, { key, title, description: link, status: project.statuses[0] })\n    }\n    if (next === null) break\n    await page.watch('/sample/list')\n    await page.click('#next')\n  }\n  return { issues: [...issues.values()] }\n}"
+}

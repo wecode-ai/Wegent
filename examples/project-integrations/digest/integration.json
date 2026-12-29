@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "id": "digest",
+  "name": "出库日报 · 独立 HTTP 服务",
+  "program": { "url": "http://127.0.0.1:47634/report" },
+  "issues": true
+}

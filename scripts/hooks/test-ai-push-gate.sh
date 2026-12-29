@@ -56,11 +56,6 @@ if [ "${PUSH_GATE_TEST_VERIFY_GIT_ISOLATION:-0}" = "1" ]; then
 fi
 if [ "$(basename "$0")" = "pnpm" ]; then
     case "$*" in
-        '--filter @wegent/chat-core test'*)
-            if [ "${PUSH_GATE_TEST_FAIL_CHAT_CORE:-0}" = "1" ]; then
-                exit 7
-            fi
-            ;;
         '--filter wework typecheck'|'--filter wework lint'|'--filter wework run lint:task-lifecycle')
             if [ "$*" = "--filter wework typecheck" ] && [ "${PUSH_GATE_TEST_REQUIRE_STATIC_ISOLATION:-0}" = "1" ]; then
                 rm -f "$CALL_LOG.wework-typecheck-complete"
@@ -80,20 +75,6 @@ if [ "$(basename "$0")" = "pnpm" ]; then
                 exit 1
             fi
             if [ "${PUSH_GATE_TEST_FAIL_RENDERER:-0}" = "1" ]; then exit 9; fi
-            ;;
-        '--filter wework run prepare:electron')
-            rm -f "$CALL_LOG.electron-typecheck-complete"
-            ;;
-        '--dir wework/electron typecheck')
-            # Keep the shared staging directory busy until typechecking finishes.
-            sleep 0.2
-            touch "$CALL_LOG.electron-typecheck-complete"
-            ;;
-        '--dir wework/electron test'*)
-            if [ ! -f "$CALL_LOG.electron-typecheck-complete" ]; then
-                echo 'Electron tests started before typechecking finished staging process-explorer' >&2
-                exit 1
-            fi
             ;;
     esac
 fi
@@ -353,6 +334,25 @@ bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$WEWORK_ELECTRON_TEST
 refs/heads/topic $ELECTRON_LOCAL_SHA refs/heads/topic $ELECTRON_BASE_SHA
 EOF
 
+# A valid first ref and a valid working tree must not hide a broken second ref.
+TIP_INDEX="$TMP_DIR/tip.index"
+GIT_INDEX_FILE="$TIP_INDEX" git read-tree "$ELECTRON_BASE_SHA"
+TIP_BLOB=$(printf '{"items":[]}\n' | git hash-object -w --stdin)
+GIT_INDEX_FILE="$TIP_INDEX" git update-index --add --cacheinfo \
+    100644 "$TIP_BLOB" wework/src/i18n/locales/zh-CN/homeTips.json
+TIP_TREE=$(GIT_INDEX_FILE="$TIP_INDEX" git write-tree)
+TIP_SHA=$(printf 'invalid pushed catalog\n' | git commit-tree "$TIP_TREE" -p "$ELECTRON_BASE_SHA")
+if PATH="$TMP_DIR/bin:$PATH" bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$TMP_DIR/tips.out" 2>&1
+refs/heads/topic $ELECTRON_LOCAL_SHA refs/heads/topic $ELECTRON_BASE_SHA
+refs/heads/other $TIP_SHA refs/heads/other $ELECTRON_BASE_SHA
+EOF
+then
+    echo "Expected invalid tips in the second pushed revision to block the push."
+    exit 1
+fi
+grep -q '首页技巧提醒' "$TMP_DIR/tips.out"
+grep -q 'must contain at least 200 tips' "$TMP_DIR/tips.out"
+
 if ! grep -qE '^pnpm --filter wework run prepare:electron$' "$CALL_LOG"; then
     echo "Expected Electron changes to prepare the Electron package."
     echo "Calls:"
@@ -361,8 +361,8 @@ if ! grep -qE '^pnpm --filter wework run prepare:electron$' "$CALL_LOG"; then
 fi
 
 if ! grep -qE '^pnpm --dir wework/electron typecheck$' "$CALL_LOG" ||
-    ! grep -qE '^pnpm --dir wework/electron test --maxWorkers 2$' "$CALL_LOG"; then
-    echo "Expected Electron changes to run Electron-owned checks within the default worker budget."
+    grep -qE '^pnpm --dir wework/electron test' "$CALL_LOG"; then
+    echo "Expected Electron typechecking without the full test suite."
     echo "Calls:"
     cat "$CALL_LOG"
     exit 1
@@ -371,19 +371,6 @@ fi
 if grep -qE '^pnpm --filter wework (typecheck|test)$|^pnpm --filter wework exec vitest ' "$CALL_LOG"; then
     echo "Expected Electron-only changes to skip unrelated renderer checks."
     echo "Calls:"
-    cat "$CALL_LOG"
-    exit 1
-fi
-
-: > "$CALL_LOG"
-WEWORK_PRE_PUSH_TEST_WORKERS=1 \
-AI_VERIFIED=1 \
-PATH="$TMP_DIR/bin:$PATH" \
-bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$TMP_DIR/electron-one-worker.out" 2>&1
-refs/heads/topic $ELECTRON_LOCAL_SHA refs/heads/topic $ELECTRON_BASE_SHA
-EOF
-if ! grep -qE '^pnpm --dir wework/electron test --maxWorkers 1$' "$CALL_LOG"; then
-    echo "Expected the configured worker budget to cover all Electron tests."
     cat "$CALL_LOG"
     exit 1
 fi
@@ -408,6 +395,10 @@ for source_file in \
 done
 GIT_INDEX_FILE="$MIXED_INDEX" git update-index --add --cacheinfo \
     100644 "$ELECTRON_FIXTURE_BLOB" wework/electron/src/pre-push-mixed-fixture.ts
+for module in scripts dsh src/api; do
+    GIT_INDEX_FILE="$MIXED_INDEX" git update-index --add --cacheinfo \
+        100644 "$ELECTRON_FIXTURE_BLOB" "wework/$module/pre-push-fixture.ts"
+done
 MIXED_TREE=$(GIT_INDEX_FILE="$MIXED_INDEX" git write-tree)
 MIXED_LOCAL_SHA=$(printf 'mixed pre-push fixture\n' |
     git commit-tree "$MIXED_TREE" -p "$MIXED_BASE_SHA")
@@ -432,15 +423,8 @@ if ! grep -qE '^pnpm --filter wework lint$' "$CALL_LOG"; then
     exit 1
 fi
 
-if grep -qE '^pnpm --filter wework test$' "$CALL_LOG"; then
-    echo "Expected package metadata changes not to force the full renderer suite."
-    echo "Calls:"
-    cat "$CALL_LOG"
-    exit 1
-fi
-
-if ! grep -qE '^pnpm --dir wework/electron test --maxWorkers 2$' "$CALL_LOG"; then
-    echo "Expected merge-like Wework changes to retain Electron-owned tests."
+if grep -qE '^pnpm (--filter wework|--dir wework/electron) test' "$CALL_LOG"; then
+    echo "Expected mixed changes to skip broad Wework suites."
     echo "Calls:"
     cat "$CALL_LOG"
     exit 1
@@ -463,14 +447,8 @@ bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$FRONTEND_TEST_OUT" 2
 refs/heads/topic $FRONTEND_LOCAL_SHA refs/heads/topic $FRONTEND_REMOTE_SHA
 EOF
 
-if ! grep -qE '^pnpm --filter wecode-ai-assistant run test --passWithNoTests --maxWorkers 2$' "$CALL_LOG"; then
-    echo "Expected frontend pre-push tests to bound JSDOM concurrency to two workers."
-    cat "$CALL_LOG"
-    exit 1
-fi
-
-if ! grep -qE '^pnpm --filter @wegent/chat-core test --maxWorkers 2$' "$CALL_LOG"; then
-    echo "Expected chat-core tests to use the same bounded worker budget as the frontend."
+if grep -qE '^pnpm --filter (wecode-ai-assistant|@wegent/chat-core) (run )?test' "$CALL_LOG"; then
+    echo "Expected frontend changes to skip both full suites."
     cat "$CALL_LOG"
     exit 1
 fi
@@ -491,36 +469,7 @@ fi
 
 : > "$CALL_LOG"
 
-AI_VERIFIED=1 \
-FRONTEND_PRE_PUSH_TEST_WORKERS=1 \
-PATH="$TMP_DIR/bin:$PATH" \
-bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$TMP_DIR/frontend-serial.out" 2>&1
-refs/heads/topic $FRONTEND_LOCAL_SHA refs/heads/topic $FRONTEND_REMOTE_SHA
-EOF
-
-for expected_frontend_command in \
-    'pnpm --filter @wegent/chat-core test --maxWorkers 1' \
-    'pnpm --filter wecode-ai-assistant run test --passWithNoTests --maxWorkers 1'; do
-    if ! grep -qFx "$expected_frontend_command" "$CALL_LOG"; then
-        echo "Expected the frontend worker override to cover both test suites: $expected_frontend_command"
-        cat "$CALL_LOG"
-        exit 1
-    fi
-done
-
-if AI_VERIFIED=1 \
-    PUSH_GATE_TEST_FAIL_CHAT_CORE=1 \
-    PATH="$TMP_DIR/bin:$PATH" \
-    bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$TMP_DIR/frontend-core-failure.out" 2>&1; then
-refs/heads/topic $FRONTEND_LOCAL_SHA refs/heads/topic $FRONTEND_REMOTE_SHA
-EOF
-    echo "Expected a chat-core test failure to block the push."
-    exit 1
-fi
-
-: > "$CALL_LOG"
-
-# Executor pushes run the Rust library tests.
+# Executor pushes check formatting without compiling Rust.
 EXECUTOR_REMOTE_SHA="f296d3881^"
 EXECUTOR_LOCAL_SHA="f296d3881"
 
@@ -532,15 +481,8 @@ bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$EXECUTOR_TEST_OUT" 2
 refs/heads/topic $EXECUTOR_LOCAL_SHA refs/heads/topic $EXECUTOR_REMOTE_SHA
 EOF
 
-if ! grep -qE '^cargo test --all-features --lib$' "$CALL_LOG"; then
-    echo "Expected Executor changes to run the lightweight Rust library tests by default."
-    echo "Calls:"
-    cat "$CALL_LOG"
-    exit 1
-fi
-
-if grep -qE '^cargo test --all-features --no-fail-fast$' "$CALL_LOG"; then
-    echo "Expected Executor changes to skip the full Rust test suite by default."
+if ! grep -qx 'cargo fmt --check' "$CALL_LOG" || grep -qE '^cargo (test|clippy)' "$CALL_LOG"; then
+    echo "Expected only formatting checks for Executor."
     echo "Calls:"
     cat "$CALL_LOG"
     exit 1

@@ -29,6 +29,8 @@ export interface UseWorkbenchModelsOptions {
   api: ModelApi
   locked: boolean
   enabled?: boolean
+  deviceId?: string | null
+  cloudOnly?: boolean
   filterModel?: (model: UnifiedModel) => boolean
   scopeKey?: string
   persistSelection?: boolean
@@ -216,12 +218,14 @@ export function deriveWorkbenchModelSelection(
     !configuredModelAvailable &&
     !hasLocallySelectedReplacement &&
     !persistedCloudModelSelected &&
-    !selection?.transientLookupFailure
+    !selection?.transientLookupFailure &&
+    !snapshot.deviceCatalogLoading
   )
   const isSelectionReady =
     enabled &&
     selectionReady &&
     snapshot.hasCompletedModelLoad &&
+    !(snapshot.deviceCatalogLoading && !configuredModelAvailable) &&
     !configuredModelUnavailable &&
     (selection?.restoredKey === selectionKey || selectionMatchesConfig)
   const modelSelectionDiagnostics: ModelSelectionDiagnostics = {

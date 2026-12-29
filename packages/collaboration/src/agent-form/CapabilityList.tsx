@@ -5,6 +5,7 @@ import { Pencil, Plus, X } from 'lucide-react'
 import { IconButton } from '../controls/IconButton'
 import { PopoverTrigger } from '../controls/Popover'
 import { Button } from '../markdown/Button'
+import { Tooltip } from '../controls/Tooltip'
 
 export function CapabilityHeader({
   title,
@@ -51,6 +52,7 @@ export function CapabilityItem({
   label,
   disabled,
   testId,
+  detail,
   requiredLabel,
   edit,
   removeLabel,
@@ -59,6 +61,7 @@ export function CapabilityItem({
   label: string
   disabled: boolean
   testId: string
+  detail?: string
   requiredLabel?: string
   edit?: { label: string; onClick(): void }
   removeLabel: string
@@ -66,9 +69,10 @@ export function CapabilityItem({
 }) {
   return (
     <span className="flex min-h-8 min-w-0 items-center gap-2 text-sm text-text-primary">
-      <span className="min-w-0 flex-1 truncate" title={label}>
-        {label}
-      </span>
+      <Tooltip label={label ?? ''} onlyWhenTruncated="not-full">
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+      </Tooltip>
+      {detail && <span className="text-xs text-text-secondary">{detail}</span>}
       {edit && (
         <IconButton
           aria-label={`${edit.label} ${label}`}

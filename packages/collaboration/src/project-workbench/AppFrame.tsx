@@ -44,7 +44,10 @@ export function AppFrame(
   if (status === 'failed')
     return (
       <div className="m-auto flex flex-col items-center gap-3 p-6 text-sm">
-        <span role="alert">{labels.failed}</span>
+        <span role="alert">
+          {labels[bridge.failure.reason]}
+          {bridge.failure.status && ' (HTTP ' + bridge.failure.status + ')'}
+        </span>
         <Button data-testid="workbench-retry" variant="outline" onClick={props.retry}>
           {labels.retry}
         </Button>
@@ -74,7 +77,7 @@ export function AppFrame(
         data-status={status}
         data-testid={props.frameTestId ?? 'project-workbench-frame'}
         className="min-h-0 w-full flex-1 border-0"
-        sandbox="allow-scripts allow-same-origin"
+        sandbox="allow-scripts"
         referrerPolicy="no-referrer"
         onLoad={() => bridge.loadedDocument()}
       />

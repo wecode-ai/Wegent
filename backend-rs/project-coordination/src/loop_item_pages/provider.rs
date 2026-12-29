@@ -41,6 +41,65 @@ pub async fn get_issue(
     })
 }
 
+/// `ExternalLoopItemProvider._get_issues` deduplicates in pointer order.
+/// GitLab accepts a repeated iid filter. GitHub reads individual issues in
+/// parallel and returns the successful ones in input order.
+pub(crate) async fn selected_issues(
+    client: &brz_http::RequestHttp<'_>,
+    zinfo_key: &str,
+    project: &ProjectRow,
+    numbers: &[i64],
+) -> Result<Vec<PageIssue>, FastApiError> {
+    use futures_util::{StreamExt, stream};
+    if numbers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let kind = project.task_provider();
+    if kind == "github" {
+        let results = stream::iter(numbers.iter().copied())
+            .map(|number| get_issue(client, zinfo_key, project, number))
+            .buffered(8)
+            .collect::<Vec<_>>()
+            .await;
+        return Ok(results.into_iter().filter_map(Result::ok).collect());
+    }
+    if kind != "gitlab" {
+        return Err(FastApiError::detail(
+            StatusCode::CONFLICT,
+            "Project is not external",
+        ));
+    }
+    let conflict = |error: String| FastApiError::detail(StatusCode::CONFLICT, error);
+    let (config, token) =
+        external_provider::resolve_provider_config(zinfo_key, project).map_err(conflict)?;
+    let repository = external_provider::provider_repository(&config).map_err(conflict)?;
+    let base = external_provider::api_base(&kind, &config);
+    let mut issues = Vec::new();
+    for ids in numbers.chunks(100) {
+        let url = selected_gitlab_url(&base, &repository, ids);
+        let values = external_provider::request_json(client, &token, &kind, &url)
+            .await
+            .map_err(external_provider::RequestError::into_fastapi)?;
+        let batch: Vec<PageIssue> =
+            serde_json::from_value(values).map_err(|_| FastApiError::unhandled())?;
+        issues.extend(batch);
+    }
+    Ok(issues)
+}
+
+fn selected_gitlab_url(base: &str, repository: &str, ids: &[i64]) -> String {
+    let query = ids
+        .iter()
+        .map(|id| format!("iids%5B%5D={id}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    format!(
+        "{base}/projects/{}/issues?{query}&state=all&per_page={}",
+        url_encode_path(repository),
+        ids.len()
+    )
+}
+
 /// `_request_issue_page` -> `_request`: fetch one page of issues from the
 /// provider API, through the source's 30-second issue-page cache
 /// (`_list_issue_page`). Mirrors the source URL construction and header
@@ -332,6 +391,14 @@ mod tests {
         .expect("valid request headers");
 
         assert_eq!(request.headers()["user-agent"], "python-httpx/0.28.1");
+    }
+
+    #[test]
+    fn selected_gitlab_issues_preserve_pointer_order_and_page_size() {
+        assert_eq!(
+            selected_gitlab_url("https://git.example/api/v4", "owner/sub/repo", &[7, 1, 4]),
+            "https://git.example/api/v4/projects/owner%2Fsub%2Frepo/issues?iids%5B%5D=7&iids%5B%5D=1&iids%5B%5D=4&state=all&per_page=3"
+        );
     }
 
     #[test]

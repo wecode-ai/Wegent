@@ -344,7 +344,7 @@ fn manually_authorized_source_task_and_result_pass_native_queue_admission_with_a
                 };
                 handler.validate_automatic_turn(&turn).await.unwrap();
                 handler
-                    .refresh_stand_in_confirmation(id, &mut turn.request)
+                    .refresh_stand_in_confirmation(id, &turn.runtime, &mut turn.request)
                     .unwrap();
                 assert!(crate::runtime_work::stand_in_requires_confirmation(
                     &turn.request
@@ -366,7 +366,11 @@ fn manually_authorized_source_task_and_result_pass_native_queue_admission_with_a
                 turn.request = request;
                 handler.validate_automatic_turn(&turn).await.unwrap();
                 handler
-                    .refresh_stand_in_confirmation(&identity.task_id, &mut turn.request)
+                    .refresh_stand_in_confirmation(
+                        &identity.task_id,
+                        &turn.runtime,
+                        &mut turn.request,
+                    )
                     .unwrap();
                 assert!(crate::runtime_work::stand_in_requires_confirmation(
                     &turn.request

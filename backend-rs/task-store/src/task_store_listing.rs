@@ -184,8 +184,17 @@ pub fn subtask_context_columns() -> String {
 }
 
 /// Full ORM projection for a subtask loaded through an authenticated task tool.
-pub(crate) fn full_subtask_context_columns() -> String {
+pub fn full_subtask_context_columns() -> String {
     context_projection(false)
+}
+
+/// Full internal ORM association load for one already resolved subtask.
+/// These rows stay inside the terminal writer and are never returned to clients.
+pub fn attached_subtask_contexts_statement() -> String {
+    format!(
+        "SELECT {} FROM subtask_contexts WHERE subtask_contexts.subtask_id IN (?) ORDER BY subtask_contexts.id ASC",
+        full_subtask_context_columns()
+    )
 }
 
 fn context_projection(redact_artifacts: bool) -> String {

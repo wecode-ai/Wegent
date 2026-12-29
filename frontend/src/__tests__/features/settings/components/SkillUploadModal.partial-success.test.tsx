@@ -92,6 +92,12 @@ describe('SkillUploadModal partial success', () => {
 
   it('updates the exact skill from a selected Git repository path', async () => {
     const onClose = jest.fn()
+    const runGitUpdate = jest
+      .fn(async (update: () => Promise<unknown>) => {
+        await update()
+        return true
+      })
+      .mockResolvedValueOnce(false)
     const user = userEvent.setup()
     ;(scanGitRepoSkills as jest.Mock).mockResolvedValue({
       repo_url: 'https://git.example.com/team/skills',
@@ -119,6 +125,7 @@ describe('SkillUploadModal partial success', () => {
       <SkillUploadModal
         open
         onClose={onClose}
+        runGitUpdate={runGitUpdate}
         skill={{
           id: 42,
           name: 'current-skill',
@@ -141,6 +148,13 @@ describe('SkillUploadModal partial success', () => {
     expect(screen.queryByText('other-skill')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId('git-import-submit'))
+    await waitFor(() => {
+      expect(runGitUpdate).toHaveBeenCalledTimes(1)
+      expect(screen.getByTestId('git-import-submit')).toBeEnabled()
+    })
+    expect(updateSkillFromGitRepository).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('git-import-submit'))
 
     await waitFor(() => {
       expect(updateSkillFromGitRepository).toHaveBeenCalledWith(
@@ -152,53 +166,64 @@ describe('SkillUploadModal partial success', () => {
     })
   })
 
-  it('allows changing a saved Git source before updating', async () => {
-    const onClose = jest.fn()
-    ;(updateSkillFromGitRepository as jest.Mock).mockResolvedValue({
-      id: 42,
-      name: 'current-skill',
-      version: '2.0.0',
-    })
+  it.each(['unified', 'detail'] as const)(
+    'allows changing a saved Git source from a %s response',
+    async responseType => {
+      const onClose = jest.fn()
+      ;(updateSkillFromGitRepository as jest.Mock).mockResolvedValue({
+        id: 42,
+        name: 'current-skill',
+        version: '2.0.0',
+      })
 
-    render(
-      <SkillUploadModal
-        open
-        onClose={onClose}
-        skill={{
-          id: 42,
-          name: 'current-skill',
-          namespace: 'default',
-          description: 'Current skill',
-          is_active: true,
-          is_public: false,
-          user_id: 7,
-          source: {
-            type: 'git',
-            repo_url: 'https://git.example.com/old/skills',
-            skill_path: 'skills/old-skill',
-          },
-        }}
-      />
-    )
+      const spec = {
+        description: 'Current skill',
+        source: {
+          type: 'git' as const,
+          repo_url: 'https://git.example.com/old/skills',
+          skill_path: 'skills/old-skill',
+        },
+      }
+      const skill =
+        responseType === 'detail'
+          ? {
+              kind: 'Skill' as const,
+              apiVersion: 'agent.wecode.io/v1',
+              metadata: { name: 'current-skill', namespace: 'engineering', labels: { id: '42' } },
+              spec,
+            }
+          : {
+              id: 42,
+              name: 'current-skill',
+              namespace: 'default',
+              is_active: true,
+              is_public: false,
+              user_id: 7,
+              ...spec,
+            }
+      render(<SkillUploadModal open onClose={onClose} skill={skill} />)
 
-    expect(screen.getByTestId('skill-update-git-tab')).toHaveAttribute('data-state', 'active')
-    fireEvent.change(screen.getByTestId('skill-git-source-url'), {
-      target: { value: 'https://git.example.com/new/skills' },
-    })
-    fireEvent.change(screen.getByTestId('skill-git-source-path'), {
-      target: { value: 'packages/current-skill' },
-    })
-    fireEvent.click(screen.getByTestId('update-skill-from-original-git'))
+      expect(screen.getByTestId('skill-update-git-tab')).toHaveAttribute('data-state', 'active')
+      expect(screen.getByTestId('skill-git-source-url')).toHaveValue(spec.source.repo_url)
+      expect(screen.getByTestId('skill-git-source-path')).toHaveValue(spec.source.skill_path)
+      fireEvent.change(screen.getByTestId('skill-git-source-url'), {
+        target: { value: 'https://git.example.com/new/skills' },
+      })
+      fireEvent.change(screen.getByTestId('skill-git-source-path'), {
+        target: { value: 'packages/current-skill' },
+      })
+      fireEvent.click(screen.getByTestId('update-skill-from-original-git'))
 
-    await waitFor(() => {
-      expect(updateSkillFromGitRepository).toHaveBeenCalledWith(
-        42,
-        'https://git.example.com/new/skills',
-        'packages/current-skill'
-      )
-      expect(onClose).toHaveBeenCalledWith(true, 42)
-    })
-  })
+      await waitFor(() => {
+        expect(updateSkillFromGitRepository).toHaveBeenCalledWith(
+          42,
+          'https://git.example.com/new/skills',
+          'packages/current-skill'
+        )
+        expect(onClose).toHaveBeenCalledWith(true, 42)
+      })
+    }
+  )
 
   it('disables updating a saved Git source with an invalid repository URL', () => {
     render(
@@ -227,5 +252,36 @@ describe('SkillUploadModal partial success', () => {
     })
 
     expect(screen.getByTestId('update-skill-from-original-git')).toBeDisabled()
+  })
+
+  it('submits the redacted Git source through the editor authorization path', async () => {
+    const onClose = jest.fn()
+    jest.mocked(updateSkillFromGitRepository).mockResolvedValue({ id: 42, name: 'current-skill' })
+    render(
+      <SkillUploadModal
+        open
+        onClose={onClose}
+        skill={{
+          kind: 'Skill',
+          apiVersion: 'agent.wecode.io/v1',
+          metadata: { name: 'current-skill', namespace: 'engineering', labels: { id: '42' } },
+          spec: {
+            description: 'Current skill',
+            source: {
+              type: 'git',
+              repo_url: 'https://git.example.com/team/skills',
+              skill_path: 'skills/current-skill',
+            },
+          },
+        }}
+      />
+    )
+    fireEvent.click(screen.getByTestId('update-skill-from-original-git'))
+    await waitFor(() => expect(onClose).toHaveBeenCalledWith(true, 42))
+    expect(updateSkillFromGitRepository).toHaveBeenCalledWith(
+      42,
+      'https://git.example.com/team/skills',
+      'skills/current-skill'
+    )
   })
 })

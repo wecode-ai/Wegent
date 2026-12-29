@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ProjectChatMessage } from '@wegent/chat-core'
-import { backendTaskExecution } from './activityMessageUtils'
+import { backendTaskExecution, issueActivitySender } from './activityMessageUtils'
 import { isExecutionActive, isExecutionFailed } from './executionStatus'
 import type { IssueActivity, IssueActivityRow } from './issueActivityTimeline'
 import { parseIssueTimestampMs } from './issueTimestamp'
@@ -109,15 +109,6 @@ function sameAgentSender(left: ProjectChatMessage, right: ProjectChatMessage): b
   return left.sender.name === right.sender.name
 }
 
-function agentDisplayAuthor(message: ProjectChatMessage): string {
-  const name = message.sender.name
-  const owner = message.actorDisplayName?.trim()
-  if (message.sender.id.startsWith('stand-in:') && owner && !name.includes(owner)) {
-    return `${owner} (${name})`
-  }
-  return name
-}
-
 function withinProgressWindow(previousAt: string, nextAt: string): boolean {
   const prevMs = parseIssueTimestampMs(previousAt)
   const nextMs = parseIssueTimestampMs(nextAt)
@@ -133,7 +124,7 @@ function withinProgressWindow(previousAt: string, nextAt: string): boolean {
  */
 export function groupConsecutiveAgentProgressRows(
   rows: readonly IssueActivityRow[],
-  options: { pinnedMessageIds?: ReadonlySet<string> } = {}
+  options: { pinnedMessageIds?: ReadonlySet<string>; delegatedLabel?: string } = {}
 ): GroupedIssueActivityRow[] {
   const pinned = options.pinnedMessageIds ?? new Set<string>()
   const result: GroupedIssueActivityRow[] = []
@@ -186,7 +177,7 @@ export function groupConsecutiveAgentProgressRows(
       result.push({
         kind: 'agent-progress-group',
         key: `agent-progress-${burst[0].card.root.messageId}`,
-        author: agentDisplayAuthor(burst[0].card.root),
+        author: issueActivitySender(burst[0].card.root, options.delegatedLabel ?? '').label,
         lastAt: last.at,
         items: burst,
         ...(lastSequence > 0 ? { firstSequence, lastSequence } : {}),

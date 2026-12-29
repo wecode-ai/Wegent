@@ -3,12 +3,11 @@ import { DatabaseSync } from 'node:sqlite'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createSourceStoryModel } from './stand-in-source-story-model.mjs'
-import { readStoryTaskEvidence } from './stand-in-private-story-evidence.mjs'
 import {
   STORY_CHAT,
   STORY_PRIMARY,
   STORY_USER,
-  assertStoryPrimaryOutcome,
+  assertAutomaticOutcome,
   restoreSourceStory,
   startSourceStory,
   storyUntil,
@@ -103,17 +102,21 @@ export function createProjectVersionStory(options, providerId) {
           text: '我会关注已选来源的新变化',
           timeoutMs: options.modelResponseTimeoutMs,
         })
-        await assertStoryPrimaryOutcome(
-          control,
+        await storyUntil(
+          () => model.taskId,
+          Boolean,
+          options.modelResponseTimeoutMs,
+          'The first version must reach the source task'
+        )
+        const firstEvidence = await assertAutomaticOutcome(
           rpc,
+          options.executorHome,
+          model.taskId,
           PROJECT_STORY_VALUES[1].fact,
           options.modelResponseTimeoutMs
         )
         const first = await rpc('runtime.tasks.get', { taskId: model.taskId })
         assert.equal(first.task.status, 'done')
-        const firstEvidence = await readStoryTaskEvidence(options.executorHome, model.taskId)
-        const firstReceipt = firstEvidence.receipt
-        assert.ok(firstReceipt, 'The first primary result needs a native durable outbox receipt')
         assert.equal(firstEvidence.completion.status, 'done')
         assert.equal(firstEvidence.completion.turnId, firstEvidence.lastTurnId)
         assert.deepEqual(firstEvidence.completion.generation.reportTo, {
@@ -123,16 +126,17 @@ export function createProjectVersionStory(options, providerId) {
         const firstThread = first.task.runtimeHandle.threadId
         model.phase = 2
         await publish(2)
-        // Collection and the full native source read precede the primary result turn.
+        // Check the new version against the existing task before verifying its outcome.
         await storyUntil(
           () => model.reads.at(-1),
           read => read?.phase === 2 && read.taskId === model.taskId,
           options.modelResponseTimeoutMs,
           'The original source task must read the complete second record revision'
         )
-        await assertStoryPrimaryOutcome(
-          control,
+        const secondEvidence = await assertAutomaticOutcome(
           rpc,
+          options.executorHome,
+          model.taskId,
           PROJECT_STORY_VALUES[2].fact,
           options.modelResponseTimeoutMs
         )
@@ -142,9 +146,6 @@ export function createProjectVersionStory(options, providerId) {
           firstThread,
           'New source versions must continue the original conversation'
         )
-        const secondEvidence = await readStoryTaskEvidence(options.executorHome, model.taskId)
-        assert.ok(secondEvidence.receipt)
-        assert.notEqual(secondEvidence.receipt, firstReceipt)
         assert.equal(second.task.status, 'done')
         assert.equal(secondEvidence.completion.status, 'done')
         assert.equal(secondEvidence.completion.turnId, secondEvidence.lastTurnId)
@@ -174,12 +175,20 @@ export function createProjectVersionStory(options, providerId) {
           'Observe one production collection replay'
         )
         assert.equal(snapshot().events.length, 2, 'Replaying v2 must not create another event')
-        await assertStoryPrimaryOutcome(
-          control,
+        const replay = await assertAutomaticOutcome(
           rpc,
+          options.executorHome,
+          model.taskId,
           PROJECT_STORY_VALUES[2].fact,
           options.modelResponseTimeoutMs
         )
+        assert.equal(replay.completion.turnId, secondEvidence.completion.turnId)
+        const primary = await rpc('runtime.tasks.transcript', { taskId: STORY_PRIMARY, limit: 100 })
+        for (const fact of [PROJECT_STORY_VALUES[1].fact, PROJECT_STORY_VALUES[2].fact]) {
+          assert.ok(
+            !primary.messages.some(row => row.role === 'assistant' && row.content?.includes(fact))
+          )
+        }
         assert.equal(
           (await rpc('runtime.stand_in.work.list', { userId: STORY_USER })).items.filter(
             work => work.roleId === ROLE

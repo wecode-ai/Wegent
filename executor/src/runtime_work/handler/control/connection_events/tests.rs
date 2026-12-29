@@ -428,7 +428,7 @@ fn delayed_native_goal_projections_cannot_cancel_a_newly_armed_wait() {
         let _env = EnvGuard::home(root.path().to_str().unwrap());
         let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
         let link = seed_claude(&handler, "caller");
-        let initial = handler.set_claude_goal(&link, &json!({"objective":"Original work","status":"active","tokenBudget":500}));
+        let initial = handler.set_claude_goal(&link, &json!({"objective":"Original work","status":"active","tokenBudget":500})).unwrap();
         // Capture notifications before the acknowledged suspension and deliver them later.
         let delayed = [json!({"method":"thread/goal/updated","params":{"goal":{"status":"active"}}}),
             json!({"method":"thread/goal/updated","params":{"goal":{"status":"complete"}}}),
@@ -462,7 +462,7 @@ fn current_goal_identity_phase_and_read_failures_govern_wait_cancellation() {
         let _env = EnvGuard::home(root.path().to_str().unwrap());
         let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
         let link = seed_claude(&handler, "caller");
-        let initial = handler.set_claude_goal(&link, &json!({"objective":"Original work","status":"blocked","tokenBudget":500}));
+        let initial = handler.set_claude_goal(&link, &json!({"objective":"Original work","status":"blocked","tokenBudget":500})).unwrap();
         for (phase, current, retained) in [
             ("preparing", "active", true), ("resuming_goal", "active", true),
             ("armed", "active", false), ("pending", "blocked", true),
@@ -470,21 +470,21 @@ fn current_goal_identity_phase_and_read_failures_govern_wait_cancellation() {
             ("armed", "cleared", false), ("armed", "replaced", false),
         ] {
             let link = handler.store.get_task("caller").unwrap();
-            handler.set_claude_goal(&link, &initial);
+            handler.set_claude_goal(&link, &initial).unwrap();
             let record = json!({"task_id":"caller","subscription_key":phase,"status":phase,"waiting_goal":goal_identity(&initial),"session":session::binding(&link).unwrap()});
             let id = format!("{phase}-{current}");
             handler.save_event_subscription(&id, &record).unwrap();
             let link = handler.store.get_task("caller").unwrap();
             match current {
                 "cleared" => { handler.clear_claude_goal(&link); },
-                "replaced" => { handler.set_claude_goal(&link, &json!({"objective":"Different work","status":"blocked"})); },
-                status => { handler.set_claude_goal(&link, &json!({"status":status})); },
+                "replaced" => { handler.set_claude_goal(&link, &json!({"objective":"Different work","status":"blocked"})).unwrap(); },
+                status => { handler.set_claude_goal(&link, &json!({"status":status})).unwrap(); },
             }
             handler.reconcile_connection_goal_waits("caller").await.unwrap();
             assert_eq!(event_store::transact(&handler.event_subscription_path(), |state| Ok(state["operations"][&id]["status"].clone())).unwrap(), if retained {phase} else {"cancelled"}, "{phase}/{current}");
         }
         let link = handler.store.get_task("caller").unwrap();
-        handler.set_claude_goal(&link, &initial);
+        handler.set_claude_goal(&link, &initial).unwrap();
         let receipt = json!({
             "task_id": "caller",
             "subscription_key": "guided",
@@ -496,11 +496,11 @@ fn current_goal_identity_phase_and_read_failures_govern_wait_cancellation() {
         });
         handler.save_event_subscription("guided-reconcile", &receipt).unwrap();
         let link = handler.store.get_task("caller").unwrap();
-        handler.set_claude_goal(&link, &json!({"status":"complete"}));
+        handler.set_claude_goal(&link, &json!({"status":"complete"})).unwrap();
         handler.reconcile_connection_goal_waits("caller").await.unwrap();
 
         let link = handler.store.get_task("caller").unwrap();
-        handler.set_claude_goal(&link, &initial);
+        handler.set_claude_goal(&link, &initial).unwrap();
         handler.save_event_subscription("guided-sync", &receipt).unwrap();
         let mut unrelated = receipt.clone();
         unrelated["waiting_goal"]["objective"] = json!("Previous work");
@@ -530,7 +530,7 @@ fn current_goal_identity_phase_and_read_failures_govern_wait_cancellation() {
             assert_eq!(durable[id]["status"], "cancelled", "{id}");
         }
         let mut link = handler.store.get_task("caller").unwrap();
-        handler.set_claude_goal(&link, &initial);
+        handler.set_claude_goal(&link, &initial).unwrap();
         let record = json!({"task_id":"caller","subscription_key":"unavailable","status":"armed","waiting_goal":goal_identity(&initial),"session":session::binding(&link).unwrap()});
         handler.save_event_subscription("unavailable", &record).unwrap();
         link.runtime = "codex".into();
@@ -548,10 +548,12 @@ fn goal_status_sync_projects_native_status_when_wait_storage_fails() {
     let _env = EnvGuard::home(root.path().to_str().unwrap());
     let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
     let link = seed_claude(&handler, "caller");
-    let goal = handler.set_claude_goal(
-        &link,
-        &json!({"objective":"Finish work","status":"blocked","tokenBudget":500}),
-    );
+    let goal = handler
+        .set_claude_goal(
+            &link,
+            &json!({"objective":"Finish work","status":"blocked","tokenBudget":500}),
+        )
+        .unwrap();
     let waiting = json!({
         "task_id": "caller",
         "subscription_key": "wait",
@@ -602,7 +604,7 @@ fn goal_wait_transactions_recover_without_resetting_usage_or_overriding_user_pau
         let _env = EnvGuard::home(root.path().to_str().unwrap());
         let handler = RuntimeWorkRpcHandler::new("control-test-device","/bin/false");
         let link=seed_claude(&handler,"caller");
-        let initial = handler.set_claude_goal(&link,&json!({"objective":"Review a document","status":"active","createdAt":now_ms()-1000,"tokenBudget":500,"tokensUsed":123,"timeUsedSeconds":9}));
+        let initial = handler.set_claude_goal(&link,&json!({"objective":"Review a document","status":"active","createdAt":now_ms()-1000,"tokenBudget":500,"tokensUsed":123,"timeUsedSeconds":9})).unwrap();
         let identity = goal_identity(&initial);
         let mut record = json!({"task_id":"caller","subscription_key":"goal-wait","status":"preparing","waiting_goal":identity,"wait_for_event":true,"source":{"name":"Document"},"continuation":"Process the document update","resource_event_keys":["document-version"]});
         record["session"]=session::binding(&link).unwrap();
@@ -634,7 +636,7 @@ fn goal_wait_transactions_recover_without_resetting_usage_or_overriding_user_pau
         assert_eq!(active["tokensUsed"],123);
         let recovered = event_store::transact(&restarted.event_subscription_path(),|state| Ok(state["operations"]["goal-wait"].clone())).unwrap();
         assert_eq!(recovered["status"],"delivered");
-        restarted.set_claude_goal(&restarted.store.get_task("caller").unwrap(),&json!({"status":"blocked"}));
+        restarted.set_claude_goal(&restarted.store.get_task("caller").unwrap(),&json!({"status":"blocked"})).unwrap();
         restarted.poll_conversation_connection_events(true).await.unwrap();
         assert_eq!(restarted.read_event_goal("caller").await.unwrap()["status"],"blocked","a completed event must not reactivate the same Goal after it blocks again");
         assert!(restarted.admit_claude_event_goal("caller",&request).await.is_err(),"accepted event work cannot start twice");
@@ -658,7 +660,7 @@ fn event_goal_worker_requires_host_intent_and_preserves_an_earlier_human_pause()
         let _env = EnvGuard::home(root.path().to_str().unwrap());
         let handler = RuntimeWorkRpcHandler::new("control-test-device","/bin/false");
         let link=seed_claude(&handler,"caller");
-        let goal=handler.set_claude_goal(&link,&json!({"objective":"Wait for the review","status":"blocked","tokenBudget":500,"tokensUsed":123}));
+        let goal=handler.set_claude_goal(&link,&json!({"objective":"Wait for the review","status":"blocked","tokenBudget":500,"tokensUsed":123})).unwrap();
         let record=json!({"task_id":"caller","status":"resuming_goal","subscription_key":"review","operation_id":"event-operation","session":session::binding(&link).unwrap(),"waiting_goal":goal_identity(&goal),"continuation":"Process the review","resource_event_keys":["a".repeat(64)],"source":{"name":"Review"}});
         handler.save_event_subscription("review",&record).unwrap();
         let request_for = |message:&str| {
@@ -696,7 +698,7 @@ fn event_goal_recovers_the_binding_before_collector_acceptance_is_saved() {
         let _env=EnvGuard::home(root.path().to_str().unwrap());
         let handler=RuntimeWorkRpcHandler::new("control-test-device","/bin/false");
         let link=seed_claude(&handler,"caller");
-        let goal=handler.set_claude_goal(&link,&json!({"objective":"Wait for an external update","status":"blocked","tokenBudget":500,"tokensUsed":123}));
+        let goal=handler.set_claude_goal(&link,&json!({"objective":"Wait for an external update","status":"blocked","tokenBudget":500,"tokensUsed":123})).unwrap();
         let operation=super::super::execution::continuation_operation_id("control-test-device","caller","connection-event:review");
         let mut record=json!({"task_id":"caller","status":"pending","subscription_key":"review","waiting_goal":goal_identity(&goal),"continuation":"Process the external update","resource_event_keys":["a".repeat(64)],"source":{"name":"Review"}});
         record["session"]=session::binding(&link).unwrap();
@@ -875,10 +877,19 @@ async fn timer_wait_uses_the_original_deadline_without_a_collector() {
         Ok(())
     })
     .unwrap();
+    let (due, snapshot) = handler.next_due_timer(&[]).await.unwrap().unwrap();
+    assert_eq!(due, id);
     handler
-        .dispatch_conversation_connection_events(false, false)
+        .poll_subscription(&due, snapshot, &mut false)
         .await
         .unwrap();
+    let path = handler.event_subscription_path();
+    assert!(event_store::next_timer(&path, std::slice::from_ref(&id))
+        .unwrap()
+        .is_none());
+    let (retry, at) = event_store::next_timer(&path, &[]).unwrap().unwrap();
+    assert_eq!(retry, id);
+    assert!(at > now_ms());
     event_store::transact(&handler.event_subscription_path(), |state| {
         let record = &state["operations"][&id];
         assert_eq!(record["status"], "pending");

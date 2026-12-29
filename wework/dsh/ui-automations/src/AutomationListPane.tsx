@@ -20,6 +20,7 @@ import {
 import { useRef } from 'react'
 import type { AutomationDraft } from './automationDraft'
 import { formatScheduleSummary } from './formatScheduleSummary'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 export type StatusFilter = 'all' | 'active' | 'paused'
 
 export function AutomationListPane({
@@ -432,12 +433,17 @@ function AutomationRow({
               )}
             </span>
           </span>
-          <span
-            className="mt-1 block text-sm text-text-secondary"
-            title={automation.schedule.type === 'cron' ? automation.schedule.expression : undefined}
+          <Tooltip
+            label={
+              (automation.schedule.type === 'cron' ? automation.schedule.expression : undefined) ??
+              ''
+            }
+            onlyWhenTruncated="not-full"
           >
-            {formatScheduleSummary(automation.schedule, locale, t)}
-          </span>
+            <span className="mt-1 block text-sm text-text-secondary">
+              {formatScheduleSummary(automation.schedule, locale, t)}
+            </span>
+          </Tooltip>
           {automation.enabled && (
             <span className="mt-1 block text-xs text-text-tertiary">
               {t('todo.automation_next_run_at', {

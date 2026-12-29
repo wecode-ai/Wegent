@@ -13,7 +13,7 @@
       "expected": 23082,
       "max": 34623
     },
-    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work. Personal credentials reuse the same ordinary account and services. Activation, two saves, disconnect, withdrawal during a third save and the resulting syncs reuse the existing budget."
   },
   "order": 15500,
   "scenario": "./scenarios/connector-oauth.scenario.mjs",
@@ -22,7 +22,10 @@
   "paths": [
     "wework/e2e/desktop/modules/connector-oauth-provider.mjs",
     "wework/e2e/desktop/modules/external-browser-fixture.mjs",
-    "wework/e2e/desktop/modules/connector-account-switch.mjs"
+    "wework/e2e/desktop/modules/connector-account-switch.mjs",
+    "wework/e2e/desktop/modules/connector-credentials.mjs",
+    "wework/e2e/desktop/modules/assistant-connector-market.mjs",
+    "wework/e2e/desktop/fixtures/jira-credential-catalog.json"
   ],
   "ci": {
     "cloud": {

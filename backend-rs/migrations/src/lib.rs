@@ -16,7 +16,9 @@ mod plugin_publication;
 mod rows;
 mod runtime_profiles;
 mod schema_changes;
+mod smart_app_versions;
 
+const SMART_APP_PENDING_INDEX: &str = "ab581e36f7c2";
 const VERSION_TABLE: &str =
     "CREATE TABLE IF NOT EXISTS alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)";
 
@@ -46,23 +48,35 @@ pub async fn current(mysql: &MysqlService) -> Result<BTreeSet<String>> {
     Ok(rows.into_iter().map(|r| r.name).collect())
 }
 
-async fn is_fresh(mysql: &MysqlService) -> Result<bool> {
+async fn existing_tables(mysql: &MysqlService) -> Result<BTreeSet<String>> {
     let tables: Vec<Name> = mysql.fetch_all(
         "SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()
     ).await?;
-    // Keep env.py's sentinel set: unrelated tables do not make a Wegent database.
-    Ok(!tables.iter().any(|t| {
-        ["alembic_version", "users", "kinds", "tasks", "namespaces"].contains(&t.name.as_str())
-    }))
+    Ok(tables.into_iter().map(|row| row.name).collect())
 }
 
 pub async fn upgrade(mysql: &MysqlService) -> Result<()> {
     let graph = graph::Graph::load()?;
-    if is_fresh(mysql).await? {
-        initialize(mysql, &graph).await?;
-        return Ok(());
+    let existing = existing_tables(mysql).await?;
+    // Keep env.py's sentinel set: unrelated tables do not make a Wegent database.
+    let sentinels = ["alembic_version", "users", "kinds", "tasks", "namespaces"];
+    if !sentinels.iter().any(|name| existing.contains(*name)) {
+        return initialize(mysql, &graph, &existing).await;
     }
-    migrate(mysql, &graph, &graph.head, false).await
+    migrate(mysql, &graph, &graph.head, false).await?;
+    // Older installs may already have stamped the shared head without the
+    // distribution tables. Only create missing tables; never rebuild live ones.
+    if !graph.extra_tables.is_empty() {
+        let existing = existing_tables(mysql).await?;
+        for table in &graph.extra_tables {
+            if !existing.contains(&table.table) {
+                for sql in &table.statements {
+                    mysql.execute(sql, ()).await?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub async fn downgrade(mysql: &MysqlService, target: &str) -> Result<()> {
@@ -71,9 +85,9 @@ pub async fn downgrade(mysql: &MysqlService, target: &str) -> Result<()> {
 }
 
 #[derive(serde::Deserialize)]
-struct Table {
-    table: String,
-    statements: Vec<String>,
+pub struct Table {
+    pub table: String,
+    pub statements: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -86,21 +100,69 @@ fn schema() -> Result<Schema> {
     Ok(serde_json::from_str(include_str!("../schema.json"))?)
 }
 
-async fn initialize(mysql: &MysqlService, graph: &graph::Graph) -> Result<()> {
+async fn validate_precreated_tables(
+    mysql: &MysqlService,
+    graph: &graph::Graph,
+    existing: &BTreeSet<String>,
+) -> Result<()> {
+    let guards = graph
+        .revisions
+        .iter()
+        .filter_map(|revision| revision.upgrade.as_ref())
+        .flatten()
+        .filter_map(|step| step.when.as_ref());
+    for guard in guards {
+        let Some(table) = guard
+            .precreated_table
+            .as_ref()
+            .filter(|name| existing.contains(*name))
+        else {
+            continue;
+        };
+        // A missing result means the definition differs. A create decision is
+        // also invalid here because the table is already present.
+        let count: Option<i64> = mysql.fetch_optional(&guard.query, ()).await?;
+        ensure!(
+            count.is_some_and(|n| (n != 0) != guard.nonzero),
+            "precreated table {table} does not match the required schema"
+        );
+    }
+    Ok(())
+}
+
+async fn initialize(
+    mysql: &MysqlService,
+    graph: &graph::Graph,
+    existing: &BTreeSet<String>,
+) -> Result<()> {
     let schema = schema()?;
     ensure!(
         schema.revision == graph.head,
         "latest schema must be updated together with migration head"
     );
-    let tables = schema.tables;
+    let tables = schema.tables.iter().chain(&graph.extra_tables);
+    let mut seen = BTreeSet::new();
+    for table in tables.clone() {
+        ensure!(
+            seen.insert(&table.table),
+            "duplicate schema table {}",
+            table.table
+        );
+    }
     let acp_shell = graph.get("7ef1392c6bd0")?;
-    let existing: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
-    let existing: BTreeSet<_> = existing.into_iter().map(|r| r.name).collect();
+    let pending_index = graph.get(SMART_APP_PENDING_INDEX)?;
+    // Validate before any implicit DDL commit so a corrected schema can retry.
+    validate_precreated_tables(mysql, graph, existing).await?;
     tracing::info!(head = graph.head, "initializing fresh MySQL schema");
     // DDL can implicitly commit. Never stamp until every table/index succeeded.
     mysql
         .with_transaction(async |tx| {
-            for table in &tables {
+            smart_app_versions::validate_precreated(tx, existing).await?;
+            // A precreated table skips all bootstrap statements, including its indexes.
+            if existing.contains("smart_app_submissions") {
+                legacy::execute(tx, pending_index, false).await?;
+            }
+            for table in tables {
                 if existing.contains(&table.table) {
                     continue;
                 }
@@ -160,7 +222,20 @@ async fn migrate(
         let frontier = graph.frontier(&next)?;
         mysql
             .with_transaction(async |tx| {
+                if !down && revision.revision == SMART_APP_PENDING_INDEX {
+                    smart_app_versions::validate(tx).await?;
+                }
+                if down {
+                    for sql in &revision.before_downgrade {
+                        tx.execute(sql, ()).await?;
+                    }
+                }
                 legacy::execute(tx, revision, down).await?;
+                if !down {
+                    for sql in &revision.after_upgrade {
+                        tx.execute(sql, ()).await?;
+                    }
+                }
                 tx.execute(VERSION_TABLE, ()).await?;
                 write_heads(tx, &heads_for(&applied, graph), &frontier).await?;
                 Ok(())

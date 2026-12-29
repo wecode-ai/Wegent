@@ -19,6 +19,17 @@ pub(super) async fn build_skill_data_with_oauth<T: UserMcpAccessTokens>(
     tokens: &T,
 ) -> Result<Value, FastApiError> {
     let mut data = build_skill_data(skill, user_preferences)?;
+    if data["connector_slug"].is_string()
+        && let Some((provider, service)) = get_mcp_service_by_skill_name(&skill.kinds_name)
+        && let Some(slug) = service.connector_slug
+    {
+        crate::subscription::authorize_skill(&mut data, provider.provider_id, slug)
+            .await
+            .map_err(dependency)?;
+        if data.get("mcpServers").is_none() {
+            return Ok(data);
+        }
+    }
     apply_user_mcp_oauth_header(skill, user_preferences, &mut data, tokens).await?;
     Ok(data)
 }

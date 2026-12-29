@@ -12,6 +12,9 @@
 
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlRow};
 use chrono::NaiveDateTime;
+use wegent_task_store::task_store::{
+    active_task_projection_statement, subtask_column_index, task_column_index,
+};
 
 use brz_json::OpaqueJson;
 
@@ -55,10 +58,31 @@ pub(crate) struct TaskRow {
     pub json: serde_json::Value,
 }
 
+/// Both membership and the later export check read the active task. Resolve
+/// its table via the store so legacy and sharded ids use the same projection.
+pub(crate) async fn active_task(
+    state: &crate::TaskExportState,
+    task_id: i64,
+) -> brz_mysql::MysqlResult<Option<MysqlRow>> {
+    let tables = state.task_store.message_edit_tables(task_id).await?;
+    state
+        .mysql
+        .fetch_optional(active_task_projection_statement(&tables.tasks), (task_id,))
+        .await
+}
+
+pub(crate) fn owner_id(row: &MysqlRow) -> brz_mysql::MysqlResult<i64> {
+    row.get_at(task_column_index("user_id").expect("mapped task owner"))
+}
+
 pub(crate) fn decode_task_row(row: &MysqlRow) -> brz_mysql::MysqlResult<TaskRow> {
     Ok(TaskRow {
-        user_id: row.get_required("user_id")?,
-        json: row.get_required::<Json<serde_json::Value>>("json")?.0,
+        user_id: owner_id(row)?,
+        json: row
+            .get_at::<Json<serde_json::Value>>(
+                task_column_index("json").expect("mapped task JSON"),
+            )?
+            .0,
     })
 }
 
@@ -104,20 +128,25 @@ pub(crate) struct SubtaskRow {
 }
 
 pub(crate) fn decode_subtask_row(row: &MysqlRow) -> brz_mysql::MysqlResult<SubtaskRow> {
+    let column = |name| subtask_column_index(name).expect("mapped subtask column");
     Ok(SubtaskRow {
-        id: row.get_required("id")?,
-        role: row.get_required("role")?,
-        prompt: row.get("prompt")?,
-        result: row.get::<Json<OpaqueJson>>("result")?.map(|json| json.0),
-        message_id: row.get_required("message_id")?,
-        sender_user_id: row.get("sender_user_id")?,
-        updated_at: row.get("updated_at")?,
+        id: row.get_at(column("id"))?,
+        role: row.get_at(column("role"))?,
+        prompt: row.get_at(column("prompt"))?,
+        result: row
+            .get_at::<Option<Json<OpaqueJson>>>(column("result"))?
+            .map(|json| json.0),
+        message_id: row.get_at(column("message_id"))?,
+        sender_user_id: row.get_at(column("sender_user_id"))?,
+        updated_at: row.get_at(column("updated_at"))?,
     })
 }
 
 /// One `subtask_contexts` row (`_attach_contexts`' batch load).
 #[derive(Debug, FromMysqlRow)]
 pub(crate) struct ContextRow {
+    #[mysql(rename = "subtask_contexts_binary_data")]
+    pub binary_data: Option<Vec<u8>>,
     #[mysql(rename = "subtask_contexts_id")]
     #[allow(dead_code, reason = "selected to match source column list")]
     pub id: i64,

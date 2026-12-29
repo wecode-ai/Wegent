@@ -488,7 +488,7 @@ function AgentResourceFormContent({
                         size="sm"
                         data-testid={`wework-agent-retained-skill-remove-${skill.name}`}
                         disabled={saving || promptCapabilities.retainedSkillNames.has(skill.name)}
-                        title={
+                        tooltip={
                           promptCapabilities.retainedSkillNames.has(skill.name)
                             ? copy.referenceRequired
                             : undefined

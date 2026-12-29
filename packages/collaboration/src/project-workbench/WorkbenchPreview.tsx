@@ -9,7 +9,7 @@ import { previewRuntime } from './preview'
 interface PreviewProps {
   labels: Labels
   manifest: Manifest
-  prepare(): Promise<unknown>
+  prepare(signal?: AbortSignal): Promise<unknown>
 }
 
 function Sandbox({ labels, manifest, prepare }: PreviewProps) {
@@ -36,7 +36,15 @@ function Sandbox({ labels, manifest, prepare }: PreviewProps) {
     },
     [bridge],
   )
-  if (status === 'failed') return <p role="alert">{labels.failed}</p>
+  if (status === 'failed') {
+    const { reason, status: code } = bridge.failure
+    return (
+      <p role="alert">
+        {labels[reason]}
+        {code && ' (HTTP ' + code + ')'}
+      </p>
+    )
+  }
   return (
     <div
       ref={(node) => {
@@ -62,7 +70,7 @@ function Sandbox({ labels, manifest, prepare }: PreviewProps) {
         data-status={status}
         title={labels.sample}
         className="h-[55vh] w-full border-0"
-        sandbox="allow-scripts allow-same-origin"
+        sandbox="allow-scripts"
         referrerPolicy="no-referrer"
         onLoad={() => bridge.loadedDocument()}
       />

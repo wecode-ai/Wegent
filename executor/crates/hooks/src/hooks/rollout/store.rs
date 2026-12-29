@@ -264,12 +264,12 @@ impl Store {
     pub fn next(&self, now: i64) -> Result<Option<(i64, PostToolUseInput)>, String> {
         let row: Option<(i64, String)> = self
             .db
-            .query_row(
+            .prepare_cached(
                 "SELECT id,input FROM reports
                  WHERE input IS NOT NULL AND next_attempt<=?1 ORDER BY id LIMIT 1",
-                [now],
-                |row| Ok((row.get(0)?, row.get(1)?)),
             )
+            .map_err(error)?
+            .query_row([now], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()
             .map_err(error)?;
         row.map(|(id, input)| Ok((id, serde_json::from_str(&input).map_err(error)?)))

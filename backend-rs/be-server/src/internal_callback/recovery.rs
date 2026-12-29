@@ -19,12 +19,14 @@ use serde_json::Value;
 use tokio::task::JoinSet;
 use wegent_execution_completion::pipeline_recovery::Reservation;
 
-use crate::state::AppState;
+use crate::responses::dispatch::DispatchResources;
 
 use super::{completion, deliver_terminal_callback, event::ExecutionEvent, tables};
 
 pub(super) const QUEUE: &str = "wegent:terminal-delivery:pending:rust";
 pub(super) const EVENTS: &str = "{wegent:terminal-delivery:pending:rust}:events";
+pub(crate) const EMBEDDED_CHAT: &str = "_embedded_chat";
+pub(crate) const CLOSE_ONLY: &str = "close_only";
 const DEVICE_DISPATCH_PREFIX: &str = "device-dispatch:";
 const RETRY_SECONDS: i64 = 5;
 const MAX_RECOVERIES: usize = 8;
@@ -107,11 +109,12 @@ pub(super) fn device_dispatch_member(task_id: i64, subtask_id: i64) -> String {
 }
 
 pub(super) async fn settle_device_dispatch(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     event: &ExecutionEvent,
     retry_index_write: bool,
 ) -> anyhow::Result<()> {
     let redis = state
+        .requests
         .redis
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("device dispatch recovery requires Redis"))?;
@@ -144,8 +147,8 @@ fn next_attempt() -> i64 {
     chrono::Utc::now().timestamp() + RETRY_SECONDS
 }
 
-pub(crate) fn start(app: &Arc<AppState>) {
-    if app.redis.is_none() {
+pub(crate) fn start(app: &Arc<DispatchResources>) {
+    if app.requests.redis.is_none() {
         return;
     }
     if app.recovery_mode != RecoveryMode::RustUnified {
@@ -156,7 +159,7 @@ pub(crate) fn start(app: &Arc<AppState>) {
     }
 }
 
-async fn run(app: Weak<AppState>) {
+async fn run(app: Weak<DispatchResources>) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut jobs = JoinSet::new();
     loop {
@@ -168,7 +171,7 @@ async fn run(app: Weak<AppState>) {
             }
             _ = tick.tick(), if jobs.len() < MAX_RECOVERIES => {
                 let Some(state) = app.upgrade() else { return };
-                let redis = state.redis.as_ref().expect("recovery requires Redis");
+                let redis = state.requests.redis.as_ref().expect("recovery requires Redis");
                 match due(state.recovery_mode.native_queue(), redis, MAX_RECOVERIES - jobs.len()).await {
                     Ok(members) => for member in members {
                         let state = state.clone();
@@ -206,7 +209,7 @@ async fn due(
 }
 
 async fn recover(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     member: &str,
     reservation: Option<&Reservation>,
 ) -> anyhow::Result<()> {
@@ -216,7 +219,11 @@ async fn recover(
     };
     let task_id: i64 = task_id.parse()?;
     let subtask_id: i64 = subtask_id.parse()?;
-    let redis = state.redis.as_ref().expect("recovery requires Redis");
+    let redis = state
+        .requests
+        .redis
+        .as_ref()
+        .expect("recovery requires Redis");
     let delivery = completion::Delivery::Callback;
     if redis
         .get::<_, String>(completion::delivery_lock_key(subtask_id, delivery))
@@ -230,7 +237,7 @@ async fn recover(
         subtask_id,
         delivery,
         || anyhow::anyhow!("terminal delivery lease unavailable"),
-        async {
+        || async {
             if let Some(reservation) = reservation
                 && !reservation.is_current(redis).await?
             {
@@ -247,7 +254,7 @@ async fn recover(
 }
 
 async fn recover_device_dispatch_locked(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     redis: &RedisService,
     member: &str,
 ) -> anyhow::Result<()> {
@@ -265,7 +272,7 @@ async fn recover_device_dispatch_locked(
 
 #[cfg(test)]
 pub(super) async fn retry_device_dispatch(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     task_id: i64,
     subtask_id: i64,
 ) -> anyhow::Result<()> {
@@ -273,14 +280,19 @@ pub(super) async fn retry_device_dispatch(
 }
 
 async fn recover_locked(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     redis: &RedisService,
     task_id: i64,
     subtask_id: i64,
 ) -> anyhow::Result<()> {
-    let (task_table, subtask_table) =
-        completion::resolve_tables(Some(state), tables(state), task_id).await?;
+    let (task_table, subtask_table) = completion::resolve_tables(
+        Some(state.requests.task_store.as_ref()),
+        tables(&state.requests.task_store),
+        task_id,
+    )
+    .await?;
     let mysql = state
+        .requests
         .mysql
         .route(crate::task_routing::ByTaskId(task_id as u64));
     let task: Option<(Json<Value>,)> = mysql
@@ -293,6 +305,31 @@ async fn recover_locked(
         })
         .await?;
     let Some((Json(task),)) = task else {
+        let queue = state.recovery_mode.native_queue();
+        let member = format!("{task_id}:{subtask_id}");
+        if let Some(raw) = redis
+            .hget::<_, _, String>(queue.events, queue.encode(&member).as_ref())
+            .await?
+            && let Ok(saved) = serde_json::from_str::<Value>(&raw)
+            && (saved[EMBEDDED_CHAT].as_bool() == Some(true)
+                || saved[EMBEDDED_CHAT].as_str() == Some(CLOSE_ONLY))
+        {
+            let event = ExecutionEvent::from_value(&saved);
+            if (event.task_id, event.subtask_id) == (task_id, subtask_id)
+                && super::close_project_chat_stream(
+                    &state.requests.mysql,
+                    &state.requests.task_store,
+                    &state.recovery_mode,
+                    redis,
+                    &event,
+                )
+                .await
+                .map_err(|_| anyhow::anyhow!("stopped Chat delivery is still pending"))?
+                .is_some()
+            {
+                return Ok(());
+            }
+        }
         retire(state.recovery_mode, redis, task_id, subtask_id).await?;
         return Ok(());
     };
@@ -324,21 +361,28 @@ async fn recover_locked(
                 retire(state.recovery_mode, redis, task_id, subtask_id).await?;
                 return Ok(());
             };
-            if completion::read_terminal_result(&state.mysql, &subtask_table, task_id, subtask_id)
+            let saved: Value = serde_json::from_str(&raw)?;
+            if saved[EMBEDDED_CHAT].as_str() == Some(CLOSE_ONLY)
+                || completion::read_terminal_result(
+                    &state.requests.mysql,
+                    &subtask_table,
+                    task_id,
+                    subtask_id,
+                )
                 .await?
                 .is_some()
             {
                 retire(state.recovery_mode, redis, task_id, subtask_id).await?;
                 return Ok(());
             }
-            ExecutionEvent::from_value(&serde_json::from_str(&raw)?)
+            ExecutionEvent::from_value(&saved)
         }
     };
     replay_event(state, redis, event).await
 }
 
 async fn replay_event(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     redis: &RedisService,
     mut event: ExecutionEvent,
 ) -> anyhow::Result<()> {
@@ -347,9 +391,14 @@ async fn replay_event(
     let executor = (executor_name.as_deref(), executor_namespace.as_deref());
     let status = completion::terminal_status(&event.event_type)
         .ok_or_else(|| anyhow::anyhow!("invalid terminal recovery event"))?;
-    Box::pin(deliver_terminal_callback(
-        state, redis, &mut event, status, executor, false,
-    ))
+    deliver_terminal_callback(
+        state,
+        redis,
+        &mut event,
+        status,
+        executor,
+        super::CallbackMode::Immediate,
+    )
     .await
     .map(|_| ())
     .map_err(|_| anyhow::anyhow!("terminal work is still pending"))

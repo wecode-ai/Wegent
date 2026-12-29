@@ -75,7 +75,7 @@ flowchart LR
 
 既有 `workbench-control` E2E 另覆盖打开 AI 创建并续聊过的远端原会话，从桌面输入框再次发送，断言回复、设备、任务和工作区保持原绑定。该场景由既有 CI 动态分片执行。
 
-其他修改仍限定在拥有此 MCP 的设备。云 Issue 的权威 PR 绑定仍属于项目空间服务；界面分支推测和历史 PR URL 不会自动变成确认绑定。设置写入、插件安装管理、窗口导航、附件上传管理等第 1–9 节目标仍未纳入本次工具。GitHub CI 由现有 `gh` 能力查询，调用方须用 repo/PR/head SHA/run/attempt 构造稳定请求键。
+其他修改仍限定在拥有此 MCP 的设备。云 Issue 的权威 PR 绑定仍属于项目空间服务；界面分支推测和历史 PR URL 不会自动变成确认绑定。本人直接发起的任务可用 `get_workbench_settings` 查询当前设备的桌面偏好、任务并发、工作树策略、本地代码项目 AI 设置、智能应用和 DSH 插件配置，用 `update_workbench_settings` 提交同一范围的字段变更。可写字段以返回的 schema 为准。插件安装管理、窗口导航、附件上传管理等第 1–9 节目标仍未纳入本次工具。GitHub CI 由现有 `gh` 能力查询，调用方须用 repo/PR/head SHA/run/attempt 构造稳定请求键。
 
 统一查询使用`scope=all`（默认），也可指定 `current_device`。列表和搜索均支持 `after` 游标、`include_archived`、RFC3339 `updated_after/updated_before`；各来源按更新时间和稳定会话 ID 合并去重，先过滤再分页。云端历史支持双向消息游标，不使用任务详情接口的最近 100 条截断。离线、禁止远控、缺少登录、设备故障和单会话读取失败都进入 `coverage`；未覆盖来源不能被解释成没有会话。离线设备未同步的原生历史需要设备重新在线后读取。
 

@@ -4,22 +4,14 @@ import {
   statusColor,
   statusSurfaceClasses,
 } from './scheduleStatusAppearance'
-import {
-  SelectContent,
-  SelectItem,
-  SelectRoot,
-  SelectTrigger,
-} from '../controls/SelectParts'
+import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../controls/SelectParts'
 import { normalizeSelectValue } from '../controls/selectValue'
 import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import {
-  SchedulePointerContext,
-  useSchedulePointerDrag,
-} from './schedulePointerDrag'
+import { SchedulePointerContext, useSchedulePointerDrag } from './schedulePointerDrag'
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react'
 import {
   createContext,
@@ -60,10 +52,7 @@ export interface ProjectScheduleViewProps {
   locale: 'zh-CN' | 'en'
   statuses: CollaborationStatus[]
   onOpen(issue: CollaborationIssue): void
-  onSchedule?(
-    issue: CollaborationIssue,
-    range: ScheduleRangeUpdate,
-  ): Promise<void> | void
+  onSchedule?(issue: CollaborationIssue, range: ScheduleRangeUpdate): Promise<void> | void
   viewOptions: ScheduleViewOptions
   hasPersonalViewOptions?: boolean
   savingProjectViewOptions?: boolean
@@ -92,10 +81,7 @@ const ScheduleDragPreviewContext = createContext<ScheduleDragPreview>({
   previewDates: new Set(),
 })
 
-function issueDueTime(
-  issue: CollaborationIssue,
-  locale: 'zh-CN' | 'en',
-): string | null {
+function issueDueTime(issue: CollaborationIssue, locale: 'zh-CN' | 'en'): string | null {
   if (!issue.due_at?.includes('T')) return null
   const dueDate = parseScheduleDate(issue.due_at)
   if (!dueDate) return null
@@ -106,10 +92,7 @@ function issueDueTime(
   }).format(dueDate)
 }
 
-function scheduleDateLabel(
-  value: string,
-  locale: ProjectScheduleViewProps['locale'],
-): string {
+function scheduleDateLabel(value: string, locale: ProjectScheduleViewProps['locale']): string {
   const date = parseScheduleDate(value)
   if (!date) return value
   return new Intl.DateTimeFormat(locale === 'zh-CN' ? 'zh-CN' : 'en-US', {
@@ -145,9 +128,7 @@ export function ScheduleDateDropZone({
       className={`${className} ${isOver ? 'ring-2 ring-inset ring-text-muted' : ''}`}
       style={{
         ...style,
-        ...(previewsOccupiedDate
-          ? { backgroundColor: 'rgb(var(--color-muted) / 0.82)' }
-          : {}),
+        ...(previewsOccupiedDate ? { backgroundColor: 'rgb(var(--color-muted) / 0.82)' } : {}),
       }}
     >
       {children}
@@ -164,9 +145,7 @@ function UndatedIssueLabel({
 }) {
   return (
     <>
-      <span
-        className={`h-2 w-2 shrink-0 rounded-full ${statusClass(statuses, issue)}`}
-      />
+      <span className={`h-2 w-2 shrink-0 rounded-full ${statusClass(statuses, issue)}`} />
       <span className="sr-only">{statusLabel(statuses, issue)}</span>
       <span className="truncate">{issue.title}</span>
     </>
@@ -201,7 +180,7 @@ function DraggableUndatedIssue({
       className={`${undatedIssueClassName} hover:bg-muted hover:text-text-primary ${
         enabled ? 'cursor-grab touch-none active:cursor-grabbing' : ''
       } ${isDragging ? 'opacity-50' : ''}`}
-      title={
+      tooltip={
         enabled
           ? locale === 'zh-CN'
             ? `${issue.title}\n拖到上方日期设置开始和结束时间`
@@ -287,13 +266,9 @@ export function DraggableScheduleBar({
   const baseWidth = typeof style?.width === 'number' ? style.width : null
   const minimumWidth = 24
   const startDelta =
-    resizingStart && baseWidth !== null
-      ? Math.min(resizingStart.x, baseWidth - minimumWidth)
-      : 0
+    resizingStart && baseWidth !== null ? Math.min(resizingStart.x, baseWidth - minimumWidth) : 0
   const endDelta =
-    resizingEnd && baseWidth !== null
-      ? Math.max(resizingEnd.x, minimumWidth - baseWidth)
-      : 0
+    resizingEnd && baseWidth !== null ? Math.max(resizingEnd.x, minimumWidth - baseWidth) : 0
   const resizedStyle =
     baseLeft !== null && baseWidth !== null
       ? {
@@ -335,7 +310,6 @@ export function DraggableScheduleBar({
           ? `translate3d(${moveTransform.x}px, ${moveTransform.y}px, 0)`
           : undefined,
       }}
-      title={title}
     >
       {dragRange ? (
         <>
@@ -365,6 +339,7 @@ export function DraggableScheduleBar({
         ref={setMoveElement}
         type="button"
         onClick={onOpen}
+        tooltip={title}
         className={`${bodyClassName ?? ''} h-full min-w-0 flex-1 touch-none text-inherit ${
           enabled ? (bodyCursorClassName ?? 'cursor-pointer') : 'cursor-pointer'
         }`}
@@ -517,9 +492,7 @@ export function ScheduleToolbar({
       <span className="text-text-secondary" aria-hidden="true">
         {icon}
       </span>
-      <h1 className="min-w-0 flex-1 truncate text-heading-sm font-semibold">
-        {title}
-      </h1>
+      <h1 className="min-w-0 flex-1 truncate text-heading-sm font-semibold">{title}</h1>
       {extraActions}
       <div className="flex items-center gap-1">
         <ControlButton
@@ -565,8 +538,7 @@ export function UndatedIssues({
   onSchedule,
 }: ProjectScheduleViewProps) {
   const undated = issues.filter(
-    (issue) =>
-      !parseScheduleDate(issue.start_at) && !parseScheduleDate(issue.due_at),
+    issue => !parseScheduleDate(issue.start_at) && !parseScheduleDate(issue.due_at)
   )
   if (undated.length === 0) return null
   return (
@@ -574,9 +546,7 @@ export function UndatedIssues({
       <section className="max-h-40 overflow-auto border-t border-border px-6 py-4">
         <h2 className="mb-2 text-sm font-medium text-text-primary">
           {locale === 'zh-CN' ? '未安排时间' : 'Unscheduled'}
-          <span className="ml-2 text-xs font-normal text-text-muted">
-            {undated.length}
-          </span>
+          <span className="ml-2 text-xs font-normal text-text-muted">{undated.length}</span>
         </h2>
         {onSchedule ? (
           <p className="mb-3 text-xs text-text-muted">
@@ -586,7 +556,7 @@ export function UndatedIssues({
           </p>
         ) : null}
         <div className="flex flex-wrap gap-2">
-          {undated.map((issue) => (
+          {undated.map(issue => (
             <DraggableUndatedIssue
               key={issue.id}
               issue={issue}
@@ -607,9 +577,7 @@ type CalendarScale = 'month' | 'week' | 'day'
 export function ProjectCalendarView(props: ProjectScheduleViewProps) {
   const { issues, locale, statuses, onOpen } = props
   const [scale, setScale] = useState<CalendarScale>('month')
-  const [visibleDate, setVisibleDate] = useState(() =>
-    startOfLocalDay(new Date()),
-  )
+  const [visibleDate, setVisibleDate] = useState(() => startOfLocalDay(new Date()))
   const weekStartsOnMonday = locale === 'zh-CN'
   const days = useMemo(() => {
     if (scale === 'month') {
@@ -617,9 +585,7 @@ export function ProjectCalendarView(props: ProjectScheduleViewProps) {
     }
     if (scale === 'week') {
       const weekStart = startOfScheduleWeek(visibleDate, weekStartsOnMonday)
-      return Array.from({ length: 7 }, (_, index) =>
-        addLocalDays(weekStart, index),
-      )
+      return Array.from({ length: 7 }, (_, index) => addLocalDays(weekStart, index))
     }
     return [visibleDate]
   }, [scale, visibleDate, weekStartsOnMonday])
@@ -638,7 +604,7 @@ export function ProjectCalendarView(props: ProjectScheduleViewProps) {
       ? { month: '月', week: '周', day: '日' }
       : { month: 'Month', week: 'Week', day: 'Day' }
   const shiftVisibleDate = (direction: -1 | 1) => {
-    setVisibleDate((current) => {
+    setVisibleDate(current => {
       if (scale === 'month') return addLocalMonths(current, direction)
       return addLocalDays(current, direction * (scale === 'week' ? 7 : 1))
     })
@@ -648,41 +614,27 @@ export function ProjectCalendarView(props: ProjectScheduleViewProps) {
       ? `上一个${scaleLabels[scale]}`
       : `Previous ${scaleLabels[scale].toLowerCase()}`
   const nextLabel =
-    locale === 'zh-CN'
-      ? `下一个${scaleLabels[scale]}`
-      : `Next ${scaleLabels[scale].toLowerCase()}`
+    locale === 'zh-CN' ? `下一个${scaleLabels[scale]}` : `Next ${scaleLabels[scale].toLowerCase()}`
   const columnCount = scale === 'day' ? 1 : 7
-  const headerDays =
-    scale === 'month'
-      ? days.slice(0, 7)
-      : scale === 'week'
-        ? days
-        : [visibleDate]
+  const headerDays = scale === 'month' ? days.slice(0, 7) : scale === 'week' ? days : [visibleDate]
   const calendarRows = useMemo(
     () =>
       Array.from({ length: Math.ceil(days.length / columnCount) }, (_, index) =>
-        days.slice(index * columnCount, (index + 1) * columnCount),
+        days.slice(index * columnCount, (index + 1) * columnCount)
       ),
-    [columnCount, days],
+    [columnCount, days]
   )
   const displayedIssues = useMemo(
     () => filterAndSortScheduleIssues(issues, props.viewOptions),
-    [issues, props.viewOptions],
+    [issues, props.viewOptions]
   )
   const issueOrder = useMemo(
-    () =>
-      new Map(
-        displayedIssues.map((issue, index) => [issue.id, index] as const),
-      ),
-    [displayedIssues],
+    () => new Map(displayedIssues.map((issue, index) => [issue.id, index] as const)),
+    [displayedIssues]
   )
 
   return (
-    <ScheduleDndArea
-      issues={displayedIssues}
-      onSchedule={props.onSchedule}
-      previewOccupiedRange
-    >
+    <ScheduleDndArea issues={displayedIssues} onSchedule={props.onSchedule} previewOccupiedRange>
       <div
         data-testid={collaborationTestIds.calendar}
         className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"
@@ -698,11 +650,9 @@ export function ProjectCalendarView(props: ProjectScheduleViewProps) {
               <div
                 className="hidden items-center rounded-lg bg-muted p-0.5 md:flex"
                 role="group"
-                aria-label={
-                  locale === 'zh-CN' ? '日历时间范围' : 'Calendar time range'
-                }
+                aria-label={locale === 'zh-CN' ? '日历时间范围' : 'Calendar time range'}
               >
-                {(['month', 'week', 'day'] as CalendarScale[]).map((option) => (
+                {(['month', 'week', 'day'] as CalendarScale[]).map(option => (
                   <ControlButton
                     variant="unstyled"
                     key={option}
@@ -722,26 +672,21 @@ export function ProjectCalendarView(props: ProjectScheduleViewProps) {
               </div>
               <SelectRoot
                 value={normalizeSelectValue(scale)}
-                onValueChange={(selectedValue) => {
-                  if (selectedValue !== null)
-                    return setScale(selectedValue as CalendarScale)
+                onValueChange={selectedValue => {
+                  if (selectedValue !== null) return setScale(selectedValue as CalendarScale)
                 }}
               >
                 <SelectTrigger
                   data-testid="collaboration-calendar-scale-mobile"
-                  aria-label={
-                    locale === 'zh-CN' ? '日历时间范围' : 'Calendar time range'
-                  }
+                  aria-label={locale === 'zh-CN' ? '日历时间范围' : 'Calendar time range'}
                   className="h-11 text-xs md:hidden"
                 />
                 <SelectContent>
-                  {(['month', 'week', 'day'] as CalendarScale[]).map(
-                    (option) => (
-                      <SelectItem key={option} value={String(option)}>
-                        {scaleLabels[option]}
-                      </SelectItem>
-                    ),
-                  )}
+                  {(['month', 'week', 'day'] as CalendarScale[]).map(option => (
+                    <SelectItem key={option} value={String(option)}>
+                      {scaleLabels[option]}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </SelectRoot>
             </>
@@ -761,7 +706,7 @@ export function ProjectCalendarView(props: ProjectScheduleViewProps) {
                 gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))`,
               }}
             >
-              {headerDays.map((day) => (
+              {headerDays.map(day => (
                 <div
                   key={`weekday-${localDateKey(day)}`}
                   className="px-3 py-3 text-center text-sm font-semibold text-text-primary"
@@ -771,18 +716,11 @@ export function ProjectCalendarView(props: ProjectScheduleViewProps) {
               ))}
             </div>
             <div className="flex flex-1 flex-col border-l border-border">
-              {calendarRows.map((rowDays) => {
+              {calendarRows.map(rowDays => {
                 const rowKey = localDateKey(rowDays[0])
-                const segments = calendarIssueSegments(
-                  displayedIssues,
-                  rowDays,
-                  issueOrder,
-                )
+                const segments = calendarIssueSegments(displayedIssues, rowDays, issueOrder)
                 const laneCount =
-                  segments.reduce(
-                    (count, segment) => Math.max(count, segment.lane + 1),
-                    0,
-                  ) || 1
+                  segments.reduce((count, segment) => Math.max(count, segment.lane + 1), 0) || 1
                 return (
                   <div
                     key={rowKey}
@@ -795,11 +733,9 @@ export function ProjectCalendarView(props: ProjectScheduleViewProps) {
                           : Math.max(480, 46 + laneCount * 30),
                     }}
                   >
-                    {rowDays.map((day) => {
+                    {rowDays.map(day => {
                       const key = localDateKey(day)
-                      const inMonth =
-                        scale !== 'month' ||
-                        day.getMonth() === visibleDate.getMonth()
+                      const inMonth = scale !== 'month' || day.getMonth() === visibleDate.getMonth()
                       const isToday = key === todayKey
                       const isWeekend = day.getDay() === 0 || day.getDay() === 6
                       return (
@@ -807,11 +743,7 @@ export function ProjectCalendarView(props: ProjectScheduleViewProps) {
                           key={key}
                           date={key}
                           className={`border-b border-r border-border p-2 ${
-                            isToday
-                              ? 'bg-blue-500/5'
-                              : isWeekend
-                                ? 'bg-muted/20'
-                                : 'bg-background'
+                            isToday ? 'bg-blue-500/5' : isWeekend ? 'bg-muted/20' : 'bg-background'
                           }`}
                         >
                           <section
@@ -841,32 +773,27 @@ export function ProjectCalendarView(props: ProjectScheduleViewProps) {
                         gridTemplateRows: `repeat(${laneCount}, 26px)`,
                       }}
                     >
-                      {segments.map((segment) => {
+                      {segments.map(segment => {
                         const range = ganttIssueRange(segment.issue)
                         const singleDay =
                           segment.startColumn === segment.endColumn &&
                           !segment.continuesBefore &&
                           !segment.continuesAfter
-                        const dueTime = singleDay
-                          ? issueDueTime(segment.issue, locale)
-                          : null
+                        const dueTime = singleDay ? issueDueTime(segment.issue, locale) : null
                         return (
                           <DraggableScheduleBar
                             key={`${segment.issue.id}-${rowKey}`}
                             issue={segment.issue}
                             dragInstance={rowKey}
                             enabled={
-                              Boolean(props.onSchedule) &&
-                              canEditCollaborationIssue(segment.issue)
+                              Boolean(props.onSchedule) && canEditCollaborationIssue(segment.issue)
                             }
                             showStartHandle={false}
                             showEndHandle={false}
                             testId={`collaboration-calendar-issue-${segment.issue.id}`}
                             onOpen={() => onOpen(segment.issue)}
                             className={`pointer-events-auto mx-1 flex min-w-0 items-stretch text-left text-xs text-text-primary shadow-sm hover:brightness-95 ${statusSurfaceClasses[statusColor(statuses, segment.issue)]} ${
-                              segment.continuesBefore
-                                ? 'rounded-l-none'
-                                : 'rounded-l-md'
+                              segment.continuesBefore ? 'rounded-l-none' : 'rounded-l-md'
                             } ${segment.continuesAfter ? 'rounded-r-none' : 'rounded-r-md'}`}
                             bodyClassName="flex items-center gap-1.5 px-2 text-left"
                             bodyCursorClassName="cursor-pointer"
@@ -877,17 +804,11 @@ export function ProjectCalendarView(props: ProjectScheduleViewProps) {
                             }}
                             title={`${segment.issue.title} · ${localDateKey(range?.start ?? rowDays[0])} → ${localDateKey(range?.end ?? rowDays.at(-1)!)}`}
                           >
-                            <span className="sr-only">
-                              {statusLabel(statuses, segment.issue)}
-                            </span>
+                            <span className="sr-only">{statusLabel(statuses, segment.issue)}</span>
                             {dueTime ? (
-                              <time className="shrink-0 text-text-muted">
-                                {dueTime}
-                              </time>
+                              <time className="shrink-0 text-text-muted">{dueTime}</time>
                             ) : null}
-                            <span className="truncate font-medium">
-                              {segment.issue.title}
-                            </span>
+                            <span className="truncate font-medium">{segment.issue.title}</span>
                           </DraggableScheduleBar>
                         )
                       })}

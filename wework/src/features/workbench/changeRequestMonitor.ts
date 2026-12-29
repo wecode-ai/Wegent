@@ -34,8 +34,8 @@ import {
   type ConnectionEventSubscription,
 } from '@/lib/runtime-connection-events'
 import { changeRequestObserverKey, ChangeRequestUiObserver } from './changeRequestUiObserver'
+import { getLocalRuntimeSourceIdentity } from '@/lib/local-runtime-sidebar-identity'
 import {
-  findNativeLocalWorkbenchDevice,
   getUnambiguousWorkbenchDeviceAliases,
   LOCAL_WORKBENCH_DEVICE_ALIAS,
 } from '@/lib/workbench-device'
@@ -106,29 +106,57 @@ export function runtimeTaskChangeRequestTarget(
   }
 }
 
-function matchesObservedBranch(
-  target: TaskChangeRequestTarget,
-  watch: ChangeRequestObservation
-): boolean {
-  const remote = parseGitRemote(target.remoteUrl)
-  const linked = linkedChangeRequestTarget(watch.deviceId, watch.url)
-  const observedRemote = linked && parseGitRemote(linked.remoteUrl)
-  return Boolean(
-    remote &&
-    observedRemote &&
-    remote.host === observedRemote.host &&
-    watch.subscription.resource_states?.some(state => {
-      const head = outputAsRecord(outputAsRecord(state.data)?.headRepository)
-      return (
-        state.kind === 'change_request' &&
-        state.topicId === watch.url &&
-        state.provider === 'github' &&
-        typeof head?.nameWithOwner === 'string' &&
-        head.nameWithOwner.toLowerCase() === remote.repoPath.toLowerCase() &&
-        observedChangeRequest(state.provider, state.data, watch.url)?.headBranch === target.branch
+const ACTIVE_OBSERVATION_STATUSES = new Set(['preparing', 'armed', 'pending'])
+
+interface ObservationIndex {
+  byUrl: Map<string, ChangeRequestObservation[]>
+  byGithubBranch: Map<string, ChangeRequestObservation[]>
+}
+
+const EMPTY_OBSERVATION_INDEX: ObservationIndex = {
+  byUrl: new Map(),
+  byGithubBranch: new Map(),
+}
+
+function buildObservationIndex(
+  observations: readonly ChangeRequestObservation[],
+  resolveDeviceId: (deviceId: string) => string
+): ObservationIndex {
+  if (!observations.length) return EMPTY_OBSERVATION_INDEX
+  const byUrl = new Map<string, ChangeRequestObservation[]>()
+  const byGithubBranch = new Map<string, ChangeRequestObservation[]>()
+  for (const watch of observations) {
+    if (!ACTIVE_OBSERVATION_STATUSES.has(watch.subscription.status)) continue
+    const deviceId = resolveDeviceId(watch.deviceId)
+    const urlKey = `${deviceId}\0${watch.url}`
+    const urlBucket = byUrl.get(urlKey)
+    if (urlBucket) urlBucket.push(watch)
+    else byUrl.set(urlKey, [watch])
+
+    const linked = linkedChangeRequestTarget(watch.deviceId, watch.url)
+    const observedRemote = linked && parseGitRemote(linked.remoteUrl)
+    if (!observedRemote || !Array.isArray(watch.subscription.resource_states)) continue
+    const seenBranches = new Set<string>()
+    for (const state of watch.subscription.resource_states) {
+      if (
+        state.kind !== 'change_request' ||
+        state.topicId !== watch.url ||
+        state.provider !== 'github'
       )
-    })
-  )
+        continue
+      const head = outputAsRecord(outputAsRecord(state.data)?.headRepository)
+      if (typeof head?.nameWithOwner !== 'string') continue
+      const headBranch = observedChangeRequest(state.provider, state.data, watch.url)?.headBranch
+      if (!headBranch) continue
+      const branchKey = `${deviceId}\0${observedRemote.host}\0${head.nameWithOwner.toLowerCase()}\0${headBranch}`
+      if (seenBranches.has(branchKey)) continue
+      seenBranches.add(branchKey)
+      const branchBucket = byGithubBranch.get(branchKey)
+      if (branchBucket) branchBucket.push(watch)
+      else byGithubBranch.set(branchKey, [watch])
+    }
+  }
+  return { byUrl, byGithubBranch }
 }
 
 function readCache(): Map<string, TaskChangeRequestSnapshot> {
@@ -176,6 +204,7 @@ export class ChangeRequestMonitor {
   private readonly listeners = new Set<() => void>()
   private readonly targetListeners = new Map<string, Set<() => void>>()
   private changedSnapshots = new Set<string>()
+  private publishRevision = 0
   private cacheDirty = false
   private readonly refreshes = new Map<
     boolean,
@@ -188,6 +217,7 @@ export class ChangeRequestMonitor {
   private targetRevision = 0
   private visibilityListener: (() => void) | null = null
   private connectionObservations: ChangeRequestObservation[] = []
+  private observationIndex: ObservationIndex = EMPTY_OBSERVATION_INDEX
   private deviceAliases = new Map<string, string>()
   private eventProtocols = new Map<string, boolean>()
   private readonly uiObservers: ChangeRequestUiObserver
@@ -246,17 +276,22 @@ export class ChangeRequestMonitor {
   private setSnapshot(key: string, snapshot: TaskChangeRequestSnapshot): void {
     if (dequal(this.snapshots.get(key), snapshot)) return
     this.snapshots.set(key, snapshot)
+    this.cacheDirty = true
     this.changedSnapshots.add(key)
   }
 
   private deleteSnapshot(key: string): void {
-    if (this.snapshots.delete(key)) this.changedSnapshots.add(key)
+    if (this.snapshots.delete(key)) {
+      this.cacheDirty = true
+      this.changedSnapshots.add(key)
+    }
   }
 
   private publishSnapshots(): void {
     const changed = this.changedSnapshots
+    if (!changed.size) return
     this.changedSnapshots = new Set()
-    this.cacheDirty ||= changed.size > 0
+    this.publishRevision++
     for (const key of changed) this.targetListeners.get(key)?.forEach(listener => listener())
     this.listeners.forEach(listener => listener())
   }
@@ -271,25 +306,48 @@ export class ChangeRequestMonitor {
     const key = targetKey(target)
     const snapshot = this.snapshots.get(key)
     if (!snapshot) return null
-    if (target.changeRequestUrl) {
-      return snapshot.sourceDeviceId === this.resolvedDeviceId(target.deviceId) ? snapshot : null
-    }
+    const resolvedDeviceId = this.resolvedDeviceId(target.deviceId)
+    if (snapshot.sourceDeviceId !== resolvedDeviceId) return null
+    if (target.changeRequestUrl) return snapshot
     const remote = this.branchRemotes.get(key)
-    return remote?.deviceId === this.resolvedDeviceId(target.deviceId) &&
-      snapshot.sourceDeviceId === remote.deviceId &&
+    if (!remote) return snapshot.sourceRemoteUrl ? snapshot : null
+    return remote.deviceId === resolvedDeviceId &&
       snapshot.sourceRemoteUrl === (remote.remoteUrl ?? undefined)
       ? snapshot
       : null
   }
 
+  hasConfirmedTargetSnapshot(target: TaskChangeRequestTarget): boolean {
+    const key = targetKey(target)
+    const snapshot = this.snapshots.get(key)
+    if (!snapshot) return false
+    const resolvedDeviceId = this.resolvedDeviceId(target.deviceId)
+    if (snapshot.sourceDeviceId !== resolvedDeviceId) return false
+    if (target.changeRequestUrl) return true
+    const remote = this.branchRemotes.get(key)
+    return Boolean(
+      remote?.available &&
+      remote.deviceId === resolvedDeviceId &&
+      snapshot.sourceRemoteUrl === (remote.remoteUrl ?? undefined)
+    )
+  }
+
   syncConnectionObservations(
     work: RuntimeWorkListResponse | null | undefined,
-    devices: DeviceInfo[] = []
+    devices: DeviceInfo[] = [],
+    options: { preserveObservations?: boolean } = {}
   ): void {
     const aliases = getUnambiguousWorkbenchDeviceAliases(devices)
-    const nativeDevices = devices.filter(device =>
-      findNativeLocalWorkbenchDevice(devices, device.device_id)
-    )
+    const nativeDevices = devices.filter(device => {
+      const identity = getLocalRuntimeSourceIdentity(device)
+      return (
+        device.device_type === 'local' &&
+        identity?.provenance === 'local-ipc' &&
+        Boolean(identity.runtimeInstanceId) &&
+        device.device_id === identity.deviceId &&
+        device.runtime_instance_id === identity.runtimeInstanceId
+      )
+    })
     if (nativeDevices.length === 1)
       aliases.set(LOCAL_WORKBENCH_DEVICE_ALIAS, nativeDevices[0].device_id)
     const protocols = new Map(
@@ -297,43 +355,56 @@ export class ChangeRequestMonitor {
     )
     const protocolChanged = !dequal(protocols, this.eventProtocols)
     const aliasesChanged = !dequal(aliases, this.deviceAliases)
-    const next = changeRequestObservations(work)
     const previous = this.connectionObservations
-    if (!protocolChanged && !aliasesChanged && dequal(next, previous)) return
+    const observationsChanged = !options.preserveObservations
+    const next = observationsChanged ? changeRequestObservations(work) : previous
+    if (!protocolChanged && !aliasesChanged && (!observationsChanged || dequal(next, previous)))
+      return
     if (aliasesChanged) {
       for (const key of this.targetListeners.keys()) {
         const deviceId = key.slice(0, key.indexOf('\0'))
-        if (aliases.get(deviceId) !== this.deviceAliases.get(deviceId))
+        if ((aliases.get(deviceId) ?? deviceId) !== this.resolvedDeviceId(deviceId))
           this.changedSnapshots.add(key)
       }
     }
     const changed = new Set<string>()
     for (const [key, { target }] of this.targets) {
-      if (
-        this.resolvedDeviceId(target.deviceId) !== (aliases.get(target.deviceId) ?? target.deviceId)
-      ) {
+      const nextDeviceId = aliases.get(target.deviceId) ?? target.deviceId
+      if (this.resolvedDeviceId(target.deviceId) !== nextDeviceId) {
         this.branchRemotes.delete(key)
-        this.deleteSnapshot(key)
+        if (
+          nextDeviceId !== LOCAL_WORKBENCH_DEVICE_ALIAS &&
+          this.snapshots.get(key)?.sourceDeviceId !== nextDeviceId
+        ) {
+          this.deleteSnapshot(key)
+        }
         changed.add(key)
         this.targetRevision++
       }
     }
-    this.connectionObservations = structuredClone(next)
+    const previousIndex = this.observationIndex
+    if (observationsChanged) this.connectionObservations = structuredClone(next)
     this.deviceAliases = aliases
     this.eventProtocols = protocols
+    this.observationIndex = buildObservationIndex(this.connectionObservations, deviceId =>
+      this.resolvedDeviceId(deviceId)
+    )
+    const priorIndex = aliasesChanged
+      ? buildObservationIndex(previous, deviceId => this.resolvedDeviceId(deviceId))
+      : previousIndex
     this.synchronizeUiObservers()
     for (const { target } of this.targets.values()) {
       const watch = this.observationFor(target)
-      const prior = this.observationFor(target, previous)
+      const prior = this.observationFor(target, priorIndex)
       const snapshot = this.getSnapshot(target)
-      const shared = this.sharedSnapshot(target)
+      const shared = this.sharedSnapshot(target, watch)
       if (shared) {
         this.setSnapshot(targetKey(target), shared)
       } else if (watch && snapshot) {
         this.setSnapshot(targetKey(target), {
           ...snapshot,
           observation: connectionObservationHealth(watch.subscription),
-          resourceEvents: this.resourceEventsFor(target, watch.url),
+          resourceEvents: this.resourceEventsFor(target, watch.url, watch),
           stale: Boolean(watch.subscription.error_code) || snapshot.stale,
         })
       }
@@ -354,26 +425,38 @@ export class ChangeRequestMonitor {
 
   private observationFor(
     target: TaskChangeRequestTarget,
-    observations = this.connectionObservations
+    index = this.observationIndex
   ): ChangeRequestObservation | undefined {
     if (!this.supportsEventProtocol(target.deviceId)) return undefined
     const resolved = this.observerTarget(target)
     if (!resolved) return undefined
-    const url = target.changeRequestUrl
-    const candidates = observations.filter(
-      watch =>
-        this.sameDevice(watch.deviceId, target.deviceId) &&
-        (url ? watch.url === url : matchesObservedBranch(resolved, watch)) &&
-        ['preparing', 'armed', 'pending'].includes(watch.subscription.status)
-    )
+    let candidates: ChangeRequestObservation[] | undefined
+    if (target.changeRequestUrl) {
+      candidates = index.byUrl.get(`${resolved.deviceId}\0${target.changeRequestUrl}`)
+    } else {
+      const remote = parseGitRemote(resolved.remoteUrl)
+      if (!remote) return undefined
+      candidates = index.byGithubBranch.get(
+        `${resolved.deviceId}\0${remote.host}\0${remote.repoPath.toLowerCase()}\0${resolved.branch}`
+      )
+    }
+    if (!candidates?.length) return undefined
     const own = candidates.filter(watch => watch.taskId === target.taskId)
     const selected = own.length ? own : candidates
-    if (new Set(selected.map(watch => watch.subscription.source.profile)).size !== 1)
-      return undefined
-    return selected.sort(
-      (left, right) =>
-        (right.subscription.last_collected_at ?? 0) - (left.subscription.last_collected_at ?? 0)
-    )[0]
+    const profile = selected[0].subscription.source.profile
+    for (let i = 1; i < selected.length; i++) {
+      if (selected[i].subscription.source.profile !== profile) return undefined
+    }
+    let latest = selected[0]
+    for (let i = 1; i < selected.length; i++) {
+      if (
+        (selected[i].subscription.last_collected_at ?? 0) >
+        (latest.subscription.last_collected_at ?? 0)
+      ) {
+        latest = selected[i]
+      }
+    }
+    return latest
   }
 
   private resolvedDeviceId(deviceId: string): string {
@@ -384,15 +467,20 @@ export class ChangeRequestMonitor {
     return this.resolvedDeviceId(left) === this.resolvedDeviceId(right)
   }
 
-  private resourceEventsFor(target: TaskChangeRequestTarget, url?: string) {
-    const watch = this.observationFor(target)
+  private resourceEventsFor(
+    target: TaskChangeRequestTarget,
+    url?: string,
+    watch = this.observationFor(target)
+  ) {
     return watch?.taskId === target.taskId
       ? watch.subscription.resource_events?.filter(event => event.topicId === url)
       : undefined
   }
 
-  private sharedSnapshot(target: TaskChangeRequestTarget): TaskChangeRequestSnapshot | null {
-    const watch = this.observationFor(target)
+  private sharedSnapshot(
+    target: TaskChangeRequestTarget,
+    watch = this.observationFor(target)
+  ): TaskChangeRequestSnapshot | null {
     const states = watch?.subscription.resource_states
     if (!watch || !Array.isArray(states)) return null
     const provider =
@@ -420,7 +508,7 @@ export class ChangeRequestMonitor {
       stale: Boolean(watch.subscription.error_code || state.errorCode),
       error: watch.subscription.error_code ?? state.errorCode,
       observation: connectionObservationHealth(watch.subscription, state.errorCode ?? null),
-      resourceEvents: this.resourceEventsFor(target, watch.url),
+      resourceEvents: this.resourceEventsFor(target, watch.url, watch),
     }
   }
 
@@ -485,6 +573,7 @@ export class ChangeRequestMonitor {
         if ('subscription' in result && !result.appliedToWatch) {
           result.appliedToWatch = true
           const subscription = result.subscription
+          let updatedWatch = false
           for (const entry of this.connectionObservations) {
             if (!this.sameObservation(entry, watch)) continue
             if (
@@ -498,13 +587,19 @@ export class ChangeRequestMonitor {
               error_code: subscription.error_code,
               refresh_pending: subscription.refresh_pending,
             }
+            updatedWatch = true
+          }
+          if (updatedWatch) {
+            this.observationIndex = buildObservationIndex(this.connectionObservations, id =>
+              this.resolvedDeviceId(id)
+            )
           }
         }
         for (const target of targets) {
           if (this.targets.get(targetKey(target))?.target !== target) continue
           const current = this.observationFor(target)
           if (!current || !this.sameObservation(current, watch)) continue
-          const snapshot = this.sharedSnapshot(target) ?? this.getSnapshot(target)
+          const snapshot = this.sharedSnapshot(target, current) ?? this.getSnapshot(target)
           if (!snapshot) continue
           const error =
             'error' in result &&
@@ -608,6 +703,7 @@ export class ChangeRequestMonitor {
       Array.from({ length: Math.min(4, groups.size) }, async () => {
         for (const group of remaining) {
           let changed = false
+          let remoteConfirmed = false
           const first = group[0]
           const deviceId = this.deviceAliases.get(first.deviceId) ?? first.deviceId
           let remoteUrl: string | null = null
@@ -643,11 +739,12 @@ export class ChangeRequestMonitor {
               previous.available === resolved.available
             )
               continue
+            const previousSnapshot = this.getSnapshot(target)
             this.branchRemotes.set(key, resolved)
-            this.changedSnapshots.add(key)
             if (remoteUrl) {
               if (!sameDeviceSnapshot || sameDeviceSnapshot.sourceRemoteUrl !== remoteUrl)
                 this.deleteSnapshot(key)
+              else if (!previous?.available) remoteConfirmed = true
             } else {
               const host = parseGitRemote(lastRemote ?? target.remoteUrl)?.host ?? ''
               const provider = host.includes('github')
@@ -676,10 +773,17 @@ export class ChangeRequestMonitor {
                 },
               })
             }
-            changed = true
+            if (this.getSnapshot(target) !== previousSnapshot) {
+              this.changedSnapshots.add(key)
+              changed = true
+            }
           }
           if (changed) this.publishSnapshots()
+          const publishBeforeResolved = this.publishRevision
           await this.refreshResolved(group, options, refreshed, reads)
+          if (remoteConfirmed && this.publishRevision === publishBeforeResolved) {
+            this.listeners.forEach(listener => listener())
+          }
         }
       })
     )
@@ -853,13 +957,20 @@ export class ChangeRequestMonitor {
     )
     this.updateUiObserverDemand(currentTargets)
     let projected = false
+    const targets: TaskChangeRequestTarget[] = []
+    const watchedTargets: TaskChangeRequestTarget[] = []
     for (const target of currentTargets) {
-      const shared = this.sharedSnapshot(target)
+      const watch = this.observationFor(target)
+      if (watch) {
+        if (options.shareInflight === false) watchedTargets.push(target)
+      } else {
+        targets.push(target)
+      }
+      const shared = this.sharedSnapshot(target, watch)
       if (shared && !dequal(shared, this.getSnapshot(target))) {
         this.setSnapshot(targetKey(target), shared)
         projected = true
       }
-      const watch = this.observationFor(target)
       const knownResource =
         this.supportsEventProtocol(target.deviceId) && Boolean(target.changeRequestUrl)
       if ((watch || knownResource) && !this.getSnapshot(target)) {
@@ -895,11 +1006,6 @@ export class ChangeRequestMonitor {
       }
     }
     if (projected) this.publishSnapshots()
-    const targets = currentTargets.filter(target => !this.observationFor(target))
-    const watchedTargets =
-      options.shareInflight === false
-        ? currentTargets.filter(target => this.observationFor(target))
-        : []
     if (targets.length === 0 && watchedTargets.length === 0) return
     return Promise.all([
       this.refreshObservations(watchedTargets, refreshed),
@@ -916,8 +1022,9 @@ export class ChangeRequestMonitor {
           (!result.target.changeRequestUrl && resolved.remoteUrl !== result.sourceRemoteUrl)
         )
           continue
-        const shared = this.sharedSnapshot(result.target)
-        if (this.observationFor(result.target)) {
+        const watch = this.observationFor(result.target)
+        if (watch) {
+          const shared = this.sharedSnapshot(result.target, watch)
           if (shared) {
             this.setSnapshot(key, shared)
             changed = true
@@ -962,7 +1069,7 @@ export class ChangeRequestMonitor {
         }
         this.setSnapshot(key, {
           ...result,
-          resourceEvents: this.resourceEventsFor(result.target, result.changeRequest?.url),
+          resourceEvents: this.resourceEventsFor(result.target, result.changeRequest?.url, watch),
           observation: result.observation ?? {
             state: result.error ? observationFailureState(result.error) : 'observing',
             transport: 'connection',

@@ -1,5 +1,5 @@
 import { ArrowDownUp, Hash, MessageSquareText } from "lucide-react";
-import type { ReactNode, Ref } from "react";
+import { createContext, useContext, useState, type ReactNode, type Ref } from 'react'
 import type { CollaborationTranslate } from "../i18n";
 import { activityClassNames as cn } from "./activityClassNames";
 import { CompositedSpinner } from "./CompositedSpinner";
@@ -41,12 +41,32 @@ export function IssueCollapsedActivity({
   )
 }
 
+const NewestFirst = createContext(false)
+
+export function useNewestActivityFirst() {
+  return useContext(NewestFirst)
+}
+
+export function IssueActivityItems<T>({
+  items,
+  children,
+}: {
+  items: readonly T[]
+  children: (item: T) => ReactNode
+}) {
+  const newestFirst = useNewestActivityFirst()
+  return items.map((item, index) =>
+    children(newestFirst ? items[items.length - 1 - index] : item)
+  )
+}
+
 /** Desktop activity layout; hosts supply records, execution controls and composers. */
 export function IssueActivityFeed({
   mode = "linear",
   testId,
   listTestId,
   listRef,
+  onOrderChange,
   translate: t,
   count,
   loading,
@@ -54,6 +74,7 @@ export function IssueActivityFeed({
   error,
   tools,
   history,
+  executionDetails,
   discussion = false,
   discussionTotal = count,
   discussionUnread = 0,
@@ -68,6 +89,7 @@ export function IssueActivityFeed({
   testId: string;
   listTestId: string;
   listRef?: Ref<HTMLDivElement>;
+  onOrderChange?(): void
   translate: CollaborationTranslate;
   count: number;
   loading: boolean;
@@ -75,6 +97,7 @@ export function IssueActivityFeed({
   error?: string | null;
   tools?: ReactNode;
   history?(readRef?: Ref<HTMLDivElement>): ReactNode;
+  executionDetails?: ReactNode
   discussion?: boolean;
   discussionTotal?: number;
   discussionUnread?: number;
@@ -85,6 +108,7 @@ export function IssueActivityFeed({
   composer: ReactNode;
   children: ReactNode;
 }) {
+  const [newestFirst, setNewestFirst] = useState(true)
   const rail = mode === "rail";
   const linear = mode === "linear";
   const compact = rail || linear;
@@ -104,11 +128,10 @@ export function IssueActivityFeed({
       {composer}
     </footer>
   );
-  return (
-    <>
+  const feed = (
       <section
         hidden={hideDiscussion}
-        data-testid={testId}
+        data-testid={executionDetails ? undefined : testId}
         className={cn(
           rail && "flex h-full min-h-0 flex-col max-md:block",
           linear && "task-detail-comments",
@@ -165,17 +188,27 @@ export function IssueActivityFeed({
             </ControlButton>
           ) : null}
           <span className="flex-1" />
-          {compact && !discussion ? (
-            <span className="task-detail-activity-order flex items-center gap-1 rounded-md px-2 py-1 text-xs text-text-secondary">
-              <ArrowDownUp className="h-3.5 w-3.5" />
-              {t("activity.task_activity_chronological")}
-            </span>
+          {!discussion ? (
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              data-testid="issue-activity-sort"
+              onClick={() => {
+                setNewestFirst(current => !current)
+                onOrderChange?.()
+              }}
+              className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-text-secondary hover:bg-muted hover:text-text-primary max-md:min-h-11"
+            >
+              <ArrowDownUp aria-hidden="true" className="h-3.5 w-3.5" />
+              {t(newestFirst ? 'activity.task_activity_newest_first' : 'activity.task_activity_chronological')}
+            </ControlButton>
           ) : null}
           <div className="task-detail-activity-tools">{tools}</div>
         </header>
         <div
-          ref={hideDiscussion ? undefined : listRef}
-          data-testid={listTestId}
+          ref={hideDiscussion || executionDetails ? undefined : listRef}
+          data-testid={executionDetails ? undefined : listTestId}
+          data-newest-first={discussion ? undefined : newestFirst}
           className={cn(
             rail && "min-h-0 flex-1 overflow-y-auto px-[18px] pb-4 pt-0.5",
             linear && "task-detail-comments-list",
@@ -217,12 +250,28 @@ export function IssueActivityFeed({
               </p>
             </div>
           ) : (
-            children
+            <NewestFirst.Provider value={!discussion && newestFirst}>{children}</NewestFirst.Provider>
           )}
         </div>
         {!linear ? composerFooter : null}
       </section>
-      {history?.(hideDiscussion ? listRef : undefined)}
+  )
+  return (
+    <>
+      {executionDetails ? (
+        <div data-testid={testId} className="min-w-0">
+          <div data-testid={listTestId} ref={listRef}>
+            <section className="task-detail-comments" data-testid="issue-execution-details">
+              <h3 className="task-detail-comments-head text-base font-semibold">
+                {t('activity.task_activity_execution_details')}
+              </h3>
+              <div className="task-detail-comments-list">{executionDetails}</div>
+            </section>
+            {feed}
+          </div>
+        </div>
+      ) : feed}
+      {history?.(hideDiscussion && !executionDetails ? listRef : undefined)}
       {linear ? composerFooter : null}
     </>
   );

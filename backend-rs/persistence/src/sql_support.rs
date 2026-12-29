@@ -52,6 +52,10 @@ impl MysqlValue for StatementArg {
     }
 }
 
+/// Bind a unique collection of integer IDs with `brz_mysql::Json`. Drive the
+/// join from these keys so dense batches need no per-ID SQL or index names.
+pub const ID_BATCH: &str = "JSON_TABLE(?, '$[*]' COLUMNS(target_id BIGINT PATH '$')) targets";
+
 /// SQLAlchemy's `column IN (...)` rendering for an id list.
 ///
 /// A non-empty list binds one parameter per id; the empty list keeps the
@@ -125,6 +129,18 @@ pub fn quote_sql_literal(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     write_sql_literal(&mut out, value);
     out
+}
+
+/// MySQL right-hand side of SQLAlchemy contains(value, autoescape=True).
+pub fn contains_pattern(value: &str) -> String {
+    let escaped = value
+        .replace('/', "//")
+        .replace('%', "/%")
+        .replace('_', "/_");
+    format!(
+        "concat('%', {}, '%') ESCAPE '/'",
+        quote_sql_literal(&escaped)
+    )
 }
 
 fn write_sql_literal(out: &mut String, value: &str) {

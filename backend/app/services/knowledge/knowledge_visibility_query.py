@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
+from app.ipc.group_roles import match_bindings
 from app.models.kind import Kind
 from app.models.namespace import Namespace
 from app.models.resource_member import (
@@ -30,6 +31,7 @@ from app.services.group_permission import (
     get_effective_roles_in_groups,
     get_user_groups,
 )
+from app.services.knowledge.group_permissions import load_memberships
 
 if TYPE_CHECKING:
     from app.models.resource_member import ResourceMember as ResourceMemberModel
@@ -78,6 +80,7 @@ def build_direct_access_query_context(
         db,
         user_id,
         [name for name in groups if name not in organization_names],
+        memberships=load_memberships(db, user_id, list(groups)),
     )
     return DirectAccessPermissionContext(
         user=user,
@@ -111,6 +114,7 @@ def build_direct_access_permission_context(
         db,
         user_id,
         [name for name in groups if name not in organization_names],
+        memberships=load_memberships(db, user_id, list(groups)),
     )
     direct_member_query = db.query(ResourceMember).filter(
         ResourceMember.resource_type.in_(KNOWLEDGE_BASE_RESOURCE_TYPE_VALUES),
@@ -209,7 +213,7 @@ def collect_external_entity_member_roles(
             .all()
         )
         matched_ids = set(
-            resolver.match_entity_bindings(
+            match_bindings(
                 db,
                 user_id,
                 entity_type,
@@ -297,7 +301,7 @@ def collect_entity_authorized_kbs(
             .all()
         )
         matched_ids = set(
-            resolver.match_entity_bindings(
+            match_bindings(
                 db,
                 user_id,
                 entity_type,

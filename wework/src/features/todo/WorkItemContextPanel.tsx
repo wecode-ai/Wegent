@@ -136,7 +136,6 @@ export function WorkItemContextPanel({
           api={api}
           projectChatClient={detailServices?.projectChatClient}
           projectChatAgentApi={detailServices?.projectChatAgentApi}
-          teamApi={detailServices?.teamApi}
           selfManagedExecution={store === 'local'}
           currentUserId={
             store === 'local'

@@ -3,6 +3,7 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { AtSign, Bell, Bot, ClipboardCheck, type LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { formatNotificationTime } from './notificationTime'
+import { Tooltip } from '@/components/ui/tooltip'
 
 const KIND_ICONS: Record<string, LucideIcon> = {
   mention: AtSign,
@@ -24,6 +25,7 @@ export interface NotificationFeedRowProps {
   replyPreview?: string
   timestamp: number
   unread: boolean
+  badgeUnread?: boolean
   unreadLabel: string
   busy: boolean
   onClick: () => void
@@ -38,6 +40,7 @@ export function NotificationFeedRow({
   replyPreview,
   timestamp,
   unread,
+  badgeUnread,
   unreadLabel,
   busy,
   onClick,
@@ -79,7 +82,7 @@ export function NotificationFeedRow({
           variant="unstyled"
           type="button"
           data-testid={testId}
-          data-unread={unread ? 'true' : undefined}
+          data-unread={unread || badgeUnread ? 'true' : undefined}
           disabled={busy}
           className="block min-h-11 w-full text-left after:absolute after:inset-0 after:z-0 after:rounded-lg after:content-[''] focus-visible:outline-none keyboard:focus-visible:after:ring-2 keyboard:focus-visible:after:ring-inset keyboard:focus-visible:after:ring-focus disabled:opacity-50 md:min-h-6"
           onClick={onClick}
@@ -105,22 +108,24 @@ export function NotificationFeedRow({
             </span>
           )}
           {body && (
-            <span
-              data-testid={`${testId}-body`}
-              className="mt-2 block line-clamp-2 whitespace-pre-wrap text-sm text-text-primary"
-              title={body}
-            >
-              {body}
-            </span>
+            <Tooltip label={body ?? ''} onlyWhenTruncated="not-full">
+              <span
+                data-testid={`${testId}-body`}
+                className="mt-2 block line-clamp-2 whitespace-pre-wrap text-sm text-text-primary"
+              >
+                {body}
+              </span>
+            </Tooltip>
           )}
           {summary && (
-            <span
-              data-testid={`${testId}-summary`}
-              className="mt-1 block truncate text-xs text-text-secondary"
-              title={summary}
-            >
-              {summary}
-            </span>
+            <Tooltip label={summary ?? ''} onlyWhenTruncated="not-full">
+              <span
+                data-testid={`${testId}-summary`}
+                className="mt-1 block truncate text-xs text-text-secondary"
+              >
+                {summary}
+              </span>
+            </Tooltip>
           )}
           {replyPreview && (
             <span

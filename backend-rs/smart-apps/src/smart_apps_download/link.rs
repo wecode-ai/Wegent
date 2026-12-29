@@ -83,8 +83,8 @@ impl<'de> Deserialize<'de> for MaybeNull {
 
 /// The decode-only claim set. Every business claim is optional so a token
 /// carrying an unexpected shape fails the `type(...) is int` checks rather
-/// than the decoder; `exp`/`nbf` are consumed by `jsonwebtoken`'s
-/// validation, and `aud`/`sub`/`jti` by the jose-parity checks below.
+/// than the decoder. The shared jose validator checks time claims
+/// alongside `aud`/`sub`/`jti`.
 #[derive(Debug, Deserialize)]
 struct VerifiedClaims {
     #[serde(default)]
@@ -206,23 +206,31 @@ pub enum VerifiedDownloadToken {
 /// `jsonwebtoken`'s defaults otherwise differ (60-second leeway, skipped
 /// `nbf`), so the validation is pinned here.
 pub fn verify_smart_app_download_token(config: &AuthConfig, token: &str) -> VerifiedDownloadToken {
+    let now = Utc::now();
+    verify_at(config, token, now.timestamp())
+}
+
+fn verify_at(config: &AuthConfig, token: &str, now: i64) -> VerifiedDownloadToken {
     let mut validation = Validation::new(signing_algorithm_value(config));
-    validation.validate_aud = true;
-    validation.validate_exp = true;
-    validation.validate_nbf = true;
-    validation.leeway = 0;
+    // Verify the signature first. Apply python-jose time checks at the request
+    // instant below, without also testing against the decoder's wall clock.
+    validation.validate_exp = false;
+    validation.validate_nbf = false;
     validation.required_spec_claims.clear();
     let key = DecodingKey::from_secret(config.jwt_key.as_bytes());
-    let Some(claims) = decode::<VerifiedClaims>(token, &key, &validation)
-        .ok()
-        .map(|token| token.claims)
-    else {
+    let Ok(signed) = decode::<serde_json::Value>(token, &key, &validation) else {
+        return VerifiedDownloadToken::Invalid;
+    };
+    let Ok(claims) = VerifiedClaims::deserialize(&signed.claims) else {
         return VerifiedDownloadToken::Invalid;
     };
     match claims.iat_failure() {
         Some(IatFailure::TypeError) => return VerifiedDownloadToken::Unhandled,
         Some(IatFailure::ValueError) => return VerifiedDownloadToken::Invalid,
         None => {}
+    }
+    if !wegent_identity::jwt_compat::jose_claims_valid(&signed.claims, now) {
+        return VerifiedDownloadToken::Invalid;
     }
     if !claims.sub_is_string() || !claims.jti_is_string() {
         return VerifiedDownloadToken::Invalid;
@@ -450,6 +458,20 @@ mod tests {
             panic!("a token without exp verifies");
         };
         assert_eq!(claims.smart_app_id, 13);
+        let mut timed = base.clone();
+        timed["nbf"] = serde_json::json!(100);
+        timed["exp"] = serde_json::json!(200);
+        let signed = token(timed);
+        assert!(matches!(
+            super::verify_at(&config("HS256"), &signed, 150),
+            VerifiedDownloadToken::Claims(_)
+        ));
+        for time in [99, 201] {
+            assert!(matches!(
+                super::verify_at(&config("HS256"), &signed, time),
+                VerifiedDownloadToken::Invalid
+            ));
+        }
         // Expired `exp`: rejected with zero leeway.
         let expired = base.clone();
         let expired = {

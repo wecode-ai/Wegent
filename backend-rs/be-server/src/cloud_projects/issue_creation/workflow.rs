@@ -162,7 +162,7 @@ fn normalize_branch(node: &mut Value) -> Result<(), FastApiError> {
     Ok(())
 }
 
-pub(super) fn normalize_config(config: &mut Value) -> Result<(), FastApiError> {
+pub(crate) fn normalize_config(config: &mut Value) -> Result<(), FastApiError> {
     if config.is_null() {
         return Ok(());
     }
@@ -344,6 +344,10 @@ async fn automation_config(
         }
     };
     Ok(Some(profile_config(profile)))
+}
+
+pub(crate) fn validate_instance(value: &Value) -> Result<(), FastApiError> {
+    validation::validate(value)
 }
 
 #[cfg(test)]

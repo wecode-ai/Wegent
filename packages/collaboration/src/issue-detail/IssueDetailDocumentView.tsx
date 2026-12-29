@@ -1,4 +1,7 @@
+import { ChildIssueStatus } from './ChildIssueStatus'
 import { IssueWorkbenchPanel } from '../project-workbench/IssueWorkbenchPanel'
+import { WaitingForPersonIcon } from '../issue-card/CollaborationIssueCard'
+import { pendingIssueReplyRecipients } from '../issueParticipation'
 import { useContext } from 'react'
 import { IssueDescriptionLoadContext, IssueDescriptionLoadNotice } from './IssueDescriptionLoad'
 import { Button as ControlButton } from '../markdown/Button'
@@ -33,11 +36,11 @@ import { IssueCoordinationActions } from './IssueCoordinationActions'
 import { IssueDetailDescriptionSection } from './IssueDetailDescriptionSection'
 import { IssueTitleField, TodoAttachmentSection } from './IssueEditorControls'
 import type { IssueDetailViewModel } from './IssueDetailMainView'
+import { Tooltip } from '../controls/Tooltip'
 export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel }) {
   const descriptionLoad = useContext(IssueDescriptionLoadContext)
   const {
     props,
-    allItems,
     editorPort,
     extensions,
     t,
@@ -52,7 +55,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     item,
     isAITableEdit,
     project,
-    statusOptions,
     fieldSaves,
     editingContent,
     title,
@@ -135,6 +137,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
   const draftForm = props.mode === 'create' ? props.draftForm : undefined
   const showStandaloneTags = !twoColumn && (!draftForm || Boolean(project))
   const showInlineCreateTags = isCreate && showStandaloneTags && !draftForm?.propertiesDisclosure
+  const replyRecipients = item ? pendingIssueReplyRecipients(item) : []
   const coordinationPanel = editProps &&
     item?.coordination &&
     (item.coordination.canCoordinate || item.coordination.waitingForMembers) &&
@@ -191,13 +194,17 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     ) {
       return {
         at: item.updated_at,
-        label: t('todo.issue_updated_at', '更新于 {{time}}', { time: updatedFormatted }),
+        label: t('todo.issue_updated_at', '更新于 {{time}}', {
+          time: updatedFormatted,
+        }),
       }
     }
     if (createdFormatted !== '--') {
       return {
         at: item.created_at,
-        label: t('todo.issue_created_at_inline', '创建于 {{time}}', { time: createdFormatted }),
+        label: t('todo.issue_created_at_inline', '创建于 {{time}}', {
+          time: createdFormatted,
+        }),
       }
     }
     return null
@@ -310,7 +317,10 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                       scroller &&
                       card.getBoundingClientRect().top < scroller.getBoundingClientRect().top
                     ) {
-                      card.scrollIntoView({ block: 'start', behavior: 'instant' })
+                      card.scrollIntoView({
+                        block: 'start',
+                        behavior: 'instant',
+                      })
                     }
                   }}
                   className="task-detail-desc-toggle"
@@ -535,7 +545,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                     data-testid="cloud-todo-assignment-chain-trigger"
                     aria-label={t('todo.assignment_chain_trigger', '查看指派详情')}
                     aria-expanded={assignmentChainOpen}
-                    title={t('todo.assignment_chain_trigger', '查看指派详情')}
                     onClick={() => setAssignmentChainOpen(current => !current)}
                     className="relative z-10 flex h-4 w-4 shrink-0 items-center justify-center rounded text-text-secondary transition hover:bg-muted hover:text-text-primary"
                   >
@@ -555,6 +564,21 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
           </p>
         ) : null}
         {workspacePanel && saveErrorNotice}
+        {model.notice && (
+          <p role="status" className="truncate py-1 text-sm text-text-secondary">
+            {model.notice}
+          </p>
+        )}
+        {replyRecipients.length > 0 && (
+          <p role="status" className="flex items-center gap-1.5 py-1 text-sm text-text-secondary">
+            <WaitingForPersonIcon />
+            {t('todo.round_waiting_for_reply', undefined, {
+              name: replyRecipients
+                .map(person => person.name)
+                .join(t('todo.round_recipient_separator')),
+            })}
+          </p>
+        )}
         {workspacePanel ? (
           <IssueDetailWorkSummary model={model} coordination={coordinationPanel} />
         ) : null}
@@ -574,6 +598,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             onBeginEdit={() => beginContentEditing('description')}
             onAddAttachments={files => void addAttachments(files)}
             onAddChild={editProps?.onAddChild}
+            linkChild={model.linkChild}
           >
             {descriptionSectionBody}
           </IssueDetailDescriptionSection>
@@ -602,27 +627,31 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
         {draftForm?.afterDescription}
         {!workspacePanel && item && props.onOpenRelatedIssue ? (
           <IssueHierarchySummary
-            item={item}
-            allItems={[
-              ...allItems,
-              ...childItems.filter(child => !allItems.some(current => current.id === child.id)),
-            ]}
+            parentItem={parentItem}
+            project={project}
+            childItems={childItems}
+            childProgress={model.childProgress}
+            linkChild={model.linkChild}
+            unlinkChild={model.unlinkChild}
             onOpen={props.onOpenRelatedIssue}
             onAddChild={editable ? editProps?.onAddChild : undefined}
             translate={t}
           />
         ) : !workspacePanel && item && parentItem && props.onOpenChildTask ? (
           <IssueHierarchySummary
-            item={item}
-            allItems={[parentItem]}
+            parentItem={parentItem}
+            childItems={[]}
+            childProgress={model.childProgress}
             onOpen={props.onOpenChildTask}
             translate={t}
           />
         ) : null}
         {!workspacePanel && saveErrorNotice}
-        {workspacePanel && item &&
-          (visibleAttachments.length > 0 || attachmentError ||
-            (editingContent && editorPort.attachments.canUpload !== false)) ? (
+        {workspacePanel &&
+        item &&
+        (visibleAttachments.length > 0 ||
+          attachmentError ||
+          (editingContent && editorPort.attachments.canUpload !== false)) ? (
           <section
             className="task-detail-context-attachments"
             data-testid={
@@ -635,9 +664,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               attachments={visibleAttachments}
               busy={attachmentBusy}
               error={attachmentError}
-              editable={
-                editable && editingContent && editorPort.attachments.canUpload !== false
-              }
+              editable={editable && editingContent && editorPort.attachments.canUpload !== false}
               compactRail
               openTestId={
                 item.cloud_project_id ? undefined : id => `independent-issue-attachment-${id}`
@@ -728,7 +755,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
 
         {item && (
           <>
-            {!twoColumn && showChildren ? (
+            {!twoColumn && showChildren && !props.onOpenRelatedIssue ? (
               <section className="mt-7" data-testid="cloud-todo-children">
                 <div className="mb-3 flex items-center gap-2 text-sm font-medium text-text-secondary">
                   <h3 className="text-sm font-medium text-text-secondary">
@@ -783,7 +810,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                         </span>
                         <span className="min-w-0 flex-1 truncate">{child.title}</span>
                         <span className="shrink-0 text-xs text-text-secondary">
-                          {statusOptions.find(option => option.id === child.status)?.name}
+                          <ChildIssueStatus child={child} project={project} translate={t} />
                         </span>
                       </div>
                     ))}
@@ -884,12 +911,14 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                           className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs transition-colors hover:bg-muted/60"
                         >
                           <Link2 className="h-4 w-4 shrink-0 text-text-muted" />
-                          <span
-                            className="min-w-0 flex-1 truncate"
-                            title={task.task_title || task.task_id}
+                          <Tooltip
+                            label={(task.task_title || task.task_id) ?? ''}
+                            onlyWhenTruncated="not-full"
                           >
-                            {task.task_title || task.task_id}
-                          </span>
+                            <span className="min-w-0 flex-1 truncate">
+                              {task.task_title || task.task_id}
+                            </span>
+                          </Tooltip>
                           <span className="shrink-0 text-text-secondary">
                             {taskDeviceLabel(task, props.deviceNamesById)}
                           </span>

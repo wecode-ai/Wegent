@@ -249,6 +249,22 @@ async fn finite_retry_uses_source_schedule_and_resets_after_clean_close() {
     assert!(outcome.unwrap_err().to_string().contains("10 retries"));
 }
 
+#[tokio::test(start_paused = true)]
+async fn invalid_configuration_stops_without_reconnecting() {
+    let attempts = std::cell::Cell::new(0_u32);
+    let outcome = retry_sessions(2, || async {
+        attempts.set(attempts.get() + 1);
+        Err(invalid_stream_configuration(
+            "DingTalk Stream returned an invalid WebSocket endpoint",
+        ))
+    })
+    .await;
+    assert_eq!(attempts.get(), 1);
+    let error = outcome.unwrap_err();
+    assert!(is_invalid_stream_configuration(&error));
+    assert!(!error.to_string().contains("retries exhausted"));
+}
+
 fn chatbot() -> Message {
     Message::text(
         json!({

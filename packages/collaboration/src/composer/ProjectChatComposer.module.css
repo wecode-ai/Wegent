@@ -3,6 +3,36 @@
   overflow-y: auto;
 }
 
+.input :global(.composer-mention-link) {
+  max-width: min(18em, 30%);
+}
+
+.input :global(.composer-mention-label) {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Show only whole characters before the ellipsis, even at fractional widths. */
+.input :global(.composer-chip-title-start) {
+  max-height: 1lh;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.input :global(.composer-chip-title-middle) {
+  display: none;
+}
+
+/* Put the ellipsis at the inner edge while bdi preserves the title's direction. */
+.input :global(.composer-chip-title-end) {
+  direction: rtl;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
 .toolbar[data-action-hints] {
   container: composer-actions / inline-size;
 }

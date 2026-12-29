@@ -49,6 +49,7 @@ import { compareExecutionEnvironments } from '../execution-environment/compareEx
 import { ensureWorkspaceEnvironmentSharing } from '../execution-environment/ensureWorkspaceEnvironmentSharing'
 import { GitAccountConfigurationButton } from '../controls/GitAccountConfiguration'
 import { requestFailureMessage } from '../controls/requestFailure'
+import { Tooltip } from '../controls/Tooltip'
 
 type SetupStepDraft = CollaborationExecutionEnvironmentSetupStep & {
   id: string
@@ -857,18 +858,19 @@ function ExecutionEnvironmentEditor({
           />
           {environmentError ? (
             <div className="mt-3 space-y-2">
-              <p
-                className="break-words text-sm text-destructive"
-                data-testid={`${testIdPrefix}-environment-error`}
-                role="alert"
-                title={environmentError}
-              >
-                {executionEnvironmentErrorSummary(
-                  environmentError,
-                  configuredRepositories.length === 0,
-                  translate
-                )}
-              </p>
+              <Tooltip label={environmentError ?? ''} onlyWhenTruncated="not-full">
+                <p
+                  className="break-words text-sm text-destructive"
+                  data-testid={`${testIdPrefix}-environment-error`}
+                  role="alert"
+                >
+                  {executionEnvironmentErrorSummary(
+                    environmentError,
+                    configuredRepositories.length === 0,
+                    translate
+                  )}
+                </p>
+              </Tooltip>
               <div className="flex flex-wrap items-center gap-2">
                 <GitAccountConfigurationButton
                   failure={parseGitAccessFailure(environmentError)}

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "id": "diligence",
+  "name": "供应商尽调 · 采购表与官方条款",
+  "model": true,
+  "issues": true,
+  "sources": [
+    { "id": "brief", "kind": "http", "url": "http://127.0.0.1:47731/brief" },
+    {
+      "id": "vendor",
+      "kind": "browser",
+      "url": "http://127.0.0.1:47731/offers",
+      "access": "site"
+    }
+  ]
+}

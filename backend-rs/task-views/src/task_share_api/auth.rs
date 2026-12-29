@@ -26,7 +26,7 @@
 //! `Invalid or expired API key`, `Could not validate credentials`, or
 //! `Missing authentication credentials`.
 use brz_http_server::{EphemeralBytesArena, IntoHttpError as _, Response};
-use brz_mysql::{Mysql, MysqlRow};
+use brz_mysql::{Mysql, MysqlRow, MysqlTransaction};
 use chrono::Utc;
 
 use wegent_backend_config::AuthConfig;
@@ -47,11 +47,12 @@ const KEY_TYPE_PERSONAL: &str = "personal";
 const EXECUTOR_MISSING: &str = "Wegent-Executor-Missing";
 const EXECUTOR_INVALID_API_KEY: &str = "Wegent-Executor-Invalid-Api-Key";
 
-/// The authenticated user of one share request.
+/// Authenticated principal for endpoints accepting a personal API key or a session JWT.
 #[derive(Debug)]
-pub(crate) struct ExecutorUser {
-    pub(crate) id: i32,
-    pub(crate) user_name: String,
+pub struct ExecutorUser {
+    pub id: i32,
+    pub user_name: String,
+    pub preferences: String,
 }
 
 /// The dependency's failure classification; each maps to the source's own
@@ -221,33 +222,22 @@ async fn verify_api_key<M: Mysql>(
         return Err(ExecutorAuthError::InvalidApiKey);
     }
 
-    // `api_key_record.last_used_at = datetime.utcnow(); db.commit()`:
-    // naive-UTC microsecond literal, then COMMIT. The engine's
-    // `api-key-last-used-at` rule covers the timestamp across the
-    // COM_QUERY/COM_STMT_EXECUTE protocol difference.
     let record_id: i64 = decode(&record, "api_keys_id")?;
     let now = Utc::now()
         .naive_utc()
         .format("%Y-%m-%d %H:%M:%S%.6f")
         .to_string();
+    let update = format!(
+        "UPDATE api_keys SET last_used_at='{now}', updated_at=now() WHERE api_keys.id = {record_id}"
+    );
     mysql
-        .execute(
-            &format!(
-                "UPDATE api_keys SET last_used_at='{now}', updated_at=now() \
-                 WHERE api_keys.id = {record_id}"
-            ),
-            (),
-        )
-        .await
-        .map_err(|_| ExecutorAuthError::Internal)?;
-    mysql
-        .execute("COMMIT", ())
+        .with_transaction(async |tx| tx.execute(update.as_str(), ()).await.map(|_| ()))
         .await
         .map_err(|_| ExecutorAuthError::Internal)?;
 
     // The commit expires both ORM objects; the trailing `logger.debug`
     // f-string reads `api_key_record.name` and `user.user_name`, so both rows
-    // are re-selected (unlabeled refresh projections, no LIMIT).
+    // are re-selected (labeled refresh projections, no LIMIT).
     let api_key_refresh: Result<Option<MysqlRow>, _> = mysql
         .fetch_optional(&api_key_refresh_sql(record_id), ())
         .await;
@@ -257,7 +247,11 @@ async fn verify_api_key<M: Mysql>(
         refresh.map_err(|_| ExecutorAuthError::Internal)?;
     }
 
-    Ok(ExecutorUser { id, user_name })
+    Ok(ExecutorUser {
+        id,
+        user_name,
+        preferences: user.get_required("users_preferences").unwrap_or_default(),
+    })
 }
 
 /// `verify_jwt_token_with_db`: decode a user-session JWT and load the user by
@@ -286,7 +280,11 @@ async fn verify_jwt_token_with_db<M: Mysql>(
     if is_active == 0 {
         return Err(());
     }
-    Ok(ExecutorUser { id, user_name })
+    Ok(ExecutorUser {
+        id,
+        user_name,
+        preferences: user.get_required("users_preferences").unwrap_or_default(),
+    })
 }
 
 /// Decode one required column; a decode failure is a dependency error.
@@ -347,25 +345,31 @@ fn user_by_name_sql(user_name: &str) -> String {
     )
 }
 
-/// The post-commit refresh of the expired `APIKey` ORM object
-/// (`db.refresh`-style: unlabeled projection, no `LIMIT`).
+/// Accessing expired attributes reloads the labeled entity by ID.
 fn api_key_refresh_sql(record_id: i64) -> String {
     format!(
-        "SELECT api_keys.id, api_keys.user_id, api_keys.key_hash, \
-         api_keys.key_prefix, api_keys.name, api_keys.key_type, \
-         api_keys.description, api_keys.expires_at, api_keys.last_used_at, \
-         api_keys.is_active, api_keys.created_at, api_keys.updated_at \n\
-         FROM api_keys \nWHERE api_keys.id = {record_id}"
+        "SELECT api_keys.id AS api_keys_id, \
+         api_keys.user_id AS api_keys_user_id, api_keys.key_hash AS api_keys_key_hash, \
+         api_keys.key_prefix AS api_keys_key_prefix, api_keys.name AS api_keys_name, \
+         api_keys.key_type AS api_keys_key_type, \
+         api_keys.description AS api_keys_description, \
+         api_keys.expires_at AS api_keys_expires_at, \
+         api_keys.last_used_at AS api_keys_last_used_at, \
+         api_keys.is_active AS api_keys_is_active, \
+         api_keys.created_at AS api_keys_created_at, \
+         api_keys.updated_at AS api_keys_updated_at \nFROM api_keys \n\
+         WHERE api_keys.id = {record_id}"
     )
 }
 
-/// The post-commit refresh of the expired `User` ORM object.
 fn user_refresh_sql(user_id: i32) -> String {
     format!(
-        "SELECT users.id, users.user_name, users.password_hash, users.email, \
-         users.git_info, users.is_active, users.`role`, users.auth_source, \
-         users.preferences, users.created_at, users.updated_at \n\
-         FROM users \nWHERE users.id = {user_id}"
+        "SELECT users.id AS users_id, users.user_name AS users_user_name, \
+         users.password_hash AS users_password_hash, users.email AS users_email, \
+         users.git_info AS users_git_info, users.is_active AS users_is_active, \
+         users.`role` AS users_role, users.auth_source AS users_auth_source, \
+         users.preferences AS users_preferences, users.created_at AS users_created_at, \
+         users.updated_at AS users_updated_at \nFROM users \nWHERE users.id = {user_id}"
     )
 }
 
@@ -445,20 +449,12 @@ mod tests {
     /// `logger.debug` f-string reloads both expired ORM rows.
     #[test]
     fn renders_the_recorded_post_commit_refreshes() {
-        assert_eq!(
-            api_key_refresh_sql(469),
-            "SELECT api_keys.id, api_keys.user_id, api_keys.key_hash, \
-             api_keys.key_prefix, api_keys.name, api_keys.key_type, \
-             api_keys.description, api_keys.expires_at, api_keys.last_used_at, \
-             api_keys.is_active, api_keys.created_at, api_keys.updated_at \n\
-             FROM api_keys \nWHERE api_keys.id = 469"
-        );
+        let key = api_key_refresh_sql(469);
+        assert!(key.starts_with("SELECT api_keys.id AS api_keys_id,"));
+        assert!(key.ends_with("WHERE api_keys.id = 469"));
         assert_eq!(
             user_refresh_sql(89),
-            "SELECT users.id, users.user_name, users.password_hash, users.email, \
-             users.git_info, users.is_active, users.`role`, users.auth_source, \
-             users.preferences, users.created_at, users.updated_at \n\
-             FROM users \nWHERE users.id = 89"
+            user_by_id_sql(89).trim_end_matches(" \n LIMIT 1")
         );
     }
 

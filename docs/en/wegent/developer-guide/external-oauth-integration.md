@@ -6,6 +6,8 @@ sidebar_position: 20
 
 English | [简体中文](../../../zh/wegent/developer-guide/external-oauth-integration.md)
 
+For inference on behalf of a user, see [model delegation](./model-delegation.md). This page covers sign-in only.
+
 Wegent provides a constrained OAuth 2.0 Authorization Code Provider that lets an external application read the current Wegent user's basic identity after consent.
 
 ## Capability Boundary
@@ -42,7 +44,7 @@ POST /api/external/oauth/revoke
 
 ## 1. Create an OAuth Client
 
-After signing in to Wegent, the application developer selects **Settings → Developer Credentials → OAuth Apps → Create OAuth App**. The page returns the app's `client_id`; a confidential client also receives a one-time `client_secret`.
+Open **Developer center** (`/developer`) from the account menu and apply for developer approval. After administrator approval, select **My apps → Create OAuth App**. The page returns the app's `client_id`; a confidential client also receives a one-time `client_secret`.
 
 When the first OAuth Client is created, Backend automatically creates and enables a provider-level SigningKey and TokenIssuer. Later clients reuse that signing configuration. `TokenIssuer` is an internal Wegent JWT configuration, not an object that external applications need to manage.
 

@@ -1,3 +1,4 @@
+import { createComposerChipLabel } from './composerChipLabel'
 import { parsePluginMentionReference } from "@wegent/chat-core/plugin-reference";
 import { encodeUriComponentStrict } from "@wegent/chat-core/uri-component";
 import { COMPOSER_SKILL_ICON_PATHS } from "./composerSkillIconPaths";
@@ -130,6 +131,7 @@ export function parseComposerMentions(value: string): ParsedComposerMention[] {
       "folder",
       "cloud",
       "conversation",
+      "browser",
       "member",
       "agent",
       "group",
@@ -290,6 +292,8 @@ export function createComposerMentionElement(
             : "issue",
     );
   }
+  if (referenceKind === "browser")
+    element.setAttribute("data-composer-reference-kind", "browser");
   if (executionKind) {
     element.setAttribute("data-composer-reference-kind", executionKind);
   }
@@ -334,7 +338,6 @@ export function createComposerMentionElement(
     element.setAttribute("role", "link");
   }
   element.setAttribute("contenteditable", "false");
-  element.setAttribute("aria-label", displayLabel);
   element.setAttribute("spellcheck", "false");
   element.setAttribute("tabindex", pluginReference ? "0" : "-1");
 
@@ -348,39 +351,39 @@ export function createComposerMentionElement(
     iconSlot.classList.add("composer-mention-icon-slot--contrast-pad");
   }
   iconSlot.append(
-    executionKind === "device"
-      ? createComposerMentionIcon(COMPOSER_DEVICE_ICON_PATHS)
-      : pathReference?.directory || executionKind === "project"
-      ? createComposerFolderIcon()
-      : conversationReference
-        ? createComposerConversationIcon()
-        : memberReference
-          ? createComposerMentionIcon(COMPOSER_MEMBER_ICON_PATHS)
-          : agentReference
-            ? createComposerMentionIcon(COMPOSER_AGENT_ICON_PATHS)
-            : groupReference
-              ? createComposerMentionIcon(COMPOSER_GROUP_ICON_PATHS)
-              : issueReference
-                ? createComposerMentionIcon(COMPOSER_ISSUE_ICON_PATHS)
-                : brandIcon
-                  ? createComposerBrandIcon(brandIcon.url)
-                  : createComposerMentionIcon(
-                      pathReference
-                        ? fileReferenceIconPaths(pathReference.path)
-                        : composerSkillName(
-                              parseComposerReference(payload.reference)
-                                ?.label ?? "",
-                            ).icon === "pencil-sparkle"
-                          ? PENCIL_SKILL_ICON_PATHS
-                          : COMPOSER_SKILL_ICON_PATHS,
-                    ),
+    referenceKind === "browser"
+      ? createComposerMentionIcon([
+          "M2 12h20M12 2a10 10 0 1 1 0 20a10 10 0 1 1 0-20M12 2c-6 6-6 14 0 20M12 2c6 6 6 14 0 20",
+        ])
+      : executionKind === "device"
+        ? createComposerMentionIcon(COMPOSER_DEVICE_ICON_PATHS)
+        : pathReference?.directory || executionKind === "project"
+          ? createComposerFolderIcon()
+          : conversationReference
+            ? createComposerConversationIcon()
+            : memberReference
+              ? createComposerMentionIcon(COMPOSER_MEMBER_ICON_PATHS)
+              : agentReference
+                ? createComposerMentionIcon(COMPOSER_AGENT_ICON_PATHS)
+                : groupReference
+                  ? createComposerMentionIcon(COMPOSER_GROUP_ICON_PATHS)
+                  : issueReference
+                    ? createComposerMentionIcon(COMPOSER_ISSUE_ICON_PATHS)
+                    : brandIcon
+                      ? createComposerBrandIcon(brandIcon.url)
+                      : createComposerMentionIcon(
+                          pathReference
+                            ? fileReferenceIconPaths(pathReference.path)
+                            : composerSkillName(
+                                  parseComposerReference(payload.reference)
+                                    ?.label ?? "",
+                                ).icon === "pencil-sparkle"
+                              ? PENCIL_SKILL_ICON_PATHS
+                              : COMPOSER_SKILL_ICON_PATHS,
+                        ),
   );
 
-  const label = document.createElement("span");
-  label.className = "composer-mention-label";
-  label.textContent = displayLabel;
-
-  element.append(iconSlot, label);
+  element.append(iconSlot, createComposerChipLabel(element, displayLabel))
   return element;
 }
 

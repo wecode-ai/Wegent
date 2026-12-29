@@ -1,12 +1,23 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
 import { parseComposerClipboardHtml, serializeComposerClipboardHtml } from './composerClipboard'
-import { createComposerLinkElement } from "./composerLinks";
+import { createComposerLinkElement, parseComposerLinkElement } from './composerLinks'
 import { composerMarkdownText } from "./composerMarkdownParser";
 import {
   createComposerDocument,
   serializeComposerDocument,
 } from "./composerProseMirrorModel";
+
+it('keeps URLs inside file and link labels from shadowing adjacent links', () => {
+  const url = 'https://github.com/example/first'
+  const other = 'https://github.com/example/second'
+  const file = `[source ${url}](file:///notes)`
+  const link = `[see ${url}](${other})`
+  const doc = createComposerDocument(`${url} ${file} ${link} ${other}`)
+  expect(serializeComposerDocument(doc)).toBe(
+    `[example/first](${url}) ${file} ${link} [example/second](${other})`
+  )
+})
 
 it('preserves literal code URLs when a selected code block is copied into another draft', () => {
   const value = '    url = "https://github.com/wecode-ai/Wegent/pull/5305"'
@@ -16,21 +27,19 @@ it('preserves literal code URLs when a selected code block is copied into anothe
   expect(serializeComposerDocument(pasted!)).toBe(value)
 })
 
-it("allows long composer link labels to wrap", () => {
-  const element = createComposerLinkElement({
-    url: "https://github.com/example/repository/commit/abc",
-    label: "a".repeat(120),
-    iconUrl: "https://github.githubassets.com/favicons/favicon.svg",
-    provider: "github",
-  });
-
-  const label = element.querySelector<HTMLSpanElement>(
-    ".composer-mention-label",
-  )!;
-  expect(label.classList.contains("min-w-0")).toBe(true);
-  expect(label.classList.contains("whitespace-normal")).toBe(true);
-  expect(label.classList.contains("[overflow-wrap:anywhere]")).toBe(true);
-});
+it('preserves the full link label when copying a compact composer chip', () => {
+  const payload = {
+    url: 'https://github.com/wecode-ai/Wegent/pull/5306',
+    label: 'Review ' + '👩🏽‍💻'.repeat(24) + ' changes',
+    iconUrl: 'https://github.githubassets.com/favicons/favicon.svg',
+    provider: 'github',
+  }
+  const chip = createComposerLinkElement(payload)
+  expect(chip.title).toBe(payload.label)
+  expect(chip.getAttribute('aria-label')).toBe(payload.label)
+  expect(chip.textContent).toBe(payload.label)
+  expect(parseComposerLinkElement(chip)).toEqual(payload)
+})
 
 it("parses copied rendered link chips into composer_link nodes even without the icon element", () => {
   const url = "https://github.com/wecode-ai/Wegent/pull/5306";
@@ -46,6 +55,8 @@ it("parses copied rendered link chips into composer_link nodes even without the 
     label: "PR #5306",
     iconUrl: "https://github.githubassets.com/favicons/favicon.svg",
     provider: "github",
+    source: null,
+    boundary: null,
   });
   expect(serializeComposerDocument(doc!)).toBe(`[PR #5306](${url}) 已合并`);
 });

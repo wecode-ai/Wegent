@@ -28,6 +28,7 @@ mkdir -p /workspace/worktrees
 # intentionally left untouched and is not migrated.
 export MYSQL_PORT MYSQL_DATA_DIR
 export DATABASE_URL="mysql+pymysql://root@127.0.0.1:${MYSQL_PORT}/task_manager"
+export DB_INITIALIZATION_OWNER=rust
 export DB_AUTO_MIGRATE=false
 export INIT_DATA_ENABLED=true
 export INIT_DATA_DIR=/app/init_data
@@ -334,7 +335,7 @@ mysql --protocol=tcp --host=127.0.0.1 --port="$MYSQL_PORT" --user=root \
     --execute="CREATE DATABASE IF NOT EXISTS task_manager CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
 
 echo "      Applying MySQL schema migrations..."
-alembic upgrade head
+/app/wegent-backend-rs db upgrade
 echo "      MySQL schema is ready"
 
 # ========================================
@@ -353,6 +354,8 @@ wait_for_http "Knowledge Runtime" "$KNOWLEDGE_RUNTIME_URL/internal/rag/health" 6
 # ========================================
 echo "[3/8] Starting Backend (port ${BACKEND_PORT})..."
 PYTHON_UPSTREAM_PORT=${WEGENT_PYTHON_UPSTREAM_PORT:-8004}
+export WEGENT_IPC_SOCKET="${WEGENT_IPC_SOCKET:-/run/wegent-ipc/backend.sock}"
+mkdir -p -m 0700 -- "$(dirname -- "$WEGENT_IPC_SOCKET")"
 uvicorn app.main:app \
     --host 127.0.0.1 \
     --port "$PYTHON_UPSTREAM_PORT" \

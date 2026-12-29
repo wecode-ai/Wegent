@@ -16,13 +16,3 @@ export function gitCloneFailureReason(
   }
   return stage === 'clone' ? 'clone-failed' : 'open-failed'
 }
-
-export function isGitCloneDeviceMissing(operation: {
-  failureReason?: GitCloneFailureReason
-  error?: string
-}): boolean {
-  return (
-    operation.failureReason === 'executor-not-found' ||
-    operation.error?.startsWith('executor-not-found:') === true
-  )
-}

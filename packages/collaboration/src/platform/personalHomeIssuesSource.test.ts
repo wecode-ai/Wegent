@@ -48,6 +48,49 @@ function issue(id: string): WorkspaceMyWorkItem {
   }
 }
 
+it('indexes mobile headers and visible rows without changing assignment counts on collapse', () => {
+  const project = { id: 'p', current_user_id: 7, project_store: 'backend' } as CollaborationProject
+  const store = new PersonalHomeGroupStore(
+    {
+      projects: [project],
+      userId: 7,
+      workbenchScope: 'assigned',
+      assignedOnly: true,
+      showCompleted: false,
+      order: 'attention',
+    },
+    'rows'
+  )
+  const row = { ...issue('a'), assignee_user_id: 7 }
+  const pages = [
+    [
+      row,
+      { ...row, id: 'b', cloud_project_id: 'p' },
+      { ...row, id: 'other', assignee_user_id: 8 },
+      { ...row, id: 'done', status: 'completed' },
+    ],
+  ]
+  const log = { kind: 'reset' } as PersonalHomeIssuesChangeNode
+  const { groups, visibleCount } = store.sync(pages, log)
+  expect(visibleCount).toBe(2)
+  const open = groups.layout.getSnapshot()
+  expect(open.totalHeight).toBe(4)
+  expect(open.indexAt(1)).toBe(0)
+  expect(open.indexAt(2)).toBe(1)
+  expect(open.offsetAt(1)).toBe(2)
+  const collapsed = store.sync(
+    pages,
+    log,
+    undefined,
+    false,
+    new PersonalHomeGroupOverrides().toggle('unassigned')
+  )
+  expect(collapsed.visibleCount).toBe(2)
+  expect(collapsed.groups.layout.getSnapshot().totalHeight).toBe(3)
+  expect(collapsed.groups.layout.getSnapshot().indexAt(1)).toBe(1)
+  expect(open.totalHeight).toBe(4)
+})
+
 it('loads unlinked Issues and task bindings from My Work', async () => {
   const get = vi.fn().mockResolvedValue({
     items: [
@@ -345,6 +388,37 @@ it('updates only affected group views on page append and keeps earlier snapshots
   } finally {
     unsubscribe()
   }
+})
+
+it('shows only directly invited issues outside the project catalog and drops revoked access', () => {
+  const store = new PersonalHomeGroupStore({
+    projects: [],
+    userId: 8,
+    assignedOnly: false,
+    showCompleted: false,
+    workbenchScope: 'participating',
+    order: 'attention',
+  })
+  const guest = {
+    ...issue('shared'),
+    cloud_project_id: 'outside',
+    invited_only: true,
+    can_view_detail: true,
+  }
+  const pages = [
+    [
+      guest,
+      { ...guest, id: 'hidden', can_view_detail: false },
+      { ...guest, id: 'other', invited_only: false },
+    ],
+  ]
+  const reset = { kind: 'reset' } as const
+  const initial = store.sync(pages, reset)
+  expect(initial.visibleCount).toBe(1)
+  expect(initial.groups.getAt(0)?.project).toBeNull()
+  expect(initial.groups.getAt(0)?.getAt(0)).toBe(guest)
+  const revoked = { ...guest, invited_only: false, can_view_detail: false }
+  expect(store.sync(pages, { kind: 'upsert', prev: reset, items: [revoked] }).visibleCount).toBe(0)
 })
 
 it('partitions mixed pages and rechecks pinned items after a status change on My work', () => {

@@ -4,10 +4,14 @@ import { mkdtemp, mkdir, open, writeFile, readFile, realpath, rename, rm } from 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { EventEmitter } from 'node:events'
-import { fstatSync, statSync } from 'node:fs'
+import { fstatSync, statSync, writeFileSync } from 'node:fs'
 import chokidar from 'chokidar'
 import { test, expect, vi, onTestFinished } from 'vitest'
-import { watchDevelopmentBuild, watchDevelopmentDirectory } from './lib/development-build-watch.mjs'
+import {
+  buildDevelopmentApp,
+  watchDevelopmentBuild,
+  watchDevelopmentDirectory,
+} from './lib/development-build-watch.mjs'
 
 test('rebuilds input edits reported only as a directory-self notification', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'development-build-self-'))
@@ -217,6 +221,35 @@ test.each(checkouts.flatMap(checkout => ['directory', 'file'].map(input => [chec
   20_000
 )
 
+test('captures files written after the only parent rename but before recursive subscription', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'build-watch-parent-'))
+  const nested = path.join(root, 'source', 'nested')
+  const source = path.join(nested, 'entry.js')
+  let notify
+  const snapshots = []
+  const watcher = await watchDevelopmentBuild({
+    directories: [root],
+    files: [],
+    debounceMs: 0,
+    watchDirectory: (_root, _options, callback) => {
+      notify = callback
+      return { on: vi.fn(), close: vi.fn() }
+    },
+    build: async () => snapshots.push(statSync(source, { throwIfNoEntry: false })?.size),
+    onError: error => {
+      throw error
+    },
+  })
+  onTestFinished(async () => {
+    await watcher.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  await mkdir(nested, { recursive: true })
+  notify('rename', 'source')
+  writeFileSync(source, 'one')
+  await expect.poll(() => snapshots).toEqual([undefined, 3])
+})
+
 test('observes new nested directories and their recreation', async () => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'build-watch-directories-')))
   const nested = path.join(root, 'source', 'nested')
@@ -398,8 +431,7 @@ test('accepts canonical raw paths only inside the subscribed directory', async (
   }
 })
 
-test('rebuilds unchanged CSS assets and publishes subsequent asset edits with fresh Vite instances', async () => {
-  const { build: viteBuild } = await import('vite')
+test('rebuilds CSS assets and exits each Vite process before publishing edits', async () => {
   const { readdir } = await import('node:fs/promises')
   const temporary = await realpath(await mkdtemp(path.join(tmpdir(), 'wework-css-build-')))
   const root = path.join(temporary, 'source')
@@ -410,6 +442,18 @@ test('rebuilds unchanged CSS assets and publishes subsequent asset edits with fr
     await rename(staged, path.join(root, filename))
   }
   const output = path.join(root, 'output')
+  await writeFile(
+    path.join(root, 'vite.config.ts'),
+    `export default {
+      build: { assetsInlineLimit: 0 },
+      plugins: [{
+        name: 'build-process',
+        generateBundle() {
+          this.emitFile({ type: 'asset', fileName: 'pid.txt', source: String(process.pid) })
+        },
+      }],
+    }`
+  )
   await writeFile(path.join(root, 'index.html'), '<script type="module" src="/entry.js"></script>')
   await writeFile(path.join(root, 'entry.js'), 'import "./style.css"; console.log("one")')
   await writeFile(path.join(root, 'style.css'), 'body { background: url("./image.svg") }')
@@ -417,6 +461,10 @@ test('rebuilds unchanged CSS assets and publishes subsequent asset edits with fr
     `<svg xmlns="http://www.w3.org/2000/svg"><rect fill="${color}" width="10" height="10"/></svg>`
   await writeFile(path.join(root, 'image.svg'), svg('red'))
   let completed = 0
+  const expectBuildExited = async () => {
+    const pid = Number(await readFile(path.join(output, 'pid.txt'), 'utf8'))
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
+  }
   const onError = vi.fn()
   const watcher = await watchDevelopmentBuild({
     directories: [root],
@@ -425,21 +473,19 @@ test('rebuilds unchanged CSS assets and publishes subsequent asset edits with fr
     debounceMs: 20,
     onError,
     build: async () => {
-      await viteBuild({
-        root,
-        configFile: false,
-        logLevel: 'silent',
-        build: { outDir: output, emptyOutDir: false, assetsInlineLimit: 0 },
-      })
+      await buildDevelopmentApp(root, output)
       completed += 1
     },
   })
   try {
+    await expectBuildExited()
     // Publish one complete input revision for each expected build.
     await saveInput('entry.js', 'import "./style.css"; console.log("two")')
     await expect.poll(() => completed, { timeout: 10000 }).toBe(2)
+    await expectBuildExited()
     await saveInput('image.svg', svg('blue'))
     await expect.poll(() => completed, { timeout: 10000 }).toBe(3)
+    await expectBuildExited()
     expect(onError).not.toHaveBeenCalled()
     await expect
       .poll(

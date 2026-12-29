@@ -14,7 +14,6 @@ import type { createLocalProjectChatAgentApi } from '@/api/local/localDelivery'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { ProjectChatAgentEditor } from '@/features/todo/ProjectChatAgentEditor'
 import { PersonalTeamAdoption } from './PersonalTeamAdoption'
-import { ExternalProjectAgentForm } from './ExternalProjectAgentForm'
 import { WeworkAgentPickerDialog } from './WeworkAgentPickerDialog'
 import { WeworkAgentResourceForm } from './WeworkAgentResourceForm'
 import { createProjectAgentEditorApi } from './projectAgentEditorApi'
@@ -43,6 +42,7 @@ export function createWeworkProjectAgentConfigurationHost(
     'standInApi' | 'getLocalRuntimeSidebarIdentity' | 'personalAssistantAccountApi'
   > & {
     userId: number
+    devices?: import('@/types/api').DeviceInfo[]
   }
 ): ProjectAgentConfigurationHost {
   const editor =
@@ -69,6 +69,7 @@ export function createWeworkProjectAgentConfigurationHost(
               key={JSON.stringify([personal.userId, props.projectId])}
               {...props}
               userId={personal.userId}
+              devices={personal.devices ?? []}
               api={personal.standInApi!}
               accountApi={personal.personalAssistantAccountApi}
               agentApi={agentResourceApi}
@@ -132,7 +133,12 @@ export function createWeworkProjectAgentConfigurationHost(
             if (!current) throw new Error('template_environment_unavailable')
             return { models: current.models.filter(model => model.runtime === runtime) }
           },
-          async listTemplateCloudAgentModels(runtime) {
+          async listTemplateCloudAgentModels(runtime, projectId, location) {
+            if (location === 'cloud' && projectId && agentResourceApi) {
+              return cloudRunnerModels(await agentResourceApi.listModels()).filter(
+                model => model.runtime === runtime
+              )
+            }
             const [environments, models] = await Promise.all([
               localAgentApi.listRunnerEnvironments(),
               localAgentApi.listModels(),
@@ -148,18 +154,7 @@ export function createWeworkProjectAgentConfigurationHost(
     ...(agentResourceApi
       ? {
           supportsExistingAgentSelection: true,
-          renderExternalAgentCreator({ projectId, onBack, onCreated }) {
-            return (
-              <ExternalProjectAgentForm
-                create={input => agentResourceApi.createExternalAgent(projectId, input)}
-                checkConnection={agentId =>
-                  agentResourceApi.checkExternalAgentConnection(projectId, agentId)
-                }
-                onBack={onBack}
-                onCreated={onCreated}
-              />
-            )
-          },
+          externalAgentApi: () => agentResourceApi,
           async createTemplateAgent(agent, namespace, routing) {
             const created = await agentResourceApi.createAgent({
               ...routing,

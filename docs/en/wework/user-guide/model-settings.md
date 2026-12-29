@@ -100,3 +100,9 @@ Open **Settings → Models and accounts**. The OpenAI account entry retains the 
 Standalone models and provider connections have separate storage. Only their phone-local runtime catalog is combined. Keys remain in secure storage; Backend login, logout and account switching do not change local configuration. Unsaved provider/model edits require discard confirmation on leaving. Provider deletion confirms the affected models and retains conversations.
 
 Reply suggestions are under **Settings → General → AI assistance**. See [Reply suggestions](reply-suggestions.md).
+
+## Force sync Codex credentials
+
+Connect to the cloud and enable the Codex subscription. Open the lower-left account menu → **Settings → Personal → Models → Codex account → Manage account → Codex auth sync**. Save fresh credentials from a local file or an online device. Under **Target device**, select one trusted online executor and choose **Force sync**. Verify the name, ID and credential digest before choosing **Replace and sync**. Cancel leaves the device unchanged.
+
+Only the selected device receives the replacement. Automatic sync still fills missing files only. The target executor must support force sync. Codex reloads the updated credentials when you retry in the original conversation. A busy device keeps its credentials. Sync again after tasks and background terminals finish. A verified write confirms file integrity only. If token refresh still fails, sign in again on the source device and save fresh credentials.

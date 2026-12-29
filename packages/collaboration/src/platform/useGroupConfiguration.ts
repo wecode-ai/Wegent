@@ -9,8 +9,17 @@ import { createCollaborationTranslator } from '../i18n'
 import { useCollaborationTemplateStore } from '../templates/context'
 
 import { usePanelData } from './usePanelData'
-import { canManageWorkspaceTeams, collaborationGroupAgentId } from './agentTeamRoles'
+import {
+  canManageWorkspaceTeams,
+  collaborationGroupAgentId as workspaceAgentId,
+  groupStageDrafts,
+  participantKey,
+  projectGroupBindings,
+  updateMemberStages,
+  type GroupStageDraft,
+} from './agentTeamRoles'
 import { type GroupAgentAction, type GroupCandidate } from './GroupParticipantsEditor'
+import { groupCandidateIndex } from './groupCandidateIndex'
 
 import type {
   CollaborationAgent,
@@ -23,6 +32,12 @@ import type {
 } from '../types'
 
 type MemberRole = Exclude<CollaborationWorkspaceRole, 'Owner'>
+
+const emptyGroups: CollaborationGroup[] = []
+
+function stageValues(stages: GroupStageDraft[]) {
+  return stages.map(({ linkedRole: _role, independentDuty: _duty, ...stage }) => stage)
+}
 
 export function isCurrentDeviceCollaborationAgent(agent: CollaborationAgent): boolean {
   return [
@@ -217,7 +232,7 @@ export function useGroupConfiguration({
   workspace,
   groups,
   collectionState = 'ready',
-  availableGroups = [],
+  availableGroups = emptyGroups,
   members: suppliedMembers,
   agents: suppliedAgents,
   loadParticipants,
@@ -329,7 +344,8 @@ export function useGroupConfiguration({
   const [draftInstructions, setDraftInstructions] = useState('')
   const [draftLeader, setDraftLeader] = useState('')
   const [draftMembers, setDraftMembers] = useState<CollaborationGroup['members']>([])
-  const [draftStages, setDraftStages] = useState<CollaborationGroup['stages']>([])
+  const [stageDrafts, setDraftStages] = useState<GroupStageDraft[]>([])
+  const draftStages = useMemo(() => stageValues(stageDrafts), [stageDrafts])
   const [draftRequiredEnvironmentTags, setDraftRequiredEnvironmentTags] = useState<string[]>([])
   const [environmentTagInput, setEnvironmentTagInput] = useState('')
   const [createdAgents, setCreatedAgents] = useState<CollaborationAgent[]>([])
@@ -338,10 +354,21 @@ export function useGroupConfiguration({
   const [agentActionBusy, setAgentActionBusy] = useState(false)
   const ruleEditorRef = useRef<HTMLTextAreaElement>(null)
   const canManage = canManageOverride ?? canManageWorkspaceTeams(workspace)
+  const groupsById = useMemo(() => {
+    const byId = new Map<string, CollaborationGroup>()
+    for (const group of groups) {
+      const { id } = group
+      if (!byId.has(id)) byId.set(id, group)
+    }
+    return byId
+  }, [groups])
+  const selectedGroup = selectedGroupId === null ? null : groupsById.get(selectedGroupId) ?? null
+  const useProjectIds =
+    !workspace && (selectedGroup ? selectedGroup.owner_type === 'project' : projectRoles)
   const allAgents = useMemo(() => {
     const byId = new Map<string, CollaborationAgent>()
     ;[...agents, ...createdAgents].forEach(agent => {
-      byId.set(collaborationGroupAgentId(agent), agent)
+      byId.set(useProjectIds ? agent.id : workspaceAgentId(agent), agent)
     })
     // Templates without an embedded lead use the first candidate of the required kind.
     if (initialLeaderAgentId) {
@@ -352,7 +379,25 @@ export function useGroupConfiguration({
       }
     }
     return [...byId.values()]
-  }, [agents, createdAgents, initialLeaderAgentId])
+  }, [agents, createdAgents, initialLeaderAgentId, useProjectIds])
+  const bindings = useMemo(
+    () => (useProjectIds ? projectGroupBindings(allAgents) : undefined),
+    [allAgents, useProjectIds]
+  )
+  const collaborationGroupAgentId = useMemo(
+    () => bindings?.candidateId(selectedGroup) ?? workspaceAgentId,
+    [bindings, selectedGroup]
+  )
+  const directory = useMemo(
+    () =>
+      bindings && !selectedGroup
+        ? {
+            groups: groups.map(bindings.directoryGroup),
+            availableGroups: availableGroups.map(bindings.directoryGroup),
+          }
+        : { groups, availableGroups },
+    [bindings, selectedGroup, groups, availableGroups]
+  )
   const candidates = useMemo(() => [
     ...allAgents.map(agent => ({
       value: `agent:${collaborationGroupAgentId(agent)}`,
@@ -367,7 +412,8 @@ export function useGroupConfiguration({
       name:
         member.user_id === currentUserId ? (locale === 'zh-CN' ? '我' : 'Me') : member.user_name,
     })),
-  ], [allAgents, members, locale, currentUserId])
+  ], [allAgents, members, locale, currentUserId, collaborationGroupAgentId])
+  const candidatesByKey = groupCandidateIndex(candidates, locale)
   // Persist display names with the roster so a manager can resolve "@name"
   // references in the group rules instead of seeing bare member ids. People
   // keep their real user name; the picker label ("我") is presentation only.
@@ -376,8 +422,7 @@ export function useGroupConfiguration({
     if (kind === 'human') {
       return members.find(member => String(member.user_id) === id)?.user_name || ''
     }
-    const candidate = candidates.find(entry => entry.kind === kind && entry.id === id)
-    return candidate?.name || storedName
+    return candidatesByKey.get(`${kind}:${id}`)?.candidate.name || storedName
   }
   const withCandidateName = <T extends { kind: 'human' | 'agent'; id: string; name?: string }>(
     member: T
@@ -385,17 +430,24 @@ export function useGroupConfiguration({
     ...member,
     name: persistedMemberName(member.kind, member.id, member.name),
   })
-  const selectedGroup = groups.find(group => group.id === selectedGroupId) ?? null
-  const agentIdsOwnedByOtherGroups = new Set(
-    groups.flatMap(group => {
-      if (group.id === selectedGroupId) return []
-      const ids = group.members.filter(member => member.kind === 'agent').map(member => member.id)
-      if (group.leader.kind === 'agent') ids.push(group.leader.id)
-      return ids
-    })
-  )
-  const copyableAgents = allAgents.filter(agent =>
-    agentIdsOwnedByOtherGroups.has(collaborationGroupAgentId(agent))
+  const otherGroupAgentIds = useMemo(() => {
+    if (!copyAgentOpen) return null
+    const ids = new Set<string>()
+    for (const group of groups) {
+      if (group.id === selectedGroupId) continue
+      if (group.leader.kind === 'agent') ids.add(group.leader.id)
+      for (const member of group.members) {
+        if (member.kind === 'agent') ids.add(member.id)
+      }
+    }
+    return ids
+  }, [copyAgentOpen, groups, selectedGroupId])
+  const copyableAgents = useMemo(
+    () =>
+      otherGroupAgentIds?.size
+        ? allAgents.filter(agent => otherGroupAgentIds.has(collaborationGroupAgentId(agent)))
+        : [],
+    [allAgents, collaborationGroupAgentId, otherGroupAgentIds]
   )
 
   const addCreatedAgent = (agent: CollaborationAgent) => {
@@ -485,15 +537,9 @@ export function useGroupConfiguration({
   }
 
   const restoreGroupDraft = useCallback((group: CollaborationGroup) => {
-    const leaderIdentity = group.leader.kind + ':' + group.leader.id
+    const leaderIdentity = participantKey(group.leader)
     const members = group.members
-    const stages = group.stages.map(stage => ({
-      ...stage,
-      assignee:
-        stage.assignee && stage.assignee.kind + ':' + stage.assignee.id !== leaderIdentity
-          ? { ...stage.assignee }
-          : null,
-    }))
+    const stages = groupStageDrafts(group)
     const tags = group.execution_requirements?.required_tags ?? []
     setDraftName(group.name)
     setDraftDescription(group.description)
@@ -509,7 +555,7 @@ export function useGroupConfiguration({
         group.instructions ?? '',
         leaderIdentity,
         members,
-        stages,
+        stageValues(stages),
         tags,
       ])
     )
@@ -537,14 +583,31 @@ export function useGroupConfiguration({
     ])
 
   const displayName = (kind: 'human' | 'agent', id: string) =>
-    candidates.find(candidate => candidate.kind === kind && candidate.id === id)?.name ?? ''
-  const executableDraftMembers = draftMembers.filter(
-    member =>
-      `${member.kind}:${member.id}` !== draftLeader && Boolean(displayName(member.kind, member.id))
+    candidatesByKey.get(`${kind}:${id}`)?.label ?? ''
+  const draftMembersByKey = useMemo(
+    () => new Map(draftMembers.map(member => [participantKey(member), member])),
+    [draftMembers]
   )
-  const executableDraftMemberIds = new Set(
-    executableDraftMembers.map(member => `${member.kind}:${member.id}`)
-  )
+  const executableDraftMembers = useMemo(() => {
+    const choices = []
+    for (const member of draftMembers) {
+      const key = participantKey(member)
+      const entry = candidatesByKey.get(key)
+      if (key !== draftLeader && entry?.label) choices.push(entry)
+    }
+    return choices
+  }, [candidatesByKey, draftLeader, draftMembers])
+
+  const updateMemberResponsibility = (candidate: GroupCandidate, responsibility: string) => {
+    const member = draftMembersByKey.get(candidate.value)
+    if (!member) return
+    setDraftMembers(current =>
+      current.map(row =>
+        participantKey(row) === candidate.value ? { ...row, responsibility } : row
+      )
+    )
+    setDraftStages(current => updateMemberStages(current, member, responsibility))
+  }
 
   const updateMemberSelection = (candidate: (typeof candidates)[number], selected: boolean) => {
     const identity = `${candidate.kind}:${candidate.id}`
@@ -650,9 +713,10 @@ export function useGroupConfiguration({
     agentActions,
     agentConfiguration,
     agentCreatorOpen,
-    availableGroups,
+    availableGroups: directory.availableGroups,
     canManage,
     candidates,
+    candidatesByKey,
     collaborationGroupAgentId,
     commands,
     copyAgentOpen,
@@ -667,16 +731,16 @@ export function useGroupConfiguration({
     draftInstructions,
     draftLeader,
     draftMembers,
+    draftMembersByKey,
     draftName,
     draftRequiredEnvironmentTags,
     draftStages,
     environmentTagInput,
     error,
-    executableDraftMemberIds,
     executableDraftMembers,
     formOpen,
     groupAgentActions,
-    groups,
+    groups: directory.groups,
     collectionState,
     insertRuleMention,
     leader,
@@ -723,6 +787,7 @@ export function useGroupConfiguration({
     translate,
     updateCreateMemberResponsibility,
     updateCreateMemberSelection,
+    updateMemberResponsibility,
     updateMemberSelection,
     withCandidateName,
     workspace,

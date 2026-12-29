@@ -11,7 +11,8 @@ export function useBufferedStreamingText(
     (listener: () => void) => store.subscribe(listener, { content, isStreaming, flushIntervalMs }),
     [store, content, isStreaming, flushIntervalMs]
   )
-  const bufferedContent = useSyncExternalStore(subscribe, store.getSnapshot, store.getSnapshot)
+  const read = isStreaming ? store.getSnapshot : () => content
+  const bufferedContent = useSyncExternalStore(subscribe, read, read)
   const canUseBufferedContent = isStreaming && (bufferedContent !== '' || flushIntervalMs <= 0)
   return canUseBufferedContent && content.startsWith(bufferedContent)
     ? bufferedContent

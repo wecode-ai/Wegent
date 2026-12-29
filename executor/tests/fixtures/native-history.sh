@@ -1,5 +1,5 @@
 #!/bin/sh
-directory=$(dirname -- "$0")
+directory=${0%/*}
 if [ "$1" = debug ]; then
   cat "$directory/bundled_models.json"
   exit $?
@@ -7,9 +7,19 @@ fi
 cd / || exit 1
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$directory/requests.jsonl"
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  # The client writes compact JSON-RPC envelopes with numeric IDs. Keep normal
+  # requests in this shell so process startup cannot serialize unrelated reads.
+  id=${line#*'"id":'}
+  id=${id%%[!0-9]*}
   [ -n "$id" ] || continue
-  method=$(printf '%s\n' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p' | tr '/' '_')
+  method=${line#*'"method":"'}
+  method=${method%%'"'*}
+  prefix=
+  while [ "${method#*/}" != "$method" ]; do
+    prefix=$prefix${method%%/*}_
+    method=${method#*/}
+  done
+  method=$prefix$method
   case "$method:$line" in thread_list:*'"cursor":"page-2"'*) method=thread_list_page2;; esac
   if [ "$method" = "test_stop" ]; then
     printf '{"id":%s,"result":{}}\n' "$id"
@@ -33,7 +43,7 @@ while IFS= read -r line; do
     printf '{"id":%s,"error":{"code":-32601,"message":"missing fixture %s.json"}}\n' "$id" "$method"
     continue
   fi
-  printf '{"id":%s,"result":' "$id"
-  cat "$directory/$method.json"
-  printf '}\n'
+  # Fixture replies are single-line JSON, usually without a trailing newline.
+  IFS= read -r result < "$directory/$method.json" || [ -n "$result" ] || exit 1
+  printf '{"id":%s,"result":%s}\n' "$id" "$result"
 done

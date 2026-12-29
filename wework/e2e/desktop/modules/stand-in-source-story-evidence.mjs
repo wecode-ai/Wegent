@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readStoryTaskEvidence } from './stand-in-private-story-evidence.mjs'
 import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
 
 export const STORY_USER = 9001
@@ -110,11 +111,7 @@ export async function verifyAssistantDelivery(
 }
 
 export async function assertStoryPrimaryOutcome(control, rpc, fact, timeoutMs) {
-  return assertStoryOutcome(control, rpc, fact, timeoutMs)
-}
-
-export async function assertStoryOutcome(control, rpc, fact, timeoutMs, roleId) {
-  const taskId = roleId ? `stand-in-chat-${STORY_USER}-role-${roleId}` : STORY_PRIMARY
+  const taskId = STORY_PRIMARY
   const transcript = await storyUntil(
     () => rpc('runtime.tasks.transcript', { taskId, limit: 100 }),
     value =>
@@ -132,22 +129,37 @@ export async function assertStoryOutcome(control, rpc, fact, timeoutMs, roleId) 
     'The receiving assistant must report each concrete outcome exactly once'
   )
   await openStoryPrimary(control)
-  if (roleId) {
-    const primary = await rpc('runtime.tasks.transcript', { taskId: STORY_PRIMARY, limit: 100 })
-    assert.ok(Array.isArray(primary.messages), 'Read the existing primary conversation')
-    assert.ok(
-      !primary.messages.some(
-        message => message.role === 'assistant' && message.content?.includes(fact)
-      ),
-      'The primary conversation must not repeat the handling assistant’s outcome'
-    )
-    await control.command('clickWhenEnabled', `[data-testid="stand-in-overview-role-${roleId}"]`)
-  }
   await control.command('waitFor', `${STORY_CHAT} [data-testid="message-assistant"]`, {
     text: fact,
     timeoutMs,
   })
   return transcript
+}
+
+// Verify the exact source turn after settlement, without timing a negative chat assertion.
+export async function assertAutomaticOutcome(rpc, executorHome, taskId, fact, timeoutMs) {
+  const transcript = await storyUntil(
+    () => rpc('runtime.tasks.transcript', { taskId, limit: 100 }),
+    value => value.messages?.some(row => row.role === 'assistant' && row.content?.includes(fact)),
+    timeoutMs,
+    'Automatic work must record its outcome in the original task'
+  )
+  assert.equal(
+    transcript.messages.filter(row => row.role === 'assistant' && row.content?.includes(fact))
+      .length,
+    1,
+    'Each source outcome must appear exactly once'
+  )
+  const evidence = await storyUntil(
+    () => readStoryTaskEvidence(executorHome, taskId),
+    value => value?.completion?.status === 'done' && value.completion.turnId === value.lastTurnId,
+    timeoutMs,
+    'The source turn must have a durable completion'
+  )
+  assert.equal(evidence.completion.reportOnly, true, 'Automatic work must not wake assistant chat')
+  assert.equal(evidence.completion.latestRun?.[3], 'done', 'Work report must retain the run')
+  assert.ok(!evidence.receipt, 'A report-only completion must not have a chat receipt')
+  return evidence
 }
 
 export async function restoreSourceStory(rpc, original, modelState) {

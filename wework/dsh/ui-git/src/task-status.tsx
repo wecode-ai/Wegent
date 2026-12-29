@@ -13,7 +13,7 @@ import {
   autoRepairStatus,
   buildChangeRequestRepairPrompt,
 } from '@/features/workbench/changeRequestStatus'
-import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
+import { WorkbenchTaskStatusContext } from '@/features/workbench/workbenchContexts'
 import { createRuntimeUserMessage } from '@/features/workbench/runtimeUserMessage'
 import { appendOptimisticRuntimeConversationGuidance } from '@/features/workbench/runtimeConversationCache'
 import { useRuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
@@ -42,15 +42,13 @@ function GitTaskChangeRequestStatus({
   const { t } = useTranslation('common')
   const preferences = useAppPreferencesState()
   const enabled = preferences?.preferences.changeRequestStatusEnabled ?? true
-  const workbench = useContext(WorkbenchContext)
+  const workbench = useContext(WorkbenchTaskStatusContext)
   const lifecycleStore = useRuntimeTaskLifecycleStore()
   const [repairing, setRepairing] = useState(false)
+  const deviceApi = workbench?.deviceApi
   const monitor = useMemo(
-    () =>
-      enabled && workbench?.services?.deviceApi
-        ? getChangeRequestMonitor(workbench.services.deviceApi)
-        : null,
-    [enabled, workbench]
+    () => (enabled && deviceApi ? getChangeRequestMonitor(deviceApi) : null),
+    [enabled, deviceApi]
   )
   const snapshot = useTaskChangeRequest(monitor, enabled ? target : null)
 

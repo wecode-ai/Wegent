@@ -7,6 +7,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { isGitWorkspaceProject } from '@/lib/projectClassification'
 import type { ProjectWorktreeAvailability } from '@/lib/worktree-availability'
 import type { ProjectWithTasks } from '@/types/api'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 interface GitProjectWorkContext {
   branchLoading?: boolean
@@ -54,12 +55,12 @@ export default function GitProjectWorkSection({ context }: GitProjectWorkSection
 
   return (
     <>
-      <div className="relative min-w-0 max-w-[10rem] shrink">
+      <div className="relative min-w-0 max-w-[12rem] shrink-0">
         {context.executionModeLocked ? (
           <div
             data-testid="execution-mode-button"
             role="status"
-            className="flex min-h-11 items-center gap-1.5 px-2.5 text-sm text-text-primary md:min-h-7"
+            className="flex min-h-11 items-center gap-1.5 px-2 text-sm text-text-primary md:min-h-7"
           >
             {worktreeSelected ? <Workflow className="h-4 w-4" /> : <Folder className="h-4 w-4" />}
             <span>{modeLabel}</span>
@@ -148,14 +149,15 @@ export default function GitProjectWorkSection({ context }: GitProjectWorkSection
         />
       ) : null}
       {context.executionModeLocked && context.branchName ? (
-        <div
-          data-testid="project-work-branch-readonly"
-          className="flex h-9 min-w-0 max-w-[18rem] items-center gap-2 rounded-full px-2 text-sm font-normal leading-[18px] text-text-secondary"
-          title={context.branchName}
-        >
-          <GitBranch className="h-4 w-4 shrink-0" />
-          <span className="truncate">{context.branchName}</span>
-        </div>
+        <Tooltip label={context.branchName ?? ''} onlyWhenTruncated="not-full">
+          <div
+            data-testid="project-work-branch-readonly"
+            className="flex h-11 min-w-[6.5rem] max-w-[min(18rem,100%)] shrink items-center gap-1.5 rounded-full px-2 text-sm font-normal leading-[18px] text-text-secondary md:h-7"
+          >
+            <GitBranch className="h-4 w-4 shrink-0" />
+            <span className="truncate">{context.branchName}</span>
+          </div>
+        </Tooltip>
       ) : null}
     </>
   )

@@ -88,6 +88,16 @@ async fn agent_names(
     Ok((rows.len() == ids.len()).then(|| rows.into_iter().collect()))
 }
 
+pub(super) async fn agents_allowed(
+    tx: &mut impl MysqlTransaction,
+    user: i32,
+    ids: impl Iterator<Item = i64>,
+) -> brz_mysql::MysqlResult<bool> {
+    Ok(agent_names(tx, user, ids, AgentScope::Independent)
+        .await?
+        .is_some())
+}
+
 pub(super) async fn project_agents_allowed(
     tx: &mut impl MysqlTransaction,
     user: i32,

@@ -13,6 +13,7 @@ import type {
 } from './types'
 import { agentDefinitionRouting, type RunnerModelIdentity } from '../agent-form/runnerRouting'
 import { PartialTemplateApplyError } from './apply'
+import { selectTemplateAgents } from './agentSelection'
 
 const prefix = 'template-agent:'
 export const templateAgentId = (key: string) => `${prefix}${key}`
@@ -164,28 +165,25 @@ export async function readTemplateAgents(
   groups: import('../types').CollaborationGroup[],
   readResource?: import('../project-agent-config/types').ProjectAgentConfigurationHost['readTemplateAgent']
 ) {
-  const used = new Set(
-    groups
-      .flatMap(group => [group.leader, ...group.members])
-      .filter(member => member.kind === 'agent')
-      .map(member => member.id)
-  )
-  const available = new Set(agents.map(agent => String(agent.team_id ?? agent.id)))
-  if ([...used].some(id => !available.has(id)))
-    throw new Error('template_agent_definition_unavailable')
+  const { selected, missing } = selectTemplateAgents(agents, groups)
+  if (missing) throw new Error('template_agent_definition_unavailable')
+  const definitions = new Map<number, ReturnType<NonNullable<typeof readResource>>>()
   return Promise.all(
-    agents
-      .filter(agent => used.has(String(agent.team_id ?? agent.id)))
-      .map(async agent => {
-        if (agent.runtime === 'codex' || agent.runtime === 'claude_code' || agent.runtime === 'acp')
-          return { ...agent }
-        const teamId =
-          agent.team_id ??
-          (agent.runtime === 'wegent' ? Number(agent.wegentTeamId) : Number(agent.id))
-        if (!readResource || !Number.isSafeInteger(teamId) || teamId <= 0)
-          throw new Error('template_agent_definition_unavailable')
-        return { ...agent, ...(await readResource(teamId)) }
-      })
+    selected.map(async agent => {
+      if (agent.runtime === 'codex' || agent.runtime === 'claude_code' || agent.runtime === 'acp')
+        return { ...agent }
+      const teamId =
+        agent.team_id ??
+        (agent.runtime === 'wegent' ? Number(agent.wegentTeamId) : Number(agent.id))
+      if (!readResource || !Number.isSafeInteger(teamId) || teamId <= 0)
+        throw new Error('template_agent_definition_unavailable')
+      let definition = definitions.get(teamId)
+      if (!definition) {
+        definition = readResource(teamId)
+        definitions.set(teamId, definition)
+      }
+      return { ...agent, ...(await definition) }
+    })
   )
 }
 

@@ -39,6 +39,7 @@ window.__ModuleLoader__.load({
     const navigation = {
       id: 'plugin-center.navigation',
       activeItem: 'plugins',
+      placement: 'account',
       icon: 'plug',
       labelKey: 'workbench.plugins',
       label: '插件',

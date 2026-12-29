@@ -29,6 +29,14 @@ fn temporary_index_path(index_path: &Path) -> PathBuf {
 }
 
 pub(crate) fn atomic_write_file(index_path: &Path, payload: &[u8]) -> io::Result<()> {
+    atomic_write_guarded(index_path, payload, || Some(()))
+}
+
+pub(crate) fn atomic_write_guarded<G>(
+    index_path: &Path,
+    payload: &[u8],
+    guard: impl FnOnce() -> Option<G>,
+) -> io::Result<()> {
     let parent = index_parent(index_path);
     fs::create_dir_all(parent)
         .map_err(|error| io_error_with_context("create index parent directory", parent, error))?;
@@ -51,7 +59,16 @@ pub(crate) fn atomic_write_file(index_path: &Path, payload: &[u8]) -> io::Result
         ));
     }
 
-    if let Err(error) = replace_file(&temp_path, index_path) {
+    // Only serialize the actual replacement with changes to the validated inputs.
+    let Some(lease) = guard() else {
+        return Err(clean_up_temp_file(
+            &temp_path,
+            io::Error::other("Write precondition changed"),
+        ));
+    };
+    let result = replace_file(&temp_path, index_path);
+    drop(lease);
+    if let Err(error) = result {
         crate::logging::log_executor_event(
             "runtime work index replacement failed",
             &[

@@ -6,12 +6,11 @@ import {
   type DesktopLayoutConversationInput,
 } from './desktopLayoutConversations'
 import type { createWorkspaceTabsSession } from '@/features/workspace-tabs/workspaceTabsSession'
-import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
 import { stripAppBasePath } from '@/config/runtime'
 import { isSettingsRoute, navigateTo } from '@/lib/navigation'
 import { writeSettingsReturnPath } from '@/features/workspace-tabs/settingsReturnPath'
 import { consumeNewChatComposerRequest } from '@/lib/workbenchComposerFocus'
-import { isLocalHarnessAvailable, listLocalHarnessSessions } from '@/lib/local-terminal'
+import { listLocalHarnessSessions } from '@/lib/local-terminal'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
 
@@ -19,11 +18,10 @@ export interface DesktopLayoutInput extends DesktopLayoutConversationInput {
   routeActive: boolean
   surfaceKind?: 'task' | 'board'
   ownedRoute: string
-  workItemSurfaceOpen: boolean
+  showHarnessSessions: boolean
   sidebarCollapsed: boolean
   blankPaneKey: string
   activatePane(paneKey: string): void
-  getImSettings: WorkbenchContextValue['getImNotificationSettings'] | undefined
   services: WorkbenchServices
 }
 interface AccountOwner {
@@ -52,12 +50,10 @@ export function createDesktopLayoutSession(
   let stopTabs: (() => void) | null = null
   let stopArchived: (() => void) | null = null
   let stopState: (() => void) | null = null
-  let previousWorkItems: boolean | undefined
-  let previousIm: DesktopLayoutInput['getImSettings']
+  let previousShowHarnessSessions: boolean | undefined
   let previousServices: WorkbenchServices | null = null
   let previousBlankKey: string | null = null
   let harnessGeneration = 0
-  let imGeneration = 0
   let scheduled = false
   let previousPath = stripAppBasePath(window.location.pathname)
   let settingsReturnPath = previousPath === '/todo' ? '/todo' : '/'
@@ -128,14 +124,6 @@ export function createDesktopLayoutSession(
         console.error('Failed to restore local harness sessions:', error)
     }
   }
-  async function refreshImSettings() {
-    const generation = ++imGeneration
-    const requested = inputs()
-    const settings = (await requested.getImSettings?.()) ?? null
-    if (isHeld() && generation === imGeneration && inputs().services === requested.services)
-      state.setImNotificationSettings(settings)
-    return settings
-  }
   function activateBlankComposer() {
     if (!isHeld()) return
     state.setTaskView('workbench')
@@ -150,7 +138,6 @@ export function createDesktopLayoutSession(
     retired = true
     state.retire()
     harnessGeneration += 1
-    imGeneration += 1
     conversations.retire()
     stopTabs?.()
     stopTabs = null
@@ -182,19 +169,13 @@ export function createDesktopLayoutSession(
       return
     }
     const changedServices = previousServices !== input.services
-    const changedSurface = previousWorkItems !== input.workItemSurfaceOpen
+    const changedSurface = previousShowHarnessSessions !== input.showHarnessSessions
     if (attached || changedServices || changedSurface) {
       harnessGeneration += 1
-      if (!input.workItemSurfaceOpen && isLocalHarnessAvailable()) void queryHarness()
-    }
-    if (attached || changedServices || changedSurface || previousIm !== input.getImSettings) {
-      imGeneration += 1
-      if (!input.workItemSurfaceOpen && input.getImSettings)
-        void refreshImSettings().catch(() => undefined)
+      if (input.showHarnessSessions) void queryHarness()
     }
     previousServices = input.services
-    previousWorkItems = input.workItemSurfaceOpen
-    previousIm = input.getImSettings
+    previousShowHarnessSessions = input.showHarnessSessions
     conversations.reconcile()
     if (attached || previousBlankKey !== input.blankPaneKey) consumeComposer()
     previousBlankKey = input.blankPaneKey
@@ -209,7 +190,6 @@ export function createDesktopLayoutSession(
     state,
     isHeld,
     isActive,
-    refreshImSettings,
     consumeComposer,
     activateBlankComposer,
     captureOwner() {
@@ -217,8 +197,7 @@ export function createDesktopLayoutSession(
       return { isCurrent: () => isHeld() && inputs().services === services }
     },
     onHarnessSessionsChanged(event: CustomEvent<{ openSessionId?: string | null }>) {
-      if (isHeld() && !input?.workItemSurfaceOpen && isLocalHarnessAvailable())
-        void queryHarness(event.detail?.openSessionId)
+      if (isHeld() && input?.showHarnessSessions) void queryHarness(event.detail?.openSessionId)
     },
     onResize() {
       if (isHeld())

@@ -19,6 +19,8 @@ async fn completed_stage_uses_live_roster_and_rejects_unavailable_resources() {
             .await
             .unwrap();
     let ctx = CompletionStore {
+        dispatch_rejected: false,
+        subscription_stream: false,
         mysql: db,
         redis: &redis,
         tables: Tables {

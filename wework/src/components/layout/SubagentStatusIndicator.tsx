@@ -12,6 +12,7 @@ import { controlPopup } from '@wegent/collaboration/controls/recipes'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 import { Bot, CheckCircle2, ChevronDown, CircleAlert, Loader2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { Tooltip } from '@/components/ui/tooltip'
 
 interface SubagentStatusIndicatorProps {
   statuses?: RuntimeSubagentStatus[]
@@ -82,9 +83,9 @@ export function SubagentStatusIndicator({
           >
             <SubagentStatusIcon status={status.status} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-text-primary" title={status.agentName}>
-                {status.agentName}
-              </span>
+              <Tooltip label={status.agentName ?? ''} onlyWhenTruncated="not-full">
+                <span className="block truncate text-text-primary">{status.agentName}</span>
+              </Tooltip>
               <span className="block truncate text-xs leading-4 text-text-muted">
                 {shortSubagentId(status.agentId)}
               </span>

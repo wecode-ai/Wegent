@@ -159,10 +159,81 @@ async fn pages_and_aggregates_all_items_without_the_old_200_item_truncation() {
 }
 
 #[tokio::test]
+async fn local_creation_accepts_offline_owner_in_both_assignment_forms() {
+    let (_directory, runtime, context, space) = fixture();
+    let typed = json!({"title":"Typed","assignee_user_id":0});
+    let pair = json!({"title":"Pair","assignee_type":"user","assignee_id":"0"});
+    for item in [&typed, &pair] {
+        let created = individual(
+            &runtime,
+            &context,
+            "create_board_item",
+            json!({"space_id":space["space_id"],"item":item}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(created["assignee_user_id"], 0);
+    }
+    let batch = invoke(
+        &runtime,
+        &context,
+        "batch_create_board_items",
+        json!({"operation_key":"offline-owner","items":[
+            {"request_id":"typed","space":space,"item":typed},
+            {"request_id":"pair","space":space,"item":pair}
+        ]}),
+    )
+    .await;
+    assert_eq!(batch["counts"]["succeeded"], 2, "{batch}");
+    for index in 0..2 {
+        assert_eq!(batch["results"][index]["result"]["assignee_user_id"], 0);
+    }
+}
+
+#[tokio::test]
 async fn mutations_replay_after_restart_and_block_later_changes_after_a_conflict() {
     let (directory, runtime, context, space) = fixture();
-    let created = invoke(&runtime,&context,"batch_create_board_items",json!({"operation_key":"create","items":[{"request_id":"create","space":space,"item":{"title":"Original"}}]})).await;
+    let single = individual(
+        &runtime,
+        &context,
+        "create_board_item",
+        json!({"space_id":space["space_id"],"item":{"title":"Assigned","assignee_type":"user","assignee_id":"157"}}),
+    ).await.unwrap();
+    assert_eq!(single["assignee_user_id"], 157);
+    let misplaced = individual(
+        &runtime,
+        &context,
+        "create_board_item",
+        json!({"space_id":space["space_id"],"item":{"title":"Bad"},"assignee_type":"user","assignee_id":"8"}),
+    ).await.unwrap_err();
+    assert!(misplaced.contains("inside item"), "{misplaced}");
+    let cloud_item = json!({"title":"Cloud only","automation_rule_id":"rule-1"});
+    let rejected = individual(
+        &runtime,
+        &context,
+        "create_board_item",
+        json!({"space_id":space["space_id"],"item":cloud_item}),
+    )
+    .await
+    .unwrap_err();
+    assert!(rejected.contains("automation_rule_id"), "{rejected}");
+    let created = invoke(
+        &runtime,
+        &context,
+        "batch_create_board_items",
+        json!({"operation_key":"create","items":[
+            {"request_id":"create","space":space,"item":{"title":"Original","assignee_type":"user","assignee_id":"8","notify_assignee":false}},
+            {"request_id":"cloud","space":space,"item":cloud_item}
+        ]}),
+    )
+    .await;
     assert_eq!(created["counts"]["succeeded"], 1, "{created}");
+    assert_eq!(created["results"][0]["result"]["assignee_user_id"], 8);
+    assert_eq!(created["results"][1]["committed"], false);
+    assert_eq!(
+        created["results"][1]["error"]["code"],
+        "unsupported_operation"
+    );
     let target = created["results"][0]["target"].clone();
     let values = json!({"operation_key":"update","items":[
         {"request_id":"first","target":target,"expected_version":1,"patch":{"title":"Reviewed"}},
@@ -386,7 +457,7 @@ async fn cloud_comment_batch_automation_provenance_is_only_on_native_write_trans
         Some(json!({"device_id":"verified-device","task_id":"logical-task"}));
     let mut request = json!({"operation_key":"comments","items":[{"request_id":"one","target":{"space":{"project_store":"backend","space_id":"42"},"item_id":"CLOUD-1"},"body":"Feedback"}]});
     let schema = tools()
-        .into_iter()
+        .iter()
         .find(|tool| tool["name"] == "batch_add_board_item_comments")
         .unwrap();
     let mut forged = request.clone();

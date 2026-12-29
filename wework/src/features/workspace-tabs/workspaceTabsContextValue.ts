@@ -1,11 +1,15 @@
+import type { useIssueAssignmentCount } from '@/features/todo/useIssueAssignmentCount'
+import type { WorkspaceDisplayTabs } from './workspaceDisplayTabs'
 import { createContext, useContext } from 'react'
 import type { createWorkspaceTabsSession } from './workspaceTabsSession'
 import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
 
 export interface WorkspaceTabsContextValue {
+  display?: WorkspaceDisplayTabs
   tabs: WorkspaceTab[]
   activeTabId: string
   activeTab: WorkspaceTab
+  focusedWindow?: { tab: WorkspaceTab; expand(): void }
   openTab: (kind: WorkspaceTabKind, overrides?: Partial<WorkspaceTab>) => WorkspaceTab
   selectTab: (
     tabId: string,
@@ -19,6 +23,9 @@ export interface WorkspaceTabsContextValue {
   updateTab: (tabId: string, updates: Partial<Pick<WorkspaceTab, 'title' | 'contentRoute'>>) => void
   updateActiveTab: (updates: Partial<Pick<WorkspaceTab, 'title' | 'contentRoute'>>) => void
 }
+
+export const AssignmentCountContext =
+  createContext<ReturnType<typeof useIssueAssignmentCount>>(null)
 
 export const WorkspaceTabsSessionContext = createContext<ReturnType<
   typeof createWorkspaceTabsSession
@@ -46,4 +53,9 @@ export function useOptionalWorkspaceTabs(): WorkspaceTabsContextValue | null {
 
 export function useOptionalWorkspaceTabActivity(): WorkspaceTabActivity | null {
   return useContext(WorkspaceTabActivityContext)
+}
+
+export function useWorkspaceDisplayTabs() {
+  const { display, tabs } = useWorkspaceTabs()
+  return display?.tabs ?? tabs
 }

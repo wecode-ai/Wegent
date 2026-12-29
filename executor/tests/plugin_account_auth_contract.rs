@@ -503,9 +503,12 @@ def execute(value, args):
     assert value["password"] == SECRET
     if args[0] == "fail": raise RuntimeError(SECRET)
     if args[0] == "sleep":
-        Path("child.pid").write_text(str(os.getpid()))
         grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         Path("grandchild.pid").write_text(str(grandchild.pid))
+        # The broker test cancels the process as soon as child.pid appears.
+        pending_pid = Path("child.pid.tmp")
+        pending_pid.write_text(str(os.getpid()))
+        pending_pid.replace("child.pid")
         time.sleep(30)
     if args[0] == "large": print("x" * (1024 * 1024 + 1))
     else: print(json.dumps({"account":value["username"]}))
@@ -517,6 +520,16 @@ raise SystemExit(adapter.main(sys.argv[1:]))
     root
 }
 
+fn run_isolated_contract(name: &str, command: &mut std::process::Command) {
+    let output = command.args(["--exact", name]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[tokio::test]
 async fn native_adapter_exports_and_executes_without_secret_output() {
     const EXECUTOR_HOME: &str = "WEGENT_TEST_ADAPTER_EXECUTOR_HOME";
@@ -524,24 +537,15 @@ async fn native_adapter_exports_and_executes_without_secret_output() {
         // Isolate process-wide configuration from other native contract tests.
         let home = tempfile::tempdir().unwrap();
         fs::create_dir(home.path().join("os-home")).unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "native_adapter_exports_and_executes_without_secret_output",
-            ])
-            .env(EXECUTOR_HOME, home.path())
-            .env("HOME", home.path().join("os-home"))
-            .env("USERPROFILE", home.path().join("os-home"))
-            .env("WEGENT_AUTH_TOKEN", "synthetic-host-secret")
-            .env("GH_TOKEN", "synthetic-host-secret")
-            .env("WEGENT_PLUGIN_AUTH_BROKER_TOKEN", "synthetic-host-secret")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
+        run_isolated_contract(
+            "native_adapter_exports_and_executes_without_secret_output",
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .env(EXECUTOR_HOME, home.path())
+                .env("HOME", home.path().join("os-home"))
+                .env("USERPROFILE", home.path().join("os-home"))
+                .env("WEGENT_AUTH_TOKEN", "synthetic-host-secret")
+                .env("GH_TOKEN", "synthetic-host-secret")
+                .env("WEGENT_PLUGIN_AUTH_BROKER_TOKEN", "synthetic-host-secret"),
         );
         return;
     };
@@ -1177,6 +1181,15 @@ async fn public_sdk_cli_reaches_native_broker_without_local_login_or_secret_outp
         Arc,
     };
     use wegent_executor::plugin_account_auth::broker;
+    // Starting or dropping the process-wide broker invalidates the authorization
+    // epoch captured by concurrent migration tests.
+    const CHILD: &str = "WEGENT_TEST_AUTH_BROKER_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        return run_isolated_contract(
+            "public_sdk_cli_reaches_native_broker_without_local_login_or_secret_output",
+            std::process::Command::new(std::env::current_exe().unwrap()).env(CHILD, "1"),
+        );
+    }
     let root = fixture();
     let home = managed_fixture(root.path(), &format!("sha256:{}", "a".repeat(64)));
     let package = home.join("capabilities/store/plugins/mail-42");

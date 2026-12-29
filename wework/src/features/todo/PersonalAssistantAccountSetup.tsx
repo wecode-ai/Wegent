@@ -5,7 +5,7 @@ import type { PersonalStandInSettings } from '@/api/personalStandIn'
 import type { StandInExecutorApi } from '@/api/standIn'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { TransientNotice } from '@/components/common/TransientNotice'
-import { StandInRouteFailure } from './StandInRouteState'
+import { StandInRouteState } from './StandInRouteState'
 import { Button } from '@/components/ui/button'
 import { invalidatesExperienceRead } from '@/lib/invalidatesExperienceRead'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
@@ -292,7 +292,7 @@ export function PersonalAssistantAccountSetup({
   const data = snapshot.data
   const failure = snapshot.error ?? error
   const retry = failure ? (
-    <StandInRouteFailure
+    <StandInRouteState
       inline={Boolean(data?.account && !invalidatesExperienceRead(snapshot.error))}
       title={t('standIn.account.load_failed_title')}
       description={getStandInErrorMessage(failure, 'load_cloud_assistant_failed')}

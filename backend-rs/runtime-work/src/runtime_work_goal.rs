@@ -15,6 +15,79 @@ use crate::{CallFailure, NormalizedAddress, RuntimeRequestServices, RuntimeWorkS
 
 const CONTROL_TIMEOUT_SECONDS: i64 = 30;
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CancelResponse {
+    accepted: bool,
+    task_id: String,
+    workspace_path: Option<String>,
+    error: Option<String>,
+}
+
+fn cancellation(address: NormalizedAddress, reply: &Value) -> CancelResponse {
+    let failed = reply["success"] == false;
+    let task_id = reply["taskId"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .unwrap_or(address.task_id);
+    let workspace_path = reply["workspacePath"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .or(address.workspace_path);
+    let mut error = reply["error"].as_str().map(str::to_owned);
+    if failed && error.as_deref().is_none_or(str::is_empty) {
+        error = Some("Runtime cancel failed".into())
+    }
+    CancelResponse {
+        // `bool(result.get("accepted", True))`: a numeric or string truthy
+        // value is accepted, not only the JSON boolean.
+        accepted: !failed
+            && reply
+                .get("accepted")
+                .is_none_or(crate::json_compat::python_truthy),
+        task_id,
+        workspace_path,
+        error,
+    }
+}
+
+#[brz_http_server::post("/api/runtime-work/cancel")]
+async fn cancel_task(
+    #[inject(state)] state: &RuntimeWorkState,
+    #[auth] user: SessionUser,
+    body: Value,
+) -> Result<CancelResponse, FastApiError> {
+    let address = decode_request::<TaskControlAddress>(body)?.normalize()?;
+    let reply = call_task_control(
+        state,
+        user.id,
+        &address,
+        "runtime.tasks.cancel",
+        address.payload(),
+        None,
+    )
+    .await?;
+    Ok(cancellation(address, &reply))
+}
+
+#[test]
+fn cancel_reports_failure_and_preserves_original_task() {
+    let addr = NormalizedAddress::new("d".into(), Some("/a"), " t ", None);
+    let response = cancellation(
+        NormalizedAddress::new("d".into(), Some("/a"), " t ", None),
+        &json!({"success":false}),
+    );
+    assert_eq!(
+        json!(response),
+        json!({"accepted":false,"taskId":"t","workspacePath":"/a","error":"Runtime cancel failed"})
+    );
+    // The source coerces `accepted` with `bool(...)`, so a numeric truthy value
+    // is accepted rather than treated as a missing boolean.
+    assert!(cancellation(addr, &json!({"accepted":1})).accepted);
+}
+
 #[brz_http_server::post("/api/runtime-work/goal/get")]
 async fn get_goal(
     #[inject(state)] state: &RuntimeWorkState,
@@ -81,7 +154,7 @@ async fn call_goal(
     method: &str,
     payload: Map<String, Value>,
 ) -> Result<GoalResult, FastApiError> {
-    let result = call_task_control(state, user_id, address, method, payload).await?;
+    let result = call_task_control(state, user_id, address, method, payload, None).await?;
     serde_json::from_value(result).map_err(|_| gateway_error("Invalid Runtime goal response"))
 }
 
@@ -89,12 +162,21 @@ async fn call_goal(
 async fn control_message_sequence(
     #[inject(state)] state: &RuntimeWorkState,
     #[auth] user: SessionUser,
+    #[header("x-request-id")] request_id: Option<crate::http_compat::LogRequestId<'_>>,
     body: Value,
 ) -> Result<Value, FastApiError> {
     let request: SequenceRequest = decode_request(body)?;
     let address = request.address.normalize()?;
     let (method, payload) = request.operation.into_rpc(&address);
-    call_task_control(state, user.id, &address, method, payload).await
+    call_task_control(
+        state,
+        user.id,
+        &address,
+        method,
+        payload,
+        request_id.and_then(|id| id.0),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -143,6 +225,7 @@ async fn call_task_control(
     address: &NormalizedAddress,
     method: &str,
     payload: Map<String, Value>,
+    request_id: Option<&str>,
 ) -> Result<Value, FastApiError> {
     let owner = i64::from(user_id);
     ensure_owned_device(state, owner, &address.device_id).await?;
@@ -165,7 +248,18 @@ async fn call_task_control(
     )
     .await
     .map_err(|error| match error {
-        CallFailure::Rpc(error) => gateway_error(error.message),
+        CallFailure::Rpc(error) => {
+            if method.starts_with("runtime.tasks.sequence.") {
+                tracing::warn!(
+                    method,
+                    request_id,
+                    code = %error.code,
+                    retryable = error.retryable,
+                    "runtime message sequence RPC failed"
+                );
+            }
+            gateway_error(error.message)
+        }
         CallFailure::Internal => FastApiError::unhandled(),
     })?;
     Ok(result)
@@ -185,7 +279,7 @@ struct GoalSetRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct TaskControlAddress {
+pub(super) struct TaskControlAddress {
     #[serde(alias = "device_id")]
     device_id: String,
     #[serde(alias = "workspace_path")]
@@ -197,7 +291,7 @@ struct TaskControlAddress {
 }
 
 impl TaskControlAddress {
-    fn normalize(self) -> Result<NormalizedAddress, FastApiError> {
+    pub(super) fn normalize(self) -> Result<NormalizedAddress, FastApiError> {
         if self.device_id.trim().is_empty() {
             return Err(validation_error(
                 &["body", "address", "deviceId"],
@@ -273,7 +367,7 @@ fn present_field<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum GoalStatus {
+pub(super) enum GoalStatus {
     Active,
     Paused,
     Blocked,
@@ -381,7 +475,9 @@ struct GoalClearResponse {
     cleared: bool,
 }
 
-fn decode_request<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, FastApiError> {
+pub(super) fn decode_request<T: serde::de::DeserializeOwned>(
+    body: Value,
+) -> Result<T, FastApiError> {
     serde_json::from_value(body).map_err(|error| validation_error(&["body"], &error.to_string()))
 }
 
@@ -392,7 +488,7 @@ fn decode_goal(body: Value) -> Result<RuntimeGoal, FastApiError> {
         .ok_or_else(|| gateway_error("Runtime goal response did not match the Goal contract"))
 }
 
-fn validation_error(location: &[&str], message: &str) -> FastApiError {
+pub(super) fn validation_error(location: &[&str], message: &str) -> FastApiError {
     FastApiError::request_validation([
         json!({"type": "value_error", "loc": location, "msg": message}),
     ])

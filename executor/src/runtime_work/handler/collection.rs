@@ -12,6 +12,8 @@ pub(in crate::runtime_work::handler) struct TaskSendGate {
     id: String,
     registry: TaskSendGates,
     mutex: Arc<AsyncMutex<()>>,
+    pub(super) prediction: AsyncMutex<()>,
+    pub(super) native_settled: tokio::sync::Notify,
 }
 
 impl std::ops::Deref for TaskSendGate {
@@ -77,6 +79,52 @@ impl RuntimeWorkRpcHandler {
             return Err(AppIpcError::new("not_found", "runtime task was not found"));
         }
         Ok(())
+    }
+
+    pub(super) async fn archive_link_from_payload(
+        &self,
+        payload: &Value,
+    ) -> Result<RuntimeTaskLink, AppIpcError> {
+        let Some(expected) = payload.get("confirmedArchive") else {
+            return self.task_link_from_payload(payload, false).await;
+        };
+        let missing = || AppIpcError::new("not_found", "Confirmed archive task changed");
+        let id = runtime_task_id(payload).ok_or_else(missing)?;
+        self.require_device_task_address(&id, runtime_session_id_from_payload(payload).as_deref())?;
+        if let Some(link) = self.local_task_link(&id) {
+            return Ok(link);
+        }
+        // Catalog-only conversations use their native thread ID as the task ID.
+        // Never scan the entire retained task store for each archive request.
+        if expected["threadId"].as_str() != Some(&id) || !can_search_codex_catalog(payload, None) {
+            return Err(missing());
+        }
+        self.native_archive_link(&id).await
+    }
+
+    pub(super) async fn native_archive_link(
+        &self,
+        id: &str,
+    ) -> Result<RuntimeTaskLink, AppIpcError> {
+        let missing = || AppIpcError::new("not_found", "Confirmed native archive task changed");
+        if !is_codex_thread_id(id) {
+            return Err(missing());
+        }
+        let response = read_codex_thread_metadata(&self.codex_app_server, id)
+            .await
+            .map_err(|_| missing())?;
+        let thread = &response["thread"];
+        if thread["id"] != id
+            || string_field(thread, "cwd").is_none()
+            || thread["archived"] == true
+            || thread["path"].as_str().is_some_and(|path| {
+                path.split(['/', '\\'])
+                    .any(|part| part == "archived_sessions")
+            })
+        {
+            return Err(missing());
+        }
+        Ok(self.link_from_thread(thread, None))
     }
 
     pub(super) async fn task_link_from_payload(
@@ -329,6 +377,24 @@ impl RuntimeWorkRpcHandler {
         self.store.canonical_local_task_id(task_id)
     }
 
+    pub(super) async fn wait_for_native_settlement(
+        &self,
+        gate: &TaskSendGate,
+        deadline: tokio::time::Instant,
+    ) -> bool {
+        loop {
+            // Register before reading state so a concurrent notify_waiters cannot be lost.
+            let settled = gate.native_settled.notified();
+            if !self.native_task_holds_capacity(&gate.id) {
+                // A ready notification can win timeout_at even after the deadline.
+                return tokio::time::Instant::now() < deadline;
+            }
+            if tokio::time::timeout_at(deadline, settled).await.is_err() {
+                return false;
+            }
+        }
+    }
+
     pub(super) fn task_send_gate(&self, local_task_id: &str) -> Arc<TaskSendGate> {
         // Both aliases must share a gate so send and history edits serialize.
         let id = self.canonical_local_task_id(local_task_id);
@@ -347,6 +413,8 @@ impl RuntimeWorkRpcHandler {
             id: id.to_owned(),
             registry: Arc::clone(&self.task_send_gates),
             mutex: Arc::new(AsyncMutex::new(())),
+            prediction: AsyncMutex::new(()),
+            native_settled: tokio::sync::Notify::new(),
         });
         registry.insert(id.to_owned(), Arc::downgrade(&gate));
         gate

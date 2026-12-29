@@ -26,7 +26,136 @@ fn pending(connection: &Connection, context: &str) -> Result<Vec<Value>, TaskRun
     rows.map(|row| feed::parse(row?)).collect()
 }
 
+// Persist only the latest revision per Issue. A new full-board scan is never
+// needed to reconstruct this state on restart or to recheck pending access.
+fn collect_issues(
+    tx: &Connection,
+    state: &mut Value,
+    context: &str,
+    page: &Value,
+    accepted: &mut HashSet<String>,
+    make_event: impl Fn(&Value) -> Result<Option<Value>, TaskRuntimeError>,
+) -> Result<bool, TaskRuntimeError> {
+    let Some(rows) = page["issues"].as_array() else {
+        return Ok(false);
+    };
+    if rows.len() > 20 {
+        return Err(invalid("Too many cloud Issues"));
+    }
+    let cutoff = state["target"]["binding"]["sourceCutoff"]
+        .as_str()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .ok_or_else(|| invalid("Project source cutoff is unavailable"))?;
+    let include = planning::policy(&state["target"]).is_some_and(|p| p.include_existing_issues);
+    for row in rows {
+        let Some(mut event) = make_event(row)? else {
+            continue;
+        };
+        let id = event["issueId"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing cloud Issue identity"))?
+            .to_owned();
+        planning::observe(state, &event["issue"]);
+        let key = format!("issue:{id}");
+        let digest = LocalTaskStore::coordination_event_version(&event["issue"]);
+        let changed=tx.execute(
+            "INSERT INTO project_router_receipts(context_id,snapshot_id,receipt) VALUES(?1,?2,?3)
+             ON CONFLICT(context_id,snapshot_id) DO UPDATE SET receipt=excluded.receipt WHERE receipt<>excluded.receipt",
+            params![context,key,json!(digest).to_string()])?;
+        if changed == 0 {
+            continue;
+        }
+        let at = event["receivedAt"]
+            .as_str()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .ok_or_else(|| invalid("Invalid cloud Issue timestamp"))?;
+        if at < cutoff {
+            if !include || state["questions"].get(&id).is_some() {
+                continue;
+            }
+            let Some(input) = planning::candidate(&state["target"], &event["issue"]) else {
+                continue;
+            };
+            event = input;
+        } else if let Some(questions) = state["questions"].as_object_mut() {
+            questions.remove(&id);
+        }
+        let entity = LocalTaskStore::coordination_event_version(&json!(["issue", id]));
+        event["sourceEntity"] = json!(entity);
+        event["sourceKind"] = json!("issue");
+        event["sourceId"] = json!(id);
+        event["status"] = json!("pending");
+        feed::save_pending(tx, context, &event)?;
+        accepted.insert(entity);
+    }
+    state["cloudIssueCursor"] = page["nextIssue"].clone();
+    if state["cloudIssueCursor"].is_null() {
+        state["bootstrapDone"] = json!(true);
+    }
+    Ok(state["bootstrapDone"] != true)
+}
+
+// The persisted maps preserve insertion order. Keep discovery independent of
+// this rotation so unreviewed results do not trigger a tight intake loop.
+fn tracked_page(state: &Value) -> (Vec<String>, usize) {
+    let maps = ["activeWork", "outcomes"]
+        .into_iter()
+        .filter_map(|key| state[key].as_object());
+    let total = maps.clone().map(|map| map.len()).sum::<usize>();
+    let offset = state["cloudWorkOffset"].as_u64().unwrap_or_default() as usize;
+    let start = if offset < total { offset } else { 0 };
+    let previous = state["lastReview"]["issueId"].as_str();
+    let mut ids = maps
+        .flat_map(|map| map.keys())
+        .skip(start)
+        .take(PAGE - usize::from(previous.is_some()))
+        .cloned()
+        .collect::<Vec<_>>();
+    let end = start + ids.len();
+    if let Some(id) = previous {
+        if !ids.iter().any(|key| key == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    (ids, if end < total { end } else { 0 })
+}
+
+fn refresh_tracked(
+    state: &mut Value,
+    page: &Value,
+    make_event: impl Fn(&Value) -> Result<Option<Value>, TaskRuntimeError>,
+) -> Result<Vec<String>, TaskRuntimeError> {
+    let (ids, next) = tracked_page(state);
+    if !ids.is_empty() && page["trackedIds"] != json!(ids) {
+        return Err(TaskRuntimeError::VersionConflict);
+    }
+    let rows = page["tracked"].as_array().map_or(&[][..], Vec::as_slice);
+    if rows.len() != ids.len() {
+        return Err(invalid("Missing cloud work refresh"));
+    }
+    for (id, row) in ids.iter().zip(rows) {
+        if row.is_null() {
+            planning::forget_issue(state, id);
+            continue;
+        }
+        if row["kind"] != "issue"
+            || row["issue"]["id"] != id.as_str()
+            || row["entityId"] != id.as_str()
+        {
+            return Err(invalid("Cloud work refresh changed the Issue identity"));
+        }
+        let event = make_event(row)?.ok_or_else(|| invalid("Invalid cloud work state"))?;
+        planning::observe(state, &event["issue"]);
+    }
+    state["cloudWorkOffset"] = json!(next);
+    Ok(ids)
+}
+
 impl LocalTaskStore {
+    pub fn project_router_cloud_tracked_ids(state: &Value) -> Vec<String> {
+        tracked_page(state).0
+    }
+
     pub fn project_router_cloud_request(
         &self,
         target: &Value,
@@ -94,6 +223,9 @@ impl LocalTaskStore {
             accepted.insert(entity.to_owned());
             feed::save_pending(&tx, &context, &event)?;
         }
+        let tracked = refresh_tracked(&mut state, page, &make_event)?;
+        let initial_more =
+            collect_issues(&tx, &mut state, &context, page, &mut accepted, &make_event)?;
         let mut previous_seq = after;
         for row in changes {
             previous_seq = row["sequence"]
@@ -137,8 +269,9 @@ impl LocalTaskStore {
                 }
             })
             .collect();
-        state["sourceMore"] = json!(page["more"] == true || deferred);
+        state["sourceMore"] = json!(page["more"] == true || deferred || initial_more);
         let source = json!({"project":project,"group":group,"issues":issues.into_values().collect::<Vec<_>>()});
+        state["cloudReviewIds"] = json!(tracked);
         let result = build_snapshot(target, &source, &mut state, events);
         save_on(&tx, &mut state)?;
         tx.commit()?;
@@ -173,6 +306,153 @@ mod tests {
         Ok(Some(
             json!({"id":"event-1","issueId":"issue-1","issue":row["issue"]}),
         ))
+    }
+
+    fn planning_target() -> Value {
+        let mut target = target();
+        target["binding"]["initiative"] = json!({"mode":"autonomous","includeExistingIssues":true,
+            "allowCreateIssue":false,"reviewIntervalMinutes":60,"maxConcurrentWork":1});
+        target
+    }
+
+    #[test]
+    fn off_page_work_releases_capacity_and_revocation_clears_stale_details() {
+        let mut state = json!({"target":planning_target(),"activeWork":{"issue-1":{"status":"running"},"removed":{"title":"restricted"}},
+            "questions":{"removed":{"question":"restricted"}},"lastReview":{"issueId":"removed","title":"restricted"}});
+        let mut done = change(2);
+        done["issue"]["executionState"] = json!("succeeded");
+        let rows = LocalTaskStore::project_router_cloud_tracked_ids(&state)
+            .into_iter()
+            .map(|id| {
+                if id == "issue-1" {
+                    done.clone()
+                } else {
+                    Value::Null
+                }
+            })
+            .collect::<Vec<_>>();
+        let ids = LocalTaskStore::project_router_cloud_tracked_ids(&state);
+        refresh_tracked(&mut state, &json!({"tracked":rows,"trackedIds":ids}), event).unwrap();
+        assert_eq!(state["activeWork"], json!({}));
+        assert_eq!(state["outcomes"]["issue-1"]["executionState"], "succeeded");
+        assert!(!state.to_string().contains("restricted"));
+    }
+
+    #[test]
+    fn rotation_keeps_capacity_and_unreviewed_outcomes_private() {
+        let target = planning_target();
+        let mut state = json!({"target":target});
+        for index in 0..PAGE {
+            state["activeWork"][format!("active-{index}")] = json!({"title":"off-page"});
+            state["outcomes"][format!("done-{index}")] = json!({"title":"old title"});
+        }
+        state["outcomes"]["later"] = json!({"title":"not reviewed"});
+        let refresh = |state: &mut Value| {
+            let ids = tracked_page(state).0;
+            let rows = ids
+                .iter()
+                .map(|id| {
+                    json!({"kind":"issue","entityId":id,
+                "issue":{"id":id,"title":"current title","status":"in_progress"}})
+                })
+                .collect::<Vec<_>>();
+            refresh_tracked(state, &json!({"tracked":rows,"trackedIds":ids}), event).unwrap()
+        };
+        assert_eq!(refresh(&mut state).len(), PAGE);
+        let ids = refresh(&mut state);
+        state["cloudReviewIds"] = json!(ids);
+        let snapshot = build_snapshot(&target, &json!({}), &mut state, vec![]);
+        assert_eq!(snapshot["available"], 0);
+        assert!(snapshot["planning"]["activeWork"].is_null());
+        assert_eq!(
+            snapshot["planning"]["outcomes"].as_object().unwrap().len(),
+            PAGE
+        );
+        assert_eq!(
+            snapshot["planning"]["outcomes"]["done-0"]["title"],
+            "current title"
+        );
+        assert_eq!(
+            snapshot["planning"]["outcomes"]["done-0"]["status"],
+            "in_progress"
+        );
+        assert!(!snapshot.to_string().contains("not reviewed"));
+        planning::record_review(
+            &mut state,
+            &snapshot,
+            &json!({"review":{"kind":"idle","reason":"Done"}}),
+        )
+        .unwrap();
+        assert_eq!(state["outcomes"], json!({"later":{"title":"not reviewed"}}));
+    }
+
+    #[test]
+    fn revisiting_a_backlog_page_does_not_requeue_an_unchanged_issue() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cloud.sqlite");
+        let store = LocalTaskStore::open(&path).unwrap();
+        let mut target = target();
+        target["binding"]["initiative"] = json!({"mode":"suggest","includeExistingIssues":true,
+            "allowCreateIssue":false,"reviewIntervalMinutes":60,"maxConcurrentWork":1});
+        target["binding"]["sourceCutoff"] = json!("2026-01-02T00:00:00Z");
+        let fixture = json!({"id":"fixture"});
+        let mut page = json!({"next":20,"changes":[],"refreshed":[],"issues":[change(1)]});
+        let make_event = |row: &Value| {
+            let mut input = event(row)?.unwrap();
+            input["receivedAt"] = json!(if row["issue"]["version"] == 1 {
+                "2026-01-01T00:00:00Z"
+            } else {
+                "2026-01-03T00:00:00Z"
+            });
+            Ok(Some(input))
+        };
+        let first = store
+            .project_router_cloud_snapshot(
+                &target,
+                &fixture,
+                &fixture,
+                (20, &[]),
+                &page,
+                make_event,
+            )
+            .unwrap();
+        assert_eq!(first["events"][0]["kind"], "planning_candidate");
+        let (_, pending) = store.project_router_cloud_request(&target).unwrap();
+        let revoke = json!({"next":20,"changes":[],"refreshed":[null],"issues":[]});
+        store
+            .project_router_cloud_snapshot(
+                &target,
+                &fixture,
+                &fixture,
+                (20, &pending),
+                &revoke,
+                make_event,
+            )
+            .unwrap();
+        let reopened = LocalTaskStore::open(&path).unwrap();
+        let repeated = reopened
+            .project_router_cloud_snapshot(
+                &target,
+                &fixture,
+                &fixture,
+                (20, &[]),
+                &page,
+                make_event,
+            )
+            .unwrap();
+        assert_eq!(repeated["skip"], true);
+        page["issues"][0] = change(2);
+        let changed = reopened
+            .project_router_cloud_snapshot(
+                &target,
+                &fixture,
+                &fixture,
+                (20, &[]),
+                &page,
+                make_event,
+            )
+            .unwrap();
+        assert_eq!(changed["events"][0]["issue"]["version"], 2);
     }
 
     #[test]

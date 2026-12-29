@@ -1,18 +1,20 @@
+use crate::user_reader::UserByIdReader;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use crate::auth::SessionUser;
 use crate::background_jobs::project::store;
 use crate::cloud_projects::members::has_permission;
-use crate::cloud_projects::{project_access, role_for_priority};
+use crate::cloud_projects::role_for_priority;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 
 use super::{
-    ProjectAssistantRosterEntry, authorize_project, endpoint_kind, invalid_permission_role,
-    roster_id, roster_read_error, roster_write_error, strings, text, text_or, wegent_agent_id,
+    ProjectAssistantRosterEntry, authorize_project, endpoint_kind, roster_id, roster_read_error,
+    roster_write_error, strings, text, text_or, wegent_agent_id,
 };
 
 #[derive(Clone, Debug, FromMysqlRow)]
@@ -24,14 +26,20 @@ struct RosterRow {
     version: i64,
 }
 
+const OWNER_SETTINGS: &str = "SELECT id, user_id, COALESCE(status,'') AS status, COALESCE(metadata,JSON_OBJECT()) AS metadata, COALESCE(version,1) AS version
+    FROM loop_items WHERE resource_type='project_assistant_roster' AND cloud_project_id=? AND user_id=?";
+
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id/assistant-roster")]
 async fn list_project_assistant_roster(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     project_id: &str,
     #[auth] user: SessionUser,
 ) -> Result<Vec<ProjectAssistantRosterEntry>, FastApiError> {
-    let project = authorize_project(&state.mysql, project_id, user.id, "Viewer").await?;
-    roster_entries(state, &project.project.id).await
+    let project = authorize_project(mysql, project_id, user.id, "Viewer").await?;
+    if !role_for_priority(project.priority).is_some_and(|role| has_permission(role, "Developer")) {
+        return Ok(Vec::new());
+    }
+    roster_entries(mysql, &project.project.id, &user).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -103,7 +111,8 @@ fn valid_endpoint_identity(endpoint_ref: &str, user_id: i64, role_id: &str) -> b
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/assistant-roster")]
 async fn upsert_project_assistant_roster(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
     project_id: &str,
     #[auth] user: SessionUser,
     body: Value,
@@ -121,30 +130,17 @@ async fn upsert_project_assistant_roster(
         .filter(|tag| !tag.is_empty())
         .collect();
     validate_input(&input)?;
-    let caller = authorize_project(&state.mysql, project_id, user.id, "Developer").await?;
+    let caller = authorize_project(mysql, project_id, user.id, "Developer").await?;
     if input.user_id != i64::from(user.id) {
         return Err(FastApiError::forbidden(
             "Only the member can authorize their own assistant",
-        ));
-    }
-    let target = authorize_project(
-        &state.mysql,
-        project_id,
-        i32::try_from(input.user_id).map_err(|_| FastApiError::validation(json!([])))?,
-        "Developer",
-    )
-    .await?;
-    let role = role_for_priority(target.priority).ok_or_else(invalid_permission_role)?;
-    if !has_permission(role, "Developer") {
-        return Err(FastApiError::forbidden(
-            "Assistant owner must be a project developer",
         ));
     }
     if input.enabled
         && let Some(agent_id) = wegent_agent_id(&input.endpoint_ref)
     {
         crate::background_jobs::project::authority::agent(
-            &state.mysql,
+            mysql,
             &caller.project.id,
             agent_id,
             input.user_id,
@@ -166,8 +162,7 @@ async fn upsert_project_assistant_roster(
     let metadata = roster_metadata(&input);
     let autonomy_policy = metadata["autonomy_policy"].clone();
     let status = if input.enabled { "active" } else { "disabled" };
-    let version = state
-        .mysql
+    let version = mysql
         .with_transaction(async |tx| {
             if input.enabled && matches!(endpoint_kind(&input.endpoint_ref), Some("local_wework" | "cloud_device")) {
                 crate::stand_in_account::lock_account_owner(tx, input.user_id).await?;
@@ -217,8 +212,7 @@ async fn upsert_project_assistant_roster(
         })
         .await
         .map_err(roster_write_error)?;
-    let user_name = state
-        .user_reader
+    let user_name = user_reader
         .get_entity_by_id(input.user_id)
         .await
         .map_err(|_| FastApiError::internal())?
@@ -247,15 +241,15 @@ async fn upsert_project_assistant_roster(
         version,
     })
 }
-pub(super) async fn roster_entries(
-    state: &AppState,
+async fn roster_entries(
+    mysql: &MysqlService,
     project_id: &str,
+    owner: &SessionUser,
 ) -> Result<Vec<ProjectAssistantRosterEntry>, FastApiError> {
-    let rows: Vec<RosterRow> = state
-        .mysql
+    let rows: Vec<RosterRow> = mysql
         .fetch_all(
-            "SELECT id,COALESCE(user_id,0) AS user_id,COALESCE(status,'') AS status,COALESCE(metadata,JSON_OBJECT()) AS metadata,COALESCE(version,1) AS version FROM loop_items WHERE resource_type='project_assistant_roster' AND cloud_project_id=? AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) ORDER BY id",
-            (project_id,),
+            format!("{OWNER_SETTINGS} AND {} ORDER BY id", store::LIVE),
+            (project_id, owner.id),
         )
         .await
         .map_err(roster_read_error)?;
@@ -264,38 +258,16 @@ pub(super) async fn roster_entries(
         if !matches!(row.status.as_str(), "active" | "disabled") {
             continue;
         }
-        let Ok(user_id) = i32::try_from(row.user_id) else {
-            continue;
-        };
-        let Some((_, priority)) =
-            project_access(&state.mysql, project_id.parse().unwrap_or(0), user_id)
-                .await
-                .map_err(roster_read_error)?
-        else {
-            continue;
-        };
-        let Some(role) = role_for_priority(priority) else {
-            continue;
-        };
-        if !has_permission(role, "Developer") {
-            continue;
-        }
-        let user_name = state
-            .user_reader
-            .get_entity_by_id(row.user_id)
-            .await
-            .map_err(|_| FastApiError::internal())?
-            .map(|user| user.user_name)
-            .unwrap_or_else(|| "未知成员（历史数据）".into());
+        let user_name = owner.user_name.clone();
         let enabled = row.status == "active";
         let mut entry = entry_from_row(project_id, row, user_name, enabled);
         if entry.enabled && entry.endpoint_kind == "wegent_agent" {
             let authorized = match wegent_agent_id(&entry.endpoint_ref) {
                 Some(agent_id) => crate::background_jobs::project::authority::agent(
-                    &state.mysql,
+                    mysql,
                     project_id,
                     agent_id,
-                    i64::from(user_id),
+                    i64::from(owner.id),
                     true,
                 )
                 .await
@@ -310,6 +282,33 @@ pub(super) async fn roster_entries(
         entries.push(entry);
     }
     Ok(entries)
+}
+
+/// Private selection is resolved under the same transaction lock as the dispatch.
+pub(super) async fn own_selection(
+    tx: &mut impl MysqlTransaction,
+    project_id: &str,
+    owner: &SessionUser,
+    id: &str,
+) -> brz_mysql::MysqlResult<ProjectAssistantRosterEntry> {
+    let row: RosterRow = tx
+        .fetch_optional(
+            format!(
+                "{OWNER_SETTINGS} AND id=? AND status='active' AND {} FOR UPDATE",
+                store::LIVE
+            ),
+            (project_id, owner.id, id),
+        )
+        .await?
+        .ok_or_else(|| brz_mysql::MysqlError::InvalidQuery {
+            reason: "assistant roster changed".into(),
+        })?;
+    Ok(entry_from_row(
+        project_id,
+        row,
+        owner.user_name.clone(),
+        true,
+    ))
 }
 
 fn entry_from_row(

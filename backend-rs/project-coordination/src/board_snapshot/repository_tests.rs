@@ -486,3 +486,18 @@ fn datetime_is_unset_matches_the_source_sentinels() {
     assert!(datetime_is_unset(parse("1970-01-01 00:00:01")));
     assert!(!datetime_is_unset(parse("2026-12-04 03:38:41")));
 }
+
+#[tokio::test]
+async fn work_item_check_uses_numeric_project_memberships() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    BoardSnapshotRepository::new(&mysql)
+        .work_item_project_role(42, 7)
+        .await
+        .unwrap();
+    let queries = mysql.queries();
+    assert_eq!(queries.len(), 1);
+    let sql = normalize(&queries[0].sql);
+    assert!(sql.contains("CAST(resource_members.resource_id AS BINARY) AS project_id"));
+    assert_eq!(sql.matches("loop_items.id = '42'").count(), 2);
+    assert!(sql.ends_with("loop_items.resource_type IN ('project') LIMIT 1"));
+}

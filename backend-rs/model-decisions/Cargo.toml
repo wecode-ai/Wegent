@@ -7,6 +7,8 @@ license.workspace = true
 description = "Authenticated decision-model catalog and provider execution"
 
 [dependencies]
+futures-util = { workspace = true, features = ["std"] }
+wegent-backend-config.workspace = true
 anyhow.workspace = true
 brz-http = { workspace = true, features = ["json", "gzip", "metrics", "slow-log"] }
 brz-http-server = { workspace = true, features = ["macros"] }
@@ -26,6 +28,7 @@ wegent-python-compat.workspace = true
 wegent-resource-store.workspace = true
 
 [dev-dependencies]
+wegent-backend-test-support.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }

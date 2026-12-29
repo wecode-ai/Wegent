@@ -7,6 +7,13 @@ use std::{future::Future, pin::Pin};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Authenticated by the local endpoint, never decoded from RPC parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalEndpointRole {
+    Client,
+    Owner,
+}
+
 pub type TurnObserver = std::sync::Arc<dyn Fn(&crate::emitter::EventEnvelope) + Send + Sync>;
 
 /// Releases a suspended Shell interaction and returns the bound attempt and its terminal delivery.
@@ -48,6 +55,9 @@ pub struct CodexRuntimeReadiness {
 }
 /// Native transport guard. It is never carried in a Runtime RPC payload.
 pub type SocketConnectionBinding = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Runs a synchronous commit only while the socket and account are still current.
+pub type SocketCommit = std::sync::Arc<dyn Fn(&mut dyn FnMut()) -> bool + Send + Sync>;
 
 pub type DeviceRoleRelay =
     dyn Fn(Value, std::time::Duration) -> BoxFuture<'static, Result<Value, String>> + Send + Sync;
@@ -153,8 +163,22 @@ pub trait RuntimeWorkHandler: Send + Sync {
     fn handle_app_runtime_rpc<'a>(
         &'a self,
         data: Value,
+        _role: LocalEndpointRole,
     ) -> BoxFuture<'a, Result<Value, AppIpcError>> {
         self.handle_runtime_rpc(data)
+    }
+
+    fn handle_socket_codex_auth(
+        &self,
+        _data: Value,
+        _commit: SocketCommit,
+    ) -> BoxFuture<'_, Result<Value, AppIpcError>> {
+        Box::pin(async {
+            Err(AppIpcError::new(
+                "permission_denied",
+                "Codex authentication replacement unavailable",
+            ))
+        })
     }
 
     fn handle_socket_runtime_rpc<'a>(
@@ -172,7 +196,7 @@ pub trait RuntimeWorkHandler: Send + Sync {
     ) -> BoxFuture<'_, Result<AppIpcRuntimeResult, AppIpcError>> {
         let request = serde_json::json!({"method": "runtime.tasks.list", "payload": payload});
         Box::pin(async move {
-            self.handle_app_runtime_rpc(request)
+            self.handle_app_runtime_rpc(request, LocalEndpointRole::Client)
                 .await
                 .map(AppIpcRuntimeResult::Json)
         })

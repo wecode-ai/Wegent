@@ -6,7 +6,7 @@
 //!
 //! Mirrors `ArchiveService.archive_workspace` for the sandbox endpoints
 //! (`app/api/endpoints/internal/workspace_archives.py:100`): presign an object
-//! URL under `workspace-archives/{task_id}/archive.tar.gz`, ask the executor
+//! URL under the task and archive generation, ask the executor
 //! manager to archive the sandbox workspace, recover an upload that completed
 //! even though its response failed, and build the `ArchiveInfo` the endpoint
 //! persists on the task. The source's broad `except Exception` collapses every
@@ -18,7 +18,6 @@ use chrono::{SecondsFormat, SubsecRound as _, Utc};
 use serde::Serialize;
 use serde_json::{Value, json};
 use wegent_executor_manager::executor_manager::{ArchiveOutcome, ExecutorManager};
-use wegent_python_compat::json_compat::python_truthy;
 
 use super::save::number;
 use super::storage::ArchiveStorage;
@@ -69,7 +68,7 @@ pub(crate) async fn archive_workspace(
     task_id: i64,
     executor_name: &str,
     executor_namespace: &str,
-    runtime_type: &str,
+    generation: &str,
 ) -> SandboxArchiveOutcome {
     match archive(
         http,
@@ -78,7 +77,7 @@ pub(crate) async fn archive_workspace(
         task_id,
         executor_name,
         executor_namespace,
-        runtime_type,
+        generation,
     )
     .await
     {
@@ -97,14 +96,16 @@ async fn archive(
     task_id: i64,
     executor_name: &str,
     executor_namespace: &str,
-    runtime_type: &str,
+    generation: &str,
 ) -> anyhow::Result<SandboxArchiveOutcome> {
     if !archive_enabled() {
         tracing::info!("workspace archiving is disabled");
         return Ok(SandboxArchiveOutcome::Failed);
     }
     let storage = ArchiveStorage::from_env()?;
-    let (upload_url, storage_key) = storage.generate_upload_url(http, task_id).await?;
+    let (upload_url, storage_key) = storage
+        .generate_upload_url(http, task_id, Some(generation))
+        .await?;
     let max_size = number("WORKSPACE_ARCHIVE_MAX_SIZE_MB", 2048)?;
     let result = match executor_manager
         .archive_workspace_with_http(
@@ -114,7 +115,7 @@ async fn archive(
             executor_name,
             executor_namespace,
             max_size,
-            runtime_type,
+            crate::service::RUNTIME_TYPE_SANDBOX,
         )
         .await
     {
@@ -123,7 +124,7 @@ async fn archive(
             tracing::info!(task_id, "sandbox has no data");
             return Ok(SandboxArchiveOutcome::EmptySandbox);
         }
-        Ok(ArchiveOutcome::Archived(result)) if python_truthy(&result) => result,
+        Ok(ArchiveOutcome::Archived(result)) if reported_archive_size(&result).is_some() => result,
         // The executor may have uploaded the file before its response failed;
         // `_try_recover_archive` stats the object so a successful upload is
         // not discarded.
@@ -146,7 +147,7 @@ async fn archive(
         storage_key,
         archived_at: archive_timestamp(now),
         expires_at: archive_timestamp(expires),
-        size_bytes: result.get("size_bytes").and_then(Value::as_i64),
+        size_bytes: reported_archive_size(&result),
         // `archive_result.get("session_file_included", False)` /
         // `archive_result.get("git_included", False)`.
         session_file_included: result
@@ -160,21 +161,26 @@ async fn archive(
     }))
 }
 
-/// `_try_recover_archive`: `archive_exists` then `stat_object`, returning the
-/// uploaded object's size when it exists.
+fn reported_archive_size(result: &Value) -> Option<i64> {
+    result
+        .get("size_bytes")
+        .and_then(Value::as_i64)
+        .filter(|size| *size > 0)
+}
+
+/// A failed or incomplete response can be recovered only from a nonempty upload.
 async fn recover_archived_size(
     http: &brz_http::RequestHttp<'_>,
     storage: &ArchiveStorage,
     storage_key: &str,
 ) -> anyhow::Result<Option<i64>> {
-    if !storage.archive_exists(http, storage_key).await? {
-        return Ok(None);
-    }
-    let size = storage
+    storage
         .archive_size(http, storage_key)
         .await?
-        .ok_or_else(|| anyhow::anyhow!("archive object disappeared before its size was read"))?;
-    Ok(Some(i64::try_from(size)?))
+        .filter(|size| *size > 0)
+        .map(i64::try_from)
+        .transpose()
+        .map_err(Into::into)
 }
 
 /// Both sandbox and executor archiving use the same default-on boolean setting.
@@ -193,7 +199,7 @@ fn parse_archive_enabled(value: Option<&str>) -> bool {
 
 /// `get_workspace_archive_timezone()`: the configured zone, falling back to
 /// UTC exactly like the source's `ZoneInfoNotFoundError` branch.
-fn archive_zone() -> chrono_tz::Tz {
+pub(super) fn archive_zone() -> chrono_tz::Tz {
     crate::config::env_or_dotenv("WORKSPACE_ARCHIVE_TIMEZONE")
         .unwrap_or_else(|| DEFAULT_TIMEZONE.to_owned())
         .parse()
@@ -202,7 +208,7 @@ fn archive_zone() -> chrono_tz::Tz {
 
 /// `datetime.isoformat()` for one archive timestamp: six fractional digits
 /// when the microsecond component is nonzero, omitted otherwise.
-fn archive_timestamp(value: chrono::DateTime<chrono_tz::Tz>) -> String {
+pub(super) fn archive_timestamp(value: chrono::DateTime<chrono_tz::Tz>) -> String {
     value
         .trunc_subsecs(6)
         .to_rfc3339_opts(SecondsFormat::AutoSi, false)
@@ -212,6 +218,18 @@ fn archive_timestamp(value: chrono::DateTime<chrono_tz::Tz>) -> String {
 mod tests {
     use super::*;
     use chrono::{TimeZone as _, Timelike as _};
+
+    #[test]
+    fn archive_receipt_requires_a_positive_size() {
+        for receipt in [
+            json!({"size_bytes": 0}),
+            json!({"size_bytes": -1}),
+            json!({"success": true}),
+        ] {
+            assert_eq!(reported_archive_size(&receipt), None);
+        }
+        assert_eq!(reported_archive_size(&json!({"size_bytes": 23})), Some(23));
+    }
 
     #[test]
     fn archive_switch_defaults_on_and_accepts_boolean_spellings() {

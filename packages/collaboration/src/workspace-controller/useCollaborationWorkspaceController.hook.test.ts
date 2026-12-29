@@ -473,6 +473,56 @@ describe('useCollaborationWorkspaceController location effects', () => {
     expect(controller.state.issues).toEqual([issueB])
   })
 
+  it('keeps authorized relations in the open detail across board and read updates until revalidated', async () => {
+    const api = createApi()
+    const location = {
+      projectId: projectA.id,
+      issueId: issueA.id,
+      view: 'board' as const,
+    }
+    const child = { ...issueB, parent_id: issueA.id, can_view_detail: true }
+    vi.mocked(api.issues.get).mockResolvedValueOnce({
+      ...issueA,
+      related_issues: [child],
+    })
+    const render = () => RenderControllerFixture(api, location)
+    render()
+    await vi.waitFor(() => expect(render().state.project?.id).toBe(projectA.id))
+    expect(render().state.issues).toEqual([issueA])
+    expect(render().state.selectedIssue?.related_issues).toEqual([child])
+    render().commands.confirmIssueRead({ ...issueA, is_unread: false })
+    expect(render().state.selectedIssue?.related_issues).toEqual([child])
+    vi.mocked(api.issues.get).mockResolvedValueOnce({
+      ...issueA,
+      related_issues: [],
+    })
+    await render().commands.loadSelectedIssue(issueA.id, projectA.id)
+    expect(render().state.selectedIssue?.related_issues).toEqual([])
+    vi.mocked(api.issues.get).mockResolvedValueOnce(issueB)
+    await render().commands.loadSelectedIssue(issueB.id, projectA.id)
+    expect(render().state.selectedIssueLoad?.status).toBe('unavailable')
+  })
+
+  it('archives the current project subtree and keeps the linked Issue in its own board', async () => {
+    const api = createApi()
+    const child = { ...issueB, parent_id: issueA.id }
+    const localChild = { ...issueA, id: 'local-child', parent_id: issueA.id }
+    vi.mocked(api.issues.getBoardSnapshot).mockImplementation(async id => ({
+      items: id === projectA.id ? [issueA, localChild] : [child],
+      members: [],
+      agents: [],
+      taskBindings: [],
+    }))
+    const location = { projectId: projectA.id, issueId: null, view: 'board' as const }
+    const render = () => RenderControllerFixture(api, location)
+    render()
+    await vi.waitFor(() => expect(render().state.issues).toEqual([issueA, localChild]))
+    await render().commands.loadProjectSnapshot(projectB.id)
+    await render().commands.archiveIssue(issueA.id)
+    expect(render().state.issues).toEqual([])
+    expect(render().state.projectItems[projectB.id]).toEqual([child])
+  })
+
   it('clears the old issue immediately and rejects its response after switching issue IDs', async () => {
     const issueBResponse = deferred<CollaborationIssue>()
     const api = createApi()

@@ -21,7 +21,6 @@ type StandInIdentityEntry = {
 
 export type StandInEntry =
   | { kind: 'home'; scheduled: boolean; create?: boolean }
-  | { kind: 'conversation'; deviceId: string; taskId: string; userId?: string }
   | StandInIdentityEntry
   | { kind: 'error'; error: StandInEntryError }
 
@@ -78,19 +77,13 @@ export function parseStandInEntry(route: string): StandInEntry {
   }
   const read = (key: string) => query.get(key) ?? undefined
   const [deviceId, profileId, settingsRequest, userId] = identityKeys.map(read)
-  const [conversationDeviceId, taskId] = conversationKeys.map(read)
+  if (conversationKeys.some(read)) return { kind: 'error', error: 'unsupported' }
   const view = read('view')
-  if (view === 'messages' && !identityKeys.some(read) && !conversationKeys.some(read))
-    return { kind: 'home', scheduled: false }
-  if (view === 'create' && !identityKeys.some(read) && !conversationKeys.some(read))
+  if (view === 'messages' && !identityKeys.some(read)) return { kind: 'home', scheduled: false }
+  if (view === 'create' && !identityKeys.some(read))
     return { kind: 'home', scheduled: false, create: true }
   if (view && view !== 'scheduled') return { kind: 'error', error: 'unsupported' }
   const scheduled = view === 'scheduled'
-  if (conversationDeviceId || taskId) {
-    if (!conversationDeviceId || !taskId || deviceId || profileId || settingsRequest || scheduled)
-      return { kind: 'error', error: 'unsupported' }
-    return { kind: 'conversation', deviceId: conversationDeviceId, taskId, userId }
-  }
   if (!deviceId && !profileId) {
     if (settingsRequest || userId) return { kind: 'error', error: 'missing_identity' }
     return { kind: 'home', scheduled }

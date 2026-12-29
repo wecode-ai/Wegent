@@ -136,8 +136,23 @@ export function mergeRuntimeConversationTurn(
   };
 }
 
+/** An explicit replacement or removal takes precedence even when its value is null. */
+export function isThinImagePayload(
+  payload: unknown,
+): payload is { kind: "image_generation" } | undefined {
+  return (
+    payload === undefined ||
+    (payload !== null &&
+      typeof payload === "object" &&
+      !Array.isArray(payload) &&
+      Reflect.get(payload, "kind") === "image_generation" &&
+      !Object.hasOwn(payload, "source") &&
+      !Object.hasOwn(payload, "imageBase64"))
+  );
+}
+
 /** Optional artifact references omitted by a snapshot cannot retract a completed image. */
-function preserveCompletedImageArtifact(
+export function preserveCompletedImageArtifact(
   previous: RuntimeConversationItem | undefined,
   incoming: RuntimeConversationItem,
 ): RuntimeConversationItem {
@@ -162,16 +177,7 @@ function preserveCompletedImageArtifact(
     Reflect.get(artifact, "kind") !== "image_generation"
   )
     return incoming;
-  if (
-    payload !== undefined &&
-    (!payload ||
-      typeof payload !== "object" ||
-      Array.isArray(payload) ||
-      Reflect.get(payload, "kind") !== "image_generation" ||
-      Object.hasOwn(payload, "source") ||
-      Object.hasOwn(payload, "imageBase64"))
-  )
-    return incoming;
+  if (!isThinImagePayload(payload)) return incoming;
   if (!hasGeneratedImageArtifact(artifact)) return incoming;
   return {
     ...incoming,
@@ -202,13 +208,42 @@ function prependRuntimeConversationItems(
   snapshotItems: RuntimeConversationItem[],
   preserveLocalTerminal: boolean,
 ): RuntimeConversationItem[] {
+  // A legacy history page can assign its own item ID to a live user row.
+  // Keep repeated item IDs in occurrence order and prefer the native ID.
+  const byItem = new Map<string, number[]>();
+  const byUser = new Map<string, number>();
+  for (let i = localItems.length - 1; i >= 0; i--) {
+    const item = localItems[i];
+    const indexes = byItem.get(item.id);
+    if (indexes) indexes.push(i);
+    else byItem.set(item.id, [i]);
+    if (item.type === "user_message") byUser.set(item.message.id, i);
+  }
   const matchedLocalIndexes = new Set<number>();
+  // A matched item separates replies that can legitimately have identical text.
+  const repliesAfter = new Map<number, Map<string, number>>()
+  let anchor = -1
   const mergedSnapshotItems = snapshotItems.map((snapshotItem) => {
-    const localIndex = localItems.findIndex(
-      (localItem, index) =>
-        !matchedLocalIndexes.has(index) && localItem.id === snapshotItem.id,
-    );
-    if (localIndex < 0) return snapshotItem;
+    const indexes = byItem.get(snapshotItem.id);
+    let localIndex = indexes?.pop();
+    while (localIndex !== undefined && matchedLocalIndexes.has(localIndex))
+      localIndex = indexes?.pop();
+    if (localIndex === undefined && snapshotItem.type === "user_message")
+      localIndex = byUser.get(snapshotItem.message.id);
+    if (localIndex === undefined || matchedLocalIndexes.has(localIndex)) {
+      // Legacy pages assign new IDs to live replies. Reserve exact matches first.
+      if (snapshotItem.type === 'assistant_text' && snapshotItem.position !== undefined) {
+        const { content } = snapshotItem
+        let counts = repliesAfter.get(anchor)
+        if (!counts) {
+          counts = new Map()
+          repliesAfter.set(anchor, counts)
+        }
+        counts.set(content, (counts.get(content) ?? 0) + 1)
+      }
+      return snapshotItem
+    }
+    anchor = localIndex
     matchedLocalIndexes.add(localIndex);
     return mergeRuntimeConversationItem(
       localItems[localIndex],
@@ -216,9 +251,19 @@ function prependRuntimeConversationItems(
       preserveLocalTerminal,
     );
   });
-  const remainingLocalItems = localItems.filter(
-    (_, index) => !matchedLocalIndexes.has(index),
-  );
+  anchor = -1
+  const remainingLocalItems = localItems.filter((item, index) => {
+    if (matchedLocalIndexes.has(index)) {
+      anchor = index
+      return false
+    }
+    if (item.type !== 'assistant_text' || item.position !== undefined) return true
+    const counts = repliesAfter.get(anchor)
+    const count = counts?.get(item.content)
+    if (!counts || !count) return true
+    counts.set(item.content, count - 1)
+    return false
+  })
   const leadingUserCount = remainingLocalItems.findIndex(
     (item) => item.type !== "user_message",
   );

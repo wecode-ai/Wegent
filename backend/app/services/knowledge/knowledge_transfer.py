@@ -23,7 +23,7 @@ from app.models.knowledge import (
 from app.models.user import User
 from app.schemas.knowledge import MAX_TRANSFER_RESOURCE_COUNT, TransferDocumentsResponse
 from app.schemas.namespace import GroupRole
-from app.services.group_permission import get_effective_role_in_group
+from app.services.knowledge.group_permissions import get_effective_role_in_group
 from app.services.knowledge.knowledge_service import (
     KnowledgeService,
     _get_rag_gateway,

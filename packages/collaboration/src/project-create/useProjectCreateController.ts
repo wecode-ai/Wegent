@@ -376,6 +376,7 @@ export function useProjectCreateController({
       try {
         await resourceSetup?.validate?.(selection);
       } catch (cause) {
+        resourceSetup?.onCreationStep?.(location, "project_validation_failed");
         host?.track?.("failed");
         setError(
           host?.formatError?.(cause, labels.preflightFailed) ??
@@ -426,10 +427,13 @@ export function useProjectCreateController({
           });
           createdProjectLocation.current = location;
           setCreatedProject(project);
+          resourceSetup.onCreationStep?.(location, "project_setup_failed");
           host?.track?.("failed");
           setError(labels.partialConfiguration);
           return;
         }
+        if (!selection.template)
+          resourceSetup.onCreationStep?.(location, "project_configured");
       }
       host?.track?.("created");
       onCreated(project, location);
@@ -440,6 +444,8 @@ export function useProjectCreateController({
         labels,
         nameLength,
       );
+      if (cause instanceof RepositoryProviderError || fieldError)
+        resourceSetup?.onCreationStep?.(location, "project_validation_failed");
       if (cause instanceof RepositoryProviderError) {
         setRepositoryError(projectCreateErrorMessage(cause, labels, host));
         setError(null);

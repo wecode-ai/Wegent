@@ -1,0 +1,8 @@
+# The SDK builder supplies wegent.js. Keep the authored project assets.
+!dist/
+dist/*
+!dist/index.html
+!dist/main.js
+!dist/style.css
+!dist/render.js
+!dist/assignment.js

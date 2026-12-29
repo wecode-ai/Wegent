@@ -6,11 +6,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use brz_mysql::{FromMysqlRow, MysqlResult, MysqlRow, MysqlService};
+use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlRow};
 use brz_redis::Redis;
 
 use crate::permissions::{EntityResolvers, active_namespace_names, user_groups_for_names};
-use wegent_backend_persistence::sql_support::{StatementArg, quote_sql_literal};
+use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_resource_store::kind_rows::{
     KIND_COLUMNS, KindRow, named_kind_rows, named_kind_rows_statement, referenced_listing,
     referenced_listing_statement,
@@ -27,10 +27,48 @@ pub fn shell_named_public_statement(names: &[String]) -> String {
     )
 }
 
+/// Resolve a single default-namespace Shell for execution readiness.
+/// Personal and public names use database collation, but approved references
+/// match the exact stored spelling after the user-scoped listing.
+pub async fn resolve_default_shell(
+    mysql: &impl brz_mysql::Mysql,
+    owner: i64,
+    name: &str,
+) -> MysqlResult<Option<KindRow>> {
+    use wegent_resource_store::kind_rows::{
+        first_requested_row, referenced_user_listing_statement,
+    };
+    let names = [name.to_owned()];
+    let personal = named_kind_rows_statement(
+        &names,
+        &format!(
+            "kinds.kind = 'Shell' AND kinds.user_id = {owner} AND kinds.namespace = 'default'"
+        ),
+    );
+    if let Some(row) =
+        first_requested_row(named_kind_rows(mysql, &personal, Vec::new()).await?, name)
+    {
+        return Ok(Some(row));
+    }
+    let references = referenced_user_listing_statement("Shell", owner);
+    if let Some(row) = referenced_listing(mysql, &references, Vec::new())
+        .await?
+        .into_iter()
+        .find(|row| row.kind.name == name)
+    {
+        return Ok(Some(row.kind));
+    }
+    let public = shell_named_public_statement(&names);
+    Ok(first_requested_row(
+        named_kind_rows(mysql, &public, Vec::new()).await?,
+        name,
+    ))
+}
+
 /// Resolve by owner, approved reference, authorized group, then public Shell.
 /// Keys retain the requested namespace even when a reference points elsewhere.
 pub async fn resolve_shells<R: Redis>(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     refs: &[ShellKey],
@@ -74,55 +112,56 @@ fn missing_keys(resolved: &ResolvedShells, refs: &[ShellKey]) -> Vec<ShellKey> {
 
 /// Include the entire requested identity in the relation and projection:
 /// database collation matches must retain the caller's name/namespace bytes.
-fn scoped_shells_statement(count: usize, owner_only: bool) -> String {
-    let relation =
-        vec!["SELECT ? AS owner_id, ? AS name, ? AS namespace"; count].join(" UNION ALL ");
+fn scoped_shells_statement(refs: &[ShellKey], owner_only: bool) -> String {
+    // Source renders the lookup relation as text. Keep the literal types so
+    // MySQL can infer the derived table's column types and collations.
+    let relation = refs
+        .iter()
+        .map(|(owner, name, namespace)| {
+            format!(
+                "SELECT {owner} AS owner_id, {} AS name, {} AS namespace",
+                quote_sql_literal(name),
+                quote_sql_literal(namespace)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
     let owner_filter = if owner_only {
         " AND kinds.user_id = anon_1.owner_id"
     } else {
         ""
     };
     format!(
-        "SELECT anon_1.owner_id AS requested_owner_id, anon_1.name AS requested_name, \
-         anon_1.namespace AS requested_namespace, {KIND_COLUMNS} \n\
+        "SELECT anon_1.owner_id AS anon_1_owner_id, anon_1.name AS anon_1_name, \
+         anon_1.namespace AS anon_1_namespace, {KIND_COLUMNS} \n\
          FROM ({relation}) AS anon_1 \n\
-         INNER JOIN kinds ON kinds.name = anon_1.name AND kinds.namespace = anon_1.namespace \n\
-         WHERE kinds.is_active IS true AND kinds.kind = 'Shell'{owner_filter} \n\
+         INNER JOIN kinds ON kinds.name = anon_1.name AND kinds.namespace = anon_1.namespace{owner_filter} \n\
+         WHERE kinds.kind = 'Shell' AND kinds.is_active IS true \n\
          ORDER BY kinds.id"
     )
 }
 
 /// Resolve direct Shells with SQL collation matching and first-row precedence.
 async fn scoped_shells(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     refs: &[ShellKey],
     owner_only: bool,
 ) -> MysqlResult<ResolvedShells> {
     let mut resolved = HashMap::new();
-    if refs.is_empty() {
-        return Ok(resolved);
-    }
-    let arguments: Vec<_> = refs
-        .iter()
-        .flat_map(|(owner, name, namespace)| {
-            [
-                StatementArg::Int(*owner),
-                StatementArg::Str(name.clone()),
-                StatementArg::Str(namespace.clone()),
-            ]
-        })
-        .collect();
-    let rows = mysql
-        .fetch_all::<_, _, MysqlRow>(scoped_shells_statement(refs.len(), owner_only), arguments)
-        .await?;
-    for row in rows {
-        let key = (
-            row.get_at::<i64>(0)?,
-            row.get_at::<String>(1)?,
-            row.get_at::<String>(2)?,
-        );
-        if let std::collections::hash_map::Entry::Vacant(entry) = resolved.entry(key) {
-            entry.insert(Arc::new(KindRow::from_mysql_row(row)?));
+    // app.services.resource_lookup_queries.lookup_batches
+    for batch in refs.chunks(128) {
+        let rows = mysql
+            .fetch_all::<_, _, MysqlRow>(scoped_shells_statement(batch, owner_only), ())
+            .await?;
+        for row in rows {
+            let key = (
+                row.get_at::<i64>(0)?,
+                row.get_at::<String>(1)?,
+                row.get_at::<String>(2)?,
+            );
+            if let std::collections::hash_map::Entry::Vacant(entry) = resolved.entry(key) {
+                entry.insert(Arc::new(KindRow::from_mysql_row(row)?));
+            }
         }
     }
     Ok(resolved)
@@ -131,7 +170,7 @@ async fn scoped_shells(
 /// Namespace targets are shared across owners. Keep the requested namespace
 /// in this SQL relation as well, rather than matching its stored name in Rust.
 async fn reference_namespace_targets(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     refs: &[ShellKey],
 ) -> MysqlResult<BTreeMap<String, Vec<String>>> {
     let names: BTreeSet<_> = refs
@@ -165,7 +204,7 @@ async fn reference_namespace_targets(
 
 /// Attach approved personal/group references without replacing direct matches.
 async fn resolve_references(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     refs: &[ShellKey],
     resolved: &mut ResolvedShells,
 ) -> MysqlResult<()> {
@@ -231,7 +270,7 @@ async fn resolve_references(
 
 /// Authorize unresolved owners against one shared active-namespace snapshot.
 async fn resolve_groups<R: Redis>(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     refs: &[ShellKey],

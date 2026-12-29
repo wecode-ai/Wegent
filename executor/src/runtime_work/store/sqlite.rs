@@ -4,10 +4,15 @@
 
 pub(super) use native_restore::RuntimeEventOwnershipReader;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use std::{io::Write, time::Duration};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{Read, Write},
+    time::Duration,
+};
 
 use super::*;
 mod changes;
+mod ci_removals;
 mod collaboration_rounds;
 mod native_restore;
 mod presentation_eligibility;
@@ -257,13 +262,16 @@ fn table_exists(db: &Connection, table: &str) -> io::Result<bool> {
 }
 
 fn write_role_receipt(db: &Connection, task_id: &str, command_id: &str) -> io::Result<bool> {
-    db.execute(
-        "INSERT INTO runtime_work_role_receipts(task_id, command_id) VALUES (?1, ?2)
-         ON CONFLICT(task_id, command_id) DO NOTHING",
-        params![task_id, command_id],
-    )
-    .map(|changed| changed != 0)
-    .map_err(io::Error::other)
+    let mut statement = db
+        .prepare_cached(
+            "INSERT INTO runtime_work_role_receipts(task_id, command_id) VALUES (?1, ?2)
+             ON CONFLICT(task_id, command_id) DO NOTHING",
+        )
+        .map_err(io::Error::other)?;
+    statement
+        .execute(params![task_id, command_id])
+        .map(|changed| changed != 0)
+        .map_err(io::Error::other)
 }
 
 #[derive(Clone, Copy)]
@@ -274,6 +282,7 @@ enum TaskAdmission<'a> {
 
 pub(super) struct TaskDatabase {
     connection: Connection,
+    checkpointing: bool,
 }
 
 pub(super) struct TurnRevision<'a> {
@@ -286,24 +295,59 @@ pub(super) struct IncrementalWrite<'a> {
     pub(super) revision: Option<TurnRevision<'a>>,
     pub(super) presentation: Option<(&'a Value, usize)>,
     pub(super) clear_messages: bool,
+    pub(super) allow_duplicate_message: bool,
+    pub(super) fallback_local_execution: Option<Option<&'a PersistedLocalExecution>>,
     pub(super) role_receipt: Option<&'a str>,
+    pub(super) removed_workspaces: &'a [String],
     pub(super) terminal_status: Option<PortableTurnStatus>,
     pub(super) changed: bool,
 }
 
 impl TaskDatabase {
     pub(super) fn open(path: &Path, legacy: &Path) -> io::Result<Self> {
+        Self::open_with_mode(path, legacy, false)
+    }
+
+    pub(super) fn migrate_stopped(path: &Path, legacy: &Path) -> io::Result<Self> {
+        Self::open_with_mode(path, legacy, true)
+    }
+
+    fn open_with_mode(path: &Path, legacy: &Path, require_exclusive: bool) -> io::Result<Self> {
         let mut connection = Connection::open(path).map_err(io::Error::other)?;
         connection
-            .busy_timeout(Duration::from_secs(5))
+            .busy_timeout(if require_exclusive {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(5)
+            })
             .map_err(io::Error::other)?;
         connection
             .pragma_update(None, "foreign_keys", true)
             .map_err(io::Error::other)?;
+        if require_exclusive {
+            connection
+                .pragma_update(None, "locking_mode", "EXCLUSIVE")
+                .map_err(io::Error::other)?;
+        }
         let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(io::Error::other)?;
+            .transaction_with_behavior(if require_exclusive {
+                TransactionBehavior::Exclusive
+            } else {
+                TransactionBehavior::Immediate
+            })
+            .map_err(|error| {
+                if require_exclusive {
+                    io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        format!("Runtime work storage migration is blocked by an active writer: {error}"),
+                    )
+                } else {
+                    io::Error::other(error)
+                }
+            })?;
         tx.execute_batch(SCHEMA).map_err(io::Error::other)?;
+        tx.execute_batch(ci_removals::SCHEMA)
+            .map_err(io::Error::other)?;
         tx.execute_batch(WORKSPACE_UNLINKS)
             .map_err(io::Error::other)?;
         tx.execute_batch(native_restore::SCHEMA)
@@ -331,22 +375,39 @@ impl TaskDatabase {
             })
             .optional()
             .map_err(io::Error::other)?;
-        match imported {
-            Some(INDEX_VERSION) => {}
+        let legacy_snapshot = match imported {
+            Some(INDEX_VERSION) => None,
             Some(version) => {
                 return Err(io::Error::other(format!(
                     "Unsupported runtime work storage version: {version}"
                 )));
             }
-            None => import_legacy(&tx, legacy)?,
-        }
+            None => {
+                let (snapshot, bytes) = LegacyIndexSnapshot::read(legacy)?;
+                import_legacy_bytes(&tx, bytes.as_deref())?;
+                drop(bytes);
+                Some(snapshot)
+            }
+        };
         ensure_issue_publication_index(&tx)?;
         collaboration_rounds::ensure(&tx)?;
         ensure_assignment_state_index(&tx)?;
+        if require_exclusive {
+            if let Some(snapshot) = legacy_snapshot.as_ref() {
+                snapshot.verify_unchanged(legacy)?;
+            }
+        }
         tx.commit().map_err(io::Error::other)?;
         crate::task_runtime::LocalTaskStore::ensure_runtime_binding_journal(&connection)
             .map_err(io::Error::other)?;
-        Ok(Self { connection })
+        if require_exclusive {
+            let _ = connection.pragma_update(None, "locking_mode", "NORMAL");
+            let _ = connection.query_row("SELECT 1 FROM sqlite_schema LIMIT 1", [], |_| Ok(()));
+        }
+        Ok(Self {
+            connection,
+            checkpointing: false,
+        })
     }
 
     pub(super) fn replace_staged_snapshot(&mut self, legacy: &Path) -> io::Result<()> {
@@ -381,7 +442,10 @@ impl TaskDatabase {
         if !table_exists(&connection, "runtime_work_import")? {
             return Ok(None);
         }
-        let mut database = Self { connection };
+        let mut database = Self {
+            connection,
+            checkpointing: false,
+        };
         if database.generation().is_err() {
             return Err(io::Error::other(
                 "Runtime work SQLite migration is incomplete or incompatible",
@@ -409,6 +473,7 @@ impl TaskDatabase {
                 .execute_batch(TURN_CHANGES_SCHEMA)
                 .map_err(io::Error::other)?;
         }
+        ci_removals::repair_partial_schema(&mut database.connection)?;
         if !table_exists(&database.connection, PORTABLE_TURNS_TABLE)? {
             database
                 .connection
@@ -474,25 +539,34 @@ impl TaskDatabase {
         owner: i64,
         after: &str,
         limit: usize,
-    ) -> io::Result<Vec<(String, PersistedRuntimeTask)>> {
-        let mut statement = self
+    ) -> io::Result<Vec<(String, Option<PersistedRuntimeTask>)>> {
+        let tx = self
             .connection
+            .unchecked_transaction()
+            .map_err(io::Error::other)?;
+        let mut statement = tx
             .prepare_cached(&format!(
-            "SELECT task_id,metadata FROM runtime_work_tasks INDEXED BY {ASSIGNMENT_STATE_INDEX}
-             WHERE {ASSIGNMENT_STATE_PREDICATE} AND {ASSIGNMENT_BACKEND}=?1
-               AND {ASSIGNMENT_OWNER}=?2 AND task_id>?3 ORDER BY task_id LIMIT ?4"
-        ))
+                "SELECT task_id, metadata, {} FROM runtime_work_tasks INDEXED BY {ASSIGNMENT_STATE_INDEX}
+                 WHERE {ASSIGNMENT_STATE_PREDICATE} AND {ASSIGNMENT_BACKEND}=?1
+                   AND {ASSIGNMENT_OWNER}=?2 AND task_id>?3 ORDER BY task_id LIMIT ?4",
+                ci_removals::for_task(&tx)?
+            ))
             .map_err(io::Error::other)?;
-        let rows = statement
-            .query_map(params![backend, owner, after, limit], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })
+        let mut rows = statement
+            .query(params![backend, owner, after, limit])
             .map_err(io::Error::other)?;
-        rows.map(|row| {
-            let (id, metadata) = row.map_err(io::Error::other)?;
-            Ok((id, serde_json::from_slice(&metadata)?))
-        })
-        .collect()
+        let mut tasks = Vec::new();
+        while let Some(row) = rows.next().map_err(io::Error::other)? {
+            // Preserve the cursor even if a whole page has invalid removals.
+            tasks.push((
+                row.get(0).map_err(io::Error::other)?,
+                ci_removals::decode_task(row)?,
+            ));
+        }
+        drop(rows);
+        drop(statement);
+        tx.commit().map_err(io::Error::other)?;
+        Ok(tasks)
     }
 
     pub(super) fn pending_issue_publications(
@@ -513,11 +587,8 @@ impl TaskDatabase {
 
     pub(super) fn generation(&self) -> io::Result<u64> {
         self.connection
-            .query_row(
-                "SELECT generation FROM runtime_work_import WHERE version = ?1",
-                [INDEX_VERSION],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT generation FROM runtime_work_import WHERE version = ?1")
+            .and_then(|mut query| query.query_row([INDEX_VERSION], |row| row.get(0)))
             .map_err(io::Error::other)
     }
 
@@ -533,16 +604,28 @@ impl TaskDatabase {
         task_id: &str,
         client_id: &str,
     ) -> io::Result<bool> {
-        let mut query = self
+        Ok(presentation_ordinal(&self.connection, task_id, client_id)?.is_some())
+    }
+
+    pub(super) fn prompt_ordinal(
+        &self,
+        task_id: &str,
+        client_id: &str,
+    ) -> io::Result<Option<usize>> {
+        // An older snake_case ID has no indexed client_id. Keep first-match
+        // semantics if one of those rows precedes the indexed prompt.
+        let Some(ordinal) = presentation_ordinal(&self.connection, task_id, client_id)? else {
+            return Ok(None);
+        };
+        let legacy: bool = self
             .connection
             .prepare_cached(
                 "SELECT EXISTS(SELECT 1 FROM runtime_work_presentations
-                 WHERE task_id = ?1 AND client_id = ?2)",
+             WHERE task_id = ?1 AND client_id IS NULL AND ordinal < ?2)",
             )
+            .and_then(|mut query| query.query_row(params![task_id, ordinal], |row| row.get(0)))
             .map_err(io::Error::other)?;
-        query
-            .query_row(params![task_id, client_id], |row| row.get(0))
-            .map_err(io::Error::other)
+        Ok((!legacy).then_some(ordinal))
     }
 
     pub(super) fn workspace_unlink_time(
@@ -587,6 +670,7 @@ impl TaskDatabase {
         ).map_err(io::Error::other)?;
         let mut index = serde_json::from_slice(&bytes)?;
         read_export_rows(&tx, &mut index)?;
+        ci_removals::restore(&tx, &mut index, true)?;
         if include_native_catalog {
             index.private_catalog_tasks = native_restore::catalog_threads(&tx)?;
         }
@@ -601,6 +685,74 @@ impl TaskDatabase {
         current: Option<&RuntimeTaskLink>,
     ) -> io::Result<()> {
         self.replace_task_with_admission(expected_generation, previous, current, None)
+    }
+
+    pub(super) fn replace_task_metadata(
+        &mut self,
+        expected_generation: &mut u64,
+        previous: &RuntimeTaskLink,
+        current: &RuntimeTaskLink,
+        has_messages: bool,
+        latest_message: Option<&Value>,
+    ) -> io::Result<()> {
+        if previous.local_task_id != current.local_task_id {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Metadata-only task write cannot change task_id",
+            ));
+        }
+        let generation = expected_generation
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("Runtime work storage generation exhausted"))?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(io::Error::other)?;
+        if tx
+            .execute(
+                "UPDATE runtime_work_import SET generation = ?1 WHERE generation = ?2",
+                params![generation, *expected_generation],
+            )
+            .map_err(io::Error::other)?
+            != 1
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Runtime work data changed on another writer",
+            ));
+        }
+        let next_keys: HashSet<_> = task_workspace(current).0.into_iter().collect();
+        for key in task_workspace(previous).0 {
+            if !next_keys.contains(&key) {
+                write_workspace_unlink(&tx, &key)?;
+            }
+        }
+        let id = &current.local_task_id;
+        let mut task = PersistedRuntimeTask::from_runtime(current);
+        task.local_execution =
+            PersistedLocalExecution::from_runtime_with_latest_message(current, latest_message);
+        if let Some(handle) = task.runtime_handle.as_object_mut() {
+            handle.remove("messages");
+            handle.remove("userMessagePresentations");
+        }
+        let receipts = task
+            .runtime_handle
+            .as_object_mut()
+            .and_then(|handle| handle.remove(ROLE_RECEIPTS_FIELD));
+        let persisted_has_messages =
+            has_messages && matches!(current.runtime.as_str(), "claude_code" | "acp");
+        tx.execute(
+            "INSERT INTO runtime_work_tasks(task_id, metadata, has_messages) VALUES (?1, ?2, ?3)
+             ON CONFLICT(task_id) DO UPDATE SET metadata = excluded.metadata, has_messages = excluded.has_messages",
+            params![id, serde_json::to_vec(&task)?, persisted_has_messages],
+        )
+        .map_err(io::Error::other)?;
+        import_role_receipts(&tx, id, receipts)?;
+        record_change(&tx, generation, &[id.as_str()], false)?;
+        record_turn_change(&tx, generation, None, None, false)?;
+        tx.commit().map_err(io::Error::other)?;
+        *expected_generation = generation;
+        Ok(())
     }
 
     pub(super) fn create_scoped_task(
@@ -755,26 +907,19 @@ impl TaskDatabase {
         current: Option<&RuntimeTaskLink>,
         admission: Option<TaskAdmission<'_>>,
     ) -> io::Result<()> {
-        let generation = expected_generation
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("Runtime work storage generation exhausted"))?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
+            .inspect_err(|error| {
+                if let Some(code) = error.sqlite_error() {
+                    crate::logging::log_executor_event(
+                        "runtime task write transaction start failed",
+                        &[("sqlite_extended_code", code.extended_code.to_string())],
+                    );
+                }
+            })
             .map_err(io::Error::other)?;
-        if tx
-            .execute(
-                "UPDATE runtime_work_import SET generation = ?1 WHERE generation = ?2",
-                params![generation, *expected_generation],
-            )
-            .map_err(io::Error::other)?
-            != 1
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "Runtime work data changed on another writer",
-            ));
-        }
+        let generation = advance_generation(&tx, *expected_generation)?;
         let created_task = current.filter(|_| admission.is_some() && previous.is_none());
         if let Some(task) = created_task {
             let exists: bool = tx
@@ -902,7 +1047,13 @@ impl TaskDatabase {
     }
 
     pub(super) fn binding_task(&self, id: &str) -> io::Result<Option<PersistedRuntimeTask>> {
-        Ok(read_task_metadata(&self.connection, id)?.map(|(task, _)| task))
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(io::Error::other)?;
+        let task = read_task_metadata(&tx, id)?.map(|(task, _)| task);
+        tx.commit().map_err(io::Error::other)?;
+        Ok(task)
     }
 
     #[cfg(test)]
@@ -921,13 +1072,16 @@ impl TaskDatabase {
         expected_generation: &mut u64,
         metadata: &PersistedRuntimeTask,
         write: IncrementalWrite<'_>,
-    ) -> io::Result<Option<Option<usize>>> {
+    ) -> io::Result<Option<(Option<usize>, bool, bool)>> {
         let IncrementalWrite {
             turn,
             revision,
             presentation,
             clear_messages,
+            allow_duplicate_message,
+            fallback_local_execution,
             role_receipt,
+            removed_workspaces,
             terminal_status,
             changed,
         } = write;
@@ -952,26 +1106,11 @@ impl TaskDatabase {
             ));
         }
         let id = &metadata.local_task_id;
-        let generation = expected_generation
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("Runtime work storage generation exhausted"))?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(io::Error::other)?;
-        if tx
-            .execute(
-                "UPDATE runtime_work_import SET generation = ?1 WHERE generation = ?2",
-                params![generation, *expected_generation],
-            )
-            .map_err(io::Error::other)?
-            != 1
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "Runtime work data changed on another writer",
-            ));
-        }
+        let generation = advance_generation(&tx, *expected_generation)?;
         let tail = turn.map(|_| last_message(&tx, id)).transpose()?.flatten();
         if let Some(revision) = &revision {
             let Some((ordinal, Some(last_turn))) = &tail else {
@@ -997,12 +1136,36 @@ impl TaskDatabase {
             .transpose()?
             .unwrap_or(false);
         if !changed && !inserted_receipt {
-            return Ok(Some(None));
+            return Ok(Some((None, false, false)));
         }
-        if let Some((operation, _, _)) = turn {
-            if !register_message_operation(&tx, id, operation)? {
-                return Ok(None);
+        let (turn, dropped_duplicate) = match turn {
+            Some((operation, turn_id, message)) => {
+                if register_message_operation(&tx, id, operation)? {
+                    (Some((operation, turn_id, message)), false)
+                } else if allow_duplicate_message {
+                    (None, true)
+                } else {
+                    return Ok(None);
+                }
             }
+            None => (None, false),
+        };
+        let fallback_metadata;
+        let persisted_metadata = if dropped_duplicate {
+            if let Some(fallback) = fallback_local_execution {
+                let mut cloned = metadata.clone();
+                cloned.local_execution = fallback.cloned();
+                fallback_metadata = cloned;
+                &fallback_metadata
+            } else {
+                metadata
+            }
+        } else {
+            metadata
+        };
+        let effective_clear = clear_messages && !dropped_duplicate;
+        for key in removed_workspaces {
+            write_workspace_unlink(&tx, key)?;
         }
         if tx
             .execute(
@@ -1010,8 +1173,8 @@ impl TaskDatabase {
                  has_messages = CASE WHEN ?2 THEN ?3 ELSE max(has_messages, ?3) END
                  WHERE task_id = ?4",
                 params![
-                    serde_json::to_vec(metadata)?,
-                    clear_messages,
+                    serde_json::to_vec(persisted_metadata)?,
+                    effective_clear,
                     turn.is_some(),
                     id
                 ],
@@ -1021,12 +1184,14 @@ impl TaskDatabase {
         {
             return Err(io::Error::other("Runtime work task is not materialized"));
         }
-        if clear_messages {
+        if effective_clear {
             tx.execute("DELETE FROM runtime_work_messages WHERE task_id = ?1", [id])
                 .map_err(io::Error::other)?;
         }
         let message_ordinal = if let Some((_, turn_id, message)) = turn {
-            let previous = tail.filter(|_| !clear_messages).map(|(ordinal, _)| ordinal);
+            let previous = tail
+                .filter(|_| !effective_clear)
+                .map(|(ordinal, _)| ordinal);
             let mut ordinal = next_message_ordinal(previous)?;
             if let Some(revision) = &revision {
                 visible_transcript::retire_turn(&tx, id, revision.source_turn_id)?;
@@ -1086,11 +1251,15 @@ impl TaskDatabase {
             generation,
             message_ordinal,
             presentation_index,
-            clear_messages,
+            effective_clear,
         )?;
         tx.commit().map_err(io::Error::other)?;
         *expected_generation = generation;
-        Ok(Some(presentation_index))
+        Ok(Some((
+            presentation_index,
+            message_ordinal.is_some(),
+            effective_clear,
+        )))
     }
 
     pub(super) fn shell_turn_replacement(
@@ -1181,6 +1350,7 @@ impl TaskDatabase {
         let mut index: PersistedRuntimeWorkIndex = serde_json::from_slice(&bytes)?;
         index.version = INDEX_VERSION;
         read_export_rows(&tx, &mut index)?;
+        ci_removals::restore(&tx, &mut index, false)?;
         export_role_receipts(&tx, &mut index)?;
         for (key, time) in read_workspace_unlinks(&tx)? {
             let known = index.workspace_last_unlinked.entry(key).or_default();
@@ -1287,16 +1457,38 @@ fn read_task_metadata(
     db: &Connection,
     id: &str,
 ) -> io::Result<Option<(PersistedRuntimeTask, bool)>> {
-    let row = db
-        .query_row(
-            "SELECT metadata, has_messages FROM runtime_work_tasks WHERE task_id = ?1",
-            [id],
-            |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, bool>(1)?)),
-        )
-        .optional()
+    let mut statement = db
+        .prepare_cached(&format!(
+            "SELECT has_messages, metadata, {} FROM runtime_work_tasks WHERE task_id = ?1",
+            ci_removals::for_task(db)?
+        ))
         .map_err(io::Error::other)?;
-    row.map(|(bytes, has_messages)| Ok((serde_json::from_slice(&bytes)?, has_messages)))
-        .transpose()
+    let mut rows = statement.query([id]).map_err(io::Error::other)?;
+    let Some(row) = rows.next().map_err(io::Error::other)? else {
+        return Ok(None);
+    };
+    let has_messages = row.get(0).map_err(io::Error::other)?;
+    Ok(ci_removals::decode_task(row)?.map(|task| (task, has_messages)))
+}
+
+fn advance_generation(tx: &rusqlite::Transaction<'_>, expected: u64) -> io::Result<u64> {
+    let generation = expected
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("Runtime work storage generation exhausted"))?;
+    if tx
+        .execute(
+            "UPDATE runtime_work_import SET generation = ?1 WHERE generation = ?2",
+            params![generation, expected],
+        )
+        .map_err(io::Error::other)?
+        != 1
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "Runtime work data changed on another writer",
+        ));
+    }
+    Ok(generation)
 }
 
 fn record_change(
@@ -1610,15 +1802,8 @@ fn write_replaced_task(
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let replaced_presentations = previous_presentations != current_presentations;
-    if replaced_presentations {
-        db.execute(
-            "DELETE FROM runtime_work_presentations WHERE task_id = ?1",
-            [id],
-        )
-        .map_err(io::Error::other)?;
-        write_presentations(db, id, current_presentations)?;
-    }
+    let replaced_presentations =
+        replace_presentations(db, id, previous_presentations, current_presentations)?;
     let metadata_only = previous
         .is_some_and(|previous| previous_id == current_id && previous.runtime == current.runtime)
         && common == previous_messages.len()
@@ -1627,11 +1812,113 @@ fn write_replaced_task(
     Ok(metadata_only)
 }
 
+#[derive(PartialEq, Eq)]
+struct LegacyFileIdentity {
+    len: u64,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl LegacyFileIdentity {
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                len: metadata.len(),
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {
+                len: metadata.len(),
+            }
+        }
+    }
+}
+
+struct LegacyIndexSnapshot {
+    entry: Option<(LegacyFileIdentity, [u8; 32])>,
+}
+
+impl LegacyIndexSnapshot {
+    fn read(legacy: &Path) -> io::Result<(Self, Option<Vec<u8>>)> {
+        match fs::symlink_metadata(legacy) {
+            Ok(metadata) => {
+                if !metadata.is_file() {
+                    return Err(io::Error::other(
+                        "Legacy runtime work index must be a regular file",
+                    ));
+                }
+                let bytes = fs::read(legacy)?;
+                let digest: [u8; 32] = Sha256::digest(&bytes).into();
+                Ok((
+                    Self {
+                        entry: Some((LegacyFileIdentity::from_metadata(&metadata), digest)),
+                    },
+                    Some(bytes),
+                ))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Ok((Self { entry: None }, None))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn fingerprint(legacy: &Path) -> io::Result<Self> {
+        match fs::symlink_metadata(legacy) {
+            Ok(metadata) => {
+                if !metadata.is_file() {
+                    return Err(io::Error::other(
+                        "Legacy runtime work index must be a regular file",
+                    ));
+                }
+                let mut file = fs::File::open(legacy)?;
+                let mut hasher = Sha256::new();
+                let mut buffer = [0_u8; 64 * 1024];
+                loop {
+                    let read = file.read(&mut buffer)?;
+                    if read == 0 {
+                        break;
+                    }
+                    hasher.update(&buffer[..read]);
+                }
+                let digest: [u8; 32] = hasher.finalize().into();
+                Ok(Self {
+                    entry: Some((LegacyFileIdentity::from_metadata(&metadata), digest)),
+                })
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self { entry: None }),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn verify_unchanged(&self, legacy: &Path) -> io::Result<()> {
+        let current = Self::fingerprint(legacy)?;
+        if current.entry != self.entry {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Runtime work legacy index changed during migration; stop active writers and retry",
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn import_legacy(db: &Connection, legacy: &Path) -> io::Result<()> {
-    let mut index: PersistedRuntimeWorkIndex = match fs::read(legacy) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
-        Err(error) => return Err(error),
+    let (_snapshot, bytes) = LegacyIndexSnapshot::read(legacy)?;
+    import_legacy_bytes(db, bytes.as_deref())
+}
+
+fn import_legacy_bytes(db: &Connection, bytes: Option<&[u8]>) -> io::Result<()> {
+    let mut index: PersistedRuntimeWorkIndex = match bytes {
+        Some(bytes) => serde_json::from_slice(bytes)?,
+        None => Default::default(),
     };
     if !matches!(index.version, 0 | INDEX_VERSION) {
         return Err(io::Error::other(format!(
@@ -1639,20 +1926,27 @@ fn import_legacy(db: &Connection, legacy: &Path) -> io::Result<()> {
             index.version
         )));
     }
+    let mut insert_task = db
+        .prepare_cached(
+            "INSERT INTO runtime_work_tasks(task_id, metadata, has_messages) VALUES (?1, ?2, ?3)",
+        )
+        .map_err(io::Error::other)?;
     for (id, mut task) in std::mem::take(&mut index.tasks) {
         super::issue_publications::seed_counts(&mut task.runtime_handle);
-        let messages = task
+        let messages = match task
             .runtime_handle
             .as_object_mut()
-            .and_then(|handle| handle.get("messages"))
-            .and_then(Value::as_array)
-            .cloned();
-        if messages.is_some() {
-            task.runtime_handle
-                .as_object_mut()
-                .expect("legacy transcript is in an object")
-                .remove("messages");
-        }
+            .and_then(|handle| handle.remove("messages"))
+        {
+            Some(Value::Array(messages)) => Some(messages),
+            Some(other) => {
+                if let Some(handle) = task.runtime_handle.as_object_mut() {
+                    handle.insert("messages".into(), other);
+                }
+                None
+            }
+            None => None,
+        };
         let presentations = task
             .runtime_handle
             .as_object_mut()
@@ -1661,17 +1955,15 @@ fn import_legacy(db: &Connection, legacy: &Path) -> io::Result<()> {
             .runtime_handle
             .as_object_mut()
             .and_then(|handle| handle.remove(ROLE_RECEIPTS_FIELD));
-        db.execute(
-            "INSERT INTO runtime_work_tasks(task_id, metadata, has_messages) VALUES (?1, ?2, ?3)",
-            params![id, serde_json::to_vec(&task)?, messages.is_some()],
-        )
-        .map_err(io::Error::other)?;
+        insert_task
+            .execute(params![id, serde_json::to_vec(&task)?, messages.is_some()])
+            .map_err(io::Error::other)?;
         import_role_receipts(db, &id, receipts)?;
         if let Some(messages) = messages {
             write_messages(db, &id, None, &messages)?;
         }
         if let Some(Value::Array(presentations)) = presentations {
-            write_presentations(db, &id, &presentations)?;
+            write_presentations(db, &id, 0, &presentations)?;
         }
     }
     db.execute(
@@ -1730,26 +2022,27 @@ fn read_messages(db: &Connection, task_id: &str) -> io::Result<Vec<Value>> {
     .collect()
 }
 
+fn presentation_ordinal(db: &Connection, id: &str, key: &str) -> io::Result<Option<usize>> {
+    db.prepare_cached(
+        "SELECT ordinal FROM runtime_work_presentations WHERE task_id = ?1 AND client_id = ?2
+         ORDER BY ordinal LIMIT 1",
+    )
+    .and_then(|mut query| query.query_row(params![id, key], |row| row.get(0)))
+    .optional()
+    .map_err(io::Error::other)
+}
+
 fn upsert_presentation(db: &Connection, id: &str, presentation: &Value) -> io::Result<usize> {
     let key = presentation["clientUserMessageId"]
         .as_str()
         .ok_or_else(|| io::Error::other("Runtime work presentation requires an id"))?;
     let payload = serde_json::to_vec(presentation)?;
-    let matched: Option<i64> = db
-        .query_row(
-            "SELECT ordinal FROM runtime_work_presentations WHERE task_id = ?1 AND client_id = ?2
-         ORDER BY ordinal LIMIT 1",
-            params![id, key],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(io::Error::other)?;
-    let ordinal = if let Some(ordinal) = matched {
+    if let Some(ordinal) = presentation_ordinal(db, id, key)? {
         db.execute(
             "UPDATE runtime_work_presentations SET payload = ?1 WHERE task_id = ?2 AND ordinal = ?3",
             params![payload, id, ordinal],
         ).map_err(io::Error::other)?;
-        ordinal
+        Ok(ordinal)
     } else {
         let previous: Option<i64> = db.query_row(
             "SELECT ordinal FROM runtime_work_presentations WHERE task_id = ?1 ORDER BY ordinal DESC LIMIT 1",
@@ -1765,12 +2058,65 @@ fn upsert_presentation(db: &Connection, id: &str, presentation: &Value) -> io::R
             params![id, ordinal, key, payload],
         )
         .map_err(io::Error::other)?;
-        ordinal
-    };
-    usize::try_from(ordinal).map_err(io::Error::other)
+        usize::try_from(ordinal).map_err(io::Error::other)
+    }
 }
 
-fn write_presentations(db: &Connection, id: &str, values: &[Value]) -> io::Result<()> {
+fn replace_presentations(
+    db: &Connection,
+    id: &str,
+    previous: &[Value],
+    current: &[Value],
+) -> io::Result<bool> {
+    if previous.len() > current.len() {
+        db.execute(
+            "DELETE FROM runtime_work_presentations WHERE task_id = ?1",
+            [id],
+        )
+        .map_err(io::Error::other)?;
+        write_presentations(db, id, 0, current)?;
+        return Ok(true);
+    }
+    // Binding a native turn changes one prompt. Preserve the other rows and
+    // the exact ordinal, even for legacy entries without a unique client ID.
+    let mut changed = false;
+    for (ordinal, (old, new)) in previous.iter().zip(current).enumerate() {
+        if old == new {
+            continue;
+        }
+        let count = db
+            .execute(
+                "UPDATE runtime_work_presentations SET client_id = ?1, payload = ?2
+             WHERE task_id = ?3 AND ordinal = ?4 AND client_id IS ?5",
+                params![
+                    new["clientUserMessageId"].as_str(),
+                    serde_json::to_vec(new)?,
+                    id,
+                    ordinal,
+                    old["clientUserMessageId"].as_str()
+                ],
+            )
+            .map_err(io::Error::other)?;
+        if count != 1 {
+            return Err(io::Error::other(
+                "Runtime work presentation binding changed",
+            ));
+        }
+        changed = true;
+    }
+    if current.len() > previous.len() {
+        write_presentations(db, id, previous.len(), &current[previous.len()..])?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
+fn write_presentations(
+    db: &Connection,
+    id: &str,
+    start: usize,
+    values: &[Value],
+) -> io::Result<()> {
     let mut insert = db
         .prepare_cached(
             "INSERT INTO runtime_work_presentations(task_id, ordinal, client_id, payload)
@@ -1781,7 +2127,7 @@ fn write_presentations(db: &Connection, id: &str, values: &[Value]) -> io::Resul
         insert
             .execute(params![
                 id,
-                ordinal,
+                start + ordinal,
                 presentation["clientUserMessageId"].as_str(),
                 serde_json::to_vec(presentation)?
             ])

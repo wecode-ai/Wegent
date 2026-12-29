@@ -238,6 +238,11 @@ class Sandbox:
     # Default timeout in seconds (30 minutes)
     DEFAULT_TIMEOUT = 1800
 
+    @staticmethod
+    def provisional_container_name(sandbox_id: str, user_name: str) -> str:
+        """Name stored before the executor publishes its runtime identity."""
+        return f"wegent-task-{user_name}-{sandbox_id[:8]}"
+
     @classmethod
     def create(
         cls,
@@ -270,7 +275,7 @@ class Sandbox:
         now = time.time()
         return cls(
             sandbox_id=sandbox_id,
-            container_name=f"wegent-task-{user_name}-{sandbox_id[:8]}",
+            container_name=cls.provisional_container_name(sandbox_id, user_name),
             shell_type=shell_type,
             user_id=user_id,
             user_name=user_name,

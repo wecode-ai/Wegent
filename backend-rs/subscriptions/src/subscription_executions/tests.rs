@@ -73,6 +73,8 @@ fn execution_item_has_pydantic_field_order() {
             "team_name",
             "task_type",
             "can_delete",
+            "prompt_truncated",
+            "result_summary_truncated",
         ]
     );
 }
@@ -100,6 +102,7 @@ fn pydantic_datetime_renders_with_microseconds() {
 #[test]
 fn parses_default_query_params() {
     let params = ExecutionsQuery {
+        preview_chars: None,
         page: None,
         limit: None,
         subscription_id: None,
@@ -119,6 +122,7 @@ fn parses_default_query_params() {
 #[test]
 fn parses_explicit_query_params() {
     let params = ExecutionsQuery {
+        preview_chars: None,
         page: Some("2".to_string()),
         limit: Some("100".to_string()),
         subscription_id: Some("42".to_string()),
@@ -139,6 +143,7 @@ fn parses_explicit_query_params() {
 #[test]
 fn rejects_limit_over_100() {
     let error = ExecutionsQuery {
+        preview_chars: None,
         page: None,
         limit: Some("101".to_string()),
         subscription_id: None,
@@ -359,4 +364,17 @@ fn rendered_response_keeps_the_model_bytes() {
         response_bytes(&rendered),
         serde_json::to_vec(&body).unwrap()
     );
+}
+
+#[test]
+fn preview_counts_unicode_scalars_and_keeps_other_users_results() {
+    let mut item = execution_item(&exec_row(10, 12), None, None, None, None, false);
+    item.prompt = "我🎉们".into();
+    item.result_summary = "ab".into();
+    item.apply_preview(item.user_id + 1, 2);
+    assert_eq!(item.prompt, "我🎉们");
+    item.apply_preview(item.user_id, 2);
+    assert_eq!(item.prompt, "我🎉");
+    assert!(item.prompt_truncated);
+    assert!(!item.result_summary_truncated);
 }

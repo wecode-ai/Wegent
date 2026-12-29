@@ -6,6 +6,7 @@
 //! working conversations even when they share the same DingTalk recipient.
 
 use anyhow::{Context, Result, ensure};
+use brz_mysql::MysqlService;
 use brz_redis::{Redis, RedisService, SetExpiration, SetOptions};
 use serde_json::{Value, json};
 use wegent_channel_streaming::dingtalk_card_inbox::CardActionRecord;
@@ -18,10 +19,11 @@ use super::{
     conversation::{Conversation, cache_value, pending_question},
     media::Media,
 };
-use crate::AppState;
+use crate::RuntimeResources;
 
 mod cards;
 mod questions;
+pub(crate) use questions::interpreted;
 mod stand_in;
 
 pub(super) enum Device {
@@ -31,12 +33,12 @@ pub(super) enum Device {
 }
 
 pub(super) async fn device(
-    state: &AppState,
+    mysql: &MysqlService,
     redis: &RedisService,
     message: &ResolvedChatbotMessage,
 ) -> Result<Option<Device>> {
     let user = message.user_id();
-    let selected = commands::device_selection(&state.mysql, redis, user).await?;
+    let selected = commands::device_selection(mysql, redis, user).await?;
     match selected["device_type"].as_str() {
         Some("cloud") => return Ok(Some(Device::Cloud)),
         Some("local") => {}
@@ -54,24 +56,24 @@ pub(super) async fn device(
         ))
     };
     Ok(Some(
-        match commands::online_route(&state.mysql, redis, user, &selected).await? {
+        match commands::online_route(mysql, redis, user, &selected).await? {
             Some((id, _)) => Device::Local(id),
             None => offline(),
         },
     ))
 }
 
-struct Session<'a> {
-    state: &'a AppState,
+struct Session<'a, M = &'a ResolvedChatbotMessage> {
+    state: &'a RuntimeResources,
     redis: &'a RedisService,
-    message: &'a ResolvedChatbotMessage,
+    message: M,
     user: i64,
     key: String,
 }
 
 impl<'a> Session<'a> {
     fn new(
-        state: &'a AppState,
+        state: &'a RuntimeResources,
         redis: &'a RedisService,
         message: &'a ResolvedChatbotMessage,
     ) -> Option<Self> {
@@ -97,16 +99,18 @@ impl<'a> Session<'a> {
         );
         Ok(mode == "stand_in")
     }
-
+}
+impl<M: Sync> Session<'_, M> {
     async fn transcript(
         &self,
         address: &Value,
-        identity_only: bool,
+        purpose: wegent_runtime_work::TranscriptPurpose,
     ) -> Result<wegent_runtime_work::OwnedTranscript> {
         let state = wegent_runtime_work::RuntimeWorkState {
-            devices: std::sync::Arc::new(self.state.devices_state()),
+            compiler: None,
+            devices: self.state.devices.clone(),
             issue_http: self.state.attachment_http.clone(),
-            auth: self.state.auth.clone(),
+            auth: self.state.requests.auth.clone(),
             proxy: std::sync::Arc::new(crate::runtime_work::AccountProxy),
         };
         let device = address["deviceId"]
@@ -115,20 +119,14 @@ impl<'a> Session<'a> {
         let task = address["taskId"]
             .as_str()
             .context("Missing local task id")?;
-        wegent_runtime_work::owned_transcript(
-            &state,
-            self.user.try_into()?,
-            device,
-            task,
-            identity_only,
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("Runtime transcript unavailable"))
+        wegent_runtime_work::owned_transcript(&state, self.user.try_into()?, device, task, purpose)
+            .await
+            .map_err(|_| anyhow::anyhow!("Runtime transcript unavailable"))
     }
 
     async fn rpc(&self, device: &str, method: &str, payload: Value, seconds: i64) -> Result<Value> {
         call_owned_runtime(
-            &crate::runtime_work::request_services(self.state),
+            &self.state.services(),
             self.user,
             device,
             method,
@@ -140,7 +138,8 @@ impl<'a> Session<'a> {
         .await
         .map_err(|_| anyhow::anyhow!("IM runtime request failed: {method}"))
     }
-
+}
+impl Session<'_> {
     fn source(&self) -> Value {
         let message = self.message.message();
         json!({
@@ -165,7 +164,7 @@ impl<'a> Session<'a> {
 }
 
 pub(super) async fn answer_quoted(
-    state: &AppState,
+    state: &RuntimeResources,
     redis: &RedisService,
     message: &ResolvedChatbotMessage,
 ) -> Result<Option<String>> {
@@ -179,7 +178,7 @@ pub(super) async fn answer_quoted(
 }
 
 pub(super) async fn route(
-    state: &AppState,
+    state: &RuntimeResources,
     redis: &RedisService,
     message: &ResolvedChatbotMessage,
     media: &Media,
@@ -203,7 +202,7 @@ pub(super) async fn route(
 }
 
 pub(crate) async fn follow_up(
-    state: &AppState,
+    state: &RuntimeResources,
     redis: &RedisService,
     message: &ResolvedChatbotMessage,
     media: &Media,
@@ -225,7 +224,7 @@ pub(crate) async fn follow_up(
 }
 
 pub(crate) async fn uses_stand_in(
-    state: &AppState,
+    state: &RuntimeResources,
     redis: &RedisService,
     message: &ResolvedChatbotMessage,
 ) -> Result<bool> {

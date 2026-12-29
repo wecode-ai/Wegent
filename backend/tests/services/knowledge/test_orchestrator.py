@@ -202,10 +202,8 @@ class TestKnowledgeOrchestrator:
         with patch.object(mock_db, "query") as mock_query:
             mock_query.return_value.filter.return_value.first.return_value = mock_user
 
-            with patch(
-                "app.services.model_aggregation_service.model_aggregation_service"
-            ) as mock_service:
-                mock_service.list_available_models.return_value = [
+            with patch("app.ipc.models.available_models") as mock_service:
+                mock_service.return_value = [
                     {"name": "embedding1", "namespace": "default", "type": "user"},
                     {"name": "embedding2", "namespace": "default", "type": "public"},
                 ]
@@ -742,9 +740,7 @@ class TestKnowledgeOrchestrator:
         self, orchestrator, mock_db
     ):
         """Test get_task_model_as_summary_model returns None when task not found."""
-        with patch.object(mock_db, "query") as mock_query:
-            mock_query.return_value.filter.return_value.first.return_value = None
-
+        with patch("app.ipc.tasks.snapshot", return_value=None):
             result = orchestrator.get_task_model_as_summary_model(
                 mock_db, task_id=999, user_id=1
             )

@@ -13,6 +13,42 @@
 
 use std::{sync::OnceLock, time::Duration};
 
+static MANAGER: ManagerIdentity = ManagerIdentity(OnceLock::new());
+
+struct ManagerIdentity(OnceLock<String>);
+
+impl ManagerIdentity {
+    fn id(&self) -> &str {
+        self.0.get_or_init(uuid4_hex)
+    }
+
+    fn matches(&self, host: &str) -> bool {
+        self.0.get().is_some_and(|id| id == host)
+    }
+
+    fn bind(&self, id: String) -> std::io::Result<()> {
+        if let Err(id) = self.0.set(id)
+            && !self.matches(&id)
+        {
+            return Err(std::io::Error::other(
+                "Socket.IO identity already initialized before ACK worker",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn initialize_manager_id() -> std::io::Result<()> {
+    let id = MANAGER.0.get().cloned().unwrap_or_else(uuid4_hex);
+    MANAGER.bind(id)
+}
+
+/// Subscription traffic can arrive before the ACK worker binds the manager
+/// identity. Until this process has an identity, no received frame is its echo.
+pub fn is_local_host(host: &str) -> bool {
+    MANAGER.matches(host)
+}
+
 /// The manager's channel (`AsyncRedisManager` default).
 pub const SOCKETIO_CHANNEL: &str = "socketio";
 /// The device capability API's acknowledgement budget.
@@ -22,12 +58,10 @@ pub const CAPABILITY_SYNC_ACK_TIMEOUT: Duration = Duration::from_secs(180);
 ///
 /// `uuid4()` draws 16 random bytes and forces the UUID v4 version and RFC 4122
 /// variant bits; `.hex` renders them as 32 lowercase hex characters. The value
-/// is random per process, so it cannot match a recorded value; the message
-/// shape and channel are what a publish preserves. The server manager shares
+/// is random per process. The server manager shares
 /// this identity across its emits. Write-only managers own separate identities.
 pub fn host_id() -> &'static str {
-    static HOST_ID: OnceLock<String> = OnceLock::new();
-    HOST_ID.get_or_init(uuid4_hex)
+    MANAGER.id()
 }
 
 enum Origin<'a> {
@@ -170,6 +204,16 @@ pub fn device_execution_message(
     namespace: &str,
     room: &str,
 ) -> String {
+    device_execution_message_with_host(event, payload, namespace, room, &fresh_host_id())
+}
+
+pub fn device_execution_message_with_host(
+    event: &str,
+    payload: &serde_json::Value,
+    namespace: &str,
+    room: &str,
+    host: &str,
+) -> String {
     let data =
         wegent_python_compat::json_compat::python_json_value(&serde_json::Value::Array(vec![
             payload.clone(),
@@ -177,7 +221,7 @@ pub fn device_execution_message(
     format!(
         "{{\"method\": \"emit\", \"event\": {event:?}, \"data\": {data}, \
          \"namespace\": {namespace:?}, \"room\": {room:?}, \"host_id\": {:?}}}",
-        fresh_host_id()
+        host
     )
 }
 
@@ -203,6 +247,19 @@ pub fn uuid4_hex() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreign_frames_before_the_ack_worker_do_not_allocate_a_local_identity() {
+        let manager = ManagerIdentity(OnceLock::new());
+        assert!(!manager.matches("remote"));
+        let local = uuid4_hex();
+        manager.bind(local.clone()).unwrap();
+        assert_eq!(manager.id(), local);
+        assert!(manager.matches(&local));
+        assert!(!manager.matches("remote"));
+        manager.bind(local).unwrap();
+        assert!(manager.bind("conflicting".to_owned()).is_err());
+    }
 
     #[test]
     fn host_id_is_a_stable_uuid4_hex_identity() {
@@ -233,6 +290,29 @@ mod tests {
             assert!(!first.contains(absent), "unexpected {absent}");
         }
         assert_ne!(first, second, "each publish gets a fresh identity");
+    }
+
+    #[test]
+    fn device_execution_message_preserves_compact_host_and_request_ids() {
+        let host = "0123456789ab4def8123456789abcdef";
+        let payload = serde_json::json!({"request_id": "89abcdef"});
+        let message = device_execution_message_with_host(
+            "task:execute",
+            &payload,
+            "/local-executor",
+            "device:1:local",
+            host,
+        );
+        let message: serde_json::Value = serde_json::from_str(&message).unwrap();
+        assert_eq!(message["host_id"], host);
+        assert_eq!(message["data"][0]["request_id"], "89abcdef");
+        let generated = uuid4_hex();
+        assert_eq!(generated.len(), 32);
+        assert!(
+            generated
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
     }
 
     #[test]

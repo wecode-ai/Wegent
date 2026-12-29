@@ -15,10 +15,8 @@ import {
   TERMINAL_HISTORY_SEARCH_CASES,
   TERMINAL_HISTORY_TURN_COUNT as TURN_COUNT,
   assertAsyncHistoryUnloaded,
+  appendLegacyHistory,
   seedNativeTerminalHistory,
-  terminalHistoryAssistantEvents,
-  terminalHistoryCompletion,
-  terminalHistoryTurn,
   terminalHistoryUserText,
   verifyNativeTerminalHistorySearch,
   verifyTerminalHistorySearch,
@@ -168,20 +166,8 @@ async function seedHistory(cloud, taskId, nativeTaskId) {
   const metadata = records.find(record => record.type === 'session_meta')
   assert.ok(metadata?.payload, 'The cloud rollout has no session metadata')
   metadata.payload.history_mode = 'legacy'
-  for (let index = 0; index < TURN_COUNT; index += 1) {
-    const turnId = `cloud-search-turn-${index}`
-    const terminal = terminalHistoryTurn(index)
-    const text = terminal?.text ?? answer(index)
-    const assistantEvents = terminalHistoryAssistantEvents(index, text, turnId)
-    for (const payload of [
-      { type: 'task_started', turn_id: turnId, model_context_window: null },
-      { type: 'user_message', message: prompt(index), text_elements: [], local_images: [] },
-      ...assistantEvents,
-      terminalHistoryCompletion(turnId, assistantEvents.at(-1).message, terminal),
-    ]) {
-      records.push({ timestamp: '2026-10-20T00:00:00Z', type: 'event_msg', payload })
-    }
-  }
+  const presentations = (task.runtime_handle.userMessagePresentations ??= [])
+  presentations.push(...appendLegacyHistory(records, 'cloud-search-turn', prompt, answer))
   await writeFile(path, `${records.map(value => JSON.stringify(value)).join('\n')}\n`)
   const database = new DatabaseSync(join(cloud.remoteCodexHome, 'state_5.sqlite'))
   try {
@@ -198,7 +184,11 @@ async function seedHistory(cloud, taskId, nativeTaskId) {
   index.tasks[cachedTask.local_task_id] = cachedTask
   const nativeTask = Object.values(index.tasks).find(value => value.local_task_id === nativeTaskId)
   assert.ok(nativeTask?.thread_id, 'The native cloud fixture has no completed Codex thread')
-  seedNativeTerminalHistory(cloud.remoteCodexHome, nativeTask.thread_id)
+  const replies = seedNativeTerminalHistory(cloud.remoteCodexHome, nativeTask.thread_id)
+  nativeTask.runtime_handle.userMessagePresentations = [
+    ...(nativeTask.runtime_handle.userMessagePresentations ?? []),
+    ...replies,
+  ]
   delete nativeTask.runtime_handle?.completedTranscriptMessages
   delete nativeTask.runtime_handle?.completedTranscriptThreadId
   await writeFile(indexPath, `${JSON.stringify(index)}\n`)
@@ -462,6 +452,40 @@ export function createCloudHistorySearchVerification() {
         assertFault(hydrationFault)
         await control.command('clickWhenEnabled', FIND_RETRY)
         await assertRecovered('2 / 2', MATCH_TURNS[1])
+
+        // Navigate 2 -> 1 -> 2 -> 1 -> 2 while the first real page is still in flight.
+        const nextMatch = () =>
+          control.command('clickWhenEnabled', '[data-testid="conversation-find-next-button"]')
+        const pendingMatch = arm(
+          'rapid match navigation',
+          (entry, read) =>
+            entry.path === TRANSCRIPT_PATH &&
+            read.beforeCursor === results.matches[0].cursor &&
+            read.limit === 5,
+          'hold-response'
+        )
+        const start = proxy.requests.length
+        await nextMatch()
+        const firstPage = await waitForValue(
+          () => pendingMatch.request,
+          entry => entry?.committedResponseHeld,
+          'The first match did not reach the real Backend during rapid navigation',
+          DEFAULT_STEP_TIMEOUT_MS
+        )
+        try {
+          assert.equal(firstPage.status, 200)
+          await nextMatch()
+          await nextMatch()
+          await nextMatch()
+        } finally {
+          assert.equal(await firstPage.release(), true, 'Navigation cancelled the active read')
+        }
+        await assertRecovered('2 / 2', MATCH_TURNS[1])
+        const pages = proxy.requests
+          .slice(start)
+          .filter(entry => entry.projectBound && entry.stage === 'before')
+        assert.equal(pages.length, 2, 'Only the first and final match pages should be read')
+        evidence.push({ stage: pendingMatch.name, pages })
 
         const contextFault = arm(
           'context pagination',

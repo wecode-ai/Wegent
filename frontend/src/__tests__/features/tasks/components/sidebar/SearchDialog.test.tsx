@@ -157,6 +157,49 @@ describe('SearchDialog group search', () => {
     expect(projectTasksMock).toHaveBeenCalledTimes(1)
   })
 
+  it.each([false, true])(
+    'keeps pagination on a filtered empty page (next page has a visible task=%s)',
+    hasVisibleTask => {
+      const loadTasks = jest.fn().mockResolvedValue(undefined)
+      const onOpenChange = jest.fn()
+      const { rerender } = render(
+        <SearchDialog
+          open
+          projectId={7}
+          projectTaskList={{
+            tasks: [],
+            page: { loaded: true, loading: false, hasMore: true },
+            loadTasks,
+          }}
+          onOpenChange={onOpenChange}
+        />
+      )
+
+      expect(screen.queryByText('common:tasks.no_tasks')).not.toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('task-search-load-more-button'))
+      expect(loadTasks).toHaveBeenCalledTimes(1)
+      expect(loadTasks).toHaveBeenCalledWith(true)
+      expect(projectTasksMock).not.toHaveBeenCalled()
+
+      rerender(
+        <SearchDialog
+          open
+          projectId={7}
+          projectTaskList={{
+            tasks: hasVisibleTask ? [createProjectTask(51)] : [],
+            page: { loaded: true, loading: false, hasMore: false },
+            loadTasks,
+          }}
+          onOpenChange={onOpenChange}
+        />
+      )
+
+      expect(screen.queryByTestId('task-search-load-more-button')).not.toBeInTheDocument()
+      if (hasVisibleTask) expect(screen.getByTestId('task-search-result-51')).toBeInTheDocument()
+      else expect(screen.getByText('common:tasks.no_tasks')).toBeInTheDocument()
+    }
+  )
+
   it('shares the initial group request and reuses a loaded empty group on reopening', async () => {
     const loadTasks = jest.fn().mockResolvedValue(undefined)
     const onOpenChange = jest.fn()

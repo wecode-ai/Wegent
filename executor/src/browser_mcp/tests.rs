@@ -11,15 +11,33 @@ use super::tools::tools;
 use super::{bridge_payload_is_read_only, execute_tool, BrowserMcpRequestContext};
 
 #[test]
-fn reserves_approval_time_only_for_mutating_browser_requests() {
-    assert_eq!(
-        super::bridge_request_timeout(&json!({ "action": "inspect" })).as_secs(),
-        45
-    );
-    assert_eq!(
-        super::bridge_request_timeout(&json!({ "action": "fill" })).as_secs(),
-        105
-    );
+fn reserves_approval_time_for_site_reads_and_mutations_but_not_local_metadata() {
+    for action in ["status", "tabs", "capabilities", "nativeInputProbe"] {
+        assert_eq!(
+            super::bridge_request_timeout(&json!({ "action": action })).as_secs(),
+            45
+        );
+    }
+    for action in [
+        "inspect",
+        "fill",
+        "assets",
+        "console",
+        "locate",
+        "history",
+        "exportDocument",
+        "exportSubtitles",
+    ] {
+        assert_eq!(
+            super::bridge_request_timeout(&json!({ "action": action })).as_secs(),
+            105
+        );
+    }
+    for action in ["export", "exportDocument", "exportSubtitles"] {
+        assert!(!super::bridge_payload_is_read_only(
+            &json!({ "action": action })
+        ));
+    }
     assert_eq!(super::BROWSER_TOOL_TIMEOUT_SECONDS, 120);
 }
 
@@ -169,6 +187,13 @@ fn browser_tools_declare_conservative_read_only_and_destructive_annotations() {
             name,
             "browser_inspect"
                 | "browser_snapshot"
+                | "browser_tabs"
+                | "browser_history"
+                | "browser_assets"
+                | "browser_web_tools"
+                | "browser_locate"
+                | "browser_tab"
+                | "browser_console"
                 | "browser_capabilities"
                 | "browser_native_input_probe"
                 | "browser_ax_probe"
@@ -177,7 +202,10 @@ fn browser_tools_declare_conservative_read_only_and_destructive_annotations() {
         assert_eq!(annotations["readOnlyHint"], expected_read_only, "{name}");
         assert_eq!(
             annotations["destructiveHint"],
-            name == "browser_clear_data",
+            matches!(
+                name,
+                "browser_clear_data" | "browser_close_tab" | "browser_finish_tabs"
+            ),
             "{name}"
         );
         assert!(annotations["openWorldHint"].is_boolean(), "{name}");

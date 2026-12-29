@@ -9,6 +9,7 @@ from typing import cast
 
 from sqlalchemy.orm import Session
 
+from app.ipc.group_roles import match_bindings
 from app.models.kind import Kind
 from app.models.namespace import Namespace
 from app.models.resource_member import (
@@ -21,7 +22,7 @@ from app.schemas.base_role import BaseRole, get_highest_role
 from app.schemas.namespace import GroupRole
 from app.schemas.share import PermissionSourceInfo
 from app.services.external_entity_resolver import get_entity_resolver
-from app.services.group_permission import (
+from app.services.knowledge.group_permissions import (
     get_effective_role_in_group,
     get_restricted_analyst_groups,
     is_restricted_analyst,
@@ -151,9 +152,7 @@ def _binding_shares(
     )
     resolver = get_entity_resolver("namespace")
     matched = frozenset(
-        resolver.match_entity_bindings(
-            db, user_id, "namespace", list({row.entity_id for row in rows})
-        )
+        match_bindings(db, user_id, "namespace", list({row.entity_id for row in rows}))
         if rows and resolver
         else ()
     )
@@ -501,9 +500,7 @@ def _append_entity_sources(
         resolver = get_entity_resolver(entity_type)
         if resolver is None:
             continue
-        matched_ids = resolver.match_entity_bindings(
-            db, user_id, entity_type, entity_ids
-        )
+        matched_ids = match_bindings(db, user_id, entity_type, entity_ids)
         display_names = (
             resolver.batch_get_display_names(db, list(matched_ids))
             if include_sources and matched_ids

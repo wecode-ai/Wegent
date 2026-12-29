@@ -6,13 +6,17 @@ from app.core.celery_app import build_beat_schedule, celery_app
 from app.core.config import settings
 
 
-def test_robot_queue_scan_expires_before_it_can_form_a_backlog() -> None:
-    schedule = celery_app.conf.beat_schedule["scan-robot-queue"]
-
-    assert schedule["schedule"] == float(settings.ROBOT_QUEUE_SCAN_INTERVAL_SECONDS)
-    assert schedule["options"] == {
-        "expires": float(settings.ROBOT_QUEUE_SCAN_INTERVAL_SECONDS),
-        "priority": 0,
+def test_python_beat_only_keeps_wiki_and_knowledge_schedules(monkeypatch):
+    monkeypatch.setattr(settings, "SCHEDULED_TASKS_ENABLED", True)
+    schedule = build_beat_schedule()
+    assert "check-due-subscriptions" in schedule
+    assert "scan-stale-index-tasks" in schedule
+    assert not schedule.keys() & {
+        "scan-robot-queue",
+        "check-due-project-automations",
+        "check-pending-project-incoming-events",
+        "check-due-project-event-subscriptions",
+        "sync-plugin-upstreams",
     }
 
 
@@ -64,3 +68,8 @@ def test_dingtalk_sync_runs_daily_at_0200_beijing_time(monkeypatch) -> None:
     assert isinstance(cron, crontab)
     assert cron.hour == {18}
     assert cron.minute == {0}
+
+
+def test_worker_does_not_include_migrated_scanners():
+    assert "app.tasks.robot_queue_tasks" not in celery_app.conf.include
+    assert "app.tasks.project_automation_tasks" not in celery_app.conf.include

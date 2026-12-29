@@ -11,9 +11,11 @@ export interface IssueActivityToolsProps {
     status: string
     execution_state?: string | null
     execution_error?: string | null
+    execution_id?: number | null
     execution_note?: string | null
     ai_state?: { status?: string | null; last_error?: string | null } | null
   }
+  loadQueue?: () => Promise<ReadonlyArray<{ id: number; execution_note?: string | null }>>
   assignedAgent?: { createdByUserName?: string | null } | null
   canApprove: boolean
   approvalTarget?: HTMLDivElement | null
@@ -29,6 +31,7 @@ export interface IssueActivityToolsProps {
 /** PC activity controls and their visibility rules, shared by both hosts. */
 export function IssueActivityTools({
   task,
+  loadQueue,
   assignedAgent,
   canApprove,
   approvalTarget,
@@ -49,7 +52,7 @@ export function IssueActivityTools({
         variant="unstyled"
         type="button"
         data-testid={`cloud-task-activity-rerun-${task.id}`}
-        title={t('workbench.task_activity_rerun')}
+        aria-label={t('workbench.task_activity_rerun')}
         disabled={running}
         onClick={onRun}
         className="task-detail-activity-icon-button"
@@ -92,7 +95,17 @@ export function IssueActivityTools({
       {approvalTarget ? createPortal(approval, approvalTarget) : approval}
       {status ? (
         <IssueExecutionStatusControl
+          key={task.execution_id}
           taskId={task.id}
+          loadNote={
+            loadQueue && task.execution_id
+              ? async () => {
+                  const rows = await loadQueue()
+                  const current = rows.find(row => row.id === task.execution_id)
+                  return current ? (current.execution_note ?? null) : undefined
+                }
+              : undefined
+          }
           status={status}
           error={task.execution_error ?? task.ai_state?.last_error}
           note={task.execution_note}
@@ -117,7 +130,7 @@ export function IssueActivityTools({
           variant="unstyled"
           type="button"
           data-testid={`cloud-task-activity-run-now-${task.id}`}
-          title={t('workbench.task_activity_run_now')}
+          aria-label={t('workbench.task_activity_run_now')}
           disabled={running}
           onClick={onRun}
           className="task-detail-activity-icon-button"
@@ -138,7 +151,7 @@ export function IssueActivityTools({
               size="sm"
               type="button"
               data-testid={`cloud-task-activity-accept-${task.id}`}
-              title={t('workbench.task_activity_accept_hint')}
+              tooltip={t('workbench.task_activity_accept_hint')}
               disabled={running}
               onClick={onAccept}
               className="max-md:min-h-11 max-md:min-w-11 rounded-lg bg-text-primary px-3 py-1.5 text-xs font-medium text-background"

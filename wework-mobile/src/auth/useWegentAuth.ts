@@ -215,7 +215,7 @@ export function useWegentAuth(): WegentAuthState {
       if (activeGeneration.current !== generation) return
       let browserError: unknown
       void WebBrowser.openBrowserAsync(session.authorize_url, {
-        presentationStyle: WebBrowser.WebBrowserPresentationStyle.FORM_SHEET,
+        presentationStyle: WebBrowser.WebBrowserPresentationStyle.FULL_SCREEN,
         controlsColor: '#181818',
       }).catch(cause => {
         browserError = cause

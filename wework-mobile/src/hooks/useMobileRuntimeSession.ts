@@ -7,6 +7,7 @@ import type { PhoneLocalModelStore } from '@/services/phoneLocalModels'
 import { RuntimeApi } from '@/services/runtimeApi'
 import { MobileRuntimeCache } from '@/services/runtimeCache'
 import { RuntimeSessionCache } from '@/services/runtimeSessionCache'
+import { createPredictionCache, createReplyPredictions } from '@/services/replyPredictions'
 import { RuntimeStream } from '@/services/runtimeStream'
 import type { DeviceInfo } from '@/types/runtime'
 
@@ -47,6 +48,17 @@ export function useMobileRuntimeSession(
     () => new RuntimeApi(config, undefined, () => token.current, stream, localApi),
     [stream, localApi]
   )
+  const phoneResults = useMemo(createPredictionCache, [local, local?.accountScope])
+  const predictions = useMemo(
+    () =>
+      createReplyPredictions(
+        stream,
+        config && { apiBaseUrl: config.apiBaseUrl, backendUrl: config.backendUrl },
+        () => token.current,
+        phoneResults
+      ),
+    [stream, config?.apiBaseUrl, config?.backendUrl, userId, phoneResults]
+  )
   const localCache = useMemo(
     () => (local ? MobileRuntimeCache.local(local.accountScope) : null),
     [local]
@@ -71,5 +83,5 @@ export function useMobileRuntimeSession(
     config?.accessToken,
     userId,
   ])
-  return { api, stream, cache, local, cloudConnection }
+  return { api, stream, cache, local, cloudConnection, predictions }
 }

@@ -131,6 +131,9 @@ pub trait CapabilitySyncRpcHandler: Send + Sync + 'static {
     fn bind_account_scope(&self, _backend_url: &str, _user_id: i64) -> Result<(), String> {
         Ok(())
     }
+    fn healthy_plugin_revision(&self, _device_id: &str) -> Option<u64> {
+        None
+    }
     fn local_plugin_digest(&self) -> Option<String> {
         None
     }
@@ -178,6 +181,9 @@ where
     }
     fn invalidate_connection(&self) {
         CapabilitySyncHandler::invalidate_connection(self);
+    }
+    fn healthy_plugin_revision(&self, device_id: &str) -> Option<u64> {
+        CapabilitySyncHandler::healthy_plugin_revision(self, device_id)
     }
     fn local_plugin_digest(&self) -> Option<String> {
         CapabilitySyncHandler::local_plugin_digest(self).ok()

@@ -1,12 +1,16 @@
 use super::*;
 
-pub(super) fn dispatch_collaboration_group_assignment(
-    connection: &Connection,
-    input: CollaborationGroupExecutionInput<'_>,
-) -> Result<Option<i64>, TaskRuntimeError> {
-    let project = get_item_from(connection, input.project_id, "project")?
-        .ok_or(TaskRuntimeError::ProjectNotFound)?;
-    let leader = input.group.get("leader").ok_or_else(|| {
+pub(super) fn local_user_id(value: &str) -> Option<i64> {
+    value.parse().ok().filter(|user_id| *user_id >= 0)
+}
+
+pub(super) enum GroupLeader<'a> {
+    Human(i64),
+    Agent(&'a str),
+}
+
+pub(super) fn group_leader(group: &Value) -> Result<GroupLeader<'_>, TaskRuntimeError> {
+    let leader = group.get("leader").ok_or_else(|| {
         TaskRuntimeError::Invalid("Collaboration team leader is missing".to_owned())
     })?;
     let leader_kind = leader.get("kind").and_then(Value::as_str).ok_or_else(|| {
@@ -19,34 +23,66 @@ pub(super) fn dispatch_collaboration_group_assignment(
         .ok_or_else(|| {
             TaskRuntimeError::Invalid("Collaboration team leader is missing".to_owned())
         })?;
-    if leader_kind == "human" {
-        let dispatch = Uuid::new_v4().to_string();
-        let actor = leader_id
-            .parse::<i64>()
-            .map_err(|_| TaskRuntimeError::Invalid("Invalid human leader identity".into()))?;
-        let payload = json!({
-            "dispatch_id": dispatch,
-            "collaboration_group": input.group,
-            "runnerSelection": input.payload.get("runnerSelection"),
-            "project_workspace_roots": project.metadata.get("workspace_roots"),
-        });
-        connection.execute(
-            "INSERT INTO loop_items(id,loop_item_id,resource_type,created_at,updated_at,metadata,assignee_user_id)
-             VALUES (?1,?2,'issue_coordination',?4,?4,?3,?5)",
-            params![dispatch,input.item_id,json!({"payload":payload,"round":1}).to_string(),now(),actor],
-        )?;
-        connection.execute(
-            "UPDATE loop_items SET metadata=json_set(metadata,'$.human_coordination_dispatch',?1) WHERE id=?2",
-            params![dispatch,input.item_id],
-        )?;
-        return Ok(None);
-    }
-    if leader_kind != "agent" {
-        return Err(TaskRuntimeError::Invalid(
+    match leader_kind {
+        // Coordination and receipts address the leader by the exact decimal
+        // string. Aliases such as "00" and "+0" cannot receive that work.
+        "human" => local_user_id(leader_id)
+            .filter(|id| id.to_string() == leader_id)
+            .map(GroupLeader::Human)
+            .ok_or_else(|| TaskRuntimeError::Invalid("Invalid human leader identity".into())),
+        "agent" => Ok(GroupLeader::Agent(leader_id)),
+        _ => Err(TaskRuntimeError::Invalid(
             "Collaboration team leader kind is invalid".to_owned(),
-        ));
+        )),
     }
-    let leader_agent = collaboration_agent(connection, input.project_id, leader_id)?;
+}
+
+pub(super) fn insert_human_coordination(
+    connection: &Connection,
+    issue: &str,
+    dispatch: &str,
+    actor: i64,
+    state: &Value,
+) -> Result<(), TaskRuntimeError> {
+    connection.execute(
+        "INSERT INTO loop_items(id,loop_item_id,resource_type,created_at,updated_at,metadata,assignee_user_id)
+         VALUES (?1,?2,'issue_coordination',?4,?4,?3,?5)",
+        params![dispatch, issue, state.to_string(), now(), actor],
+    )?;
+    connection.execute(
+        "UPDATE loop_items SET metadata=json_set(metadata,'$.human_coordination_dispatch',?1) WHERE id=?2",
+        params![dispatch, issue],
+    )?;
+    Ok(())
+}
+
+pub(super) fn dispatch_collaboration_group_assignment(
+    connection: &Connection,
+    input: CollaborationGroupExecutionInput<'_>,
+) -> Result<Option<i64>, TaskRuntimeError> {
+    let leader = group_leader(input.group)?;
+    let project = input.project;
+    let leader_id = match leader {
+        GroupLeader::Agent(id) => id,
+        GroupLeader::Human(actor) => {
+            let dispatch = Uuid::new_v4().to_string();
+            let payload = json!({
+                "dispatch_id": dispatch,
+                "collaboration_group": input.group,
+                "runnerSelection": input.payload.get("runnerSelection"),
+                "project_workspace_roots": project.metadata.get("workspace_roots"),
+            });
+            insert_human_coordination(
+                connection,
+                input.item_id,
+                &dispatch,
+                actor,
+                &json!({"payload":payload,"round":1}),
+            )?;
+            return Ok(None);
+        }
+    };
+    let leader_agent = collaboration_agent(connection, &project.id, leader_id)?;
     let mut execution_payload = input.payload.as_object().cloned().unwrap_or_default();
     let manager_context = collaboration_manager_message(
         input.group,
@@ -88,7 +124,7 @@ pub(super) fn dispatch_collaboration_group_assignment(
     create_local_execution(
         connection,
         input.item_id,
-        input.project_id,
+        &project.id,
         &leader_agent.id,
         &leader_agent,
         input.priority,
@@ -213,32 +249,37 @@ pub(super) fn collaboration_agent(
     project_id: &str,
     agent_id: &str,
 ) -> Result<LoopItem, TaskRuntimeError> {
-    let mut statement = connection.prepare(
-        "SELECT id, resource_type, project_space, cloud_project_id, parent_id,
-                public_id, project_key, name, title, description, sequence_number,
-                next_item_number, status, priority, sort_order, current_delivery_id,
-                metadata, version, created_at, updated_at, completed_at,
-                assignee_agent_id, created_by_user_id, assignee_user_id
-         FROM loop_items
-         WHERE resource_type = 'chat_agent'
-           AND deleted_at IS NULL
-           AND (cloud_project_id = ?1 OR cloud_project_id = ?2)
-           AND (
-               id = ?3
-               OR CAST(json_extract(metadata, '$.wegent_team_id') AS TEXT) = ?3
-           )
-         ORDER BY CASE WHEN id = ?3 THEN 0 ELSE 1 END
-         LIMIT 1",
-    )?;
-    let agent = statement
-        .query_row(
-            params![project_id, DEFAULT_WORK_ITEM_PROJECT_ID, agent_id],
-            |row| map_loop_item(connection, row),
-        )
-        .optional()?
-        .ok_or_else(|| {
-            TaskRuntimeError::Invalid("Collaboration team robot is not active".to_owned())
-        })?;
+    // Keep direct dispatch on the primary key. Looking up a legacy Team ID
+    // in the same predicate forces a scan and sort of every project agent.
+    let mut agent = get_item_from(connection, agent_id, "chat_agent")?.filter(|agent| {
+        matches!(agent.cloud_project_id.as_deref(), Some(id)
+            if id == project_id || id == DEFAULT_WORK_ITEM_PROJECT_ID)
+    });
+    if agent.is_none() && agent_id.parse::<u64>().is_ok() {
+        // Historic manual assignments may use an unbound workspace agent.
+        // Prefer a project member, as required by automatic assignments.
+        let alias = connection
+            .query_row(
+                "SELECT a.id FROM loop_items a
+              WHERE a.resource_type='chat_agent' AND a.deleted_at IS NULL AND a.status='active'
+                AND a.cloud_project_id IN (?1,?2)
+                AND CAST(json_extract(a.metadata,'$.wegent_team_id') AS TEXT)=?3
+              ORDER BY (a.cloud_project_id=?1 OR EXISTS (
+                  SELECT 1 FROM loop_items b WHERE b.id='project-team:' || json_array(?1,a.id)
+                    AND b.resource_type='project_team_binding' AND b.status='active'
+                    AND b.deleted_at IS NULL)) DESC
+              LIMIT 1",
+                params![project_id, DEFAULT_WORK_ITEM_PROJECT_ID, agent_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if let Some(id) = alias {
+            agent = get_item_from(connection, &id, "chat_agent")?;
+        }
+    }
+    let agent = agent.ok_or_else(|| {
+        TaskRuntimeError::Invalid("Collaboration team robot is not active".to_owned())
+    })?;
     if has_project_team_binding(connection, project_id, &agent.id)?
         && !has_active_project_team_binding(connection, project_id, &agent.id)?
     {

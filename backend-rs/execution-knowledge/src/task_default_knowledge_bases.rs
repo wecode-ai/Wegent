@@ -47,7 +47,7 @@ pub async fn resolve_task_default_knowledge_bases<R: Redis>(
     // `route(ByUserId/ByTaskId)`); an unrouted handle would render the generic
     // base table and never match the recorded shard. A missing row (or a row
     // whose CRD carries no `teamRef`) yields no team and no ids.
-    let Some(task) = store.get_active_task(task_id).await? else {
+    let Some(task) = store.get_active_task_any_owner(task_id).await? else {
         return Ok(Some((None, Vec::new())));
     };
     let Some(task_json) =

@@ -203,26 +203,47 @@ class TestDockerUtils:
             "error_msg": "Docker inspect timed out after 0.5 seconds",
         }
 
+    @pytest.mark.parametrize("use_full_id", [False, True])
     @patch("subprocess.run")
-    def test_get_container_ports_success(self, mock_run):
-        """Test getting container ports successfully"""
-        # First call: check_container_ownership
-        # Second call: get ports
+    def test_get_container_ports_success(self, mock_run, use_full_id: bool):
+        """Resolve ports for the exact owned container even with a similar name."""
+        container_id = "a" * 64
         mock_run.side_effect = [
-            MagicMock(stdout=f"test-container|{'a' * 64}\n", returncode=0),
+            MagicMock(
+                stdout=f"test-container-other|{'b' * 64}\ntest-container|{container_id}\n",
+                returncode=0,
+            ),
             MagicMock(stdout="0.0.0.0:8080->8080/tcp\n", returncode=0),  # get ports
         ]
-        result = get_container_ports("test-container")
+        result = get_container_ports(container_id if use_full_id else "test-container")
+        expected_filter = f"id={container_id}" if use_full_id else "name=test-container"
+        assert expected_filter in mock_run.call_args_list[0].args[0]
+        assert f"id={container_id}" in mock_run.call_args.args[0]
         assert result["status"] == "success"
         assert len(result["ports"]) == 1
         assert result["ports"][0]["host_port"] == 8080
         assert result["ports"][0]["container_port"] == 8080
         assert result["ports"][0]["protocol"] == "tcp"
 
-    @patch("executor_manager.executors.docker.utils.check_container_ownership")
-    def test_get_container_ports_not_owned(self, mock_check):
+    @patch("subprocess.run")
+    def test_get_container_ports_by_full_id_rejects_another_container(self, mock_run):
+        container_id = "a" * 64
+        mock_run.return_value = MagicMock(
+            stdout=f"real-name|{'b' * 64}\n", returncode=0
+        )
+
+        result = get_container_ports(container_id)
+
+        assert result["status"] == "failed"
+        assert f"id={container_id}" in mock_run.call_args.args[0]
+        mock_run.assert_called_once()
+
+    @patch("subprocess.run")
+    def test_get_container_ports_not_owned(self, mock_run):
         """Test getting container ports when not owned"""
-        mock_check.return_value = False
+        mock_run.return_value = MagicMock(
+            stdout=f"test-container-other|{'b' * 64}\n", returncode=0
+        )
         result = get_container_ports("test-container")
         assert result["status"] == "failed"
         assert "not found or not owned" in result["error_msg"]

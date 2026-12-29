@@ -59,6 +59,35 @@ it('publishes local pages while the backend is pending and keeps them after back
   }
 })
 
+it('counts live assignments across pages and drops closed, reassigned and missing provider rows', async () => {
+  const mine = { ...item('mine'), status: 'pending', assignee_user_id: 7 }
+  const cloud = {
+    listMyWork: vi
+      .fn()
+      .mockResolvedValueOnce({ items: [mine], next_cursor: 'next' })
+      .mockResolvedValueOnce({
+        items: [
+          mine,
+          { ...mine, id: 'closed', status: 'completed' },
+          { ...mine, id: 'archived', archived_at: '2026-12-01' },
+          { ...mine, id: 'other', assignee_user_id: 8 },
+        ],
+      })
+      .mockResolvedValueOnce({ items: [] }),
+  }
+  const local = { listMyWork: async () => ({ items: [{ ...mine, assignee_user_id: 0 }] }) }
+  const store = createPendingProjectIssuesStore({ cloud, local, userId: 7, localViewer: [0, 7] })
+  const stop = store.subscribe(vi.fn())
+  try {
+    await vi.waitFor(() => expect(store.getSnapshot().ready.backend).toBe(true))
+    expect(store.getSnapshot().assigned).toEqual({ local: 1, backend: 1 })
+    await store.refresh('backend')
+    expect(store.getSnapshot().assigned).toEqual({ local: 1, backend: 0 })
+  } finally {
+    stop()
+  }
+})
+
 it('debounces each live source and stops timers and reads after the last subscriber', async () => {
   vi.useFakeTimers()
   try {

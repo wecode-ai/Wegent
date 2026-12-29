@@ -22,7 +22,7 @@ use serde_json::Value;
 use super::super::group_membership::{
     GroupMembership, accessible_authorization_namespaces, effective_roles,
 };
-use super::super::http_error::HttpError;
+
 use super::super::teams_repository::{AccessibleTeamsQuery, latest_distinct_team_rows};
 use super::repository as repo;
 use crate::{TeamsState, http_compat::FastApiError};
@@ -95,43 +95,62 @@ fn quick_access_team(id: i64, user_id: i64, name: &str, team_json: &OpaqueJson) 
 async fn get_user_recent_teams(
     #[inject(state)] state: &Arc<TeamsState>,
     #[auth] current_user: TransactionSessionUser,
+    #[header("x-request-id")] request_id: Option<crate::http_compat::LogRequestId<'_>>,
     is_code: Option<String>,
     include_fallback: Option<String>,
     mode: Option<String>,
 ) -> RecentTeamsResponse {
     let app = state.clone();
-    let (outcome, lease) = transaction_outcome::run_until_response(
+    let mut context = brz_http_server::Context::current();
+    if let Some(id) = request_id.and_then(|header| header.0) {
+        context = context.with_value(transaction_outcome::ApiRequestId(id.to_owned()));
+    }
+    let request = transaction_outcome::run_until_response(
         &state.mysql,
-        move |transaction| Box::pin(async move {
-            let user = session_user_in_transaction(transaction, &current_user.user_name)
+        move |transaction| {
+            Box::pin(async move {
+                let user = session_user_in_transaction(transaction, &current_user.user_name)
+                    .await
+                    .map_err(session_auth_error)?;
+                let mut errors = Vec::new();
+                let is_code = parse_bool("is_code", is_code, false, &mut errors);
+                let include_fallback =
+                    parse_bool("include_fallback", include_fallback, true, &mut errors);
+                if let Some(mode) = mode
+                    .as_ref()
+                    .filter(|mode| !RECENT_TEAM_MODES.contains(&mode.as_str()))
+                {
+                    errors.push(serde_json::json!({
+                        "type": "literal_error",
+                        "loc": ["query", "mode"],
+                        "msg": "Input should be 'chat', 'code', 'knowledge', 'task', 'video' or 'image'",
+                        "input": mode,
+                        "ctx": {"expected": "'chat', 'code', 'knowledge', 'task', 'video' or 'image'"}
+                    }));
+                }
+                if !errors.is_empty() {
+                    return Err(FastApiError::request_validation(errors));
+                }
+                let teams = recent_accessible_teams(
+                    &app,
+                    transaction,
+                    user.id as i64,
+                    is_code,
+                    include_fallback,
+                    mode.as_deref(),
+                )
                 .await
-                .map_err(session_auth_error)?;
-            let mut errors = Vec::new();
-            let is_code = parse_bool("is_code", is_code, false, &mut errors);
-            let include_fallback = parse_bool("include_fallback", include_fallback, true, &mut errors);
-            if let Some(mode) = mode.as_ref().filter(|mode| !RECENT_TEAM_MODES.contains(&mode.as_str())) {
-                errors.push(serde_json::json!({
-                    "type": "literal_error",
-                    "loc": ["query", "mode"],
-                    "msg": "Input should be 'chat', 'code', 'knowledge', 'task', 'video' or 'image'",
-                    "input": mode,
-                    "ctx": {"expected": "'chat', 'code', 'knowledge', 'task', 'video' or 'image'"}
-                }));
-            }
-            if !errors.is_empty() {
-                return Err(FastApiError::validation(errors));
-            }
-            let teams = recent_accessible_teams(
-                &app, transaction, user.id as i64, is_code, include_fallback, mode.as_deref(),
-            )
-            .await?;
-            let body = serde_json::to_vec(&teams)
-                .map_err(|error| FastApiError::from(HttpError::internal(error)))?;
-            Ok(Completion::Rollback(body))
-        }),
+                .map_err(recent_teams_error)?;
+                let body = serde_json::to_vec(&teams).map_err(|error| {
+                    tracing::error!(%error, "recent team serialization failed");
+                    FastApiError::unhandled()
+                })?;
+                Ok(Completion::Rollback(body))
+            })
+        },
         FastApiError::unhandled,
-    )
-    .await;
+    );
+    let (outcome, lease) = context.scope(request).await;
     RecentTeamsResponse { outcome, lease }
 }
 
@@ -185,9 +204,7 @@ async fn recent_accessible_teams(
     is_code: bool,
     include_fallback: bool,
     mode: Option<&str>,
-) -> Result<Vec<RecentTeam>, HttpError> {
-    let internal = |error: brz_mysql::MysqlError| HttpError::internal(error.to_string());
-
+) -> brz_mysql::MysqlResult<Vec<RecentTeam>> {
     // `_get_recent_team_refs`: recent owner-only tasks projected to their
     // `taskType` label and `spec.teamRef`, filtered by taskType against `mode`
     // (or `is_code` when no exact mode was given), extracting
@@ -195,12 +212,10 @@ async fn recent_accessible_teams(
     let recent_refs = state
         .task_store
         .list_recent_task_team_refs_on(transaction, user_id, SCAN_LIMIT, mode)
-        .await
-        .map_err(internal)?
+        .await?
         .iter()
         .map(repo::decode_recent_task_team_ref)
-        .collect::<brz_mysql::MysqlResult<Vec<_>>>()
-        .map_err(internal)?;
+        .collect::<brz_mysql::MysqlResult<Vec<_>>>()?;
     let mut refs: Vec<repo::TeamRef> = Vec::new();
     let mut seen_refs: HashSet<repo::TeamRef> = HashSet::new();
     for row in &recent_refs {
@@ -255,9 +270,7 @@ async fn recent_accessible_teams(
     let kind_rows = if refs.is_empty() {
         Vec::new()
     } else {
-        repo::query_recent_team_kinds(transaction, &refs)
-            .await
-            .map_err(internal)?
+        repo::query_recent_team_kinds(transaction, &refs).await?
     };
     let mut exact_index: HashMap<(String, String, i64), &repo::RecentKindRow> = HashMap::new();
     let mut identity_index: HashMap<(String, String), Vec<&repo::RecentKindRow>> = HashMap::new();
@@ -341,8 +354,7 @@ async fn recent_accessible_teams(
             state.redis.as_ref(),
             user_id,
         )
-        .await
-        .map_err(internal)?;
+        .await?;
         let memberships = roles
             .into_iter()
             .map(|role| GroupMembership {
@@ -359,9 +371,7 @@ async fn recent_accessible_teams(
         group_namespaces.sort();
         let accessible_namespaces =
             accessible_authorization_namespaces(&group_namespaces, &effective);
-        let authorized_namespace_ids = namespace_ids(transaction, &accessible_namespaces)
-            .await
-            .map_err(internal)?;
+        let authorized_namespace_ids = namespace_ids(transaction, &accessible_namespaces).await?;
         // `restricted_group_namespaces`: the group namespaces whose effective
         // role is exactly `RestrictedAnalyst`. Empty in the recorded flow, so
         // the union's `restricted_guest_access` label renders its
@@ -388,9 +398,9 @@ async fn recent_accessible_teams(
             skip: 0,
             limit: (LIMIT - selected.len()) as i64,
         };
-        let fallback = latest_distinct_team_rows(transaction, fallback_query, &selected_identities)
-            .await
-            .map_err(internal)?
+        let excluded = repo::identity_order(selected_identities);
+        let fallback = latest_distinct_team_rows(transaction, fallback_query, &excluded)
+            .await?
             .unwrap_or_default();
         for row in fallback {
             teams.push(quick_access_team(
@@ -403,6 +413,21 @@ async fn recent_accessible_teams(
     }
 
     Ok(teams)
+}
+
+// Python lets query and serialization failures reach the global exception handler.
+fn recent_teams_error(error: brz_mysql::MysqlError) -> FastApiError {
+    let context = brz_http_server::Context::current();
+    tracing::error!(
+        error = transaction_outcome::failure_reason(&error),
+        database_code = error.database_code(),
+        sql_state = error.database_sql_state(),
+        request_id = context
+            .get::<transaction_outcome::ApiRequestId>()
+            .map(|id| id.0.as_str()),
+        "recent team lookup failed"
+    );
+    FastApiError::unhandled()
 }
 
 async fn namespace_ids(
@@ -430,6 +455,37 @@ async fn namespace_ids(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn recent_teams_lease_keeps_transaction_and_nested_request_identity() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+        use brz_http_server::Context;
+        let fixture = MysqlRows::start(|_| vec![("id", Value::I64(1))]).await;
+        let context =
+            Context::request().with_value(transaction_outcome::ApiRequestId("api-42".into()));
+        let (ids, lease) = context
+            .scope(transaction_outcome::run_until_response(
+                &fixture.mysql,
+                |tx| {
+                    Box::pin(async move {
+                        let nested = Context::current();
+                        assert_eq!(
+                            nested.get::<transaction_outcome::ApiRequestId>().unwrap().0,
+                            "api-42"
+                        );
+                        let direct = tx.context();
+                        Ok(Completion::Rollback([
+                            (direct.request_id(), direct.task_id()),
+                            (nested.request_id(), nested.task_id()),
+                        ]))
+                    })
+                },
+                || (),
+            ))
+            .await;
+        assert_eq!(ids.unwrap(), [(context.request_id(), context.task_id()); 2]);
+        drop(lease);
+    }
+
     use super::*;
     use serde_json::json;
     fn quick_access_team(id: i64, user_id: i64, name: &str, payload: &Value) -> Value {

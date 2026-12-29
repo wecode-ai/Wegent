@@ -67,7 +67,7 @@ pub(super) async fn read(
     account: &(impl Fn() -> Option<Value> + Sync),
 ) -> Result<Option<Value>, AppIpcError> {
     super::connection_mcp::validate_request(payload)?;
-    if grant["cliReadTools"].is_object() && grant["mcpRead"] != true {
+    if grant["mcpRead"] != true {
         return Err(denied());
     }
     let Some(prepared) = prepare(payload, account()).await? else {

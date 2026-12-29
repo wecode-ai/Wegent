@@ -16,9 +16,9 @@
 //! `***` before rendering (the source never decrypts them on the list path).
 use brz_mysql::{FromMysqlRow, Json};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
-use crate::AdminState;
+use crate::{AdminState, paging::parse_query_int};
 use brz_json::JsonProjection;
 use wegent_http_compat::FastApiError;
 use wegent_identity::auth::SessionUser;
@@ -102,61 +102,11 @@ impl ImChannelListQuery {
         Ok(ListParams {
             page,
             limit,
-            channel_type: self.channel_type,
+            // `Optional[str] = Query(None)` + `if channel_type:`: an empty
+            // query value is falsy and applies no filter.
+            channel_type: self.channel_type.filter(|value| !value.is_empty()),
         })
     }
-}
-
-/// Parse an optional integer query parameter with FastAPI/pydantic
-/// `int_parsing` and range (`greater_than_equal`/`less_than_equal`) errors.
-fn parse_query_int(
-    raw: Option<&str>,
-    field: &str,
-    default: i64,
-    min: Option<i64>,
-    max: Option<i64>,
-) -> Result<i64, FastApiError> {
-    let Some(value) = raw else {
-        return Ok(default);
-    };
-    let parsed = value.parse::<i64>().map_err(|_| {
-        validation_error(
-            field,
-            "int_parsing",
-            "Input should be a valid integer, unable to parse string as an integer",
-        )
-    })?;
-    if let Some(min) = min
-        && parsed < min
-    {
-        return Err(validation_error(
-            field,
-            "greater_than_equal",
-            &format!("Input should be greater than or equal to {min}"),
-        ));
-    }
-    if let Some(max) = max
-        && parsed > max
-    {
-        return Err(validation_error(
-            field,
-            "less_than_equal",
-            &format!("Input should be less than or equal to {max}"),
-        ));
-    }
-    Ok(parsed)
-}
-
-/// FastAPI-style 422 validation error body.
-fn validation_error(field: &str, kind: &str, message: &str) -> FastApiError {
-    FastApiError::validation(json!([
-        {
-            "type": kind,
-            "loc": ["query", field],
-            "msg": message,
-            "input": null,
-        }
-    ]))
 }
 
 /// A `Messager` `kinds` row selected with the full labeled source column list
@@ -345,6 +295,7 @@ async fn list(
 mod tests {
     use super::*;
     use chrono::NaiveDate;
+    use serde_json::json;
 
     fn row(spec: Value) -> MessagerKindRow {
         MessagerKindRow {
@@ -495,6 +446,15 @@ mod tests {
         assert_eq!((explicit.page, explicit.limit), (1, 100));
         assert_eq!(explicit.channel_type.as_deref(), Some("dingtalk"));
 
+        // `if channel_type:` treats an empty query value as absent.
+        let empty = ImChannelListQuery {
+            channel_type: Some(String::new()),
+            ..ImChannelListQuery::default()
+        }
+        .validated()
+        .unwrap();
+        assert_eq!(empty.channel_type, None);
+
         for (page, limit, kind) in [
             (Some("0"), None, "greater_than_equal"),
             (None, Some("101"), "less_than_equal"),
@@ -507,10 +467,11 @@ mod tests {
             }
             .validated()
             .unwrap_err();
-            assert!(
-                error.validation_detail().contains(kind),
+            assert_eq!(
+                error.body_json()["errors"][0]["type"],
+                kind,
                 "expected {kind} in {}",
-                error.validation_detail()
+                error.body_json()
             );
         }
     }

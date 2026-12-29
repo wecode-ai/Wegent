@@ -71,7 +71,7 @@ Wework and shared packages prohibit product-level React useEffect. Only the exac
 - Follow the shared [page data loading and error isolation rules](../frontend/AGENTS.md#page-data-loading-and-error-isolation), including for `packages/collaboration/`: active pages own their requests; unrelated pages never share a blocking loading or failure boundary.
 - Mobile is `<=767px`, tablet `768px–1023px`, desktop `>=1024px`. Split mobile and desktop components when layout or interaction differs materially; otherwise use responsive classes. Mobile controls must be at least `44px × 44px`.
 - Follow the Codex-derived, neutral-first visual system in `DESIGN.md`: grayscale surfaces, `14px` default desktop UI text, sparse hairlines and shadows, inverse-neutral primary actions, and blue only for focus, links, or narrow selection accents. Green and teal are restricted to semantic success/addition states and must never define product chrome or default actions.
-- Use the Codex component density documented in `DESIGN.md`: `30px` sidebar rows, `28px` app-shell tabs and composer actions, `16px` standard desktop icons, and `4px–8px` action-group gaps. Reuse the shared component's established size instead of inventing a local height.
+- Use the Codex component density documented in `DESIGN.md`: `32px` single-line workbench sidebar rows on a `4px` grid, `28px` app-shell tabs and composer actions, `16px` standard desktop icons, and `4px–8px` action-group gaps. Reuse the shared component's established size instead of inventing a local height.
 - Use the shared typography scale and semantic `heading-*`, `text-chat`, and `text-code` roles. Never add arbitrary `text-[Npx]`, literal CSS `font-size`, or literal inline `fontSize` values; `pnpm lint` enforces this rule.
 - Custom Markdown renderers must preserve semantic attributes supplied by the parser, such as an ordered list's `start` value.
 - Preserve platform text-navigation semantics in the ProseMirror chat composer. Register only composer-specific key bindings instead of the document-level `baseKeymap`, and scope mention caret workarounds to unmodified arrow keys.
@@ -218,29 +218,29 @@ E2E tests use real backend requests. Do not skip, silently fail, or replace a fa
 
 ## Real desktop verification
 
-Any Wework UI, Electron host command, local-runtime, IPC, or desktop integration behavior change requires isolated real-Electron verification in addition to unit and E2E tests. A browser-only or mocked run is not sufficient. Use `scripts/ai-verify.mjs`; do not drive a personal Wework window, external Chrome, or browser plug-ins.
+Any Wework UI, Electron host command, local-runtime, IPC, or desktop integration behavior change requires isolated real-Electron verification in addition to unit and E2E tests. A browser-only or mocked run is not sufficient. Use `wework:control` (also available as `ai:verify`) to control the isolated app via `scripts/ai-verify.mjs`. Do not drive a personal Wework window, external Chrome, or browser plug-ins.
 
 ```bash
-pnpm --filter wework ai:verify start
-pnpm --filter wework ai:verify start --packaged true
-pnpm --filter wework ai:verify snapshot --session <session-path>
-pnpm --filter wework ai:verify debug --session <session-path>
-pnpm --filter wework ai:verify active-element --session <session-path>
-pnpm --filter wework ai:verify click --session <session-path> --selector '[data-testid="..."]'
-pnpm --filter wework ai:verify click-at --session <session-path> --value '{"x":640,"y":360}'
-pnpm --filter wework ai:verify click-then-macrotask --session <session-path> --selector '[data-testid="..."]' --target '[data-testid="..."]'
-pnpm --filter wework ai:verify drag --session <session-path> --selector '[data-testid="..."]' --target '[data-testid="..."]'
-pnpm --filter wework ai:verify fill --session <session-path> --selector '[data-testid="..."]' --value '...'
-pnpm --filter wework ai:verify hover --session <session-path> --selector '[data-testid="..."]'
-pnpm --filter wework ai:verify pointer-move --session <session-path> --selector 'body'
-pnpm --filter wework ai:verify seed-local-project --session <session-path> --value '{"name":"AI Verify","path":"/absolute/workspace/path"}'
-pnpm --filter wework ai:verify reload --session <session-path>
-pnpm --filter wework ai:verify wait-for --session <session-path> --selector 'body' --text '<expected post-reload text>'
-pnpm --filter wework ai:verify wait-for --session <session-path> --selector '[data-testid="..."]' --text '...'
-pnpm --filter wework ai:verify capture --session <session-path> --output <png-path>
-pnpm --filter wework ai:verify request-close --session <session-path>
-pnpm --filter wework ai:verify close-to-tray --session <session-path>
-pnpm --filter wework ai:verify stop --session <session-path>
+pnpm --filter wework wework:control start
+pnpm --filter wework wework:control start --packaged true
+pnpm --filter wework wework:control snapshot --session <session-path>
+pnpm --filter wework wework:control debug --session <session-path>
+pnpm --filter wework wework:control active-element --session <session-path>
+pnpm --filter wework wework:control click --session <session-path> --selector '[data-testid="..."]'
+pnpm --filter wework wework:control click-at --session <session-path> --value '{"x":640,"y":360}'
+pnpm --filter wework wework:control click-then-macrotask --session <session-path> --selector '[data-testid="..."]' --target '[data-testid="..."]'
+pnpm --filter wework wework:control drag --session <session-path> --selector '[data-testid="..."]' --target '[data-testid="..."]'
+pnpm --filter wework wework:control fill --session <session-path> --selector '[data-testid="..."]' --value '...'
+pnpm --filter wework wework:control hover --session <session-path> --selector '[data-testid="..."]'
+pnpm --filter wework wework:control pointer-move --session <session-path> --selector 'body'
+pnpm --filter wework wework:control seed-local-project --session <session-path> --value '{"name":"AI Verify","path":"/absolute/workspace/path"}'
+pnpm --filter wework wework:control reload --session <session-path>
+pnpm --filter wework wework:control wait-for --session <session-path> --selector 'body' --text '<expected post-reload text>'
+pnpm --filter wework wework:control wait-for --session <session-path> --selector '[data-testid="..."]' --text '...'
+pnpm --filter wework wework:control capture --session <session-path> --output <png-path>
+pnpm --filter wework wework:control request-close --session <session-path>
+pnpm --filter wework wework:control close-to-tray --session <session-path>
+pnpm --filter wework wework:control stop --session <session-path>
 ```
 
 - `start` prepares and launches Electron directly from the source application directory, waits for the WebView, creates an isolated executor home, and gives the app its own stdio-managed executor child. `start --packaged true` builds the app bundle before launching it; use that mode only when validating packaged resources or macOS application identity.
@@ -260,3 +260,22 @@ pnpm --filter wework ai:verify stop --session <session-path>
 - Keep the local runtime and desktop UI isolated from a developer's normal Codex home. Do not copy or log credentials.
 - Local coding tasks and desktop workbench behavior must remain functional when the cloud connection is unavailable; do not hide primary-path state or synchronization bugs behind fallback behavior.
 - Keep project-space conversation semantics identical for cloud and local projects. Ordinary task comments retain one independent executor session per top-level activity thread; replies continue that session. Project stand-ins instead retain one conversation per user, role, project store, project and Issue: assignments and mentions only wake it, and public root-agent messages become separate comments. Cloud and local storage differences must not change these user-visible boundaries or expose private transcripts.
+
+## Home tips
+
+When adding, changing or retiring a user-facing feature, review the home tips.
+Edit both `src/i18n/locales/{zh-CN,en}/homeTips.json` files together. Keep the
+same stable IDs in the same order. Give each tip the same `module` key in both
+catalogs and localize its label under `modules`. Append new pairs or update
+outdated guidance in place.
+
+Each tip appears on its own. In one or two short sentences, say where to take
+one concrete action and what the person will see or be able to do afterward.
+For a draft, say what still needs confirmation. For background work, say what
+triggers the next step and where the result appears. A sample prompt alone
+leaves the outcome unclear.
+
+The app ships the catalogs with each release.
+Run `node scripts/check-home-tips.mjs` from `wework/` to check
+the working tree. Pre-push reminds authors about feature changes and validates
+changed catalogs in the pushed revision. Skipping the hook skips both checks.

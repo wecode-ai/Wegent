@@ -20,6 +20,8 @@ use wegent_http_compat as http_compat;
 use wegent_identity::auth::AppAuthenticator;
 use wegent_task_store::task_store::TaskStore;
 
+#[cfg(test)]
+mod auth_tests;
 mod handler;
 mod sandbox;
 mod save;

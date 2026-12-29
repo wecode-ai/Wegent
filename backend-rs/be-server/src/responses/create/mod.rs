@@ -22,6 +22,7 @@
 #![allow(dead_code)]
 
 mod device;
+pub(crate) mod marketplace;
 mod pipeline_confirm;
 pub use wegent_execution_preparation::ghost;
 pub use wegent_execution_preparation::model;
@@ -30,7 +31,10 @@ pub use wegent_execution_preparation::model_selection;
 pub use wegent_execution_preparation::reasoning;
 pub use wegent_protocol::dispatch;
 mod recover_executor;
-pub(crate) use recover_executor::{discard_recovered_executor, recover_executor_if_needed};
+pub(crate) use recover_executor::{
+    RecoverySubtask, RecoveryTask, discard_recovered_executor, recover_bound_executor,
+    recover_executor_if_needed,
+};
 pub mod request;
 pub use wegent_execution_preparation::resolution;
 pub use wegent_execution_request::{

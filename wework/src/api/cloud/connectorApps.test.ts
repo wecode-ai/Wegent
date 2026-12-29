@@ -1,6 +1,10 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { ApiError } from '@/api/http'
-import { authorizeWegentConnector, createConnectorOAuthSession } from './connectorApps'
+import {
+  authorizeWegentConnector,
+  createConnectorOAuthSession,
+  projectConnectorReader,
+} from './connectorApps'
 
 const http = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }))
 const runtime = vi.hoisted(() => ({ electron: false }))
@@ -13,6 +17,36 @@ vi.mock('@/api/http', async importOriginal => ({
 afterEach(() => {
   vi.useRealTimers()
   vi.resetAllMocks()
+})
+
+test('integration reads reject a destructive, foreign or ambiguous tool as a permission error', async () => {
+  const allowed = {
+    app_slug: 'tickets',
+    name: 'titles',
+    annotations: { readOnlyHint: true },
+    risk_hints: { destructive: false, open_world: false },
+  }
+  http.post
+    .mockResolvedValueOnce({ access_token: 'scoped' })
+    .mockResolvedValue({ structuredContent: { count: 1 } })
+  http.get.mockResolvedValue({
+    tools: [
+      allowed,
+      { ...allowed, name: 'delete', risk_hints: { destructive: true, open_world: false } },
+      { ...allowed, name: 'foreign', app_slug: 'other' },
+      { ...allowed, name: 'tickets_a', raw_tool_name: 'find' },
+      { ...allowed, name: 'tickets_b', raw_tool_name: 'find' },
+    ],
+  })
+  const read = await projectConnectorReader(
+    'https://backend.example/api',
+    'access',
+    'tickets',
+    new AbortController().signal
+  )
+  for (const name of ['delete', 'foreign', 'find'])
+    await expect(read(name, {})).rejects.toMatchObject({ status: 403 })
+  expect(await read('titles', {})).toEqual({ count: 1 })
 })
 
 function openAuthorization(isCurrent?: () => boolean) {

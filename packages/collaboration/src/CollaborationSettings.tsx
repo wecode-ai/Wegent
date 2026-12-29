@@ -18,6 +18,7 @@ import {
   type ProjectManageHost,
 } from './project-manage'
 import type { CollaborationAgent, CollaborationProject } from './types'
+import { Tooltip } from './controls/Tooltip'
 
 interface CollaborationSettingsProps {
   api: SharedWorkspaceApi
@@ -96,7 +97,11 @@ export function CollaborationSettings({
       confirm: message => requestConfirmation(message),
       trackCompleted: () => undefined,
       trackFailed: onError,
-      renderTooltip: ({ label, children }) => <span title={label}>{children}</span>,
+      renderTooltip: ({ label, children }) => (
+        <Tooltip label={label ?? ''} onlyWhenTruncated="not-full">
+          <span>{children}</span>
+        </Tooltip>
+      ),
       renderActionMenu: ({ ariaLabel, testId, triggerClassName, density, items }) => (
         <ActionMenu
           ariaLabel={ariaLabel}

@@ -194,7 +194,6 @@ export function IssueMainCommentComposer({
           ? 'issue-composer-overflow-control inline-flex min-w-0'
           : 'inline-flex min-w-0'
       }
-      title={modeLabel}
     >
       <SelectRoot
         value={normalizeSelectValue(transfer.mode)}
@@ -444,7 +443,6 @@ export function IssueMainCommentComposer({
               data-testid={testIds.settings}
               className={hasSendOptions ? 'issue-composer-overflow-control' : undefined}
               aria-label={labels.settings}
-              title={labels.settings}
               disabled={blocked}
               aria-expanded={settingsOpen}
               aria-controls={settingsId}
@@ -472,7 +470,6 @@ export function IssueMainCommentComposer({
               type="button"
               data-testid={testIds.attach}
               aria-label={labels.attach}
-              title={labels.attach}
               disabled={blocked}
               onClick={() => fileInput.current?.click()}
             >
@@ -485,7 +482,6 @@ export function IssueMainCommentComposer({
               type="button"
               data-testid={`${testIds.form}-mention`}
               aria-label={translate('todo.comment_mention')}
-              title={translate('todo.comment_mention')}
               disabled={blocked}
               onClick={() => {
                 const insertion = composerRef.current?.captureInsertion?.()
@@ -518,7 +514,6 @@ export function IssueMainCommentComposer({
                 type="button"
                 data-testid={`${testIds.form}-assignee-confirm`}
                 aria-label={translate('todo.confirm_assignment')}
-                title={translate('todo.confirm_assignment')}
                 disabled={blocked || uploading}
                 onClick={transfer.acceptSuggestion}
                 className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-text-primary hover:bg-background disabled:opacity-50"
@@ -530,7 +525,6 @@ export function IssueMainCommentComposer({
                 type="button"
                 data-testid={`${testIds.form}-assignee-dismiss`}
                 aria-label={translate('todo.dismiss_assignment_suggestion')}
-                title={translate('todo.dismiss_assignment_suggestion')}
                 disabled={blocked}
                 onClick={transfer.dismissSuggestion}
                 className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-text-muted hover:bg-background disabled:opacity-50"

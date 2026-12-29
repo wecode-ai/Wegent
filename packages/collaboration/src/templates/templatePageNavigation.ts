@@ -9,16 +9,24 @@ export interface TemplatePageCard {
   name: string
   description: string
   version: string
+  revision?: string
   record?: TemplateRecord
+  cached?: TemplateRecord
   id: number | null
   ownerId: number
   namespace: string
   installed?: boolean
 }
+export interface TemplateDeleteTarget extends TemplatePageCard {
+  /** A listing without account metadata needs a revision before showing confirmation. */
+  verified?: TemplateRecord
+}
 interface TemplatePageSnapshot {
   view: 'catalog' | 'bindings' | null
   selected: TemplateRecord | null
-  deleting: TemplatePageCard | null
+  selectedCache?: TemplateRecord
+  copying?: boolean
+  deleting: TemplateDeleteTarget | null
   importOpen: boolean
   busy: boolean
   importBusy: boolean
@@ -61,6 +69,8 @@ export function createTemplatePageNavigation(
   }
   const resetPanel = {
     selected: null,
+    selectedCache: undefined,
+    copying: false,
     deleting: null,
     importOpen: false,
     busy: false,
@@ -73,12 +83,13 @@ export function createTemplatePageNavigation(
       if (!snapshot.importBusy) publish({ importOpen: false })
     } else if (snapshot.deleting) {
       if (!snapshot.busy) publish({ deleting: null })
-    } else if (snapshot.selected && !snapshot.busy) publish({ selected: null })
+    } else if (snapshot.selected && !snapshot.busy)
+      publish({ selected: null, selectedCache: undefined, copying: false })
   }
   return {
     owner,
     workspaceScope,
-    getRecord: (id: number) => owner!.library.remote!.get(id),
+    getRecord: (id: number) => owner!.preview(id),
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
       listeners.add(listener)
@@ -100,8 +111,12 @@ export function createTemplatePageNavigation(
       }
     },
     hasPage: (owner: object) => currentPage === owner && !!pages.get(owner)?.size,
-    setSelected: (selected: TemplateRecord | null) => publish({ selected }),
-    setDeleting: (deleting: TemplatePageCard | null) => publish({ deleting }),
+    setSelected: (
+      selected: TemplateRecord | null,
+      selectedCache?: TemplateRecord,
+      copying = false
+    ) => publish({ selected, selectedCache, copying }),
+    setDeleting: (deleting: TemplateDeleteTarget | null) => publish({ deleting }),
     setImportOpen: (importOpen: boolean) => publish({ importOpen }),
     setBusy: (busy: boolean) => publish({ busy }),
     setImportBusy: (importBusy: boolean) => publish({ importBusy }),

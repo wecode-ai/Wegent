@@ -952,6 +952,144 @@ async fn collection_partition_changes_cannot_reuse_another_partitions_ordered_bo
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)] // Isolate shared connection_host state across test awaits.
+async fn temporary_and_custom_ordered_providers_initialize_activation_boundary_via_initialize_observation(
+) {
+    use axum::{routing::post, Json, Router};
+
+    let _lock = crate::test_env::lock();
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_rpc = Arc::clone(&seen);
+    let app = Router::new().route(
+        "/wework/connections/v1/rpc",
+        post(move |Json(body): Json<Value>| {
+            let seen_rpc = Arc::clone(&seen_rpc);
+            async move {
+                seen_rpc.lock().unwrap().push(body.clone());
+                match body["method"].as_str() {
+                    Some("validate") => Json(json!({"ok": true, "result": body["input"]})),
+                    Some("initializeObservation") => {
+                        let mut source = body["input"].clone();
+                        let boundary = json!({"partition": "stream-a", "sequence": 77});
+                        source["boundary"] = boundary.clone();
+                        Json(json!({
+                            "ok": true,
+                            "result": {
+                                "checkpoint": {"opaqueCursor": "c-77", "activationBoundary": boundary},
+                                "source": source
+                            }
+                        }))
+                    }
+                    other => panic!("unexpected connection RPC method: {other:?}"),
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let temp_prefix = "temporary-connection:deadbeef/";
+    let temp_provider = format!("{temp_prefix}@example/ordered-temp/stream");
+    let custom_provider = "@example/ordered-managed/stream";
+    crate::runtime_work::connection_host::set_managed_manifests(vec![json!({
+        "name": "@example/ordered-managed",
+        "wework": {
+            "connections": {
+                "apiVersion": 1,
+                "dependencies": {},
+                "providers": [{
+                    "id": "stream",
+                    "uses": [],
+                    "activationMode": "ordered"
+                }]
+            }
+        }
+    })]);
+    crate::runtime_work::connection_host::set_temporary_manifests(vec![(
+        temp_prefix.to_owned(),
+        json!({
+            "name": "@example/ordered-temp",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{
+                        "id": "stream",
+                        "uses": [],
+                        "activationMode": "ordered"
+                    }]
+                }
+            }
+        }),
+    )]);
+    crate::runtime_work::connection_host::configure(json!({
+        "url": format!("http://{addr}/wework/connections/v1/rpc"),
+        "token": "a".repeat(64),
+    }))
+    .unwrap();
+
+    let handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let previous = json!({"userId": 7, "executionDeviceId": "mac", "roles": []});
+    let mut settings = json!({
+        "userId": 7,
+        "executionDeviceId": "mac",
+        "roles": [{
+            "id": "reader",
+            "enabled": true,
+            "executionDeviceId": "mac",
+            "connections": [
+                {"providerId": temp_provider, "profile": "acct", "kind": "feed", "id": "main"},
+                {"providerId": custom_provider, "profile": "acct", "kind": "feed", "id": "main"}
+            ]
+        }]
+    });
+    handler
+        .prepare_connection_boundaries(&mut settings, &previous)
+        .await
+        .unwrap();
+
+    let expected_boundary = json!({"partition": "stream-a", "sequence": 77});
+    assert_eq!(
+        settings["roles"][0]["connections"][0]["boundary"],
+        expected_boundary
+    );
+    assert_eq!(
+        settings["roles"][0]["connections"][1]["boundary"],
+        expected_boundary
+    );
+    // Verify the strict ordered ingress gate accepts messages after the initialized boundary.
+    assert!(source_accepts_message(
+        &settings["roles"][0]["connections"][0],
+        &json!({"position": {"partition": "stream-a", "sequence": 78}})
+    ));
+    assert!(!source_accepts_message(
+        &settings["roles"][0]["connections"][0],
+        &json!({"position": {"partition": "stream-a", "sequence": 77}})
+    ));
+
+    let calls = seen.lock().unwrap().clone();
+    assert!(calls.iter().any(|call| call["method"] == "validate"
+        && call["providerId"] == temp_provider
+        && call["scope"].as_str().is_some()));
+    assert!(calls
+        .iter()
+        .any(|call| call["method"] == "initializeObservation"
+            && call["providerId"] == temp_provider
+            && call["scope"].as_str().is_some()));
+    assert!(calls
+        .iter()
+        .any(|call| call["method"] == "initializeObservation"
+            && call["providerId"] == custom_provider
+            && call["scope"].is_null()));
+
+    crate::runtime_work::connection_host::clear_account_manifests();
+    server.abort();
+}
+
+#[tokio::test]
 async fn dingtalk_blacklist_filters_shared_pages_per_role_for_manual_and_automatic_intake() {
     for kind in ["group", "direct"] {
         for automatic in [false, true] {

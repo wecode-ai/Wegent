@@ -88,7 +88,7 @@ pub async fn response_values_many(
 /// [`response_values_many`] for a caller that already resolved the role (the
 /// detail guard), so the projection reuses it instead of reading access again.
 pub async fn response_values_many_with_role(
-    state: &LoopItemReads<'_>,
+    state: &LoopItemReads<'_, impl brz_mysql::Mysql>,
     items: &[TaskItemFullRow],
     current_user: &UserRow,
     project: &ProjectFacts<'_>,
@@ -99,7 +99,7 @@ pub async fn response_values_many_with_role(
 }
 
 pub async fn response_values_for_invited_item(
-    state: &LoopItemReads<'_>,
+    state: &LoopItemReads<'_, impl brz_mysql::Mysql>,
     item: &TaskItemFullRow,
     current_user: &UserRow,
     project: &ProjectFacts<'_>,
@@ -177,15 +177,13 @@ pub(super) fn batch_team_ids(
 }
 
 async fn response_values_many_with_access(
-    state: &LoopItemReads<'_>,
+    state: &LoopItemReads<'_, impl brz_mysql::Mysql>,
     items: &[TaskItemFullRow],
     current_user: &UserRow,
     project: &ProjectFacts<'_>,
     access: ItemAccess<'_>,
 ) -> Result<Vec<LoopItemResponse>, HttpError> {
     let repository = LoopItemRepository::new(state.mysql);
-    let item_ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
-
     // `access = access or require_cloud_project_role(db, ..., Viewer)` runs
     // before `LoopItemReadContext.load` in the source, so the provider reads
     // for the context follow the access block.
@@ -215,6 +213,70 @@ async fn response_values_many_with_access(
             Some(resolved_access.role.as_str())
         }
     };
+
+    let mut context = load_page(state, items, invited_item_id).await?;
+
+    // `human_task_bindings(db, items, user_id, projects=[project])` ->
+    // `active_for_issues(db, [item.id for item in eligible])`.
+    let eligible: Vec<String> = items
+        .iter()
+        .filter(|item| {
+            item.assignee_user_id == Some(current_user.id)
+                && project.provider_is_local
+                && !has_blocking_human_metadata(item)
+        })
+        .map(|item| item.id.clone())
+        .collect();
+    context.comments_loaded = true;
+    context.comments = repository
+        .list_assignment_comments_for_items(&eligible)
+        .await
+        .map_err(HttpError::internal)?;
+
+    // `_visible_ids(db, items, user_id, access)`: every item outside the
+    // caller's `open` reach is a restricted id; the related-item read only
+    // runs for that subset, and the source skips it entirely when it is empty
+    // (`read_context.py:152-158`).
+    let restricted = access_role
+        .map(|role| restricted_item_ids(items, role, project.default_issue_security))
+        .unwrap_or_default();
+    if !restricted.is_empty() {
+        context.related_ids = repository
+            .related_item_ids(&restricted, current_user.id)
+            .await
+            .map_err(HttpError::internal)?;
+    }
+
+    let empty: Vec<CommentRow> = Vec::new();
+    let mut responses = Vec::with_capacity(items.len());
+    for item in items {
+        let comments = eligible
+            .contains(&item.id)
+            .then(|| context.comments.get(&item.id).unwrap_or(&empty).as_slice());
+        responses.push(
+            response_values_in_context(
+                state,
+                item,
+                current_user,
+                project,
+                access_role,
+                &context,
+                comments,
+                None,
+            )
+            .await?,
+        );
+    }
+    Ok(responses)
+}
+
+pub(super) async fn load_page(
+    state: &LoopItemReads<'_, impl brz_mysql::Mysql>,
+    items: &[TaskItemFullRow],
+    invited_item_id: Option<&str>,
+) -> Result<SharedContext, HttpError> {
+    let repository = LoopItemRepository::new(state.mysql);
+    let item_ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
 
     // `LoopItemReadContext.load`: every batch input, read once for the page, in
     // the source's field order — executions, users, agents, teams, messages,
@@ -270,56 +332,84 @@ async fn response_values_many_with_access(
         .await
         .map_err(HttpError::internal)?;
 
-    // `human_task_bindings(db, items, user_id, projects=[project])` ->
-    // `active_for_issues(db, [item.id for item in eligible])`.
-    let eligible: Vec<String> = items
-        .iter()
-        .filter(|item| {
-            item.assignee_user_id == Some(current_user.id)
-                && project.provider_is_local
-                && !has_blocking_human_metadata(item)
-        })
-        .map(|item| item.id.clone())
-        .collect();
-    context.comments_loaded = true;
-    context.comments = repository
-        .list_assignment_comments_for_items(&eligible)
-        .await
-        .map_err(HttpError::internal)?;
+    Ok(context)
+}
 
-    // `_visible_ids(db, items, user_id, access)`: every item outside the
-    // caller's `open` reach is a restricted id; the related-item read only
-    // runs for that subset, and the source skips it entirely when it is empty
-    // (`read_context.py:152-158`).
-    let restricted = access_role
-        .map(|role| restricted_item_ids(items, role, project.default_issue_security))
-        .unwrap_or_default();
-    if !restricted.is_empty() {
-        context.related_ids = repository
-            .related_item_ids(&restricted, current_user.id)
+/// Load a mixed-project page once, reusing the assignments read for personal work.
+pub(crate) async fn personal_work_views(
+    state: &LoopItemReads<'_>,
+    items: &[TaskItemFullRow],
+    user: &UserRow,
+    grants: &[ProjectAccess],
+    assignments: &std::collections::HashMap<String, Vec<CommentRow>>,
+) -> Result<Vec<LoopItemResponse>, HttpError> {
+    if items.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut context = load_page(state, items, None).await?;
+    context.comments_loaded = true;
+    let mut restricted = PyStrSetOrder::new();
+    let mut groups: Vec<(&ProjectAccess, Vec<usize>)> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let grant = grants
+            .iter()
+            .find(|g| g.project.id == item.cloud_project_id)
+            .ok_or_else(HttpError::cloud_project_not_found)?;
+        if !has_permission(&grant.role, "Maintainer")
+            && item_security_level(item, grant.project.default_issue_security()) != "open"
+        {
+            restricted.add(&item.id);
+        }
+        if let Some((_, indices)) = groups
+            .iter_mut()
+            .find(|(g, _)| g.project.id == item.cloud_project_id)
+        {
+            indices.push(index)
+        } else {
+            groups.push((grant, vec![index]))
+        }
+    }
+    let ids = restricted.order();
+    if !ids.is_empty() {
+        context.related_ids = LoopItemRepository::new(state.mysql)
+            .related_item_ids(&ids, user.id)
             .await
             .map_err(HttpError::internal)?;
     }
-
-    let empty: Vec<CommentRow> = Vec::new();
-    let mut responses = Vec::with_capacity(items.len());
-    for item in items {
-        let comments = eligible
-            .contains(&item.id)
-            .then(|| context.comments.get(&item.id).unwrap_or(&empty).as_slice());
-        responses.push(
-            response_values_in_context(
+    let mut views = Vec::with_capacity(items.len());
+    for (grant, indices) in groups {
+        let p = &grant.project;
+        let facts = ProjectFacts {
+            number: p.id.parse().unwrap_or_default(),
+            visibility: &p.visibility(),
+            provider_is_local: p.task_provider() == "local",
+            default_issue_security: p.default_issue_security(),
+        };
+        for index in indices {
+            let item = &items[index];
+            let eligible = item.assignee_user_id == Some(user.id)
+                && facts.provider_is_local
+                && !has_blocking_human_metadata(item);
+            let comments = eligible.then(|| {
+                assignments
+                    .get(&item.id)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+            });
+            let view = response_values_in_context(
                 state,
                 item,
-                current_user,
-                project,
-                access_role,
+                user,
+                &facts,
+                Some(&grant.role),
                 &context,
                 comments,
                 None,
             )
-            .await?,
-        );
+            .await?;
+            views.push((index, view));
+        }
     }
-    Ok(responses)
+    views.sort_unstable_by_key(|(i, _)| *i);
+    Ok(views.into_iter().map(|(_, view)| view).collect())
 }

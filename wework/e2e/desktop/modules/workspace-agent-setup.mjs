@@ -21,6 +21,7 @@ export { waitForValue }
 
 export async function checkCloudDefinition(control, timeoutMs, runtime = 'codex') {
   const selector = '[data-testid="wework-agent-runtime"]'
+  await control.command('scrollIntoView', selector, { visible: true, timeoutMs })
   await control.command('waitFor', selector, { visible: true, timeoutMs })
   const shell = { codex: 'Codex', claude_code: 'ClaudeCode', acp: 'ACP' }[runtime]
   assert.ok(shell, 'Unexpected test runtime ' + runtime)

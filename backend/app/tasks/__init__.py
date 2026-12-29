@@ -8,7 +8,6 @@ Celery tasks module for background job processing.
 
 from app.tasks.subscription_tasks import (
     check_due_subscriptions,
-    execute_subscription_task,
 )
 
-__all__ = ["check_due_subscriptions", "execute_subscription_task"]
+__all__ = ["check_due_subscriptions"]

@@ -1,5 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { useEffect, useMemo, useRef, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import {
   Animated,
   PanResponder,
@@ -10,26 +10,64 @@ import {
 } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 
-interface Props {
+interface SwipeProps {
   open: boolean
   disabled: boolean
   selected?: boolean
+  backgroundColor?: string
+  selectedBackgroundColor?: string
+  grouped?: boolean
   onOpen: () => void
   onClose: () => void
   onSwipeStart: () => void
   onPress: () => void
-  onArchive: () => void
   testID: string
   children: (onPress: () => void) => ReactElement
 }
 
-export function SwipeArchiveRow(props: Props) {
+export function SwipeArchiveRow({ onArchive, ...props }: SwipeProps & { onArchive: () => void }) {
+  const theme = useTheme()
+  return (
+    <SwipeActionRow
+      {...props}
+      width={88}
+      actions={
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="归档"
+          disabled={props.disabled || !props.open}
+          accessibilityState={{ disabled: props.disabled || !props.open }}
+          onPress={() => {
+            if (!props.disabled && props.open) {
+              props.onClose()
+              onArchive()
+            }
+          }}
+          style={[styles.archive, { backgroundColor: theme.colors.error }]}
+          testID={props.testID + '-archive'}
+        >
+          <Ionicons name="archive-outline" size={20} color={theme.colors.onError} />
+          <Text variant="labelLarge" style={{ color: theme.colors.onError }}>
+            归档
+          </Text>
+        </Pressable>
+      }
+    />
+  )
+}
+
+export function SwipeActionRow(props: SwipeProps & { actions: ReactElement; width: number }) {
   const theme = useTheme()
   const { fontScale } = useWindowDimensions()
-  const width = Math.ceil(88 * Math.max(1, fontScale))
-  const offset = useRef(new Animated.Value(0)).current
+  const width = Math.ceil(props.width * Math.max(1, fontScale))
+  const [offset] = useState(() => new Animated.Value(0))
+  const mounted = useRef(false)
   const start = useRef(0)
   useEffect(() => {
+    if (!mounted.current) {
+      mounted.current = true
+      if (!props.open || props.disabled) return
+    }
     const animation = Animated.spring(offset, {
       toValue: props.open && !props.disabled ? -width : 0,
       useNativeDriver: true,
@@ -77,37 +115,25 @@ export function SwipeArchiveRow(props: Props) {
     [offset, props.disabled, props.open, props.onOpen, props.onClose, props.onSwipeStart, width]
   )
   return (
-    <View style={styles.row} testID={props.testID} {...responder.panHandlers}>
+    <View
+      style={[styles.row, props.grouped && styles.groupedRow]}
+      testID={props.testID}
+      {...responder.panHandlers}
+    >
       <View
         style={[styles.actions, { width }]}
         accessibilityElementsHidden={!props.open}
         importantForAccessibility={props.open ? 'auto' : 'no-hide-descendants'}
         pointerEvents={props.open ? 'auto' : 'none'}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="归档"
-          disabled={props.disabled || !props.open}
-          accessibilityState={{ disabled: props.disabled || !props.open }}
-          onPress={() => {
-            if (!props.disabled && props.open) {
-              props.onClose()
-              props.onArchive()
-            }
-          }}
-          style={[styles.archive, { backgroundColor: theme.colors.error }]}
-          testID={`${props.testID}-archive`}
-        >
-          <Ionicons name="archive-outline" size={20} color={theme.colors.onError} />
-          <Text variant="labelLarge" style={{ color: theme.colors.onError }}>
-            归档
-          </Text>
-        </Pressable>
+        {props.actions}
       </View>
       <Animated.View
         style={{
           transform: [{ translateX: offset }],
-          backgroundColor: props.selected ? theme.colors.surfaceVariant : theme.colors.background,
+          backgroundColor: props.selected
+            ? (props.selectedBackgroundColor ?? theme.colors.surfaceVariant)
+            : (props.backgroundColor ?? theme.colors.background),
         }}
       >
         {props.children(() => {
@@ -119,11 +145,13 @@ export function SwipeArchiveRow(props: Props) {
   )
 }
 const styles = StyleSheet.create({
-  row: { width: '100%', minHeight: 48, overflow: 'hidden', borderRadius: 12 },
-  actions: { position: 'absolute', top: 2, right: 0, bottom: 2, justifyContent: 'center' },
+  row: { width: '100%', overflow: 'hidden', borderRadius: 12 },
+  groupedRow: { borderRadius: 0 },
+  actions: { position: 'absolute', top: 0, right: 0, bottom: 0, justifyContent: 'center' },
   archive: {
-    minHeight: 44,
-    borderRadius: 28,
+    flex: 1,
+    maxHeight: 40,
+    borderRadius: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

@@ -67,7 +67,37 @@ describe('runner routing', () => {
   })
   it('offers cloud models to both native runtimes through the executor protocol bridge', () => {
     expect(cloudModels.map(model => model.runtime)).toEqual(['codex', 'claude_code'])
+    expect(cloudModels[0].label).toBe('cloud-x')
     expect(JSON.stringify(cloudModels)).not.toContain('must-not-be-copied')
+  })
+  it('distinguishes cloud routes with the same display name without changing their identity', () => {
+    const model = {
+      type: 'public' as const,
+      namespace: 'default',
+      resourceUserId: 0,
+      modelId: 'deepseek-flash',
+      displayName: 'DeepSeek-V4.1-Flash',
+      config: { protocol: 'openai-responses' },
+    }
+    const routes = cloudRunnerModels([
+      { ...model, name: 'deepseek-flash-responses(公网)' },
+      { ...model, name: 'private-route', config: { ...model.config, ui: { region: 'intranet' } } },
+      { ...model, name: 'overseas-route', displayName: '海外:DeepSeek-V4.1-Flash' },
+      {
+        ...model,
+        name: 'configured',
+        config: { ...model.config, ui: { region: 'public', modelLabel: '公网：DeepSeek' } },
+      },
+      { ...model, name: 'unclassified' },
+    ])
+    const options = policyModels([], 'codex', { mode: 'project_pool' }, routes)
+    expect(options.map(option => [option.label, option.cloud_model?.name])).toEqual([
+      ['公网:DeepSeek-V4.1-Flash', 'deepseek-flash-responses(公网)'],
+      ['内网:DeepSeek-V4.1-Flash', 'private-route'],
+      ['海外:DeepSeek-V4.1-Flash', 'overseas-route'],
+      ['公网:DeepSeek', 'configured'],
+      ['DeepSeek-V4.1-Flash', 'unclassified'],
+    ])
   })
   it('keeps native models distinct by stable provider identity', () => {
     const models = policyModels(environments, 'codex', {
@@ -123,6 +153,36 @@ describe('runner routing', () => {
       })
     ).toThrow('RUNNER_MODEL_UNAVAILABLE')
   })
+  it('limits deferred routing to project devices even with an offline personal default', () => {
+    const online = { ...environment('project'), status: 'online' as const }
+    const result = resolveRunnerSelection({
+      cloudModels,
+      selection: { model: cloudModels[0] },
+      environments: [{ ...environment('personal'), project_authorized: false }, online],
+      runtime: 'codex',
+      executionPolicy: { mode: 'user_select' },
+      modelPolicy: { mode: 'user_select' },
+      defaultEnvironmentId: 'personal',
+    })
+    expect(result.execution_policy).toEqual({ mode: 'project_pool' })
+    expect(result.candidates).toEqual([online])
+    expect(result.model.model_id).toBe('x')
+  })
+  it('fills only the missing choice when delegating', () => {
+    const input = {
+      environments,
+      runtime: 'codex' as const,
+      executionPolicy: { mode: 'user_select' as const },
+      modelPolicy: { mode: 'user_select' as const },
+    }
+    const fixed = { mode: 'fixed' as const, environment_id: 'b' }
+    const deviceOnly = resolveRunnerSelection({ ...input, selection: { execution_policy: fixed } })
+    expect(deviceOnly.execution_policy).toEqual(fixed)
+    expect(deviceOnly.model.provider).toBe('other')
+    const modelOnly = resolveRunnerSelection({ ...input, selection: { model } })
+    expect(modelOnly.execution_policy.mode).toBe('project_pool')
+    expect(modelOnly.candidates.map(item => item.id)).toEqual(['a'])
+  })
   it('never moves a bound Issue when the personal default changes', () => {
     expect(
       resolveRunnerSelection({
@@ -134,6 +194,33 @@ describe('runner routing', () => {
         defaultEnvironmentId: 'b',
       }).candidates[0].id
     ).toBe('a')
+  })
+  it.each(['native', undefined] as const)(
+    'does not infer a %s local account from matching identifiers',
+    source => {
+      const local = environment('local')
+      local.models[0].source = source
+      expect(() =>
+        resolveRunnerSelection({
+          environments: [environment('legacy'), local],
+          runtime: 'codex',
+          executionPolicy: { mode: 'user_select' },
+          modelPolicy: { mode: 'user_select' },
+        })
+      ).toThrow('RUNNER_MODEL_REQUIRED')
+    }
+  )
+  it('does not infer a device-local ACP instance from a pool', () => {
+    const device = environment('a')
+    device.models[0].runtime = 'acp'
+    expect(() =>
+      resolveRunnerSelection({
+        environments: [device],
+        runtime: 'acp',
+        executionPolicy: { mode: 'user_select' },
+        modelPolicy: { mode: 'user_select' },
+      })
+    ).toThrow('RUNNER_MODEL_REQUIRED')
   })
   it('requires explicit choices for automation and for inconsistent pool defaults', () => {
     const input = {

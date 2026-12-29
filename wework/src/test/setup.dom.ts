@@ -258,7 +258,6 @@ const testSettings = [
   ...(id === 'model-settings' ? { aliases: ['/settings/personal'] } : {}),
   ...(id === 'browser' ? { aliases: ['/settings/browser/history'] } : {}),
   ...(id === 'keyboard-shortcuts' || id === 'appshots' ? { desktopOnly: true } : {}),
-  ...(id === 'harnesses' ? { experimental: true } : {}),
 }))
 
 function installDefaultDshUiTestRuntime() {
@@ -287,13 +286,6 @@ function installDefaultDshUiTestRuntime() {
       WEWORK_DSH_SLOTS.route,
       [
         {
-          id: 'collaboration-experience.root',
-          preference: 'collaborationExperienceEnabled',
-          path: '/collaboration-exp',
-          module: 'plugins/wework-ui-collaboration-exp.js',
-          telemetryFeature: 'collaboration_exp',
-        },
-        {
           id: 'automations.root',
           path: '/automations',
           module: 'plugins/wework-ui-automations.js',
@@ -321,8 +313,6 @@ function installDefaultDshUiTestRuntime() {
 
 function installDefaultDshUiTestModules() {
   window.__WEWORK_DSH_UI_MODULES__ = {
-    'plugins/wework-ui-collaboration-exp.js': () =>
-      import('../../dsh/ui-collaboration-exp/src/route'),
     'plugins/wework-ui-automations.js': () => import('../../dsh/ui-automations/src/route'),
     'plugins/wework-ui-cloud-work-sidebar.js': () =>
       import('../../dsh/ui-cloud-work/src/sidebar-navigation'),

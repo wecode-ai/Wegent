@@ -178,7 +178,7 @@ fn query_validation_matches_fastapi_bounds() {
         error.status(),
         brz_http_server::StatusCode::UNPROCESSABLE_ENTITY
     );
-    assert!(error.validation_detail().contains("greater_than_equal"));
+    assert_eq!(error.body_json()["errors"][0]["type"], "greater_than_equal");
 
     let error = PublicBotsQuery {
         page: None,
@@ -186,7 +186,7 @@ fn query_validation_matches_fastapi_bounds() {
     }
     .validated()
     .unwrap_err();
-    assert!(error.validation_detail().contains("less_than_equal"));
+    assert_eq!(error.body_json()["errors"][0]["type"], "less_than_equal");
 
     let error = PublicBotsQuery {
         page: Some("abc".to_string()),
@@ -194,7 +194,7 @@ fn query_validation_matches_fastapi_bounds() {
     }
     .validated()
     .unwrap_err();
-    assert!(error.validation_detail().contains("int_parsing"));
+    assert_eq!(error.body_json()["errors"][0]["type"], "int_parsing");
 }
 
 #[derive(Debug, Serialize)]

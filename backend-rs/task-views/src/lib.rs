@@ -16,12 +16,24 @@ use wegent_identity::auth::AppAuthenticator;
 use wegent_media::video_result_urls::VideoResultUrlRefresh;
 use wegent_task_store::task_store::TaskStore;
 
+mod members;
 pub mod share_access;
 mod subtasks;
 pub mod task_detail_api;
 mod task_share_api;
+pub use task_share_api::ExecutorUser;
+
+pub type InvitePublisher = Arc<
+    dyn Fn(
+            i64,
+            serde_json::Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
 
 pub struct TaskViewsState {
+    pub publish_invitation: InvitePublisher,
     pub mysql: brz_mysql::MysqlService,
     pub redis: Option<brz_redis::RedisService>,
     pub entity_resolvers: EntityResolvers,

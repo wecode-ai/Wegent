@@ -22,13 +22,34 @@ export function providerModelDisplayName(
   return model.label.slice(instanceLabel.length + 1).trim() || model.label
 }
 
+interface Variant {
+  native: RunnerModel
+  model: UnifiedModel
+  effort: string
+  order: number
+}
+
+// agy lists thought_level for the current family only. Keep unmatched flat
+// variants as standalone rows until the same provider confirms the family.
+function antigravityVariant(native: RunnerModel) {
+  const provider = native.provider_instance_id ?? native.provider
+  if (native.runtime !== 'acp' || (provider !== 'antigravity' && provider !== 'antigravity_app'))
+    return
+  const split = native.model_id.lastIndexOf('-')
+  if (split <= 0) return
+  const effort = native.model_id.slice(split + 1)
+  if (!['low', 'medium', 'high', 'xhigh'].includes(effort)) return
+  return { id: native.model_id.slice(0, split), effort }
+}
+
 /** Conversation composers select a model family and its reasoning effort independently. */
 export function foldProviderModelFamilies(
   nativeModels: RunnerModel[],
   catalog: readonly { model: UnifiedModel }[]
 ): UnifiedModel[] {
   const models = new Map<string, UnifiedModel>()
-  const families = new Map<string, { native: RunnerModel; model: UnifiedModel }[]>()
+  const families = new Map<string, Variant[]>()
+  const standalone = new Map<string, (Variant & { key: string })[]>()
   for (const [index, native] of nativeModels.entries()) {
     const model = catalog[index].model
     const family = native.runtime === 'acp' ? native.model_family : undefined
@@ -36,23 +57,42 @@ export function foldProviderModelFamilies(
       ? JSON.stringify([model.runtime?.provider, family.id])
       : JSON.stringify([native.runtime, native.provider, native.model_id])
     if (!models.has(key)) models.set(key, model)
-    if (!family) continue
-    const group = families.get(key)
-    if (group) group.push({ native, model })
-    else families.set(key, [{ native, model }])
+    if (!family) {
+      const variant = antigravityVariant(native)
+      if (!variant) continue
+      const familyKey = JSON.stringify([model.runtime?.provider, variant.id])
+      const pending = standalone.get(familyKey) ?? []
+      pending.push({
+        native,
+        model,
+        key,
+        effort: variant.effort,
+        order: reasoningOption(variant.effort).order
+      })
+      standalone.set(familyKey, pending)
+      continue
+    }
+    const group = families.get(key) ?? []
+    group.push({ native, model, effort: family.effort.id, order: family.effort.order })
+    families.set(key, group)
   }
   for (const [key, variants] of families) {
+    const family = variants[0].native.model_family!
+    const additional = standalone.get(key)
+    if (additional) {
+      for (const variant of variants) variant.order = reasoningOption(variant.effort).order
+      for (const variant of additional) {
+        models.delete(variant.key)
+        variants.push(variant)
+      }
+    }
     if (variants.length < 2) continue
     const preferred = variants.find(({ native }) => native.is_default) ?? variants[0]
-    const family = preferred.native.model_family!
     const byEffort = new Map<string, string>()
     const byNativeId = new Map<string, string>()
     const aliases = new Set<string>()
-    const ordered = variants
-      .slice()
-      .sort((a, b) => a.native.model_family!.effort.order - b.native.model_family!.effort.order)
-    for (const { native } of ordered) {
-      const rawEffort = native.model_family!.effort.id
+    const ordered = variants.sort((a, b) => a.order - b.order)
+    for (const { native, effort: rawEffort } of ordered) {
       const effort = normalizeModelOptionValue('reasoning', rawEffort) ?? rawEffort
       byEffort.set(effort, native.model_id)
       byNativeId.set(native.model_id, effort)
@@ -92,6 +132,7 @@ export function providerRunnerModelFields(nativeModel: RunnerModel) {
       providerModelAliases: nativeModel.provider_model_aliases,
       modelPickerDefault: nativeModel.is_default,
       supportedPermissionModes: nativeModel.supported_permission_modes,
+      supportedCommandApprovals: nativeModel.supported_command_approvals,
       ui: {
         family: `harness-provider:${instanceId}`,
         familyLabel: nativeModel.account_label

@@ -3,7 +3,7 @@
 //! Retain the same persisted execution for conversation binding and authorization.
 use super::{
     executions::{ExecutionRow, QueueExecution},
-    runner_eligibility::check_execution,
+    runner_eligibility::{IssueSource, check_execution},
 };
 use crate::{loop_tasks::loop_repository::EXECUTION_COLUMNS, project_execution::Execution};
 use brz_mysql::{Mysql, MysqlResult, MysqlTransaction};
@@ -55,7 +55,7 @@ impl CommentExecution {
             mysql,
             redis,
             &self.queue,
-            None,
+            IssueSource::Queue(None),
             Some(viewer_id),
             None,
             member_comment,

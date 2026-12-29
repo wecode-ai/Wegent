@@ -7,6 +7,7 @@ import {
   PORTABLE_TURN_FORMAT,
   readPortableSegment,
 } from '../../../dsh/transcript-sync/portable-segment.js'
+import { verifyFeedbackRecovery } from '../modules/feedback-recovery.mjs'
 import { nativeCloudAuthorizationFixture } from '../modules/native-cloud-authorization-client.mjs'
 import { prepareNativeKeychainPreferences } from '../modules/native-keychain-preferences.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
@@ -151,6 +152,9 @@ export async function createDesktopScenario({
   const storage = await startRealObjectStorage(resultDir, workbenchReadyTimeoutMs)
   const modelCalls = []
   const appEnvironment = {}
+  const storageProxy = await new TransportFaultProxy(storage.backendEnv.ATTACHMENT_S3_ENDPOINT, {
+    preserveHost: true,
+  }).start()
   let apiProxy
   let cloud
   let reader
@@ -159,11 +163,16 @@ export async function createDesktopScenario({
     requiresCloudEnvironment: true,
     requiresNativeCloudAuthorization: true,
     requiresRemoteExecutor: false,
-    backendEnv: storage.backendEnv,
+    backendEnv: {
+      ...storage.backendEnv,
+      ATTACHMENT_S3_ENDPOINT: storageProxy.url,
+      WEWORK_FEEDBACK_PROJECT_ID: '900001',
+    },
     appEnvironment,
     async prepareCloud({ backendUrl }) {
       apiProxy = await new TransportFaultProxy(backendUrl).start()
       appEnvironment.WEWORK_E2E_CLOUD_BACKEND_URL = apiProxy.url
+      appEnvironment.VITE_WEWORK_FEEDBACK_URL = apiProxy.url + '/api/v1/feedback'
     },
     setCloudEnvironment(value) {
       cloud = value
@@ -192,6 +201,7 @@ export async function createDesktopScenario({
         timeoutMs: workbenchReadyTimeoutMs,
       })
       await ensureExperimentalFeaturesEnabled(control)
+      await verifyFeedbackRecovery(control, cloud, apiProxy, storageProxy)
       await openSyncSettings(control, uiTimeoutMs)
       await control.command('waitFor', selector('transcript-sync-enabled-status'), {
         text: '同步已关闭',
@@ -343,7 +353,7 @@ export async function createDesktopScenario({
       try {
         await reader?.authorization.restore()
       } finally {
-        await Promise.all([apiProxy?.stop(), storage.stop()])
+        await Promise.all([apiProxy?.stop(), storageProxy.stop(), storage.stop()])
       }
     },
   }

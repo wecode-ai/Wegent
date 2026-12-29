@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::mentions::Issue;
-use crate::{http_compat::FastApiError, state::AppState};
+use crate::{config::AuthConfig, http_compat::FastApiError};
 use brz_http_server::StatusCode;
 use brz_mysql::MysqlTransaction;
 
 pub(super) struct ExternalIssue<'a> {
-    pub(super) state: &'a AppState,
+    pub(super) auth: &'a AuthConfig,
     pub(super) http: &'a brz_http::RequestHttp<'a>,
     pub(super) project_id: &'a str,
     pub(super) item_id: &'a str,
@@ -18,15 +18,17 @@ impl ExternalIssue<'_> {
         &self,
         tx: &mut impl MysqlTransaction,
         recipient: i32,
+        provider_issue: &mut Option<wegent_project_coordination::loop_item_pages::PageIssue>,
     ) -> Result<Issue, FastApiError> {
-        let item = super::read::visible_external(
+        let item = super::read::visible_external_on(
             &mut &mut *tx,
-            self.state,
+            self.auth,
             self.http,
             self.project_id,
             self.item_id,
             recipient,
             None,
+            provider_issue,
         )
         .await
         .map_err(recipient_error)?;

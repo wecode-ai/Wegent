@@ -22,6 +22,7 @@ import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { StandInModelPicker } from './StandInComposer'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
+import { CapabilityTip } from '@/features/discovery/CapabilityTip'
 import { findWorkbenchDevice } from '@/lib/workbench-device'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import {
@@ -293,6 +294,14 @@ export function StandInOnboardingSetup({
           />
         </label>
       )}
+      {!detail &&
+        !loading &&
+        configuration.onSelectDevice &&
+        selectedDeviceId === localDeviceId &&
+        configuration.devices?.length === 1 &&
+        findWorkbenchDevice(configuration.devices, localDeviceId) && (
+          <CapabilityTip id="multi_device" source="assistant-setup" />
+        )}
       {!detail && role && baseline && (
         <div className="space-y-2" data-testid="stand-in-onboarding-model">
           <h3 className="text-sm font-medium">{t('standIn.onboarding.model_required')}</h3>

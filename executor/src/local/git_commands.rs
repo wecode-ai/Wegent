@@ -25,6 +25,9 @@ use crate::{
     process::hide_windows_console,
 };
 
+pub(crate) mod file_pages;
+pub(crate) mod review;
+
 const GIT_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_DIFF_OUTPUT_BYTES: usize = 5 * 1024 * 1024;
 

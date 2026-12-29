@@ -7,11 +7,15 @@ import type { ConversationModelControls } from './conversationModelControls'
 import { type ReactNode } from 'react'
 import { type RequestUserInputPayload } from '@/components/chat/RequestUserInputCard'
 import type { ProjectWorkControls } from '@/components/chat/ChatInput'
+import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { ProjectWithTasks, RuntimeSendRequest, RuntimeTaskAddress } from '@/types/api'
 import type { RuntimeTaskComposerCreateOptions } from '@/types/workbench'
 import type { AssistantMessageMotion } from './assistantMessageMotion'
+import type { ExternalProjectDirectory } from '@/features/todo/standInExternalApproval'
 export interface TemporaryChatPanelProps {
+  externalProjects?: ExternalProjectDirectory
   currentProject: ProjectWithTasks | null
+  projectChatOverride?: WorkbenchPaneContextValue['projectChat']
   source: RuntimeTaskAddress | null
   catalogWorkspace?: Pick<RuntimeTaskAddress, 'deviceId' | 'workspacePath'> | null
   instanceId: string
@@ -59,6 +63,7 @@ export interface TemporaryChatPanelProps {
   markReadWhenActive?: boolean
   nativeConversation?: boolean
   allowExecutionToolSwitch?: boolean
+  allowConversationToolSelection?: boolean
   allowMessagesDuringApproval?: boolean
   modelControls?: ConversationModelControls
   allowInitialGoal?: boolean
@@ -70,6 +75,8 @@ export interface TemporaryChatPanelProps {
   /** Keep approvals and user-input cards interactive even when readOnly hides the composer. */
   allowRequestUserInput?: boolean
   active?: boolean
+  searchActive?: boolean
+  requireFindFocus?: boolean
   projectWork?: ProjectWorkControls
   showProjectWorkBar?: boolean
   projectWorkBarMiddleContext?: ReactNode
@@ -81,6 +88,7 @@ export interface TemporaryChatPanelProps {
   onValidSubmit?(): void
   timelineItem?: ScrollableMessageAreaProps['timelineItem']
   contentFooter?: ReactNode
+  renderActivityResult?: ScrollableMessageAreaProps['renderActivityResult']
   renderMessageGaps?: (messages: WorkbenchMessage[]) => ReadonlyMap<string, ReactNode>
   onRestoreConversation?: () => void
   onFillSelectionToAnswer?: (text: string) => void

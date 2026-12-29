@@ -20,6 +20,7 @@ export function BrowserIssueActivityTools({
   api,
   project,
   issue,
+  loadQueue,
   agents,
   currentUserId,
   messages,
@@ -31,6 +32,7 @@ export function BrowserIssueActivityTools({
     Partial<Pick<SharedWorkspaceApi, 'runtime' | 'activity' | 'taskBindings'>>
   project?: CollaborationProject
   issue: CollaborationIssue
+  loadQueue?: React.ComponentProps<typeof IssueActivityTools>['loadQueue']
   agents: CollaborationAgent[]
   currentUserId?: string | number | null
   messages: ProjectChatMessage[]
@@ -38,7 +40,9 @@ export function BrowserIssueActivityTools({
   onTaskUpdated?(issue: CollaborationIssue): void
   translate: CollaborationTranslate
 }) {
-  const { prompt: requestText, dialogs: requestDialogs } = useDialogRequests((key, fallback) => t(key, fallback))
+  const { prompt: requestText, dialogs: requestDialogs } = useDialogRequests((key, fallback) =>
+    t(key, fallback)
+  )
   const execution = useContext(BrowserIssueExecutionContext)
   const drafts = useContext(BrowserTaskDraftContext)
   const operationScope = `issue:${issue.cloud_project_id}:${issue.id}`
@@ -122,6 +126,7 @@ export function BrowserIssueActivityTools({
       {requestDialogs}
       <IssueActivityTools
         task={issue}
+        loadQueue={loadQueue}
         assignedAgent={agent}
         running={busy || drafts?.drafts[operationScope]?.busy === true}
         translate={t}

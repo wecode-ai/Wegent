@@ -1,0 +1,71 @@
+# SPDX-FileCopyrightText: 2026 Weibo, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+# Optional overlay for docker-compose.yml. Never publish the execution endpoint.
+services:
+  backend:
+    environment:
+      PIECE_RUNTIME_URL: ${PIECE_RUNTIME_URL:-http://piece-runtime:8210}
+      PIECE_INSTALLER_URL: ${PIECE_INSTALLER_URL-http://piece-installer:8210}
+      PIECE_RUNTIME_KEY: ${PIECE_RUNTIME_KEY:?Set PIECE_RUNTIME_KEY to a random key shared by Backend and the runtime}
+      WEGENT_PIECE_PROFILES_FILE: /etc/wegent/piece-profiles.json
+      WEGENT_PIECE_OAUTH_DIR: /etc/wegent/piece-oauth
+    env_file:
+      - path: ${PIECE_OAUTH_ENV_FILE:-./piece-runtime/.env}
+        required: false
+    volumes:
+      - ${PIECE_OAUTH_PATH:-./piece-runtime/oauth-clients}:/etc/wegent/piece-oauth:ro
+      - type: bind
+        source: ${PIECE_PROFILES_PATH:-./piece-runtime/profiles.example.json}
+        target: /etc/wegent/piece-profiles.json
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - piece-network
+
+  piece-runtime:
+    build:
+      context: ./piece-runtime
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 35s
+    environment:
+      PIECE_RUNTIME_KEY: ${PIECE_RUNTIME_KEY:?Set PIECE_RUNTIME_KEY to a random key shared by Backend and the runtime}
+      PIECE_RUNTIME_CONCURRENCY: ${PIECE_RUNTIME_CONCURRENCY:-4}
+      PIECE_LIBRARY_DIR: /var/lib/wegent/pieces
+      PIECE_MARKETPLACE_DIR: /var/lib/wegent/marketplace
+    volumes:
+      - ${PIECE_LIBRARY_PATH:-./piece-runtime/library}:/var/lib/wegent/pieces:ro
+      - piece-marketplace:/var/lib/wegent/marketplace:ro
+    networks:
+      - piece-network
+
+  # Downloads verified official bundles. No member credentials, execution
+  # endpoints, OAuth mounts or access to operator-published releases.
+  piece-installer:
+    build:
+      context: ./piece-runtime
+      target: installer
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      PIECE_RUNTIME_KEY: ${PIECE_RUNTIME_KEY:?Set PIECE_RUNTIME_KEY to a random key shared by Backend and the runtime}
+      PIECE_LIBRARY_DIR: /var/lib/wegent/marketplace
+    volumes:
+      - piece-marketplace:/var/lib/wegent/marketplace
+      - ./piece-runtime/directory:/app/directory:ro
+    networks:
+      - piece-network
+
+networks:
+  piece-network: {}
+
+volumes:
+  piece-marketplace: {}

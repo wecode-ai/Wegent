@@ -324,8 +324,7 @@ async fn owner_replay_cannot_supply_credentials_to_a_restored_queued_command() {
         .dispatch_with_personal_control(
             "runtime.tasks.send",
             replay.clone(),
-            false,
-            None,
+            RpcControl::Unscoped,
             Some(SubmittedInterfaceSource::Fixture(&replay_binding)),
         )
         .await
@@ -341,8 +340,7 @@ async fn owner_replay_cannot_supply_credentials_to_a_restored_queued_command() {
         .dispatch_with_personal_control(
             "runtime.tasks.send",
             replay,
-            false,
-            None,
+            RpcControl::Unscoped,
             Some(SubmittedInterfaceSource::Fixture(&replay_binding)),
         )
         .await
@@ -500,8 +498,7 @@ async fn upgraded_owner_send_replays_legacy_queued_and_projected_terminal_receip
             .dispatch_with_personal_control(
                 "runtime.tasks.send",
                 replay.clone(),
-                false,
-                None,
+                RpcControl::Unscoped,
                 Some(SubmittedInterfaceSource::Fixture(&replay_binding)),
             )
             .await
@@ -531,8 +528,7 @@ async fn upgraded_owner_send_replays_legacy_queued_and_projected_terminal_receip
             .dispatch_with_personal_control(
                 "runtime.tasks.send",
                 replay,
-                false,
-                None,
+                RpcControl::Unscoped,
                 Some(SubmittedInterfaceSource::Fixture(&replay_binding)),
             )
             .await
@@ -641,8 +637,7 @@ async fn retired_guidance_and_cancelled_queue_require_a_saved_client_binding() {
         .dispatch_with_personal_control(
             "runtime.tasks.send",
             payload.clone(),
-            false,
-            None,
+            RpcControl::Unscoped,
             Some(SubmittedInterfaceSource::Fixture(&replay_binding)),
         )
         .await
@@ -655,8 +650,7 @@ async fn retired_guidance_and_cancelled_queue_require_a_saved_client_binding() {
         .dispatch_with_personal_control(
             "runtime.tasks.send",
             payload,
-            false,
-            None,
+            RpcControl::Unscoped,
             Some(SubmittedInterfaceSource::Fixture(&replay_binding)),
         )
         .await

@@ -39,7 +39,11 @@ function SelectionDialog({ pending, close }: { pending: Pending; close(): void }
     setInitialized(pending)
     loadRouting(
       pending.request.execution_policy.mode === 'user_select'
-        ? undefined
+        ? pending.request.runtime !== 'acp' &&
+          !pending.request.automatic &&
+          pending.request.environments.some(environment => environment.project_authorized)
+          ? { mode: 'project_pool' }
+          : undefined
         : pending.request.execution_policy,
       pending.request.model_policy.mode === 'fixed' ? pending.request.model_policy : undefined
     )
@@ -92,6 +96,7 @@ function SelectionDialog({ pending, close }: { pending: Pending; close(): void }
         )}
         <AgentEnvironmentFields
           selectionOnly
+          fixedOnly={pending.request.runtime === 'acp'}
           routing={routing}
           disabled={pending.request.execution_policy.mode !== 'user_select'}
           prefix="runner-selection"

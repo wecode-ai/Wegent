@@ -193,7 +193,7 @@ export function createProjectSpacePickerRegression({
         visible: false,
         timeoutMs: uiTimeoutMs,
       })
-      const boundContext = `[data-testid="project-space-context-pill"][title^=${JSON.stringify(targetIssue.title)}]`
+      const boundContext = `[data-testid="project-space-context-pill"][data-tooltip-label^=${JSON.stringify(targetIssue.title)}]`
       await control.command('waitFor', boundContext, { timeoutMs: uiTimeoutMs })
       const state = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       const task = state.workbench?.currentRuntimeTask

@@ -423,3 +423,37 @@ class TestQAHistorySchemas:
 
         assert response.items == []
         assert response.pagination.total == 0
+
+
+def test_uds_batches_contexts_and_preserves_pagination(monkeypatch):
+    from importlib import import_module
+
+    from app.ipc.conversations import ConversationPair
+
+    service = import_module("app.services.knowledge.knowledge_base_qa_service")
+
+    monkeypatch.setenv("WEGENT_IPC_SOCKET", "/private/api.sock")
+    now = datetime.now()
+    contexts = [
+        SubtaskContext(id=i, subtask_id=i, user_id=5, created_at=now, type_data={})
+        for i in (9, 8, 7)
+    ]
+    db = MagicMock()
+    query = db.query.return_value.filter.return_value
+    query.count.return_value = 3
+    query.order_by.return_value.offset.return_value.limit.return_value.all.return_value = (
+        contexts
+    )
+    pair = ConversationPair(
+        task_id=42, subtask_id=7, user_prompt="hi", assistant_answer="yes"
+    )
+    with patch.object(
+        service, "conversation_pairs", return_value={8: pair, 7: pair}
+    ) as read:
+        result = KnowledgeBaseQAService.get_qa_history(db, now - timedelta(days=1), now)
+    read.assert_called_once_with(
+        "/private/api.sock", [{"subtask_id": i, "user_id": 5} for i in (9, 8, 7)]
+    )
+    assert result.pagination.total == 3
+    assert [item.subtask_context_id for item in result.items] == [8, 7]
+    assert result.items[0].assistant_answer == "yes"

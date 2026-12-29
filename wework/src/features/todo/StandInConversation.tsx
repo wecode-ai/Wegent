@@ -1,3 +1,4 @@
+import { useActivePaneDiagnostics } from '@/components/layout/activePaneDiagnostics'
 import type { ScrollableMessageAreaProps } from '@wegent/collaboration/conversation'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import { standInConversationTaskId, type StandInConversationScope } from '@/api/personalStandIn'
@@ -9,6 +10,7 @@ import {
   sameConversationActiveModelState,
   type ConversationActiveModelState,
 } from '@/components/layout/workspace-panels/conversationModelControls'
+import { useActiveDeviceDiagnostics } from '@/components/layout/activePaneDiagnostics'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -54,17 +56,23 @@ import {
   selectStandInDelegatedWork,
   standInDelegationsByMessage,
 } from './standInDelegatedBranches'
+import type { collectStandInOverview } from './standInWork'
+import { StandInActivityResult } from './StandInHandoff'
 import { StandInDelegatedWork } from './StandInDelegatedWork'
 import { StandInDelegationPopover, type StandInDelegationTasks } from './StandInDelegationPopover'
+import type { ExternalProjectDirectory } from './standInExternalApproval'
 import { useStandInConversationModel } from './useStandInConversationModel'
 
 export function StandInConversation({
+  externalProjects,
   api,
   userId,
   deviceId,
   roleId,
   onOpenTask,
+  findWork,
   active = true,
+  searchActive = active,
   hasPendingWork = false,
   draftRequest,
   onDraftRequestConsumed,
@@ -82,14 +90,18 @@ export function StandInConversation({
   scope,
   definition,
   roleStopped,
+  stoppedActions,
   readOnly: deviceReadOnly = false,
 }: {
+  externalProjects?: ExternalProjectDirectory
   api: StandInExecutorApi
   userId: number
   deviceId: string
   roleId?: string
+  findWork?: ReturnType<typeof collectStandInOverview>['findWork']
   onOpenTask?(address: RuntimeTaskAddress): Promise<void> | void
   active?: boolean
+  searchActive?: boolean
   hasPendingWork?: boolean
   draftRequest?: { id: number; text: string }
   onDraftRequestConsumed?(id: number): void
@@ -108,7 +120,9 @@ export function StandInConversation({
   definition?: PersonalAssistantDefinition
   readOnly?: boolean
   roleStopped?: boolean
+  stoppedActions?: ReactNode
 }) {
+  useActiveDeviceDiagnostics(active, deviceId)
   const [recordOpened] = useState(createStandInOpenedReceipt)
   const openedIdentity = roleId ? 'role' : 'primary'
   const readOnly = deviceReadOnly || Boolean(roleStopped)
@@ -196,6 +210,18 @@ export function StandInConversation({
   const snapshot = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
   const taskId = snapshot.data?.taskId ?? identityTaskId
   const address = snapshot.data?.address
+  const feedbackDeviceId = address?.deviceId || deviceId
+  const feedbackTaskId = address?.taskId ?? null
+  const feedbackDiagnostics = useMemo(
+    () => ({
+      hasActiveTask: false,
+      deviceId: feedbackDeviceId,
+      taskId: feedbackTaskId,
+      getTaskContext: () => Promise.resolve({}),
+    }),
+    [feedbackDeviceId, feedbackTaskId]
+  )
+  useActivePaneDiagnostics(active && Boolean(feedbackDeviceId), feedbackDiagnostics)
   const detailActiveModel = useMemo<ConversationActiveModelState | undefined>(
     () =>
       snapshot.data ? detailActiveModelFromSnapshot(snapshot.data, address ?? null) : undefined,
@@ -225,7 +251,10 @@ export function StandInConversation({
     active && !readOnly && hasComposerModel,
     isSharedConversation
       ? { conversationKey: identityTaskId, selection: persistedModelSelection }
-      : undefined
+      : undefined,
+    address || !showModelSelector
+      ? (persistedModelSelection?.options?.providerInstanceId ?? settings?.model?.provider ?? null)
+      : null
   )
   const baseConversationModelControls =
     !showModelSelector && modelControls.unavailable
@@ -395,11 +424,6 @@ export function StandInConversation({
                 services={services ?? workbench?.services}
               />
             )}
-            {roleStopped && (
-              <p role="status" className="px-4 py-3 text-sm text-text-secondary">
-                {t('standIn.errors.stand_in_role_stopped')}
-              </p>
-            )}
             {contentFooter}
           </>
         }
@@ -430,6 +454,22 @@ export function StandInConversation({
               </Button>
             </Tooltip>
           )
+        }
+        renderActivityResult={
+          findWork && (!scope || scope === 'collaboration')
+            ? (message, activity, original) => (
+                <StandInActivityResult
+                  original={original}
+                  message={message}
+                  activity={activity}
+                  userId={userId}
+                  deviceId={deviceId}
+                  findWork={findWork}
+                  readOnly={readOnly || !active}
+                  onOpenTask={onOpenTask}
+                />
+              )
+            : undefined
         }
         renderMessageGaps={
           groups.length
@@ -472,6 +512,7 @@ export function StandInConversation({
         }
         isAssistantView
         isDefaultAssistant={isPrimaryConversation}
+        externalProjects={isPrimaryConversation ? externalProjects : undefined}
         markReadWhenActive
         nativeConversation
         allowExecutionToolSwitch={scope === 'collaboration' || isPrimaryConversation}
@@ -482,6 +523,7 @@ export function StandInConversation({
         modelControls={hasComposerModel ? conversationModelControls : undefined}
         expanded
         active={active}
+        searchActive={searchActive}
         placeholder={t(
           scope === 'collaboration'
             ? 'personalHome.conversationPrompt'
@@ -563,6 +605,14 @@ export function StandInConversation({
     <>
       {failureNotice}
       <div className="flex min-h-0 min-w-0 flex-1">{conversation}</div>
+      {roleStopped && !deviceReadOnly && (
+        <div
+          data-testid="stand-in-stopped-actions"
+          className="shrink-0 px-4 py-3 text-sm text-text-secondary"
+        >
+          {stoppedActions ?? <span role="status">{t('standIn.instance.stopped')}</span>}
+        </div>
+      )}
       {delegationPopover && (
         <StandInDelegationPopover
           {...delegationPopover}

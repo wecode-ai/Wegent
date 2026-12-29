@@ -132,7 +132,10 @@ export function eventBase(
 ) {
   return {
     taskId: idField(payload, "taskId") ?? idField(data, "taskId"),
-    subtaskId: idField(payload, "subtaskId") ?? idField(data, "subtaskId"),
+    subtaskId:
+      idField(payload, "subtaskId") ??
+      idField(data, "subtaskId") ??
+      idField(data, "subtask_id"),
     clientUserMessageId:
       idField(payload, "clientUserMessageId") ??
       idField(payload, "client_user_message_id") ??
@@ -262,7 +265,7 @@ export function normalizeTokenUsageBreakdown(
     ) ?? 0;
   const totalTokens =
     optionalFiniteNumberField(value, "totalTokens", "total_tokens") ??
-    inputTokens + outputTokens + reasoningOutputTokens;
+    inputTokens + outputTokens;
 
   return {
     totalTokens,
@@ -497,6 +500,7 @@ export function emitBlockUpdated(
   updates: {
     status?: ChatBlock["status"] | "running";
     toolInput?: Record<string, unknown>;
+    toolInputDelta?: string;
     toolOutput?: unknown;
     toolOutputDelta?: string;
     toolOutputTruncated?: boolean;
@@ -533,8 +537,15 @@ export function emitToolArgumentsUpdate(
     Object.keys(toolInput).length > 0 ? toolInput : previous.input;
   state.toolContexts.set(callId, { ...previous, input: nextInput });
 
+  const toolInputDelta =
+    typeof data.delta === "string"
+      ? data.delta
+      : typeof data.arguments_delta === "string"
+        ? data.arguments_delta
+        : undefined;
   emitBlockUpdated(handlers, "response.function_call_arguments", base, callId, {
     status,
+    ...(toolInputDelta !== undefined && { toolInputDelta }),
     ...(nextInput && { toolInput: nextInput }),
   });
 }
@@ -716,6 +727,9 @@ export function emitResponseBlockUpdated(
         toolOutputOriginalBytes,
       }),
       ...(toolInput && { toolInput }),
+      ...(typeof updates.toolInputDelta === "string" && {
+        toolInputDelta: updates.toolInputDelta,
+      }),
       ...(renderPayload !== undefined && { renderPayload }),
       ...(fileChanges && {
         fileChanges: fileChanges as unknown as ChatBlock["fileChanges"],

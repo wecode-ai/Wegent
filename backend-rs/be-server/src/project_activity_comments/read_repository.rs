@@ -5,9 +5,9 @@
 use std::collections::HashSet;
 use wegent_python_compat::py_str_set_order::PyStrSetOrder;
 
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlRow};
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_project_coordination::loop_tasks::loop_columns::CLOUD_CONTEXT_COLUMNS;
 use wegent_project_coordination::project_chat_message::MessageRow;
 
@@ -18,7 +18,7 @@ pub(super) enum CommentPage<'a> {
     Window { after_sequence: i64, limit: i64 },
 }
 
-const DELETED_AT_UNSET: &str = "(project_chat_messages.deleted_at IS NULL OR \
+pub(super) const DELETED_AT_UNSET: &str = "(project_chat_messages.deleted_at IS NULL OR \
     project_chat_messages.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
 
 #[derive(FromMysqlRow)]
@@ -30,7 +30,7 @@ pub(super) struct IssueScope {
 }
 
 pub(super) async fn issue_scope(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     item_id: &str,
     project_id: Option<&str>,
 ) -> MysqlResult<Option<IssueScope>> {
@@ -49,7 +49,7 @@ pub(super) async fn issue_scope(
 }
 
 pub(super) async fn load_messages(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     item_id: &str,
     page: CommentPage<'_>,
@@ -134,7 +134,7 @@ fn message_row(row: &MysqlRow) -> MysqlResult<MessageRow> {
 }
 
 pub(super) async fn trigger_owner(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     row: &MessageRow,
 ) -> MysqlResult<Option<i64>> {
     if row.trigger_message_id.is_empty() {
@@ -164,7 +164,7 @@ pub(super) struct AgentIdentity {
 }
 
 pub(super) async fn agent_identity(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     row: &MessageRow,
 ) -> MysqlResult<Option<AgentIdentity>> {
     if row.agent_id.is_empty() {
@@ -190,10 +190,11 @@ fn publication_sql(project_id: &str, item_id: &str, allowed: &str) -> String {
         )
     };
     let started = boolean("collaboration_turn_start");
+    let output = boolean("collaboration_turn_output");
     let public = boolean("collaboration_public_reply");
     format!(
         "SELECT CAST({source} AS CHAR CHARACTER SET utf8mb4) AS anon_1, project_chat_messages.content AS project_chat_messages_content, \
-         {started} AS anon_2 \nFROM project_chat_messages \nWHERE project_chat_messages.project_id = {} \
+         ({started} OR {output}) AS anon_2 \nFROM project_chat_messages \nWHERE project_chat_messages.project_id = {} \
          AND project_chat_messages.task_id = {} AND project_chat_messages.sender_type = 'agent' \
          AND {DELETED_AT_UNSET} AND {public} IS true AND {source} IN ({allowed})",
         mysql_literal(project_id),
@@ -202,7 +203,7 @@ fn publication_sql(project_id: &str, item_id: &str, allowed: &str) -> String {
 }
 
 pub(super) async fn suppress_published_content(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     item_id: &str,
     views: &mut [Value],
@@ -228,7 +229,7 @@ pub(super) async fn suppress_published_content(
         #[mysql(rename = "project_chat_messages_content")]
         content: String,
         #[mysql(rename = "anon_2")]
-        started: Option<i8>,
+        has_turn_publication: Option<i8>,
     }
     let allowed = activities
         .iter()
@@ -237,9 +238,9 @@ pub(super) async fn suppress_published_content(
         .join(", ");
     let sql = publication_sql(project_id, item_id, &allowed);
     let published: Vec<Published> = query.fetch_all(sql, ()).await?;
-    let started: HashSet<&str> = published
+    let mirrored: HashSet<&str> = published
         .iter()
-        .filter(|row| row.started == Some(1))
+        .filter(|row| row.has_turn_publication == Some(1))
         .map(|row| row.activity.as_str())
         .collect();
     let content: HashSet<(&str, &str)> = published
@@ -249,7 +250,7 @@ pub(super) async fn suppress_published_content(
     for view in views {
         let id = view["messageId"].as_str().unwrap_or_default();
         let body = view["content"].as_str().unwrap_or_default();
-        if started.contains(id) || content.contains(&(id, body)) {
+        if mirrored.contains(id) || content.contains(&(id, body)) {
             view["content"] = json!("");
         }
     }
@@ -265,10 +266,15 @@ async fn publication_reads_json_activity_ids_as_text() -> anyhow::Result<()> {
             "collaboration_execution_activity_id":"activity-测试",
             "collaboration_turn_start":true,"collaboration_public_reply":true
         })),)).await?;
-        let mut views = ["activity-测试","another"].map(|id|json!({"messageId":id,"sender":{"type":"agent"},"content":"prior update"}));
+        mysql.execute("INSERT INTO project_chat_messages VALUES ('p','t','agent','summary',?,NULL)",(Json(json!({
+            "collaboration_execution_activity_id":"without-start",
+            "collaboration_turn_output":true,"collaboration_public_reply":true
+        })),)).await?;
+        let mut views = ["activity-测试","another","without-start"].map(|id|json!({"messageId":id,"sender":{"type":"agent"},"content":"prior update"}));
         suppress_published_content(&mut mysql,"p","t",&mut views).await?;
         assert_eq!(views[0]["content"],"");
         assert_eq!(views[1]["content"],"prior update");
+        assert_eq!(views[2]["content"],"");
         Ok(())
     }).await
 }
@@ -280,7 +286,7 @@ pub(super) struct PageIdentities {
 }
 
 pub(super) async fn page_identities(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project: &str,
     task: &str,
     rows: &[MessageRow],
@@ -335,7 +341,7 @@ pub(super) async fn page_identities(
 }
 
 pub(super) async fn author_names(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     ids: std::collections::BTreeSet<i64>,
 ) -> MysqlResult<std::collections::HashMap<i64, String>> {
     if ids.is_empty() {

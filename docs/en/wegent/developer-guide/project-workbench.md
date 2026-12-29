@@ -17,7 +17,7 @@ flowchart TB
     A["Smart App identity"] --> D["Desktop DSH release"]
     A --> W["Project Web release"]
     D --> L["Personal installation, local DSH and HostPipe"]
-    W --> S["Validated isolated asset service"]
+    W --> S["Validated, authorized package delivery"]
     P["Publisher project distribution grant"] --> I["Installation pins Web release"]
     W --> I
     I --> H["Shared ProjectWorkbenchHost"]
@@ -37,7 +37,7 @@ This design targets cloud collaboration projects available on both clients. Pers
 ## 2. Existing integration points
 
 - `wework/electron/src/runtime/workbench-dsh-runtime.ts` prepares a profile and local packages and starts the bundled runtime. A web profile still needs DSH. The backend Smart App package parser and desktop validator require a DSH type, installPackage, profile, Node and DSH versions. Keep these checks for desktop packages.
-- `SmartApp` supplies a stable identity. `SmartAppRelease` is unique by app and version. Personal downloads resolve latest_release_id. Give project releases a separate index and asset tickets.
+- `SmartApp` supplies a stable identity. `SmartAppRelease` is unique by app and version. Personal downloads resolve latest_release_id. Project releases use their own index and require project authorization.
 - `CollaborationApp` and `CloudTodoWorkspaceView` use `CollaborationProjectViewShell`. Web already contributes milestones, calendar and Gantt. Place workbench selection outside this shell so app routes stay internal.
 - Resolve explicit navigation before `projectViewFromQuery` or `cloudTodoWorkspaceNavigation` defaults to board. Keep `board_views.default_view_id` for board configuration only.
 
@@ -72,7 +72,7 @@ The service determines app identity. Pages, menus, layouts and business types st
 
 ## 4. Distribution and management
 
-In Web or Wework, project administrators open Project settings → Workbenches → Add workbench to create with AI, import a folder or ZIP containing project-app.json and dist/, or select a marketplace release. AI creation sends the description to the configured model. Omit private customer data and secrets. The model returns HTML, CSS, JavaScript and requested capabilities. The server adds the official SDK and scans the draft. Each server process accepts four concurrent generations and returns HTTP 429 when busy.
+On the Web, choose **Create with AI → Open project in Wework**. Project administrators can then follow these steps. Choose **Project settings → Workbenches → Add workbench → Create with AI**. Wework opens a new task with Smart App Builder and the project name. Select a model, add any skills, describe your requirements and send the task. Review the ZIP, then return to **Add workbench → Import workbench** to preview and publish it. You can also import a folder or ZIP containing project-app.json and dist/, or select a marketplace release.
 
 Preview runs against sample data discarded on close. Publishing and granting to this project creates a new private app owned by the administrator, publishes the Web release and grants distribution only to this project. Choose a different name on conflict. Review capabilities and install and open the app, or install later from the market. Publishing alone leaves installed apps and the default view unchanged.
 
@@ -104,8 +104,8 @@ sequenceDiagram
     U->>H: Open project or workbench link
     H->>B: Start installation
     B->>B: Check membership, distribution, release and installation
-    B-->>H: Isolated entry, revision and capability ceiling
-    H->>F: Load entry and establish private channel
+    B-->>H: Validated package, session and capability ceiling
+    H->>F: Verify sandbox and transfer files over its private port
     F->>H: Negotiate protocol
     H-->>F: Context, capabilities and location
     F->>H: issues.get
@@ -121,7 +121,7 @@ sequenceDiagram
 
 `@wegent/smart-app-sdk` exposes typed operations. Share method schemas, errors, fixtures and protocol versions. Use JSON-RPC 2.0 over a dedicated MessageChannel per installation session on both clients. Standalone DSH adapters may use HostPipe and expose project capabilities only in a bound context.
 
-Register listeners before loading the frame. Verify source window, exact origin and one-time nonce before transferring the port. `ready` negotiates the major version and capabilities and returns minimal project and user identity, installation, version, public configuration, theme, locale and initial location. Missing required capabilities block only that app. Handle optional capabilities dynamically. Pause high-frequency subscriptions when hidden. Close ports, requests, timers and subscriptions on switch, timeout, failure or document navigation.
+Register listeners before loading the sandbox. Verify the source window, opaque origin (serialized as `null`), protocol version and one-time nonce. Transfer files and the SDK session only through the private port created by that document. An origin of `null` alone never proves identity. `ready` negotiates the major version and capabilities and returns minimal project and user identity, installation, version, public configuration, theme, locale and initial location. Missing required capabilities block only that app. Handle optional capabilities dynamically. Pause high-frequency subscriptions when hidden. Close ports, requests, timers and subscriptions on switch, timeout, failure or document navigation.
 
 | Group | Proposed operations | Contract |
 | --- | --- | --- |
@@ -200,22 +200,33 @@ After a write timeout, add `checkOnly: true` to the original arguments with the 
 
 ## 7. Deployment, backend and storage
 
-Deploy the Rust collaboration handlers with MySQL after rehearsing the Alembic upgrade and downgrade. Web releases use the existing Smart App identity with separate assets and leave personal DSH downloads intact.
+The Rust collaboration handlers use the existing Smart App identity. Web releases, assets, grants, installations, sessions and app data use `wb_*` resources in `loop_items` without a schema migration. Personal DSH downloads keep their own release pointers.
+
+The cutover leaves deployed tables intact and does not import existing workbench records. Check the current database revision before deployment. If it is `e740c65d931b`, pause the normal upgrade and follow an approved recovery procedure for that revision.
 
 | Server setting | Purpose |
 | --- | --- |
-| `WEGENT_WORKBENCH_ASSET_ORIGIN` | Use an isolated site with wildcard DNS and TLS, e.g. `https://{instance}.apps.example.net`. Each session gets a separate subdomain. Proxy only the workbench asset route, preserve Host, and exclude primary site cookies. Local testing uses `http://{instance}.localhost:port` |
 | `WEGENT_WORKBENCH_API_ORIGIN` | Trusted gateway root using HTTPS or loopback. Project requests run as the current member |
-| `WEGENT_WORKBENCH_MODEL_ORIGIN`, `WEGENT_WORKBENCH_MODEL` | AI creation and the sample use a loopback OpenAI-compatible service with `/v1/chat/completions`. Keep the optional `WEGENT_WORKBENCH_MODEL_KEY` on the server |
+| `WEGENT_WORKBENCH_MODEL_ORIGIN`, `WEGENT_WORKBENCH_MODEL` | Runtime agents.invoke calls without an agentId use a loopback OpenAI-compatible service with `/v1/chat/completions`. Keep the optional `WEGENT_WORKBENCH_MODEL_KEY` on the server |
 
 Omitting agentId selects local model inference. Providing it requires an administrator binding and Issue creation permission and returns a collaboration record. Connectors require administrator mapping and member authorization.
 
+To manage **Device sync** or **System integrations** in Wework, enable **Settings → General → Experimental features**. Turning it off pauses local collection. Members can still use installed workbenches.
+
+A workbench can declare a packaged program path such as `"projectFeed": "dist/sync.js"`. Its JavaScript expression evaluates to an async function in the device interpreter. It uses the workbench subset of the [integration protocol](./collaboration-data-sources.md). Declare project collections in `feedCollections` and map program aliases to raw connector tool names in `readOperations`. Set `feedImport` to true to expose a JSON file input. A manager must start sync on the device. Opening the workbench alone starts no job.
+
+You can also import the same program as a [standalone collector](./collaboration-data-sources.md#weibo-workbench) in **System integrations**. In the Weibo example, the selected device calls the authorized MCP tools and model directly. Editors only need workbench access to project data, members and events. The collector writes rankings, progress and suggestions. Editors keep assignments, drafts and reviews in a separate collection. Enable one sync path.
+
+For a workbench declaring `projectFeed`, the manager summary and app session context include `modelGatewayConfigured`. A valid loopback endpoint and a nonempty model name enable the gateway option. This flag makes no health request and exposes no endpoint or credential. Wework can also use a device model that supports text generation. Editors can view saved editions and import replays without a model.
+
+Update Web, Wework and the Rust backend together. Existing authenticated APIs carry the package without an additional asset domain. A custom host CSP must permit the `data:` child document and the bundled same-site decoder Worker. The opaque sandbox cannot rely on `localStorage` or `crypto.subtle`. Package dependencies with the app and persist project data through the SDK.
+
 - Set `WEGENT_PROJECT_WORKBENCH_ENABLED=false` and restart all API and job processes to suspend workbenches, lease renewal and queue consumption. The project defaults to native collaboration. Installations and data remain intact. Check queued jobs when restoring service.
 - Run a scheduler and worker. For a single process set `SCHEDULED_TASKS_ENABLED=true` and `EMBEDDED_CELERY_ENABLED=true`. Include `project_workbench_actions` alongside existing jobs in any explicit `WEGENT_RS_JOB_ALLOWLIST`. The shared `FLOW_SCHEDULER_INTERVAL_SECONDS` setting controls cadence, defaulting to 60 seconds for this job. Each run claims up to eight batches of 32 with a five-second claim budget.
-- The author and management endpoints accept `action: "preview"` for uploads or accessible releases. Redis holds up to eight previews per user for 300 seconds each. Proxy `/api/v1/workbench-preview-assets/` on the isolated domain too. The host supplies sample context and in-memory storage cleared on close. Test real inference, connectors and project writes in an installation.
+- The author and management endpoints accept `action: "preview"` for uploads or accessible releases. Redis stores only the quota of eight previews per user per 300 seconds. The response includes `preview: true`, the expiration time and the package. The host supplies sample context and in-memory storage cleared on close. Test real inference, connectors and project writes in an installation.
 - Page installations with `cursor` and `nextCursor`, the accompanying catalog with `catalogCursor` and `nextCatalogCursor`, and the separate author list with `cursor` and `nextCursor`. Panel filters or DSH-only apps may produce empty pages. Continue until the corresponding next cursor is empty.
 
-Routes below use the `/api/v1` prefix. Management validates folders or ZIPs and uploads the manifest and built files. Redact asset tickets and session IDs in access logs.
+Routes below use the `/api/v1` prefix. Management validates folders or ZIPs and uploads the manifest and built files. Exclude package contents and session IDs from logs.
 
 | Method and path | Purpose |
 | --- | --- |
@@ -223,20 +234,19 @@ Routes below use the `/api/v1` prefix. Management validates folders or ZIPs and 
 | POST `/smart-apps/project-releases` | Publish or withdraw Web releases as the owner. Grant or revoke distribution with a project invitation reference without needing project administration rights |
 | GET `/cloud-projects/{projectId}/workbenches` | Default or selected installation, paginated switcher and management catalog |
 | POST `/cloud-projects/{projectId}/workbenches` | Publish, grant, revoke, install, configure, reorder, choose default, upgrade, roll back, disable and archive via action |
-| POST `/cloud-projects/{projectId}/workbenches/{installationId}/sessions` | Create a short-lived member session for an installation |
+| POST `/cloud-projects/{projectId}/workbenches/{installationId}/sessions` | Create a short-lived member session and return `bundle`. Device synchronization sends `dataOnly: true` to omit the file query and transfer |
 | POST `/workbench-sessions/{sessionId}/operations` | SDK dispatch by method and params, including renewal and close |
 | POST / GET `/cloud-projects/{projectId}/workbenches/{installationId}/actions` | Submit SDK action parameters as the current member or read a receipt with `?id=receiptId` without an open frame |
-| GET `/workbench-assets/{ticket}/dist/…` | Check origin and session before serving assets with CSP |
 
 Reuse app identity, object storage, collaboration grants and audit facilities. Store immutable releases unique by app and Web version, grants unique by app and project with revision history, installations indexed by project, state, order and ID, and revisioned configuration snapshots. Keep one default per project and update it transactionally on disablement.
 
-Use unique storage keys by installation, scope, subject, collection and key. Require write privileges for shared writes, owner identity for personal data and resource checks for Issue data. Index references in both directions with uniqueness protection. Use additive Alembic migrations, indexed point reads and bounded batches. Verify statement and examined-row budgets. Publish events after commit.
+Use unique storage keys by installation, scope, subject, collection and key. Require write privileges for shared writes, owner identity for personal data and resource checks for Issue data. Index references in both directions with uniqueness protection. Projects own installation nodes. Installations own application data. Use indexed point reads, bounded batches and versioned updates. Verify statement and examined-row budgets. Publish events after commit.
 
 ## 8. Isolation and failure handling
 
-Serve project builds on separate credential-free origins isolated by installation and release. Exchange short-lived launch tickets for scoped assets. Keep main-site cookies, bearer credentials and download signatures out of plugin code. Test with third-party cookies disabled. Treat delivered code as readable by members.
+Wegent Web and Wework use the same loader. Authenticated endpoints check access and return `bundle: { entry, files }` with Base64 contents keyed by package path. Update the backend and clients together. No extra DNS, certificate, asset proxy or database migration is needed. Members can read the code they receive, so keep secrets out of packages.
 
-Use a sandboxed iframe with only script and isolated-origin permissions required for the handshake. Disable top navigation, popups, host preloads, Node and Electron IPC. Apply restrictive CSP for networking, scripts, forms and child frames. Review approved destinations. Respect third-party embedding policies.
+An `iframe sandbox="allow-scripts"` loads a host-owned bootstrap document. It parses HTML and creates Blob URLs and an import map inside the sandbox. Reference script files from the entry, use relative module paths and use string literals for dynamic imports. CSP blocks direct connections, forms, subframes and workers. Top navigation, popups, host preloads, Node and Electron IPC stay disabled. Main-site cookies, credentials and session IDs stay outside the application. Each SDK operation is authorized separately.
 
 Check membership, distribution, installation and release validity. Intersect declared, approved, current resource and external account permissions per operation. Recheck object scope on the server. Preserve collaboration invariants for restricted Issues, viewers, attachments and execution. Keep restricted data in its source instead of copying it into project-wide storage. Review third-party code and outbound data flows.
 
@@ -257,4 +267,4 @@ A team can publish an app using the AI scaffold or code without modifying the ho
 
 Use shared protocol fixtures and existing CI suites. Test a single screen, split view, nested routes, canvas location and apps without Issues. Cover explicit native links, narrow screens, shared URLs, back/forward, account changes, upgrade conflicts, dirty exits and recovery. Exercise private distribution without desktop downloads, guests, revocation, forged cross-project calls, restricted records, connector denial and old clients. Update permission architecture and contracts without changing CP invariants.
 
-Use project switches for fault isolation. Compare native startup, request counts, teardown and query budgets at different sizes. Conduct performance review and migration upgrade and rollback drills. Emergency shutdown stops new leases and renewals, unmounts apps and restores native navigation. Preserve project data and settings. Stop writes and back up new data before database downgrade.
+Use project switches for fault isolation. Compare native startup, request counts, teardown and query budgets at different sizes. Review performance before release. Emergency shutdown stops new leases and renewals, unmounts apps and restores native navigation. Preserve project data and settings.

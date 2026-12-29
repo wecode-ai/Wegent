@@ -149,7 +149,7 @@ pub async fn with_delivery_lock<T, E, F>(
     subtask_id: i64,
     delivery: Delivery<'_>,
     dependency: impl Fn() -> E,
-    work: F,
+    work: impl FnOnce() -> F,
 ) -> Result<T, E>
 where
     F: Future<Output = Result<T, E>>,
@@ -159,7 +159,7 @@ where
         &delivery_lock_key(subtask_id, delivery),
         dependency,
         None,
-        |_| work,
+        |_| work(),
     )
     .await
 }
@@ -231,7 +231,7 @@ pub(crate) async fn try_with_owned_lease<R, T, E, F>(
     redis: &R,
     key: &str,
     lease_ms: u64,
-    work: F,
+    work: impl FnOnce() -> F,
 ) -> Result<Option<T>, E>
 where
     R: Redis,
@@ -249,7 +249,7 @@ where
         || RedisError::new(ErrorKind::ClientError, "Redis lease ownership lost").into();
     let receipt = LeaseReceipt::new(key, token);
     let (result, released) =
-        run_with_owned_lease(redis, receipt, lease_ms, lease_lost, |_| work).await;
+        run_with_owned_lease(redis, receipt, lease_ms, lease_lost, |_| work()).await;
     let result = result?;
     if !released? {
         return Err(lease_lost());

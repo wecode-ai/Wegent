@@ -390,26 +390,52 @@ impl ExecutorManager {
         }
     }
 
-    /// `_ExecutorRuntimeClient.cleanup_sandbox_by_task_id`; the caller only
-    /// logs the outcome, so the parsed body is not consumed.
-    pub async fn cleanup_sandbox_by_task(&self, task_id: i64) {
-        let Ok(endpoint) = self.client.endpoint_named(
+    /// A project deletion requires positive confirmation of runtime cleanup.
+    pub async fn cleanup_sandbox_by_task(&self, task_id: i64) -> Result<bool> {
+        #[derive(serde::Deserialize)]
+        struct Cleanup {
+            deleted: Option<bool>,
+            redis_cleared: Option<bool>,
+            reason: Option<String>,
+        }
+        let endpoint = self.client.endpoint_named(
             format!("{}/executor-manager/sandboxes/cleanup-by-task", self.base),
             format!("{}/executor-manager/sandboxes/cleanup-by-task", self.base),
-        ) else {
-            return;
-        };
+        )?;
         let body = CleanupByTaskRequest {
             task_id,
             dry_run: false,
             archive_before_delete: false,
         };
-        let _ = endpoint
+        let response = endpoint
             .post()
             .json(&body)
             .timeout(SANDBOX_MUTATION_TIMEOUT)
             .send()
-            .await;
+            .await?;
+        anyhow::ensure!(
+            response.status().is_success(),
+            "runtime cleanup unavailable"
+        );
+        let cleanup: Cleanup = response.json().await?;
+        anyhow::ensure!(
+            !matches!(
+                cleanup.reason.as_deref(),
+                Some(
+                    "executor_manager_error"
+                        | "sandbox_lookup_failed"
+                        | "sandbox_storage_unavailable"
+                )
+            ),
+            "runtime cleanup unavailable"
+        );
+        Ok(match cleanup.reason.as_deref() {
+            Some("already_terminated") => cleanup.deleted == Some(true),
+            Some("sandbox_deleted" | "sandbox_metadata_cleared") => {
+                cleanup.redis_cleared == Some(true)
+            }
+            _ => false,
+        })
     }
 
     /// `_call_executor_cancel`: `POST {EXECUTOR_CANCEL_TASK_URL}` with
@@ -488,6 +514,26 @@ impl ExecutorManager {
         executor_name: &str,
         executor_namespace: &str,
     ) -> Result<()> {
+        self.delete_named_executor(executor_name, executor_namespace, false)
+            .await
+    }
+
+    /// Project deletion may retry after a previous attempt removed the executor.
+    pub async fn delete_project_executor(
+        &self,
+        executor_name: &str,
+        executor_namespace: &str,
+    ) -> Result<()> {
+        self.delete_named_executor(executor_name, executor_namespace, true)
+            .await
+    }
+
+    async fn delete_named_executor(
+        &self,
+        executor_name: &str,
+        executor_namespace: &str,
+        allow_missing: bool,
+    ) -> Result<()> {
         let endpoint = self
             .client
             .endpoint_named(
@@ -508,7 +554,18 @@ impl ExecutorManager {
             .context("failed to call the executor delete endpoint")?;
         let status = response.status().as_u16();
         if (200..300).contains(&status) {
-            Ok(())
+            let body = response.json::<serde_json::Value>().await?;
+            // Only expose known outcomes. Manager messages can include runtime details.
+            let outcome = match body.get("status").and_then(|value| value.as_str()) {
+                Some("success") => return Ok(()),
+                Some("not_found") if allow_missing => return Ok(()),
+                Some(value @ ("not_found" | "failed" | "unauthorized")) => value,
+                Some(_) => "unknown",
+                None if body == true => return Ok(()),
+                None if body == false => "false",
+                None => "invalid_response",
+            };
+            anyhow::bail!("executor deletion failed (HTTP {status}, status={outcome})")
         } else {
             let detail = response.text().await.unwrap_or_default();
             anyhow::bail!("executor delete returned HTTP {status}: {detail}")
@@ -772,6 +829,59 @@ mod archive_request_tests {
             Ok(0) => (),
             Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => (),
             result => panic!("archive left the transport open: {result:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn executor_delete_checks_application_status_even_on_http_success() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for (status, body) in [
+                (200, r#"{"status":"failed","error_msg":"sensitive"}"#),
+                (200, r#"{"status":"sensitive"}"#),
+                (200, r#"{"status":"unauthorized"}"#),
+                (200, "false"),
+                (200, r#"{"status":"success"}"#),
+                (200, "true"),
+                (200, r#"{"status":"not_found"}"#),
+                (200, r#"{"status":"not_found"}"#),
+                (403, r#"{"status":"not_found"}"#),
+                (200, r#"{"status":"failed"}"#),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                read_request(&mut stream);
+                write!(stream,"HTTP/1.1 {status} status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            }
+        });
+        let manager = ExecutorManager::new(format!("http://{addr}")).unwrap();
+        for expected in [
+            Some("failed"),
+            Some("unknown"),
+            Some("unauthorized"),
+            Some("false"),
+            None,
+            None,
+            Some("not_found"),
+        ] {
+            let result = manager.delete_executor_task("runtime", "default").await;
+            if let Some(status) = expected {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    format!("executor deletion failed (HTTP 200, status={status})")
+                );
+            } else {
+                result.unwrap();
+            }
+        }
+        for expected in [true, false, false] {
+            assert_eq!(
+                manager
+                    .delete_project_executor("runtime", "default")
+                    .await
+                    .is_ok(),
+                expected
+            );
         }
     }
 

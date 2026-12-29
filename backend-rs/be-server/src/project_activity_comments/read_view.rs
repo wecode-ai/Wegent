@@ -2,9 +2,9 @@
 
 //! Viewer-specific authorship and privacy for stored Issue comments.
 
+use brz_mysql::MysqlExecutor;
 use brz_mysql::MysqlResult;
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_identity::auth::UserRow;
 use wegent_project_coordination::project_chat_message::{
     MessageRow, message_view, private_execution_message, shared_metadata,
@@ -27,7 +27,7 @@ impl<'a> CommentViews<'a> {
 
     pub(super) async fn convert_page(
         &self,
-        query: &mut impl MysqlQuery,
+        query: &mut impl MysqlExecutor,
         project: &str,
         task: &str,
         rows: &[MessageRow],
@@ -80,6 +80,7 @@ impl<'a> CommentViews<'a> {
         };
         let actor = actor.filter(|_| view["generationSource"] != "system");
         if owner == Some(self.viewer) {
+            row.restore_private_sender(self.viewer, &mut view);
             if !view["traceRef"].is_null() {
                 view["traceState"] = json!("available");
             }

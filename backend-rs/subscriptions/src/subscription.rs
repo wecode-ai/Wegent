@@ -317,6 +317,54 @@ pub(super) fn initialize_sse_get_security() {
     McpSecurity::initialize();
 }
 
+// Existing installed skills use the unprefixed URL. Keep validation and dispatch shared.
+#[brz_http_server::get("/mcp/subscription/sse", access = public)]
+async fn internal_subscription_sse_get(
+    #[inject(state)] state: &Arc<SubscriptionState>,
+    #[header("authorization")] authorization: Option<McpHeader<'_>>,
+    #[header("host")] host: Option<McpHeader<'_>>,
+    #[header("accept")] accept: Option<McpHeader<'_>>,
+    #[header("mcp-protocol-version")] protocol_version: Option<McpHeader<'_>>,
+    #[header("last-event-id")] last_event_id: Option<McpHeader<'_>>,
+    #[header("origin")] origin: Option<McpHeader<'_>>,
+) -> Response {
+    subscription_sse_get(
+        state,
+        authorization,
+        host,
+        accept,
+        protocol_version,
+        last_event_id,
+        origin,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[brz_http_server::post("/mcp/subscription/sse", access = public)]
+async fn internal_subscription_sse_post(
+    #[inject(state)] state: &Arc<SubscriptionState>,
+    #[header("accept")] accept: Option<&str>,
+    #[header("content-type")] content_type: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("authorization")] authorization: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+    #[header("host")] host: Option<&str>,
+    body: &[u8],
+) -> Response {
+    subscription_sse_post(
+        state,
+        accept,
+        content_type,
+        protocol_version,
+        authorization,
+        origin,
+        host,
+        body,
+    )
+    .await
+}
+
 /// `GET /api/mcp/subscription/sse`: open the server-to-client SSE stream.
 #[brz_http_server::get("/api/mcp/subscription/sse", access = public)]
 async fn subscription_sse_get(

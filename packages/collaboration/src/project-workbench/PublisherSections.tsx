@@ -89,12 +89,15 @@ export function Upload({
           <WorkbenchPreview
             labels={labels}
             manifest={bundle.manifest}
-            prepare={() =>
-              prepare({
-                action: 'preview',
-                manifest: bundle.manifest,
-                files: bundle.files,
-              })
+            prepare={signal =>
+              prepare(
+                {
+                  action: 'preview',
+                  manifest: bundle.manifest,
+                  files: bundle.files,
+                },
+                signal,
+              )
             }
           />
         </div>

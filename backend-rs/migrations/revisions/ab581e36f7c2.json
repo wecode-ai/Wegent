@@ -1,0 +1,29 @@
+{
+  "revision": "ab581e36f7c2",
+  "parents": [
+    "f6b93ce284a1"
+  ],
+  "source": "20261228_ab581e36f7c2_smart_app_pending_version_index",
+  "upgrade": [
+    {
+      "sql": [
+        "ALTER TABLE smart_app_submissions ADD INDEX idx_smart_app_submissions_pending (smart_app_id, version, owner_user_id, status) COMMENT 'ab581e36f7c2:added', ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT COUNT(s.INDEX_NAME) AS n FROM information_schema.TABLES t LEFT JOIN information_schema.STATISTICS s ON s.TABLE_SCHEMA=t.TABLE_SCHEMA AND s.TABLE_NAME=t.TABLE_NAME AND s.INDEX_NAME='idx_smart_app_submissions_pending' WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME='smart_app_submissions' AND t.TABLE_TYPE='BASE TABLE' GROUP BY t.TABLE_NAME HAVING n=0 OR (n=4 AND SUM( CAST(s.INDEX_NAME AS BINARY)='idx_smart_app_submissions_pending' AND CAST(s.COLUMN_NAME AS BINARY)=ELT(s.SEQ_IN_INDEX,'smart_app_id','version','owner_user_id','status') AND s.NON_UNIQUE=1 AND s.INDEX_TYPE='BTREE' AND s.IS_VISIBLE='YES' AND s.COLLATION='A' AND s.SUB_PART IS NULL AND s.EXPRESSION IS NULL AND (OCTET_LENGTH(s.INDEX_COMMENT)=0 OR CAST(s.INDEX_COMMENT AS BINARY)='ab581e36f7c2:added') AND OCTET_LENGTH(s.COMMENT)=0 )=4)",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "ALTER TABLE smart_app_submissions DROP INDEX idx_smart_app_submissions_pending, ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT COUNT(IF(CAST(s.INDEX_COMMENT AS BINARY)='ab581e36f7c2:added',1,NULL)) AS n FROM information_schema.TABLES t LEFT JOIN information_schema.STATISTICS s ON s.TABLE_SCHEMA=t.TABLE_SCHEMA AND s.TABLE_NAME=t.TABLE_NAME AND s.INDEX_NAME='idx_smart_app_submissions_pending' WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME='smart_app_submissions' AND t.TABLE_TYPE='BASE TABLE' GROUP BY t.TABLE_NAME HAVING COUNT(s.INDEX_NAME)=0 OR (COUNT(s.INDEX_NAME)=4 AND SUM( CAST(s.INDEX_NAME AS BINARY)='idx_smart_app_submissions_pending' AND CAST(s.COLUMN_NAME AS BINARY)=ELT(s.SEQ_IN_INDEX,'smart_app_id','version','owner_user_id','status') AND s.NON_UNIQUE=1 AND s.INDEX_TYPE='BTREE' AND s.IS_VISIBLE='YES' AND s.COLLATION='A' AND s.SUB_PART IS NULL AND s.EXPRESSION IS NULL AND (OCTET_LENGTH(s.INDEX_COMMENT)=0 OR CAST(s.INDEX_COMMENT AS BINARY)='ab581e36f7c2:added') AND OCTET_LENGTH(s.COMMENT)=0 )=4)",
+        "nonzero": true
+      }
+    }
+  ]
+}

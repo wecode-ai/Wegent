@@ -4,6 +4,7 @@ import type {
   ToolBlock,
   WorkbenchMessage,
 } from "./runtime-conversation";
+import { latestUnsettledHistoryTurn } from "./runtime-history-index";
 
 const MAX_LIVE_ACTIVITY_TOOLS = 3;
 const MAX_LIVE_ACTIVITY_INPUT_LENGTH = 2_048;
@@ -99,23 +100,18 @@ export function getLatestRuntimeLiveActivity(
 export function getLatestRuntimeLiveActivityFromTurns(
   turns: RuntimeConversationTurn[],
 ): RuntimeLiveActivity {
-  for (let index = turns.length - 1; index >= 0; index -= 1) {
-    const turn = turns[index];
-    if (!turn || (turn.status !== "pending" && turn.status !== "streaming"))
-      continue;
-
-    let lastUserIndex = turn.items.length - 1;
-    while (
-      lastUserIndex >= 0 &&
-      turn.items[lastUserIndex]?.type !== "user_message"
-    ) {
-      lastUserIndex -= 1;
-    }
-    return populatedRuntimeLiveActivityOrEmpty(
-      runtimeLiveActivityFromTurn(turn, lastUserIndex + 1),
-    );
+  const turn = latestUnsettledHistoryTurn(turns);
+  if (!turn) return EMPTY_RUNTIME_LIVE_ACTIVITY;
+  let lastUserIndex = turn.items.length - 1;
+  while (
+    lastUserIndex >= 0 &&
+    turn.items[lastUserIndex]?.type !== "user_message"
+  ) {
+    lastUserIndex -= 1;
   }
-  return EMPTY_RUNTIME_LIVE_ACTIVITY;
+  return populatedRuntimeLiveActivityOrEmpty(
+    runtimeLiveActivityFromTurn(turn, lastUserIndex + 1),
+  );
 }
 
 function runtimeLiveActivityFromTurn(

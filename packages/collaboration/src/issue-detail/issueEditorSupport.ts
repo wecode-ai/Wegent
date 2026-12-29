@@ -41,12 +41,6 @@ export interface SharedEditorProject extends CollaborationProject {
     schedule_view?: import('../types').CollaborationScheduleViewConfig
   }
 }
-export interface SharedEditorTeam {
-  id: number
-  name: string
-  displayName?: string | null
-  is_active?: boolean
-}
 export interface SharedIssueDetailExtensionContext {
   commentActions?: CommentIssueActions
   commentAssignment?: import('./useCommentAssignment').CommentAssignment
@@ -64,6 +58,7 @@ export interface SharedIssueDetailExtensionContext {
 export interface SharedIssueDetailExtensions {
   onSaveError?(error: unknown): void
   onDeliveryContentCopied?(correlationId: string, kind: MarkdownOutputKind): void
+  onIssueViewed?(): void
   onDeliveryDetailViewed?(correlationId: string): void
   normalizeDescription?(value: string): string
   normalizePastedFiles?(files: File[]): Promise<File[]>
@@ -221,20 +216,6 @@ export function readTodoDraft(key: string): TodoDraft | null {
     return null
   }
 }
-export function descendantIds(items: CloudLoopItem[], itemId: string): Set<string> {
-  const result = new Set<string>()
-  const pending = [itemId]
-  while (pending.length > 0) {
-    const current = pending.pop()!
-    for (const item of items) {
-      if (item.parent_id === current && !result.has(item.id)) {
-        result.add(item.id)
-        pending.push(item.id)
-      }
-    }
-  }
-  return result
-}
 export function todoDueDateFromSource(dueAt: string | null): string {
   return dueAt?.slice(0, 10) ?? ''
 }
@@ -341,7 +322,6 @@ export type TodoEditorProps = {
   port: TodoEditorPort
   extensions?: SharedIssueDetailExtensions
   translate?: (key: string, fallback?: string, options?: Record<string, string | number>) => string
-  loadTeams?: () => Promise<SharedEditorTeam[]>
   currentUserId?: string | number
   currentAssignment?: CollaborationAssignment | null
   allItems: CloudLoopItem[]

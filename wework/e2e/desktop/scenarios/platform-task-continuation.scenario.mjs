@@ -14,21 +14,19 @@ import {
   streamingTextEvents,
 } from '../modules/response-protocol.mjs'
 
-const prompts = ['PLATFORM_FIRST_TURN', 'DESKTOP_SECOND_TURN', 'PLATFORM_THIRD_TURN']
-const prefixes = ['', 'Desktop streaming prefix', 'Platform streaming prefix']
+const prompts = ['PLATFORM_FIRST_TURN', 'PLATFORM_SECOND_TURN', 'PLATFORM_THIRD_TURN']
+const prefixes = ['', 'Second streaming prefix', 'Platform streaming prefix']
 const replies = [
   'First platform result',
-  prefixes[1] + ' desktop complete',
+  prefixes[1] + ' second complete',
   prefixes[2] + ' platform complete',
 ]
-const pane = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 
 export function createDesktopScenario({
   captureScreenshot,
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
   selectDevice = cloud => cloud.waitForConnectedAppDevice(),
-  verifyCurrentTask,
 }) {
   let cloud
   const observerJoined = Promise.withResolvers()
@@ -120,6 +118,7 @@ export function createDesktopScenario({
           ...(taskId ? {} : { title: 'Ordinary device conversation' }),
           taskId,
           message: prompts[turn],
+          ...(turn === 2 && { echoUserMessage: true }),
         })
       const { io } = createRequire(
         new URL('../../../../packages/chat-core/package.json', import.meta.url)
@@ -158,15 +157,7 @@ export function createDesktopScenario({
             `Task ${first.taskId} did not persist turn ${turn + 1} result`,
             workbenchReadyTimeoutMs
           )
-        const releaseAfterBothReceivedPrefix = async turn => {
-          await control.command('waitFor', pane, {
-            text: prefixes[turn],
-            timeoutMs: workbenchReadyTimeoutMs,
-          })
-          await control.command('waitFor', `${pane} [data-testid="pause-response-button"]`, {
-            visible: true,
-            timeoutMs: uiTimeoutMs,
-          })
+        const releaseAfterPlatformPrefix = async turn => {
           const partial = await waitForValue(
             () => chunks,
             events =>
@@ -183,11 +174,11 @@ export function createDesktopScenario({
             'The platform must still be running the held turn'
           )
           assert.ok(!completions.some(event => event.subtask_id === partial.subtask_id))
-          assert.ok(
-            !(await control.command('getText', pane)).includes(replies[turn]),
-            'Desktop displayed the final reply before release'
-          )
-          if (turn === 1) await captureScreenshot(control, 'platform-task-streaming.png', pane)
+          const desktop = await control.command('getText', 'body')
+          for (const text of [prompts[turn], prefixes[turn], replies[turn]]) {
+            assert.ok(!desktop.includes(text), 'Web conversation leaked into the desktop')
+          }
+          if (turn === 1) await captureScreenshot(control, 'platform-task-streaming.png', 'body')
           releases.get(turn)()
           releases.delete(turn)
         }
@@ -198,22 +189,18 @@ export function createDesktopScenario({
         observerJoined.resolve()
         await waitResult(0)
         const owner = await requestJson(cloud.backendUrl, cloud.authToken, '/api/users/me')
-        await control.command('openWeworkScheme', 'body', {
-          value: `wework://platform-tasks/${encodeURIComponent(`${cloud.backendUrl}/api`)}/${owner.id}/${first.taskId}`,
-        })
-        await control.command('waitFor', pane, { text: replies[0], timeoutMs: uiTimeoutMs })
-        const originalRuntimeTask = await verifyCurrentTask?.()
-        await control.command(
-          'fill',
-          `${pane} [data-testid="chat-message-input"][contenteditable="true"]`,
-          { value: prompts[1] }
+        const legacyUrl = `wework://platform-tasks/${encodeURIComponent(`${cloud.backendUrl}/api`)}/${owner.id}/${first.taskId}`
+        await control.command('openWeworkScheme', 'body', { value: legacyUrl })
+        await waitForValue(
+          () => control.command('isWeworkSchemePending', 'body', { value: legacyUrl }),
+          pending => pending === 'false',
+          'Desktop did not acknowledge the legacy task link',
+          uiTimeoutMs
         )
-        await control.command('clickWhenEnabled', `${pane} [data-testid="send-message-button"]`)
-        await releaseAfterBothReceivedPrefix(1)
-        await control.command('waitFor', pane, {
-          text: replies[1],
-          timeoutMs: workbenchReadyTimeoutMs,
-        })
+        const second = await send(1, first.taskId)
+        assert.equal(second.taskId, first.taskId)
+        assert.equal(second.deviceId, first.deviceId)
+        await releaseAfterPlatformPrefix(1)
         await waitResult(1)
         const third = await send(2, first.taskId)
         assert.equal(third.taskId, first.taskId)
@@ -222,27 +209,38 @@ export function createDesktopScenario({
           first.deviceId,
           'The platform must retain the original execution route'
         )
-        await releaseAfterBothReceivedPrefix(2)
+        await releaseAfterPlatformPrefix(2)
         const final = await waitResult(2)
-        await control.command('waitFor', pane, {
-          text: replies[2],
-          timeoutMs: workbenchReadyTimeoutMs,
-        })
+        const restored = await requestJson(
+          cloud.backendUrl,
+          cloud.authToken,
+          `/api/tasks/${first.taskId}/wework-continuation?include_history=true`,
+          { signal: AbortSignal.timeout(uiTimeoutMs) }
+        )
+        assert.deepEqual(
+          restored.messages
+            .filter(row => row.id === `platform-user-${third.userSubtaskId}`)
+            .map(row => [row.content, row.turnId]),
+          [[prompts[2], String(third.assistantSubtaskId)]],
+          'Restored history must bind the same user message to the live reply'
+        )
+        assert.deepEqual(
+          restored.messages
+            .filter(row => row.source?.source === 'wework_control')
+            .map(row => row.id),
+          [`platform-user-${third.userSubtaskId}`],
+          'Only the echoed control message must retain automated attribution'
+        )
         assert.deepEqual(
           calls.map(call => call.turn),
           [0, 1, 2],
           'Each accepted turn must reach Codex exactly once'
         )
-        if (verifyCurrentTask) {
-          const resumed = await verifyCurrentTask()
-          assert.equal(resumed.taskId, originalRuntimeTask.taskId)
-          assert.equal(resumed.deviceId, originalRuntimeTask.deviceId)
-        }
         assert.ok(calls[0].thread, 'The model request must carry its real Codex thread ID')
         assert.equal(
           new Set(calls.map(call => call.thread)).size,
           1,
-          'Both entry points must resume the same Codex thread'
+          'Web follow-ups must resume the same Codex thread'
         )
         assert.equal(final.subtasks.filter(row => row.role === 'USER').length, 3)
         const assistants = final.subtasks.filter(row => row.role === 'ASSISTANT')
@@ -260,7 +258,14 @@ export function createDesktopScenario({
           uiTimeoutMs
         )
         assert.deepEqual(completedIds(), expectedIds)
-        await captureScreenshot(control, 'platform-task-continuation.png', pane)
+        const desktop = await control.command('getText', 'body')
+        for (const text of [...prompts, ...replies]) {
+          assert.ok(
+            !desktop.includes(text),
+            'Legacy web task links must not open a desktop conversation'
+          )
+        }
+        await captureScreenshot(control, 'platform-task-continuation.png', 'body')
       } finally {
         observerJoined.resolve()
         for (const release of releases.values()) release()

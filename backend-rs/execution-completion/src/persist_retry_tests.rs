@@ -174,6 +174,8 @@ async fn exercise_retry(
             tasks: "tasks",
             subtasks: "subtasks",
         },
+        dispatch_rejected: false,
+        subscription_stream: false,
         task_store: None,
     };
     let result = Arc::new(full_reply());

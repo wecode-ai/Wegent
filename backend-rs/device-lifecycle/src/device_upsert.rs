@@ -94,6 +94,7 @@ const INSERT_DEVICE_QUERY: &str = "INSERT INTO kinds (user_id, kind, name, names
 /// different Runtime installation.
 pub async fn match_cloud_device(
     mysql: &MysqlService,
+    redis: Option<&brz_redis::RedisService>,
     user_id: i64,
     payload: &RegisterPayload,
     runtime_transfer_host: Option<&str>,
@@ -111,39 +112,21 @@ pub async fn match_cloud_device(
             .await
         })
         .await;
-    match outcome {
-        Ok(CloudMatch::Matched(row)) => {
-            // A reload failure must not create a replacement for an identity
-            // whose managed Runtime pin has already been committed.
-            let row_id = row.id;
-            match mysql
-                .fetch_optional(DEVICE_BY_ID_QUERY, (row_id, user_id))
-                .await
-            {
-                Ok(Some(refreshed)) => Ok(Some(refreshed)),
-                Ok(None) => Err(RuntimeInstanceMismatch(
-                    "cloud device refresh failed".into(),
-                )),
-                Err(error) => {
-                    tracing::error!(
-                        %error,
-                        user_id,
-                        row_id,
-                        "cloud device post-commit reload failed"
-                    );
-                    Err(RuntimeInstanceMismatch(
-                        "cloud device refresh failed".into(),
-                    ))
-                }
-            }
-        }
-        Ok(CloudMatch::None) => Ok(None),
-        Ok(CloudMatch::Rejected(rejected)) => Err(rejected),
+    let (row, reactivated) = match outcome {
+        Ok(CloudMatch::Matched { row, reactivated }) => (row, reactivated),
+        Ok(CloudMatch::None) => return Ok(None),
+        Ok(CloudMatch::Rejected(rejected)) => return Err(rejected),
         Err(error) => {
             tracing::error!(%error, user_id, "cloud device runtime update failed");
-            Err(RuntimeInstanceMismatch("cloud device update failed".into()))
+            return Err(RuntimeInstanceMismatch("cloud device update failed".into()));
         }
+    };
+    // Runtime pins, transfer settings and presence do not change aliases.
+    // Publish a restoration only after commit.
+    if reactivated && let Some(redis) = redis {
+        wegent_devices::device_identity_lock::invalidate_aliases(redis, user_id).await;
     }
+    Ok(Some(row))
 }
 
 /// Owner and managed-row locks span validation and the Runtime pin.
@@ -185,7 +168,8 @@ where
     let Some(json) = cloud_runtime_spec(&row.json, payload, runtime_transfer_host) else {
         return Ok(CloudMatch::Rejected(managed_cloud_conflict()));
     };
-    if row.is_active == 0 {
+    let reactivated = row.is_active == 0;
+    if reactivated {
         if let Some(error) = pre_transaction_rejection(payload) {
             return Ok(CloudMatch::Rejected(RuntimeInstanceMismatch(error)));
         }
@@ -206,7 +190,12 @@ where
             .execute(UPDATE_DEVICE_JSON_QUERY, (json, row.id))
             .await?;
     }
-    Ok(CloudMatch::Matched(row))
+    Ok(CloudMatch::Matched {
+        row: transaction
+            .fetch_one(DEVICE_BY_ID_QUERY, (row.id, user_id))
+            .await?,
+        reactivated,
+    })
 }
 
 /// Reject a competing registration target before restoring a managed row.
@@ -308,7 +297,10 @@ fn managed_cloud_registration(
 
 /// One `_match_cloud_device_sync` outcome inside its single transaction.
 enum CloudMatch {
-    Matched(DeviceKindRow),
+    Matched {
+        row: DeviceKindRow,
+        reactivated: bool,
+    },
     None,
     Rejected(RuntimeInstanceMismatch),
 }
@@ -341,45 +333,8 @@ fn cloud_runtime_spec(
     Some(serde_json::to_string(&updated).expect("a JSON value serializes"))
 }
 
-/// Upserts a non-cloud device CRD (`upsert_device_crd` update/create branch).
-pub async fn upsert_device(
-    mysql: &MysqlService,
-    user_id: i64,
-    payload: &RegisterPayload,
-    runtime_transfer_host: Option<&str>,
-    client_ip: Option<&str>,
-) -> Result<DeviceKindRow, String> {
-    if let Some(rejected) = pre_transaction_rejection(payload) {
-        return Err(rejected);
-    }
-    // A rejected registration raises in the source, so `_db_session` rolls the
-    // transaction back. Surface the rejection through the transaction's error
-    // path for the same observable end state instead of committing nothing.
-    let outcome = mysql
-        .with_transaction(async |transaction| {
-            upsert_registration(
-                &mut *transaction,
-                user_id,
-                payload,
-                runtime_transfer_host,
-                client_ip,
-            )
-            .await
-        })
-        .await;
-    let row_id = match outcome {
-        Ok(row_id) => row_id,
-        Err(error) => return Err(rejection_message(error)),
-    };
-    // `device_service.upsert_device_crd`: `db.commit(); db.refresh(device_kind)`
-    // then the caller reads the fresh `displayName`/name and route. The refresh
-    // is one request-owned read after the commit, never inside it.
-    let refreshed: Option<DeviceKindRow> = mysql
-        .fetch_optional(DEVICE_BY_ID_QUERY, (row_id, user_id))
-        .await
-        .map_err(|error| error.to_string())?;
-    refreshed.ok_or_else(|| "device refresh returned no row".to_owned())
-}
+mod registration;
+pub use registration::upsert_device;
 
 /// `find_registration_device` + the Device write on one transaction.
 ///
@@ -393,7 +348,7 @@ async fn upsert_registration<T>(
     payload: &RegisterPayload,
     runtime_transfer_host: Option<&str>,
     client_ip: Option<&str>,
-) -> MysqlResult<i64>
+) -> MysqlResult<(i64, bool)>
 where
     T: MysqlTransaction + Send,
 {
@@ -422,7 +377,8 @@ where
             client_ip,
             &payload.device_id,
         )
-        .await;
+        .await
+        .map(|id| (id, true));
     } else {
         let identity = payload
             .runtime_instance_id
@@ -470,7 +426,8 @@ where
                     client_ip,
                     &candidate,
                 )
-                .await;
+                .await
+                .map(|id| (id, true));
             }
         }
         selected.ok_or_else(|| {
@@ -491,13 +448,21 @@ where
         };
     let row_id = row.id;
     let reactivates = row.is_active == 0;
+    // A plain reconnect keeps the existing alias directory. Only fields used
+    // by logical device resolution can change the winner of another address.
+    let aliases_changed = reactivates
+        || spec_string(&row.json, "deviceType") != Some(payload.device_type.value())
+        || payload
+            .app_device_id
+            .as_deref()
+            .is_some_and(|app| spec_string(&row.json, "appDeviceId") != Some(app));
     // `device_kind.updated_at = datetime.now()`: the source binds a client-side
     // local timestamp, which overrides the model's `onupdate=func.now()`.
     let updated_at = chrono::Local::now().naive_local();
     transaction
         .execute(device_update_query(reactivates), (json, updated_at, row_id))
         .await?;
-    Ok(row_id)
+    Ok((row_id, aliases_changed))
 }
 
 /// `upsert_device_crd`'s identity validations, which run before any

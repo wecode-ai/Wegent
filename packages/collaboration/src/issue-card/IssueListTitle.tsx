@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { Tooltip } from '../controls/Tooltip'
 
 export function IssueListTitle({
   title,
@@ -23,13 +24,14 @@ export function IssueListTitle({
         {title}
       </span>
       {reference ? (
-        <span
-          data-testid={`cloud-todo-card-reference-${issueId}`}
-          className="collaboration-issue-key max-w-[50%] min-w-0 shrink-0 truncate text-sm text-text-secondary"
-          title={fullReference}
-        >
-          {reference}
-        </span>
+        <Tooltip label={fullReference ?? ''} onlyWhenTruncated="not-full">
+          <span
+            data-testid={`cloud-todo-card-reference-${issueId}`}
+            className="collaboration-issue-key max-w-[50%] min-w-0 shrink-0 truncate text-sm text-text-secondary"
+          >
+            {reference}
+          </span>
+        </Tooltip>
       ) : null}
     </span>
   )

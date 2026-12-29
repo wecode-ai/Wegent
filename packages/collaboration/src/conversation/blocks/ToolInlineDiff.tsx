@@ -82,11 +82,11 @@ export function InlineDiffPreview({
             </span>
           </span>
         </span>
-        <ControlButton variant="unstyled"
+        <ControlButton
+          variant="unstyled"
           type="button"
           data-testid="copy-process-file-change-diff-button"
           aria-label={t('file_changes.copy_code')}
-          title={t('file_changes.copy_code')}
           onClick={event => {
             event.stopPropagation()
             void handleCopy()

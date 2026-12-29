@@ -487,3 +487,71 @@ fn cached_search_continuation_pages_preserve_complete_terminal_turn_projections(
     assert_eq!(message_ids(&forward), ["anchor"]);
     assert_eq!(message_ids(&backward), ["anchor"]);
 }
+
+#[test]
+fn search_excludes_stand_in_activity_but_keeps_the_visible_reply() {
+    let mut link = cached_link(vec![
+        json!({"id":"prompt","clientUserMessageId":"activity","turnId":"turn",
+               "role":"user","content":"历史 task update"}),
+        assistant("answer", "turn", "历史 reply"),
+    ]);
+    link.runtime_handle["userMessagePresentations"] = json!([{
+        "clientUserMessageId":"activity","turnId":"turn","content":"历史 task update",
+        "source":{"source":"stand_in_activity"},"restoreContent":true
+    }]);
+    let messages = cached_search_messages(&link, &[]);
+    let result = search_cached_transcript_with_mode(&messages, "历史", 1, true);
+    assert_eq!(result["matches"][0]["itemId"], "answer", "{result}");
+    assert_eq!(result["totalMatches"], 1);
+    let page = hydrate_cursor(
+        &link,
+        result["matches"][0]["cursor"].as_str().unwrap(),
+        5,
+        false,
+    );
+    assert_eq!(message_ids(&page), ["prompt", "answer"]);
+
+    for client in [json!("activity"), Value::Null] {
+        let turn = json!({"id":"turn","status":"completed","items":[
+            {"type":"userMessage","id":"prompt","clientId":client,"text":"历史 task update"},
+            {"type":"agentMessage","id":"answer","text":"历史 reply"}
+        ]});
+        let sources = crate::runtime_work::transcript_search_text::codex_turn_search_sources(
+            &turn,
+            &search_user_presentations(&link),
+            None,
+            &mut Default::default(),
+        );
+        assert_eq!(sources, [("answer".into(), "历史 reply".into())]);
+    }
+
+    let human = json!({"id":"turn","status":"completed","items":[
+        {"type":"userMessage","id":"human","clientId":"other","text":"历史 question"}
+    ]});
+    let sources = crate::runtime_work::transcript_search_text::codex_turn_search_sources(
+        &human,
+        &search_user_presentations(&link),
+        None,
+        &mut Default::default(),
+    );
+    assert_eq!(sources, [("human".into(), "历史 question".into())]);
+
+    link.runtime_handle["userMessagePresentations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "clientUserMessageId":"other","turnId":"turn","content":"历史 question"
+        }));
+    let mut ambiguous = human;
+    ambiguous["items"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("clientId");
+    let sources = crate::runtime_work::transcript_search_text::codex_turn_search_sources(
+        &ambiguous,
+        &search_user_presentations(&link),
+        None,
+        &mut Default::default(),
+    );
+    assert_eq!(sources, [("human".into(), "历史 question".into())]);
+}

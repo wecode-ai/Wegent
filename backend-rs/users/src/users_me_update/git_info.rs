@@ -47,11 +47,25 @@ pub(super) async fn merge(
             .collect(),
         _ => Vec::new(),
     };
+    let mut validated = validate_entries(client, incoming).await?;
+    for (original, item) in incoming.iter().zip(&mut validated) {
+        if non_empty(original, "id").is_none() {
+            let id = non_empty(item, "id").ok_or("missing validated git id")?;
+            item.insert("id".to_owned(), Value::String(id));
+        }
+    }
+    Ok(merge_lists(&existing_items, &validated))
+}
+
+pub(super) async fn validate_entries(
+    client: &Client,
+    incoming: &[Map<String, Value>],
+) -> Result<Vec<Map<String, Value>>, String> {
     let mut validated = Vec::with_capacity(incoming.len());
     for entry in incoming {
         validated.push(validate_entry(client, entry).await?);
     }
-    Ok(merge_lists(&existing_items, &validated))
+    Ok(validated)
 }
 
 /// One validated provider identity: `git_id`, `git_login`, `git_email`.
@@ -181,14 +195,11 @@ async fn provider_validate(
                         })
                         .map_err(|error| format!("gitlab token validation failed: {error}"))?;
                     if let Some((status, body)) = send_status(private).await {
-                        if status == 401 {
-                            return Err("Invalid gitlab token".to_string());
-                        }
-                        return Ok(gitlab_user(body));
+                        return gitlab_result(&url, status, body);
                     }
                     return Err("gitlab API error".to_string());
                 }
-                return Ok(gitlab_user(body));
+                return gitlab_result(&url, status, body);
             }
             Err("gitlab API error".to_string())
         }
@@ -224,6 +235,27 @@ async fn github_like(
     let mut user = provider_user(&body, login_field, "login");
     user.id = body.get("id").map(id_string).unwrap_or_default();
     Ok(user)
+}
+
+// requests.Response is false for 4xx/5xx, so Python wraps the final
+// raise_for_status error as a provider 502 inside the validation 400.
+fn gitlab_result(url: &str, status: u16, body: Option<Value>) -> Result<ProviderUser, String> {
+    if (400..600).contains(&status) {
+        let category = if status < 500 { "Client" } else { "Server" };
+        let reason = brz_http::StatusCode::from_u16(status)
+            .ok()
+            .and_then(|code| code.canonical_reason())
+            .unwrap_or_default();
+        let mut endpoint = brz_http::Url::parse(url).map_err(|_| "gitlab API error".to_owned())?;
+        endpoint.set_query(None);
+        endpoint.set_fragment(None);
+        let _ = endpoint.set_username("");
+        let _ = endpoint.set_password(None);
+        return Err(format!(
+            "400: gitlab token validation failed: 502: GitLab API error: {status} {category} Error: {reason} for url: {endpoint}"
+        ));
+    }
+    Ok(gitlab_user(body))
 }
 
 fn gitlab_user(body: Option<Value>) -> ProviderUser {
@@ -428,6 +460,23 @@ fn merge_lists(existing: &[Map<String, Value>], incoming: &[Map<String, Value>])
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn final_gitlab_error_keeps_provider_detail_without_credentials() {
+        let url = "https://user:secret@git.example/api/v4/user?private_token=secret";
+        for (status, reason) in [
+            (401, "Client Error: Unauthorized"),
+            (403, "Client Error: Forbidden"),
+            (503, "Server Error: Service Unavailable"),
+        ] {
+            assert_eq!(
+                super::gitlab_result(url, status, None).err().unwrap(),
+                format!(
+                    "400: gitlab token validation failed: 502: GitLab API error: {status} {reason} for url: https://git.example/api/v4/user"
+                )
+            );
+        }
+    }
+
     use super::*;
     use serde_json::json;
 

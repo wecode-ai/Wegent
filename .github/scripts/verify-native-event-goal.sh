@@ -35,5 +35,5 @@ if (binaries.length !== 1) throw new Error('Expected one prepared native Codex t
 console.log(binaries[0])
 NODE
 )"
-cd "$repository/executor"
-WEWORK_GOAL_TEST_CODEX_BINARY="$native_goal_binary" cargo test -p wegent-executor --all-features --lib native_event_goal -- --ignored --nocapture
+WEWORK_GOAL_TEST_CODEX_BINARY="$native_goal_binary" \
+  bash "$repository/.github/scripts/run-rust-ignored-test.sh" wegent-executor native_event_goal --nocapture

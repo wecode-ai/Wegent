@@ -2,45 +2,13 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! The shared `_summary` projection of one `plugin_publication_requests` row.
-//!
-//! Source: `PluginPublicationService._summary`
-//! (`app/services/plugin_publication_service.py:2100`). Both route variants
-//! (`admin` and submitter) project identical response bodies from the same
-//! row lookups: `db.get(Plugin, source_plugin_id)`, `_current_revision`,
-//! `db.get(User, submitter_user_id)`, and the revision's `_checks`.
+//! Shared projection of publication summaries from page-level lookups.
 
 use chrono::NaiveDateTime;
 use serde::Serialize;
 
-use brz_mysql::{Mysql, MysqlResult};
-
 use super::sql::{CheckRow, PluginRow, RequestRow, RevisionRow, UserRow};
-use super::{ADMIN_REVIEW_STATUSES, CODE_REVIEW_STATUSES, TERMINAL_PUBLICATION_STATUSES};
-
-/// `_summary`: plugin, current revision, submitter, and checks for one request.
-pub(super) async fn summary<M: Mysql>(
-    mysql: &M,
-    request: &RequestRow,
-    now: NaiveDateTime,
-) -> MysqlResult<PluginPublicationRequestSummary> {
-    let plugin = super::sql::get_plugin(mysql, request.source_plugin_id).await?;
-    let revision =
-        super::sql::current_revision(mysql, request.id, request.current_revision_id).await?;
-    let submitter = super::sql::get_user(mysql, request.submitter_user_id).await?;
-    let checks = match &revision {
-        Some(revision) => super::sql::checks_for_revision(mysql, revision.id).await?,
-        None => Vec::new(),
-    };
-    Ok(summary_from(
-        request,
-        plugin.as_ref(),
-        revision.as_ref(),
-        submitter.as_ref(),
-        &checks,
-        now,
-    ))
-}
+use super::{ADMIN_REVIEW_STATUSES, CODE_REVIEW_STATUSES};
 
 /// Build one `PluginPublicationRequestSummary` (pure projection).
 pub(super) fn summary_from(
@@ -49,7 +17,7 @@ pub(super) fn summary_from(
     revision: Option<&RevisionRow>,
     submitter: Option<&UserRow>,
     checks: &[CheckRow],
-    now: NaiveDateTime,
+    end: NaiveDateTime,
 ) -> PluginPublicationRequestSummary {
     let submitted_at = if unset_datetime(request.submitted_at) {
         request.created_at
@@ -96,7 +64,7 @@ pub(super) fn summary_from(
         blocker_count,
         warning_count,
         gitlab_status: revision.and_then(gitlab_status),
-        waiting_duration_seconds: waiting_duration_seconds(request, submitted_at, now),
+        waiting_duration_seconds: (end - submitted_at).num_seconds().max(0),
         submitted_at: iso_datetime(submitted_at),
         updated_at: iso_datetime(request.updated_at),
     }
@@ -105,28 +73,6 @@ pub(super) fn summary_from(
 /// Source `unset_datetime(value) is None`: the 1970-01-01 sentinel maps to unset.
 fn unset_datetime(value: NaiveDateTime) -> bool {
     value == super::EPOCH_TIME
-}
-
-/// `_waiting_duration_seconds`: seconds since `submitted_at`, using
-/// `updated_at` for a terminal status and the current UTC time otherwise.
-///
-/// `waitingDurationSeconds` is derived from the request-time UTC clock, not a
-/// stored column: for a non-terminal status it grows by the elapsed time
-/// between two replays of the same recording. It is therefore not reproducible
-/// from stored state and is covered by a response `duration` rule (unit
-/// seconds) on `/items/*/waitingDurationSeconds` at replay time; no stored
-/// field or target-side workaround should be used to pin it.
-fn waiting_duration_seconds(
-    request: &RequestRow,
-    submitted_at: NaiveDateTime,
-    now: NaiveDateTime,
-) -> i64 {
-    let end = if TERMINAL_PUBLICATION_STATUSES.contains(&request.aggregate_status.as_str()) {
-        request.updated_at
-    } else {
-        now
-    };
-    (end - submitted_at).num_seconds().max(0)
 }
 
 /// `_stage`.

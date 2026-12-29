@@ -314,7 +314,7 @@ async fn stream_allows_progress_past_ten_minutes_but_rejects_idle_reads() {
     peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\na")
         .await
         .unwrap();
-    let mut stream = upstream_stream(sender.await.unwrap());
+    let mut stream = upstream_stream(sender.await.unwrap(), None, false);
     for expected in *b"abc" {
         let chunk = stream.next().await.unwrap().unwrap();
         assert_eq!(&chunk[..], &[expected]);
@@ -330,4 +330,17 @@ async fn stream_allows_progress_past_ten_minutes_but_rejects_idle_reads() {
     advance(Duration::from_secs(251)).await;
     assert!(stream.next().await.unwrap().is_err());
     assert!(stream.next().await.is_none());
+}
+
+#[test]
+fn queue_and_proxy_share_model_filters_but_keep_distinct_projections() {
+    let columns = wegent_resource_store::kind_rows::KIND_COLUMNS;
+    let queue = model_query(columns, 7, "team", "model'1");
+    let proxy = model_kind_statement(7, "team", "model'1");
+    assert!(queue.starts_with(&format!("SELECT {columns} ")));
+    assert!(!proxy.contains("kinds_created_at"));
+    assert_eq!(
+        queue.split_once("FROM").unwrap().1,
+        proxy.split_once("FROM").unwrap().1
+    );
 }

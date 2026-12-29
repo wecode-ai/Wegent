@@ -22,21 +22,16 @@ use std::{
 };
 
 pub(super) fn has_account_auth(manifest: &Value, connector_slug: &str) -> bool {
-    manifest["connectors"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|connector| {
-            connector["slug"].as_str() == Some(connector_slug)
-                && connector["accountAuth"].is_object()
-        })
+    super::account_auth_bridge::has_account_auth(manifest, connector_slug)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_registered(
     root: &Path,
     manifest: &Value,
     connector_slug: &str,
     installation: ManagedInstallation,
+    account_id: Option<String>,
     args: &[String],
     output: Option<&mut tempfile::NamedTempFile>,
     admit: &ToolAdmission<'_>,
@@ -66,7 +61,15 @@ pub(super) async fn run_registered(
                 "Update the DingTalk plugin to read images with this account",
             ));
         }
-        return download_source_image(&broker, connector_slug, installation, args, file).await;
+        return download_source_image(
+            &broker,
+            connector_slug,
+            installation,
+            account_id,
+            args,
+            file,
+        )
+        .await;
     }
     if args
         .first()
@@ -75,11 +78,12 @@ pub(super) async fn run_registered(
         return Err(invalid_download());
     }
     let admission = || admit().map_err(|_| AuthError("stand_in_reply_authorization_revoked"));
-    run_dingtalk_account_auth_with(
+    run_dingtalk_account_auth_with_account(
         root,
         manifest,
         connector_slug,
         installation.id,
+        account_id,
         args,
         |request| broker.execute_checked(request, installation.checksum.clone(), &admission),
         |id, slug| broker.list_accounts(id, slug),
@@ -92,6 +96,7 @@ async fn download_source_image(
     broker: &broker::ConnectionAccount,
     connector_slug: &str,
     installation: ManagedInstallation,
+    explicit_account_id: Option<String>,
     args: &[String],
     file: &mut tempfile::NamedTempFile,
 ) -> Result<Value, AppIpcError> {
@@ -102,8 +107,9 @@ async fn download_source_image(
     if Path::new(path) != file.path() || uses_output_file(args) {
         return Err(invalid_download());
     }
-    let (account_id, args) = strip_dingtalk_profile_arg(args)?;
-    let account = account_id.ok_or_else(invalid_download)?;
+    let (profile_account_id, args) = strip_dingtalk_profile_arg(args)?;
+    let account = resolve_dingtalk_account_id(explicit_account_id, profile_account_id)?
+        .ok_or_else(invalid_download)?;
     let expected = ["chat", "message", "download-media", "--type", "mediaId"];
     if !args
         .iter()
@@ -192,44 +198,91 @@ pub(super) async fn try_run(
     root: &Path,
     manifest: &Value,
     connector_slug: &str,
+    account_id: Option<String>,
     args: &[String],
     admit: &ToolAdmission<'_>,
 ) -> Option<Result<Value, AppIpcError>> {
-    if !broker::is_available() {
+    let explicit_account_id = account_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty());
+    let explicit_account = explicit_account_id || has_profile(args);
+    if !broker::is_available() && !explicit_account {
         return None;
     }
     match local_lifecycle::installed_plugin_id_for_connector(root, connector_slug).await {
-        Ok(Some(installed_plugin_id)) => Some(
-            run_dingtalk_account_auth_with(
-                root,
-                manifest,
-                connector_slug,
-                installed_plugin_id,
-                args,
-                |request| async move {
-                    broker::execute_local_checked(request, &|| {
-                        admit().map_err(|_| AuthError("stand_in_reply_authorization_revoked"))
-                    })
+        Ok(Some(installed_plugin_id)) => {
+            // Only unbound device commands can use the independently selected CLI profile.
+            // Registered sources and named profiles must keep their original authority.
+            let check = |error| map_plugin_auth_error(error, "dingtalk", connector_slug);
+            let permit =
+                match local_lifecycle::CommandPermit::acquire(installed_plugin_id, connector_slug)
                     .await
-                },
-                |id, slug| async move { broker::list_local_accounts(id, &slug).await },
-                || async {
-                    match prepare_connection_tool_from_manifest(
-                        root,
-                        manifest,
-                        "dingtalk",
-                        connector_slug,
-                    )
-                    .await
-                    {
-                        Ok(prepared) => Some(prepared.run_checked(args, admit).await),
-                        Err(_) => None,
-                    }
-                },
+                {
+                    Ok(permit) => permit,
+                    Err(error) => return Some(Err(check(error))),
+                };
+            let checked = || {
+                permit.check().map_err(check)?;
+                admit()
+            };
+            if permit.local && !explicit_account {
+                let prepared = match prepare_connection_tool_from_manifest(
+                    root,
+                    manifest,
+                    "dingtalk",
+                    connector_slug,
+                )
+                .await
+                {
+                    Ok(prepared) => prepared,
+                    Err(error) => return Some(Err(error)),
+                };
+                return Some(prepared.run_checked(args, &checked).await);
+            }
+            Some(
+                run_dingtalk_account_auth_with_account(
+                    root,
+                    manifest,
+                    connector_slug,
+                    installed_plugin_id,
+                    account_id,
+                    args,
+                    |request| async move {
+                        broker::execute_local_checked(request, &|| {
+                            admit().map_err(|_| AuthError("stand_in_reply_authorization_revoked"))
+                        })
+                        .await
+                    },
+                    |id, slug| async move { broker::list_local_accounts(id, &slug).await },
+                    || async {
+                        match prepare_connection_tool_from_manifest(
+                            root,
+                            manifest,
+                            "dingtalk",
+                            connector_slug,
+                        )
+                        .await
+                        {
+                            Ok(prepared) => Some(prepared.run_checked(args, &checked).await),
+                            Err(_) => None,
+                        }
+                    },
+                )
+                .await,
             )
-            .await,
-        ),
-        Ok(None) => None,
+        }
+        Ok(None) => explicit_account_id.then(|| {
+            Err(map_plugin_auth_error(
+                AuthError("plugin_auth_connection_not_found"),
+                "dingtalk",
+                connector_slug,
+            ))
+        }),
+        Err(error) if explicit_account => Some(Err(map_plugin_auth_error(
+            error,
+            "dingtalk",
+            connector_slug,
+        ))),
         Err(error) => Some(
             match prepare_connection_tool_from_manifest(root, manifest, "dingtalk", connector_slug)
                 .await
@@ -259,6 +312,21 @@ fn classify_dingtalk_command(args: &[String]) -> DingTalkCommand {
     }
 }
 
+fn resolve_dingtalk_account_id(
+    explicit_account_id: Option<String>,
+    profile_account_id: Option<String>,
+) -> Result<Option<String>, AppIpcError> {
+    match (explicit_account_id, profile_account_id) {
+        (Some(explicit), Some(profile)) if explicit != profile => Err(AppIpcError::new(
+            "connection_cli_request_failed",
+            "Conflicting DingTalk accountId and profile arguments",
+        )),
+        (Some(explicit), _) => Ok(Some(explicit)),
+        (None, profile) => Ok(profile),
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn run_dingtalk_account_auth_with<F, Fut, A, AFut, L, LFut>(
     root: &Path,
@@ -278,16 +346,54 @@ where
     L: FnOnce() -> LFut,
     LFut: Future<Output = Option<Result<Value, AppIpcError>>>,
 {
+    run_dingtalk_account_auth_with_account(
+        root,
+        manifest,
+        connector_slug,
+        installed_plugin_id,
+        None,
+        args,
+        execute_local,
+        list_accounts,
+        fallback_local,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_dingtalk_account_auth_with_account<F, Fut, A, AFut, L, LFut>(
+    root: &Path,
+    manifest: &Value,
+    connector_slug: &str,
+    installed_plugin_id: u64,
+    explicit_account_id: Option<String>,
+    args: &[String],
+    execute_local: F,
+    list_accounts: A,
+    fallback_local: L,
+) -> Result<Value, AppIpcError>
+where
+    F: Fn(ExecutionRequest) -> Fut,
+    Fut: Future<Output = Result<String, AuthError>>,
+    A: FnOnce(u64, String) -> AFut,
+    AFut: Future<Output = Result<Vec<String>, AuthError>>,
+    L: FnOnce() -> LFut,
+    LFut: Future<Output = Option<Result<Value, AppIpcError>>>,
+{
+    let (profile_account_id, stripped_args) = strip_dingtalk_profile_arg(args)?;
+    let account_id = resolve_dingtalk_account_id(explicit_account_id, profile_account_id)?;
+    let named_profile = account_id.is_some();
     if uses_output_file(args) {
-        return match fallback_local().await {
-            Some(result) => result,
-            None => Err(AppIpcError::new(
-                "connection_cli_request_failed",
-                "Image download is not supported by the account-authenticated DingTalk adapter",
-            )),
-        };
+        if !named_profile {
+            if let Some(result) = fallback_local().await {
+                return result;
+            }
+        }
+        return Err(AppIpcError::new(
+            "connection_cli_request_failed",
+            "Image download is not supported by the account-authenticated DingTalk adapter",
+        ));
     }
-    let (account_id, stripped_args) = strip_dingtalk_profile_arg(args)?;
     if stripped_args.first().map(String::as_str) == Some("version") {
         return Ok(dws_account_auth_component_info(root, manifest));
     }
@@ -335,7 +441,7 @@ where
             "Automatic reply authorization was revoked; reply was not sent",
         )),
         Err(error) => {
-            if is_local_dws_fallback_error(command, error) {
+            if !named_profile && is_local_dws_fallback_error(command, error) {
                 if let Some(result) = fallback_local().await {
                     return result;
                 }
@@ -396,28 +502,33 @@ where
     Ok(synthesize_list_profiles_many(&statuses))
 }
 
-fn uses_output_file(args: &[String]) -> bool {
-    let mut index = 0;
-    while index < args.len() {
-        let arg = &args[index];
-        if matches!(arg.as_str(), "--text" | "--query") {
-            index += 2;
-            continue;
+// Message and search values are opaque even when they look like CLI options.
+fn option_args(args: &[String]) -> impl Iterator<Item = &str> {
+    let mut operand = false;
+    args.iter().map(String::as_str).filter(move |arg| {
+        if std::mem::take(&mut operand) {
+            return false;
         }
+        operand = matches!(*arg, "--text" | "--query");
+        !operand
+    })
+}
+
+fn has_profile(args: &[String]) -> bool {
+    option_args(args).any(|arg| arg == "--profile" || arg.starts_with("--profile="))
+}
+
+fn uses_output_file(args: &[String]) -> bool {
+    option_args(args).any(|arg| {
         let name = arg.split('=').next().unwrap_or(arg);
-        if name == "--output"
+        name == "--output"
             || name == "-o"
             || (name.starts_with("-o") && !name.starts_with("--"))
             || (name.starts_with('-')
                 && !name.starts_with("--")
                 && !name.starts_with("-f")
                 && name[1..].contains('o'))
-        {
-            return true;
-        }
-        index += 1;
-    }
-    false
+    })
 }
 
 fn strip_dingtalk_profile_arg(
@@ -660,16 +771,7 @@ fn is_local_dws_fallback_error(command: DingTalkCommand, error: AuthError) -> bo
 }
 
 fn is_auth_required_error(error: AuthError) -> bool {
-    matches!(
-        error.0,
-        "plugin_auth_device_not_granted"
-            | "plugin_auth_disconnected"
-            | "plugin_auth_reconnect_required"
-            | "plugin_auth_connection_not_found"
-            | "plugin_auth_recovery_expired"
-            | "plugin_auth_recovery_not_completed"
-            | "plugin_auth_recovery_mismatch"
-    )
+    super::account_auth_bridge::is_auth_required_error(error)
 }
 
 fn is_auth_status_pending_error(error: AuthError) -> bool {
@@ -712,55 +814,7 @@ fn handle_dingtalk_account_auth_error(
 }
 
 fn map_plugin_auth_error(error: AuthError, plugin_key: &str, connector_slug: &str) -> AppIpcError {
-    if is_auth_required_error(error) {
-        return AppIpcError::new(
-            "connector_auth_required",
-            format!("pluginKey={plugin_key} connectorSlug={connector_slug}"),
-        );
-    }
-    let (code, message) = match error.0 {
-        "plugin_auth_account_selection_required" => (
-            "dingtalk_account_changed",
-            "Multiple DingTalk accounts are granted on this device; select an explicit account",
-        ),
-        "plugin_auth_execution_cancelled" => (
-            "connection_cli_request_failed",
-            "Plugin account request was cancelled",
-        ),
-        "plugin_auth_timeout" | "plugin_auth_execution_timeout" => {
-            ("connection_cli_timeout", "Plugin account request timed out")
-        }
-        "plugin_auth_output_too_large"
-        | "plugin_auth_invalid_output"
-        | "plugin_auth_invalid_response" => (
-            "connection_cli_response_invalid",
-            "Plugin account response was invalid",
-        ),
-        "plugin_auth_backend_unavailable"
-        | "plugin_auth_broker_unavailable"
-        | "plugin_auth_broker_busy"
-        | "plugin_auth_owner_unavailable"
-        | "plugin_auth_refresh_required"
-        | "plugin_auth_refresh_in_progress"
-        | "plugin_auth_recovery_pending"
-        | "plugin_auth_source_unavailable"
-        | "plugin_auth_source_retry_pending"
-        | "plugin_auth_busy_retry_later"
-        | "plugin_auth_exchange_failed"
-        | "plugin_auth_transport_unavailable"
-        | "plugin_auth_transport_failed"
-        | "plugin_auth_package_sync_required" => (
-            "connection_cli_request_unavailable",
-            "Plugin account request is temporarily unavailable",
-        ),
-        _ => (
-            "connection_cli_request_failed",
-            "Plugin account request failed",
-        ),
-    };
-    let mut mapped = AppIpcError::new(code, message);
-    mapped.provider_code = Some(error.0.to_owned());
-    mapped
+    super::account_auth_bridge::map_plugin_auth_error(error, plugin_key, connector_slug)
 }
 
 #[cfg(test)]

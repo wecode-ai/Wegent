@@ -1,12 +1,28 @@
+import { acceptsBundle, type FeedbackChannel } from './feedback-channel.js'
+import type { FeedbackResult, FeedbackTarget } from './feedback-contract.js'
 import { ZipArchive } from 'archiver'
-import { createWriteStream, openAsBlob } from 'node:fs'
+import { createWriteStream } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { copyFile, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { basename, extname, join } from 'node:path'
+import { copyFile, mkdir, rename, rm, stat } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { ensureDirectory } from './ensure-directory.js'
+import {
+  REDACTION_RULES,
+  SENSITIVE_JSON_KEY_PATTERN,
+  redactFeedbackText,
+} from '../runtime/log-redaction.js'
+import {
+  collectChildLogDirectories,
+  collectDiagnosticsSubdirectories,
+  collectRemoteDeviceLogs,
+  collectRuntimeLogs,
+  serializeBoundedDiagnostics,
+  type RemoteDeviceLogBundle,
+  type RemoteDeviceLogFile,
+} from './feedback-log-collector.js'
 
-const MAX_LOG_BYTES = 200 * 1024 * 1024
+export type { RemoteDeviceLogBundle, RemoteDeviceLogFile }
+
 const MAX_ENTRY_PREVIEW_CHARS = 20_000
 const MAX_ATTACHMENT_COUNT = 20
 const MAX_ATTACHMENT_TOTAL_BYTES = 100 * 1024 * 1024
@@ -25,9 +41,11 @@ export interface FeedbackExportRequest {
   includeSystemInfo: boolean
   note: string
   taskContext: unknown | null
-  screenshotDataUrl: string | null
   composerDiagnostics: unknown | null
   conversationDiagnostics?: unknown | null
+  networkDiagnostics?: unknown | null
+  runtimeErrorDiagnostics?: unknown | null
+  remoteDeviceLogs?: RemoteDeviceLogBundle[] | null
   attachments: FeedbackAttachment[]
 }
 
@@ -80,12 +98,32 @@ export class FeedbackBundleManager {
       cacheDirectory: string
       downloadsDirectory: () => string
       logDirectories: string[]
-      feedbackUrl?: string
+      captureScreenshot: () => Promise<Buffer | null>
+      channel: FeedbackChannel
+      diagnosticsDirectories?: string[]
+      childLogDirectories?: Array<{ prefix: string; directory: string }>
+      maxLogFamilyBytes?: number
     }
   ) {}
 
   async preview(request: FeedbackExportRequest): Promise<FeedbackPreviewResult> {
-    const bundle = await this.buildBundle(request)
+    validateRequest(request)
+    // Finish restoring the window even if log or attachment collection fails.
+    const [prepared, capture] = await Promise.allSettled([
+      this.buildBundle(request),
+      request.includeScreenshot ? this.options.captureScreenshot() : null,
+    ])
+    if (prepared.status === 'rejected') throw prepared.reason
+    const bundle = prepared.value
+    if (request.includeScreenshot) {
+      const screenshot = capture.status === 'fulfilled' ? capture.value : null
+      if (screenshot?.length) {
+        bundle.entries.push({ archivePath: 'screenshot.png', data: screenshot, previewable: false })
+        bundle.included.push('screenshot')
+      } else {
+        bundle.skipped.push('screenshot')
+      }
+    }
     const stagingId = await this.stageBundle(bundle)
     return {
       stagingId,
@@ -97,47 +135,42 @@ export class FeedbackBundleManager {
     }
   }
 
-  async destination(): Promise<
-    { state: 'unconfigured' } | { state: 'configured'; project_id: string }
-  > {
-    if (!this.options.feedbackUrl?.trim()) return { state: 'unconfigured' }
-    const url = this.feedbackEndpoint()
-    url.searchParams.set('preview', 'true')
-    const result = await this.requestFeedback(url, new FormData(), 10_000)
-    if (result.state === 'unconfigured') return { state: 'unconfigured' }
-    if (
-      result.state === 'configured' &&
-      typeof result.project_id === 'string' &&
-      result.project_id
-    ) {
-      return { state: 'configured', project_id: result.project_id }
-    }
-    throw new Error('Could not verify the configured feedback channel')
+  get channel() {
+    return this.options.channel
   }
 
   async submit(
     stagingIdInput: string,
     title: string,
     description: string,
-    expectedProjectId?: string
-  ) {
-    const { stagingId, staged } = await this.resolveStaged(stagingIdInput)
-    const form = new FormData()
-    if (expectedProjectId !== undefined) form.set('expected_project_id', expectedProjectId)
-    form.set('report_id', staged.reportId)
-    form.set('title', title)
-    form.set('description', description)
-    form.set(
-      'bundle',
-      await openAsBlob(staged.path, { type: 'application/zip' }),
-      `wework-feedback-${staged.reportId}.zip`
-    )
-    const result = await this.sendReport(staged.reportId, form)
-    await this.discard(stagingId).catch(() => undefined)
+    target: FeedbackTarget
+  ): Promise<FeedbackResult> {
+    const prepared = await this.resolveStaged(stagingIdInput).catch(() => null)
+    if (!prepared) return { state: 'failed', reason: 'expired' }
+    const { reportId, path } = prepared.staged
+    const result = await this.sendReport(target, reportId, title, description, path)
+    if (result.state === 'submitted') await this.discard(prepared.stagingId).catch(() => undefined)
     return result
   }
 
-  async submitReport(projectId: string, reportId: string, title: string, description: string) {
+  private async sendReport(
+    target: FeedbackTarget,
+    reportId: string,
+    title: string,
+    description: string,
+    path?: string
+  ): Promise<FeedbackResult> {
+    if (this.submittingReports.has(reportId)) return { state: 'failed', reason: 'busy' }
+    this.submittingReports.add(reportId)
+    try {
+      return await this.channel.submit(target, reportId, title, description, path)
+    } finally {
+      this.submittingReports.delete(reportId)
+    }
+  }
+
+  async submitReport(target: FeedbackTarget, reportId: string, title: string, description: string) {
+    if (!acceptsBundle(target)) return this.sendReport(target, reportId, title, description)
     const bundle = await this.buildBundle(
       {
         includeRuntimeLogs: true,
@@ -146,7 +179,6 @@ export class FeedbackBundleManager {
         includeScreenshot: false,
         note: description,
         taskContext: null,
-        screenshotDataUrl: null,
         composerDiagnostics: null,
         attachments: [],
       },
@@ -154,70 +186,10 @@ export class FeedbackBundleManager {
     )
     const stagingId = await this.stageBundle(bundle)
     try {
-      return await this.submit(stagingId, title, description, projectId)
-    } catch (error) {
-      await this.discard(stagingId).catch(() => undefined)
-      throw error
-    }
-  }
-
-  private async sendReport(reportId: string, form: FormData) {
-    const url = this.feedbackEndpoint()
-    url.searchParams.delete('preview')
-    if (this.submittingReports.has(reportId)) throw new Error('Feedback submission is in progress')
-    this.submittingReports.add(reportId)
-    try {
-      const result = await this.requestFeedback(url, form, 120_000)
-      if (
-        result.report_id !== reportId ||
-        typeof result.project_id !== 'string' ||
-        (form.has('expected_project_id') &&
-          result.project_id !== form.get('expected_project_id')) ||
-        typeof result.item_id !== 'string' ||
-        typeof result.duplicate !== 'boolean'
-      ) {
-        throw new Error('Invalid feedback response')
-      }
-      return {
-        report_id: reportId,
-        project_id: result.project_id,
-        item_id: result.item_id,
-        duplicate: result.duplicate,
-      }
+      return await this.submit(stagingId, title, description, target)
     } finally {
-      this.submittingReports.delete(reportId)
+      await this.discard(stagingId).catch(() => undefined)
     }
-  }
-
-  get feedbackHost(): string {
-    return this.feedbackEndpoint().host
-  }
-
-  private feedbackEndpoint(): URL {
-    const url = new URL(this.options.feedbackUrl ?? '')
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-      throw new Error('Invalid configured feedback URL')
-    }
-    return url
-  }
-
-  private async requestFeedback(
-    url: URL,
-    form: FormData,
-    timeoutMs: number
-  ): Promise<Record<string, unknown>> {
-    const response = await fetch(url, {
-      method: 'POST',
-      body: form,
-      redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-    if (!response.ok) throw new Error(`Feedback service returned HTTP ${response.status}`)
-    const result: unknown = await response.json()
-    if (!result || typeof result !== 'object' || Array.isArray(result)) {
-      throw new Error('Invalid feedback response')
-    }
-    return result as Record<string, unknown>
   }
 
   async confirm(stagingIdInput: string): Promise<{ reportId: string; path: string }> {
@@ -278,12 +250,11 @@ export class FeedbackBundleManager {
     request: FeedbackExportRequest,
     requestedReportId?: string
   ): Promise<PendingBundle> {
-    validateRequest(request)
     const createdAtUnixMs = Date.now()
-    const reportId = requestedReportId ?? `WF-${createdAtUnixMs.toString(16).toUpperCase()}`
+    const reportId = requestedReportId ?? `WF-${randomUUID()}`
     const included: string[] = []
     const skipped: string[] = []
-    const warnings: string[] = []
+    const warnings = new Set<string>()
     const logFiles: Array<{ archivePath: string; sourceBytes: number }> = []
     const entries: PendingEntry[] = [
       textEntry(
@@ -292,27 +263,45 @@ export class FeedbackBundleManager {
       ),
       textEntry(
         'redaction-report.json',
-        JSON.stringify(
-          { applied: true, rules: ['authorization', 'credentials', 'urlUserInfo'] },
-          null,
-          2
-        )
+        JSON.stringify({ applied: true, rules: [...REDACTION_RULES] }, null, 2)
       ),
     ]
 
     if (request.includeRuntimeLogs) {
       const entryCount = entries.length
-      await this.collectLogs(entries, logFiles, warnings)
+      const collectorTarget = {
+        entries,
+        logFiles,
+        warnings,
+        archivePaths: new Set(entries.map(item => item.archivePath)),
+      }
+      await collectRuntimeLogs(
+        this.options.logDirectories,
+        this.options.maxLogFamilyBytes,
+        collectorTarget
+      )
+      await collectDiagnosticsSubdirectories(
+        this.options.diagnosticsDirectories ?? [],
+        collectorTarget
+      )
+      await collectChildLogDirectories(this.options.childLogDirectories ?? [], collectorTarget)
+      collectRemoteDeviceLogs(request.remoteDeviceLogs ?? [], collectorTarget)
       for (const [name, fileName, diagnostics] of [
         ['Composer', 'composer-diagnostics.json', request.composerDiagnostics],
         ['Conversation', 'conversation-diagnostics.json', request.conversationDiagnostics],
+        ['Network', 'network-diagnostics.json', request.networkDiagnostics],
+        ['Runtime errors', 'runtime-errors.json', request.runtimeErrorDiagnostics],
       ] as const) {
         if (diagnostics == null) continue
-        const content = JSON.stringify(redactJson(diagnostics), null, 2)
-        if (Buffer.byteLength(content) <= MAX_WEBVIEW_DIAGNOSTICS_BYTES) {
-          entries.push(textEntry(`logs/webview/${fileName}`, content))
-        } else {
-          warnings.push(`${name} diagnostics exceeded 256 KB and were skipped`)
+        const serialized = serializeBoundedDiagnostics(
+          name,
+          diagnostics,
+          MAX_WEBVIEW_DIAGNOSTICS_BYTES,
+          warnings,
+          redactJson
+        )
+        if (serialized != null) {
+          entries.push(textEntry(`logs/webview/${fileName}`, serialized))
         }
       }
       if (entries.length === entryCount) skipped.push('runtimeLogs')
@@ -349,16 +338,6 @@ export class FeedbackBundleManager {
       included.push('systemInfo')
     }
 
-    if (request.includeScreenshot) {
-      const screenshot = decodeDataUrl(request.screenshotDataUrl)
-      if (screenshot?.length) {
-        entries.push({ archivePath: 'screenshot.png', data: screenshot, previewable: false })
-        included.push('screenshot')
-      } else {
-        skipped.push('screenshot')
-      }
-    }
-
     if (request.attachments.length > 0) {
       let totalBytes = 0
       request.attachments.forEach((attachment, index) => {
@@ -384,55 +363,12 @@ export class FeedbackBundleManager {
       reportId,
       createdAtUnixMs,
       entries,
-      warnings,
+      warnings: [...warnings],
       included,
       skipped,
       logFiles,
     }
   }
-
-  private async collectLogs(
-    entries: PendingEntry[],
-    logFiles: Array<{ archivePath: string; sourceBytes: number }>,
-    warnings: string[]
-  ): Promise<void> {
-    const seen = new Set<string>()
-    const archivePaths = new Set<string>()
-    for (const directory of this.options.logDirectories) {
-      const directoryEntries = await readdir(directory, { withFileTypes: true }).catch(error => {
-        warnings.push(`Could not read ${directory}: ${error}`)
-        return []
-      })
-      for (const entry of directoryEntries) {
-        if (!entry.isFile() || !isRuntimeLogFile(entry.name)) continue
-        const path = join(directory, entry.name)
-        if (seen.has(path)) continue
-        seen.add(path)
-        const metadata = await stat(path).catch(error => {
-          warnings.push(`Could not inspect ${path}: ${error}`)
-          return null
-        })
-        if (!metadata) continue
-        if (metadata.size > MAX_LOG_BYTES) {
-          throw new Error(
-            `Log file ${path} is larger than 200 MB; remove old logs or export it separately`
-          )
-        }
-        const content = await readFile(path, 'utf8').catch(error => {
-          warnings.push(`Could not read ${path}: ${error}`)
-          return null
-        })
-        if (content == null) continue
-        const archivePath = reserveLogArchivePath(entry.name, archivePaths)
-        entries.push(textEntry(archivePath, redact(content)))
-        logFiles.push({ archivePath, sourceBytes: metadata.size })
-      }
-    }
-  }
-}
-
-function isRuntimeLogFile(fileName: string): boolean {
-  return /\.log(?:\.\d+)?$/i.test(fileName)
 }
 
 async function writeBundleArchive(bundle: PendingBundle, destination: string): Promise<void> {
@@ -484,17 +420,47 @@ function validateRequest(request: FeedbackExportRequest): void {
 }
 
 function previewEntry(entry: PendingEntry): FeedbackEntryPreview {
-  const text = entry.previewable ? entry.data.toString('utf8') : null
-  const characters = text ? [...text] : []
-  const truncated = characters.length > MAX_ENTRY_PREVIEW_CHARS
+  if (!entry.previewable) {
+    return {
+      category: categorizeEntry(entry.archivePath),
+      archivePath: entry.archivePath,
+      sizeBytes: entry.data.length,
+      previewable: false,
+      content: null,
+      truncated: false,
+    }
+  }
+  // Decode only the prefix needed for preview instead of converting multi-MB buffers to UTF-16.
+  const maxDecodeBytes = MAX_ENTRY_PREVIEW_CHARS * 4 + 4
+  let decodeLength = Math.min(entry.data.length, maxDecodeBytes)
+  if (decodeLength < entry.data.length) {
+    while (decodeLength > 0 && (entry.data[decodeLength] & 0xc0) === 0x80) decodeLength -= 1
+  }
+  const text = entry.data.subarray(0, decodeLength).toString('utf8')
+  const { content, truncated } = slicePreviewChars(text, MAX_ENTRY_PREVIEW_CHARS)
   return {
     category: categorizeEntry(entry.archivePath),
     archivePath: entry.archivePath,
     sizeBytes: entry.data.length,
-    previewable: entry.previewable,
-    content: text == null ? null : characters.slice(0, MAX_ENTRY_PREVIEW_CHARS).join(''),
-    truncated,
+    previewable: true,
+    content,
+    truncated: truncated || decodeLength < entry.data.length,
   }
+}
+
+function slicePreviewChars(
+  text: string,
+  maxChars: number
+): { content: string; truncated: boolean } {
+  if (text.length <= maxChars) return { content: text, truncated: false }
+  let codePoints = 0
+  let index = 0
+  while (index < text.length && codePoints < maxChars) {
+    const code = text.charCodeAt(index)
+    index += code >= 0xd800 && code <= 0xdbff && index + 1 < text.length ? 2 : 1
+    codePoints += 1
+  }
+  return { content: text.slice(0, index), truncated: index < text.length }
 }
 
 function textEntry(archivePath: string, content: string): PendingEntry {
@@ -538,12 +504,6 @@ function decodeBase64(value: string, name: string): Buffer {
   return Buffer.from(value, 'base64')
 }
 
-function decodeDataUrl(value: string | null): Buffer | null {
-  if (!value) return null
-  const match = /^data:[^;,]+;base64,([A-Za-z0-9+/]*={0,2})$/.exec(value)
-  return match ? Buffer.from(match[1], 'base64') : null
-}
-
 function emptyValue(value: unknown): boolean {
   if (value == null) return true
   if (Array.isArray(value)) return value.length === 0
@@ -556,11 +516,7 @@ function redactJson(value: unknown): unknown {
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [
         key,
-        /^(authorization|cookie|api[_-]?key|access[_-]?token|refresh[_-]?token|password)$/i.test(
-          key
-        )
-          ? '[REDACTED]'
-          : redactJson(item),
+        SENSITIVE_JSON_KEY_PATTERN.test(key) ? '[REDACTED]' : redactJson(item),
       ])
     )
   }
@@ -568,45 +524,7 @@ function redactJson(value: unknown): unknown {
 }
 
 export function redact(content: string): string {
-  const patterns: Array<[RegExp, string]> = [
-    [/(authorization\s*[:=]\s*bearer\s+)[^\s,]+/gi, '$1[REDACTED]'],
-    [
-      /((?:api[_-]?key|access[_-]?token|refresh[_-]?token|password)\s*[=:]\s*["']?)[^\s,"']+/gi,
-      '$1[REDACTED]',
-    ],
-    [/(cookie\s*[:=]\s*)[^\r\n]+/gi, '$1[REDACTED]'],
-    [/(https?:\/\/[^\s/:]+:)[^@\s]+@/gi, '$1[REDACTED]@'],
-  ]
-  const redacted = patterns.reduce(
-    (value, [pattern, replacement]) => value.replace(pattern, replacement),
-    content
-  )
-  const home = homedir()
-  if (!home) return redacted
-  return redacted.split(home).join('~').split(home.replaceAll('\\', '\\\\')).join('~')
-}
-
-function reserveLogArchivePath(fileName: string, used: Set<string>): string {
-  const lower = fileName.toLowerCase()
-  const source = lower.includes('executor')
-    ? 'executor'
-    : lower.includes('frontend') || lower.includes('webview')
-      ? 'webview'
-      : 'app'
-  const requested = `logs/${source}/${fileName}`
-  if (!used.has(requested)) {
-    used.add(requested)
-    return requested
-  }
-  const extension = extname(fileName)
-  const stem = extension ? fileName.slice(0, -extension.length) : fileName
-  for (let suffix = 2; ; suffix += 1) {
-    const candidate = `logs/${source}/${stem}-${suffix}${extension}`
-    if (!used.has(candidate)) {
-      used.add(candidate)
-      return candidate
-    }
-  }
+  return redactFeedbackText(content)
 }
 
 function validateStagingId(value: string): string {

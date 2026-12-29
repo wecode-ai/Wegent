@@ -21,8 +21,9 @@ use super::service;
 async fn list_connector_apps(
     #[inject(mysql)] mysql: RequestMysql<'_>,
     #[auth] user: ReadOnlyRuntimeAccount,
+    #[header("x-connector-app")] scope: Option<&str>,
 ) -> Result<Vec<ConnectorAppResponse>, FastApiError> {
-    catalog(&mysql, &user).await
+    catalog(&mysql, &user, scope).await
 }
 
 /// Handler body for `GET /api/connector-apps`.
@@ -34,8 +35,13 @@ async fn list_connector_apps(
 async fn catalog<M: Mysql>(
     mysql: &M,
     user: &UserRow,
+    scope: Option<&str>,
 ) -> Result<Vec<ConnectorAppResponse>, FastApiError> {
-    let rows = db::list_connector_app_kinds(mysql).await.map_err(|error| {
+    let rows = match scope {
+        Some(refs) if refs.contains(',') => db::referenced_apps(mysql, refs).await,
+        _ => db::scoped_catalog(mysql, scope, i64::from(user.id), db::SUMMARY_COLUMNS).await,
+    }
+    .map_err(|error| {
         tracing::error!(%error, "connector app catalog read failed");
         FastApiError::unhandled()
     })?;
@@ -195,7 +201,7 @@ mod tests {
         })
         .await;
 
-        let responses = catalog(&fixture.mysql, &user("user")).await.unwrap();
+        let responses = catalog(&fixture.mysql, &user("user"), None).await.unwrap();
         assert_eq!(
             serde_json::to_string(&responses).unwrap(),
             concat!(
@@ -219,7 +225,8 @@ mod tests {
     async fn reads_required_connections_in_one_query_in_catalog_order() {
         let fixture = MysqlRows::start_results(|sql| {
             if sql.contains("ConnectorOAuthRegistration") {
-                let row = vec![("registration_id", SqlValue::I64(42)), ("app_id", SqlValue::I64(8))];
+                assert!(sql.contains("kinds.id IN (42)") && !sql.contains("JOIN"));
+                let row = vec![("kinds_id", SqlValue::I64(42)), ("anon_1", SqlValue::Bytes(b"8".to_vec())), ("anon_2", SqlValue::Bytes(br#""""#.to_vec()))];
                 (row.clone(), vec![row])
             } else if sql.contains("'ConnectorApp'") {
                 let alpha = app_row(7, "alpha", json!({"authType": "oauth2"}));
@@ -239,7 +246,7 @@ mod tests {
         })
         .await;
 
-        let responses = catalog(&fixture.mysql, &user("user")).await.unwrap();
+        let responses = catalog(&fixture.mysql, &user("user"), None).await.unwrap();
         assert_eq!(responses.len(), 2);
         assert_eq!(responses[0].slug, "alpha");
         assert_eq!(responses[0].connection.status, "expired");

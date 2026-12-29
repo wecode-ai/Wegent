@@ -199,3 +199,87 @@ mod tests {
         assert_eq!(body, "{\"items\":[]}", "{raw}");
     }
 }
+
+use super::grants::{self, Target as AccessTarget};
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginAccess {
+    plugin_id: i64,
+    scope: &'static str,
+    targets: Vec<AccessTarget>,
+    allow_copy: bool,
+    access_revision: String,
+    revocation_pending_count: usize,
+}
+
+fn access_view(
+    plugin_id: i64,
+    allow_copy: bool,
+    targets: Vec<AccessTarget>,
+    revision: String,
+) -> PluginAccess {
+    let restricted = !targets.is_empty();
+    PluginAccess {
+        plugin_id,
+        scope: if restricted { "restricted" } else { "private" },
+        access_revision: revision,
+        targets,
+        allow_copy: restricted && allow_copy,
+        revocation_pending_count: 0,
+    }
+}
+
+#[brz_http_server::get("/api/plugins/marketplace/:plugin_id/access")]
+async fn get_marketplace_plugin_access(
+    #[inject(state)] state: &CatalogState,
+    #[auth] user: crate::auth::SessionUser,
+    plugin_id: i64,
+    #[header("x-request-id")] request_id: Option<&str>,
+) -> Result<HttpResponse<PluginAccess>, FastApiError> {
+    plugin_access(&state.mysql, user.id.into(), plugin_id, 0, request_id).await
+}
+
+pub async fn plugin_access(
+    mysql: &brz_mysql::MysqlService,
+    owner: i64,
+    plugin_id: i64,
+    revoked: usize,
+    request_id: Option<&str>,
+) -> Result<HttpResponse<PluginAccess>, FastApiError> {
+    let current = grants::snapshot(&mut &*mysql, owner, plugin_id).await?;
+    let mut view = access_view(plugin_id, current.copy, current.targets, current.revision);
+    view.revocation_pending_count = revoked;
+    attach_request_id(HttpResponse::new(view), request_id)
+}
+
+#[test]
+fn private_access_disables_copy_and_grants_preserve_display_order() {
+    let private = access_view(1, true, vec![], grants::fingerprint(1, true, &[]));
+    assert_eq!(private.scope, "private");
+    assert!(!private.allow_copy);
+    let mut targets = vec![
+        AccessTarget {
+            entity_type: "org_department".into(),
+            entity_id: "d".into(),
+            display_name: "a".into(),
+        },
+        AccessTarget {
+            entity_type: "user".into(),
+            entity_id: "u".into(),
+            display_name: "z".into(),
+        },
+    ];
+    let revision = grants::fingerprint(1, true, &targets);
+    let shared = access_view(1, true, targets.clone(), revision);
+    targets.reverse();
+    assert_eq!(
+        serde_json::to_value(shared).unwrap(),
+        json!({
+            "accessRevision":grants::fingerprint(1,true,&targets),
+            "pluginId":1,"scope":"restricted","allowCopy":true,"revocationPendingCount":0,
+            "targets":[{"entityType":"org_department","entityId":"d","displayName":"a"},
+                       {"entityType":"user","entityId":"u","displayName":"z"}]
+        })
+    );
+}

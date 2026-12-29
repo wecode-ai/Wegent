@@ -25,6 +25,10 @@ export const DEFAULT_RUNTIME_TRANSCRIPT_PAGE_SIZE = 5
 
 export const MAX_CACHED_RUNTIME_PANE_GOALS = 3
 
+export function createQueuedMessageId(): string {
+  return `queued-runtime-pane-${crypto.randomUUID()}`
+}
+
 export function resolvePaneInputScopeKey(
   currentRuntimeTask: RuntimeTaskAddress | null,
   paneScopeKey?: string,
@@ -273,15 +277,6 @@ export function setLruMapValue<K, V>(map: Map<K, V>, key: K, value: V, maxSize: 
     if (oldestKey === undefined) return
     map.delete(oldestKey)
   }
-}
-
-export function scheduleRuntimeTurnNavigationLoad(callback: () => void): () => void {
-  if (typeof window.requestIdleCallback === 'function') {
-    const requestId = window.requestIdleCallback(callback, { timeout: 2000 })
-    return () => window.cancelIdleCallback(requestId)
-  }
-  const timeoutId = window.setTimeout(callback, 0)
-  return () => window.clearTimeout(timeoutId)
 }
 
 export function isRuntimeTaskAddress(value: unknown): value is RuntimeTaskAddress {

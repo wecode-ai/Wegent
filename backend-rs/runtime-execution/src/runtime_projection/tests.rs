@@ -14,7 +14,8 @@ use crate::loop_tasks::loop_repository::EXECUTION_COLUMNS;
 #[test]
 fn statements_bind_every_value_instead_of_inlining_literals() {
     let statement = execution_statement(2, 1, true, true);
-    assert_eq!(statement.matches(" AS loop_item_executions_").count(), 29);
+    assert_eq!(statement.matches(" AS loop_item_executions_").count(), 30);
+    assert!(statement.contains("runtime_instance_id AS loop_item_executions_runtime_instance_id"));
     assert!(statement.contains("runtime_device_id IN (?, ?)"));
     assert!(statement.contains("runtime_task_id IN (?)"));
     assert!(statement.contains("executor_owner_user_id = ?"));
@@ -120,6 +121,20 @@ fn the_event_sequence_uses_python_int_coercion() {
     assert_eq!(event_seq(&json!({"eventSeq": 0})), None);
     assert_eq!(event_seq(&json!({"eventSeq": true})), None);
     assert_eq!(event_seq(&json!({})), None);
+}
+
+#[test]
+fn partial_output_is_never_a_failure_or_cancellation_reason() {
+    use super::lifecycle::notification_text;
+    let payload = serde_json::json!({"text":"partial","data":{"error":{"message":"设备离线","trace":"private"}}});
+    assert_eq!(
+        notification_text("failed", &payload).as_deref(),
+        Some("设备离线")
+    );
+    assert_eq!(
+        notification_text("cancelled", &serde_json::json!({"text":"partial"})),
+        None
+    );
 }
 
 #[test]
@@ -433,10 +448,137 @@ fn execution_row(runtime_task_id: Option<&str>, payload: &str) -> ExecutionRow {
         approval_status: Some(String::new()),
         approved_by_user_id: None,
         approved_at: None,
+        runtime_instance_id: Some("instance-1".into()),
         runtime_device_id: Some("app-record-267161".into()),
         runtime_task_id: runtime_task_id.map(str::to_owned),
         execution_payload: Some(payload.to_owned()),
         version: Some(1),
+    }
+}
+
+#[test]
+fn terminal_lookup_accepts_only_progress_for_the_same_member_attempt() {
+    use super::execution_lookup::can_finish_lookup;
+
+    let mut intent = json!({"origin_context":{"dispatch_role":"member","dispatch_id":"group"}});
+    let before = execution_row(Some("task"), &intent.to_string());
+    let mut locked = before.clone();
+    locked.version = Some(2);
+    intent["origin_context"]["public_output_execution_id"] = json!(41);
+    locked.execution_payload = Some(intent.to_string());
+    assert!(can_finish_lookup(&before, &locked));
+    for changed in [
+        ExecutionRow {
+            attempt_no: Some(2),
+            ..locked.clone()
+        },
+        ExecutionRow {
+            last_event_seq: Some(7),
+            ..locked.clone()
+        },
+        ExecutionRow {
+            status: Some("cancel_requested".into()),
+            ..locked.clone()
+        },
+    ] {
+        assert!(!can_finish_lookup(&before, &changed));
+    }
+    intent["origin_context"]["public_output_execution_id"] = json!(42);
+    locked.execution_payload = Some(intent.to_string());
+    assert!(!can_finish_lookup(&before, &locked));
+    intent["origin_context"]["public_output_execution_id"] = json!(41);
+    intent["origin_context"]["dispatch_id"] = json!("other");
+    locked.execution_payload = Some(intent.to_string());
+    assert!(!can_finish_lookup(&before, &locked));
+}
+
+#[test]
+fn claim_ack_and_first_member_reply_each_account_for_one_version() {
+    use super::execution_lookup::can_finish_lookup;
+
+    let mut intent = json!({"origin_context":{"dispatch_role":"member"}});
+    let mut before = execution_row(Some("task"), &intent.to_string());
+    before.status = Some("claimed".into());
+    before.observed_state = Some("unconfirmed".into());
+    let mut locked = before.clone();
+    locked.observed_state = Some("accepted".into());
+    intent["origin_context"]["public_output_execution_id"] = json!(before.id);
+    locked.execution_payload = Some(intent.to_string());
+    locked.version = Some(3);
+    assert!(can_finish_lookup(&before, &locked));
+    locked.version = Some(2);
+    assert!(!can_finish_lookup(&before, &locked));
+    locked.version = Some(3);
+    locked.observed_state = before.observed_state.clone();
+    assert!(!can_finish_lookup(&before, &locked));
+}
+
+#[test]
+fn only_the_same_execution_can_finish_a_reused_task() {
+    let row = execution_row(Some("thread"), "{}");
+    for (turn, request, expected) in [
+        ("thread-execution-41", None, true),
+        ("thread-execution-40", None, false),
+        ("native", Some("thread-execution-40"), false),
+        ("native", Some("other-execution-41"), false),
+        ("native", Some("thread-execution-41"), true),
+        ("native", None, true),
+    ] {
+        let payload = json!({"subtaskId":turn, "data":{"requestTurnId":request}});
+        let identity = RuntimeIdentity {
+            event_name: "response.completed",
+            runtime_task_id: "thread".into(),
+            payload: &payload,
+        };
+        assert_eq!(
+            super::execution_lookup::matches_claim_turn(&row, &identity),
+            expected
+        );
+    }
+}
+
+#[test]
+fn only_the_same_claim_can_finish_after_an_acknowledgement() {
+    use super::execution_lookup::can_finish_lookup;
+
+    let mut before = execution_row(Some("task"), "{}");
+    before.status = Some("claimed".into());
+    before.observed_state = Some("unconfirmed".into());
+    let mut current = before.clone();
+    current.version = Some(2);
+    current.observed_state = Some("accepted".into());
+    assert!(can_finish_lookup(&before, &current));
+    for changed in [
+        ExecutionRow {
+            status: Some("cancel_requested".into()),
+            ..current.clone()
+        },
+        ExecutionRow {
+            last_event_seq: Some(5),
+            ..current.clone()
+        },
+        ExecutionRow {
+            executor_owner_user_id: Some(8),
+            ..current.clone()
+        },
+        ExecutionRow {
+            attempt_no: Some(2),
+            ..current.clone()
+        },
+        ExecutionRow {
+            runtime_instance_id: Some("other".into()),
+            ..current.clone()
+        },
+        ExecutionRow {
+            version: Some(3),
+            ..current.clone()
+        },
+        ExecutionRow {
+            observed_state: Some("unconfirmed".into()),
+            ..current
+        },
+    ] {
+        assert!(!can_finish_lookup(&before, &changed));
     }
 }
 
@@ -859,8 +1001,7 @@ async fn response_completed_discovers_the_turn_activity_before_the_stream() {
     let projected = project_runtime_event(
         &mut transaction,
         &crate::TestActivities,
-        3246,
-        "d30dc060-a1e9-40d6-bbfe-9cecf790f04d",
+        ChatLookup::Deferred(3246, "fixture-device"),
         &identity,
         false,
         &mut Vec::new(),

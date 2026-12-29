@@ -9,23 +9,36 @@ pub(super) async fn request(
     declaration: Value,
     account: Option<Value>,
 ) -> Result<Value, AppIpcError> {
-    if payload["operation"] != "callTool" && payload["operation"] != "describe" {
+    let operation = payload["operation"].as_str().ok_or_else(denied)?;
+    if !matches!(operation, "callTool" | "describe" | "listAccounts") {
+        return Err(denied());
+    }
+    if !declaration.is_object() {
         return Err(denied());
     }
     let (root, key, installed_id) = resolve_cli_dependency(&payload, account).await?;
     let key = key.as_str();
     let mut target = super::local_connector_auth::connection_auth_target(&root, key, &declaration)?;
-    if payload["operation"] == "describe" {
+    if operation == "describe" {
         target["marketplaceId"] = payload["source"]["marketplaceId"].clone();
         return Ok(target);
     }
+    let slug = target["connectorSlug"].as_str().ok_or_else(denied)?;
+    if operation == "listAccounts" {
+        let accounts =
+            super::local_connector_auth::list_connection_accounts(&root, key, slug, installed_id)
+                .await
+                .map_err(collection_read_error)?;
+        return Ok(serde_json::json!({ "accounts": accounts }));
+    }
+    let account_id = optional_account_id(&payload)?;
     let mut args = read_arguments(&declaration, &payload)?;
     let mut output = temporary_output(&declaration, &payload, &mut args)?;
-    let slug = target["connectorSlug"].as_str().ok_or_else(denied)?;
     let result = super::local_connector_auth::run_connection_tool_with_installation(
         &root,
         key,
         slug,
+        account_id,
         &args,
         installed_id,
         output.as_mut(),
@@ -58,7 +71,23 @@ pub(super) async fn request(
     }
 }
 
-async fn resolve_cli_dependency(
+fn optional_account_id(payload: &Value) -> Result<Option<String>, AppIpcError> {
+    match payload.get("accountId") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id))
+            if !id.trim().is_empty()
+                && id.len() <= 512
+                && !id.contains('\0')
+                && !id.contains('\r')
+                && !id.contains('\n') =>
+        {
+            Ok(Some(id.clone()))
+        }
+        _ => Err(denied()),
+    }
+}
+
+pub(super) async fn resolve_cli_dependency(
     payload: &Value,
     account: Option<Value>,
 ) -> Result<

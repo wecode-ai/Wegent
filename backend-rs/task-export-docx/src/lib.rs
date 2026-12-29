@@ -26,6 +26,7 @@ mod emoji;
 pub mod generator;
 mod markdown;
 mod package;
+mod pictures;
 mod repository;
 mod router;
 
@@ -34,6 +35,7 @@ mod token;
 pub mod xml;
 
 pub struct TaskExportState {
+    pub attachment_http: brz_http::Client,
     pub mysql: MysqlService,
     pub task_store: Arc<dyn TaskStore>,
     pub auth: AuthConfig,

@@ -340,9 +340,18 @@ spec:
 ## Coordinate Configuration Details
 
 Both Claude Code and Codex executors use the first bot as the coordinator and the remaining members as native subagents.
+
+For standalone Claude Code teams dispatched by the platform to a linked device, the simplified editor selects Follow Device when you save a bot without fixed capabilities.
+When all bots follow the device and have no explicit grants, the executor skips per-member resource binding. Coordinate teams with an isolated instance home do not load the device's global MCP configuration. They use only the MCP servers in the dispatch payload and those the executor adds for the task.
+
+With per-bot grants, linked devices use the same per-bot MCP configuration and Skill preloads as cloud sandboxes.
+Members can reuse identical MCP configurations. If two servers have the same name but different credentials, the executor assigns a separate alias to the member's server.
+When a member must be denied access to a coordinator's MCP tools, the device needs Claude Code 2.1.310 or later. Otherwise the task fails before execution.
+Skill aliases distinguish member configurations within a shared execution environment. The executor excludes resources declared exclusive and reports a warning.
+
 Codex registers a role for each member with its own instructions, model, and reasoning settings. Members without a model inherit the coordinator's model.
 For API models, the executor proxy routes each member to its own provider and credentials; credentials are never written to role files.
-Team members share Skills and MCP servers in the execution environment. Codex configuration or role-file deployment failures fail the task explicitly.
+Codex team members share Skills and MCP servers in the execution environment. Codex configuration or role-file deployment failures fail the task explicitly.
 
 With native Codex login, members can inherit that login and select another model. Members using an independent API provider require an API model for the coordinator as well.
 

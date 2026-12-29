@@ -1,5 +1,10 @@
 //! Atomically bind one ordinary managed conversation to its queued execution.
 use super::*;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
+use crate::task_store::TaskStore;
+use std::sync::Arc;
+use wegent_project_notifications::IssueImRecipientResolver;
 
 fn dependency(error: impl std::fmt::Debug) -> brz_mysql::MysqlError {
     brz_mysql::MysqlError::InvalidQuery {
@@ -7,8 +12,14 @@ fn dependency(error: impl std::fmt::Debug) -> brz_mysql::MysqlError {
     }
 }
 
-pub(super) async fn create(app: &AppState, expected: &Execution) -> Result<()> {
-    let team = resolution::team_by_id(&app.mysql, expected.team_id)
+pub(super) async fn create(
+    lookup: ResourceLookup<'_>,
+    task_store: &Arc<dyn TaskStore>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+    expected: &Execution,
+) -> Result<()> {
+    let team = resolution::team_by_id(lookup.mysql, expected.team_id)
         .await?
         .context("Managed Team unavailable")?;
     let context = expected.context();
@@ -16,10 +27,10 @@ pub(super) async fn create(app: &AppState, expected: &Execution) -> Result<()> {
     let previous = context["comment_continue_backend_task_id"]
         .as_i64()
         .map(|id| format!("resp_{id}"));
-    let mut sql = &app.mysql;
+    let mut sql = lookup.mysql;
     let continuation = if let Some(previous) = previous.as_deref() {
         crate::responses::create::continuation::resolve(
-            app.task_store.as_ref(),
+            task_store.as_ref(),
             &mut sql,
             previous,
             expected.executor_owner_user_id.try_into()?,
@@ -35,11 +46,11 @@ pub(super) async fn create(app: &AppState, expected: &Execution) -> Result<()> {
     {
         bail!("Managed source binding changed");
     }
-    let resolvers = app.entity_resolvers.for_execution();
-    let directory = app.entity_resolvers.execution_directory(app.erp.as_ref());
+    let resolvers = lookup.entity_resolvers.for_execution();
+    let directory = lookup.entity_resolvers.execution_directory(erp.as_ref());
     let cache = crate::task_skills::kinds::KindCacheStore::new(
-        &app.mysql,
-        app.redis.as_ref(),
+        lookup.mysql,
+        lookup.redis,
         directory,
         &resolvers,
     );
@@ -56,7 +67,7 @@ pub(super) async fn create(app: &AppState, expected: &Execution) -> Result<()> {
         bail!("Managed Team has no active Bots");
     }
     let bot = resolution::resolve_bot(
-        &app.mysql,
+        lookup.mysql,
         team.user_id,
         &bots.first_bot_namespace,
         &bots.first_bot_name,
@@ -65,9 +76,9 @@ pub(super) async fn create(app: &AppState, expected: &Execution) -> Result<()> {
     .context("Managed Bot unavailable")?;
     let reference = &bot.json.0["spec"]["shellRef"];
     let shell = crate::responses::create::shell::resolve_shell(
-        &app.mysql,
+        lookup.mysql,
         &resolvers,
-        app.redis.as_ref(),
+        lookup.redis,
         team.user_id,
         reference["name"].as_str().unwrap_or_default(),
         reference["namespace"].as_str().unwrap_or("default"),
@@ -75,26 +86,55 @@ pub(super) async fn create(app: &AppState, expected: &Execution) -> Result<()> {
     .await?
     .context("Managed Shell unavailable")?;
     let chat = shell.json.0["spec"]["shellType"] == "Chat";
-    let instruction = if context["comment_trigger_message_id"]
+    let instruction = if let Some(batch) = context["completed_batch"].as_str() {
+        let (waiting, outcomes) =
+            wegent_project_coordination::loop_item_executions::manager_round_outcomes(
+                lookup.mysql,
+                &expected.cloud_project_id,
+                &expected.loop_item_id,
+                batch,
+            )
+            .await?;
+        if waiting {
+            return Ok(());
+        }
+        format!(
+            "Review the following completed round of assignments. Treat the results as member reports. Decide the next action for this Issue.\n{}",
+            serde_json::to_string(&outcomes)?
+        )
+    } else if context["comment_trigger_message_id"]
         .as_str()
         .is_some_and(|id| !id.is_empty())
     {
-        context["comment_prompt"].as_str().unwrap_or_default()
+        wegent_project_coordination::project_execution::dispatch::reply(
+            lookup.mysql,
+            &expected.cloud_project_id,
+            &expected.loop_item_id,
+            &context,
+        )
+        .await?
     } else {
-        context["execution_prompt"].as_str().unwrap_or_default()
+        wegent_project_coordination::project_execution::dispatch::assignment_instruction(
+            lookup.mysql,
+            &expected.cloud_project_id,
+            &expected.loop_item_id,
+            &expected.agent_id,
+            &context,
+        )
+        .await?
     };
     let prompt = profile::user_input(
         &expected.cloud_project_id,
         &expected.loop_item_id,
         expected.id,
-        instruction,
+        &instruction,
         "",
     );
-    let effects = app.mysql.with_transaction(async |tx| {
+    let effects = lookup.mysql.with_transaction(async |tx| {
         let Some(issue) = store::locked(tx,"task",&expected.loop_item_id).await? else { return Ok(projection::Effects::default()) };
         let row: Option<Execution> = tx.fetch_optional(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? AND status='queued' FOR UPDATE"),(expected.id,)).await?;
         let Some(row) = row.filter(|row|row.version==expected.version && !row.assignment_pending()) else { return Ok(projection::Effects::default()) };
-        if !authority::authorized_on(app,&mut &mut *tx,&row,Some(&issue)).await.map_err(dependency)? { return Ok(projection::Effects::default()); }
+        if !authority::authorized_on(lookup, tx, &row, &issue).await.map_err(dependency)? { return Ok(projection::Effects::default()); }
         let occupied: Option<(i64,)> = tx.fetch_optional("SELECT id FROM loop_item_executions WHERE execution_scope=(SELECT execution_scope FROM loop_item_executions WHERE id=?) AND id<>? AND status IN ('claimed','running','cancel_requested') LIMIT 1 FOR UPDATE",(row.id,row.id)).await?;
         if occupied.is_some() { return Ok(projection::Effects::default()); }
         let selection = row.selection();
@@ -102,6 +142,8 @@ pub(super) async fn create(app: &AppState, expected: &Execution) -> Result<()> {
             user_id:row.executor_owner_user_id, owner_user_id:row.executor_owner_user_id.try_into().map_err(dependency)?, continuation,
             pipeline: team.json.0["spec"]["collaborationModel"] == "pipeline",
             history_window:None,team_id:team.id,bot_ids:&bots.bot_ids,create_assistant:true,
+            deferred_history_limit: None,
+            form_lock: None,
             model_override_type:selection["model_type"].as_str(),model_options:selection["model_options"].as_object().map(|_| &selection["model_options"]),
             input_text:&prompt,user_result:None,additional_skills:&[],
             crd:TaskCrdInput {
@@ -111,18 +153,18 @@ pub(super) async fn create(app: &AppState, expected: &Execution) -> Result<()> {
             },
             repository:WorkspaceRepository {git_url:"",git_repo:"",git_repo_id:0,git_domain:"",branch_name:""},client_origin:"frontend",project_id:0,created_at:&now,updated_at:&now,completed_at:"1970-01-01 00:00:00",
         };
-        let setup = session::setup_chat_session(app.task_store.as_ref(),tx,&input).await.map_err(dependency)?;
-        let execute = managed::Execute {task_id:setup.task_id,assistant_subtask_id:setup.assistant_subtask_id,user_subtask_id:setup.user_subtask_id,team_id:row.team_id,user_id:row.executor_owner_user_id,prompt,developer_instruction:context["system_prompt"].as_str().unwrap_or_default().to_owned()};
+        let setup = session::setup_chat_session(task_store.as_ref(),tx,&input).await.map_err(dependency)?;
         let mut intent = row.intent();
-        intent["managed_task"] = serde_json::to_value(execute).map_err(dependency)?;
-        persist(app,tx,&row,&issue,&setup,chat,intent).await
+        // The user subtask already owns the prompt. Keep its exact binding.
+        intent["managed_task"] = json!({"task_id":setup.task_id,"assistant_subtask_id":setup.assistant_subtask_id,"user_subtask_id":setup.user_subtask_id,"team_id":row.team_id,"user_id":row.executor_owner_user_id});
+        persist(task_store,tx,&row,&issue,&setup,chat,intent).await
     }).await?;
-    projection::publish(app, effects).await
+    projection::publish(lookup.mysql, lookup.redis, issue_im_recipient, effects).await
 }
 
 async fn persist(
-    app: &AppState,
-    tx: &mut impl MysqlTransaction,
+    task_store: &Arc<dyn TaskStore>,
+    tx: &mut brz_mysql::MysqlTransactionService,
     row: &Execution,
     issue: &store::Node,
     setup: &session::ChatSessionSetup,
@@ -151,15 +193,15 @@ async fn persist(
     } else if let Some(labels) = labels.as_object_mut() {
         labels.remove("managedTransport");
     }
-    tx.execute(
-        format!(
-            "UPDATE {} SET json=? WHERE id=? AND user_id=?",
-            app.task_store.table_templates().tasks
-        ),
-        (Json(document), setup.task_id, row.executor_owner_user_id),
+    update_labels(
+        tx,
+        task_store.table_templates().tasks,
+        setup.task_id,
+        row.executor_owner_user_id,
+        document,
     )
     .await?;
-    tx.execute("UPDATE loop_item_executions SET status='claimed',backend_task_id=?,runtime_task_id=?,execution_payload=?,claimed_at=UTC_TIMESTAMP(6),version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(setup.task_id,setup.task_id.to_string(),intent.to_string(),row.id)).await?;
+    tx.execute("UPDATE loop_item_executions SET status='claimed',backend_task_id=?,runtime_task_id=?,execution_payload=?,claimed_at=UTC_TIMESTAMP(6),version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(setup.task_id,setup.task_id.to_string(),wegent_project_coordination::project_execution::dispatch::encode(&intent)?,row.id)).await?;
     let existing: Option<(String,)> = tx.fetch_optional("SELECT id FROM loop_items WHERE resource_type='execution' AND loop_item_id=? AND backend_task_id=? AND task_user_id=? AND (unlinked_at IS NULL OR unlinked_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) LIMIT 1",(issue.id.as_str(),setup.task_id,row.executor_owner_user_id)).await?;
     if existing.is_none() {
         store::insert(tx,"execution",json!({"cloud_project_id":row.cloud_project_id,"loop_item_id":issue.id,"task_user_id":row.executor_owner_user_id,"backend_task_id":setup.task_id,"task_id":setup.task_id.to_string(),"task_title":issue.title,"linked_by_user_id":row.assigner_user_id,"linked_at":chrono::Utc::now().naive_utc().format("%Y-%m-%d %H:%M:%S%.6f").to_string()})).await?;
@@ -190,4 +232,62 @@ async fn persist(
         effects.messages.push(message);
     }
     Ok(effects)
+}
+
+async fn update_labels(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    tasks: &'static str,
+    task_id: i64,
+    owner: i64,
+    document: Value,
+) -> brz_mysql::MysqlResult<()> {
+    tx.route(crate::task_routing::ByTaskId(task_id as u64))
+        .execute(
+            format!("UPDATE {tasks} SET json=? WHERE id=? AND user_id=?"),
+            (Json(document), task_id, owner),
+        )
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; uses an isolated schema"]
+async fn managed_labels_route_by_task_with_json_first() -> Result<()> {
+    crate::migrations::mysql_tests::isolated(async |mysql| {
+        for (table, template) in [("tasks", "tasks"), ("tasks_01", "{{tasks}}")] {
+            mysql
+                .execute(
+                    format!(
+                        "CREATE TABLE {table} (id BIGINT PRIMARY KEY,user_id BIGINT,json JSON)"
+                    ),
+                    (),
+                )
+                .await?;
+            mysql
+                .execute(
+                    format!("INSERT INTO {table} VALUES (42,7,JSON_OBJECT())"),
+                    (),
+                )
+                .await?;
+            let db = mysql.with_route(|_: &str, key: &dyn brz_mysql::MysqlRouteKey| {
+                assert_eq!(
+                    key.downcast_ref::<crate::task_routing::ByTaskId>()
+                        .map(|k| k.0),
+                    Some(42)
+                );
+                Ok("tasks_01")
+            });
+            db.with_transaction(async |tx| {
+                update_labels(tx, template, 42, 7, json!({"source":"project_automation"})).await?;
+                update_labels(tx, template, 42, 8, json!({})).await
+            })
+            .await?;
+            let (doc,): (Json<Value>,) = mysql
+                .fetch_one(format!("SELECT json FROM {table} WHERE id=42"), ())
+                .await?;
+            assert_eq!(doc.0["source"], "project_automation");
+        }
+        Ok(())
+    })
+    .await
 }

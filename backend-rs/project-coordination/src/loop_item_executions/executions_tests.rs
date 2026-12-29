@@ -176,6 +176,17 @@ fn view_projects_the_source_optional_fields() {
 }
 
 #[test]
+fn project_pool_view_includes_unpinned_environment() {
+    let payload =
+        r#"{"runtime_selection":{"runner_routing":{"execution_policy":{"mode":"project_pool"}}}}"#;
+    let view = ExecutionView::project(&row(payload), None, &HashMap::new(), 6177);
+    assert_eq!(
+        view.runner_routing.unwrap()["runner_routing"]["execution_policy"],
+        json!({"mode":"project_pool","environment_id":null})
+    );
+}
+
+#[test]
 fn view_reads_the_runtime_selection_and_routed_queue_state() {
     let payload = r#"{"runtime_selection":{"executor_kind":"collaboration_group_dispatch","runner_routing":{"execution_policy":{"mode":"auto"}},"runtime_profile_id":"7","runtime_source":"user"}}"#;
     let mut limits = HashMap::new();

@@ -112,9 +112,15 @@ async fn upload_video_metadata(
         .ok_or_else(|| upload_failed("new video attachment disappeared"))?;
     // The endpoint reads current_user.id in its success log after commit;
     // SQLAlchemy reloads the expired owner entity at that point.
-    let owner: Option<super::OwnerEntityRow> = state
+    let owner: Option<brz_mysql::MysqlRow> = state
         .mysql
-        .fetch_optional(crate::user_reader::USER_ENTITY_BY_ID_QUERY, (user.id,))
+        .fetch_optional(
+            &format!(
+                "SELECT {} \nFROM users \nWHERE users.id = ?",
+                crate::user_reader::users_projection()
+            ),
+            (user.id,),
+        )
         .await
         .map_err(upload_failed)?;
     if owner.is_none() {

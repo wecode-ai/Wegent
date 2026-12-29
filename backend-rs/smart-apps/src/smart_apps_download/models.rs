@@ -13,44 +13,7 @@ use chrono::NaiveDateTime;
 
 use brz_json::OpaqueJson;
 
-/// One `smart_apps` row.
-///
-/// `db.get(SmartApp, id)` selects every mapped column, so the projection keeps
-/// the source column list and order.
-#[derive(Debug, FromMysqlRow)]
-pub struct SmartAppRow {
-    pub id: i64,
-    pub owner_user_id: i64,
-    pub name: String,
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    pub display_name: String,
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    pub summary: String,
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    pub description_md: String,
-    pub source_type: String,
-    pub visibility: String,
-    pub status: String,
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    pub tags_json: Json<OpaqueJson>,
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    pub icon_storage_key: String,
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    pub screenshots_json: Json<OpaqueJson>,
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    pub extensions_json: Json<OpaqueJson>,
-    pub latest_release_id: i64,
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    pub featured_rank: i64,
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    pub is_listed: bool,
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    pub created_at: NaiveDateTime,
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    pub updated_at: NaiveDateTime,
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    pub published_at: NaiveDateTime,
-}
+pub(crate) use crate::smart_apps_marketplace::models::PublishedSmartAppRow as SmartAppRow;
 
 /// One `smart_app_releases` row.
 ///

@@ -22,7 +22,6 @@ export function BrowserToolbarButton({
       onClick={onClick}
       className="flex h-8 min-w-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-2 text-text-secondary transition-colors hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45"
       aria-label={label}
-      title={label}
     >
       {children}
     </ControlButton>

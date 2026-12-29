@@ -402,8 +402,8 @@ export function createWeworkDeliverySharedWorkspaceApi(
       async list() {
         return (await deliveryApi.listCloudProjects()).items.map(toProject)
       },
-      async get(projectId) {
-        return toProject(await deliveryApi.getCloudProject(projectId))
+      async get(projectId, ...options) {
+        return toProject(await deliveryApi.getCloudProject(projectId, ...options))
       },
       create(input) {
         return deliveryApi
@@ -440,6 +440,7 @@ export function createWeworkDeliverySharedWorkspaceApi(
               provider_config: input.providerConfig as Parameters<
                 DeliveryApi['updateCloudProject']
               >[1]['provider_config'],
+              feedback_reporters: input.feedbackReporters,
               board_config: input.boardConfig,
               leader_agent_id: input.leaderAgentId,
               board_views: input.boardViews,
@@ -525,10 +526,14 @@ export function createWeworkDeliverySharedWorkspaceApi(
       async getBoardSnapshot(projectId) {
         return toBoardSnapshot(await deliveryApi.getBoardSnapshot(projectId), projectId)
       },
-      get(issueId) {
-        return deliveryApi.getLoopItem(issueId).then(toIssue)
+      get(issueId, signal, projectId) {
+        return (
+          signal || projectId
+            ? deliveryApi.getLoopItem(issueId, projectId, signal)
+            : deliveryApi.getLoopItem(issueId)
+        ).then(toIssue)
       },
-      create(projectId, input) {
+      create(projectId, input, ...options) {
         return deliveryApi
           .createLoopItem(
             projectId,
@@ -545,16 +550,18 @@ export function createWeworkDeliverySharedWorkspaceApi(
               tags: input.tags,
               local_project_id: input.localProjectId,
               local_project_name: input.localProjectName,
+              assignment_pending: input.assignmentPending,
               assignee_user_id: input.assigneeUserId,
               assignee_group_id: input.assigneeGroupId,
               assignee_agent_id: input.assigneeAgentId,
               notify_assignee: input.notifyAssignee,
               personal_task: input.personalTask,
-            }) as Parameters<DeliveryApi['createLoopItem']>[1]
+            }) as Parameters<DeliveryApi['createLoopItem']>[1],
+            ...options
           )
           .then(toIssue)
       },
-      update(issueId, input) {
+      update(issueId, input, ...options) {
         return deliveryApi
           .updateLoopItem(
             issueId,
@@ -577,7 +584,8 @@ export function createWeworkDeliverySharedWorkspaceApi(
               tags: input.tags,
               security_level: input.securityLevel,
               position: input.position,
-            }) as Parameters<DeliveryApi['updateLoopItem']>[1]
+            }) as Parameters<DeliveryApi['updateLoopItem']>[1],
+            ...options
           )
           .then(toIssue)
       },
@@ -947,8 +955,8 @@ export function createWeworkSharedWorkspaceApi<
           )
         )
       },
-      get(projectId) {
-        return readCloudProject(client, projectId)
+      get(projectId, signal) {
+        return readCloudProject(client, projectId, signal)
       },
       async initializeExecutionEnvironment(projectId, input) {
         return toProject(

@@ -38,6 +38,7 @@ function ScrollableMessagePaneContent({
   messages,
   timelineItem,
   renderGapAfterMessage,
+  renderActivityResult,
   turns,
   loading = false,
   historyError,
@@ -365,6 +366,7 @@ function ScrollableMessagePaneContent({
               hasReaderAnchor={hasReaderAnchor}
               onNativeScrollRange={captureNativeScrollRange}
               renderGapAfterMessage={renderMessageGap}
+              renderActivityResult={renderActivityResult}
             />
             {contentFooter ? (
               <div

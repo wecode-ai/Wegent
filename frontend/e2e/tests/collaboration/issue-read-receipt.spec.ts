@@ -11,7 +11,10 @@ test('saves the Issue while activity receipts are offline and catches up when co
   const path = `/api/v1/loop-items/${mentions.issue.id}`
   const detail = `${mentions.projectPath}/issues/${mentions.issue.id}`
   const receipts = `**${path}/read`
-  await page.route(receipts, route => route.abort('connectionreset'))
+  let receiptsOffline = true
+  await page.route(receipts, route =>
+    receiptsOffline ? route.abort('connectionreset') : route.continue()
+  )
   await page.goto(detail)
   const edit = page.getByTestId('issue-description-edit')
   await edit.click()
@@ -47,13 +50,18 @@ test('saves the Issue while activity receipts are offline and catches up when co
     })
     .toBe(description)
   await expect(saveError).toHaveCount(0)
-  await page.unroute(receipts)
-  await comments.dispatchEvent('scroll')
+  receiptsOffline = false
   await expect
-    .poll(async () => (await persisted()).activity_read_sequence, {
-      message: 'visible activity receipt persisted after connectivity returned',
-      timeout: 10_000,
-    })
+    .poll(
+      async () => {
+        await comments.dispatchEvent('scroll')
+        return (await persisted()).activity_read_sequence
+      },
+      {
+        message: 'visible activity receipt persisted after connectivity returned',
+        timeout: 10_000,
+      }
+    )
     .toBeGreaterThanOrEqual(message.sequenceNumber)
   await page.reload()
   await expect(page.getByText(description, { exact: true })).toBeVisible()

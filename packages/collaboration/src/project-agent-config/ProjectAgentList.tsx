@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { CornerDownRight } from 'lucide-react'
+import { agentTeamMessages } from '../platform/agentTeamMessages'
+import { EditProjectBinding, deferredBinding } from './ProjectBindingFields'
+import { CornerDownRight, Sparkles } from 'lucide-react'
 import { projectAgentTree } from './projectAgentTree'
-import { useMemo, useState, useContext } from 'react'
+import { useCallback, useMemo, useState, useContext, useSyncExternalStore } from 'react'
+import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { createPortal } from 'react-dom'
 import { AgentAvatar } from '../agent-form/AgentAvatar'
 import { Button } from '../markdown/Button'
@@ -15,7 +18,7 @@ import { useExecutionEnvironmentList } from '../execution-environment/useExecuti
 import type { CollaborationGroup } from '../types'
 import type { CollaborationTranslate } from '../i18n'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
-import { ProjectAgentPageContext } from '../platform/ProjectAgentPages'
+import { ProjectAgentPageContext, type ProjectAgentGroups } from '../platform/ProjectAgentPages'
 import { AgentProfileLayout } from '../platform/AgentMarketCard'
 import { agentMarketMessages, marketPermissions } from '../platform/agentMarketModel'
 import market from '../platform/AgentMarket.module.css'
@@ -26,6 +29,7 @@ import type { ProjectAgentConfigurationHost } from './types'
 import type { createProjectAgentConfigurationState } from './projectAgentConfigurationState'
 import { projectAgentRunDetails, indexDeviceNames } from './projectAgentRunDetails'
 import styles from './ProjectAgentConfiguration.module.css'
+import { Tooltip } from '../controls/Tooltip'
 
 function executorLabel(executorType: Agent['executorType'], translate: CollaborationTranslate) {
   switch (executorType) {
@@ -44,6 +48,7 @@ function executorLabel(executorType: Agent['executorType'], translate: Collabora
 
 interface Props {
   leaderId?: string | null
+  groups?: ProjectAgentGroups
   localRoster?: CollaborationGroup[]
   agentRevision: number
   api: SharedWorkspaceApi
@@ -88,7 +93,8 @@ function needsAuthorization(agent: Agent) {
 function managementActions(
   agent: Agent,
   { canManage, host, resource, scope, translate, archivingId, local }: Props,
-  onStatusChange: (agent: Agent, activate: boolean) => void
+  onStatusChange: (agent: Agent, activate: boolean) => void,
+  reviewAgent: () => void
 ) {
   const actions: ActionMenuItem[] = []
   const archived = agent.status === 'archived'
@@ -104,6 +110,12 @@ function managementActions(
         testId: 'project-agent-edit-' + agent.id,
         label: translate('todo.edit_project_agent', '编辑'),
         onSelect: edit,
+      })
+    if (scope === 'project' && edit && !archived && host?.reviewWorkingMethods)
+      actions.push({
+        testId: 'project-agent-working-methods-' + agent.id,
+        label: translate('todo.project_adjust_methods', '用 AI 调整工作方式'),
+        onSelect: reviewAgent,
       })
     if (
       scope === 'project' &&
@@ -163,20 +175,21 @@ function AgentSummary({
       <span className="block min-w-0 text-left">
         <span className={styles.agentName}>{agent.displayName}</span>
         <span className={styles.metadata}>
-          {isLeader && <>{translate('todo.project_leader_agent', '项目 Leader')} · </>}
-          {parent && (
+          {isLeader && translate('todo.project_leader_agent', '项目 Leader')}
+          {parent &&
+            translate('todo.project_assists_agent', '{{name}}的协作成员', {
+              name: parent.displayName,
+            })}
+          {(!compact || (!parent && !isLeader) || agent.capabilityDescription) && (
             <>
-              {translate('todo.project_assists_agent', '{{name}}的协作成员', {
-                name: parent.displayName,
-              })}{' '}
-              ·{' '}
+              {(parent || isLeader) && ' · '}
+              {!compact && <>{executorLabel(agent.executorType, translate)} · </>}
+              {agent.capabilityDescription ||
+                (agent.definitionSource === 'shared_agent'
+                  ? translate('todo.shared_agent', '共享智能体')
+                  : translate('todo.project_owned_agent', '项目智能体'))}
             </>
           )}
-          {!compact && <>{executorLabel(agent.executorType, translate)} · </>}
-          {agent.capabilityDescription ||
-            (agent.definitionSource === 'shared_agent'
-              ? translate('todo.shared_agent', '共享智能体')
-              : translate('todo.project_owned_agent', '项目智能体'))}
           {agent.definitionSource === 'project' &&
             agent.executorType !== 'external' &&
             (agent.additionalSkills.length > 0 || mcpCount > 0) && (
@@ -202,6 +215,8 @@ function useRosterResources({
   scope,
   projectId,
   canAssign,
+  groups,
+  host,
   localRoster,
 }: Props) {
   const platform = useContext(ProjectAgentPageContext)
@@ -234,18 +249,24 @@ function useRosterResources({
     [directoryApi, userId, projectId, canAssign, sources.delegatable, agentRevision]
   )
   const directory = usePanelData(loadDirectory, !!pages)
-  const loadRoster = useMemo(() => {
-    const list = api.projects?.listCollaborationGroups
-    return scope === 'project' && list ? () => list(projectId) : undefined
-  }, [api, projectId, scope])
-  const roster = usePanelData(loadRoster, !!pages && !localRoster)
+  const subscribeMethods = host?.subscribeWorkingMethods
+  const subscribeRoster = useCallback(
+    (listener: () => void) =>
+      groups?.subscribeRoster(listener, localRoster, subscribeMethods) ?? subscribeIdleResource(),
+    [groups, localRoster, subscribeMethods]
+  )
+  const roster = useSyncExternalStore(
+    subscribeRoster,
+    groups?.getRosterSnapshot ?? getIdleResourceSnapshot,
+    getIdleResourceSnapshot
+  )
   return { pages, deviceNames, directory, roster }
 }
 
 export function ProjectAgentList(props: Props) {
   const { scope, projectId, agents, translate, query, archivingId } = props
   const { pages, directory, deviceNames, roster } = useRosterResources(props)
-  const groups = props.localRoster ?? roster.data
+  const groups = roster.data?.groups ?? props.localRoster
   const tree = useMemo(
     () =>
       groups?.length || props.leaderId
@@ -253,8 +274,17 @@ export function ProjectAgentList(props: Props) {
         : undefined,
     [agents, groups, props.leaderId]
   )
+  const review =
+    scope === 'project' && props.canManage ? props.host?.reviewWorkingMethods : undefined
+  const showDuties = !!(pages && review && tree?.duties.size)
+  const source = groups?.length === 1 && showDuties ? groups[0].template_source : undefined
   const ordered = tree?.order ?? agents
   const copy = agentMarketMessages[pages?.locale ?? 'zh-CN']
+  const [editingBinding, setEditingBinding] = useState<{
+    id: string
+    version: number
+  }>()
+  const bindingCopy = agentTeamMessages[pages?.locale ?? translate.locale ?? 'zh-CN']
   const [profile, setProfile] = useState<string>()
   const [cursor, setCursor] = useState({ query: '', index: 0 })
   const filter = query.trim().toLocaleLowerCase()
@@ -279,16 +309,20 @@ export function ProjectAgentList(props: Props) {
       const select = translate('todo.project_run_choose', '委托时选择')
       return {
         offer,
-        device: offer.hasFixedDevice
-          ? copy.projectDevice
-          : agent.executionPolicy || agent.executionDeviceId
-            ? details.device
-            : select,
-        model: offer.hasFixedModel
-          ? copy.projectModel
-          : agent.modelPolicy || agent.model
-            ? details.model
-            : select,
+        device:
+          offer.hasFixedDevice &&
+          !agent.executionPolicy?.environment_id &&
+          agent.executionPolicy?.mode !== 'project_pool'
+            ? copy.projectDevice
+            : agent.executionPolicy || agent.executionDeviceId
+              ? details.device
+              : select,
+        model:
+          offer.hasFixedModel && !agent.modelPolicy?.model
+            ? copy.projectModel
+            : agent.modelPolicy || agent.model
+              ? details.model
+              : select,
       }
     },
     [catalog, deviceNames, translate, props.local, copy]
@@ -323,6 +357,16 @@ export function ProjectAgentList(props: Props) {
       </p>
     )
 
+  function preview(agents: readonly Agent[]) {
+    return agents.slice(0, 3).flatMap(agent => {
+      const entry = tree?.duties.get(agent.id)?.[0]
+      if (!entry) return []
+      const group = props.groups?.getSavedTeam(entry.group) ?? entry.group
+      const member = entry.index < 0 ? group.leader : group.members[entry.index]
+      return [{ name: agent.displayName, responsibility: member.responsibility }]
+    })
+  }
+
   function renderRow(agent: Agent) {
     const { id, displayName, wegentTeamId } = agent
     const reason = statusReason(agent, translate)
@@ -342,7 +386,27 @@ export function ProjectAgentList(props: Props) {
       (onDelegate
         ? translate('todo.project_can_delegate', '可委托')
         : translate('todo.project_agent_joined', '已加入'))
-    const { actions, edit } = managementActions(agent, props, requestStatus)
+    const { actions, edit } = managementActions(agent, props, requestStatus, () =>
+      review?.({ id, name: displayName }, preview([agent]))
+    )
+    const duties = showDuties ? tree?.duties.get(id) : undefined
+    const adjust = edit && agent.status !== 'archived' ? review : undefined
+    const canBind =
+      props.canManage &&
+      agent.createdByUserId != null &&
+      agent.createdByUserId === pages?.host.currentUser?.id &&
+      !props.local &&
+      scope === 'project' &&
+      agent.wegentTeamId != null &&
+      agent.status === 'active' &&
+      agent.canUse &&
+      props.host?.listTemplateAgentEnvironments
+    if (canBind)
+      actions.push({
+        testId: 'project-agent-binding-' + id,
+        label: bindingCopy.binding,
+        onSelect: () => setEditingBinding({ id, version: agent.version }),
+      })
     const menu: ActionMenuItem[] = [
       {
         testId: 'project-agent-details-' + id,
@@ -356,17 +420,46 @@ export function ProjectAgentList(props: Props) {
         label: translate('todo.project_delegate_issue', '委托事项'),
         onSelect: onDelegate,
       })
-    const { parent, depth } = tree?.position.get(id) ?? { depth: 0 }
+    const { parent, depth, isCollaborator } = tree?.position.get(id) ?? {
+      depth: 0,
+    }
     const busy = archivingId === id
     const summary = (
       <AgentSummary
         isLeader={id === props.leaderId}
         agent={agent}
-        parent={parent}
+        parent={isCollaborator ? parent : undefined}
         compact={!!pages}
         translate={translate}
       />
     )
+    if (editingBinding?.id === id && canBind && props.host)
+      return (
+        <div key={id}>
+          <h3>{displayName}</h3>
+          <EditProjectBinding
+            key={editingBinding.version}
+            host={props.host}
+            projectId={projectId}
+            copy={bindingCopy}
+            initial={{
+              executionPolicy: agent.executionPolicy ?? deferredBinding.executionPolicy,
+              modelPolicy: agent.modelPolicy ?? deferredBinding.modelPolicy,
+            }}
+            offeredDevice={offer?.hasFixedDevice}
+            offeredModel={offer?.hasFixedModel}
+            cancel={() => setEditingBinding(undefined)}
+            save={async value => {
+              await props.api.agents.update(projectId, id, {
+                version: editingBinding.version,
+                ...value,
+              })
+              await props.resource.finishAgentChange()
+              setEditingBinding(current => (current === editingBinding ? undefined : current))
+            }}
+          />
+        </div>
+      )
     return (
       <div
         key={id}
@@ -393,27 +486,84 @@ export function ProjectAgentList(props: Props) {
               )}
               {summary}
             </Button>
-            <span className={styles.device} title={device}>
-              <span className="sr-only">{labelDevice} </span>
-              {device}
-            </span>
-            <span className={styles.model} title={model}>
-              <span className="sr-only">{labelModel} </span>
-              {model}
-            </span>
+            {showDuties && (
+              <div className={styles.methods} data-testid={'project-methods-' + id}>
+                {duties?.map(({ group, index }) => {
+                  const saved = props.groups?.getSavedTeam(group) ?? group
+                  const member = index < 0 ? saved.leader : saved.members[index]
+                  const duty = member.responsibility
+                  const original = saved.template_source?.responsibilities[member.id]
+                  const changed = typeof original === 'string' && original !== duty
+                  const empty = translate('todo.project_methods_empty', '未指定职责')
+                  return (
+                    <div key={group.id}>
+                      {!source && (saved.template_source || duties.length > 1) && (
+                        <div className="text-xs text-text-secondary">
+                          {saved.template_source
+                            ? translate('todo.project_methods_source', '来自「{{name}}」模板', {
+                                name: saved.template_source.name,
+                              })
+                            : saved.name}
+                        </div>
+                      )}
+                      <span>{duty || empty}</span>
+                      {adjust && (
+                        <Button
+                          variant="unstyled"
+                          type="button"
+                          data-testid={'project-method-adjust-' + id + '-' + group.id}
+                          className="ml-2 text-sm text-primary hover:underline"
+                          onClick={() =>
+                            adjust({ id, name: displayName, groupId: group.id }, [
+                              { name: displayName, responsibility: duty },
+                            ])
+                          }
+                        >
+                          {translate('todo.project_methods_adjust', '调整')}
+                        </Button>
+                      )}
+                      {changed && (
+                        <div className="mt-1 text-xs text-text-secondary">
+                          <span className="mr-2 text-primary">
+                            {translate('todo.project_methods_changed', '已调整')}
+                          </span>
+                          {translate('todo.project_methods_original', '模板原文')} ·{' '}
+                          {original || empty}
+                        </div>
+                      )}
+                    </div>
+                  )
+                }) ?? '—'}
+              </div>
+            )}
+            <Tooltip label={device ?? ''} onlyWhenTruncated="not-full">
+              <span className={styles.device}>
+                <span className="sr-only">{labelDevice} </span>
+                {device}
+              </span>
+            </Tooltip>
+            <Tooltip label={model ?? ''} onlyWhenTruncated="not-full">
+              <span className={styles.model}>
+                <span className="sr-only">{labelModel} </span>
+                {model}
+              </span>
+            </Tooltip>
           </>
         ) : (
           <div className={styles.identity}>{summary}</div>
         )}
         {(pages || reason) && (
-          <span
-            className={styles.status}
-            data-state={reason ? 'inactive' : onDelegate ? 'ready' : 'joined'}
-            title={status}
-            data-testid={reason ? 'project-agent-unavailable-' + id : 'project-agent-status-' + id}
-          >
-            {status}
-          </span>
+          <Tooltip label={status ?? ''} onlyWhenTruncated="not-full">
+            <span
+              className={styles.status}
+              data-state={reason ? 'inactive' : onDelegate ? 'ready' : 'joined'}
+              data-testid={
+                reason ? 'project-agent-unavailable-' + id : 'project-agent-status-' + id
+              }
+            >
+              {status}
+            </span>
+          </Tooltip>
         )}
         {pages ? (
           <ActionMenu
@@ -521,7 +671,35 @@ export function ProjectAgentList(props: Props) {
     )
   }
   return (
-    <div className={styles.list} data-testid="project-agent-list">
+    <div
+      className={styles.list}
+      data-methods={showDuties || undefined}
+      data-testid="project-agent-list"
+    >
+      {review && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-3">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-2">
+            <h3 className="text-sm font-medium">{translate('todo.project_methods', '工作方式')}</h3>
+            {source && (
+              <span className="text-xs text-text-secondary">
+                {translate('todo.project_methods_source', '来自「{{name}}」模板', {
+                  name: source.name,
+                })}
+              </span>
+            )}
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="project-working-methods"
+            onClick={() => review(undefined, preview(ordered))}
+          >
+            <Sparkles aria-hidden="true" className="size-4" />
+            {translate('todo.project_review_methods', '和 AI 一起调整')}
+          </Button>
+        </div>
+      )}
       {pending && pending.resource === props.resource && props.canManage && (
         <ConfirmationDialog
           title={
@@ -561,9 +739,13 @@ export function ProjectAgentList(props: Props) {
           onConfirm={() => pending.resource.archiveAgent(pending.agent, pending.activate)}
         />
       )}
-      {roster.error != null && (
+      {roster.status === 'error' && props.groups && (
         <PanelFeedback
-          state={roster}
+          state={{
+            error: roster.error,
+            loading: false,
+            refresh: props.groups.reload,
+          }}
           translate={translate}
           testId="project-agent-roster"
           errorMessage={translate('todo.load_collaboration_data_failed', '加载协作数据失败')}
@@ -580,6 +762,7 @@ export function ProjectAgentList(props: Props) {
       {pages && (
         <div className={styles.columns} aria-hidden="true">
           <span>{translate('todo.project_roster_agent', '智能体名称')}</span>
+          {showDuties && <span>{translate('todo.project_methods_current', '当前做法')}</span>}
           <span>{labelDevice}</span>
           <span>{labelModel}</span>
           <span>{labelStatus}</span>

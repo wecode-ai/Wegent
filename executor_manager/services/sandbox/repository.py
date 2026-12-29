@@ -156,7 +156,7 @@ return 1
 
 
 class ExecutionStorageUnavailable(RuntimeError):
-    """An execution status write failed to reach storage."""
+    """A runtime persistence operation failed to reach storage."""
 
 
 def _build_active_sandboxes_zset(manager_scope: str) -> str:
@@ -233,6 +233,7 @@ class SandboxRepository(metaclass=SingletonMeta):
         lease_owner: tuple[str, str] | None = None,
         reserve: bool = False,
         previous_runtime: Sandbox | None = None,
+        require_definitive_result: bool = False,
     ) -> bool:
         """Save sandbox metadata to session Hash.
 
@@ -245,6 +246,8 @@ class SandboxRepository(metaclass=SingletonMeta):
             True if successful, False otherwise
         """
         if self.redis_client is None:
+            if require_definitive_result:
+                raise ExecutionStorageUnavailable("Sandbox storage is unavailable")
             logger.error("[SandboxRepository] Redis client not available")
             return False
 
@@ -323,6 +326,13 @@ class SandboxRepository(metaclass=SingletonMeta):
                 self._save_e2b_index(e2b_sandbox_id, str(task_id))
 
             return True
+        except redis.RedisError as exc:
+            if require_definitive_result:
+                raise ExecutionStorageUnavailable(
+                    "Could not save sandbox metadata"
+                ) from exc
+            logger.error("[SandboxRepository] Failed to save sandbox: %s", exc)
+            return False
         except Exception as e:
             logger.error(f"[SandboxRepository] Failed to save sandbox: {e}")
             return False
@@ -525,10 +535,13 @@ class SandboxRepository(metaclass=SingletonMeta):
         expected_runtime: Sandbox | None,
         *,
         lease_owner: tuple[str, str],
+        require_definitive_result: bool = False,
     ) -> bool:
         """Remove runtime data while retaining any required workspace restore."""
         client = self.redis_client
         if client is None:
+            if require_definitive_result:
+                raise ExecutionStorageUnavailable("Sandbox storage is unavailable")
             return False
 
         task_id = str(int(sandbox_id))
@@ -578,7 +591,24 @@ class SandboxRepository(metaclass=SingletonMeta):
                     pipe.delete(f"{E2B_SANDBOX_ID_INDEX_PREFIX}{e2b_id}")
                 pipe.execute()
                 return True
-        except redis.WatchError:
+        except redis.WatchError as exc:
+            # redis-py also wraps a disconnected watched connection in WatchError.
+            if require_definitive_result and isinstance(
+                exc.__cause__ or exc.__context__,
+                (redis.ConnectionError, redis.TimeoutError),
+            ):
+                raise ExecutionStorageUnavailable(
+                    "Could not clear sandbox metadata"
+                ) from exc
+            return False
+        except redis.RedisError as exc:
+            if require_definitive_result:
+                raise ExecutionStorageUnavailable(
+                    "Could not clear sandbox metadata"
+                ) from exc
+            logger.error(
+                "[SandboxRepository] Conditional sandbox deletion failed: %s", exc
+            )
             return False
         except Exception as exc:
             logger.error(

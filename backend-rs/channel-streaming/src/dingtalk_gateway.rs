@@ -13,6 +13,36 @@ use serde::{Deserialize, Serialize};
 
 use crate::dingtalk_card::CardCredentials;
 
+/// Stream configuration that retrying cannot repair. This mirrors the Python
+/// SDK's `InvalidProxy`/`InvalidURI` class, which the channel worker stops on
+/// instead of retrying forever.
+#[derive(Debug)]
+pub struct InvalidStreamConfiguration(String);
+
+impl InvalidStreamConfiguration {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
+impl std::fmt::Display for InvalidStreamConfiguration {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InvalidStreamConfiguration {}
+
+/// Build an error that [is_invalid_stream_configuration] recognizes.
+pub fn invalid_stream_configuration(message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(InvalidStreamConfiguration::new(message))
+}
+
+/// Whether a Stream attempt failed on configuration that a reconnect cannot fix.
+pub fn is_invalid_stream_configuration(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<InvalidStreamConfiguration>().is_some()
+}
+
 const OPEN_URL: &str = "https://api.dingtalk.com/v1.0/gateway/connections/open";
 /// The Source opens the gateway through `requests.post` without a request or
 /// read deadline, and the channel worker cancels the call when it shuts down.
@@ -109,14 +139,16 @@ async fn open_at(
     local_ip: Ipv4Addr,
     topics: &[CallbackTopic],
 ) -> Result<StreamTicket> {
-    ensure!(
-        !credentials.client_id.is_empty() && !credentials.client_secret.is_empty(),
-        "DingTalk Stream requires app credentials"
-    );
-    ensure!(
-        !topics.is_empty(),
-        "DingTalk Stream requires callback topics"
-    );
+    if credentials.client_id.is_empty() || credentials.client_secret.is_empty() {
+        return Err(invalid_stream_configuration(
+            "DingTalk Stream requires app credentials",
+        ));
+    }
+    if topics.is_empty() {
+        return Err(invalid_stream_configuration(
+            "DingTalk Stream requires callback topics",
+        ));
+    }
     let body = OpenRequest {
         client_id: &credentials.client_id,
         client_secret: &credentials.client_secret,
@@ -152,18 +184,25 @@ async fn open_at(
 }
 
 fn websocket_ticket(result: OpenResponse) -> Result<StreamTicket> {
-    let mut endpoint = Url::parse(&result.endpoint)
-        .map_err(|_| anyhow!("DingTalk Stream returned an invalid WebSocket endpoint"))?;
-    ensure!(
-        endpoint.scheme() == "wss"
-            && endpoint.host().is_some()
-            && endpoint.username().is_empty()
-            && endpoint.password().is_none()
-            && endpoint.fragment().is_none()
-            && !endpoint.query_pairs().any(|(key, _)| key == "ticket"),
-        "DingTalk Stream returned an invalid WebSocket endpoint"
-    );
-    ensure!(!result.ticket.is_empty(), "DingTalk Stream ticket is empty");
+    let mut endpoint = Url::parse(&result.endpoint).map_err(|_| {
+        invalid_stream_configuration("DingTalk Stream returned an invalid WebSocket endpoint")
+    })?;
+    if !(endpoint.scheme() == "wss"
+        && endpoint.host().is_some()
+        && endpoint.username().is_empty()
+        && endpoint.password().is_none()
+        && endpoint.fragment().is_none()
+        && !endpoint.query_pairs().any(|(key, _)| key == "ticket"))
+    {
+        return Err(invalid_stream_configuration(
+            "DingTalk Stream returned an invalid WebSocket endpoint",
+        ));
+    }
+    if result.ticket.is_empty() {
+        return Err(invalid_stream_configuration(
+            "DingTalk Stream ticket is empty",
+        ));
+    }
     endpoint
         .query_pairs_mut()
         .append_pair("ticket", &result.ticket);

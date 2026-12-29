@@ -11,7 +11,7 @@
 //! (`backend/app/services/auth/outbound_token_service.py:443`).
 //!
 //! Source dependency topology:
-//! 1. `get_current_user_jwt_apikey_tasktoken` — one `users` row by id.
+//! 1. `get_personal_resource_user` checks the user and legacy task scope.
 //! 2. `_get_kind_or_raise(db, "TokenIssuer", issuer_id)` — one `kinds` row
 //!    filtered by `id, kind, user_id=0, namespace='system'`.
 //! 3. `_resolve_signing_key_for_issuance` — one `kinds` row for the referenced
@@ -27,16 +27,17 @@
 //! `_collect_extra_claims` extension point (the internal deployment patches it
 //! to inject `employee_id`).
 
+use crate::task_store::TaskStore;
 use base64::Engine as _;
 use brz_json::OpaqueJson;
 use brz_mysql::{FromMysqlRow, Json, MysqlService};
 use jsonwebtoken::{Algorithm, EncodingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::sync::Arc;
 
-use crate::attachments_task_all::auth::AuthenticatedUser;
+use crate::attachments_task_all::auth::{AuthenticatedUser, ExecutionScope};
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 
 /// `SYSTEM_NAMESPACE` (`app/services/auth/outbound_token_service.py:41`).
 const SYSTEM_NAMESPACE: &str = "system";
@@ -47,25 +48,18 @@ const TOKEN_ISSUER_KIND: &str = "TokenIssuer";
 /// `SIGNING_KEY_KIND` (`:43`).
 const SIGNING_KEY_KIND: &str = "SigningKey";
 
-/// `_get_kind_or_raise(db, TOKEN_ISSUER_KIND, issuer_id, ...)`: the source
-/// filter order is `id`, `kind`, `user_id`, `namespace`, then `LIMIT 1`.
-const TOKEN_ISSUER_BY_ID_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+/// Both issuer and signing key lookups use the same system-owned projection.
+fn system_kind_query(id: i64, kind: &'static str) -> String {
+    format!(
+        "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
      kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
      kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
      kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
      kinds.updated_at AS kinds_updated_at \nFROM kinds \n\
-     WHERE kinds.id = ? AND kinds.kind = 'TokenIssuer' \
-     AND kinds.user_id = ? AND kinds.namespace = ? \n LIMIT 1";
-
-/// `_resolve_signing_key_for_issuance` -> `_get_kind_or_raise(db,
-/// SIGNING_KEY_KIND, kindId, ...)`.
-const SIGNING_KEY_BY_ID_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-     kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
-     kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
-     kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-     kinds.updated_at AS kinds_updated_at \nFROM kinds \n\
-     WHERE kinds.id = ? AND kinds.kind = 'SigningKey' \
-     AND kinds.user_id = ? AND kinds.namespace = ? \n LIMIT 1";
+     WHERE kinds.id = {id} AND kinds.kind = '{kind}' \
+     AND kinds.user_id = {SYSTEM_USER_ID} AND kinds.namespace = '{SYSTEM_NAMESPACE}' \n LIMIT 1"
+    )
+}
 
 /// One `kinds` row selected with the full labeled projection; only the fields
 /// the service reads are consumed.
@@ -176,7 +170,7 @@ struct TokenIssueResponse {
 ///
 /// The open-source core contributes none (`_collect_extra_claims` returns `{}`).
 /// A deployment that injects claims registers its own implementation on
-/// [`AppState::token_issuer_extra_claims`] before route construction. The
+/// [`crate::AppState::token_issuer_extra_claims`] before route construction. The
 /// caller merges the result into the token but never lets it override the
 /// standard reserved claims.
 #[async_trait::async_trait]
@@ -215,15 +209,33 @@ impl OutboundTokenExtraClaims for NoExtraClaims {
 /// POST /api/v1/token-issuers/{issuer_id}/issue.
 #[brz_http_server::post("/api/v1/token-issuers/:issuer_id/issue")]
 async fn issue_outbound_token(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    #[inject(token_issuer_extra_claims)] token_issuer_extra_claims: &Arc<
+        dyn crate::token_issuers::OutboundTokenExtraClaims,
+    >,
     issuer_id: &str,
     #[auth] user: AuthenticatedUser,
     body: Value,
 ) -> Result<TokenIssueResponse, FastApiError> {
+    let group = match user.scope {
+        ExecutionScope::Personal => false,
+        ExecutionScope::ProjectGroup => true,
+        ExecutionScope::LegacyTask(task) => persisted_group(mysql, task_store, task, user.id)
+            .await
+            .map_err(|_| FastApiError::unhandled())?,
+    };
+    if group {
+        return Err(FastApiError::detail(
+            brz_http_server::StatusCode::FORBIDDEN,
+            "Personal resource access is unavailable",
+        ));
+    }
     let issuer_id = parse_int_path("issuer_id", issuer_id)?;
     let parsed = parse_issue_request(&body)?;
     issue_token(
-        state,
+        mysql,
+        token_issuer_extra_claims,
         &user.0,
         issuer_id,
         parsed.request.expires_in,
@@ -232,21 +244,57 @@ async fn issue_outbound_token(
     .await
 }
 
+pub(crate) struct RuntimeTaskLookup {
+    pub mysql: MysqlService,
+    pub task_store: Arc<dyn TaskStore>,
+}
+
+#[async_trait::async_trait]
+impl wegent_backend_users::state::RuntimeTaskScope for RuntimeTaskLookup {
+    async fn is_project_group(&self, task: i64, owner: i64) -> brz_mysql::MysqlResult<bool> {
+        persisted_group(&self.mysql, &self.task_store, task, owner).await
+    }
+}
+
+/// Legacy task tokens carry no execution scope. Read the owner-filtered task
+/// from the deployment-selected table before issuing personal grants.
+async fn persisted_group(
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
+    task: i64,
+    owner: i64,
+) -> brz_mysql::MysqlResult<bool> {
+    use wegent_task_store::{
+        sql_support::{StatementArg, render_source_text},
+        task_store::task_column_index,
+        task_store_statements::task_by_id_owned_labeled_statement,
+    };
+    let table = task_store.message_edit_tables(task).await?.tasks;
+    let sql = render_source_text(
+        &task_by_id_owned_labeled_statement(&table),
+        &[StatementArg::Int(task), StatementArg::Int(owner)],
+    )?;
+    let row: Option<brz_mysql::MysqlRow> = mysql.fetch_optional(sql, ()).await?;
+    let Some(row) = row else { return Ok(false) };
+    let doc: Option<Json<Value>> =
+        row.get_at(task_column_index("json").expect("mapped task JSON"))?;
+    Ok(doc.is_some_and(|doc| {
+        wegent_protocol::project_group_task_labels(&doc.0["metadata"]["labels"])
+    }))
+}
+
 /// The endpoint body: resolve the `TokenIssuer`, apply the TTL policy, resolve
 /// and decrypt the signing key, then sign the claims.
 async fn issue_token(
-    state: &AppState,
+    mysql: &MysqlService,
+    token_issuer_extra_claims: &Arc<dyn crate::token_issuers::OutboundTokenExtraClaims>,
     user: &crate::attachments_task_all::auth::CurrentUser,
     issuer_id: i64,
     expires_in: Option<i64>,
     request_body: Option<&Map<String, Value>>,
 ) -> Result<TokenIssueResponse, FastApiError> {
-    let issuer_row: Option<KindRow> = state
-        .mysql
-        .fetch_optional(
-            TOKEN_ISSUER_BY_ID_QUERY,
-            (issuer_id, SYSTEM_USER_ID, SYSTEM_NAMESPACE),
-        )
+    let issuer_row: Option<KindRow> = mysql
+        .fetch_optional(system_kind_query(issuer_id, TOKEN_ISSUER_KIND), ())
         .await
         .map_err(|error| {
             tracing::error!(%error, "token issuer lookup failed");
@@ -271,15 +319,10 @@ async fn issue_token(
         return Err(validation_error("Requested TTL exceeds issuer policy"));
     }
 
-    let signing_key_row: Option<KindRow> = state
-        .mysql
+    let signing_key_row: Option<KindRow> = mysql
         .fetch_optional(
-            SIGNING_KEY_BY_ID_QUERY,
-            (
-                issuer.signing_key_ref.kind_id,
-                SYSTEM_USER_ID,
-                SYSTEM_NAMESPACE,
-            ),
+            system_kind_query(issuer.signing_key_ref.kind_id, SIGNING_KEY_KIND),
+            (),
         )
         .await
         .map_err(|error| {
@@ -311,7 +354,8 @@ async fn issue_token(
 
     let issued_at = chrono::Utc::now().timestamp();
     let expires_at = issued_at + ttl;
-    let jti = crate::wework_auth_tokens::uuid4_hex()?;
+    let candidate = crate::wework_auth_tokens::uuid4_hex()?;
+    let jti = candidate;
     let mut claims = Map::new();
     claims.insert("iss".to_owned(), Value::String(issuer.issuer.clone()));
     claims.insert("sub".to_owned(), Value::String(format!("user:{}", user.id)));
@@ -326,10 +370,9 @@ async fn issue_token(
     );
     claims.insert("issuer_id".to_owned(), Value::from(issuer_row.id));
 
-    let extra_claims = state
-        .token_issuer_extra_claims
+    let extra_claims = token_issuer_extra_claims
         .extra_claims(ExtraClaimsContext {
-            mysql: &state.mysql,
+            mysql,
             user_id: user.id,
             user_name: &user.user_name,
             issuer: &issuer,
@@ -521,7 +564,7 @@ fn pem_to_der(pem: &str) -> Option<Vec<u8>> {
 /// body like FastAPI's request validation.
 fn parse_issue_request(body: &Value) -> Result<ParsedIssueRequest<'_>, FastApiError> {
     let Value::Object(object) = body else {
-        return Err(FastApiError::validation([serde_json::json!({
+        return Err(FastApiError::request_validation([serde_json::json!({
             "type": "model_attributes_type",
             "loc": ["body"],
             "msg": "Input should be a valid dictionary or object to extract fields from",
@@ -530,56 +573,141 @@ fn parse_issue_request(body: &Value) -> Result<ParsedIssueRequest<'_>, FastApiEr
     };
     let expires_in = match object.get("expires_in") {
         None | Some(Value::Null) => None,
-        Some(Value::Number(number)) => match number.as_i64() {
-            Some(value) => Some(value),
-            None => {
+        Some(raw) => {
+            let value = pydantic_int_value(raw)?;
+            if value < 60 {
                 return Err(body_error(
-                    if number.as_f64().is_some() {
-                        "int_from_float"
-                    } else {
-                        "int_parsing"
-                    },
-                    "Input should be a valid integer",
+                    "greater_than_equal",
+                    "Input should be greater than or equal to 60",
                     "expires_in",
-                    Value::Number(number.clone()),
-                    None,
+                    raw.clone(),
+                    Some(serde_json::json!({"ge": 60})),
                 ));
             }
-        },
-        Some(other) => {
-            return Err(body_error(
-                "int_parsing",
-                "Input should be a valid integer",
-                "expires_in",
-                other.clone(),
-                None,
-            ));
+            if value > 86400 {
+                return Err(body_error(
+                    "less_than_equal",
+                    "Input should be less than or equal to 86400",
+                    "expires_in",
+                    raw.clone(),
+                    Some(serde_json::json!({"le": 86400})),
+                ));
+            }
+            Some(value)
         }
     };
-    if let Some(value) = expires_in {
-        if value < 60 {
-            return Err(body_error(
-                "greater_than_equal",
-                "Input should be greater than or equal to 60",
-                "expires_in",
-                Value::from(value),
-                Some(serde_json::json!({"ge": 60})),
-            ));
-        }
-        if value > 86400 {
-            return Err(body_error(
-                "less_than_equal",
-                "Input should be less than or equal to 86400",
-                "expires_in",
-                Value::from(value),
-                Some(serde_json::json!({"le": 86400})),
-            ));
-        }
-    }
     Ok(ParsedIssueRequest {
         request: TokenIssueRequest { expires_in },
         body: object,
     })
+}
+
+/// Pydantic's lax `int` coercion for one JSON value, rendered as the
+/// `expires_in` body error on failure.
+fn pydantic_int_value(raw: &Value) -> Result<i64, FastApiError> {
+    match raw {
+        Value::Bool(value) => Ok(i64::from(*value)),
+        Value::Number(number) => match number.as_i64() {
+            Some(value) => Ok(value),
+            None => {
+                let float = number.as_f64().unwrap_or(f64::NAN);
+                if float.is_finite() && float.fract() == 0.0 {
+                    if float >= -(2f64.powi(63)) && float < 2f64.powi(63) {
+                        return Ok(float as i64);
+                    }
+                    return Err(body_error(
+                        "int_parsing_size",
+                        "Unable to parse input string as an integer, exceeded maximum size",
+                        "expires_in",
+                        raw.clone(),
+                        None,
+                    ));
+                }
+                Err(body_error(
+                    "int_from_float",
+                    "Input should be a valid integer, got a number with a fractional part",
+                    "expires_in",
+                    raw.clone(),
+                    None,
+                ))
+            }
+        },
+        Value::String(text) => match parse_pydantic_int(text) {
+            Some(value) => i64::try_from(value).map_err(|_| {
+                body_error(
+                    "int_parsing_size",
+                    "Unable to parse input string as an integer, exceeded maximum size",
+                    "expires_in",
+                    raw.clone(),
+                    None,
+                )
+            }),
+            None => Err(body_error(
+                "int_parsing",
+                "Input should be a valid integer, unable to parse string as an integer",
+                "expires_in",
+                raw.clone(),
+                None,
+            )),
+        },
+        _ => Err(body_error(
+            "int_type",
+            "Input should be a valid integer",
+            "expires_in",
+            raw.clone(),
+            None,
+        )),
+    }
+}
+
+/// Pydantic's lax `int` parsing of a string: surrounding whitespace, a sign,
+/// digit-separating underscores, and an all-zero fractional part.
+fn parse_pydantic_int(text: &str) -> Option<i128> {
+    let normalized = strip_digit_underscores(text.trim())?;
+    let (negative, unsigned) = match normalized.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (
+            false,
+            normalized.strip_prefix('+').unwrap_or(normalized.as_str()),
+        ),
+    };
+    let whole = match unsigned.split_once('.') {
+        Some((whole, fraction)) if !fraction.is_empty() && fraction.bytes().all(|b| b == b'0') => {
+            whole
+        }
+        Some(_) => return None,
+        None => unsigned,
+    };
+    if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    match whole.parse::<i128>() {
+        Ok(value) if negative => Some(-value),
+        Ok(value) => Some(value),
+        Err(_) if negative => Some(i128::MIN),
+        Err(_) => Some(i128::MAX),
+    }
+}
+
+/// Python's single underscores between digits.
+fn strip_digit_underscores(text: &str) -> Option<String> {
+    if !text.contains('_') {
+        return Some(text.to_owned());
+    }
+    let bytes = text.as_bytes();
+    let mut normalized = String::with_capacity(text.len());
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == b'_' {
+            let previous_is_digit = index > 0 && bytes[index - 1].is_ascii_digit();
+            let next_is_digit = index + 1 < bytes.len() && bytes[index + 1].is_ascii_digit();
+            if !previous_is_digit || !next_is_digit {
+                return None;
+            }
+        } else {
+            normalized.push(*byte as char);
+        }
+    }
+    Some(normalized)
 }
 
 /// One FastAPI body-validation entry for `expires_in`.
@@ -599,315 +727,28 @@ fn body_error(
     if let Some(ctx) = ctx {
         entry["ctx"] = ctx;
     }
-    FastApiError::validation(Value::Array(vec![entry]))
+    FastApiError::request_validation(Value::Array(vec![entry]))
 }
 
 /// FastAPI's 422 for an unparsable integer path parameter.
 fn parse_int_path(field: &'static str, value: &str) -> Result<i64, FastApiError> {
-    value.parse().map_err(|_| {
-        FastApiError::validation([serde_json::json!({
+    match parse_pydantic_int(value) {
+        Some(parsed) => i64::try_from(parsed).map_err(|_| {
+            FastApiError::request_validation([serde_json::json!({
+                "type": "int_parsing_size",
+                "loc": ["path", field],
+                "msg": "Unable to parse input string as an integer, exceeded maximum size",
+                "input": value,
+            })])
+        }),
+        None => Err(FastApiError::request_validation([serde_json::json!({
             "type": "int_parsing",
             "loc": ["path", field],
             "msg": "Input should be a valid integer, unable to parse string as an integer",
             "input": value,
-        })])
-    })
+        })])),
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn user(id: i64, user_name: &str) -> crate::attachments_task_all::auth::CurrentUser {
-        crate::attachments_task_all::auth::CurrentUser {
-            id,
-            user_name: user_name.to_owned(),
-            preferences: "{}".to_owned(),
-            subtask_id: None,
-        }
-    }
-
-    /// Synthetic `TokenIssuer` and `SigningKey` documents with matching references.
-    const TEST_ISSUER_JSON: &str = r#"{"kind": "TokenIssuer", "spec": {"issuer": "wegent", "enabled": true, "audience": "example-audience", "description": "Example authorization", "maxTtlSeconds": 1800, "signingKeyRef": {"kindId": 401}, "defaultTtlSeconds": 600}, "status": {"state": "Available", "message": null}, "metadata": {"name": "example-audience", "labels": null, "namespace": "system", "displayName": null}, "apiVersion": "agent.wecode.io/v1"}"#;
-    const TEST_SIGNING_KEY_JSON: &str = r#"{"kind": "SigningKey", "spec": {"kid": "example-key-01", "algorithm": "RS256", "description": "Example signature verification", "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n", "privateKeyEncrypted": "ciphertext"}, "status": {"state": "Available", "message": null}, "metadata": {"name": "example-audience-key", "labels": null, "namespace": "system", "displayName": null}, "apiVersion": "agent.wecode.io/v1"}"#;
-
-    #[test]
-    fn recorded_token_issuer_document_decodes_its_spec() {
-        let document: TokenIssuerKindDocument =
-            serde_json::from_str(TEST_ISSUER_JSON).expect("the recorded CRD decodes");
-        let spec = document.spec;
-        assert_eq!(spec.issuer, "wegent");
-        assert_eq!(spec.audience, "example-audience");
-        assert_eq!(spec.signing_key_ref.kind_id, 401);
-        assert_eq!(spec.default_ttl_seconds, 600);
-        assert_eq!(spec.max_ttl_seconds, 1800);
-        assert!(spec.enabled);
-    }
-
-    #[test]
-    fn recorded_signing_key_document_decodes_its_spec() {
-        let document: SigningKeyKindDocument =
-            serde_json::from_str(TEST_SIGNING_KEY_JSON).expect("the recorded CRD decodes");
-        assert_eq!(document.spec.kid, "example-key-01");
-        assert_eq!(document.spec.private_key_encrypted, "ciphertext");
-    }
-
-    /// Deferred APIs retain Python ownership and registered Rust implementations.
-    #[test]
-    fn deferred_route_keeps_python_ownership_and_handler_registration() {
-        const PATH: &str = "/api/v1/token-issuers/:issuer_id/issue";
-        // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
-        const POST: u16 = 1 << 5;
-        let registered =
-            brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
-                .into_iter()
-                .flat_map(|entry| (entry.0.routes)())
-                .any(|route| route.path == PATH && route.methods & POST != 0);
-        assert!(registered, "POST {PATH} must be registered by the router");
-
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&path).expect("the route file loads");
-        let table = crate::RouteTable::compile(config).expect("the route table compiles");
-        assert!(
-            !table.matches(&http::Method::POST, "/api/v1/token-issuers/402/issue"),
-            "POST {PATH} must remain on Python"
-        );
-        // Other methods also retain Python ownership.
-        for method in [
-            http::Method::GET,
-            http::Method::PUT,
-            http::Method::PATCH,
-            http::Method::DELETE,
-        ] {
-            assert!(!table.matches(&method, "/api/v1/token-issuers/402/issue"));
-        }
-    }
-
-    #[test]
-    fn response_renders_the_declared_field_order() {
-        let response = TokenIssueResponse {
-            access_token: "token".to_owned(),
-            token_type: "Bearer",
-            expires_in: 600,
-            issuer_id: 402,
-            kid: "example-key-01".to_owned(),
-            issued_at: 1792119498,
-            expires_at: 1792120098,
-        };
-        assert_eq!(
-            serde_json::to_string(&response).unwrap(),
-            "{\"access_token\":\"token\",\"token_type\":\"Bearer\",\"expires_in\":600,\
-             \"issuer_id\":402,\"kid\":\"example-key-01\",\
-             \"issued_at\":1792119498,\"expires_at\":1792120098}"
-        );
-    }
-
-    #[test]
-    fn request_accepts_unknown_fields_and_optional_expires_in() {
-        let body = serde_json::json!({
-            "include_custom_claim": true,
-            "bogus": "x"
-        });
-        let parsed = parse_issue_request(&body).expect("extra fields are allowed");
-        assert_eq!(parsed.request.expires_in, None);
-        assert_eq!(parsed.body.get("bogus").and_then(Value::as_str), Some("x"));
-
-        let body = serde_json::json!({"expires_in": 300});
-        let parsed = parse_issue_request(&body).expect("expires_in in range");
-        assert_eq!(parsed.request.expires_in, Some(300));
-
-        let body = serde_json::json!({"expires_in": null});
-        let parsed = parse_issue_request(&body).expect("explicit null is valid for Option");
-        assert_eq!(parsed.request.expires_in, None);
-
-        // The inclusive bounds themselves are valid (`ge=60, le=86400`).
-        let body = serde_json::json!({"expires_in": 60});
-        assert_eq!(
-            parse_issue_request(&body).unwrap().request.expires_in,
-            Some(60)
-        );
-        let body = serde_json::json!({"expires_in": 86400});
-        assert_eq!(
-            parse_issue_request(&body).unwrap().request.expires_in,
-            Some(86400)
-        );
-    }
-
-    #[test]
-    fn request_rejects_out_of_range_and_non_integer_expires_in() {
-        let body = serde_json::json!({"expires_in": 59});
-        let error = parse_issue_request(&body).unwrap_err();
-        assert_eq!(
-            error.status(),
-            brz_http_server::StatusCode::UNPROCESSABLE_ENTITY
-        );
-        assert_eq!(
-            error.validation_detail(),
-            "[{\"type\":\"greater_than_equal\",\"loc\":[\"body\",\"expires_in\"],\
-             \"msg\":\"Input should be greater than or equal to 60\",\"input\":59,\
-             \"ctx\":{\"ge\":60}}]"
-        );
-
-        let body = serde_json::json!({"expires_in": 86401});
-        let error = parse_issue_request(&body).unwrap_err();
-        assert_eq!(
-            error.validation_detail(),
-            "[{\"type\":\"less_than_equal\",\"loc\":[\"body\",\"expires_in\"],\
-             \"msg\":\"Input should be less than or equal to 86400\",\"input\":86401,\
-             \"ctx\":{\"le\":86400}}]"
-        );
-
-        let body = serde_json::json!({"expires_in": "300"});
-        let error = parse_issue_request(&body).unwrap_err();
-        assert_eq!(
-            error.validation_detail(),
-            "[{\"type\":\"int_parsing\",\"loc\":[\"body\",\"expires_in\"],\
-             \"msg\":\"Input should be a valid integer\",\"input\":\"300\"}]"
-        );
-
-        let body = serde_json::json!([]);
-        let error = parse_issue_request(&body).unwrap_err();
-        assert_eq!(
-            error.validation_detail(),
-            "[{\"type\":\"model_attributes_type\",\"loc\":[\"body\"],\
-             \"msg\":\"Input should be a valid dictionary or object to extract fields from\",\
-             \"input\":[]}]"
-        );
-    }
-
-    #[test]
-    fn unparsable_issuer_id_renders_the_fastapi_path_error() {
-        let error = parse_int_path("issuer_id", "abc").unwrap_err();
-        assert_eq!(
-            error.validation_detail(),
-            "[{\"type\":\"int_parsing\",\"loc\":[\"path\",\"issuer_id\"],\
-             \"msg\":\"Input should be a valid integer, unable to parse string as an integer\",\
-             \"input\":\"abc\"}]"
-        );
-    }
-
-    #[test]
-    fn pem_decoding_strips_the_armor_lines() {
-        // `MTIzNA==` is Base64 for `1234`.
-        let pem = "-----BEGIN PRIVATE KEY-----\nMTIzNA==\n-----END PRIVATE KEY-----\n";
-        assert_eq!(pem_to_der(pem), Some(b"1234".to_vec()));
-        assert_eq!(pem_to_der("not a pem"), None);
-    }
-
-    /// A PKCS#8 `PrivateKeyInfo` carrying `payload` as its `privateKey` OCTET
-    /// STRING, built with the fixed DER framing (no key material).
-    fn pkcs8_fixture(payload: &[u8]) -> Vec<u8> {
-        let mut inner = vec![0x02, 0x01, 0x00];
-        inner.extend_from_slice(&[
-            0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05,
-            0x00,
-        ]);
-        assert!(payload.len() < 0x80, "fixture uses a single-byte length");
-        inner.extend_from_slice(&[0x04, payload.len() as u8]);
-        inner.extend_from_slice(payload);
-        let mut out = vec![0x30, inner.len() as u8];
-        out.extend_from_slice(&inner);
-        out
-    }
-
-    #[test]
-    fn pkcs8_unwrapping_returns_the_inner_rsa_private_key() {
-        let payload = b"PKCS#1 RSAPrivateKey payload";
-        let pkcs8 = pkcs8_fixture(payload);
-        assert_eq!(pkcs1_from_pkcs8(&pkcs8), Some(payload.to_vec()));
-
-        // A non-SEQUENCE top level, a missing RSA OID, and a truncated body are
-        // all rejected.
-        assert_eq!(pkcs1_from_pkcs8(&[0x02, 0x01, 0x00]), None);
-        assert_eq!(pkcs1_from_pkcs8(&[]), None);
-        let mut wrong_oid = pkcs8_fixture(payload);
-        wrong_oid[12] = 0x02;
-        assert_eq!(pkcs1_from_pkcs8(&wrong_oid), None);
-        assert_eq!(pkcs1_from_pkcs8(&pkcs8[..pkcs8.len() - 1]), None);
-    }
-
-    #[test]
-    fn der_lengths_support_single_and_long_forms() {
-        assert_eq!(
-            der_element(&[0x04, 0x02, 0xaa, 0xbb]),
-            Some((0x04, &[0xaa, 0xbb][..], &[][..]))
-        );
-        // `04 81 02 aa bb`: one length byte, value 2.
-        assert_eq!(
-            der_element(&[0x04, 0x81, 0x02, 0xaa, 0xbb]),
-            Some((0x04, &[0xaa, 0xbb][..], &[][..]))
-        );
-        // A length past the end of the input, and an indefinite-length form.
-        assert_eq!(der_element(&[0x04, 0x03, 0xaa]), None);
-        assert_eq!(der_element(&[0x04, 0x80]), None);
-    }
-
-    #[test]
-    fn pem_labels_select_the_expected_der_form() {
-        let pkcs8 = pkcs8_fixture(b"inner");
-        let pkcs8_pem = format!(
-            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-            base64::engine::general_purpose::STANDARD.encode(&pkcs8)
-        );
-        assert_eq!(pem_label(&pkcs8_pem), Some("PRIVATE KEY"));
-        // The PKCS#8 wrapper is removed before the bytes reach the signer.
-        assert_eq!(rsa_signing_key_der(&pkcs8_pem), Some(b"inner".to_vec()));
-
-        let rsa_label = "RSA PRIVATE KEY";
-        let pkcs1_pem =
-            format!("-----BEGIN {rsa_label}-----\nMTIzNA==\n-----END {rsa_label}-----\n");
-        assert_eq!(pem_label(&pkcs1_pem), Some("RSA PRIVATE KEY"));
-        // A PKCS#1 body is already in the expected form.
-        assert_eq!(rsa_signing_key_der(&pkcs1_pem), Some(b"1234".to_vec()));
-
-        assert_eq!(
-            rsa_signing_key_der("-----BEGIN PUBLIC KEY-----\nMTIzNA==\n-----END PUBLIC KEY-----\n"),
-            None
-        );
-        assert_eq!(rsa_signing_key_der("not a pem"), None);
-    }
-
-    #[test]
-    fn header_and_payload_render_like_pyjwt() {
-        let mut claims = Map::new();
-        claims.insert("iss".to_owned(), Value::String("wegent".to_owned()));
-        claims.insert(
-            "user_name".to_owned(),
-            Value::String("example-user".to_owned()),
-        );
-        // PyJWT sorts header keys and keeps the claims insertion order.
-        let payload = crate::json_compat::python_json_compact(&Value::Object(claims));
-        assert_eq!(
-            payload,
-            "{\"iss\":\"wegent\",\"user_name\":\"example-user\"}"
-        );
-    }
-
-    #[test]
-    fn current_user_exposes_the_claim_identity() {
-        let user = user(301, "example-user");
-        assert_eq!(format!("user:{}", user.id), "user:301");
-        assert_eq!(user.user_name, "example-user");
-    }
-
-    #[test]
-    fn reserved_claims_are_not_overridden_by_extra_claims() {
-        let mut claims = Map::new();
-        claims.insert("iss".to_owned(), Value::String("wegent".to_owned()));
-        claims.insert(
-            "aud".to_owned(),
-            Value::String("example-audience".to_owned()),
-        );
-        let extra = serde_json::json!({
-            "iss": "other",
-            "employee_id": "13280"
-        });
-        let Value::Object(extra) = extra else {
-            panic!("extra claims are an object");
-        };
-        merge_extra_claims(&mut claims, extra);
-        assert_eq!(claims["iss"], Value::String("wegent".to_owned()));
-        assert_eq!(claims["aud"], Value::String("example-audience".to_owned()));
-        assert_eq!(claims["employee_id"], Value::String("13280".to_owned()));
-    }
-}
+mod tests;

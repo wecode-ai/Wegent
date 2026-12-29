@@ -4,6 +4,20 @@ import { waitForValue } from './workspace-agent-setup.mjs'
 
 export const RECOVERY_ASSISTANT = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
 
+export async function openRecoveryTask(control, projectId, taskId) {
+  const options = { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  await control.command(
+    'setExpanded',
+    `[data-testid="project-row-${projectId}"] [data-testid="project-item-button"]`,
+    { ...options, value: 'true' }
+  )
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid="project-local-tasks-panel-${projectId}"] [data-testid="runtime-local-task-open-${taskId}"]`,
+    options
+  )
+}
+
 export async function verifyRestoredQueuedTask({ readQueuedTask, originalThreadId, plan }) {
   const restored = await readQueuedTask()
   assert.equal(restored.threadId, originalThreadId, 'Restart replaced the queued task thread')

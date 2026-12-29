@@ -36,6 +36,7 @@ export async function updateIssueAssistantDefinitions(request, roles, removed = 
       prompt: role.prompt,
       executionDeviceId: role.executionDeviceId,
       taskPermissions: role.taskPermissions,
+      settings: role.settings,
     })
   }
   const desired = { definitions: [...definitions.values()] }
@@ -224,11 +225,22 @@ export async function verifyStandInRoleDeviceChange({
     await control.command('clickWhenEnabled', '[data-testid="stand-in-advanced-open"]')
     const selectedPermission = `${PERMISSION}[aria-label*="完整访问"]`
     await control.command('waitFor', selectedPermission)
-    await control.command(
-      'waitFor',
-      '[data-testid="stand-in-manual-tool-review"][aria-checked="false"]'
-    )
+    await control.command('waitFor', `${selectedPermission}[aria-label*="AI 审核高危命令"]`)
     await control.command('clickWhenEnabled', selectedPermission)
+    await control.command('clickWhenEnabled', '[data-testid="command-approval-automatic"]')
+    await control.command('clickWhenEnabled', '[data-testid="full-access-confirm-submit"]')
+    await control.command('waitFor', `${selectedPermission}[aria-label*="自动执行高危命令"]`)
+    await control.command('clickWhenEnabled', SAVE)
+    await control.command('waitFor', '[data-testid="stand-in-saved"]')
+    assert.deepEqual(await readCloudGrant(), {
+      roleId,
+      taskPermissions: { permissionMode: 'full-access', commandApproval: 'automatic-confirmed' },
+    })
+    await control.command('clickWhenEnabled', '[data-testid="stand-in-advanced-open"]')
+    await control.command(
+      'clickWhenEnabled',
+      `${selectedPermission}[aria-label*="自动执行高危命令"]`
+    )
     await control.command('clickWhenEnabled', '[data-testid="permission-mode-read-only"]')
     await control.command('clickWhenEnabled', SAVE)
     await control.command('waitFor', '[data-testid="stand-in-saved"]')

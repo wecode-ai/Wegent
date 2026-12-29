@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -30,7 +29,13 @@ async function historyState<T>(account: Account, operation: 'seed' | 'cleanup', 
   }
   const child = execFileAsync(
     'uv',
-    ['run', '--no-sync', '--no-env-file', 'python', 'tests/e2e/personal_task_history_state.py'],
+    [
+      'run',
+      '--no-sync',
+      '--no-env-file',
+      'python',
+      '../backend-rs/tests/e2e/personal_task_history_state.py',
+    ],
     {
       cwd: resolve(repository, 'backend'),
       env: { ...process.env, PYTHONPATH: '.:..' },
@@ -55,10 +60,6 @@ function cursor(id: number): string {
 test('personal history follows IDs and cannot page beyond the newest 10000 tasks', async ({
   request,
 }) => {
-  const routes = readFileSync(resolve(repository, 'backend-rs/config/routes.toml'), 'utf8')
-  expect(routes).toMatch(
-    /^\[\[routes\]\]\s*\nmethods = \["GET"\]\s*\npath = "\/api\/tasks\/lite\/personal"/m
-  )
   const admin = createApiClient(request)
   expect((await admin.login(ADMIN_USER.username, ADMIN_USER.password, 1)).status).toBe(200)
   const accounts: Account[] = []

@@ -90,17 +90,60 @@ describe('mobile request-user-input projection', () => {
     }
   )
 
+  it('keeps a blocking question available after guidance', () => {
+    const guidance = chatReducer([], {
+      type: 'replace',
+      messages: [
+        { id: 'guide', role: 'user', runtimeGuidance: true, content: 'Check logs', status: 'done' },
+      ],
+    })
+    const snapshot = [message, ...guidance]
+    const pending = pendingMobileUserInput(snapshot)
+    expect(pending.size).toBe(1)
+    const streamed = chatReducer(snapshot, {
+      type: 'stream',
+      event: {
+        name: 'response.output_text.delta',
+        payload: { subtaskId: 'turn-a', data: { delta: 'ok' } },
+      },
+    })
+    expect(pendingMobileUserInput(streamed)).toBe(pending)
+    expect(
+      pendingMobileUserInput(
+        chatReducer(streamed, {
+          type: 'user-input-response',
+          response: userInputResponse(payload, { direction: 'first' }),
+        })
+      ).size
+    ).toBe(0)
+    expect(
+      pendingMobileUserInput([message, { ...guidance[0]!, runtimeGuidance: false }]).size
+    ).toBe(0)
+  })
+
   it('does not resolve an async question from an optimistic or rejected user send', () => {
     const asyncMessage = {
       ...message,
       blocks: [
-        { ...block, status: 'done' as const, renderPayload: { ...payload, delivery: 'async' } },
+        {
+          ...block,
+          status: 'done' as const,
+          renderPayload: { ...payload, itemId: 'question', delivery: 'async' },
+        },
       ],
     }
     const draft = chatReducer([asyncMessage], {
       type: 'optimistic-user',
       id: 'answer',
       content: 'Second',
+      questionReplies: [
+        {
+          questionItemId: 'question',
+          questionId: 'direction',
+          interactionScope: 'turn-a',
+          answer: 'Second',
+        },
+      ],
       createdAt: 2,
     })
     expect(pendingMobileUserInput(draft).size).toBe(1)

@@ -20,6 +20,7 @@ use super::repository::ProjectRow;
 
 /// `ISSUE_LIST_PAGE_SIZE` (`app.services.loop_items.external_provider`).
 const ISSUE_LIST_PAGE_SIZE: u32 = 100;
+const ISSUE_LIST_MAX_PAGES: u32 = 100;
 
 /// `Provider request failed: {e}` (the source's 502 detail template).
 pub const PROVIDER_REQUEST_FAILED_PREFIX: &str = "Provider request failed: ";
@@ -297,7 +298,7 @@ pub fn url_encode_path(value: &str) -> String {
 }
 
 /// `_open_state(project)`: `"open"` for github, `"opened"` for gitlab.
-fn open_state(task_provider: &str) -> &'static str {
+pub fn open_state(task_provider: &str) -> &'static str {
     if task_provider == "github" {
         "open"
     } else {
@@ -373,7 +374,16 @@ pub async fn list_issue_values(
     .await
 }
 
-pub(crate) async fn list_issue_values_by_state(
+fn more_issue_pages(page: u32, size: usize) -> Result<bool, String> {
+    if page > ISSUE_LIST_MAX_PAGES && size > 0 {
+        return Err(format!(
+            "Issue list exceeds the {ISSUE_LIST_MAX_PAGES}-page snapshot limit"
+        ));
+    }
+    Ok(size >= ISSUE_LIST_PAGE_SIZE as usize)
+}
+
+pub async fn list_issue_values_by_state(
     client: &RequestHttp<'_>,
     zinfo_key: &str,
     project: &ProjectRow,
@@ -384,7 +394,9 @@ pub(crate) async fn list_issue_values_by_state(
     let repository = provider_repository(&config)?;
 
     let mut results: Vec<serde_json::Value> = Vec::new();
-    for page in 1..=100u32 {
+    // A full final page needs one empty-page probe. A partial snapshot
+    // would make tracked Issues on later pages look deleted.
+    for page in 1..=ISSUE_LIST_MAX_PAGES + 1 {
         let url = issue_list_url(&task_provider, &config, &repository, state, page)?;
         let mut request = client
             .get(&url)
@@ -410,7 +422,7 @@ pub(crate) async fn list_issue_values_by_state(
         }
         let batch: Vec<serde_json::Value> =
             serde_json::from_slice(&body).map_err(|error| error.to_string())?;
-        let batch_size = batch.len();
+        let more = more_issue_pages(page, batch.len())?;
         for value in batch {
             let Ok(issue) = serde_json::from_value::<ProviderIssue>(value.clone()) else {
                 continue;
@@ -423,7 +435,7 @@ pub(crate) async fn list_issue_values_by_state(
             }
             results.push(value);
         }
-        if batch_size < ISSUE_LIST_PAGE_SIZE as usize {
+        if !more {
             break;
         }
     }
@@ -543,37 +555,68 @@ fn creation_request(
     }
 }
 
-/// Replacing labels is a PATCH with an array on GitHub and a PUT with a
-/// comma-separated string on GitLab. Both use the same credentials as reads.
-pub async fn replace_issue_labels(
+#[derive(Default)]
+pub struct IssueUpdate<'a> {
+    pub title: Option<Option<&'a str>>,
+    pub description: Option<String>,
+    pub labels: Option<&'a [String]>,
+    pub reopen: bool,
+}
+
+/// Send a partial issue update without replacing fields omitted by the caller.
+pub async fn update_issue(
     client: &RequestHttp<'_>,
     token: &str,
     provider: &str,
     url: &str,
-    labels: &[String],
+    fields: IssueUpdate<'_>,
 ) -> Result<serde_json::Value, RequestError> {
-    let (method, payload) = label_update(provider, labels);
+    let (method, payload) = update_request(provider, fields);
     let request = client
         .request(method, url)
         .map_err(|error| RequestError::Failed(python_httpx_error_text(&error)))?;
     send_json(authorize(request, token, provider).json(&payload)).await
 }
 
-fn label_update(provider: &str, labels: &[String]) -> (brz_http::Method, serde_json::Value) {
-    if provider == "github" {
-        (
-            brz_http::Method::PATCH,
-            serde_json::json!({"labels": labels}),
-        )
-    } else {
-        (
-            brz_http::Method::PUT,
-            serde_json::json!({"labels": labels.join(",")}),
-        )
+fn update_request(
+    provider: &str,
+    fields: IssueUpdate<'_>,
+) -> (brz_http::Method, serde_json::Value) {
+    let github = provider == "github";
+    let mut payload = serde_json::json!({});
+    if let Some(title) = fields.title {
+        payload["title"] = title.into();
     }
+    if let Some(description) = fields.description {
+        payload[if github { "body" } else { "description" }] = description.into();
+    }
+    if let Some(labels) = fields.labels {
+        payload["labels"] = if github {
+            serde_json::json!(labels)
+        } else {
+            labels.join(",").into()
+        };
+    }
+    if fields.reopen {
+        if github {
+            payload["state"] = "open".into()
+        } else {
+            payload["state_event"] = "reopen".into()
+        }
+    }
+    (
+        if github {
+            brz_http::Method::PATCH
+        } else {
+            brz_http::Method::PUT
+        },
+        payload,
+    )
 }
 
-async fn send_json(request: brz_http::RequestBuilder) -> Result<serde_json::Value, RequestError> {
+pub(crate) async fn send_json(
+    request: brz_http::RequestBuilder,
+) -> Result<serde_json::Value, RequestError> {
     use brz_http_server::StatusCode;
     let response = request
         .send()
@@ -607,7 +650,7 @@ pub(crate) fn issue_request(
     Ok(authorize(client.get(url)?, token, task_provider))
 }
 
-fn authorize(
+pub(crate) fn authorize(
     request: brz_http::RequestBuilder,
     token: &str,
     task_provider: &str,
@@ -622,9 +665,51 @@ fn authorize(
     }
 }
 
+/// Close or compensate one provider issue in an archive transaction.
+pub async fn set_issue_closed(
+    client: &RequestHttp<'_>,
+    jwt_key: &str,
+    project: &ProjectRow,
+    number: i64,
+    closed: bool,
+) -> Result<serde_json::Value, crate::http_compat::FastApiError> {
+    let conflict = |reason| {
+        crate::http_compat::FastApiError::detail(brz_http_server::StatusCode::CONFLICT, reason)
+    };
+    let (config, token) = resolve_provider_config(jwt_key, project).map_err(conflict)?;
+    let repository = provider_repository(&config).map_err(conflict)?;
+    let provider = project.task_provider();
+    let url = issue_get_url(&provider, &config, &repository, number);
+    let (method, payload) = if provider == "github" {
+        (
+            brz_http::Method::PATCH,
+            serde_json::json!({"state":if closed {"closed"}else{"open"}}),
+        )
+    } else {
+        (
+            brz_http::Method::PUT,
+            serde_json::json!({"state_event":if closed {"close"}else{"reopen"}}),
+        )
+    };
+    let request = client
+        .request(method, &url)
+        .map_err(|e| RequestError::Failed(python_httpx_error_text(&e)).into_fastapi())?;
+    send_json(authorize(request, &token, &provider).json(&payload))
+        .await
+        .map_err(RequestError::into_fastapi)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_snapshot_distinguishes_a_full_last_page_from_overflow() {
+        assert!(!more_issue_pages(100, 99).unwrap());
+        assert!(more_issue_pages(100, 100).unwrap());
+        assert!(!more_issue_pages(101, 0).unwrap());
+        assert!(more_issue_pages(101, 1).is_err());
+    }
 
     #[test]
     fn creation_uses_the_provider_body_key_and_repository_encoding() {
@@ -647,18 +732,65 @@ mod tests {
     fn issue_assignment_uses_provider_specific_method_and_labels() {
         let labels = vec!["bug".to_owned(), "wegent:assignee:user:7".to_owned()];
         assert_eq!(
-            label_update("github", &labels),
+            update_request(
+                "github",
+                IssueUpdate {
+                    labels: Some(&labels),
+                    ..Default::default()
+                }
+            ),
             (
                 brz_http::Method::PATCH,
                 serde_json::json!({"labels":labels})
             )
         );
         assert_eq!(
-            label_update("gitlab", &labels),
+            update_request(
+                "gitlab",
+                IssueUpdate {
+                    labels: Some(&labels),
+                    ..Default::default()
+                }
+            ),
             (
                 brz_http::Method::PUT,
                 serde_json::json!({"labels":"bug,wegent:assignee:user:7"})
             )
+        );
+    }
+
+    #[test]
+    fn provider_content_update_does_not_clear_unrelated_fields() {
+        let description = || IssueUpdate {
+            description: Some("details".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            update_request("gitlab", description()),
+            (
+                brz_http::Method::PUT,
+                serde_json::json!({"description":"details"})
+            )
+        );
+        assert_eq!(
+            update_request("github", description()),
+            (
+                brz_http::Method::PATCH,
+                serde_json::json!({"body":"details"})
+            )
+        );
+        let edit = || IssueUpdate {
+            title: Some(Some("edited")),
+            reopen: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            update_request("gitlab", edit()).1,
+            serde_json::json!({"title":"edited","state_event":"reopen"})
+        );
+        assert_eq!(
+            update_request("github", edit()).1,
+            serde_json::json!({"title":"edited","state":"open"})
         );
     }
 

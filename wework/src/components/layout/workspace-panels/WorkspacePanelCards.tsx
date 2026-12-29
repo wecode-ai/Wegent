@@ -380,7 +380,7 @@ export function WorkspacePanelCards({
                   }
                   onClick={handleTerminalClick}
                   disabled={toolsDisabled || !projectTerminalAvailable || !availableTools.terminal}
-                  title={
+                  tooltip={
                     !projectTerminalAvailable
                       ? t('workbench.project_terminal_unavailable_tooltip')
                       : undefined

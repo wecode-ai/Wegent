@@ -56,6 +56,7 @@ impl brz_http_server::IntoHttpError for RateLimitError {
 /// One of the endpoints' failure shapes: the rate-limit 429 body or the
 /// standard FastAPI error.
 pub enum ResponseError {
+    Native(wegent_http_compat::FastApiError),
     RateLimit(RateLimitError),
     Http(super::http_error::HttpError),
 }
@@ -86,6 +87,7 @@ impl brz_http_server::IntoHttpError for ResponseError {
         match self {
             Self::RateLimit(error) => error.into_http_error(arena),
             Self::Http(error) => error.into_http_error(arena),
+            Self::Native(error) => error.into_http_error(arena),
         }
     }
 }

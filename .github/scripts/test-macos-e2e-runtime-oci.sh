@@ -96,4 +96,40 @@ restore_runtime \
   "$temp_dir/pinned/wegent-executor" wegent-executor "$pinned_reference"
 cmp "$source_runtime" "$temp_dir/pinned/wegent-executor"
 
+# Exercise the actual restore step with only PR-scoped artifacts available.
+ruby -ryaml - "$script_dir/../actions/build-wework-macos-e2e/action.yml" > "$temp_dir/restore.sh" <<'RUBY'
+steps = YAML.load_file(ARGV.fetch(0)).fetch('runs').fetch('steps')
+puts steps.find { |step| step['name'] == 'Restore macOS arm64 runtimes from OCI' }.fetch('run')
+RUBY
+verify_variant() {
+  local level="$1" pr="$2" expected="$3"
+  local home="$temp_dir/home-$level-$pr-$expected"
+  local restored="$home/.cache/wegent/wework-macos-e2e-runtimes/wegent-executor"
+  (
+    cd "$script_dir/../.."
+    HOME="$home" EXECUTOR_SOURCE_REF="$variant" EXECUTOR_HEAD_REF="$variant-head" \
+      INCLUDE_BACKEND=false EXECUTOR_OPT_LEVEL="$level" CACHE_PR_NUMBER="$pr" \
+      bash -eu -o pipefail "$temp_dir/restore.sh"
+  )
+  if [[ "$expected" == missing ]]; then
+    test ! -e "$restored"
+  else
+    grep -Fxq "$expected" "$restored"
+  fi
+}
+
+variant="ghcr.io/wecode-ai/runtime:variant"
+printf 'functional\n' > "$source_runtime"
+"$script_dir/publish-macos-e2e-runtime-oci.sh" "$source_runtime" "$variant-opt0-pr-42"
+verify_variant 0 42 functional
+verify_variant 1 42 missing
+printf 'optimized\n' > "$source_runtime"
+"$script_dir/publish-macos-e2e-runtime-oci.sh" "$source_runtime" "$variant-opt1-pr-42"
+verify_variant 1 42 optimized
+verify_variant 1 "" missing
+verify_variant 3 42 missing
+printf 'release\n' > "$source_runtime"
+"$script_dir/publish-macos-e2e-runtime-oci.sh" "$source_runtime" "$variant"
+verify_variant 1 42 release
+
 echo "macOS E2E OCI runtime tests passed"

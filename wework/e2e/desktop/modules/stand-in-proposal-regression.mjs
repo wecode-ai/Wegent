@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { requestExecutor } from './executor-rpc.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
+import { reloadMainWindow } from './workspace-flows.mjs'
 import { openStandInSettings } from './stand-in-profile-navigation.mjs'
 import {
   assistantMessage,
@@ -22,7 +23,7 @@ const execFileAsync = promisify(execFile)
 const USER = 9001
 const ROLE = 'identity-reviewer'
 const CHAT = '[data-testid="stand-in-conversation"]'
-const INPUT = `${CHAT} [data-testid="chat-message-input"]`
+const INPUT = `${CHAT} [data-testid="chat-message-input"][contenteditable="true"]`
 const MARKER = 'PROPOSAL_ADD_SECOND_GROUP'
 const WORKSPACE_MARKER = 'PROPOSAL_SWITCH_LOCAL_WORKTREE'
 const WORKSPACE_DELEGATE_MARKER = 'PROPOSAL_WORKTREE_VERIFY_RUN'
@@ -422,10 +423,15 @@ export function createStandInProposalRegression({
           ),
         },
       })
+      // The fixture writes directly to the executor, outside the open assistant's settings store.
+      await reloadMainWindow(
+        control,
+        'The assistant should load the original group from the executor'
+      )
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
       await control.command(
         'waitFor',
-        `[data-testid="stand-in-overview-role-${ROLE}"][title="原群"]`
+        `[data-testid="stand-in-overview-role-${ROLE}"][data-tooltip-label="原群"]`
       )
       draft = {
         ...base,
@@ -438,6 +444,7 @@ export function createStandInProposalRegression({
             : role
         ),
       }
+      await control.command('waitFor', INPUT, { visible: true })
       await control.command('fill', INPUT, { value: MARKER })
       await control.command('waitFor', `${CHAT} [data-testid="send-message-button"]:enabled`)
       await control.command('press', INPUT, { key: 'Enter' })
@@ -496,6 +503,7 @@ export function createStandInProposalRegression({
             : role
         ),
       }
+      await control.command('waitFor', INPUT, { visible: true })
       await control.command('fill', INPUT, { value: `${MARKER} reject` })
       await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
       await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal"]`, {
@@ -507,9 +515,7 @@ export function createStandInProposalRegression({
         text: '配置未应用',
       })
       assert.deepEqual(await rpc(control, 'runtime.stand_in.personal.get', { userId: USER }), saved)
-      const readyCount = control.readyCount
-      await control.command('reloadMainWindow', 'body')
-      await control.awaitReadyAfter(readyCount)
+      await reloadMainWindow(control, 'The applied group settings should survive reload')
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
       await control.command('waitFor', `[data-testid="stand-in-overview-role-${ROLE}"]`)
       assert.deepEqual(await rpc(control, 'runtime.stand_in.personal.get', { userId: USER }), saved)

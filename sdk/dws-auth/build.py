@@ -48,14 +48,22 @@ def main() -> None:
         with tarfile.open(archive) as source:
             source.extractall(directory, filter="data")
         source_root = directory / f"dingtalk-workspace-cli-{VERSION}"
-        target = source_root / "cmd/wegent-account-auth"
-        shutil.copytree(ROOT / "overlay", target)
-        for path in (ROOT / "auth-overlay").glob("*.go"):
-            shutil.copyfile(path, source_root / "internal/auth" / path.name)
-        sdk = source_root / "internal/wegentpluginauth"
-        sdk.mkdir()
-        for path in (ROOT.parent / "plugin-auth-go").glob("*.go"):
-            shutil.copyfile(path, sdk / path.name)
+        compiled_sources = {}
+        for label, folder, package in (
+            ("overlay", ROOT / "overlay", "cmd/wegent-account-auth"),
+            ("auth-overlay", ROOT / "auth-overlay", "internal/auth"),
+            ("chat-overlay", ROOT / "chat-overlay", "internal/shortcut/chat"),
+            ("sdk", ROOT.parent / "plugin-auth-go", "internal/wegentpluginauth"),
+        ):
+            target = source_root / package
+            target.mkdir(exist_ok=True)
+            for path in sorted(folder.glob("*.go")):
+                data = path.read_bytes()
+                with (target / path.name).open("xb") as destination:
+                    destination.write(data)
+                if not path.name.endswith("_test.go"):
+                    key = f"{label}/{path.name}"
+                    compiled_sources[key] = hashlib.sha256(data).hexdigest()
         if args.test:
             subprocess.run(
                 ["go", "test", "./internal/auth", "-run", "^TestWegentTransfer"],
@@ -90,17 +98,6 @@ def main() -> None:
             shutil.copyfile(
                 source_root / name, output.with_name(output.name + "." + name)
             )
-        compiled_sources = {}
-        for label, folder in (
-            ("overlay", ROOT / "overlay"),
-            ("auth-overlay", ROOT / "auth-overlay"),
-            ("sdk", ROOT.parent / "plugin-auth-go"),
-        ):
-            for path in sorted(folder.glob("*.go")):
-                if not path.name.endswith("_test.go"):
-                    compiled_sources[f"{label}/{path.name}"] = hashlib.sha256(
-                        path.read_bytes()
-                    ).hexdigest()
         target = subprocess.check_output(
             ["go", "env", "GOOS", "GOARCH"], text=True
         ).split()

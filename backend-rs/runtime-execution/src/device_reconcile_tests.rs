@@ -11,6 +11,23 @@ use serde_json::{Value, json};
 use super::*;
 use crate::execution_aggregate::{ExecutionRow, transition_terminal};
 
+#[test]
+fn active_pages_survive_inactive_cursor_churn_and_stale_updates() {
+    let cursors = ReconcileCursors::default();
+    cursors.advance(1, "active", 0, Some(100));
+    for id in 2..=MAX_RECONCILE_CURSORS as i64 {
+        cursors.advance(id, "inactive", 0, Some(100));
+    }
+    cursors.advance(1, "active", 100, Some(200));
+    cursors.advance(1, "active", 100, None);
+    cursors.advance(1, "other", 0, Some(100));
+    assert_eq!(cursors.after(1, "active"), 200);
+    assert_eq!(cursors.after(2, "inactive"), 0);
+    assert_eq!(cursors.after(1, "other"), 100);
+    cursors.advance(1, "active", 200, None);
+    assert_eq!(cursors.after(1, "active"), 0);
+}
+
 fn requested_at() -> NaiveDateTime {
     NaiveDateTime::parse_from_str("2026-10-29 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap()
 }
@@ -42,6 +59,7 @@ fn row(status: &str, observed: &str, reason: Option<&str>) -> ExecutionRow {
             approval_status: Some(String::new()),
             approved_by_user_id: None,
             approved_at: None,
+            runtime_instance_id: Some("instance-1".into()),
             runtime_device_id: Some("device-1".into()),
             runtime_task_id: Some("codex-queue-7".into()),
             execution_payload: Some(
@@ -168,6 +186,30 @@ fn a_snapshot_cannot_reconcile_a_new_attempt_reusing_the_runtime_task() {
 }
 
 #[test]
+fn revoked_member_reconciliation_requests_status_without_the_private_report() {
+    let mut active = row("cancel_requested", "running", None);
+    active.execution_payload = Some(r#"{"origin_context":{"dispatch_role":"member"}}"#.into());
+    let initial = reconcile_execution_refs(std::slice::from_ref(&active));
+    assert!(initial[0].requested_outcome().is_some());
+    active.execution_note =
+        Some("Collaboration authorization revoked: issue_or_resource_unavailable".into());
+    let revoked = reconcile_execution_refs(std::slice::from_ref(&active));
+    assert!(revoked[0].matches(&active));
+    assert!(revoked[0].requested_outcome().is_none());
+}
+
+#[test]
+fn cancellation_requires_a_stopped_runtime_snapshot() {
+    assert!(!confirms_stop("completed", true, None));
+    assert!(!confirms_stop("running", false, Some("completed")));
+    assert!(!confirms_stop("accepted", false, None));
+    assert!(!confirms_stop("unknown", false, None));
+    assert!(confirms_stop("missing", false, None));
+    assert!(confirms_stop("completed", false, None));
+    assert!(confirms_stop("idle", false, Some("cancelled")));
+}
+
+#[test]
 fn the_accepted_lease_uses_the_source_five_minutes() {
     assert_eq!(DEFAULT_LEASE_SECONDS, 300);
     let now = NaiveDateTime::parse_from_str("2026-10-29 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap();
@@ -193,6 +235,20 @@ fn the_reported_start_rewrites_the_epoch_sentinels() {
     }
     execution.started_at = None;
     assert_eq!(observed_started_at(&execution, now), now);
+}
+
+#[test]
+fn cancellation_ack_preserves_only_the_current_server_stop() {
+    use wegent_project_coordination::project_execution::STALL_NOTE;
+    let mut execution = row("cancel_requested", "running", None);
+    execution.execution_note = Some(STALL_NOTE.to_owned());
+    assert_eq!(execution.stall_note("cancelled"), Some(STALL_NOTE));
+    assert_eq!(execution.stop_note("completed"), None);
+    execution.execution_note = Some("manual stop".into());
+    assert_eq!(execution.stop_note("cancelled"), Some("manual stop"));
+    assert_eq!(execution.stall_note("cancelled"), None);
+    execution.status = Some("running".into());
+    assert_eq!(execution.stop_note("cancelled"), None);
 }
 
 #[test]

@@ -35,6 +35,8 @@ import {
 export {
   createResponseApiStreamState,
   handlesResponseApiEvent,
+  normalizeContextUsage,
+  recordField,
   RESPONSE_API_STREAM_EVENTS,
 } from "./response-api-decoder";
 export type { ResponseApiStreamState } from "./response-api-decoder";
@@ -370,11 +372,14 @@ export function emitDecodedResponseApiEvent(
       normalizeContextUsage(recordField(data, "token_usage")) ??
       contextUsageFromResponseData(data);
     if (!contextUsage) return;
+    const nativeTurnId =
+      stringField(data, "turnId") ?? stringField(data, "turn_id");
 
     handlers.onChatChunk?.({
       ...base,
       content: "",
       result: { contextUsage },
+      ...(nativeTurnId ? { turnId: nativeTurnId } : {}),
     });
     return;
   }
@@ -457,6 +462,7 @@ export function emitDecodedResponseApiEvent(
       ...base,
       task: data.task as RuntimeTurnUpdatedPayload["task"],
       error: errorMessage(payload, data),
+      ...(data.connectorAuth !== undefined && { connectorAuth: data.connectorAuth }),
       type:
         stringField(asRecord(data.error), "code") ??
         stringField(asRecord(payload.error), "code") ??

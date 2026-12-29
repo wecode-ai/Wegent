@@ -1216,5 +1216,19 @@ describe("IssueActivityPanel", () => {
       '[data-testid="collaboration-run-error-2"]',
     );
     expect(error?.textContent).toBe(failedExecution.error_message);
+
+    render(issue, {
+      assignments: [assignment],
+      executions: [
+        {
+          ...failedExecution,
+          error_message: '401 Unauthorized: Missing authentication credentials',
+        },
+      ],
+    })
+    expect(
+      container.querySelector('[data-testid="collaboration-run-error-2"]')
+        ?.textContent,
+    ).toContain('在执行设备上')
   });
 });

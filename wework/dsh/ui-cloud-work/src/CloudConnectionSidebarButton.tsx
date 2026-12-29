@@ -1,3 +1,4 @@
+import type { WeworkDshSidebarNavigationModuleProps } from '@/features/dsh-runtime/dshSidebarNavigation'
 import { CloudConnectionDialog } from '@/features/cloud-connection/CloudConnectionDialog'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -16,6 +17,7 @@ interface CloudConnectionSidebarButtonProps {
   devices: DeviceInfo[]
   cloudWorkStatus?: CloudWorkStatus
   selected?: boolean
+  onOpenDialog: WeworkDshSidebarNavigationModuleProps['onOpenDialog']
   onOpenCloudWork: () => void
   onOpenSettings: () => void
   onSelectCloudDevice: (deviceId: string) => void
@@ -35,6 +37,7 @@ export function CloudConnectionSidebarButton({
   devices,
   cloudWorkStatus,
   selected = false,
+  onOpenDialog,
   onOpenCloudWork,
   onOpenSettings,
   onSelectCloudDevice,
@@ -42,7 +45,6 @@ export function CloudConnectionSidebarButton({
 }: CloudConnectionSidebarButtonProps) {
   const { t } = useTranslation('common')
   const cloud = useOptionalCloudConnection()
-  const [open, setOpen] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [anchor, setAnchor] = useState<HTMLDivElement | null>(null)
   const theme = useCollaborationPortalTheme()
@@ -130,167 +132,162 @@ export function CloudConnectionSidebarButton({
   }
 
   return (
-    <>
-      <Popover open={detailsOpen && Boolean(errorDetail)} onOpenChange={setDetailsOpen}>
-        <div
-          ref={setAnchor}
+    <Popover open={detailsOpen && Boolean(errorDetail)} onOpenChange={setDetailsOpen}>
+      <div
+        ref={setAnchor}
+        className={cn(
+          'sidebar-row group/cloud relative flex items-center rounded-[10px] hover:bg-[rgb(var(--color-sidebar-hover))]',
+          selected && 'bg-[rgb(var(--color-sidebar-active))]'
+        )}
+      >
+        <div className="flex h-full w-8 shrink-0 items-center justify-center">
+          {cloudWorkSyncing ? (
+            <Loader2 className="h-4 w-4 animate-spin text-primary" />
+          ) : hasErrorDetail ? (
+            <PopoverTrigger
+              render={
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid="sidebar-cloud-error-button"
+                  onClick={event => event.stopPropagation()}
+                  aria-label={t('workbench.cloud_work_error_details', '查看错误详情')}
+                  aria-expanded={detailsOpen}
+                  aria-controls={detailsOpen ? 'sidebar-cloud-error-popover' : undefined}
+                  className="flex h-6 w-6 items-center justify-center rounded-md text-red-500 hover:bg-red-500/10"
+                />
+              }
+            >
+              <AlertCircle className="h-4 w-4" />
+            </PopoverTrigger>
+          ) : (
+            <Cloud
+              className={cn(
+                'h-4 w-4',
+                connected && !cloudWorkEmpty
+                  ? 'text-primary'
+                  : 'text-[rgb(var(--color-sidebar-text-primary))]'
+              )}
+            />
+          )}
+        </div>
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          data-testid="sidebar-cloud-connection-button"
+          onClick={() => {
+            if (connected) {
+              if (cloudWorkAvailable) {
+                onOpenCloudWork()
+                return
+              }
+              if (errorDetail) {
+                setDetailsOpen(true)
+                return
+              }
+              if (preferredCloudDevice) {
+                onSelectCloudDevice(preferredCloudDevice.device_id)
+              } else {
+                onAddDevice()
+              }
+              return
+            }
+            onOpenDialog(onClose => (
+              <CloudConnectionDialog
+                open
+                onlineCloudDeviceCount={onlineCloudDeviceCount}
+                onClose={onClose}
+                onOpenSettings={onOpenSettings}
+                onAddDevice={onAddDevice}
+              />
+            ))
+          }}
+          tooltip={statusTitle}
           className={cn(
-            'group/cloud relative flex h-[30px] items-center rounded-[10px] hover:bg-[rgb(var(--color-sidebar-hover))]',
-            selected && 'bg-[rgb(var(--color-sidebar-active))]'
+            'flex h-full min-w-0 flex-1 items-center gap-2 rounded-[10px] py-0 pl-0 pr-2 text-left text-base leading-5 text-[rgb(var(--color-sidebar-text-primary))]',
+            (needsAttention || cloudWorkUnavailable) && 'text-red-500'
           )}
         >
-          <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center">
-            {cloudWorkSyncing ? (
-              <Loader2 className="h-4 w-4 animate-spin text-primary" />
-            ) : hasErrorDetail ? (
-              <PopoverTrigger
-                render={
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    data-testid="sidebar-cloud-error-button"
-                    onClick={event => event.stopPropagation()}
-                    title={t('workbench.cloud_work_error_details', '查看错误详情')}
-                    aria-label={t('workbench.cloud_work_error_details', '查看错误详情')}
-                    aria-expanded={detailsOpen}
-                    aria-controls={detailsOpen ? 'sidebar-cloud-error-popover' : undefined}
-                    className="flex h-6 w-6 items-center justify-center rounded-md text-red-500 hover:bg-red-500/10"
-                  />
-                }
-              >
-                <AlertCircle className="h-4 w-4" />
-              </PopoverTrigger>
-            ) : (
-              <Cloud
-                className={cn(
-                  'h-4 w-4',
-                  connected && !cloudWorkEmpty
-                    ? 'text-primary'
-                    : 'text-[rgb(var(--color-sidebar-text-primary))]'
-                )}
-              />
-            )}
-          </div>
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          {connected && statusLabel && (
+            <span
+              data-testid="sidebar-cloud-status-label"
+              className={cn(
+                'ml-auto shrink-0 rounded-full px-2 text-xs font-semibold leading-5 group-hover/cloud:invisible group-focus-within/cloud:invisible',
+                cloudWorkAvailable && 'bg-primary/10 text-primary',
+                cloudWorkSyncing && 'bg-primary/10 text-primary',
+                cloudWorkEmpty &&
+                  'bg-[rgb(var(--color-bg-surface))] text-[rgb(var(--color-sidebar-text-secondary))]',
+                (needsAttention || cloudWorkUnavailable) && 'bg-red-500/10 text-red-500'
+              )}
+            >
+              {statusLabel}
+            </span>
+          )}
+        </ControlButton>
+        {connected && (
           <ControlButton
             variant="unstyled"
             type="button"
-            data-testid="sidebar-cloud-connection-button"
-            onClick={() => {
-              if (connected) {
-                if (cloudWorkAvailable) {
-                  onOpenCloudWork()
-                  return
-                }
-                if (errorDetail) {
-                  setDetailsOpen(true)
-                  return
-                }
-                if (preferredCloudDevice) {
-                  onSelectCloudDevice(preferredCloudDevice.device_id)
-                } else {
-                  onAddDevice()
-                }
-                return
-              }
-              setOpen(true)
+            data-testid="sidebar-cloud-management-button"
+            onClick={event => {
+              event.stopPropagation()
+              onOpenSettings()
             }}
-            title={statusTitle}
+            aria-label={t('workbench.cloud_connection_manage', '管理云端连接')}
             className={cn(
-              'flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-[10px] py-0 pl-0 pr-2 text-left text-base leading-5 text-[rgb(var(--color-sidebar-text-primary))]',
-              (needsAttention || cloudWorkUnavailable) && 'text-red-500'
+              'pointer-events-none absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-[rgb(var(--color-sidebar-text-secondary))] opacity-0 transition-opacity hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))] focus:pointer-events-auto focus:opacity-100 group-hover/cloud:pointer-events-auto group-hover/cloud:opacity-100 group-focus-within/cloud:pointer-events-auto group-focus-within/cloud:opacity-100',
+              needsAttention && 'text-red-500'
             )}
           >
-            <span className="min-w-0 flex-1 truncate">{label}</span>
-            {connected && statusLabel && (
-              <span
-                data-testid="sidebar-cloud-status-label"
-                className={cn(
-                  'ml-auto shrink-0 rounded-full px-1.5 text-xs font-semibold leading-5 group-hover/cloud:invisible group-focus-within/cloud:invisible',
-                  cloudWorkAvailable && 'bg-primary/10 text-primary',
-                  cloudWorkSyncing && 'bg-primary/10 text-primary',
-                  cloudWorkEmpty &&
-                    'bg-[rgb(var(--color-bg-surface))] text-[rgb(var(--color-sidebar-text-secondary))]',
-                  (needsAttention || cloudWorkUnavailable) && 'bg-red-500/10 text-red-500'
-                )}
-              >
-                {statusLabel}
-              </span>
-            )}
+            <Settings className="h-3.5 w-3.5" />
           </ControlButton>
-          {connected && (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid="sidebar-cloud-management-button"
-              onClick={event => {
-                event.stopPropagation()
-                onOpenSettings()
-              }}
-              title={t('workbench.cloud_connection_manage', '管理云端连接')}
-              aria-label={t('workbench.cloud_connection_manage', '管理云端连接')}
-              className={cn(
-                'pointer-events-none absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-[rgb(var(--color-sidebar-text-secondary))] opacity-0 transition-opacity hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))] focus:pointer-events-auto focus:opacity-100 group-hover/cloud:pointer-events-auto group-hover/cloud:opacity-100 group-focus-within/cloud:pointer-events-auto group-focus-within/cloud:opacity-100',
-                needsAttention && 'text-red-500'
-              )}
-            >
-              <Settings className="h-3.5 w-3.5" />
-            </ControlButton>
-          )}
-        </div>
-        {errorDetail && (
-          <PopoverContent
-            {...theme}
-            anchor={anchor}
-            align="start"
-            sideOffset={4}
-            collisionPadding={8}
-            id="sidebar-cloud-error-popover"
-            data-testid="sidebar-cloud-error-popover"
-            aria-label={t('workbench.cloud_work_error_title', '云端工作不可用')}
-            className={cn(theme.className, controlPopup, 'w-72 p-3')}
-          >
-            <div role="status">
-              <div className="flex items-start gap-2">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />
-                <div className="min-w-0 flex-1">
-                  <div className="font-semibold text-text-primary">
-                    {t('workbench.cloud_work_error_title', '云端工作不可用')}
-                  </div>
-                  <div className="mt-1 leading-5 text-text-secondary">{errorDetail}</div>
-                </div>
-              </div>
-              {cloudWorkStatus && (
-                <div className="mt-3 grid gap-1.5 border-t border-border pt-2">
-                  {(Object.keys(checkLabels) as Array<keyof CloudWorkStatus['checks']>).map(key => (
-                    <div key={key} className="flex items-center justify-between gap-3">
-                      <span className="text-text-secondary">{checkLabels[key]}</span>
-                      <span
-                        className={cn(
-                          'font-medium',
-                          cloudWorkStatus.checks[key] === 'unavailable'
-                            ? 'text-red-500'
-                            : 'text-text-primary'
-                        )}
-                      >
-                        {checkStatusLabels[cloudWorkStatus.checks[key]]}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </PopoverContent>
         )}
-      </Popover>
-      {open && (
-        <CloudConnectionDialog
-          open
-          onlineCloudDeviceCount={onlineCloudDeviceCount}
-          onClose={() => setOpen(false)}
-          onOpenSettings={onOpenSettings}
-          onAddDevice={onAddDevice}
-        />
+      </div>
+      {errorDetail && (
+        <PopoverContent
+          {...theme}
+          anchor={anchor}
+          align="start"
+          sideOffset={4}
+          collisionPadding={8}
+          id="sidebar-cloud-error-popover"
+          data-testid="sidebar-cloud-error-popover"
+          aria-label={t('workbench.cloud_work_error_title', '云端工作不可用')}
+          className={cn(theme.className, controlPopup, 'w-72 p-3')}
+        >
+          <div role="status">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />
+              <div className="min-w-0 flex-1">
+                <div className="font-semibold text-text-primary">
+                  {t('workbench.cloud_work_error_title', '云端工作不可用')}
+                </div>
+                <div className="mt-1 leading-5 text-text-secondary">{errorDetail}</div>
+              </div>
+            </div>
+            {cloudWorkStatus && (
+              <div className="mt-3 grid gap-1.5 border-t border-border pt-2">
+                {(Object.keys(checkLabels) as Array<keyof CloudWorkStatus['checks']>).map(key => (
+                  <div key={key} className="flex items-center justify-between gap-3">
+                    <span className="text-text-secondary">{checkLabels[key]}</span>
+                    <span
+                      className={cn(
+                        'font-medium',
+                        cloudWorkStatus.checks[key] === 'unavailable'
+                          ? 'text-red-500'
+                          : 'text-text-primary'
+                      )}
+                    >
+                      {checkStatusLabels[cloudWorkStatus.checks[key]]}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </PopoverContent>
       )}
-    </>
+    </Popover>
   )
 }

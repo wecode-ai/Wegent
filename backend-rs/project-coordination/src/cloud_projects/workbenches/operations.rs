@@ -18,8 +18,8 @@ mod linked_create;
 pub use linked_create::link_created_issue;
 mod links;
 mod transport;
-use transport::Gateway;
-pub(super) use transport::local_inference;
+pub(super) use transport::inference_configured;
+use transport::{Gateway, local_inference};
 
 type ResultValue = Result<Value, FastApiError>;
 fn invalid() -> FastApiError {
@@ -58,7 +58,7 @@ pub(super) async fn require_issue(
     project_id: i64,
     issue_id: &str,
     write: bool,
-) -> Result<(), FastApiError> {
+) -> Result<String, FastApiError> {
     let item = LoopItemRepository::new(&state.mysql)
         .get_task_item_entity(issue_id)
         .await
@@ -71,7 +71,7 @@ pub(super) async fn require_issue(
     if write && !access.can_assign() {
         return Err(unavailable());
     }
-    Ok(())
+    Ok(item.id)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -149,11 +149,29 @@ pub(super) async fn dispatch(
             if method == "files.preview" {
                 return preview(state, &gateway, id, params).await;
             }
+            if method == "comments.list" && params["source"] == "activity" {
+                let path = format!("{project}/loop-items/{id}/activity-comments?limit=30");
+                return activity_comments(gateway.get(&path).await?);
+            }
             issue_call(&gateway, method, params, id, installation_id).await
         }
         _ => Err(invalid()),
     }?;
     Ok(project_response(method, result))
+}
+
+// Activity comments use the collaboration thread. Do not expose trace metadata,
+// private actor details or mentions to the application.
+fn activity_comments(mut result: Value) -> ResultValue {
+    for row in result.as_array_mut().ok_or_else(invalid)? {
+        row.as_object_mut().ok_or_else(invalid)?.retain(|k, _| {
+            matches!(
+                k.as_str(),
+                "id" | "body" | "sequence_number" | "generation_source" | "publication_source"
+            )
+        });
+    }
+    Ok(result)
 }
 
 // Keep user email, runner details and external issue provider data out of
@@ -380,6 +398,17 @@ fn issue_changes(method: &str, params: &Value, installation: &str) -> ResultValu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_comments_only_expose_content_and_provenance() {
+        let row = json!({"id":"m","body":"summary","sequence_number":7,
+            "generation_source":"ai","publication_source":"ai"});
+        let mut private = row.clone();
+        private["trace_ref"] = json!("private");
+        private["actor_user_id"] = json!("private");
+        assert_eq!(activity_comments(json!([private])).unwrap(), json!([row]));
+        assert!(activity_comments(json!({"error":true})).is_err());
+    }
 
     #[test]
     fn hidden_issues_and_execution_details_do_not_cross_the_frame_boundary() {

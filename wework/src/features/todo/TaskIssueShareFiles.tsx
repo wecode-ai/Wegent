@@ -112,11 +112,9 @@ export function TaskIssueShareFiles({
     <>
       <Button
         variant="unstyled"
-        showTooltip={false}
         type="button"
         data-testid={selectionId}
         aria-label={file.name}
-        title={file.name}
         aria-pressed={selected}
         onClick={toggle}
         className="block w-full min-w-0 overflow-hidden rounded-lg text-left ring-inset aria-pressed:ring-2 aria-pressed:ring-focus keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-ring"
@@ -140,11 +138,9 @@ export function TaskIssueShareFiles({
       </Button>
       <Button
         variant="unstyled"
-        showTooltip={false}
         type="button"
         data-testid={previewId}
         aria-label={t('taskIssueShare.previewFile', { name: file.name })}
-        title={t('taskIssueShare.previewFile', { name: file.name })}
         onClick={event => {
           previewTrigger.current = event.currentTarget
           setPreview(file)
@@ -222,7 +218,6 @@ export function TaskIssueShareFiles({
             variant="unstyled"
             type="button"
             aria-label={t('taskIssueShare.uploadFiles')}
-            title={t('taskIssueShare.uploadFiles')}
             data-testid="task-issue-share-select-files"
             onClick={() => input.current?.click()}
             className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-md px-2 text-xs text-text-secondary hover:bg-muted hover:text-text-primary md:min-h-7 md:min-w-7 ${hasFiles ? 'mt-2.5 md:mt-[1.125rem]' : ''}`}

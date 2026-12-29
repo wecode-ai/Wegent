@@ -20,6 +20,7 @@ interface SelectionActionsPopoverProps {
   onAskInSidebar?: () => void;
   testId?: string;
   addButtonTestId?: string;
+  addButtonLabel?: string
   askButtonTestId?: string;
 }
 
@@ -33,10 +34,12 @@ export function SelectionActionsPopover({
   onFillAnswer,
   testId = "message-selection-actions",
   addButtonTestId = "add-selection-to-conversation-button",
+  addButtonLabel,
   askButtonTestId = "ask-selection-in-sidebar-button",
 }: SelectionActionsPopoverProps) {
   const { t } = useConversationTranslation();
   const portalTheme = useCollaborationPortalTheme();
+  const addLabel = addButtonLabel ?? t('workbench.add_selection_to_conversation')
 
   return (
     <Popover
@@ -55,7 +58,7 @@ export function SelectionActionsPopover({
         sideOffset={0}
         initialFocus="none"
         finalFocus="none"
-        aria-label={t("workbench.add_selection_to_conversation")}
+        aria-label={addLabel}
         data-testid={testId}
         className={`flex items-center gap-1 p-1 ${portalTheme.className}`}
         onPointerDown={(event) => event.preventDefault()}
@@ -69,7 +72,7 @@ export function SelectionActionsPopover({
             className="h-8 rounded-md px-2.5 text-xs text-text-secondary hover:bg-muted hover:text-text-primary"
             onClick={onAddToConversation}
           >
-            {t("workbench.add_selection_to_conversation")}
+            {addLabel}
           </ControlButton>
         )}
         {onShareAsIssue && (

@@ -74,6 +74,9 @@ fn normalize_status(payload: &mut Map<String, Value>) {
 /// Normalize `spec` into the `InstalledPluginSpec` model shape.
 fn normalize_spec(spec: &mut Value) -> Option<()> {
     let spec_map = spec.as_object_mut()?;
+    // InstalledPluginSpec omits the internal sync and write coordination counters.
+    spec_map.shift_remove("revision");
+    spec_map.shift_remove("writeRevision");
     // Defaulted scalars, maps, and null-optional fields pydantic emits.
     spec_map.entry("author".to_string()).or_insert(Value::Null);
     spec_map.entry("version".to_string()).or_insert(Value::Null);
@@ -295,6 +298,29 @@ mod tests {
                 "status": status,
             }),
         }
+    }
+
+    #[test]
+    fn marketplace_retry_keeps_revision_counters_out_of_the_response() {
+        let row = kind_row(
+            7,
+            serde_json::json!({
+                "source": {"type": "marketplace"},
+                "displayName": "Editor",
+                "revision": 3,
+                "writeRevision": 9,
+                "manifest": {"revision": "package-version"}
+            }),
+            serde_json::json!({"state": "Available"}),
+        );
+
+        let item = kind_to_item(&row).unwrap();
+
+        assert!(item["spec"].get("revision").is_none());
+        assert!(item["spec"].get("writeRevision").is_none());
+        assert_eq!(item["spec"]["manifest"]["revision"], "package-version");
+        assert_eq!(row.json["spec"]["revision"], 3);
+        assert_eq!(row.json["spec"]["writeRevision"], 9);
     }
 
     #[test]

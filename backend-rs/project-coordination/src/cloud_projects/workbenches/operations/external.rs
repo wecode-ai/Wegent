@@ -4,7 +4,7 @@
 
 //! Only the trusted host sees the approval challenge. Claim a write once before
 //! dispatch; a lost response must never result in another external side effect.
-use super::super::{Member, conflict, db, denied, sessions::LIVE};
+use super::super::{Member, conflict, db, denied, storage::LIVE};
 use super::{
     FastApiError, Gateway, Method, ProjectState, ResultValue, Value, field, invalid, json,
     unavailable,
@@ -67,8 +67,9 @@ impl<'a> Request<'a> {
 
     async fn lookup(&self, state: &ProjectState, key: &str) -> Api<Option<Value>> {
         let row: Option<Record> = state.mysql.fetch_optional(
-            "SELECT digest COLLATE utf8mb4_unicode_ci AS digest, status COLLATE utf8mb4_unicode_ci AS status, updated_at
-             FROM project_workbench_operations WHERE installation_id=? AND user_id=? AND operation_key=?",
+            "SELECT sha256 COLLATE utf8mb4_unicode_ci AS digest,status COLLATE utf8mb4_unicode_ci AS status,
+             CAST(UNIX_TIMESTAMP(updated_at) AS SIGNED) AS updated_at FROM loop_items
+             WHERE resource_type='wb_operation' AND storage_prefix=CONCAT('wb:o:',?,':',?,':',SHA2(?,256))",
             (self.installation,self.user,key),
         ).await.map_err(db)?;
         row.map(|row| row.outcome(&self.digest, Utc::now().timestamp()))
@@ -105,10 +106,9 @@ impl<'a> Request<'a> {
         // Discovery can take time. Claim only while this session, release,
         // installation revision and distribution grant are all still live.
         let sql = format!(
-            "INSERT IGNORE INTO project_workbench_operations
-             (installation_id,user_id,operation_key,digest,status,updated_at)
-             SELECT i.id,s.user_id,?,?,?,UNIX_TIMESTAMP() {LIVE}
-             WHERE s.id=? AND s.user_id=? AND i.id=? AND s.expires_at>UNIX_TIMESTAMP()"
+            "INSERT IGNORE INTO loop_items(id,resource_type,description,created_at,updated_at,parent_id,user_id,storage_prefix,sha256,status)
+             SELECT UUID(),'wb_operation','',NOW(),NOW(),i.id,s.user_id,CONCAT('wb:o:',i.id,':',s.user_id,':',SHA2(?,256)),?,? {LIVE}
+             WHERE s.id=? AND s.user_id=? AND i.id=?"
         );
         let inserted = state
             .mysql
@@ -138,8 +138,9 @@ impl<'a> Request<'a> {
             "uncertain"
         };
         let saved = state.mysql.execute(
-            "UPDATE project_workbench_operations SET status=?,updated_at=UNIX_TIMESTAMP()
-             WHERE installation_id=? AND user_id=? AND operation_key=? AND digest=? AND status='pending'",
+            "UPDATE loop_items SET status=?,updated_at=NOW()
+             WHERE resource_type='wb_operation' AND storage_prefix=CONCAT('wb:o:',?,':',?,':',SHA2(?,256))
+             AND sha256=? AND status='pending'",
             (outcome,self.installation,self.user,key,self.digest.as_str()),
         ).await.map_err(db)?;
         if saved.rows_affected != 1 {

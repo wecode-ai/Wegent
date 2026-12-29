@@ -222,29 +222,6 @@ export const CONFIG_FILE_EXTENSIONS = [
 ]
 
 /**
- * Supported MIME types
- */
-export const SUPPORTED_MIME_TYPES = [
-  'application/pdf',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/vnd.ms-powerpoint',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  'application/vnd.ms-excel',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'text/csv',
-  'application/vnd.xmind.workbook',
-  'text/plain',
-  'text/markdown',
-  'text/html',
-  'image/jpeg',
-  'image/png',
-  'image/gif',
-  'image/bmp',
-  'image/webp',
-]
-
-/**
  * Maximum file size (100 MB).
  *
  * KB video uploads do NOT use this generic path — they go through the
@@ -770,37 +747,6 @@ export async function deleteAttachment(attachmentId: number): Promise<void> {
 }
 
 /**
- * Get attachment by subtask ID
- *
- * @param subtaskId - Subtask ID
- * @returns Attachment details or null
- */
-export async function getAttachmentBySubtask(
-  subtaskId: number
-): Promise<AttachmentDetailResponse | null> {
-  const token = getToken()
-
-  const response = await fetch(`${API_BASE_URL}/api/attachments/subtask/${subtaskId}`, {
-    method: 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token && { Authorization: `Bearer ${token}` }),
-    },
-  })
-
-  if (!response.ok) {
-    if (response.status === 404) {
-      return null
-    }
-    const error = await response.json().catch(() => ({}))
-    throw new Error(error.detail || 'Failed to get attachment')
-  }
-
-  const data = await response.json()
-  return data || null
-}
-
-/**
  * Create public share link for attachment
  *
  * @param attachmentId - Attachment ID
@@ -830,20 +776,4 @@ export async function createAttachmentShareLink(
   }
 
   return response.json()
-}
-
-/**
- * Attachment API exports
- */
-export const attachmentApis = {
-  uploadAttachment,
-  getAttachment,
-  getAttachmentPreview,
-  getAttachmentDownloadUrl,
-  createAttachmentDownloadUrl,
-  getAttachmentPlayback,
-  downloadAttachment,
-  deleteAttachment,
-  getAttachmentBySubtask,
-  createAttachmentShareLink,
 }

@@ -30,6 +30,7 @@ from urllib.parse import urlparse, urlunparse
 
 from sqlalchemy.orm import Session
 
+from app.ipc.mcp import configured_services
 from app.models.dingtalk_doc import DingTalkNodeSource, DingtalkSyncedNode
 from app.models.user import User
 from app.services.dingtalk_doc_service import (
@@ -113,17 +114,11 @@ class DingTalkWikiSpaceService:
 
     @staticmethod
     @trace_sync()
-    def is_configured(user: User) -> bool:
-        """Check if wikispace sync is fully configured for the user.
-
-        Both MCP services are required: WikiSpace MCP discovers knowledge
-        bases, Docs MCP enumerates their documents. Reporting readiness with
-        only one of them would offer a sync that is guaranteed to fail.
-        """
-        return (
-            DingTalkWikiSpaceService.get_user_wikispace_mcp_url(user) is not None
-            and DingTalkDocService.get_user_dingtalk_mcp_url(user) is not None
+    def is_configured(user: User, db: Session) -> bool:
+        flags = configured_services(
+            db, user.id, DINGTALK_PROVIDER_ID, [WIKISPACE_SERVICE_ID, DOCS_SERVICE_ID]
         )
+        return flags[WIKISPACE_SERVICE_ID] and flags[DOCS_SERVICE_ID]
 
     @staticmethod
     @trace_async()
@@ -537,7 +532,7 @@ class DingTalkWikiSpaceService:
     @trace_sync()
     def get_sync_status(user: User, db: Session) -> dict[str, Any]:
         """Get sync status for a user's DingTalk wikispace nodes."""
-        is_configured = DingTalkWikiSpaceService.is_configured(user)
+        is_configured = DingTalkWikiSpaceService.is_configured(user, db)
 
         last_synced = (
             db.query(DingtalkSyncedNode.last_synced_at)
@@ -564,10 +559,5 @@ class DingTalkWikiSpaceService:
             "last_synced_at": last_synced[0] if last_synced else None,
             "total_nodes": total,
             "is_configured": is_configured,
-            "ai_table_configured": bool(
-                DingTalkDocService.get_user_dingtalk_mcp_url(user, "ai_table")
-            ),
-            "table_configured": bool(
-                DingTalkDocService.get_user_dingtalk_mcp_url(user, "table")
-            ),
+            **DingTalkDocService.get_spreadsheet_sync_status(user, db),
         }

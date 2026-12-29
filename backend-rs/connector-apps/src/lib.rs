@@ -8,7 +8,7 @@
 
 use std::{future::Future, sync::Arc};
 use wegent_backend_config as config;
-use wegent_http_compat::{self as http_compat, log_safe_request_id};
+use wegent_http_compat::{self as http_compat, LogRequestId, log_safe_request_id};
 use wegent_identity::{auth, jwt_compat, sensitive_data, task_token};
 use wegent_python_compat::json_compat;
 
@@ -19,26 +19,17 @@ mod admin_connector_apps;
 mod apps_catalog;
 mod apps_installed;
 mod connector_runtime;
+mod connector_status;
+pub use connector_status::{ConnectorStatus, connector_status};
 mod execution_apps;
 pub mod external_authorization;
 mod mcp_server;
 mod oauth;
+mod personal_credentials;
+mod profiles;
 
 tokio::task_local! {
     static REQUEST_ID: Option<String>;
-}
-
-struct LogRequestId<'a>(Option<&'a str>);
-
-impl<'a> brz_http_server::FromHeader<'a> for LogRequestId<'a> {
-    fn from_header(value: &'a [u8]) -> Result<Self, brz_http_server::ExtractError> {
-        // Correlation metadata must never reject an otherwise valid request.
-        Ok(Self(
-            std::str::from_utf8(value)
-                .ok()
-                .and_then(log_safe_request_id),
-        ))
-    }
 }
 
 async fn with_request_id<T>(
@@ -64,7 +55,7 @@ mod request_id_tests {
         use super::{LogRequestId, request_id, with_request_id};
         use brz_http_server::__private::header_optional;
 
-        for bytes in [b"\xff".as_slice(), b"bad request id"] {
+        for bytes in [b"\xff".as_slice(), b"bad request id", &[b'a'; 129]] {
             let header = header_optional::<LogRequestId<'_>>(Some(bytes)).unwrap();
             assert_eq!(with_request_id(header, async { request_id() }).await, None);
         }
@@ -80,11 +71,14 @@ mod request_id_tests {
 }
 
 pub use apps_installed::connection::{ConnectorCredentialError, connected_access_token};
+pub use apps_installed::db::has_connector_history;
+pub use apps_installed::mcp::list_tools_for_transport;
 pub use apps_installed::service::ConnectorApp;
 pub use execution_apps::{
     ConnectorAppAvailability, ExecutionApp, ExecutionApps, connector_app_availability,
-    execution_apps, mcp_endpoint_key,
+    execution_apps, mcp_endpoint_key, subscription_apps,
 };
+pub use profiles::assistant_store::retire_assistant_connectors;
 
 #[cfg(feature = "test-support")]
 pub mod test_support {

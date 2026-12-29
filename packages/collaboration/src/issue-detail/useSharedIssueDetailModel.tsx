@@ -1,3 +1,4 @@
+import { useIssueHierarchy } from './useIssueHierarchy'
 import { inactiveRecipientError, useIssueAssigneeController } from './useIssueAssigneeController'
 import { useIssueDetailAttachmentActions } from './useIssueDetailAttachmentActions'
 import { useIssueDescriptionOverflow } from './useIssueDescriptionOverflow'
@@ -27,7 +28,7 @@ import {
   issueExecutionElapsedMinutes,
   isScheduleRangeInvalid,
   issueAssigneeTarget,
-  parseIssueAssigneeTarget,
+  issueCreationAssignment,
   useIssueDetailDraft,
   type DueDateSourceContext,
   type IssueDetailDraftValue,
@@ -43,7 +44,6 @@ import {
   memberNameById,
   todoDraftKey,
   readTodoDraft,
-  descendantIds,
   todoDueDateFromSource,
   type CloudLoopItem,
   type CloudLoopItemCollaborator,
@@ -107,6 +107,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   )
   const {
     draft: issueDraft,
+    getDescriptionBase,
     getDraft,
     setField: setIssueDraftField,
     dirty: issueDirty,
@@ -114,7 +115,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   } = useIssueDetailDraft({
     source: item,
     storage: draftKey ? { key: draftKey, milestoneId: createMilestoneId } : undefined,
-    allowedParentIds: allItems.map(candidate => candidate.id),
     pendingFields: pendingDraftFields,
     initial: draftForm?.initial ?? {
       title: createProps?.initialTitle ?? draft?.title ?? '',
@@ -298,7 +298,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     projectMembers,
     projectAgents,
     projectGroups,
-    wegentTeams,
     refreshExecutionArtifacts,
     openDelivery,
   } = collections
@@ -332,7 +331,8 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       (extensions?.normalizeDescription ?? ((value: string) => value))(item.description ?? '')
   )
   const descriptionLoad = useContext(IssueDescriptionLoadContext)
-  const descriptionBodyMissing = descriptionLoad?.issueId === item?.id && descriptionLoad?.bodyMissing
+  const descriptionBodyMissing =
+    descriptionLoad?.issueId === item?.id && descriptionLoad?.bodyMissing
   const savingDescription = fieldSaves.pendingFields.has('description')
   const titleScope = `${isCreate ? 'create' : 'edit'}:${project?.id ?? ''}:${item?.id ?? ''}`
   const [invalidTitleScope, setInvalidTitleScope] = useState<string | null>(null)
@@ -469,35 +469,17 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     ]
   }, [props.initialTaskBindings, tasks])
 
-  const excludedParentIds = item ? descendantIds(allItems, item.id) : new Set<string>()
-  if (item) excludedParentIds.add(item.id)
-  const parentOptions = allItems.filter(candidate => !excludedParentIds.has(candidate.id))
-  const childIssueId = item?.id
-  const childIssueProjectId = item?.cloud_project_id
-  const { childItems, childProgress } = useMemo(() => {
-    const childItems: CloudLoopItem[] = []
-    const childProgress = { approval: 0, active: 0, idle: 0, done: 0 }
-    if (!childIssueId) return { childItems, childProgress }
-
-    const byId = new Map<string, CloudLoopItem>()
-    for (const child of commentChildren) byId.set(child.id, child)
-    for (const child of allItems) byId.set(child.id, child)
-    for (const child of byId.values()) {
-      if (
-        child.parent_id !== childIssueId ||
-        child.cloud_project_id !== childIssueProjectId ||
-        (workspacePanel && child.can_view_detail === false)
-      ) {
-        continue
-      }
-      childItems.push(child)
-      if (child.status === 'completed') childProgress.done++
-      else if (child.status === 'in_progress' || child.status === 'in_review')
-        childProgress.active++
-      else childProgress.idle++
-    }
-    return { childItems, childProgress }
-  }, [allItems, commentChildren, childIssueId, childIssueProjectId, workspacePanel])
+  const hierarchy = useIssueHierarchy(
+    props,
+    item,
+    project,
+    parentId,
+    value => changeProperty('parentId', value),
+    commentChildren,
+    fieldSaves,
+    t
+  )
+  const { childItems, childProgress } = hierarchy
   const itemHasActiveTask = item ? (extensions?.isExecutionActive?.(item) ?? false) : false
   const displayedTasks = props.showCurrentTaskOnly
     ? itemHasActiveTask
@@ -562,7 +544,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   }
   const statusLabel =
     statusOptions.find(option => option.id === status)?.name ?? t('todo.not_set', '未设置')
-  const parentItem = allItems.find(candidate => candidate.id === parentId)
   const { canAssign } = assigneeController
   const boardCommentActions =
     item && editProps && (editable || canAssign)
@@ -647,20 +628,12 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     const creatorName =
       props.project.current_user_name ||
       memberNameById(projectMembers, props.project.current_user_id ?? null)
-    const createAssignee = parseIssueAssigneeTarget(assigneeTarget)
-    const hasHumanAssignee = assigneeTarget.startsWith('user:')
     Object.assign(createInput, {
       ...(createMilestoneId ? { milestone_id: createMilestoneId } : {}),
       ...(parentId ? { parent_id: parentId } : {}),
       ...(startAt ? { start_at: startAt } : {}),
       ...(dueAt ? { due_at: dueAt } : {}),
       ...(creatorName ? { creator_name: creatorName } : {}),
-      ...(hasHumanAssignee
-        ? {
-            assignee_user_id: createAssignee.assigneeUserId,
-            notify_assignee: notifyAssignee,
-          }
-        : {}),
     })
     const create = async (
       overrides: Partial<SharedIssueDetailCreateInput> = {}
@@ -669,13 +642,15 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       if (!collections.isActive()) throw new Error('Issue editor scope changed')
       const progress = await creation.create(
         props.project.id,
-        { ...createInput, ...overrides },
+        {
+          ...createInput,
+          ...issueCreationAssignment(target, props.project.id, notifyAssignee),
+          ...overrides,
+        },
         Boolean(target)
       )
       let created = progress.issue
       if (!collections.isActive()) return created
-      // Human ownership must be part of creation so task.created automation
-      // cannot start AI work before a follow-up assignment reaches the server.
       if (progress.syncAssignee && target !== issueAssigneeTarget(created)) {
         try {
           created = await assigneeController.persistAssignee(created, target, notifyAssignee)
@@ -726,10 +701,14 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   }
 
   async function saveDetails() {
-    if (!item || !editable || descriptionBodyMissing || !descriptionDirty || savingDescription) return
-    const updated = await fieldSaves.save('description', source =>
-      persistIssueDetailFields(source, { description }, editorPort.issues)
-    )
+    if (!item || !editable || descriptionBodyMissing || !descriptionDirty || savingDescription)
+      return
+    const base = getDescriptionBase()
+    const updated = await fieldSaves.save('description', source => {
+      const original =
+        base && source.description !== base.description ? { ...source, ...base } : source
+      return persistIssueDetailFields(original, { description }, editorPort.issues)
+    })
     if (updated && readFirst && getDraft().description === description) {
       setEditingContent(false)
       setDescriptionExpanded(false)
@@ -904,7 +883,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     projectMembers,
     projectAgents,
     projectGroups,
-    wegentTeams,
     refreshExecutionArtifacts,
     openDelivery,
     editingDelivery,
@@ -955,9 +933,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     allAttachments,
     visibleAttachments,
     effectiveTasks,
-    parentOptions,
-    childItems,
-    childProgress,
+    ...hierarchy,
     completedChildCount: childProgress.done,
     displayedTasks,
     executionChildItems,
@@ -976,7 +952,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     visibleRailDeliveries,
     toggleRailSection,
     statusLabel,
-    parentItem,
     commentActions,
     canManageIssueSecurity,
     creator,

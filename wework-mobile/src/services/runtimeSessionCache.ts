@@ -1,6 +1,7 @@
-import { mobileOperableDevices } from '@/domain/deviceOrdering'
-import { isPhoneLocalDeviceId } from './localRuntime'
-import { MobileRuntimeCache, type RuntimeCacheSnapshot } from './runtimeCache'
+import { mobileOperableDevices } from '../domain/deviceOrdering'
+import { isPhoneLocalDeviceId } from '../domain/phoneDeviceId'
+import type { RuntimeTaskAddress } from '@/types/runtime'
+import type { MobileRuntimeCache, RuntimeCacheSnapshot } from './runtimeCache'
 
 const empty = (): RuntimeCacheSnapshot => ({
   allDevicesSelected: false,
@@ -13,13 +14,41 @@ const empty = (): RuntimeCacheSnapshot => ({
 /** Device-owned local history is independent of the currently authorized Backend. */
 export class RuntimeSessionCache {
   constructor(
-    private readonly local: MobileRuntimeCache | null,
-    private readonly cloud: MobileRuntimeCache | null,
+    private readonly local: Pick<
+      MobileRuntimeCache,
+      'read' | 'write' | 'preview' | 'revokeDevice'
+    > | null,
+    private readonly cloud: Pick<
+      MobileRuntimeCache,
+      'read' | 'write' | 'preview' | 'revokeDevice'
+    > | null,
     private readonly scope?: string
   ) {}
 
   private owns(id: string): boolean {
     return isPhoneLocalDeviceId(id) && Boolean(this.scope && id.endsWith(`:${this.scope}`))
+  }
+
+  private forDevice(id: string) {
+    return isPhoneLocalDeviceId(id) ? (this.owns(id) ? this.local : null) : this.cloud
+  }
+
+  preview(address: RuntimeTaskAddress) {
+    return this.forDevice(address.deviceId)?.preview(address)
+  }
+
+  private readonly listeners = new Set<(ids: ReadonlySet<string>) => void>()
+
+  subscribeRevocations = (listener: (ids: ReadonlySet<string>) => void) => {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  revokeDevices(ids: ReadonlySet<string>) {
+    for (const id of ids) this.forDevice(id)?.revokeDevice(id)
+    for (const listener of this.listeners) listener(ids)
   }
 
   async read(): Promise<RuntimeCacheSnapshot> {
@@ -37,9 +66,11 @@ export class RuntimeSessionCache {
       models: cloud.models,
       allDevicesSelected: this.cloud ? cloud.allDevicesSelected : false,
       selectedDeviceId:
-        local.selectedDeviceId && ids.has(local.selectedDeviceId)
-          ? local.selectedDeviceId
-          : cloud.selectedDeviceId,
+        cloud.selectedDeviceId && !isPhoneLocalDeviceId(cloud.selectedDeviceId)
+          ? cloud.selectedDeviceId
+          : local.selectedDeviceId && this.owns(local.selectedDeviceId)
+            ? local.selectedDeviceId
+            : null,
       workByDevice: Object.fromEntries(
         [
           ...Object.entries(local.workByDevice).filter(([id]) => this.owns(id)),

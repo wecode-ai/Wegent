@@ -36,6 +36,7 @@
 }
 
 .collaboration-platform-sidebar {
+  --sidebar-action-size: 28px;
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -105,6 +106,12 @@
   padding: 4px 10px 12px;
   font-size: 16px;
   font-weight: 600;
+}
+
+.collaboration-platform-brand-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .collaboration-domain-switch {
@@ -196,17 +203,11 @@
   stroke-width: 1.75;
 }
 
-:where(html:not([data-input-modality='pointer']))
-  .collaboration-workspace-section-actions
-  > button:focus-visible,
+:where(html:not([data-input-modality='pointer'])) .collaboration-sidebar-action:focus-visible,
 :where(html:not([data-input-modality='pointer']))
   .collaboration-workspace-section-toggle:focus-visible,
 :where(html:not([data-input-modality='pointer'])) .collaboration-workspace-identity:focus-visible,
-:where(html:not([data-input-modality='pointer'])) .collaboration-workspace-toggle:focus-visible,
-:where(html:not([data-input-modality='pointer'])) .collaboration-workspace-project:focus-visible,
-:where(html:not([data-input-modality='pointer']))
-  .collaboration-workspace-actions
-  > button:focus-visible {
+:where(html:not([data-input-modality='pointer'])) .collaboration-workspace-project:focus-visible {
   outline: 2px solid rgb(var(--color-primary));
   outline-offset: 2px;
 }
@@ -287,42 +288,50 @@
   opacity: 1;
 }
 
-.collaboration-workspace-section-actions {
+.collaboration-workspace-section-actions,
+.collaboration-workspace-toggle,
+.collaboration-workspace-actions,
+.collaboration-project-row-actions,
+.collaboration-project-offline {
   position: absolute;
-  z-index: 20;
   top: 50%;
   right: 4px;
   display: flex;
   transform: translateY(-50%);
   align-items: center;
+}
+
+.collaboration-workspace-section-actions {
+  z-index: 20;
   pointer-events: auto;
 }
 
-.collaboration-workspace-section-actions > button,
-.collaboration-workspace-action-trigger {
+.collaboration-sidebar-action {
   display: inline-flex;
-  width: 28px;
-  height: 28px;
+  width: var(--sidebar-action-size, 28px);
+  height: var(--sidebar-action-size, 28px);
   align-items: center;
   justify-content: center;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   color: rgb(var(--color-text-secondary));
   background: transparent;
+}
+
+button.collaboration-sidebar-action {
   cursor: pointer;
 }
 
-.collaboration-workspace-section-actions > button:hover,
-.collaboration-workspace-section-actions > button[aria-expanded='true'],
-.collaboration-workspace-action-trigger:hover,
-.collaboration-workspace-action-trigger[aria-expanded='true'] {
+button.collaboration-sidebar-action:hover,
+.collaboration-sidebar-action[aria-haspopup][aria-expanded='true'] {
   color: rgb(var(--color-text-primary));
   background: rgb(var(--color-bg-hover));
 }
 
-.collaboration-workspace-section-actions > button svg,
-.collaboration-workspace-action-trigger svg {
+.collaboration-sidebar-action svg,
+.collaboration-workspace-folder > svg,
+.collaboration-my-work-row > svg {
   width: 16px;
   height: 16px;
   stroke-width: 1.75;
@@ -405,10 +414,6 @@
   cursor: pointer;
 }
 
-.collaboration-platform-sidebar .collaboration-ungrouped-projects .collaboration-workspace-project {
-  padding-left: 10px;
-}
-
 .collaboration-workspace-folder {
   display: inline-flex;
   width: 16px;
@@ -417,12 +422,6 @@
   align-items: center;
   justify-content: center;
   color: rgb(var(--color-text-secondary));
-}
-
-.collaboration-workspace-folder > svg {
-  width: 14px;
-  height: 14px;
-  stroke-width: 1.75;
 }
 
 .collaboration-workspace-title {
@@ -459,38 +458,11 @@
   height: 42px;
 }
 
-.collaboration-platform-sidebar-full .collaboration-workspace-toggle,
-.collaboration-platform-sidebar-resizable .collaboration-workspace-toggle {
-  top: 7px;
-}
-
 .collaboration-workspace-toggle {
-  position: absolute;
   z-index: 1;
-  top: 1px;
-  right: 4px;
-  display: inline-flex;
-  width: 28px;
-  height: 28px;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  color: rgb(var(--color-text-secondary));
-  background: transparent;
-  cursor: pointer;
-}
-
-.collaboration-workspace-toggle:hover {
-  color: rgb(var(--color-text-primary));
-  background: rgb(var(--color-bg-hover));
 }
 
 .collaboration-workspace-toggle > svg {
-  width: 14px;
-  height: 14px;
-  stroke-width: 1.75;
   transition: transform 120ms ease-out;
 }
 
@@ -498,15 +470,13 @@
   transform: rotate(90deg);
 }
 
+.collaboration-workspace-actions,
+.has-offline-project .collaboration-project-row-actions {
+  right: calc(var(--sidebar-action-size) + 8px);
+}
+
 .collaboration-workspace-actions {
-  position: absolute;
   z-index: 2;
-  top: 50%;
-  transform: translateY(-50%);
-  right: 32px;
-  width: 28px;
-  height: 28px;
-  flex: 0 0 28px;
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms ease-out;
@@ -582,6 +552,7 @@
   white-space: nowrap;
 }
 
+.collaboration-workspace-project > svg,
 .collaboration-workspace-project > .collaboration-project-sidebar-badge {
   position: absolute;
   left: 10px;
@@ -598,12 +569,6 @@
   height: 16px;
 }
 
-.collaboration-platform-sidebar
-  .collaboration-ungrouped-projects
-  .collaboration-workspace-project:has(> .collaboration-project-sidebar-badge) {
-  padding-left: 36px;
-}
-
 .collaboration-workspace-project-row {
   position: relative;
   width: 100%;
@@ -612,42 +577,8 @@
 }
 
 .collaboration-project-row-actions {
-  position: absolute;
-  top: 1px;
-  right: 4px;
-  display: flex;
-  gap: 4px;
   opacity: 0;
   pointer-events: none;
-}
-
-.collaboration-project-offline {
-  position: absolute;
-  top: 1px;
-  right: 4px;
-  display: flex;
-  width: 28px;
-  height: 28px;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 6px;
-  color: rgb(var(--color-text-secondary));
-  background: transparent;
-}
-
-button.collaboration-project-offline:hover {
-  color: rgb(var(--color-text-primary));
-  background: rgb(var(--color-bg-hover));
-}
-
-.collaboration-project-offline svg {
-  width: 16px;
-  height: 16px;
-}
-
-.has-offline-project .collaboration-project-row-actions {
-  right: 36px;
 }
 
 .collaboration-workspace-project-row:hover .collaboration-project-row-actions,
@@ -655,52 +586,6 @@ button.collaboration-project-offline:hover {
 .collaboration-project-row-actions:has([aria-expanded='true']) {
   opacity: 1;
   pointer-events: auto;
-}
-
-.collaboration-project-new-conversation {
-  display: flex;
-  width: 28px;
-  height: 28px;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 6px;
-  color: rgb(var(--color-text-secondary));
-  background: transparent;
-}
-
-.collaboration-project-new-conversation:hover,
-.collaboration-project-new-conversation[aria-expanded='true'] {
-  color: rgb(var(--color-text-primary));
-  background: rgb(var(--color-bg-hover));
-}
-
-:where(html:not([data-input-modality='pointer']))
-  .collaboration-project-new-conversation:focus-visible {
-  outline: 2px solid rgb(var(--color-primary));
-  outline-offset: 2px;
-}
-
-.collaboration-project-new-conversation > svg {
-  width: 16px;
-  height: 16px;
-}
-
-@media (max-width: 767px), (hover: none) {
-  .collaboration-project-row-actions {
-    opacity: 1;
-    pointer-events: auto;
-  }
-  .collaboration-platform-sidebar
-    .collaboration-workspace-project-list
-    .collaboration-workspace-project {
-    height: 44px;
-    padding-right: 100px;
-  }
-  .collaboration-project-new-conversation {
-    width: 44px;
-    height: 44px;
-  }
 }
 
 .collaboration-platform-main {
@@ -5312,7 +5197,10 @@ button.collaboration-project-offline:hover {
 .collaboration-project-settings .collaboration-alert {
   color: rgb(var(--color-text-primary));
 }
-@media (max-width: 767px) {
+@media (max-width: 767px), (hover: none) {
+  .collaboration-platform-sidebar {
+    --sidebar-action-size: 44px;
+  }
   .collaboration-platform-sidebar button {
     min-width: 44px;
     min-height: 44px;
@@ -5340,20 +5228,8 @@ button.collaboration-project-offline:hover {
     .collaboration-workspace-project {
     padding-right: 100px;
   }
-  .collaboration-workspace-section-actions > button,
-  .collaboration-workspace-action-trigger,
-  .collaboration-platform-sidebar .collaboration-workspace-toggle {
-    width: 44px;
-    height: 44px;
-  }
-  .collaboration-platform-sidebar .collaboration-workspace-toggle {
-    top: 0;
-  }
+  .collaboration-project-row-actions,
   .collaboration-workspace-actions {
-    right: 48px;
-    width: 44px;
-    height: 44px;
-    flex-basis: 44px;
     opacity: 1;
     pointer-events: auto;
   }

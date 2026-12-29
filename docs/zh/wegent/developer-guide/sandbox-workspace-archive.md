@@ -16,6 +16,14 @@ sidebar_position: 19
 
 普通 executor Pod 仍使用 code task 恢复链路。调用不传 `runtime_type` 时默认按 executor 行为处理。
 
+## 内部服务鉴权
+
+手动归档、沙箱归档和恢复请求都需要携带 `Authorization: Bearer <INTERNAL_SERVICE_TOKEN>`。Backend 和 Executor Manager 必须使用相同的 `INTERNAL_SERVICE_TOKEN`。Docker Compose 从根目录的 `.env` 读取该配置。
+
+升级前，请检查 Executor Manager 的 `TASK_API_DOMAIN`。归档和恢复回调会向这个地址发送共享令牌。Docker Compose 默认使用 `http://backend:8000`，此地址通过与执行器容器共享的 `wegent-network` 明文传输令牌。除本机回环连接外，所有回调（包括通过该共享网络的回调）都必须使用 HTTPS 或经过身份验证的加密隧道。请将 `TASK_API_DOMAIN` 设为受保护的地址，并确保执行器容器也能访问该地址。
+
+滚动升级时，先配置并升级所有 Executor Manager 实例，再升级 Backend。旧版 Manager 不发送凭证，升级后的 Backend 会拒绝这些回调并返回 401。
+
 ## 架构
 
 归档路径：
@@ -75,7 +83,9 @@ executor 的 home 恢复同样使用 allowlist。旧归档中如果包含 `.ssh/
 
 Sandbox 清理和恢复采用 best-effort 策略：
 
-- 删除前归档失败：记录 warning，继续删除 Sandbox，避免空闲资源堆积。
+- Docker Sandbox 归档失败时，若容器仍存在或无法确认已删除，空闲 GC 会保留工作区。绑定缺失时会查询该任务的受管容器，包括已停止或缺少类型标签的容器。显式设置 `WORKSPACE_ARCHIVE_ENABLED=false` 时，空闲 GC 可在宽限期后清理仍有会话的容器。
+- 停止的 Docker 容器无法通过 envd 上传。运维人员可在对应 Docker 主机上从任务绑定取得完整容器 ID，核对容器名称、任务归属和 Sandbox 类型，再用 `docker start <container-id>` 启动同一个容器。待容器健康后重新发起归档，确认归档回执后再清理。若容器无法启动，保留该容器及其挂载，以便提取工作区。
+- 每次 Sandbox 归档写入独立对象键。对象存储应配置覆盖 `workspace-archives/` 的生命周期规则，保留期至少与 `WORKSPACE_ARCHIVE_RETENTION_DAYS` 一致，以回收较旧或未提交的上传对象。
 - 首次激活且没有待恢复标记时，如果仅归档恢复失败，服务会记录 warning，Sandbox 仍可用于后续对话。
 - Skill 同步和归档恢复同时失败时，创建结果为 `failed`，并留下待恢复标记。只要恢复仍失败，后续创建就会继续返回失败，即使 Skill 同步已成功。清理会保留原归档。
 - 清理会删除运行时和执行记录。保存待恢复标记时，TTL 至少为 Sandbox 常规会话有效期和 `WORKSPACE_ARCHIVE_RETENTION_DAYS`（默认 30 天）中的较大值。再次保存待恢复状态会重新计算 TTL。若修改归档保留期，请在 Backend 和 Executor Manager 配置相同值。

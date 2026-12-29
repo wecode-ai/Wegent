@@ -9,7 +9,7 @@
 //! prepend a `COM_STMT_PREPARE` that the recorded session does not contain, so
 //! these renderers inline the literals the way the Python driver does and leave
 //! no placeholders behind. Generated timestamps keep their recorded
-//! `%Y-%m-%d %H:%M:%S.%f` form; the engine infers the clock.
+//! `%Y-%m-%d %H:%M:%S.%f` form after sampling the UTC clock at the business call site.
 
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 
@@ -60,13 +60,16 @@ pub(super) fn transcript_refresh_text_statement(row_id: i64) -> String {
     REFRESH_TRANSCRIPT_QUERY.replacen('?', &row_id.to_string(), 1)
 }
 
-/// `release_lease`'s `writer_lease_expires_at = EPOCH_TIME; updated_at = now`
-/// flush with both values and the row id inlined.
-pub(super) fn lease_released_text_statement(epoch: &str, updated_at: &str, row_id: i64) -> String {
+/// A renewal writes the new expiry and a release writes the epoch sentinel.
+pub(super) fn lease_expiry_text_statement(
+    expires_at: &str,
+    updated_at: &str,
+    row_id: i64,
+) -> String {
     format!(
         "UPDATE wework_transcripts SET writer_lease_expires_at={}, updated_at={} \
          WHERE wework_transcripts.id = {row_id}",
-        quote_sql_literal(epoch),
+        quote_sql_literal(expires_at),
         quote_sql_literal(updated_at),
     )
 }
@@ -88,8 +91,7 @@ mod tests {
         let sql = transcript_by_id_for_update_text_statement(7, "runtime-479382081");
         assert!(sql.ends_with(
             "WHERE wework_transcripts.user_id = 7 \
-             AND wework_transcripts.transcript_id = 'runtime-479382081' \
-             LIMIT 1 FOR UPDATE"
+             AND wework_transcripts.transcript_id = 'runtime-479382081' \n LIMIT 1 FOR UPDATE"
         ));
         assert!(!sql.contains('?'), "text protocol statement has no binds");
     }
@@ -118,11 +120,8 @@ mod tests {
     /// the primary key stays bare.
     #[test]
     fn release_statement_matches_the_recorded_shape() {
-        let sql = lease_released_text_statement(
-            "1970-01-01 00:00:00",
-            "2026-11-26 10:55:26.005945",
-            2045,
-        );
+        let sql =
+            lease_expiry_text_statement("1970-01-01 00:00:00", "2026-11-26 10:55:26.005945", 2045);
         assert_eq!(
             sql,
             "UPDATE wework_transcripts SET \

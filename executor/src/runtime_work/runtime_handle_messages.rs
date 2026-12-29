@@ -374,14 +374,18 @@ fn preserve_local_user_message_metadata(target: &mut Value, source: &Value) {
 }
 
 pub(crate) fn user_message_presentations(link: &RuntimeTaskLink) -> Vec<Value> {
+    iter_user_message_presentations(link).cloned().collect()
+}
+
+pub(crate) fn iter_user_message_presentations(
+    link: &RuntimeTaskLink,
+) -> impl Iterator<Item = &Value> {
     link.runtime_handle
         .get("userMessagePresentations")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter(|presentation| presentation.is_object())
-        .cloned()
-        .collect()
 }
 
 pub(crate) fn record_runtime_presentation_at(
@@ -397,26 +401,32 @@ pub(crate) fn record_runtime_presentation_at(
     }
 }
 
-pub(crate) fn append_runtime_handle_user_message_presentation(
+pub(crate) fn upsert_runtime_handle_user_message_presentation(
     runtime_handle: &mut Value,
     presentation: Value,
-) {
-    let Some(client_user_message_id) = presentation
+) -> Option<usize> {
+    let client_user_message_id = presentation
         .get("clientUserMessageId")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-    else {
-        return;
-    };
+        .and_then(Value::as_str)?
+        .to_owned();
     let presentations = runtime_handle_user_message_presentations_mut(runtime_handle);
-    if let Some(existing) = presentations.iter_mut().find(|existing| {
+    if let Some((index, existing)) = presentations.iter_mut().enumerate().find(|(_, existing)| {
         existing.get("clientUserMessageId").and_then(Value::as_str)
             == Some(client_user_message_id.as_str())
     }) {
         *existing = presentation;
+        Some(index)
     } else {
         presentations.push(presentation);
+        Some(presentations.len() - 1)
     }
+}
+
+pub(crate) fn append_runtime_handle_user_message_presentation(
+    runtime_handle: &mut Value,
+    presentation: Value,
+) {
+    let _ = upsert_runtime_handle_user_message_presentation(runtime_handle, presentation);
 }
 
 pub(crate) fn bind_runtime_handle_user_message_presentation_to_turn(

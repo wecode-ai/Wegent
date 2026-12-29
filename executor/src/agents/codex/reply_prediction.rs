@@ -93,13 +93,16 @@ impl CodexAppServerClient {
         source_thread_id: &str,
         expected_turn_id: Option<&str>,
         request: &ExecutionRequest,
+        credentials: Option<local_model_proxy::GatewayCredentials>,
         mut cancellation: oneshot::Receiver<()>,
     ) -> Result<Value, String> {
         let launch_config = tokio::select! {
             biased;
             _ = &mut cancellation => return Ok(json!({"suggestion": null})),
-            launch = prepare_codex_fork_launch_config(self, request, source_thread_id) => launch?,
+            launch = prepare_codex_fork_launch_config(self, request, source_thread_id, credentials) => launch?,
         };
+        // Prediction inherits the parent's instructions and tools. A cold resume
+        // restores only the transport and MCP bindings, never a new turn policy.
         self.ensure_process_for_launch_config(&launch_config)
             .await?;
         self.predict_reply_with_launch_config(
@@ -451,7 +454,6 @@ mod tests {
     #[cfg(unix)]
     impl Fixture {
         fn new(mode: &str) -> Self {
-            use std::os::unix::fs::PermissionsExt;
             let environment = LaunchEnvironment::new();
             let directory = tempfile::tempdir().unwrap();
             let binary = directory.path().join("codex");
@@ -504,18 +506,16 @@ while IFS= read -r line; do
   esac
 done
 "#;
-            fs::write(
+            crate::test_env::write_codex_fixture(
                 &binary,
-                crate::test_env::with_codex_bundled_catalog(script)
+                &script
                     .replace("__LOG__", &log.to_string_lossy())
                     .replace(
                         "__GLOBAL_CAPACITY__",
                         &CODEX_GLOBAL_NOTIFICATION_CAPACITY.to_string(),
                     )
                     .replace("__MODE__", mode),
-            )
-            .unwrap();
-            fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+            );
             let client = CodexAppServerClient {
                 binary: binary.to_string_lossy().to_string(),
                 home: Some(directory.path().join("home")),

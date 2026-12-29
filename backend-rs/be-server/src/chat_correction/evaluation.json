@@ -1,0 +1,114 @@
+{
+  "name": "submit_evaluation_result",
+  "input_schema": {
+    "properties": {
+      "meta": {
+        "description": "Metadata about the evaluation.",
+        "properties": {
+          "detected_language": {
+            "type": "string",
+            "description": "ISO language code detected from User Question (e.g., 'zh-CN', 'en-US')"
+          }
+        },
+        "required": [
+          "detected_language"
+        ],
+        "type": "object"
+      },
+      "scores": {
+        "description": "Evaluation scores for the AI response.",
+        "properties": {
+          "accuracy": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "Factuality score (1-10)"
+          },
+          "completeness": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "Did it answer all parts? (1-10)"
+          },
+          "logic": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "Reasoning and consistency (1-10)"
+          }
+        },
+        "required": [
+          "accuracy",
+          "completeness",
+          "logic"
+        ],
+        "type": "object"
+      },
+      "is_pass": {
+        "type": "boolean",
+        "description": "Set to false if there are critical factual errors, safety issues, or major logic flaws. Set to true if only minor style tweaks are needed."
+      },
+      "issues": {
+        "items": {
+          "description": "A single issue found in the AI response.",
+          "properties": {
+            "severity": {
+              "enum": [
+                "critical",
+                "major",
+                "minor"
+              ],
+              "type": "string",
+              "description": "Critical=Fact error/Safety; Major=Missing key info; Minor=Style/Nitpick"
+            },
+            "category": {
+              "enum": [
+                "fact_error",
+                "logic_error",
+                "omission",
+                "style",
+                "safety"
+              ],
+              "type": "string",
+              "description": "Problem category"
+            },
+            "description": {
+              "type": "string",
+              "description": "Brief description of the issue. MUST be in the SAME language as detected_language"
+            },
+            "suggestion": {
+              "type": "string",
+              "description": "Actionable fix. MUST be in the SAME language as detected_language"
+            }
+          },
+          "required": [
+            "severity",
+            "category",
+            "description",
+            "suggestion"
+          ],
+          "type": "object"
+        },
+        "type": "array",
+        "description": "List of specific problems found. Empty if perfect."
+      },
+      "summary": {
+        "type": "string",
+        "description": "A 2-3 sentence summary of why the user might be dissatisfied. MUST be in the SAME language as 'detected_language'."
+      },
+      "improved_answer": {
+        "type": "string",
+        "description": "The corrected, complete answer. RULES: 1. Must match 'detected_language'. 2. Must fix all identified issues. 3. Must RETAIN all correct details from the original (Superset Rule) - DO NOT summarize."
+      }
+    },
+    "required": [
+      "meta",
+      "scores",
+      "is_pass",
+      "summary",
+      "improved_answer"
+    ],
+    "type": "object"
+  },
+  "description": "Submit the evaluation critique and correction for an AI response. This function MUST be called to return the final analysis."
+}

@@ -8,6 +8,7 @@ fn task() -> ComposerCatalogScope {
         project_plugin_ids: vec!["project-tool@local".to_owned()],
         runtime: Some("codex".to_owned()),
         native_commands: Vec::new(),
+        plugins_only: false,
     }
 }
 
@@ -19,14 +20,9 @@ const TEST_INSTALLED_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[tokio::test]
 async fn composer_catalog_uses_the_bound_runtime_and_native_acp_commands() {
-    let (events, _) = broadcast::channel(1);
-    let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
-        "device",
-        "/bin/false",
-        events,
-        None,
-        None,
-    );
+    let root = tempfile::tempdir().unwrap();
+    let handler =
+        super::super::tests::isolated_runtime_work_handler_for_device(root.path(), "device");
     handler.store.upsert_task(RuntimeTaskLink {
         local_task_id: "acp-catalog".to_owned(),
         runtime: "acp".to_owned(),
@@ -295,14 +291,9 @@ async fn composer_catalog_surfaces_skill_read_errors() {
 
 #[tokio::test]
 async fn composer_catalog_rejects_missing_task_before_starting_the_app_server() {
-    let (events, _) = broadcast::channel(1);
-    let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
-        "device",
-        "/bin/false",
-        events,
-        None,
-        None,
-    );
+    let root = tempfile::tempdir().unwrap();
+    let handler =
+        super::super::tests::isolated_runtime_work_handler_for_device(root.path(), "device");
     let missing_id = handler
         .dispatch(
             "runtime.composer.catalog.read",
@@ -399,4 +390,59 @@ fn workspace_composer_catalog_rejects_mixed_scope_and_unavailable_paths() {
             .unwrap();
         assert_eq!(error.code, "missing_workspace");
     }
+}
+
+#[tokio::test]
+async fn composer_plugin_image_rejects_invalid_and_unregistered_paths() {
+    let (events, _) = broadcast::channel(1);
+    let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+        "device",
+        "/bin/false",
+        events,
+        None,
+        None,
+    );
+    let bad_request = handler
+        .read_composer_plugin_image(json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(bad_request.code, "bad_request");
+
+    let dir = tempfile::tempdir().unwrap();
+    let outside_file = dir.path().join("outside.png");
+    std::fs::write(
+        &outside_file,
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01",
+    )
+    .unwrap();
+    let denied = handler
+        .read_composer_plugin_image(json!({"path": outside_file}))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, "plugin_image_read_failed");
+}
+
+#[tokio::test]
+async fn composer_catalog_plugin_projection_does_not_require_skills() {
+    let scope = workspace_catalog_scope(&json!({
+        "scope":"workspace", "runtime":"codex", "pluginsOnly":true
+    }))
+    .unwrap();
+    let store = json!({"storePath":"/store","plugins":[{"name":"managed"}]});
+    let snapshot = read_catalog_snapshot(
+        &scope,
+        false,
+        |method, _| {
+            assert_eq!(method, "config/read");
+            ready(Ok(json!({"config":{}})))
+        },
+        ready(Ok(store.clone())),
+        Path::new("/unused-composer-test-home"),
+        TEST_INSTALLED_TIMEOUT,
+    )
+    .await
+    .unwrap();
+    assert_eq!(snapshot["store"], store);
+    assert_eq!(snapshot["skills"], json!([]));
+    assert_eq!(snapshot["marketplaces"], json!([]));
 }

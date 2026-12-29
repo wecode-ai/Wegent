@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use wegent_connector_apps::{ConnectorApp, ExecutionApp as App, ExecutionApps, execution_apps};
 
+pub(crate) mod device;
+mod lazy;
+use lazy::lazy_skill;
+
 use super::dispatch::ExecutionRequest;
 use super::ghost::MergedGhostCapabilities;
 use super::skills::BotSkills;
@@ -40,10 +44,16 @@ pub(super) async fn attach(
     if !ambient && selected.is_empty() && !selected_members {
         return Ok(());
     }
-    let apps = match execution_apps(mysql, request.user_id, &request.user_name)
+    let catalog = match wegent_execution_preparation::subscription::connector_apps(request.user_id)
         .await
         .map_err(super::request::dependency)?
     {
+        Some(apps) => apps,
+        None => execution_apps(mysql, request.user_id, &request.user_name)
+            .await
+            .map_err(super::request::dependency)?,
+    };
+    let apps = match catalog {
         ExecutionApps::EmptyCatalog => return Ok(()),
         ExecutionApps::InactiveCaller => return Err(FastApiError::internal()),
         ExecutionApps::Visible(apps) => apps,
@@ -91,12 +101,7 @@ fn attach_explicit_provider_skill(skill: &mut Value, apps: &[App]) {
     if let Some(app) = app.filter(|app| app.available) {
         let slug = &app.config.slug;
         skill["connector_slug"] = json!(slug);
-        set_scoped_skill_mcp(
-            skill,
-            "${{backend_api_url}}/mcp/connectors/sse",
-            "${{task_token}}",
-            slug,
-        );
+        set_scoped_skill_mcp(skill, slug);
     }
 }
 
@@ -126,13 +131,18 @@ fn explicit_provider_skill_indices(
         .collect()
 }
 
-fn allows_ambient_connectors(request: &ExecutionRequest, shell: &str) -> bool {
-    if shell != "Codex" || request.collaboration_model != "coordinate" {
+pub(crate) fn allows_ambient_connectors(request: &ExecutionRequest, shell: &str) -> bool {
+    shared_catalog(
+        shell,
+        &request.collaboration_model,
+        request.bot.as_array().map_or(&[], Vec::as_slice),
+    )
+}
+
+pub(crate) fn shared_catalog(shell: &str, collaboration: &str, bots: &[Value]) -> bool {
+    if shell != "Codex" || collaboration != "coordinate" || bots.len() < 2 {
         return true;
     }
-    let Some(bots) = request.bot.as_array().filter(|bots| bots.len() > 1) else {
-        return true;
-    };
     // Native Codex children inherit this session's MCP connections. Resolved
     // Ghost/Skill MCP grants remain on their Bots and still undergo validation.
     // Ambient connectors can be shared only by Bots that all follow this runner.
@@ -167,7 +177,14 @@ fn assemble(
         .map(str::to_owned)
         .collect();
     let explicit = update_provider_skills(request, apps, &selected, has_local_device);
-    if chat && request.enable_tools && !request.is_group_chat && !request.stateless {
+    // Subscription dispatch has no interactive caller to complete authorization.
+    // Keep its lazy skill catalog without generating a chat preflight action.
+    if chat
+        && request.enable_tools
+        && !request.is_group_chat
+        && !request.stateless
+        && !request.is_subscription
+    {
         let authorizations = requested_authorizations(
             request,
             apps,
@@ -251,8 +268,11 @@ fn assemble(
             }
         }
     }
-    if let Some(block) =
-        connector_guidance(apps, &message, &selected, &request.skill_configs, &excluded)
+    // Scheduled turns have no Web caller to act on per-turn guidance.
+    // Keep authorized tools and lazy skills built above.
+    if !request.is_subscription
+        && let Some(block) =
+            connector_guidance(apps, &message, &selected, &request.skill_configs, &excluded)
     {
         if chat {
             // Chat Shell reads the system instructions for every turn, including continuations.
@@ -276,17 +296,6 @@ fn update_provider_skills(
     local: bool,
 ) -> HashSet<String> {
     let mut explicit = HashSet::new();
-    let coding = request.bot[0]["shell_type"] != "Chat";
-    let token = if coding {
-        "${{task_token}}".into()
-    } else {
-        request.auth_token.clone()
-    };
-    let connector_url = if coding {
-        "${{backend_api_url}}/mcp/connectors/sse".into()
-    } else {
-        connector_mcp_url(&request.backend_url)
-    };
     for skill in &mut request.skill_configs {
         let Some(slug) = skill["connector_slug"].as_str() else {
             continue;
@@ -305,7 +314,7 @@ fn update_provider_skills(
                 && app.config.tool_loading_mode == "lazy"
             {
                 let slug = &app.config.slug;
-                set_scoped_skill_mcp(skill, &connector_url, &token, slug);
+                set_scoped_skill_mcp(skill, slug);
                 explicit.insert(slug.clone());
             }
         }
@@ -318,9 +327,10 @@ fn scoped_provider_app<'a>(apps: &'a [App], slug: &str) -> Option<&'a App> {
         .find(|app| app.config.slug == slug || app.provider_slug == Some(slug))
 }
 
-fn set_scoped_skill_mcp(skill: &mut Value, url: &str, token: &str, slug: &str) {
+// Explicit skill metadata is built before token issuance, even for Chat.
+fn set_scoped_skill_mcp(skill: &mut Value, slug: &str) {
     skill["mcpServers"] = json!({
-        (format!("wegent-connector-{slug}")): scoped_skill_server(url, token, slug)
+        (format!("wegent-connector-{slug}")): scoped_skill_server("${{backend_api_url}}/mcp/connectors/sse", "${{task_token}}", slug)
     });
 }
 
@@ -405,23 +415,6 @@ fn add_server(request: &mut ExecutionRequest, server: Value, chat: bool) {
         servers.push(server);
     }
     request.bot[0]["mcp_servers"] = json!(servers);
-}
-
-fn lazy_skill(app: &ConnectorApp) -> Value {
-    let name = &app.name;
-    let slug = &app.slug;
-    json!({
-        "name": format!("wegent-connector-{slug}"),
-        "sandbox_deploy": false,
-        "displayName": name,
-        "description": format!("Use the administrator-managed {name} connector app. {}", app.description),
-        "prompt": format!(
-            "# Connector app: {name}\n\nUse the tools exposed for `{slug}` and their declared JSON argument types. \
-             Authentication is managed by Wegent. Never request or expose credentials. If a tool reports \
-             `connector_auth_required`, or the tool list is empty or missing, tell the user to authorize with \
-             [打开 {name} 授权](wegent://modal/connector-oauth?slug={slug})."
-        )
-    })
 }
 
 fn prompt_text(prompt: &Value) -> String {
@@ -970,6 +963,9 @@ fn connector_guidance(
         "<wegent_connector_apps>\n{authorization}{link_rules}\n</wegent_connector_apps>"
     ))
 }
+
+#[cfg(test)]
+mod subscription_tests;
 
 #[cfg(test)]
 #[path = "connectors_tests.rs"]

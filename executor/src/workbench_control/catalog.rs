@@ -2,6 +2,9 @@ use crate::local::app_ipc::AppIpcError;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 
+pub(super) mod assistant_calendar;
+pub(super) mod assistants;
+
 fn text() -> Value {
     json!({"type":"string","minLength":1})
 }
@@ -53,6 +56,16 @@ pub(crate) fn capabilities() -> &'static [Value] {
 
 fn build_capabilities() -> Vec<Value> {
     let id = || json!({"conversation_id":text()});
+    let settings = || {
+        json!({
+            "scope":{"type":"string","enum":["desktop","runtime","worktree","project","project_management","workspace_tabs","task_sidebar","task_project","project_sidebar","hook","keyboard","quick_phrase","notifications","app_package","app_lifecycle","app_market","smart_app","plugin"],"default":"desktop"},
+            "offset":{"type":"integer","minimum":0,"description":"For workspace_tabs, quick_phrase, app_market, app_lifecycle, smart_app, hook and plugin lists, continue with settings.nextOffset until null."},
+            "target":{"type":"string","minLength":1,"maxLength":256,"description":"For workspace_tabs use a returned tab ID. For project_management omit target to create or use a local project_id for other actions. For quick_phrase use an existing ID or a unique new ID. For app_package or app_lifecycle use a smart_app ID (manifest name for local ZIP installation). Read app_lifecycle without a target for model keys. For app_market omit to list or supply a numeric marketplace ID as a string. For task_sidebar or task_project use a local conversation_id. For project or project_sidebar use a project_id from list_projects. For smart_app, hook or plugin, omit on read to list IDs."}
+        })
+    };
+    let mut change = settings();
+    change.as_object_mut().unwrap().remove("offset");
+    change["patch"] = json!({"type":"object","additionalProperties":{"type":["boolean","string","integer","null","object","array"],"maxLength":16384,"maxItems":100}});
     let mut ops = vec![
         operation("get_control_context", "Get the calling conversation, owning device and available control scope.", json!({}), &[], true),
         operation("list_devices", "List the current user's personal execution devices. Returns identity, status, type and runtime capability. Defaults to online devices. Pass status explicitly to select other states, for example [\"online\",\"busy\"] for reachable devices.", json!({"status":{"type":"array","minItems":1,"items":text(),"default":["online"]},"device_type":text(),"name":text()}), &[], true),
@@ -81,19 +94,30 @@ fn build_capabilities() -> Vec<Value> {
         operation("cancel_conversation", "Cancel a running or queued conversation.", id(), &["conversation_id"], false),
         operation("guide_conversation", "Send guidance to the active turn of a conversation.", json!({"conversation_id":text(),"message":text()}), &["conversation_id","message"], false),
         operation("present_interaction", "Optionally render dynamically generated, self-contained HTML in this conversation. Respect the user's presentation preference; use when clickable results, forms or navigation help. Direct tool calls remain available. No business-specific template is required. HTML is a fragment with scoped CSS and inline JavaScript. Default to high information density. Simple records use one compact list or table, with name, key status/time and a small action in each row on desktop. No per-item cards, split panels, duplicate headings or oversized gaps. Keep internal IDs and secondary details collapsed. Follow the visualize skill for readable type, compact desktop controls and mobile touch targets. window.wework.callTool(name,args) executes a declared real capability and returns decoded business data matching its outputSchema, without the MCP wrapper. Use one render(state) function for immediate success and state restoration; show meaningful result fields, never raw JSON. navigate(pathOrWeworkUrl) opens an existing destination; navigationTargets lists registered destinations; state and async setState(object) restore/save this card's state. Declare only needed tools. Restore state on load; never repeat mutations automatically. Fill only known values and let users complete missing fields in the generated form. Disable duplicate submissions. After tool success, a later render or state-save failure must not re-enable the write or report it as failed. The host handles resizing and theme tokens. Opening the interaction does not execute its business operations.", json!({"title":text(),"html":{"type":"string","minLength":1,"maxLength":1048576},"tools":{"type":"array","maxItems":64,"items":text(),"description":"Exact capability names this interaction may call. Use [] for navigation-only interactions."}}), &["title","html","tools"], true),
-        operation("list_automations", "List saved schedules without exposing execution payloads or credentials.", json!({}), &[], true),
+        operation("list_automations", "List standalone personal schedules. Query a named assistant's calendar with list_assistant_schedules and project rules with wework_space.list_project_automations.", json!({}), &[], true),
         operation("get_automation", "Read one schedule, including its current version and public execution settings.", json!({"automation_id":text()}), &["automation_id"], true),
-        operation("create_automation", "Use when the user explicitly requests a generic Wework automation, including while wework_stand_in.schedule_task is available, or when schedule_task is unavailable. Personal-assistant future or recurring work normally uses schedule_task so role inheritance, source reads and result routing are preserved. The owning device must be running for schedules to execute.", json!({"name":text(),"prompt":text(),"schedule":schedule(),"timezone":text(),"conversation_mode":{"type":"string","enum":["independent","continue_thread"]},"conversation_id":text(),"enabled":boolean()}), &["name","prompt","schedule","timezone"], false),
+        operation("create_automation", "Use when the user explicitly requests a generic Wework automation, including while wework_stand_in.schedule_task is available. For a named assistant use its calendar via create_assistant_schedule. For project automation use wework_space. The owning device must be running for personal schedules to execute.", json!({"name":text(),"prompt":text(),"schedule":schedule(),"timezone":text(),"conversation_mode":{"type":"string","enum":["independent","continue_thread"]},"conversation_id":text(),"enabled":boolean()}), &["name","prompt","schedule","timezone"], false),
         operation("update_automation", "Update a schedule using its version for optimistic concurrency. Execution credentials remain private.", json!({"automation_id":text(),"version":integer(1,u64::MAX),"name":text(),"prompt":text(),"schedule":schedule(),"timezone":text(),"enabled":boolean()}), &["automation_id","version"], false),
         operation("toggle_automation", "Enable or disable a schedule.", json!({"automation_id":text(),"enabled":boolean()}), &["automation_id","enabled"], false),
         operation("delete_automation", "Delete a saved schedule.", json!({"automation_id":text()}), &["automation_id"], false),
         operation("run_automation", "Start a saved schedule immediately and return its actual run state.", json!({"automation_id":text()}), &["automation_id"], false),
         operation("list_automation_runs", "Read schedule run history.", json!({"automation_id":text()}), &[], true),
+        operation("get_workbench_settings", "Discover this device's effective settings and writable fields. Choose desktop for preferences, runtime for concurrency, worktree for Git workspaces, project for a local code project’s AI defaults, project_management for local project creation, rename, root directories, default project space, permanent Git worktrees, archiving all project conversations and removal, workspace_tabs for pinned tabs, ordering and startup, task_sidebar or project_sidebar for pinning and ordering, project_sidebar for colors, task_project for explicit Codex task moves, keyboard for shortcut overrides, quick_phrase for global phrases, notifications for delivery channels, app_lifecycle for start/stop/uninstall and local ZIP install, app_market for marketplace discovery and installation, app_package for linked verification status and local export, hook for installed lifecycle hooks, smart_app for installed apps or plugin for DSH plugins.", settings(), &[], true),
+        operation("update_workbench_settings", "Directly persist requested changes. Read the same scope first. Supply a non-empty patch and a target for quick_phrase, app_package, project, task_sidebar, task_project, project_sidebar, hook, smart_app or plugin. Adding folders, creating a permanent worktree and archiving all project conversations require confirmation on the owning device. Removing a project keeps its files. Use app actions only on explicit owner request. Uninstall requires local confirmation and keeps instance data. Disabling collaboration or general in_app also marks that inbox read. Enabling hooks allows their installed commands to run. Worktree cleanup can prune archived worktrees. Verify the returned settings.", change, &["patch"], false),
         operation("get_runtime_settings", "Read user-visible Runtime settings.", json!({}), &[], true),
         operation("get_runtime_capacity", "Read Runtime execution capacity and queues.", json!({}), &[], true),
         operation("list_models", "Read the owning device's safe model catalog.", json!({}), &[], true),
     ];
+    ops.push(operation("set_conversation_goal", "Set or replace a writable local Codex or Claude Code conversation goal on explicit owner request. Active (default) may continue work automatically. Use paused to store without activation.", json!({
+        "conversation_id":text(),"objective":text(),"status":{"type":"string","enum":["active","paused"]},
+        "token_budget":integer(1,9_007_199_254_740_991)
+    }), &["conversation_id","objective"],false));
+    ops.push(operation("set_conversation_supervisor", "Configure supervision for a writable local conversation. Use a unique selectable model name or the desktop model key. Auto mode can send guidance; use only when explicitly requested.", json!({
+        "conversation_id":text(),"model":text(),"mode":{"type":"string","enum":["suggest","auto"]},
+        "instructions":{"type":"string"},"interval_seconds":{"type":"integer","enum":[10,30,60,300]}
+    }), &["conversation_id","model","mode","interval_seconds"],false));
     for (name, description) in [
+        ("run_conversation_supervisor_now","Request an immediate check on a ready, supervised local conversation that is not already checking."),
         ("get_conversation_goal", "Read the conversation's goal."),
         ("clear_conversation_goal", "Clear the conversation's goal."),
         (
@@ -113,6 +137,8 @@ fn build_capabilities() -> Vec<Value> {
             name.starts_with("get_"),
         ));
     }
+    ops.extend(assistants::operations());
+    ops.extend(assistant_calendar::operations());
     ops
 }
 
@@ -152,7 +178,7 @@ fn validate_schema(schema: &Value, arguments: &Value) -> Result<(), AppIpcError>
 }
 
 // Validate the schema vocabulary used by this fixed application catalog.
-pub(super) fn matches_schema(schema: &Value, value: &Value) -> bool {
+pub(crate) fn matches_schema(schema: &Value, value: &Value) -> bool {
     if schema
         .get("const")
         .is_some_and(|expected| expected != value)

@@ -26,6 +26,7 @@ import { logRuntimeQueueStage } from '@/features/workbench/runtimeQueueDiagnosti
 
 import {
   clearRuntimePaneGoalSeed,
+  createQueuedMessageId,
   isInterruptedGuidance,
   runtimeAddressDebug,
 } from './workbenchPaneSessionHelpers'
@@ -67,6 +68,33 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
     }
     queuedMessageBusyBlocks.delete(id)
     setQueuedMessages(messages => messages.filter(message => message.id !== id))
+  }
+
+  const retryQueuedMessage = (id: string) => {
+    sessionOwner.commands.setQueuedMessages(messages => {
+      const index = messages.findIndex(message => message.id === id)
+      const message = messages[index]
+      if (
+        !message ||
+        message.status !== 'failed' ||
+        message.runtimeQueued ||
+        message.sequenceTransfer
+      ) {
+        return messages
+      }
+      // A retry needs its own receipt. Let the queue observe pause, active turns and ordering.
+      const next = messages.slice()
+      next[index] = {
+        ...message,
+        id: createQueuedMessageId(),
+        createdAt: new Date().toISOString(),
+        status: 'queued',
+        deliveryMode: undefined,
+        error: undefined,
+        notice: undefined,
+      }
+      return next
+    })
   }
 
   const forceStartQueuedMessage = async (id: string) => {
@@ -562,6 +590,7 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
   return {
     cancelQueuedMessage,
     forceStartQueuedMessage,
+    retryQueuedMessage,
     resumeQueuedMessages,
     resumeQueuedMessagesWithInput,
     clearQueuedMessages,

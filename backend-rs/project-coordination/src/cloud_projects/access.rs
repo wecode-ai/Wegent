@@ -68,10 +68,11 @@ pub const WORKSPACE_ID_EXPRESSION: &str = workspace_id_expression!("");
 /// the leading `anon_1` scalar subquery), joins the active parent workspace,
 /// and keeps the caller only while their `users` row is active.
 pub fn project_access_point_statement(user_id: i32, project_id: i64) -> String {
-    permission_statement(
+    grant_statement(
         user_id,
-        project_id,
+        Some(project_id),
         &format!("{WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_COLUMNS}, anon_3.priority AS anon_3_priority"),
+        &format!(" AND loop_items.id = '{project_id}'"),
     )
 }
 
@@ -99,9 +100,39 @@ pub fn project_permission_statement(user_id: i32, project_id: i64) -> String {
 }
 
 fn permission_statement(user_id: i32, project_id: i64, projection: &str) -> String {
-    // Project IDs are decimal strings. Use bytes in every UNION branch so
-    // the connection's collation for numeric grants cannot conflict with the
-    // column collation of loop_items.id. The inherited branch's effective role is
+    grant_statement(user_id, Some(project_id), projection, "")
+}
+
+/// Project grants for the caller, in database order for My Work.
+pub(crate) fn work_projects_statement(user_id: i32) -> String {
+    grant_statement(
+        user_id,
+        None,
+        &format!("{WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_COLUMNS}, anon_3.priority AS anon_3_priority"),
+        "",
+    )
+}
+
+fn grant_statement(
+    user_id: i32,
+    project_id: Option<i64>,
+    projection: &str,
+    project_filter: &str,
+) -> String {
+    let grant_filter = project_id
+        .map(|id| format!(" AND resource_members.resource_id = {id}"))
+        .unwrap_or_default();
+    let task_filter = project_id
+        .map(|id| format!(" AND loop_items.id = '{id}'"))
+        .unwrap_or_default();
+    let limit = if project_id.is_some() {
+        " \n LIMIT 1"
+    } else {
+        ""
+    };
+    // Keep all three grant keys binary. The connection and loop_items.id can
+    // have different collations and project identifiers require exact equality.
+    // The inherited branch's effective role is
     // rendered once per use: the `priority` column and the `authority` class
     // (inherited-admin vs inherited-member) both embed it, exactly like the
     // source's SQLAlchemy rendering. The parent workspace is resolved once
@@ -118,7 +149,7 @@ fn permission_statement(user_id: i32, project_id: i64, projection: &str) -> Stri
          CAST(min(resource_members.entity_id) AS SIGNED INTEGER) AS workspace_id \n\
          FROM resource_members \n\
          WHERE resource_members.resource_type = 'CloudProject' AND resource_members.entity_type = 'workspace' \
-         AND resource_members.status = 'approved' AND resource_members.resource_id = {project_id} \
+         AND resource_members.status = 'approved'{grant_filter} \
          GROUP BY resource_members.resource_id \n\
          HAVING count(distinct(resource_members.entity_id)) = 1) \n\
          SELECT {projection} \n\
@@ -135,8 +166,7 @@ fn permission_statement(user_id: i32, project_id: i64, projection: &str) -> Stri
          FROM resource_members \n\
          WHERE resource_members.resource_type = 'CloudProject' AND resource_members.entity_type = 'user' \
          AND resource_members.entity_id = '{user_id}' AND resource_members.status = 'approved' \
-         AND resource_members.`role` IN ('Owner', 'Maintainer', 'Developer', 'Viewer', 'Reporter') \
-         AND resource_members.resource_id = {project_id} UNION ALL SELECT CAST(loop_items.id AS BINARY) AS project_id, \
+         AND resource_members.`role` IN ('Owner', 'Maintainer', 'Developer', 'Viewer', 'Reporter'){grant_filter} UNION ALL SELECT CAST(loop_items.id AS BINARY) AS project_id, \
          {inherited_role} AS priority, \
          CASE WHEN ({inherited_role} = 1) THEN 0 ELSE 2 END AS authority \n\
          FROM loop_items INNER JOIN anon_6 \
@@ -153,21 +183,19 @@ fn permission_statement(user_id: i32, project_id: i64, projection: &str) -> Stri
          AND (kinds.user_id = {user_id} OR anon_5.`role` = 'Maintainer' OR anon_5.resource_id IS NOT NULL) \
          AND (kinds.user_id = {user_id} OR anon_5.`role` = 'Maintainer' OR \
          coalesce(CASE JSON_EXTRACT(loop_items.metadata, '$.\\\"membership_mode\\\"') WHEN 'null' THEN NULL \
-         ELSE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, '$.\\\"membership_mode\\\"')) END, 'inherit') = 'inherit') \
-         AND loop_items.id = '{project_id}' AND loop_items.resource_type IN ('project') UNION ALL \
+         ELSE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, '$.\\\"membership_mode\\\"')) END, 'inherit') = 'inherit'){task_filter} AND loop_items.resource_type IN ('project') UNION ALL \
          SELECT CAST(resource_members.resource_id AS BINARY) AS project_id, 4 AS priority, 3 AS authority \n\
          FROM resource_members \n\
          WHERE resource_members.resource_type = 'CloudProject' AND resource_members.entity_type = 'authenticated_users' \
          AND resource_members.entity_id = '*' AND resource_members.status = 'approved' \
-         AND resource_members.`role` IN ('Viewer', 'Developer') \
-         AND resource_members.resource_id = {project_id}) AS anon_4 GROUP BY anon_4.project_id) AS anon_3 \
+         AND resource_members.`role` IN ('Viewer', 'Developer'){grant_filter}) AS anon_4 GROUP BY anon_4.project_id) AS anon_3 \
          ON loop_items.id = anon_3.project_id INNER JOIN anon_6 \
          ON anon_6.project_id = CAST(loop_items.id AS SIGNED INTEGER) INNER JOIN kinds ON kinds.id = anon_6.workspace_id \n\
          WHERE loop_items.status = 'active' \
          AND kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true \
          AND (EXISTS (SELECT users.id \n\
          FROM users \n\
-         WHERE users.id = {user_id} AND users.is_active IS true)) AND loop_items.resource_type IN ('project') \n LIMIT 1"
+         WHERE users.id = {user_id} AND users.is_active IS true)){project_filter} AND loop_items.resource_type IN ('project'){limit}"
     )
 }
 

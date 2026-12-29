@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { TextInput, TextareaInput } from '../agent-form/AgentFormInputs'
 import { Button } from '../markdown/Button'
 import type { ProjectManageProject } from './types'
+import { Tooltip } from '../controls/Tooltip'
 
 type Profile = Pick<ProjectManageProject, 'name' | 'description'>
 
@@ -74,9 +75,9 @@ export function ProjectProfileFields({
         />
         <div className="min-w-0 space-y-1.5 text-sm text-text-secondary">
           <span>{t('todo.project_identifier', '项目标识')}</span>
-          <p className="truncate py-2 text-text-primary" title={project.project_key}>
-            {project.project_key}
-          </p>
+          <Tooltip label={project.project_key ?? ''} onlyWhenTruncated="not-full">
+            <p className="truncate py-2 text-text-primary">{project.project_key}</p>
+          </Tooltip>
         </div>
       </div>
       <TextareaInput

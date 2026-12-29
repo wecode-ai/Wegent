@@ -34,14 +34,16 @@ pub mod test_support;
 
 pub use plugins_installed::removal_sync::has_pending_removals;
 pub use plugins_installed::{
-    CapabilityDispatch, DispatchOutcome, PluginPreparation, builtin_plugin_names,
-    prepare_plugins_for_registered_device, prepare_plugins_for_registered_device_bound,
-    reconcile_builtin_for_device, record_registration_sync_result, refresh_builtin_history,
-    sync_registration_capabilities, sync_registration_capabilities_bound,
+    CapabilityDispatch, DispatchOutcome, PluginPreparation, PluginWriteTracker,
+    builtin_plugin_names, prepare_plugins_for_registered_device,
+    prepare_plugins_for_registered_device_bound, reconcile_builtin_for_device,
+    record_registration_sync_result, refresh_builtin_history, sync_registration_capabilities,
+    sync_registration_capabilities_bound,
 };
 
 #[derive(Clone)]
 pub struct PluginState {
+    pub devices: Option<Arc<wegent_devices::DevicesState>>,
     pub builtin_history: BuiltinHistoryQueue,
     pub mysql: brz_mysql::MysqlService,
     pub redis: Option<brz_redis::RedisService>,
@@ -53,17 +55,19 @@ pub struct PluginState {
     pub attachment_http: brz_http::Client,
     pub entity_resolvers: permissions::EntityResolvers,
     pub socketio_rpc: Option<Arc<socketio_rpc::SocketIoRpc>>,
+    pub write_tracker: Arc<PluginWriteTracker>,
 }
 
 brz_http_server::registry!(
-    dependencies(state: Arc<PluginState>),
+    dependencies(state: Arc<PluginState>, attachment_http: brz_http::Client),
     auth = auth::AppAuthenticator
 );
 
 pub fn routes(
     state: Arc<PluginState>,
 ) -> Result<brz_http_server::Router<auth::AppAuthenticator>, brz_http_server::RegistryError> {
-    brz_http_server::handlers!(state = state)
+    let attachment_http = state.attachment_http.clone();
+    brz_http_server::handlers!(state = state, attachment_http = attachment_http)
 }
 
 pub fn registered_routes() -> Vec<(&'static str, u16)> {

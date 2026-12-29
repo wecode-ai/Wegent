@@ -1,3 +1,5 @@
+import { IssueRelationPicker, issueReference } from './IssueRelationPicker'
+import { issueGroupLabel } from '../issueGroupLabel'
 import { useRef, useState, type ReactNode } from 'react'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '../controls/Popover'
 import { Checkbox } from '../controls/Checkbox'
@@ -50,6 +52,7 @@ import {
   issueAssignmentShortcuts,
   type IssueAssignmentShortcut,
 } from './issueAssignmentShortcuts'
+import { Tooltip } from '../controls/Tooltip'
 
 function IssueParticipantRows({
   collaborators,
@@ -304,7 +307,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     projectMembers,
     projectAgents,
     projectGroups,
-    wegentTeams,
     refreshExecutionArtifacts,
     addingCollaborator,
     setAddingCollaborator,
@@ -322,7 +324,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     setStatusHistoryOpen,
     setStatusHistoryTrigger,
     effectiveTasks,
-    parentOptions,
     statusLabel,
     parentItem,
     assigneeName,
@@ -406,7 +407,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     ...model.choices.standalone.map(agent => ({
       value: `agent:${agent.id}` as IssueAssigneeTarget,
       label: agent.name,
-      group: t('issue_creation.agent'),
+      group: agent.teamId == null ? t('issue_creation.agent') : t('todo.agent_teams'),
     })),
     ...workspaceAgents
       .filter(agent => !model.choices.leaderIds.has(String(agent.team_id ?? agent.id)))
@@ -414,13 +415,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         value: `resource:${agent.id}` as IssueAssigneeTarget,
         label: agent.name,
         group: t('todo.workspace_agents', '分组智能体'),
-      })),
-    ...wegentTeams
-      .filter(team => model.choices.teamIds.has(team.id))
-      .map(team => ({
-        value: `team:${team.id}` as IssueAssigneeTarget,
-        label: team.displayName || team.name,
-        group: t('todo.agent_teams', 'Wegent 智能体'),
       })),
   ]
   const shortcuts =
@@ -430,7 +424,8 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
           assigneeOptions,
           assigneeName,
           Boolean(project && (project.task_provider ?? 'local') === 'local'),
-          t
+          t,
+          model.choices.byTeam
         )
       : []
   const changeAssignee = (target: IssueAssigneeTarget) => {
@@ -596,6 +591,12 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       labels={priorityLabels}
     />
   )
+  const ownerLabel =
+    item?.assignee_group_id && !assigneeChanged && assigneeTarget === `group:${item.assignee_group_id}`
+      ? issueGroupLabel(item, {
+          leader: item.coordination?.leader?.name,
+        })
+      : null
   const assigneeValue = (
     <>
       {isAgentAssignee(assigneeTarget) ? (
@@ -610,12 +611,15 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         <CircleUserRound aria-hidden="true" size={16} />
       )}
       <strong
+        title={ownerLabel ?? undefined}
         className={cn(
           'font-normal',
+          ownerLabel && 'min-w-0 truncate',
           workspacePanel && 'desktop-issue-property-label min-w-0 truncate'
         )}
       >
-        {assigneeName ??
+        {ownerLabel ??
+          assigneeName ??
           (workspacePanel ? t('todo.assignee', '负责人') : t('todo.unassigned', '未指派'))}
       </strong>
       {item && !assigneeChanged && !workspacePanel
@@ -717,9 +721,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
             ) : undefined
           }
           options={issueAssignmentOptions(
-            assigneeQuery.trim()
-              ? shortcuts.filter(option => option.kind !== 'recent')
-              : shortcuts,
+            assigneeQuery.trim() ? shortcuts.filter(option => option.kind !== 'recent') : shortcuts,
             assigneeOptions,
             'cloud-todo-detail-assignee',
             t
@@ -754,28 +756,21 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     options: t('todo.save_options', '保存选项'),
   }
   const parentSelect = (
-    <SearchableSelect
+    <IssueRelationPicker
+      key={project?.id}
       testId={isCreate ? 'cloud-todo-create-parent' : 'cloud-todo-detail-parent'}
-      accessibleLabel={t('todo.parent_issue', '父任务')}
-      value={parentId}
-      onChange={value => changeProperty('parentId', value)}
+      project={project}
+      directory={model.directory}
+      current={item}
+      candidates={props.allItems}
+      parent={{
+        value: parentId,
+        empty: isCreate ? t('todo.top_level_issue') : t('todo.no_parent_issue'),
+      }}
+      onSelect={model.chooseParent}
+      translate={t}
       disabled={!editable}
       className={overlayControlClass}
-      searchPlaceholder={t('todo.search_parent_issue', '搜索父任务')}
-      emptyLabel={t('todo.no_matching_parent_issue', '没有匹配的父任务')}
-      options={[
-        {
-          value: '',
-          label: isCreate
-            ? t('todo.top_level_issue', '顶层任务')
-            : t('todo.no_parent_issue', '无父任务'),
-        },
-        ...parentOptions.map(candidate => ({
-          value: candidate.id,
-          label: `${candidate.id} · ${candidate.title}`,
-          searchText: `${candidate.id} ${candidate.title}`,
-        })),
-      ]}
     />
   )
   const supportsStartDate = Boolean(
@@ -810,7 +805,8 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     <span className="inline-flex items-center gap-1.5" data-status={selectedStatus}>
       <IssueStatusIcon status={selectedStatus} />
       <span>
-        {destinationStatus?.options.find(option => option.id === selectedStatus)?.name ?? statusLabel}
+        {destinationStatus?.options.find(option => option.id === selectedStatus)?.name ??
+          statusLabel}
       </span>
     </span>
   )
@@ -846,7 +842,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         data-testid="cloud-todo-status-history-trigger"
         aria-label={t('todo.status_history_trigger', '查看状态历史')}
         aria-expanded={statusHistoryOpen}
-        title={t('todo.status_history_trigger', '查看状态历史')}
         onClick={() => setStatusHistoryOpen(current => !current)}
         className="relative z-10 ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded text-text-secondary transition hover:bg-muted hover:text-text-primary"
       >
@@ -890,10 +885,12 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     />
   )
   const parentLabel = parentItem
-    ? `${parentItem.id} · ${parentItem.title}`
-    : isCreate
-      ? t('todo.top_level_issue', '顶层任务')
-      : t('todo.no_parent_issue', '无父任务')
+    ? issueReference(parentItem)
+    : parentId
+      ? t('todo.parent_unavailable')
+      : isCreate
+        ? t('todo.top_level_issue', '顶层任务')
+        : t('todo.no_parent_issue', '无父任务')
   const parentChip = (
     <span className={propChipClass}>
       <ListTodo className="h-3.5 w-3.5 text-text-muted" />
@@ -955,7 +952,10 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     emptyLabel: searchParticipants
       ? t('todo.no_matching_collaborator', '未找到可添加的用户，请核对用户名或完整邮箱。')
       : t('todo.no_matching_project_member', '未找到匹配的项目成员。'),
-    alreadyAddedLabel: t('todo.already_participating', '当前结果中的用户已参与此事项。可尝试输入完整用户名或邮箱。'),
+    alreadyAddedLabel: t(
+      'todo.already_participating',
+      '当前结果中的用户已参与此事项。可尝试输入完整用户名或邮箱。'
+    ),
     failedLabel: t('todo.add_collaborator_failed', '添加参与者失败'),
     busy: collaboratorBusy,
     label: searchParticipants
@@ -967,9 +967,14 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
   const participantCount = participantDisplay?.people ?? collaborators.length
   const teamCount = participantDisplay?.teams ?? 0
   const participantSummary =
-    t('todo.participant_count', '{{count}} 位参与者', { count: participantCount }) +
+    t('todo.participant_count', '{{count}} 位参与者', {
+      count: participantCount,
+    }) +
     (teamCount > 0
-      ? ' · ' + t('todo.participant_team_count', '{{count}} 个团队', { count: teamCount })
+      ? ' · ' +
+        t('todo.participant_team_count', '{{count}} 个团队', {
+          count: teamCount,
+        })
       : '')
   const railProps = (
     <>
@@ -1074,7 +1079,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
                 <ControlButton
                   variant="unstyled"
                   key={collaborator.id}
-                  title={collaborator.user_name}
                   type="button"
                   aria-label={t('todo.remove_collaborator', '移除参与者 {{name}}', {
                     name: collaborator.user_name,
@@ -1191,30 +1195,33 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
           {item.cloud_project_id ? (
             <div className="desktop-issue-workspace-properties-full">
               <RailProp label={t('todo.parent_issue', '父 Issue')} control={parentSelect}>
-                <span
-                  title={parentLabel}
-                  className="inline-flex min-w-0 max-w-full items-center gap-1.5"
-                >
-                  {parentItem ? (
-                    <>
-                      <span className="shrink-0 font-mono text-xs font-normal text-text-secondary">
-                        {parentItem.id}
+                <Tooltip label={parentLabel ?? ''} onlyWhenTruncated="not-full">
+                  <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+                    {parentItem ? (
+                      <>
+                        <span className="shrink-0 font-mono text-xs font-normal text-text-secondary">
+                          {[parentItem.project_name, parentItem.id].filter(Boolean).join(' · ')}
+                        </span>
+                        <span aria-hidden="true" className="shrink-0 font-normal text-text-muted">
+                          ·
+                        </span>
+                        <span className="min-w-0 truncate text-text-primary">
+                          {parentItem.title}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="truncate font-normal text-text-secondary">
+                        {parentLabel}
                       </span>
-                      <span aria-hidden="true" className="shrink-0 font-normal text-text-muted">
-                        ·
-                      </span>
-                      <span className="min-w-0 truncate text-text-primary">{parentItem.title}</span>
-                    </>
-                  ) : (
-                    <span className="truncate font-normal text-text-secondary">{parentLabel}</span>
-                  )}
-                  {editable ? (
-                    <ChevronDown
-                      className="h-3.5 w-3.5 shrink-0 text-text-muted"
-                      aria-hidden="true"
-                    />
-                  ) : null}
-                </span>
+                    )}
+                    {editable ? (
+                      <ChevronDown
+                        className="h-3.5 w-3.5 shrink-0 text-text-muted"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                  </span>
+                </Tooltip>
               </RailProp>
             </div>
           ) : null}

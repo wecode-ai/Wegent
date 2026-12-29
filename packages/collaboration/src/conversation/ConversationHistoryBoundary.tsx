@@ -170,6 +170,26 @@ export function ConversationHistoryBoundary({
   const visible = showProgress && (!externalViewport || visibleBoundary === boundaryKey)
   // Keep the zero-height host mounted for the last page's exit transition.
   if (!hasMore && !request) return null
+  // Keep the list offset stable across find toggles, including virtualized histories.
+  const inline = manual && !externalViewport
+  const action = hasMore && showAction && (
+    <ControlButton
+      variant="unstyled"
+      type="button"
+      data-testid="load-older-runtime-transcript-button"
+      disabled={!onLoad}
+      aria-disabled={busy || !onLoad}
+      onClick={() => void load(false)}
+      className="pointer-events-auto flex h-11 items-center gap-2 rounded-md bg-background/95 px-4 text-xs text-text-secondary shadow-sm hover:bg-muted aria-disabled:opacity-60"
+    >
+      {busy && <span aria-hidden="true" className="conversation-history-spinner h-4 w-4" />}
+      {busy
+        ? t('workbench.loading_older_messages')
+        : failed || status === 'failed'
+          ? t('workbench.load_older_messages_failed')
+          : t('workbench.load_older_messages')}
+    </ControlButton>
+  )
   return (
     <>
       {hasMore && (
@@ -177,8 +197,10 @@ export function ConversationHistoryBoundary({
           ref={bindMarker}
           data-testid="runtime-transcript-history-start"
           aria-busy={busy}
-          className="h-px shrink-0"
-        />
+          className={externalViewport ? 'h-px shrink-0' : 'flex h-11 shrink-0 justify-center'}
+        >
+          {inline && action}
+        </div>
       )}
       <div className="pointer-events-none sticky top-0 z-20 flex h-0 shrink-0 justify-center">
         <span
@@ -191,27 +213,12 @@ export function ConversationHistoryBoundary({
           <span aria-hidden="true" className="conversation-history-spinner h-4 w-4" />
         </span>
       </div>
-      {hasMore &&
+      {action &&
+        !inline &&
         controlsTarget &&
-        showAction &&
         createPortal(
           <div className="pointer-events-none absolute inset-x-0 top-2 z-20 flex justify-center">
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid="load-older-runtime-transcript-button"
-              disabled={!onLoad}
-              aria-disabled={busy || !onLoad}
-              onClick={() => void load(false)}
-              className="pointer-events-auto flex h-11 items-center gap-2 rounded-md bg-background/95 px-4 text-xs text-text-secondary shadow-sm hover:bg-muted aria-disabled:opacity-60"
-            >
-              {busy && <span aria-hidden="true" className="conversation-history-spinner h-4 w-4" />}
-              {busy
-                ? t('workbench.loading_older_messages')
-                : failed || status === 'failed'
-                  ? t('workbench.load_older_messages_failed')
-                  : t('workbench.load_older_messages')}
-            </ControlButton>
+            {action}
           </div>,
           controlsTarget
         )}

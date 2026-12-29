@@ -3,9 +3,13 @@
 
 //! Project robot, Team and coordination-group assignment admission.
 
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_mysql::{MysqlError, MysqlResult, MysqlTransaction};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use super::{
     Effects, VERSION_CONFLICT,
@@ -20,7 +24,6 @@ use crate::{
     },
     http_compat::FastApiError,
     issue_write_schema::LoopNodeSchema,
-    state::AppState,
 };
 
 const PRIVATE_AGENT: &str = "Private Agent is not shared with this member";
@@ -71,40 +74,112 @@ async fn admit<T>(
     origin: Origin,
     status: &str,
     plan: impl Future<Output = anyhow::Result<T>>,
-) -> MysqlResult<Result<Option<T>, FastApiError>> {
+) -> anyhow::Result<Option<T>> {
     // Routing may require a device and write diagnostics. Never poll it when
     // there is no Run to enqueue, even when the recipient is a project robot.
     if !origin.schedules_run(status) {
-        return Ok(Ok(None));
+        return Ok(None);
     }
-    match plan.await {
-        Ok(value) => Ok(Ok(Some(value))),
-        Err(error) => {
-            let reason = error.to_string();
-            if reason == PRIVATE_AGENT {
-                return Ok(Err(FastApiError::forbidden(reason)));
-            }
-            if let Some((code, message)) = reason.split_once(": ")
-                && matches!(
-                    code,
-                    "RUNNER_ENVIRONMENT_UNAVAILABLE"
-                        | "ISSUE_RUNNER_CONFLICT"
-                        | "ISSUE_RUNNER_CONFIGURATION_REQUIRED"
-                )
-            {
-                return Ok(Err(FastApiError::json_body(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    json!({"detail":{"error_code":code,"message":message}}),
-                )));
-            }
-            Err(dependency(error))
+    plan.await.map(Some)
+}
+
+pub(crate) async fn routing_error(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    lookup: ResourceLookup<'_>,
+    actor: i32,
+    error: anyhow::Error,
+) -> MysqlResult<FastApiError> {
+    use crate::background_jobs::project::routing::DeferredChoice;
+    use brz_mysql::Mysql;
+    use wegent_project_coordination::loop_item_executions::TransactionView;
+
+    let Some(choice) = error.downcast_ref::<DeferredChoice>() else {
+        return admission_error(error);
+    };
+    let mysql = TransactionView::new(tx, lookup.mysql);
+    let options = if choice.devices.is_empty() {
+        wegent_workspaces::personal_selection_environments(&mysql, actor).await
+    } else {
+        wegent_workspaces::selection_environments(
+            &mysql,
+            None,
+            &choice.devices,
+            &choice.devices.iter().copied().collect(),
+        )
+        .await
+    };
+    let environments = match options {
+        Ok(values) if values.is_empty() => {
+            return admission_error(anyhow::anyhow!(
+                "RUNNER_ENVIRONMENT_UNAVAILABLE: No execution environment is authorized for this selection"
+            ));
         }
+        Ok(values) => values,
+        Err(error) => return Ok(error),
+    };
+    let fixed_native =
+        choice.model_policy["mode"] == "fixed" && choice.model_policy["model"]["source"] != "cloud";
+    let models = if choice.runtime == "acp" || fixed_native {
+        Vec::new()
+    } else {
+        let user = mysql
+            .fetch_one(crate::user_reader::USER_BY_ID_QUERY, (actor,))
+            .await?;
+        let catalog = crate::runner_cloud_models::RunnerCloudModels::new(lookup);
+        match catalog.model_choices(&mysql, &user).await {
+            Ok(values) => values,
+            Err(error) => return Ok(error),
+        }
+    };
+    let (code, message) = choice.detail();
+    let mut body = json!({"detail":{"error_code":code,"message":message}});
+    body["detail"]["runner_selection_request"] = json!({
+        "runtime":choice.runtime,
+        "execution_policy":{"mode":"user_select"},
+        "model_policy":choice.model_policy,
+        "environments":environments,"cloud_models":models,
+        "cloud_only":false,"automatic":false
+    });
+    if let (Some(bound), [target]) = (&choice.recovery_from, choice.devices.as_slice()) {
+        let request = &mut body["detail"]["runner_selection_request"];
+        request["recovery_from_environment_id"] = json!(bound);
+        request["execution_policy"] = json!({"mode":"fixed","environment_id":target.to_string()});
     }
+    Ok(FastApiError::json_body(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        body,
+    ))
+}
+
+fn admission_error(error: anyhow::Error) -> MysqlResult<FastApiError> {
+    let reason = error.to_string();
+    if reason == PRIVATE_AGENT {
+        return Ok(FastApiError::forbidden(reason));
+    }
+    if let Some((code, message)) = reason.split_once(": ")
+        && matches!(
+            code,
+            "RUNNER_ENVIRONMENT_UNAVAILABLE"
+                | "RUNNER_MODEL_REQUIRED"
+                | "RUNNER_CLOUD_MODEL_REQUIRED"
+                | "RUNNER_MODEL_UNAVAILABLE"
+                | "RUNNER_RUNTIME_MISMATCH"
+                | "ISSUE_RUNNER_CONFLICT"
+                | "ISSUE_RUNNER_CONFIGURATION_REQUIRED"
+        )
+    {
+        return Ok(FastApiError::json_body(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"detail":{"error_code":code,"message":message}}),
+        ));
+    }
+    Err(dependency(error))
 }
 
 pub(super) async fn resolve(
     tx: &mut brz_mysql::MysqlTransactionService,
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     scope: &Scope<'_>,
     issue: &store::Node,
     input: &AssignmentInput,
@@ -180,12 +255,14 @@ pub(super) async fn resolve(
         let admission = match admit(
             origin,
             &issue.status,
-            assignments::agent_admission(state, issue, &agent, actor, context, "", None),
+            assignments::agent_admission(lookup, erp, issue, &agent, actor, context, "", None),
         )
-        .await?
+        .await
         {
             Ok(value) => value,
-            Err(error) => return Ok(Err(error)),
+            Err(error) => {
+                return Ok(Err(routing_error(tx, lookup, scope.actor, error).await?));
+            }
         };
         return Ok(Ok(Target {
             kind: "agent",
@@ -221,10 +298,10 @@ pub(super) async fn resolve(
         queue::prepare_on(&mut &mut *tx, issue, &mut admission).await?;
         Ok(admission)
     })
-    .await?
+    .await
     {
         Ok(value) => value,
-        Err(error) => return Ok(Err(error)),
+        Err(error) => return Ok(Err(admission_error(error)?)),
     };
     Ok(Ok(Target {
         kind: "team",
@@ -236,28 +313,42 @@ pub(super) async fn resolve(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn assign(
     tx: &mut brz_mysql::MysqlTransactionService,
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     scope: &Scope<'_>,
     item: &Item,
     input: &AssignmentInput,
-    ordering: Option<Reordering>,
+    write: super::AssignmentWrite,
     initial: bool,
+    keep_dispatch: Option<i64>,
 ) -> MysqlResult<Result<Effects, FastApiError>> {
+    let (ordering, schema) = write.parts();
     let project = repository::project_node(&mut &mut *tx, scope.project).await?;
     let issue = store::get_on(&mut &mut *tx, "task", scope.issue)
         .await?
         .ok_or(MysqlError::RowNotFound)?;
     if input.assignee_type == AssigneeType::Group {
-        return assign_group(tx, state, project, issue, input, ordering, scope.actor).await;
+        return assign_group(
+            tx,
+            lookup,
+            erp,
+            project,
+            issue,
+            input,
+            ordering,
+            scope.actor,
+        )
+        .await;
     }
     let origin = if initial {
         Origin::Create
     } else {
         Origin::Reassign
     };
-    let target = match resolve(tx, state, scope, &issue, input, origin).await? {
+    let target = match resolve(tx, lookup, erp, scope, &issue, input, origin).await? {
         Ok(target) => target,
         Err(error) => return Ok(Err(error)),
     };
@@ -271,8 +362,9 @@ pub(super) async fn assign(
             workflow_step: input.workflow_step.as_deref().unwrap_or_default(),
             notify: input.notify_assignee,
             trigger: input.trigger.as_str(),
-            redeliver: false,
+            repeat: journal::Repeat::Reuse,
         },
+        schema,
     )
     .await?;
     let mut metadata = item.metadata.clone();
@@ -290,7 +382,8 @@ pub(super) async fn assign(
             scope.actor,
             (target.kind, &target.id, &target.name),
             false,
-        );
+        )
+        .await?;
     }
     let mut effects = Effects {
         previous_user: item.entity.assignee_user_id,
@@ -304,7 +397,7 @@ pub(super) async fn assign(
             tx,
             &issue,
             None,
-            &format!(
+            queue::IntentScope::Reusable(&format!(
                 "project_{}:{}",
                 if target.kind == "agent" {
                     "robot"
@@ -312,13 +405,14 @@ pub(super) async fn assign(
                     "team"
                 },
                 issue.id
-            ),
+            )),
             admission,
         )
         .await?;
         effects.track_execution(&execution);
     }
-    let started = !initial
+    let started = !input.preserve_status
+        && !initial
         && target.admission.is_some()
         && issue.status != "in_progress"
         && assignments::has_status(&project, "in_progress");
@@ -339,7 +433,7 @@ pub(super) async fn assign(
     }
     let schema = match schema {
         Some(schema) => schema,
-        None => LoopNodeSchema::load(tx).await?,
+        None => Arc::new(LoopNodeSchema::load(tx).await?),
     };
     if !repository::update_on(
         tx,
@@ -361,6 +455,7 @@ pub(super) async fn assign(
             .map(|order| order.own_order)
             .or(started.then_some(0)),
         started.then_some("in_progress"),
+        keep_dispatch,
     )
     .await?
     {
@@ -374,38 +469,43 @@ pub(super) async fn assign(
     Ok(Ok(effects))
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 async fn assign_group(
     tx: &mut brz_mysql::MysqlTransactionService,
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     project: store::Node,
     issue: store::Node,
     input: &AssignmentInput,
     ordering: Option<Reordering>,
     actor: i32,
 ) -> MysqlResult<Result<Effects, FastApiError>> {
-    let previous_user = i32::try_from(issue.assignee_user_id)
-        .ok()
-        .filter(|id| *id != 0);
-    let actor = i64::from(actor);
-    let assignment = groups::prepare_assignment(
-        state,
+    let assignment = match groups::prepare_assignment(
+        lookup,
+        erp,
         &project,
         issue,
         &input.assignee_id,
-        actor,
+        i64::from(actor),
         context(input),
+        groups::AdmissionPolicy::OnAssignmentChange,
     )
     .await
-    .map_err(dependency)?;
-    groups::apply_assignment_on(tx, &project, &assignment).await?;
+    {
+        Ok(assignment) => assignment,
+        Err(error) => {
+            return Ok(Err(routing_error(tx, lookup, actor, error).await?));
+        }
+    };
+    let changed = groups::apply_assignment_on(tx, &project, &assignment).await?;
     finish_group(
         tx,
-        state,
+        lookup.mysql,
         &project,
         &assignment,
         input,
         ordering,
-        previous_user,
+        changed,
     )
     .await
     .map(Ok)
@@ -413,25 +513,41 @@ async fn assign_group(
 
 pub(super) async fn finish_group(
     tx: &mut brz_mysql::MysqlTransactionService,
-    state: &AppState,
+    mysql: &MysqlService,
     project: &store::Node,
     assignment: &groups::GroupAssignment,
     input: &AssignmentInput,
     ordering: Option<Reordering>,
-    previous_user: Option<i32>,
+    changed: bool,
 ) -> MysqlResult<Effects> {
     let actor = assignment.actor;
     let issue = &assignment.issue;
     let mut effects = Effects {
-        previous_user,
+        previous_user: i32::try_from(issue.assignee_user_id)
+            .ok()
+            .filter(|id| *id != 0),
         ..Effects::default()
     };
+    if let Some(order) = ordering {
+        tx.execute(
+            "UPDATE loop_items SET sort_order=? WHERE id=?",
+            (order.own_order, issue.id.as_str()),
+        )
+        .await?;
+        order.persist(tx).await?;
+    }
+    // Manual handoff is once per immutable assignment. Explicit automation
+    // retries and independent coordinator commands own their own receipts.
+    if !changed {
+        return Ok(effects);
+    }
     if let Some(admission) = &assignment.admission {
         let execution = queue::enqueue_intent_on(
             tx,
             issue,
             None,
-            &format!("collaboration-group:{}:{}", issue.id, assignment.key),
+            // OnAssignmentChange only admits a freshly generated assignment key.
+            queue::IntentScope::Fresh(&groups::manual_scope(&issue.id, &assignment.key)),
             admission,
         )
         .await?;
@@ -439,7 +555,7 @@ pub(super) async fn finish_group(
     } else if input.notify_assignee {
         let leader =
             authority::integer(&assignment.group["leader"]["id"]).ok_or(MysqlError::RowNotFound)?;
-        let mut payload = notifications::target(&state.mysql, project, issue, leader)
+        let mut payload = notifications::target(mysql, project, issue, leader)
             .await
             .map_err(dependency)?;
         payload["action"] = json!("coordinate_collaboration_group");
@@ -454,19 +570,11 @@ pub(super) async fn finish_group(
                 actor,
                 "assignment",
                 &format!("请协调：{}", issue.title),
-                "你是该协作小组的负责人。请打开事项分配本轮任务并验收结果。",
+                groups::COORDINATOR_NOTICE,
                 payload,
             )
             .await?,
         );
-    }
-    if let Some(order) = ordering {
-        tx.execute(
-            "UPDATE loop_items SET sort_order=? WHERE id=?",
-            (order.own_order, issue.id.as_str()),
-        )
-        .await?;
-        order.persist(tx).await?;
     }
     Ok(effects)
 }
@@ -484,7 +592,6 @@ mod tests {
                 )
             })
             .await
-            .unwrap()
             .unwrap();
             assert!(result.is_none());
         }
@@ -497,10 +604,7 @@ mod tests {
             (Origin::Reassign, "in_progress"),
             (Origin::External, "completed"),
         ] {
-            let result = admit(origin, status, async { Ok(42) })
-                .await
-                .unwrap()
-                .unwrap();
+            let result = admit(origin, status, async { Ok(42) }).await.unwrap();
             assert_eq!(result, Some(42));
         }
     }
@@ -512,8 +616,8 @@ mod tests {
                 anyhow::bail!("Private Agent is not shared with this member")
             })
             .await
-            .unwrap()
             .unwrap_err();
+            let denial = admission_error(denial).unwrap();
             assert_eq!(denial.status(), StatusCode::FORBIDDEN);
             assert_eq!(denial.body_json(), json!({"detail": PRIVATE_AGENT}));
         }
@@ -523,18 +627,13 @@ mod tests {
     async fn unavailable_environment_is_validation_but_database_errors_are_not() {
         let denial = admit::<()>(Origin::Create, "in_progress", async {
             anyhow::bail!("RUNNER_ENVIRONMENT_UNAVAILABLE: No execution environment is authorized for this selection")
-        }).await.unwrap().unwrap_err();
+        }).await.unwrap_err();
+        let denial = admission_error(denial).unwrap();
         assert_eq!(denial.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(
             denial.body_json()["detail"]["error_code"],
             "RUNNER_ENVIRONMENT_UNAVAILABLE"
         );
-        assert!(
-            admit::<()>(Origin::Create, "in_progress", async {
-                Err(MysqlError::RowNotFound.into())
-            })
-            .await
-            .is_err()
-        );
+        assert!(admission_error(MysqlError::RowNotFound.into()).is_err());
     }
 }

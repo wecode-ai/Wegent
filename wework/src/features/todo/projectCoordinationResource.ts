@@ -64,7 +64,14 @@ export function createProjectCoordinationResource(
       publish({
         status: mine ? 'loading' : 'ready',
         settled: true,
-        data: { state, mine },
+        data: {
+          state,
+          mine,
+          processing:
+            mine && snapshot.data?.state.binding?.generation === state.binding?.generation
+              ? snapshot.data?.processing
+              : undefined,
+        },
         error: undefined,
       })
       if (!mine || !current(revision)) return

@@ -4,6 +4,14 @@ sidebar_position: 1
 
 # 项目工作台 SDK
 
+在 Wework 先开启 **设置 → 通用 → 实验性功能**，再从 **项目设置 → 系统接入** 选择运行设备，点 **让 AI 编写** 可以直接编辑和试跑。清单设为 `"sdk": true` 时可用 `sources.pages`、`state.changed`、`model.json`、`data.upsert` 和 `debug`。原生 `call` 与 `browser(id)` 也可直接使用。参见[不依赖 SDK 的 HTTP 示例](../../examples/project-integrations/health.json)和[使用 SDK 的微博选题程序](../../examples/project-integrations/weibo-editor/index.ts)。
+
+[热搜选题台](../../docs/zh/wework/projects.md#热搜选题与设备同步)展示了如何将实时榜单、分析建议和多人稿件分开保存。只有完整的机器快照可使用 `data.put(collection, key, value, revision, { newerBy: 'end' })`。辅助读取或模型失败时，可按[接入协议](../../docs/zh/wegent/developer-guide/collaboration-data-sources.md)显式返回 `{ incomplete: 'read' }` 或 `{ incomplete: 'model' }`，让同步保留有效快照并报告失败。人工稿件始终按所读版本保存。
+
+要把现有系统接入项目，可直接让服务返回 JSON、在设备上运行原生 JavaScript，或导入 `@wegent/smart-app-sdk/integration` 获得类型和辅助方法。三种方式共用[协作数据接入协议和示例](../../docs/zh/wegent/developer-guide/collaboration-data-sources.md)。网页爬虫在接入程序中直接调用 `browser(id)`。可操作 Wework 内置浏览器、读取同源 GET 或监听页面 JSON 响应。参考[原生脚本](../../examples/project-integrations/crawler.json)和[可选 SDK 示例](../../examples/project-integrations/catalog/index.ts)。固定脚本无需模型。
+
+[三个可运行的 Agent 示例](../../docs/zh/wegent/developer-guide/collaboration-data-sources.md#agent-workflows)覆盖网页补证、MCP 告警调查和退款审批。程序用 `run.mode` 和 `run.revision` 识别本次执行，用 `state` 保存进度，用 `actions.status(id,key)` 核对本机发送结果。目标系统的业务结果需要单独查询。下文介绍自定义工作台界面。
+
 在仓库根目录运行下列命令，创建应用并构建独立发布目录。两个目录的父目录必须存在，目标目录必须是新的。已有应用直接执行第二条命令。
 
 ```sh
@@ -67,6 +75,14 @@ const current = await app.actions.status({ id: receipt.id })
 预览使用隔离来源、示例上下文和临时数据。请在已授权的测试安装中校验真实操作。客服示例见 `examples/project-workbench/customer-service` 1.0.3。调度与目录分页配置见[部署说明](../../docs/zh/wegent/developer-guide/project-workbench.md)。
 
 ## Project workbench SDK
+
+In Wework, enable **Settings → General → Experimental features**, then choose an execution device under **Project settings → System integrations**. **Develop with AI** opens an editor and preview. With `"sdk": true`, use `sources.pages`, `state.changed`, `model.json`, `data.upsert` and `debug`. Lower-level `call` and `browser(id)` are also available. See the [plain HTTP example](../../examples/project-integrations/health.json) and [Weibo collector with the SDK](../../examples/project-integrations/weibo-editor/index.ts).
+
+The [Weibo editorial workbench](../../docs/en/wework/projects.md#weibo-trends-and-device-sync) keeps live rankings, suggestions and team drafts separate. Use `data.put(collection, key, value, revision, { newerBy: 'end' })` only for complete machine-owned snapshots. On a supplementary read or model failure, the [integration protocol](../../docs/en/wegent/developer-guide/collaboration-data-sources.md) lets you return `{ incomplete: 'read' }` or `{ incomplete: 'model' }` to preserve a validated snapshot during sync and report the failure. Always save human edits against the version the editor read.
+
+A service returning JSON, a plain JavaScript function on a device and a program using the optional `@wegent/smart-app-sdk/integration` helpers all use the same [project integration protocol](../../docs/en/wegent/developer-guide/collaboration-data-sources.md). Call `browser(id)` in a device program to browse sites in Wework, make same-origin GET requests or observe JSON responses. See the [plain JavaScript crawler](../../examples/project-integrations/crawler.json) and [optional SDK example](../../examples/project-integrations/catalog/index.ts). Deterministic scripts run without a model.
+
+[Three runnable agent workflows](../../docs/en/wegent/developer-guide/collaboration-data-sources.md#agent-workflows) cover web evidence, incident investigation over MCP and refund approvals. Use `run.mode` and `run.revision` to identify the execution, `state` for progress and `actions.status(id,key)` for device receipts. Check the business outcome separately at the destination. The rest of this guide covers custom workbench interfaces.
 
 Run the two commands above from the repository root. Use new directories under an existing parent. Skip scaffolding for an existing app. Build after changes to create an upload directory containing the project manifest, static assets under `dist/` and the SDK. Keep test data, credentials and non-public sources outside that directory.
 

@@ -3,7 +3,79 @@
 
 use super::*;
 
+impl ActiveLocalExecution {
+    pub(in crate::runtime_work::handler) fn pending_generated_codex_input(
+        &self,
+        request: &ExecutionRequest,
+    ) -> Option<(String, &Value)> {
+        if self.stop_requested
+            || self
+                .generated_user_start
+                .as_ref()
+                .is_some_and(|start| start.is_completed())
+        {
+            return None;
+        }
+        let message = self
+            .request
+            .as_ref()?
+            .extra
+            .get("runtime_generated_user_message")?;
+        let client_id = initial_turn_presentation(request)?.1?;
+        (message["id"] == client_id).then_some((client_id, message))
+    }
+}
+
 impl RuntimeWorkRpcHandler {
+    fn emit_codex_response_created(&self, task_id: &str, request: &ExecutionRequest) {
+        self.emit_task_response(
+            "response.created",
+            task_id,
+            request,
+            json!({"response":{"status":"in_progress","turnId":request.subtask_id}}),
+        );
+    }
+
+    // The native stream and the turn/start receipt are independent. The first
+    // accepted start publishes the input. The other waits for publication
+    // before it can deliver any output, without locking unrelated executions.
+    pub(in crate::runtime_work::handler) fn publish_generated_codex_start(
+        &self,
+        task_id: &str,
+        execution_id: u64,
+        turn_id: &str,
+        request: &ExecutionRequest,
+    ) {
+        let (published, message) = {
+            let mut executions = self
+                .active_local_executions
+                .lock()
+                .expect("active execution lock");
+            let Some(execution) = executions
+                .get_mut(task_id)
+                .filter(|execution| execution.execution_id == execution_id)
+            else {
+                return;
+            };
+            let Some((_, message)) = execution.pending_generated_codex_input(request) else {
+                return;
+            };
+            let message = message.clone();
+            let published = execution
+                .generated_user_start
+                .get_or_insert_with(|| Arc::new(std::sync::Once::new()));
+            (Arc::clone(published), message)
+        };
+        published.call_once(|| {
+            let mut opening = request.clone();
+            opening.subtask_id = turn_id.to_owned();
+            opening
+                .extra
+                .insert("runtime_generated_user_message".into(), message);
+            self.emit_codex_response_created(task_id, &opening);
+        });
+    }
+
     pub(in crate::runtime_work::handler) fn prepare_codex_session(
         &self,
         mut turn: SpawnTurnRequest,
@@ -14,6 +86,7 @@ impl RuntimeWorkRpcHandler {
         let delivered_policy = execution_context.as_ref().ok().and_then(Clone::clone);
         let witness = crate::task_runtime::mcp::begin_stand_in_turn_witness(&mut turn.request);
         let recovery_turn = turn.clone();
+        let side_parent_conversation_id = self.take_side_parent(&mut turn);
         let recovery_account = codex_accounts::quota_account_identity(&turn.request);
         let owner_input = turn.send_payload.as_ref().is_some_and(|payload| {
             payload[crate::runtime_work::handler::control::connection_events::OWNER_INPUT] == true
@@ -93,7 +166,7 @@ impl RuntimeWorkRpcHandler {
             command,
             ReservationOwner::from_request(&request),
             None,
-            move |execution_id, cancel_rx, guard| {
+            move |execution_id, mut cancel_rx, guard| {
                 if let Some(mut preparing) = preparing {
                     preparing.remove(&local_task_id);
                 }
@@ -135,18 +208,13 @@ impl RuntimeWorkRpcHandler {
                             completion.settle(command_journal::CommandState::RecoveryRequired);
                             return;
                         }
-                        handler.store.update_task(&turn_local_task_id, |link| {
-                            let active = handler
-                                .active_local_executions
-                                .lock()
-                                .expect("active local execution map lock should not be poisoned");
-                            if active
-                                .get(&turn_local_task_id)
-                                .is_some_and(|control| control.execution_id == execution_id)
-                            {
+                        handler.update_current_execution_task(
+                            &turn_local_task_id,
+                            execution_id,
+                            |link| {
                                 apply_local_task_failure(link, &error);
-                            }
-                        });
+                            },
+                        );
                         completion.settle(command_journal::CommandState::Failed);
                         return;
                     }
@@ -384,17 +452,22 @@ impl RuntimeWorkRpcHandler {
                                 &active_turn_local_task_id,
                                 event_request.clone(),
                             );
-                            active_turn_handler.emit_task_response(
-                                "response.created",
-                                &active_turn_local_task_id,
-                                &event_request,
-                                json!({
-                                    "response": {
-                                        "status": "in_progress",
-                                        "turnId": turn_id,
-                                    }
-                                }),
-                            );
+                            if event_request
+                                .extra
+                                .contains_key("runtime_generated_user_message")
+                            {
+                                active_turn_handler.publish_generated_codex_start(
+                                    &active_turn_local_task_id,
+                                    active_turn_execution_id,
+                                    &turn_id,
+                                    &event_request,
+                                );
+                            } else {
+                                active_turn_handler.emit_codex_response_created(
+                                    &active_turn_local_task_id,
+                                    &event_request,
+                                );
+                            }
                         });
                     let finished_turn_handler = handler.clone();
                     let finished_turn_local_task_id = turn_local_task_id.clone();
@@ -444,49 +517,59 @@ impl RuntimeWorkRpcHandler {
                             .await?;
                         let resume_goal_only =
                             request.extra.get(RESUME_GOAL_ONLY_MARKER) == Some(&Value::Bool(true));
-                        let gateway_credentials = handler
-                            .model_gateway_credentials(
+                        let (gateway_credentials, model_turn) = tokio::select! {
+                            biased;
+                            _ = &mut cancel_rx, if request.project_group_execution() => {
+                                return Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned());
+                            }
+                            credentials = handler.codex_turn_credentials(
                                 &turn_local_task_id,
                                 &mut request,
                                 resume_goal_only,
-                            )
-                            .await?;
-                        crate::agents::CodexTurnConnection::Routed(&handler.codex_app_server)
-                            .run(
-                                request.clone(),
-                                CodexAppServerTurnOptions {
-                                    gateway_credentials,
-                                    scoped_input_admission: scoped_followup
-                                        .map(|scope| scope.native_admission(handler.clone())),
-                                    input_admission: handler
-                                        .automatic_input_admission(&turn_local_task_id, &request),
-                                    input_delivery,
-                                    event_goal,
-                                    recover_usage_limits: true,
-                                    quota_resume: quota_recovery::wait(&recovery_turn)
-                                        .map(|wait| wait.recovery),
-                                    interrupted_turn: request
-                                        .extra
-                                        .get(command_journal::INTERRUPTED_TURN)
-                                        .and_then(Value::as_str)
-                                        .map(ToOwned::to_owned),
-                                    defer_interactive_forms: false,
-                                    direct_thread_id,
-                                    fork_thread_id,
-                                    fork_thread_path,
-                                    resume_thread_id,
-                                    resume_goal_only,
-                                    initial_thread_goal,
-                                    notifications: Some(notification_tx),
-                                    cancellation: Some(cancel_rx),
-                                    request_user_input_answers: Some(request_user_input_rx),
-                                    thread_started: Some(thread_started),
-                                    active_turn_started: Some(active_turn_started),
-                                    active_turn_finished: Some(active_turn_finished),
-                                    overload_turn_recovering: Some(overload_turn_recovering),
-                                },
-                            )
-                            .await
+                            ) => credentials?,
+                        };
+                        let result =
+                            crate::agents::CodexTurnConnection::Routed(&handler.codex_app_server)
+                                .run(
+                                    request.clone(),
+                                    CodexAppServerTurnOptions {
+                                        gateway_credentials,
+                                        scoped_input_admission: scoped_followup
+                                            .map(|scope| scope.native_admission(handler.clone())),
+                                        input_admission: handler.automatic_input_admission(
+                                            &turn_local_task_id,
+                                            &request,
+                                        ),
+                                        input_delivery,
+                                        event_goal,
+                                        recover_usage_limits: true,
+                                        quota_resume: quota_recovery::wait(&recovery_turn)
+                                            .map(|wait| wait.recovery),
+                                        interrupted_turn: request
+                                            .extra
+                                            .get(command_journal::INTERRUPTED_TURN)
+                                            .and_then(Value::as_str)
+                                            .map(ToOwned::to_owned),
+                                        defer_interactive_forms: false,
+                                        direct_thread_id,
+                                        fork_thread_id,
+                                        fork_thread_path,
+                                        side_parent_conversation_id,
+                                        resume_thread_id,
+                                        resume_goal_only,
+                                        initial_thread_goal,
+                                        notifications: Some(notification_tx),
+                                        cancellation: Some(cancel_rx),
+                                        request_user_input_answers: Some(request_user_input_rx),
+                                        thread_started: Some(thread_started),
+                                        active_turn_started: Some(active_turn_started),
+                                        active_turn_finished: Some(active_turn_finished),
+                                        overload_turn_recovering: Some(overload_turn_recovering),
+                                    },
+                                )
+                                .await;
+                        drop(model_turn);
+                        result
                     }
                     .await;
                     handler.log_turn_cleanup_stage(

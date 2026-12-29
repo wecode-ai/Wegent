@@ -1,3 +1,5 @@
+import { hasRuntimeGuidanceTarget } from '@wegent/chat-core/conversation-queue'
+import { CONNECTOR_AUTH_CONTINUATION_PREFIX } from '@wegent/collaboration/connector-auth'
 import { resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { formatOperationError } from '@/lib/operation-error'
 import { track } from '@/telemetry/client'
@@ -84,6 +86,7 @@ import {
   rollbackRejectedRuntimeConversationTurn,
   isInterruptedGuidance,
   runtimeAddressDebug,
+  createQueuedMessageId,
   summarizeWorkbenchMessages,
   debugRuntimePaneMessageFlow,
   isEditableLastUserMessage,
@@ -96,6 +99,7 @@ import type {
 import type { PaneCommandContext } from './workbenchPaneCommandContext'
 
 type ContinuationOptions = Pick<RuntimePaneQueuedMessage, 'displayContent' | 'attachments'> & {
+  connectorAuth?: boolean
   appendAcceptedMessage?: boolean
   guidanceCorrection?: RuntimePaneQueuedMessage['guidanceCorrection']
 }
@@ -186,12 +190,30 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     const {
       currentRuntimeTask,
       lifecycleStore,
+      projectChat,
       sendRuntimePaneMessage,
       answeredRequestUserInputIds,
     } = sessionOwner.frame
     const { setError, setQueuedMessages } = sessionOwner.commands
 
     if (!currentRuntimeTask) return { accepted: false, queued: false }
+    if (
+      !message.requestUserInputResponse &&
+      projectChat.isModelCatalogReady &&
+      !projectChat.modelDeviceCatalogLoading &&
+      !pendingRequestUserInputPayload(
+        getRuntimeConversationMessages(currentRuntimeTask),
+        answeredRequestUserInputIds
+      )
+    ) {
+      const taskSelection = projectChat.resolveRuntimeTaskModelSelection?.(currentRuntimeTask)
+      if (taskSelection && taskSelection.selectionResolved && !taskSelection.selectionReady) {
+        ;(options.onError ?? setError)(
+          i18n.t('workbench.harness_model_required', '请选择可用的 Wework 模型')
+        )
+        return { accepted: false, queued: false }
+      }
+    }
     const operation = beginRuntimeConversationOperation(currentRuntimeTask)
     let pendingAdmission = false
     try {
@@ -387,9 +409,12 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     } = sessionOwner.commands
 
     if (!currentRuntimeTask) return false
-    const { appendAcceptedMessage, ...messageOptions } = options ?? {}
+    const { appendAcceptedMessage, connectorAuth, ...messageOptions } = options ?? {}
+    const prefix = connectorAuth
+      ? CONNECTOR_AUTH_CONTINUATION_PREFIX
+      : 'runtime-retry-continuation-'
     const message: RuntimePaneQueuedMessage = {
-      id: `runtime-retry-continuation-${crypto.randomUUID()}`,
+      id: `${prefix}${crypto.randomUUID()}`,
       content: input,
       ...messageOptions,
       ...(appendAcceptedMessage === false ? { appendAcceptedMessage: false } : {}),
@@ -678,13 +703,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
 
     setError(null)
     const lifecycle = lifecycleStore.getTask(currentRuntimeTask)
-    const hasGuidanceTarget =
-      lifecycle?.turn.active ||
-      (!lifecycle?.task?.executionState &&
-        lifecycle?.execution.running &&
-        lifecycle.task?.running &&
-        lifecycle.goalStatus !== 'active')
-    if (queuedMessage.requestUserInputResponse || !hasGuidanceTarget) {
+    if (queuedMessage.requestUserInputResponse || !hasRuntimeGuidanceTarget(lifecycle)) {
       return (await queueController?.send(queuedMessage, true)) ?? false
     }
 
@@ -851,7 +870,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       const answerIsUserMessage = options.appendUserMessage || asyncQuestion
       if (answerIsUserMessage) {
         const answerMessage: RuntimePaneQueuedMessage = {
-          id: `queued-runtime-pane-${crypto.randomUUID()}`,
+          id: createQueuedMessageId(),
           content: message,
           ...(attachments.length ? { attachments: persistAttachmentReferences(attachments) } : {}),
           status: 'queued',

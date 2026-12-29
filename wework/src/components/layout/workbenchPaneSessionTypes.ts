@@ -1,4 +1,5 @@
 import type { RuntimeMessageSequenceBatch } from '@/api/runtimeMessageSequence'
+import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { CodeCommentContext } from '@/types/workspace-files'
 import type {
   Attachment,
@@ -20,6 +21,7 @@ export interface WorkbenchPaneSessionOptions {
   debugSnapshotEnabled?: boolean
   presentationActive?: boolean
   separateTranscript?: boolean
+  projectChatOverride?: WorkbenchPaneContextValue['projectChat']
 }
 
 export interface SendRequestUserInputResponseOptions {

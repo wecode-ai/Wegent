@@ -3,9 +3,11 @@ import { useTranslation } from '@/hooks/useTranslation'
 import type { BrowserFindState } from './browser-find-store'
 
 export function BrowserFindBar(props: {
+  ownerLabel: string
   query: string
   result: BrowserFindState | null
   unavailable: boolean
+  focusRequest?: number
   onQueryChange: (query: string) => void
   onStep: (direction: 1 | -1) => void
   onClose: () => void

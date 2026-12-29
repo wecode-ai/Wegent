@@ -84,3 +84,38 @@ def test_direct_access_gate_still_excludes_reader_and_explicit_denial(
             KnowledgeService.get_all_knowledge_bases_grouped(test_db, viewer.id)
         )
     }
+
+
+@pytest.mark.unit
+def test_grouped_navigation_inherits_only_visible_libraries(test_db: Session) -> None:
+    owner = _create_user(test_db, "owner")
+    viewer = _create_user(test_db, "viewer")
+    parent = _create_namespace(test_db, owner, "team")
+    middle = _create_namespace(test_db, owner, "team/sub")
+    child = _create_namespace(test_db, owner, "team/sub/docs")
+    _add_member(test_db, parent, owner, GroupRole.Owner, owner.id)
+    membership = _add_member(test_db, parent, viewer, GroupRole.Reporter, owner.id)
+    visible = KnowledgeService.create_knowledge_base(
+        test_db, owner.id, KnowledgeBaseCreate(name="guide", namespace=child.name)
+    )
+    restricted = KnowledgeService.create_knowledge_base(
+        test_db,
+        owner.id,
+        KnowledgeBaseCreate(
+            name="private", namespace=middle.name, direct_access_requirement="edit"
+        ),
+    )
+
+    assert KnowledgeService.get_knowledge_base(test_db, visible, viewer.id)[1]
+    assert not KnowledgeService.get_knowledge_base(test_db, restricted, viewer.id)[1]
+    response = KnowledgeService.get_all_knowledge_bases_grouped(test_db, viewer.id)
+    groups = {group.group_name: group.knowledge_bases for group in response.groups}
+    assert set(groups) == {parent.name, child.name}
+    assert groups[parent.name] == []
+    assert [(kb.id, kb.my_role) for kb in groups[child.name]] == [(visible, "Reporter")]
+
+    test_db.delete(membership)
+    test_db.commit()
+    revoked = KnowledgeService.get_all_knowledge_bases_grouped(test_db, viewer.id)
+    assert not _rows(revoked)
+    assert not KnowledgeService.get_knowledge_base(test_db, visible, viewer.id)[1]

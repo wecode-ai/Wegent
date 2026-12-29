@@ -18,7 +18,6 @@ export {
 } from './registry'
 export { handleSchemeURL, createSchemeLinkHandler } from './handler'
 export { checkAuth, withAuth } from './auth'
-export { useSchemeURL } from './hooks'
 export { useSchemeMessageActions } from './hooks/useSchemeMessageActions'
 
 // Initializers

@@ -12,6 +12,9 @@
 //! overridden by the team-backed edit policy, the `execute` project decision
 //! from that same access, and `require_project_agent`'s stored resource
 //! authorization.
+use std::collections::{HashMap, hash_map::Entry};
+
+use brz_mysql::FromMysqlRow;
 use serde::Serialize;
 
 use super::handler::internal_error;
@@ -51,6 +54,13 @@ impl WorkspaceBindingView {
             runtime_project_key: None,
         }
     }
+}
+
+#[derive(FromMysqlRow)]
+struct AgentTeam {
+    user_id: i32,
+    namespace: String,
+    supported: bool,
 }
 
 /// One `ProjectChatAgentView` projection used by
@@ -109,61 +119,78 @@ pub(crate) struct AgentView {
     updated_at: Option<String>,
 }
 
-/// `project_chat_service.agent_to_view(row, db=db, viewer_user_id=viewer,
-/// project_access=access)`: resolve the creator's display name (a no-op read
-/// for the caller), then project the row. Both `list_agents_for_access` and the
-/// board-snapshot service thread the already-resolved access, so `can_edit` and
-/// `can_use` never re-run the role query.
-pub(crate) async fn agent_to_view(
+async fn load_agent_team(state: &ProjectState, id: i64) -> Result<Option<AgentTeam>, FastApiError> {
+    let sql = format!(
+        "SELECT user_id, namespace, {} AS supported FROM kinds \
+         WHERE id=? AND kind='Team' AND is_active",
+        crate::project_authority::SUPPORTED_TEAM
+    );
+    state
+        .mysql
+        .fetch_optional(sql, (id,))
+        .await
+        .map_err(internal_error)
+}
+
+/// Both project lists apply visibility before resolving permissions and display names.
+pub(crate) async fn visible_agents(
     state: &ProjectState,
-    row: &AgentRow,
+    access: &ProjectAccess,
     viewer_id: i32,
     viewer_name: &str,
-    access: &ProjectAccess,
-) -> Result<AgentView, FastApiError> {
-    let config = row.bot_config();
-    // `db.get(Kind, int(config["wegent_team_id"]))` for a team-backed
-    // definition; the source retains the loaded row for `require_project_team`.
-    let team = match config.wegent_team_id() {
-        Some(team_id) => workspace_kind(&state.mysql, Some(team_id))
-            .await
-            .map_err(internal_error)?,
-        None => None,
-    };
-    // `can_edit_project_definition`: a team-backed definition always yields to
-    // `can_edit_team`; an inline definition needs visibility and `Maintainer`
-    // on the shared access.
-    let can_edit = match config.wegent_team_id() {
-        Some(_) => can_edit_team(state, team.as_ref(), viewer_id).await?,
-        None => agent_visible_to_user(row, viewer_id) && has_permission(&access.role, "Maintainer"),
-    };
-    // `db.get(User, row.created_by_user_id)`: the source identity map already
-    // holds the caller, so only another creator needs a read. `Session.get`
-    // labels the entity columns and inlines the integer key (no `LIMIT`).
-    let created_by_user_name = match row.created_by_user_id {
-        Some(id) if id == viewer_id => Some(viewer_name.to_string()),
-        Some(id) => BoardSnapshotRepository::new(&state.mysql)
-            .creator_user_name(id)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "project agent creator lookup failed");
-                FastApiError::detail(
-                    brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-                    "Internal server error",
-                )
-            })?,
-        None => None,
-    };
-    let (can_use, unavailable_reason) =
-        agent_can_use(state, row, &config, team.as_ref(), access).await?;
-    Ok(agent_view_from_row(
-        row,
-        viewer_id,
-        created_by_user_name,
-        can_edit,
-        can_use,
-        unavailable_reason,
-    ))
+    include_archived: bool,
+) -> Result<Vec<AgentView>, FastApiError> {
+    let repository = BoardSnapshotRepository::new(&state.mysql);
+    let rows = repository
+        .list_agents(&access.project.id, include_archived)
+        .await
+        .map_err(internal_error)?;
+    let mut teams: HashMap<i64, Option<AgentTeam>> = HashMap::new();
+    let mut creators = HashMap::from([(viewer_id, Some(viewer_name.to_owned()))]);
+    let mut group_edits = HashMap::new();
+    let mut views = Vec::new();
+    for row in rows
+        .iter()
+        .filter(|row| agent_visible_to_user(row, viewer_id))
+    {
+        let config = row.bot_config();
+        let (team, can_edit) = if let Some(id) = config.wegent_team_id() {
+            let team = match teams.entry(id) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(load_agent_team(state, id).await?),
+            }
+            .as_ref();
+            let can_edit = can_edit_team(state, team, viewer_id, &mut group_edits).await?;
+            (team, can_edit)
+        } else {
+            (None, has_permission(&access.role, "Maintainer"))
+        };
+        let created_by_user_name = match row.created_by_user_id {
+            Some(id) => match creators.entry(id) {
+                Entry::Occupied(entry) => entry.get().clone(),
+                Entry::Vacant(entry) => entry
+                    .insert(
+                        repository
+                            .creator_user_name(id)
+                            .await
+                            .map_err(internal_error)?,
+                    )
+                    .clone(),
+            },
+            None => None,
+        };
+        let (can_use, unavailable_reason) =
+            agent_can_use(state, row, &config, team, access).await?;
+        views.push(agent_view_from_row(
+            row,
+            viewer_id,
+            created_by_user_name,
+            can_edit,
+            can_use,
+            unavailable_reason,
+        ));
+    }
+    Ok(views)
 }
 
 /// `team_access_policy.can_edit_team`: an active `Team` definition owned by
@@ -171,24 +198,27 @@ pub(crate) async fn agent_to_view(
 /// holds at least `Developer`.
 async fn can_edit_team(
     state: &ProjectState,
-    team: Option<&super::repository::WorkspaceKindRow>,
+    team: Option<&AgentTeam>,
     viewer_id: i32,
+    group_edits: &mut HashMap<String, bool>,
 ) -> Result<bool, FastApiError> {
     let Some(team) = team else {
         return Ok(false);
     };
-    if !team.is_active || team.kind != "Team" {
-        return Ok(false);
-    }
     if team.namespace == "default" {
         return Ok(team.user_id == viewer_id);
+    }
+    if let Some(allowed) = group_edits.get(&team.namespace) {
+        return Ok(*allowed);
     }
     let role = state
         .team_group_roles
         .effective_role(i64::from(viewer_id), &team.namespace)
         .await
         .map_err(internal_error)?;
-    Ok(role.is_some_and(|role| has_permission(&role, "Developer")))
+    let allowed = role.is_some_and(|role| has_permission(&role, "Developer"));
+    group_edits.insert(team.namespace.clone(), allowed);
+    Ok(allowed)
 }
 
 /// `agent_to_view`'s permission evaluation with the shared `project_access`:
@@ -199,7 +229,7 @@ async fn agent_can_use(
     state: &ProjectState,
     row: &AgentRow,
     config: &BotConfig<'_>,
-    team: Option<&super::repository::WorkspaceKindRow>,
+    team: Option<&AgentTeam>,
     access: &ProjectAccess,
 ) -> Result<(bool, Option<String>), FastApiError> {
     let mut unavailable_reason = config.permission_migration_reason();
@@ -224,9 +254,12 @@ async fn project_agent_authorized(
     row: &AgentRow,
     access: &ProjectAccess,
     config: &BotConfig<'_>,
-    team: Option<&super::repository::WorkspaceKindRow>,
+    team: Option<&AgentTeam>,
 ) -> Result<bool, FastApiError> {
     if row.status.as_deref() != Some("active") || !datetime_is_unset(row.deleted_at) {
+        return Ok(false);
+    }
+    if team.is_some_and(|team| !team.supported) {
         return Ok(false);
     }
     let Some(workspace_id) = access.workspace_id else {
@@ -253,9 +286,6 @@ async fn project_agent_authorized(
             let Some(team) = team else {
                 return Ok(false);
             };
-            if team.kind != "Team" || !team.is_active {
-                return Ok(false);
-            }
             match grant {
                 None if config.project_only() => return Ok(false),
                 None => {

@@ -258,3 +258,9 @@ Disconnecting cloud only clears cloud connection storage. It does not affect:
 - The local executor.
 
 After disconnecting, cloud devices, server models, proxy, and cloud auth sync return to unavailable or connect-entry states.
+
+## Reusing a login in development and source verification
+
+Authorize once in a fresh development worktree or a source-mode `ai:verify start` session. Other development instances without a local login record restore that account using the original server address and the OS-encrypted desktop refresh credential. Tests can access real cloud data for that account. Signing out stops future reuse. Running instances may retain access until their current access tokens expire. Revocation, refresh credential expiry, and servers offering only legacy access tokens require fresh authorization.
+
+Worktrees with independent credentials keep their own login. Release builds, packaged verification, CI, ordinary desktop E2E runs and isolated workbenches do not participate. To test signed-out behavior or another account, launch an isolated session with `WEWORK_DEV_CLOUD=0 pnpm --filter wework ai:verify start`.

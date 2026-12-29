@@ -20,8 +20,11 @@
 //! The item projections mirror `site_application_types`; the sibling
 //! `GET /api/sites/:siteid/environment-variables` route lives in
 //! [`environment`].
+mod access;
+mod analytics;
 mod application_types;
 mod environment;
+mod metadata;
 mod response;
 mod upstream;
 
@@ -115,7 +118,7 @@ impl ListSitesQuery {
             &mut errors,
         );
         if !errors.is_empty() {
-            return Err(FastApiError::validation(Value::Array(errors)));
+            return Err(FastApiError::request_validation(Value::Array(errors)));
         }
         // `query=q.strip() if q and q.strip() else None`.
         let query = self

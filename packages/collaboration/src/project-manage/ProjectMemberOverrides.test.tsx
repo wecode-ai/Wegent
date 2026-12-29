@@ -78,7 +78,7 @@ function createHost(): ProjectManageHost {
       X: Icon,
     },
     translate: createCollaborationTranslator('zh-CN'),
-    confirm: vi.fn().mockReturnValue(true),
+    confirm: vi.fn().mockResolvedValue(true),
     trackCompleted: vi.fn(),
     trackFailed: vi.fn(),
     renderTooltip: ({ children }) => children,
@@ -207,6 +207,9 @@ describe('Project member overrides', () => {
     const api = createApi([promoted])
     const { host } = await render(api)
     const input = find<HTMLInputElement>('cloud-project-member-capability-2')
+    vi.mocked(host.confirm).mockResolvedValueOnce(false)
+    await act(async () => find<HTMLButtonElement>('cloud-project-member-remove-2').click())
+    expect(api.removeMember).not.toHaveBeenCalled()
     input.value = 'unsaved draft'
     api.listMembers.mockResolvedValue([inherited])
     await act(async () => find<HTMLButtonElement>('cloud-project-member-remove-2').click())

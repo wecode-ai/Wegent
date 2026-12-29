@@ -107,7 +107,7 @@ fn validate_field(
         "skill_refs" => optional_ref_list(key, raw, &["name", "namespace", "is_public"])?,
         "notification_webhooks" => optional_webhook_list(key, raw)?,
         "execution_target" => optional_execution_target(key, raw)?,
-        "expires_at" => optional_string_or_null(key, raw)?,
+        "expires_at" => optional_expiry(key, raw)?,
         // pydantic ignores unknown keys by default; they never enter `update_data`.
         _ => return Ok(()),
     };
@@ -140,8 +140,30 @@ fn optional_string(key: &str, raw: Value) -> Result<Value, FastApiError> {
     }
 }
 
-fn optional_string_or_null(key: &str, raw: Value) -> Result<Value, FastApiError> {
-    optional_string(key, raw)
+fn optional_expiry(key: &str, raw: Value) -> Result<Value, FastApiError> {
+    let message = "Input should be a valid datetime";
+    match &raw {
+        Value::Null => Ok(Value::Null),
+        Value::String(text) => crate::subscriptions_list::create::normalize_datetime(text)
+            .map(Value::String)
+            .ok_or_else(|| field_error(key, "datetime_parsing", message, &raw)),
+        _ => Err(field_error(key, "datetime_type", message, &raw)),
+    }
+}
+
+#[test]
+fn update_stores_expiry_like_creation() {
+    let normalize = |v| optional_expiry("expires_at", v);
+    assert_eq!(
+        normalize(json!("2026-12-31T11:53:00.000Z")).unwrap(),
+        json!("2026-12-31T11:53:00+00:00")
+    );
+    assert_eq!(
+        normalize(json!("2026-12-31T11:53:00.123+08:00")).unwrap(),
+        json!("2026-12-31T11:53:00.123000+08:00")
+    );
+    assert_eq!(normalize(Value::Null).unwrap(), Value::Null);
+    assert!(normalize(json!("invalid")).is_err());
 }
 
 fn optional_bool(key: &str, raw: Value) -> Result<Value, FastApiError> {

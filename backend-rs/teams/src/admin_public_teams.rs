@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::TeamsState;
 use crate::http_compat::FastApiError;
-use brz_json::{JsonNull, OpaqueJson};
+use brz_json::OpaqueJson;
 
 /// `kinds` projection rendered by `db.query(Kind)` (SQLAlchemy labels every
 /// column `kinds_<name>`); shared by the count subquery and the page query.
@@ -146,23 +146,24 @@ struct PublicTeamsParams {
     limit: i64,
 }
 
-/// One entry of FastAPI's 422 validation-error `detail` array.
+/// One entry of the application's 422 `errors` array.
 #[derive(Debug, Serialize)]
 struct ValidationEntry<'a> {
     #[serde(rename = "type")]
     kind: &'a str,
     loc: [&'a str; 2],
     msg: &'a str,
-    input: JsonNull,
+    input: &'a str,
 }
 
-/// FastAPI-style 422 validation-error body for a `Query(...)` constraint.
-fn validation_error(field: &str, kind: &str, message: &str) -> FastApiError {
-    FastApiError::validation(vec![ValidationEntry {
+/// The application's `validation_exception_handler` 422 body for a
+/// `Query(...)` constraint.
+fn validation_error(field: &str, kind: &str, message: &str, input: &str) -> FastApiError {
+    FastApiError::request_validation(vec![ValidationEntry {
         kind,
         loc: ["query", field],
         msg: message,
-        input: JsonNull,
+        input,
     }])
 }
 
@@ -187,22 +188,25 @@ fn parse_int(
     let Some(value) = raw else {
         return Ok(default);
     };
-    match value.parse::<i64>() {
+    match wegent_http_compat::validation::lax_i64(value) {
         Ok(parsed) if parsed < min => Err(validation_error(
             field,
             "greater_than_equal",
             "Input should be greater than or equal to 1",
+            value,
         )),
         Ok(parsed) if parsed > max => Err(validation_error(
             field,
             "less_than_equal",
             "Input should be less than or equal to 1000",
+            value,
         )),
         Ok(parsed) => Ok(parsed),
         Err(_) => Err(validation_error(
             field,
             "int_parsing",
             "Input should be a valid integer, unable to parse string as an integer",
+            value,
         )),
     }
 }
@@ -329,6 +333,43 @@ async fn public_teams(
         total: count.count_1,
         items: rows.iter().map(team_response).collect(),
     })
+}
+
+pub(super) async fn refresh(
+    mysql: impl brz_mysql::MysqlExecutor,
+    id: i64,
+) -> Result<serde_json::Value, FastApiError> {
+    let raw = crate::admin_public_kinds::refresh_row(mysql, id).await?;
+    let row = PublicTeamRow {
+        id: raw
+            .get_required("id")
+            .map_err(crate::admin_public_kinds::db)?,
+        user_id: raw
+            .get_required("user_id")
+            .map_err(crate::admin_public_kinds::db)?,
+        kind: raw
+            .get_required("kind")
+            .map_err(crate::admin_public_kinds::db)?,
+        name: raw
+            .get_required("name")
+            .map_err(crate::admin_public_kinds::db)?,
+        namespace: raw
+            .get_required("namespace")
+            .map_err(crate::admin_public_kinds::db)?,
+        json: raw
+            .get_required("json")
+            .map_err(crate::admin_public_kinds::db)?,
+        is_active: raw
+            .get_required("is_active")
+            .map_err(crate::admin_public_kinds::db)?,
+        created_at: raw
+            .get_required("created_at")
+            .map_err(crate::admin_public_kinds::db)?,
+        updated_at: raw
+            .get_required("updated_at")
+            .map_err(crate::admin_public_kinds::db)?,
+    };
+    serde_json::to_value(team_response(&row)).map_err(|_| FastApiError::internal())
 }
 
 #[cfg(test)]

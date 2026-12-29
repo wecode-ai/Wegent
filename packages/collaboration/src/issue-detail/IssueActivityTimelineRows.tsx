@@ -1,11 +1,7 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
-import {
-  CollapsiblePanel,
-  CollapsibleRoot,
-  CollapsibleTrigger,
-} from '../controls/Collapsible'
-import { IssueCollapsedActivity } from './IssueActivityFeed'
+import { CollapsiblePanel, CollapsibleRoot, CollapsibleTrigger } from '../controls/Collapsible'
+import { IssueCollapsedActivity, useNewestActivityFirst } from './IssueActivityFeed'
 import { IssueActivityAvatar, IssueCreatedActivity } from './IssueActivityPresentation'
 import {
   assignmentHistoryLabels,
@@ -43,10 +39,7 @@ function AgentProgressGroup({
     count: group.items.length,
   })
   return (
-    <div
-      className="desktop-issue-agent-progress-group"
-      data-testid="issue-agent-progress-group"
-    >
+    <div className="desktop-issue-agent-progress-group" data-testid="issue-agent-progress-group">
       <CollapsibleRoot open={open} onOpenChange={onToggle}>
         <CollapsibleTrigger
           className="desktop-issue-agent-progress-trigger"
@@ -62,10 +55,7 @@ function AgentProgressGroup({
             ·
           </span>
           <span className="shrink-0 text-text-secondary">{summaryLabel}</span>
-          <time
-            dateTime={group.lastAt}
-            className="shrink-0 tabular-nums text-text-muted"
-          >
+          <time dateTime={group.lastAt} className="shrink-0 tabular-nums text-text-muted">
             {formatIssueTimestamp(group.lastAt)}
           </time>
         </CollapsibleTrigger>
@@ -124,21 +114,26 @@ export function IssueActivityTimelineRows({
   const [expandedProgressIds, setExpandedProgressIds] = useState<ReadonlySet<string>>(
     () => new Set()
   )
+  const newestFirst = useNewestActivityFirst()
   const statusLabels = issueStatusHistoryLabels(translate)
   const assignmentLabels = assignmentHistoryLabels(translate)
   const displayRows: readonly GroupedIssueActivityRow[] = useMemo(
     () =>
       collapseAgentProgress
-        ? groupConsecutiveAgentProgressRows(rows, { pinnedMessageIds })
+        ? groupConsecutiveAgentProgressRows(rows, {
+            pinnedMessageIds,
+            delegatedLabel: translate('activity.delegated_by_assistant'),
+          })
         : rows,
-    [collapseAgentProgress, pinnedMessageIds, rows]
+    [collapseAgentProgress, pinnedMessageIds, rows, translate]
   )
   let previousDayKey: string | null = null
   let hasPreviousHistoryRow = false
   let collapsedCount = 0
   return (
     <div className="flex flex-col">
-      {displayRows.map((row, rowIndex) => {
+      {displayRows.map((item, rowIndex) => {
+        const row = newestFirst ? displayRows[displayRows.length - 1 - rowIndex] : item
         if (row.kind === 'collapsed') {
           previousDayKey = null
           hasPreviousHistoryRow = false

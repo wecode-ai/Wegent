@@ -32,6 +32,8 @@ pub struct Identity {
     pub user_name: String,
     /// `workspace_runner`, `api_key`, or `jwt`.
     pub auth_type: &'static str,
+    /// Database identity only, never the credential itself.
+    pub personal_key_id: Option<i64>,
     /// `users.email`, stored on the source connect session and used when the
     /// runtime relay binds the authenticated Wework identity.
     pub email: Option<String>,
@@ -51,6 +53,7 @@ const MAX_DEBOUNCE_ENTRIES: usize = 4096;
 /// The mutable part of one `/local-executor` namespace session.
 #[derive(Debug, Clone, Default)]
 pub struct DeviceSessionState {
+    pub(super) personal_key_id: Option<i64>,
     /// Canonical route id (`device_id` in the source session).
     pub device_id: Option<String>,
     /// The executor-reported id (`reported_device_id`).
@@ -97,7 +100,10 @@ impl DeviceSession {
             user_name: identity.user_name.clone(),
             auth_type: identity.auth_type,
             client_ip,
-            state: Mutex::new(DeviceSessionState::default()),
+            state: Mutex::new(DeviceSessionState {
+                personal_key_id: identity.personal_key_id,
+                ..Default::default()
+            }),
             online_closed: AtomicBool::new(false),
             online_gate: tokio::sync::Mutex::new(()),
         }
@@ -325,6 +331,7 @@ mod tests {
             user_id: 4443,
             user_name: "executor".into(),
             auth_type: "jwt",
+            personal_key_id: None,
             email: None,
         }
     }

@@ -1,5 +1,6 @@
-import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
+import { isDefaultWorkItemProject, type CloudLoopItem, type CloudProject } from '@/api/deliveries'
 import { Button } from '@/components/ui/button'
+import { Tooltip } from '@/components/ui/tooltip'
 import { projectKey, type ProjectSpaceApi } from '@/features/todo/projectSpaceSelection'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { RuntimeTaskAddress } from '@/types/api'
@@ -123,9 +124,13 @@ function WorkItemComposerGuideContent({
         ? `${taskCount} 个任务${otherTaskCount ? `，还有 ${otherTaskCount} 个` : ''}`
         : null
 
+  const boardLabel =
+    project?.name && !isDefaultWorkItemProject(project)
+      ? project.name
+      : t('workbench.default_work_item_board', '我的任务')
   const title = resolvedItem
     ? `${resolvedItem.title}${taskSummary ? ` · ${taskSummary}` : ''}`
-    : (project?.name ?? t('workbench.default_work_item_board', '我的任务'))
+    : boardLabel
 
   const projectMenu = menuOpen ? (
     <ProjectSpacePickerMenu
@@ -154,7 +159,7 @@ function WorkItemComposerGuideContent({
       >
         <div
           data-testid="project-space-context-pill"
-          title={title}
+          data-tooltip-label={title}
           className={[
             'flex w-full min-w-0 items-center gap-2 overflow-hidden text-sm text-text-secondary',
             toolbar ? 'h-8 rounded-lg px-2' : 'h-9 px-2',
@@ -165,6 +170,7 @@ function WorkItemComposerGuideContent({
             type="button"
             data-testid="work-item-guide-open-summary"
             onClick={handleSummaryClick}
+            aria-label={title}
             aria-expanded={onToggleDetails ? detailsOpen : undefined}
             disabled={!summaryAction}
             className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-lg text-left transition hover:bg-background/70 focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-primary/30 disabled:cursor-default disabled:hover:bg-transparent"
@@ -195,17 +201,18 @@ function WorkItemComposerGuideContent({
             ) : null}
           </ControlButton>
           {readFailed ? (
-            <Button
-              variant="ghost"
-              type="button"
-              data-testid="work-item-guide-retry-task-count"
-              disabled={bindingsPending}
-              onClick={() => void source.reload()}
-              title={readFailedText}
-              className="h-6 shrink-0 px-1 py-0 text-xs text-text-muted"
-            >
-              {t('workbench.task_count_load_failed_retry', '任务数加载失败，重试')}
-            </Button>
+            <Tooltip label={readFailedText}>
+              <Button
+                variant="ghost"
+                type="button"
+                data-testid="work-item-guide-retry-task-count"
+                disabled={bindingsPending}
+                onClick={() => void source.reload()}
+                className="h-6 shrink-0 px-1 py-0 text-xs text-text-muted"
+              >
+                {t('workbench.task_count_load_failed_retry', '任务数加载失败，重试')}
+              </Button>
+            </Tooltip>
           ) : null}
           {onToggleDetails ? (
             <ControlButton
@@ -213,7 +220,6 @@ function WorkItemComposerGuideContent({
               type="button"
               data-testid="work-item-open-details"
               onClick={handleSummaryClick}
-              title={detailsLabel}
               aria-label={detailsLabel}
               aria-expanded={detailsOpen}
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-muted transition hover:bg-background/70 hover:text-text-primary aria-expanded:bg-muted aria-expanded:text-text-primary"
@@ -230,7 +236,6 @@ function WorkItemComposerGuideContent({
                 closeMenu()
                 onOpenBoard()
               }}
-              title={t('workbench.open_in_work_item_board', '在工作空间中打开')}
               aria-label={t('workbench.open_in_work_item_board', '在工作空间中打开')}
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-muted transition hover:bg-background/70 hover:text-text-primary"
             >
@@ -244,7 +249,6 @@ function WorkItemComposerGuideContent({
               type="button"
               data-testid="work-item-change-board"
               onClick={() => setOpen(current => !current)}
-              title={t('workbench.task_board_change', '更改看板关联')}
               aria-label={t('workbench.task_board_change', '更改看板关联')}
               aria-expanded={open}
               aria-haspopup="dialog"
@@ -260,7 +264,9 @@ function WorkItemComposerGuideContent({
   }
 
   const projectContextClassName = [
-    'flex h-9 w-full min-w-[44px] max-w-[48rem] items-center gap-2 overflow-hidden rounded-xl px-2 text-sm font-normal leading-[18px] text-text-secondary',
+    toolbar
+      ? 'flex h-11 w-full min-w-[44px] items-center gap-1.5 overflow-hidden rounded-full px-2 text-sm font-normal leading-[18px] text-text-primary md:h-7 [&_svg]:text-text-secondary'
+      : 'flex h-9 w-full min-w-[44px] max-w-[48rem] items-center gap-2 overflow-hidden rounded-xl px-2 text-sm font-normal leading-[18px] text-text-secondary',
     canChangeProject
       ? 'group transition-[background-color,color] hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/30'
       : '',
@@ -282,7 +288,7 @@ function WorkItemComposerGuideContent({
         aria-hidden="true"
       />
       <span className={toolbar ? 'min-w-0 truncate' : 'min-w-0 truncate font-medium'}>
-        {project?.name ?? t('workbench.default_work_item_board', '我的任务')}
+        {boardLabel}
       </span>
       {canChangeProject ? (
         <ChevronDown
@@ -299,22 +305,26 @@ function WorkItemComposerGuideContent({
     onClick: () => setOpen(current => !current),
     'aria-expanded': open,
     'aria-haspopup': 'dialog' as const,
-    title,
+    'aria-label': title,
   }
 
   if (toolbar && canChangeProject) {
     return (
-      <div className="relative min-w-0 max-w-[12rem] shrink">
-        <ComposerContextButton {...projectTriggerProps}>
-          {projectContextContent}
-        </ComposerContextButton>
+      <div className="relative min-w-0 max-w-[10rem] shrink-0">
+        <Tooltip label={boardLabel} disabled={open} onlyWhenTruncated>
+          <ComposerContextButton {...projectTriggerProps} className="max-w-full">
+            {projectContextContent}
+          </ComposerContextButton>
+        </Tooltip>
         {projectMenu}
       </div>
     )
   }
 
   return (
-    <div className={toolbar ? 'relative min-w-0 max-w-[12rem] shrink' : 'relative min-w-0 flex-1'}>
+    <div
+      className={toolbar ? 'relative min-w-0 max-w-[10rem] shrink-0' : 'relative min-w-0 flex-1'}
+    >
       {canChangeProject ? (
         <ControlButton
           variant="unstyled"
@@ -325,13 +335,11 @@ function WorkItemComposerGuideContent({
           {projectContextContent}
         </ControlButton>
       ) : (
-        <div
-          data-testid="project-space-context-pill"
-          className={projectContextClassName}
-          title={title}
-        >
-          {projectContextContent}
-        </div>
+        <Tooltip label={title} onlyWhenTruncated>
+          <div data-testid="project-space-context-pill" className={projectContextClassName}>
+            {projectContextContent}
+          </div>
+        </Tooltip>
       )}
 
       {projectMenu}

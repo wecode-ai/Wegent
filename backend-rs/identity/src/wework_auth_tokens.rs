@@ -11,6 +11,7 @@
 //! carries `token_use=wework_access`; the refresh token carries
 //! `token_use=wework_refresh`, the `cnf.jkt` device thumbprint, and a fresh
 //! `jti`.
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, EncodingKey};
 
 use crate::http_compat::FastApiError;
@@ -29,23 +30,24 @@ pub fn access_claims(
     sub: &str,
     user_id: i32,
     device_bound: bool,
+    issued: chrono::DateTime<chrono::Utc>,
 ) -> Result<serde_json::Value, FastApiError> {
     let expire_minutes = if device_bound {
         wework_access_expire_minutes()
     } else {
         crate::config::env_access_token_expire_minutes()
     };
-    let exp = (chrono::Utc::now() + chrono::Duration::minutes(expire_minutes)).timestamp();
+    let exp = (issued + chrono::Duration::minutes(expire_minutes)).timestamp();
     let mut claims = serde_json::Map::new();
     claims.insert("sub".to_string(), sub.into());
     claims.insert("user_id".to_string(), serde_json::Value::from(user_id));
-    claims.insert("exp".to_string(), exp.into());
     if device_bound {
         claims.insert(
             "token_use".to_string(),
             crate::auth::WEWORK_ACCESS_TOKEN_USE.into(),
         );
     }
+    claims.insert("exp".to_string(), exp.into());
     Ok(serde_json::Value::Object(claims))
 }
 
@@ -55,11 +57,13 @@ pub fn refresh_claims(
     sub: &str,
     user_id: i32,
     device_thumbprint: &str,
+    jti: String,
+    issued: chrono::DateTime<chrono::Utc>,
 ) -> Result<serde_json::Value, FastApiError> {
     let expire_minutes = crate::config::env_or_dotenv("WEWORK_REFRESH_TOKEN_EXPIRE_MINUTES")
         .and_then(|value| value.trim().parse().ok())
         .unwrap_or(WEWORK_REFRESH_TOKEN_EXPIRE_MINUTES_DEFAULT);
-    let exp = (chrono::Utc::now() + chrono::Duration::minutes(expire_minutes)).timestamp();
+    let exp = (issued + chrono::Duration::minutes(expire_minutes)).timestamp();
     let mut cnf = serde_json::Map::new();
     cnf.insert("jkt".to_string(), device_thumbprint.into());
     let mut claims = serde_json::Map::new();
@@ -67,9 +71,38 @@ pub fn refresh_claims(
     claims.insert("user_id".to_string(), serde_json::Value::from(user_id));
     claims.insert("token_use".to_string(), WEWORK_REFRESH_TOKEN_USE.into());
     claims.insert("cnf".to_string(), serde_json::Value::Object(cnf));
-    claims.insert("jti".to_string(), uuid4_hex()?.into());
+    claims.insert("jti".to_string(), jti.into());
     claims.insert("exp".to_string(), exp.into());
     Ok(serde_json::Value::Object(claims))
+}
+
+/// Python-jose sorts header keys and keeps payload insertion order. Both
+/// segments participate in the signature persisted in the approval session.
+pub fn sign_approval_token(
+    jwt_key: &str,
+    algorithm: &str,
+    claims: serde_json::Value,
+) -> Result<String, FastApiError> {
+    sign_ordered_jwt(jwt_key, algorithm, &claims.to_string())
+}
+
+/// Sign pre-serialized claims with the sorted JOSE header used by Python.
+pub fn sign_ordered_jwt(
+    jwt_key: &str,
+    algorithm: &str,
+    payload: &str,
+) -> Result<String, FastApiError> {
+    let alg = jwt_algorithm(algorithm);
+    let header = serde_json::json!({"alg": alg, "typ": "JWT"});
+    let mut token = URL_SAFE_NO_PAD.encode(header.to_string());
+    token.push('.');
+    URL_SAFE_NO_PAD.encode_string(payload, &mut token);
+    let key = EncodingKey::from_secret(jwt_key.as_bytes());
+    let signature = jsonwebtoken::crypto::sign(token.as_bytes(), &key, alg)
+        .map_err(|_| FastApiError::internal())?;
+    token.push('.');
+    token.push_str(&signature);
+    Ok(token)
 }
 
 /// Sign and encode a JWT with the configured key and algorithm.
@@ -137,6 +170,37 @@ pub fn wework_access_expire_minutes() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approval_uses_signing_time_and_python_signed_field_order() {
+        let now = chrono::DateTime::from_timestamp(1767323045, 0).unwrap();
+        let claims = access_claims("example", 42, true, now).unwrap();
+        let issued = claims["exp"].as_i64().unwrap() - wework_access_expire_minutes() * 60;
+        assert_eq!(issued, now.timestamp());
+        let refresh = refresh_claims("example", 42, "key", "unique".into(), now).unwrap();
+        assert_eq!(refresh["jti"], "unique");
+        assert_eq!(refresh["cnf"]["jkt"], "key");
+        let token = sign_approval_token("test-key", "HS256", claims.clone()).unwrap();
+        let mut parts = token.split('.');
+        assert_eq!(
+            URL_SAFE_NO_PAD.decode(parts.next().unwrap()).unwrap(),
+            br#"{"alg":"HS256","typ":"JWT"}"#
+        );
+        assert_eq!(
+            URL_SAFE_NO_PAD.decode(parts.next().unwrap()).unwrap(),
+            format!(
+                r#"{{"sub":"example","user_id":42,"token_use":"wework_access","exp":{}}}"#,
+                claims["exp"]
+            )
+            .as_bytes()
+        );
+        let key = jsonwebtoken::DecodingKey::from_secret(b"test-key");
+        let (message, signature) = token.rsplit_once('.').unwrap();
+        assert!(
+            jsonwebtoken::crypto::verify(signature, message.as_bytes(), &key, Algorithm::HS256)
+                .unwrap()
+        );
+    }
 
     #[test]
     fn uuid4_hex_has_version_and_variant_bits() {

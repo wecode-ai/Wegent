@@ -1,3 +1,6 @@
+import { ProjectControl } from '@/features/workbench/ProjectControl'
+import { useProjectProviderRequested } from '@/features/workbench/projectSource'
+import { SmartAppControl } from '@/features/harness-apps/SmartAppControl'
 import { createWorkspaceTabSurfaceBinding } from '@/features/workspace-tabs/workspaceTabSurfaceBinding'
 import { isPopoutWindowRuntime } from './appWindowIdentity'
 
@@ -7,6 +10,8 @@ import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsC
 import { useAvailableDshRoutes } from '@/features/dsh-runtime/useAvailableDshRoutes'
 import {
   Activity,
+  type ReactNode,
+  type Ref,
   useCallback,
   memo,
   useMemo,
@@ -20,10 +25,8 @@ import { useAuth } from '@/features/auth/useAuth'
 import { WorkbenchProvider } from '@/features/workbench/WorkbenchProvider'
 import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
 import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
-import {
-  createDefaultWorkbenchServices,
-  type WorkbenchServices,
-} from '@/features/workbench/workbenchServices'
+import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import { useResolvedWorkbenchServices } from '@/features/workbench/useWorkbenchServiceGraph'
 import { ReplyPredictionCoordinator } from '@/features/reply-predictions/ReplyPredictionCoordinator'
 import { OidcCallbackPage } from '@/pages/OidcCallbackPage'
 import { LoginPage } from '@/pages/LoginPage'
@@ -41,8 +44,6 @@ import { useCloudConnection } from '@/features/cloud-connection/useCloudConnecti
 import { cn } from '@/lib/utils'
 import { isSettingsRoute } from '@/lib/navigation'
 import { useExperimentalFeaturesState } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
-import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
-import { COLLABORATION_EXP_PATH } from '../dsh/ui-collaboration-exp/routing'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { inferWorkspaceTabKind, type WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
@@ -182,7 +183,49 @@ function UnavailableWorkspaceRoute({ path }: { path: string }) {
   )
 }
 
+// Activity defers updates to hidden children. Commit panel identity and
+// accessibility with the selection, even when its contents are suspended.
+function WorkspacePanel({
+  tab,
+  active,
+  backdrop = false,
+  keepAlive = false,
+  panelRef,
+  children,
+}: {
+  tab: WorkspaceTab
+  active: boolean
+  backdrop?: boolean
+  keepAlive?: boolean
+  panelRef?: Ref<HTMLDivElement>
+  children: ReactNode
+}) {
+  return (
+    <div
+      ref={panelRef}
+      data-workspace-backdrop={backdrop || undefined}
+      className={cn(
+        'h-full min-h-0 min-w-0 overflow-hidden',
+        backdrop ? 'pointer-events-none absolute inset-0 isolate' : 'relative',
+        !active && !backdrop && 'hidden',
+        active && tab.contentRoute.startsWith(INTERACTIONS_PATH) && 'z-10'
+      )}
+      data-testid={`workspace-tab-content-${tab.id}`}
+      data-workspace-tab-content={tab.id}
+      id={`workspace-tab-content-${tab.id}`}
+      role="tabpanel"
+      aria-label={tab.title}
+      tabIndex={active ? 0 : -1}
+      inert={!active}
+      aria-hidden={!active}
+    >
+      <Activity mode={active || keepAlive ? 'visible' : 'hidden'}>{children}</Activity>
+    </div>
+  )
+}
+
 interface WorkspaceTabSurfaceProps {
+  backdrop?: boolean
   active: boolean
   cloudWebUrl: string | null | undefined
   lifecycleStore: RuntimeTaskLifecycleStore
@@ -197,6 +240,7 @@ interface WorkspaceTabSurfaceProps {
 
 export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   active,
+  backdrop,
   cloudWebUrl,
   lifecycleStore,
   nativeWorkbenchKind,
@@ -216,6 +260,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   const harnessAppInstallationId = harnessAppInstallationIdFromPath(tabPath)
   const { launch: harnessAppLaunch, installation } = useHarnessAppTabState(harnessAppInstallationId)
   const iframe = workspaceTabIframe(tab, cloudWebUrl, installation)
+  const projectRequested = useProjectProviderRequested(active && Boolean(iframe))
   const auxiliaryRoute = routes.find(route => route.path === tabPath) ?? null
   const inferredNativeKind = inferWorkspaceTabKind(tabPath)
   const retainedNativeKind = nativeWorkbenchKind ?? inferredNativeKind
@@ -232,6 +277,9 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   const harnessAppRouteActive = smartAppsEnabled && Boolean(harnessAppInstallationId)
   const nativeWorkbenchActive =
     nativeWorkbenchRoute && !iframe && !auxiliaryActive && !harnessAppLaunchActive
+  // Only the destination composer can own both the draft and its in-memory trial guide.
+  const taskRouteActive =
+    active && nativeWorkbenchActive && nativeDshApp?.workspaceKinds?.[0] !== 'board'
   const unavailableRouteActive =
     !nativeWorkbenchActive &&
     !iframe &&
@@ -263,7 +311,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   }
 
   const renderedIframe = iframe ?? surfaceHistory.iframe
-  const renderProvider = surfaceHistory.hasMountedProvider || !iframe || harnessAppRouteActive
+  const renderProvider = projectRequested || nextSurfaceHistory.hasMountedProvider
   const renderWorkbench = surfaceHistory.hasMountedWorkbench || nativeWorkbenchActive
   // Fixed native tabs behave like desktop tabs: mount once, preserve their
   // effects and in-memory UI state, and remove them from layout and paint while inactive.
@@ -349,88 +397,76 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   )
   const surface = (
     <WorkspaceTabPortalOwner ownerId={tab.id}>
-      <Activity mode={active || keepSurfaceActive ? 'visible' : 'hidden'}>
-        <div
-          className={cn(
-            'min-h-0 min-w-0 overflow-hidden',
-            active ? 'relative h-full' : 'absolute inset-0',
-            !active && keepSurfaceActive && 'hidden'
-          )}
-          data-testid={`workspace-tab-content-${tab.id}`}
-          ref={bindSurface}
-          data-workspace-tab-content={tab.id}
-          id={`workspace-tab-content-${tab.id}`}
-          role="tabpanel"
-          aria-labelledby={`workspace-tab-select-${tab.id}`}
-          tabIndex={active ? 0 : -1}
-          inert={!active}
-          aria-hidden={!active}
-        >
-          {renderProvider ? (
-            <WorkbenchProvider
-              lifecycleStore={lifecycleStore}
-              appshotReceiver={
-                active && onOpenWeworkForAppshot
-                  ? { onOpenWework: onOpenWeworkForAppshot }
-                  : undefined
-              }
-              taskRouteActive={
-                active && nativeWorkbenchActive && nativeDshApp?.workspaceKinds?.[0] !== 'board'
-              }
-              services={services}
-              user={user}
-              onStartupReadyChange={active && !iframe ? onWorkbenchStartupReadyChange : undefined}
-              harnessAppLaunch={
-                harnessAppInstallationId && smartAppsEnabled
-                  ? {
-                      installationId: harnessAppInstallationId,
-                    }
-                  : undefined
-              }
+      <WorkspacePanel
+        tab={tab}
+        active={active}
+        backdrop={backdrop && nativeWorkbenchActive}
+        keepAlive={keepSurfaceActive}
+        panelRef={bindSurface}
+      >
+        {renderProvider ? (
+          <WorkbenchProvider
+            lifecycleStore={lifecycleStore}
+            appshotReceiver={
+              active && onOpenWeworkForAppshot
+                ? { onOpenWework: onOpenWeworkForAppshot }
+                : undefined
+            }
+            taskRouteActive={taskRouteActive}
+            services={services}
+            user={user}
+            onStartupReadyChange={active && !iframe ? onWorkbenchStartupReadyChange : undefined}
+            harnessAppLaunch={
+              harnessAppInstallationId && smartAppsEnabled
+                ? {
+                    installationId: harnessAppInstallationId,
+                  }
+                : undefined
+            }
+            workspaceTabId={tab.id}
+            composerAppsSourceActive={active && !iframe}
+            debugSnapshotEnabled={active && nativeWorkbenchActive}
+            consumePluginTrials={taskRouteActive}
+            temporaryProjectSession={!nextSurfaceHistory.hasMountedProvider}
+            loadTaskComposerCatalogs={nextSurfaceHistory.hasMountedProvider}
+            publishDebugSnapshots={active && !iframe}
+            syncCoreDshModels={
+              tab.fixed &&
+              tab.kind === 'task' &&
+              isElectronRuntime() &&
+              getDesktopWindowLabel() === 'main'
+            }
+            syncRemoteProjects={active}
+            syncRuntimeTaskLifecycle={active}
+          >
+            {workbenchContent}
+          </WorkbenchProvider>
+        ) : null}
+        {harnessAppInstallationId && (harnessAppLaunch || (harnessAppRouteActive && !iframe)) ? (
+          <HarnessAppLaunchSurface
+            installationId={harnessAppInstallationId}
+            title={tab.title}
+            launch={harnessAppLaunch}
+          />
+        ) : null}
+        {renderedIframe ? (
+          <div
+            className={cn('absolute inset-0', (!iframe || harnessAppLaunchActive) && 'hidden')}
+            aria-hidden={!iframe || harnessAppLaunchActive}
+          >
+            <AppIframe
+              active={active && Boolean(iframe) && !harnessAppLaunchActive}
+              appKey={renderedIframe.appKey}
+              edgeToEdge={Boolean(harnessAppInstallationId) || renderedIframe.appKey === 'wegent'}
+              embeddedBrowserLabel={renderedIframe.embeddedBrowserLabel}
+              src={renderedIframe.src}
+              title={renderedIframe.title}
+              waitForContent={Boolean(harnessAppInstallationId)}
               workspaceTabId={tab.id}
-              composerAppsSourceActive={active && !iframe}
-              debugSnapshotEnabled={active && nativeWorkbenchActive}
-              consumePluginTrials={active && !iframe}
-              loadTaskComposerCatalogs
-              publishDebugSnapshots={active && !iframe}
-              syncCoreDshModels={
-                tab.fixed &&
-                tab.kind === 'task' &&
-                isElectronRuntime() &&
-                getDesktopWindowLabel() === 'main'
-              }
-              syncRemoteProjects={active}
-              syncRuntimeTaskLifecycle={active}
-            >
-              {workbenchContent}
-            </WorkbenchProvider>
-          ) : null}
-          {harnessAppInstallationId && (harnessAppLaunch || (harnessAppRouteActive && !iframe)) ? (
-            <HarnessAppLaunchSurface
-              installationId={harnessAppInstallationId}
-              title={tab.title}
-              launch={harnessAppLaunch}
             />
-          ) : null}
-          {renderedIframe ? (
-            <div
-              className={cn('absolute inset-0', (!iframe || harnessAppLaunchActive) && 'hidden')}
-              aria-hidden={!iframe || harnessAppLaunchActive}
-            >
-              <AppIframe
-                active={active && Boolean(iframe) && !harnessAppLaunchActive}
-                appKey={renderedIframe.appKey}
-                edgeToEdge={Boolean(harnessAppInstallationId) || renderedIframe.appKey === 'wegent'}
-                embeddedBrowserLabel={renderedIframe.embeddedBrowserLabel}
-                src={renderedIframe.src}
-                title={renderedIframe.title}
-                waitForContent={Boolean(harnessAppInstallationId)}
-                workspaceTabId={tab.id}
-              />
-            </div>
-          ) : null}
-        </div>
-      </Activity>
+          </div>
+        ) : null}
+      </WorkspacePanel>
     </WorkspaceTabPortalOwner>
   )
   return (
@@ -449,8 +485,6 @@ export function AppRoutes({
   const { user, isLoading } = useAuth()
   const cloudConnection = useCloudConnection()
   const experimentalFeatures = useExperimentalFeaturesState()
-  const preferencesLoaded = Boolean(useAppPreferencesState()?.loaded)
-  const experienceAvailable = registeredRoutes.some(route => route.path === COLLABORATION_EXP_PATH)
   const workspaceTabs = useOptionalWorkspaceTabs()
   const tabsSession = useContext(WorkspaceTabsSessionContext)
   const { user: workbenchIdentity, key: ownershipKey } = resolveWorkbenchOwnership(
@@ -458,41 +492,7 @@ export function AppRoutes({
     user
   )
   const lifecycleStore = useMemo(() => new RuntimeTaskLifecycleStore(ownershipKey), [ownershipKey])
-  const workbenchIdentityId = workbenchIdentity?.id
-  const workbenchIdentityName = workbenchIdentity?.user_name
-  const workbenchIdentityEmail = workbenchIdentity?.email
-  const runtimeServiceUser = useMemo<User | undefined>(
-    () =>
-      workbenchIdentityId !== undefined
-        ? {
-            id: workbenchIdentityId,
-            user_name: workbenchIdentityName ?? '',
-            email: workbenchIdentityEmail ?? '',
-          }
-        : undefined,
-    [workbenchIdentityEmail, workbenchIdentityId, workbenchIdentityName]
-  )
-  const services = useMemo(
-    () =>
-      createDefaultWorkbenchServices({
-        isConnected: cloudConnection.isConnected,
-        backendUrl: cloudConnection.backendUrl,
-        apiBaseUrl: cloudConnection.apiBaseUrl,
-        socketBaseUrl: cloudConnection.socketBaseUrl,
-        socketPath: cloudConnection.socketPath,
-        token: cloudConnection.token,
-        user: runtimeServiceUser,
-      }),
-    [
-      cloudConnection.apiBaseUrl,
-      cloudConnection.backendUrl,
-      cloudConnection.isConnected,
-      cloudConnection.socketBaseUrl,
-      cloudConnection.socketPath,
-      cloudConnection.token,
-      runtimeServiceUser,
-    ]
-  )
+  const services = useResolvedWorkbenchServices(workbenchIdentity, cloudConnection)
   const routeSession = useMemo(
     () => createAppRouteSession({ tabs: tabsSession, lifecycleStore }),
     [tabsSession, lifecycleStore]
@@ -571,9 +571,7 @@ export function AppRoutes({
           ? {
               tabs: workspaceTabs,
               connection: cloudConnection,
-              openPlatformTask: services.runtimeWorkApi?.openPlatformTask,
               readStandInTask: services.standInApi?.readTask,
-              experiment: { loaded: preferencesLoaded, enabled: experienceAvailable },
               t,
             }
           : undefined,
@@ -594,8 +592,6 @@ export function AppRoutes({
       user,
       experimentalFeatures.loaded,
       cloudConnection,
-      preferencesLoaded,
-      experienceAvailable,
       t,
     ]
   )
@@ -674,6 +670,13 @@ export function AppRoutes({
   }
 
   if (!workspaceTabs) return null
+  const lastId = mountedTabs.lastWorkspaceId
+  const backdropId =
+    lastId &&
+    workspaceTabs.activeTab.contentRoute.startsWith(INTERACTIONS_PATH) &&
+    nextNativeWorkbenchKinds.has(lastId)
+      ? lastId
+      : undefined
   const mountedWorkspaceTabs = workspaceTabs.tabs.filter(
     tab => tab.id === workspaceTabs.activeTabId || mountedTabs.ids.has(tab.id)
   )
@@ -682,20 +685,21 @@ export function AppRoutes({
     : cloudConnection.webUrl
   return (
     <ReplyPredictionCoordinator services={services} store={lifecycleStore}>
-      {mountedWorkspaceTabs.map(tab =>
-        tab.contentRoute.startsWith(INTERACTIONS_PATH) ? (
-          <Activity key={tab.id} mode={tab.id === workspaceTabs.activeTabId ? 'visible' : 'hidden'}>
-            <div
-              className={cn('h-full', tab.id !== workspaceTabs.activeTabId && 'hidden')}
-              data-testid={`workspace-tab-content-${tab.id}`}
-              data-workspace-tab-content={tab.id}
-              id={`workspace-tab-content-${tab.id}`}
-              role="tabpanel"
-              aria-labelledby={`workspace-tab-select-${tab.id}`}
-              tabIndex={tab.id === workspaceTabs.activeTabId ? 0 : -1}
-              inert={tab.id !== workspaceTabs.activeTabId}
-              aria-hidden={tab.id !== workspaceTabs.activeTabId}
-            >
+      {experimentalFeatures.enabled &&
+        isElectronRuntime() &&
+        getDesktopWindowLabel() === 'main' && (
+          <SmartAppControl
+            key={ownershipKey}
+            services={services}
+            connection={cloudConnection}
+            tabs={workspaceTabs}
+            t={t}
+          />
+        )}
+      <ProjectControl ownershipKey={ownershipKey}>
+        {mountedWorkspaceTabs.map(tab =>
+          tab.contentRoute.startsWith(INTERACTIONS_PATH) ? (
+            <WorkspacePanel key={tab.id} tab={tab} active={tab.id === workspaceTabs.activeTabId}>
               <WorkbenchProvider
                 lifecycleStore={lifecycleStore}
                 services={services}
@@ -718,35 +722,39 @@ export function AppRoutes({
                   tab.id === workspaceTabs.activeTabId ? onWorkbenchStartupReadyChange : undefined
                 }
               >
-                <RuntimeInteractionsPage
-                  active={tab.id === workspaceTabs.activeTabId}
-                  selectedId={new URL(tab.contentRoute, window.location.origin).searchParams.get(
-                    'interaction'
-                  )}
-                />
+                <WorkspaceTabPortalOwner ownerId={tab.id}>
+                  <RuntimeInteractionsPage
+                    backdropId={backdropId}
+                    active={tab.id === workspaceTabs.activeTabId}
+                    selectedId={new URL(tab.contentRoute, window.location.origin).searchParams.get(
+                      'interaction'
+                    )}
+                  />
+                </WorkspaceTabPortalOwner>
               </WorkbenchProvider>
-            </div>
-          </Activity>
-        ) : (
-          <WorkspaceTabSurface
-            onOpenWeworkForAppshot={onOpenWeworkForAppshot}
-            key={tab.id}
-            active={tab.id === workspaceTabs.activeTabId}
-            lifecycleStore={lifecycleStore}
-            nativeWorkbenchKind={nextNativeWorkbenchKinds.get(tab.id)}
-            smartAppsEnabled={experimentalFeatures.enabled}
-            services={services}
-            cloudWebUrl={cloudWebUrl}
-            onWorkbenchStartupReadyChange={onWorkbenchStartupReadyChange}
-            tab={
-              tab.id === workspaceTabs.activeTabId && isSettingsRoute(path)
-                ? { ...tab, contentRoute: `${path}${search}` }
-                : tab
-            }
-            user={user}
-          />
-        )
-      )}
+            </WorkspacePanel>
+          ) : (
+            <WorkspaceTabSurface
+              backdrop={tab.id === backdropId}
+              onOpenWeworkForAppshot={onOpenWeworkForAppshot}
+              key={tab.id}
+              active={tab.id === workspaceTabs.activeTabId}
+              lifecycleStore={lifecycleStore}
+              nativeWorkbenchKind={nextNativeWorkbenchKinds.get(tab.id)}
+              smartAppsEnabled={experimentalFeatures.enabled}
+              services={services}
+              cloudWebUrl={cloudWebUrl}
+              onWorkbenchStartupReadyChange={onWorkbenchStartupReadyChange}
+              tab={
+                tab.id === workspaceTabs.activeTabId && isSettingsRoute(path)
+                  ? { ...tab, contentRoute: `${path}${search}` }
+                  : tab
+              }
+              user={user}
+            />
+          )
+        )}
+      </ProjectControl>
     </ReplyPredictionCoordinator>
   )
 }

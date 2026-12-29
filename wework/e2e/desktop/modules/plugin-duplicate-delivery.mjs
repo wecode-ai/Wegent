@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { CLOUD_DEVICE_ID } from './shared.mjs'
@@ -115,15 +116,10 @@ export async function verifyPluginDuplicateDelivery({
         request.path === `/api/plugins/marketplace/${item.pluginId}/install`
     )
     assert.equal(accepted.length, 1, 'The fixture sent more than one user install')
-    const backendLog = await readFile(cloud.backendLogPath, 'utf8')
-    assert.ok(
-      backendLog
-        .split('\n')
-        .some(
-          line =>
-            line.includes(`/api/plugins/marketplace/${item.pluginId}/install `) &&
-            line.includes(`source_device_id=${source}`)
-        ),
+    // Gateway access logs truncate long queries. Verify the actual forwarded request.
+    assert.equal(
+      accepted[0].sourceDeviceFingerprint,
+      createHash('sha256').update(source).digest('hex'),
       'The HTTP installation did not identify its precise originating route'
     )
 

@@ -21,7 +21,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::mcp::{
     InitializeResult, McpError, ToolCall, ToolsListResult, UpstreamTool, decode_body,
-    initialize_body, initialized_notification_body, status_error,
+    initialize_body, initialized_notification_body, send_error, status_error,
 };
 
 /// Bound each handshake or JSON-RPC request, including keep-alive traffic.
@@ -44,11 +44,7 @@ pub(crate) struct SseSession {
 impl SseSession {
     pub(crate) async fn open(url: &str, headers: &[(String, String)]) -> Result<Self, McpError> {
         let deadline = Instant::now() + REQUEST_TIMEOUT;
-        let client = HttpClient::builder()
-            .connect_timeout(REQUEST_TIMEOUT)
-            .read_timeout(REQUEST_TIMEOUT)
-            .build()
-            .map_err(|error| McpError::Transport(error.to_string()))?;
+        let client = super::mcp::shared_client()?;
         let mut reader = timeout_at(deadline, open_stream(&client, url, headers))
             .await
             .map_err(|_| McpError::Transport("SSE connection timed out".to_string()))??;
@@ -184,7 +180,8 @@ async fn open_stream(
     let response = request
         .send()
         .await
-        .map_err(|error| McpError::Transport(error.to_string()))?;
+        .map_err(|error| send_error("sse/open", error))?;
+    super::admission::observe(&response);
     let status = response.status();
     if !status.is_success() {
         return Err(status_error(status.as_u16()));
@@ -279,7 +276,8 @@ async fn post_message(
     let response = request
         .send()
         .await
-        .map_err(|error| McpError::Transport(error.to_string()))?;
+        .map_err(|error| send_error(body["method"].as_str().unwrap_or_default(), error))?;
+    super::admission::observe(&response);
     let status = response.status();
     // The transport answers `202 Accepted`; a body, when present, is drained so
     // the connection returns to the pool.

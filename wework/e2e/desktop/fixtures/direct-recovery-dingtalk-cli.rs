@@ -287,6 +287,17 @@ fn main() {
             return;
         }
     }
+    if is_active && words.starts_with(&["chat", "+messages-list-direct"])
+        && argument("--open-dingtalk-id") == Some("all-direct-index-peer")
+    {
+        assert_eq!(argument("--profile"), Some("connection-test-account"));
+        assert_eq!(argument("--limit"), Some("10"));
+        println!(
+            r#"{{"contractVersion":"im.message-list.v1","messages":[{{"messageId":"history-only","conversationId":"all-direct-index-chat","senderId":"all-direct-index-peer","sender":"Direct Index Peer","text":"fresh-direct-history","createTime":"{}"}}],"paginationKnown":true,"hasMore":false,"complete":true,"failedCount":0,"failures":[]}}"#,
+            format_utc_rfc3339(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64 - 60_000)
+        );
+        return;
+    }
     let file = match words.as_slice() {
         ["chat", "message", "search-advanced", ..] | ["chat", "message", "list-mentions", ..] => {
             Some("messages.json")

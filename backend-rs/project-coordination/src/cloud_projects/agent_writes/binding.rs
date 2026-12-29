@@ -3,40 +3,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Check runner grants and normalize the workspace binding before persisting it.
 use super::*;
-use crate::loop_item_executions::{
-    runner_annotation::{device_candidates, device_grants},
-    runner_eligibility::supports_model,
-};
+use crate::loop_item_executions::runner_annotation::device_grants;
 use wegent_device_identity::{DeviceKindRow, runtime_device_id};
 use wegent_python_compat::py_set_order::SetOrder;
 
-fn routing(code: &str, message: &str) -> FastApiError {
-    FastApiError::json_body(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        json!({"detail":{"error_code":code,"message":message}}),
-    )
-}
 pub(super) async fn validate_policies(
     mysql: &impl Mysql,
     scope: &Scope<'_>,
     meta: &Value,
+    runtime: &Value,
 ) -> Result<(), FastApiError> {
-    let policy = &meta["execution_policy"];
-    let model_policy = &meta["model_policy"];
-    if policy.is_null() && model_policy.is_null() {
+    if meta["execution_policy"].is_null() && meta["model_policy"].is_null() {
         return Ok(());
-    }
-    if policy.is_null() || model_policy.is_null() {
-        return Err(routing(
-            "RUNNER_CONFIGURATION_REQUIRED",
-            "Configure both environment and model policies",
-        ));
-    }
-    if native_shell(&meta["runtime"]).is_none() {
-        return Err(routing(
-            "RUNNER_RUNTIME_MISMATCH",
-            "Runner policies require a native executor",
-        ));
     }
     let authorized = if let Some(wk) = scope.workspace_id {
         let workspace = device_grants(mysql, "workspace", &wk.to_string())
@@ -49,55 +27,15 @@ pub(super) async fn validate_policies(
     } else {
         SetOrder::new()
     };
-    let candidates = device_candidates(mysql, &authorized, policy, scope.user.id, true)
-        .await
-        .map_err(internal_error)?;
-    let fixed = policy["mode"] == "fixed";
-    if fixed && candidates.is_empty() {
-        return Err(routing(
-            "RUNNER_ENVIRONMENT_UNAVAILABLE",
-            "The selected environment is not authorized",
-        ));
-    }
-    if model_policy["mode"] != "fixed" {
-        return Ok(());
-    }
-    let model = &model_policy["model"];
-    if model["runtime"] != meta["runtime"] {
-        return Err(routing(
-            "RUNNER_RUNTIME_MISMATCH",
-            "The selected model does not support the executor",
-        ));
-    }
-    if model["source"] == "cloud" {
-        scope
-            .state
-            .cloud_models
-            .require_cloud_model(scope.user.id, model, Some(scope.user), None)
-            .await
-            .map_err(|e| match e {
-                crate::CloudModelDenial::Denied => {
-                    routing("RUNNER_MODEL_UNAVAILABLE", "Cloud model is unavailable")
-                }
-                crate::CloudModelDenial::Internal(_) => FastApiError::internal(),
-            })?;
-        if !fixed {
-            return Ok(());
-        }
-    }
-    if (model["source"] == "native" || model["runtime"] == "acp") && !fixed {
-        return Err(routing(
-            "RUNNER_MODEL_UNAVAILABLE",
-            "Local models require a fixed environment",
-        ));
-    }
-    if !candidates.iter().any(|v| supports_model(v, model)) {
-        return Err(routing(
-            "RUNNER_MODEL_UNAVAILABLE",
-            "No authorized environment supports the selected model; select another model",
-        ));
-    }
-    Ok(())
+    super::super::runner_policies::validate(
+        mysql,
+        scope.state.cloud_models.as_ref(),
+        scope.user,
+        meta,
+        runtime,
+        &authorized,
+    )
+    .await
 }
 
 pub(super) async fn apply(

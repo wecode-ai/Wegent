@@ -20,11 +20,13 @@ use brz_http_server::StatusCode;
 use super::http_error::HttpError;
 use super::loop_repository::{
     ChatAgentRow, ExecutionFullRow, ItemMetadata, LoopItemRepository, TaskItemFullRow,
-    datetime_is_unset, has_permission,
+    has_permission,
 };
 use crate::LoopItemReads;
 use crate::auth::UserRow;
-use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectAccess};
+use crate::board_snapshot::repository::{
+    BoardSnapshotRepository, ProjectAccess, datetime_is_unset as datetime_model_is_unset,
+};
 
 /// The `LoopItemResponse` body (`app.schemas.delivery.LoopItemResponse`):
 /// every field is always emitted (FastAPI has no `response_model_exclude_*`),
@@ -113,7 +115,7 @@ pub struct LoopItemDetailResponse {
     #[serde(flatten)]
     pub item: LoopItemResponse,
     pub edit_context: Option<Value>,
-    pub related_issues: Vec<LoopItemResponse>,
+    pub related_issues: Vec<RelatedIssue>,
 }
 
 /// `LoopItemPermissions` (`app.schemas.delivery`).
@@ -144,20 +146,11 @@ struct ExecutionOverlay {
     ai_state: Option<Value>,
 }
 
-/// The owning project facts `response_values` needs: the numeric id (for the
-/// fallback access re-read), the resolved visibility, whether the task
-/// provider is local, the creator, and the project's default issue security.
-/// Only `number` and `default_issue_security` are consumed by this projection;
-/// the remaining fields are carried for sibling projections.
+/// Project properties used to determine Issue visibility and task bindings.
 pub struct ProjectFacts<'a> {
-    #[allow(dead_code, reason = "carried for sibling item projections")]
     pub number: i64,
-    #[allow(dead_code, reason = "carried for sibling item projections")]
     pub visibility: &'a str,
-    #[allow(dead_code, reason = "carried for sibling item projections")]
     pub provider_is_local: bool,
-    #[allow(dead_code, reason = "carried for sibling item projections")]
-    pub created_by_user_id: i32,
     pub default_issue_security: &'a str,
 }
 
@@ -187,12 +180,16 @@ pub async fn response_values(
 
 #[path = "item_response_context.rs"]
 mod item_response_context;
+#[path = "unlinked_detail.rs"]
+mod unlinked;
 use item_response_context::SharedContext;
+pub(crate) use item_response_context::personal_work_views;
 #[cfg(test)]
 use item_response_context::{batch_agent_ids, batch_user_ids};
 pub use item_response_context::{
     response_values_for_invited_item, response_values_many, response_values_many_with_role,
 };
+pub use unlinked::unlinked_detail;
 
 /// The single-item path's newest-run override: `response_values` resolves the
 /// run itself, so it is not in a page-wide map.
@@ -200,79 +197,9 @@ struct SingleItem<'a> {
     execution: Option<&'a ExecutionFullRow>,
 }
 
-/// `LoopItemService.detail_values`: the `response_values` body plus the
-/// related issues the caller can see. `role` is the access the detail guard
-/// already resolved; the projection reuses it instead of reading access again
-/// (the source passes the same `CloudProjectAccess` into `response_values`).
-pub async fn detail_values(
-    state: &LoopItemReads<'_>,
-    item: &TaskItemFullRow,
-    current_user: &UserRow,
-    project: &ProjectFacts<'_>,
-    role: &str,
-) -> Result<LoopItemDetailResponse, HttpError> {
-    let mut responses = response_values_many_with_role(
-        state,
-        std::slice::from_ref(item),
-        current_user,
-        project,
-        role,
-    )
-    .await?;
-    let base = responses.pop().ok_or_else(HttpError::internal_detail)?;
-    detail_from_response(state, item, base, current_user, project, role).await
-}
-
-/// [`detail_values`] once the base body is projected.
-async fn detail_from_response(
-    state: &LoopItemReads<'_>,
-    item: &TaskItemFullRow,
-    base: LoopItemResponse,
-    current_user: &UserRow,
-    project: &ProjectFacts<'_>,
-    role: &str,
-) -> Result<LoopItemDetailResponse, HttpError> {
-    // `detail_values` projects `related_issues` only when `can_view_detail`;
-    // otherwise the pydantic `[]` default stands. `edit_context` is only set
-    // for an item without a project, which this project-scoped route never
-    // resolves.
-    let related_issues = if base.can_view_detail {
-        related_issue_values(state, item, current_user, project, role).await?
-    } else {
-        Vec::new()
-    };
-    Ok(LoopItemDetailResponse {
-        item: base,
-        edit_context: None,
-        related_issues,
-    })
-}
-
-/// `LoopItemService.detail_values`'s related-issue read: the sibling/child
-/// rows ordered `created_at, id`, projected with a shared read context and
-/// gated by `LoopItemReadContext.visible_ids` (the projection's
-/// `can_view_detail`).
-async fn related_issue_values(
-    state: &LoopItemReads<'_>,
-    item: &TaskItemFullRow,
-    current_user: &UserRow,
-    project: &ProjectFacts<'_>,
-    role: &str,
-) -> Result<Vec<LoopItemResponse>, HttpError> {
-    let related = LoopItemRepository::new(state.mysql)
-        .related_task_items(item)
-        .await
-        .map_err(HttpError::internal)?;
-    if related.is_empty() {
-        return Ok(Vec::new());
-    }
-    let responses =
-        response_values_many_with_role(state, &related, current_user, project, role).await?;
-    Ok(responses
-        .into_iter()
-        .filter(|response| response.can_view_detail)
-        .collect())
-}
+#[path = "issue_hierarchy.rs"]
+mod hierarchy;
+pub use hierarchy::{IssueSummary, RelatedIssue, detail_values};
 
 /// `_human_binding_items`' metadata guard
 /// (`app/services/collaboration_human_assignments.py:82-89`): a stored
@@ -384,6 +311,102 @@ async fn response_values_with_execution(
     .await
 }
 
+// A round assignee works for the group. Only a matching, visible coordination
+// record lets a group coexist with a direct assignee on the same Issue.
+fn group_ownership(
+    item: &TaskItemFullRow,
+    metadata: &ItemMetadata,
+    coordinated: bool,
+) -> (Option<String>, Option<String>) {
+    let Some(group) = metadata.collaboration_group.as_ref() else {
+        return (None, None);
+    };
+    let assigned = item.assignee_user_id.is_some_and(|id| id != 0)
+        || item
+            .assignee_agent_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+        || item.assignee_team_id.is_some_and(|id| id != 0);
+    if assigned && !coordinated {
+        return (None, None);
+    }
+    let id = crate::project_group_access::member_id(group);
+    if id.is_empty() {
+        return (None, None);
+    }
+    (Some(id), json_string(group.get("name")))
+}
+
+pub(super) struct CoordinationViewer<'a> {
+    pub(super) id: i32,
+    pub(super) execute: bool,
+    pub(super) active_only: bool,
+    pub(super) item_status: &'a str,
+}
+
+pub(super) async fn coordination_view(
+    mysql: &impl brz_mysql::Mysql,
+    project_id: &str,
+    item_id: &str,
+    dispatch: &str,
+    viewer: CoordinationViewer<'_>,
+) -> Result<Option<Value>, HttpError> {
+    let id = crate::project_group_access::coordination_key(
+        "issue_coordination",
+        &[project_id, item_id, dispatch],
+    );
+    #[derive(Debug, brz_mysql::FromMysqlRow)]
+    struct CoordinationRootRow {
+        #[mysql(rename = "project_chat_messages_status")]
+        status: String,
+        #[mysql(rename = "project_chat_messages_metadata")]
+        metadata: brz_mysql::Json<Value>,
+    }
+    let root: Option<CoordinationRootRow> = mysql
+        .fetch_optional(
+            crate::loop_tasks::loop_repository::coordination_statement(&id),
+            (),
+        )
+        .await
+        .map_err(HttpError::internal)?;
+    let view = if let Some(CoordinationRootRow {
+        status,
+        metadata: root,
+    }) = root
+    {
+        if viewer.active_only && status != "active" {
+            return Ok(None);
+        }
+        let group = &root.0["group"];
+        let (waiting, assignments, questions) = match root.0["last_batch"].as_str() {
+            Some(batch) => {
+                crate::loop_item_executions::assignment_progress(mysql, project_id, item_id, batch)
+                    .await
+                    .map_err(HttpError::internal)?
+            }
+            None => (false, Vec::new(), Vec::new()),
+        };
+        let can_coordinate = viewer.execute
+            && !waiting
+            && status == "active"
+            && group["leader"]["kind"] == "human"
+            && crate::project_authority::integer(&group["leader"]["id"])
+                == Some(i64::from(viewer.id));
+        let mut view = coordination_header(&root.0, dispatch, can_coordinate);
+        view["waitingForMembers"] = json!(waiting);
+        view["assignments"] = Value::Array(assignments);
+        if status == "active"
+            && !matches!(viewer.item_status, "completed" | "cancelled" | "archived")
+        {
+            project_questions(&mut view, &root.0, &questions);
+        }
+        Some(view)
+    } else {
+        None
+    };
+    Ok(view)
+}
+
 /// [`response_values_with_execution`] with an optional shared
 /// `read_context.users` map. When present, assignee and creator names come
 /// from the batch read instead of a per-id `db.get(User, ...)`.
@@ -392,7 +415,7 @@ async fn response_values_with_execution(
     reason = "mirrors the source projection parameters"
 )]
 async fn response_values_in_context(
-    state: &LoopItemReads<'_>,
+    state: &LoopItemReads<'_, impl brz_mysql::Mysql>,
     item: &TaskItemFullRow,
     current_user: &UserRow,
     project: &ProjectFacts<'_>,
@@ -415,7 +438,10 @@ async fn response_values_in_context(
     // user_id, RestrictedAnalyst)`.
     let resolved_access;
     let invited_only = context.invited_item_id.as_deref() == Some(item.id.as_str());
+    // Personal issue detail has already checked direct participation before projection.
+    let personal = item.cloud_project_id.is_empty() && context.is_related(&item.id);
     let role = match (access_role, invited_only) {
+        (None, false) if personal => "",
         (Some(role), _) => role,
         (None, true) => "Developer",
         (None, false) => {
@@ -432,7 +458,11 @@ async fn response_values_in_context(
 
     // `item_security(item, access.project)` (`app.services.loop_items.access`):
     // the item's own `security_level` when set, else the project default.
-    let security_level = item_security_level(item, project.default_issue_security);
+    let security_level = if personal {
+        "related"
+    } else {
+        item_security_level(item, project.default_issue_security)
+    };
 
     // `_item_permissions` -> `can_view_item`: maintainers and up always see
     // the item; otherwise an `open` item or an item related to the caller.
@@ -452,7 +482,16 @@ async fn response_values_in_context(
 
     // `issue_permissions(access, issue_creator_user_id=item.created_by_user_id,
     // user_id=user_id)`: an invitation grants Issue management only.
-    let permissions = issue_permissions(role, invited_only);
+    let permissions = if personal {
+        Permissions {
+            edit_content: true,
+            comment: true,
+            assign: true,
+            execute: false,
+        }
+    } else {
+        issue_permissions(role, invited_only)
+    };
 
     // `db.get(User, item.assignee_user_id)`: the source identity map already
     // holds the session user, so the session name is used without a query.
@@ -503,25 +542,6 @@ async fn response_values_in_context(
         },
         None => None,
     };
-
-    // `metadata.get("collaboration_group")`; a concrete assignee wins over the
-    // group projection (`if item.assignee_user_id or item.assignee_agent_id or
-    // item.assignee_team_id: group = None`).
-    let has_assignee = item.assignee_user_id.is_some_and(|id| id != 0)
-        || item
-            .assignee_agent_id
-            .as_deref()
-            .is_some_and(|id| !id.is_empty())
-        || item.assignee_team_id.is_some_and(|id| id != 0);
-    let collaboration_group = (!has_assignee)
-        .then(|| json_object(metadata.collaboration_group.as_ref()))
-        .flatten();
-    let assignee_group_id = collaboration_group
-        .as_ref()
-        .and_then(|group| json_string(group.get("id")));
-    let assignee_group_name = collaboration_group
-        .as_ref()
-        .and_then(|group| json_string(group.get("name")));
 
     // `_present_cached_ai_state` then `execution_ai_state` (when a run exists).
     let cached_ai_state = present_cached_ai_state(
@@ -616,59 +636,24 @@ async fn response_values_in_context(
                 .and_then(|group| super::super::project_authority::integer(&group["id"])),
         ) {
         let dispatch = format!("collaboration-group:{group_id}:{key}");
-        let id = crate::project_group_access::coordination_key(
-            "issue_coordination",
-            &[&item.cloud_project_id, &item.id, &dispatch],
-        );
-        #[derive(Debug, brz_mysql::FromMysqlRow)]
-        struct CoordinationRootRow {
-            #[mysql(rename = "project_chat_messages_status")]
-            status: String,
-            #[mysql(rename = "project_chat_messages_metadata")]
-            metadata: brz_mysql::Json<Value>,
-        }
-        let root: Option<CoordinationRootRow> = state
-            .mysql
-            .fetch_optional(
-                crate::loop_tasks::loop_repository::coordination_statement(&id),
-                (),
-            )
-            .await
-            .map_err(HttpError::internal)?;
-        if let Some(CoordinationRootRow {
-            status,
-            metadata: root,
-        }) = root
-        {
-            let group = &root.0["group"];
-            let (waiting, assignments) = match root.0["last_batch"].as_str() {
-                Some(batch) => crate::loop_item_executions::assignment_progress(
-                    state.mysql,
-                    &item.cloud_project_id,
-                    &item.id,
-                    batch,
-                )
-                .await
-                .map_err(HttpError::internal)?,
-                None => (false, Vec::new()),
-            };
-            let can_coordinate = permissions.execute
-                && !waiting
-                && status == "active"
-                && group["leader"]["kind"] == "human"
-                && crate::project_authority::integer(&group["leader"]["id"])
-                    == Some(i64::from(current_user.id));
-            Some(json!({
-                "dispatchId":dispatch, "roundId":root.0["round"].as_i64().unwrap_or(1).to_string(),
-                "leader":group["leader"], "members":group["members"], "stages":group["stages"],
-                "canCoordinate":can_coordinate, "waitingForMembers":waiting, "assignments":assignments
-            }))
-        } else {
-            None
-        }
+        coordination_view(
+            state.mysql,
+            &item.cloud_project_id,
+            &item.id,
+            &dispatch,
+            CoordinationViewer {
+                id: current_user.id,
+                execute: permissions.execute,
+                active_only: false,
+                item_status: item.status.as_deref().unwrap_or_default(),
+            },
+        )
+        .await?
     } else {
         None
     };
+    let (assignee_group_id, assignee_group_name) =
+        group_ownership(item, metadata, coordination.is_some());
     Ok(LoopItemResponse {
         id: item.id.clone(),
         cloud_project_id: item.cloud_project_id.clone(),
@@ -717,12 +702,20 @@ async fn response_values_in_context(
         execution_error: overlay
             .error
             .or_else(|| json_string(metadata.execution_error.as_ref())),
-        automation: json_object(metadata.automation.as_ref()),
+        automation: json_object(metadata.automation.as_ref()).map(|mut automation| {
+            // Historical member dispatches stored private routing in the shared Issue context.
+            if let Some(fields) = automation.as_object_mut() {
+                fields.remove("assistant_roster_entry_id");
+                fields.remove("assistant_endpoint_ref");
+                fields.remove("assistant_autonomy_policy");
+            }
+            automation
+        }),
         workflow: json_object(metadata.workflow.as_ref()).map(|workflow| workflow_view(&workflow)),
         execution_config: execution_config_view(metadata.execution_config.as_ref()),
         priority: item.priority.clone().unwrap_or_default(),
-        start_at: isoformat_unset(item.start_at),
-        due_at: isoformat_unset(item.due_at),
+        start_at: isoformat_model_unset(item.start_at),
+        due_at: isoformat_model_unset(item.due_at),
         sort_order: item.sort_order,
         milestone_id: metadata.milestone_id.clone(),
         tags: normalize_tags(metadata.tags.as_ref()),
@@ -742,7 +735,7 @@ async fn response_values_in_context(
         version: item.version,
         created_at: utc_datetime_string(item.created_at).unwrap_or_default(),
         updated_at: utc_datetime_string(item.updated_at).unwrap_or_default(),
-        completed_at: isoformat_unset(item.completed_at),
+        completed_at: isoformat_model_unset(item.completed_at),
     })
 }
 
@@ -832,9 +825,12 @@ fn resource_participants(metadata: &ItemMetadata, can_view_detail: bool) -> Vec<
 mod item_response_execution;
 pub use item_response_execution::metadata_security_level;
 use item_response_execution::*;
+pub(crate) use item_response_execution::{
+    execution_human_waiting_since, execution_processing_actor,
+};
 
 /// `content_revision`: the metadata revision when it is an integer >= 1.
-fn content_revision(metadata: &ItemMetadata) -> i64 {
+pub fn content_revision(metadata: &ItemMetadata) -> i64 {
     metadata
         .content_revision
         .as_ref()
@@ -845,7 +841,7 @@ fn content_revision(metadata: &ItemMetadata) -> i64 {
 
 /// `is_unread`: whether the caller's read revision trails the content
 /// revision.
-fn is_unread(metadata: &ItemMetadata, user_id: i32) -> bool {
+pub fn is_unread(metadata: &ItemMetadata, user_id: i32) -> bool {
     let revision = content_revision(metadata);
     let Some(Value::Object(read_revisions)) = metadata.read_revisions.as_ref() else {
         return true;
@@ -871,6 +867,7 @@ fn activity_read_sequence(metadata: &ItemMetadata, user_id: i32) -> i64 {
 #[path = "item_response_views.rs"]
 mod item_response_views;
 use item_response_views::*;
+pub(super) use item_response_views::{coordination_header, project_questions};
 
 /// A metadata value that is a JSON string, cloned; otherwise `None`.
 fn json_string(value: Option<&Value>) -> Option<String> {
@@ -935,29 +932,6 @@ pub fn isoformat(value: Option<NaiveDateTime>) -> Option<String> {
     })
 }
 
-/// `normalize_unset_datetime`: the `1970-01-01 00:00:01` sentinel and NULL
-/// become `None`.
-fn isoformat_unset(value: Option<NaiveDateTime>) -> Option<String> {
-    if datetime_is_unset(value) {
-        None
-    } else {
-        isoformat(value)
-    }
-}
-
-/// `loop_datetime_value_is_unset` (`app.models.delivery`): the model-level
-/// unset check that also treats the `1970-01-01 00:00:00` epoch constant as
-/// absent, used by `_optional_datetime` for the execution AI-state fields.
-fn datetime_model_is_unset(value: Option<NaiveDateTime>) -> bool {
-    match value {
-        None => true,
-        Some(value) => matches!(
-            value.format("%Y-%m-%d %H:%M:%S").to_string().as_str(),
-            "1970-01-01 00:00:00" | "1970-01-01 00:00:01"
-        ),
-    }
-}
-
 /// `iso(value)`: `_optional_datetime(value).isoformat()` — the model-variant
 /// unset datetimes render as `None`.
 pub fn isoformat_model_unset(value: Option<NaiveDateTime>) -> Option<String> {
@@ -980,7 +954,9 @@ pub fn creation_event_payload(item: &TaskItemFullRow) -> Value {
         "id":item.id, "cloud_project_id":item.cloud_project_id, "parent_id":item.parent_id,
         "sequence_number":item.sequence_number, "title":item.title, "description":item.description,
         "priority":item.priority, "status":item.status, "assignee_user_id":item.assignee_user_id,
+        "assignment_history":json_array(metadata.assignment_history.as_ref()),
         "created_by_user_id":item.created_by_user_id,
+        "created_at":utc_datetime_string(item.created_at),
         "tags":normalize_tags(metadata.tags.as_ref()),
         "workflow":json_object(metadata.workflow.as_ref()).map(|workflow| workflow_view(&workflow)),
         "execution_config":execution_config_view(metadata.execution_config.as_ref()),

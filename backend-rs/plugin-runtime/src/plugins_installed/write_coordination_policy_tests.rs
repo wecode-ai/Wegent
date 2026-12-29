@@ -172,6 +172,7 @@ async fn native_cold_policy_verification_stops_at_the_admission_deadline() {
     let admission = NativeWriteAdmission {
         deadline: start + Duration::from_millis(200),
         is_cancelled: &|| false,
+        guard: None,
     };
     let mut timing = NativeAdmissionTiming::default();
     let result = lease
@@ -211,6 +212,7 @@ async fn native_cold_policy_retains_the_bootstrap_fence_if_commit_times_out() {
     let admission = NativeWriteAdmission {
         deadline: start + Duration::from_millis(200),
         is_cancelled: &|| false,
+        guard: None,
     };
     let result = lease
         .ensure_native_policy(&mysql, admission, &mut NativeAdmissionTiming::default())

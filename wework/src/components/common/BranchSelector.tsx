@@ -139,7 +139,13 @@ export function BranchSelector({
   }
 
   return (
-    <div className="min-w-0 max-w-72">
+    <div
+      className={
+        variant === 'workbar'
+          ? 'min-w-[6.5rem] max-w-[min(18rem,100%)] flex-1 basis-[6.5rem]'
+          : 'min-w-0 max-w-72'
+      }
+    >
       <BranchPicker
         closeSignal={revision}
         mobileSheet={mobileSheet}
@@ -194,7 +200,6 @@ export function BranchSelector({
                       onClick={() => void handleGenerateBranchName()}
                       className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
                       aria-label={t('workbench.environment_branch_generate', '使用 AI 生成分支名')}
-                      title={t('workbench.environment_branch_generate', '使用 AI 生成分支名')}
                     >
                       {action === 'generating' ? (
                         <LoaderCircle className="h-4 w-4 animate-spin" />

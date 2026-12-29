@@ -166,11 +166,16 @@ pub(crate) async fn stage_human(
         "assignmentId": assignment,
         "taskTitle": title,
         "instructions": instructions,
-        "idempotencyKey": format!("human-assignment:{human_id}"),
+        "workflowStageId": null,
     });
     if let Some(object) = payload.as_object_mut() {
-        object.retain(|_key, value| !value.is_null() && value.as_str() != Some(""));
-        object.insert("workflowStageId".into(), Value::Null);
+        object.retain(|key, value| {
+            key == "workflowStageId" || (!value.is_null() && value.as_str() != Some(""))
+        });
+        object.insert(
+            "idempotencyKey".into(),
+            json!(format!("human-assignment:{human_id}")),
+        );
     }
     let body = match description.char_indices().nth(240) {
         Some(_) => {
@@ -183,7 +188,10 @@ pub(crate) async fn stage_human(
         }
         None => description.to_owned(),
     };
-    let pending = wegent_project_notifications::prepare(
+    let created = chrono::Utc::now().naive_utc();
+    let id = wegent_project_notifications::uuid();
+    let pending = wegent_project_notifications::prepare_with_id(
+        id,
         i64::from(recipient_id),
         KIND,
         &format!("新任务：{title}"),
@@ -191,5 +199,5 @@ pub(crate) async fn stage_human(
         payload,
         preferences,
     );
-    Ok(Some(Notification::new(pending, actor.id)))
+    Ok(Some(Notification::at(pending, actor.id, created)))
 }

@@ -27,6 +27,7 @@ import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 import { Check, ChevronDown, Folder, ListFilter, Loader2, Search, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { memo, useMemo, useRef, useState } from 'react'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 export type ArchivedSourceFilter = NonNullable<ArchivedConversationsListRequest['source']>
 export type ArchivedSortFilter = NonNullable<ArchivedConversationsListRequest['sort']>
@@ -384,15 +385,15 @@ export function ArchivedConversationGroups({
                     <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-text-muted">
                       {modelLabel && (
                         <>
-                          <span className="truncate" title={modelLabel}>
-                            {modelLabel}
-                          </span>
+                          <Tooltip label={modelLabel ?? ''} onlyWhenTruncated="not-full">
+                            <span className="truncate">{modelLabel}</span>
+                          </Tooltip>
                           <span aria-hidden="true">•</span>
                         </>
                       )}
-                      <span className="truncate" title={archivedTime}>
-                        {archivedTime}
-                      </span>
+                      <Tooltip label={archivedTime ?? ''} onlyWhenTruncated="not-full">
+                        <span className="truncate">{archivedTime}</span>
+                      </Tooltip>
                       {deviceLabel && (
                         <>
                           <span aria-hidden="true">•</span>
@@ -406,7 +407,6 @@ export function ArchivedConversationGroups({
                       type="button"
                       data-testid={`archived-delete-button-${suffix}`}
                       aria-label={deleteLabel}
-                      title={deleteLabel}
                       onClick={() => onDelete(item)}
                       disabled={busyKey !== null}
                       pending={busyKey === `delete:${item.id}`}

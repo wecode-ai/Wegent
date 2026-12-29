@@ -115,10 +115,14 @@ export async function waitForIssueIdentity(
   issueId,
   timeoutMs = DEFAULT_STEP_TIMEOUT_MS
 ) {
-  await control.command('waitFor', `${detail} header span[title=${JSON.stringify(issueId)}]`, {
-    visible: true,
-    timeoutMs,
-  })
+  await control.command(
+    'waitFor',
+    `${detail} header span[data-tooltip-label=${JSON.stringify(issueId)}]`,
+    {
+      visible: true,
+      timeoutMs,
+    }
+  )
 }
 
 export async function waitForProjectIdentity(

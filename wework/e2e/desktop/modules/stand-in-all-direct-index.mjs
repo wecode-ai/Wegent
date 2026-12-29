@@ -1,13 +1,33 @@
 import assert from 'node:assert/strict'
 import { rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { storyUntil } from './stand-in-source-story-evidence.mjs'
+import { assertAutomaticOutcome, storyUntil } from './stand-in-source-story-evidence.mjs'
+import { standInToolCall, storyToolOutput } from './stand-in-source-story-model.mjs'
+import { assistantMessage, requestContainsToolOutput } from './response-protocol.mjs'
 
-export const DIRECT_INDEX_MARKER = 'ALL_DIRECT_INDEX_STORY'
+const DIRECT_INDEX_MARKER = 'ALL_DIRECT_INDEX_STORY'
 const PEER = 'all-direct-index-peer'
 const ROLE = 'all-direct-index-assistant'
 const THANKS = `${DIRECT_INDEX_MARKER}-thanks`
 const REQUEST = `${DIRECT_INDEX_MARKER}-task`
+
+export function directIndexResponse(body, latestUser, providerId) {
+  const text = JSON.stringify(latestUser?.content ?? '')
+  const id = text.match(new RegExp(DIRECT_INDEX_MARKER + '-(?:thanks|task)'))?.[0]
+  if (!id) return null
+  if (id === REQUEST) {
+    const read = 'direct-index-history'
+    if (!requestContainsToolOutput(body, read)) {
+      return standInToolCall(body, read, 'read_source', {
+        providerId,
+        source: { kind: 'direct', id: PEER },
+        query: { limit: 10 },
+      })
+    }
+    assert.equal(storyToolOutput(body, read).items[0].text, 'fresh-direct-history')
+  }
+  return [assistantMessage(`[Resolved] [No owner action] Handled ${id}`)]
+}
 
 function message(id, text, createTime) {
   return {
@@ -80,6 +100,7 @@ async function enableAllDirect({ database, rpc, userId, providerId, original, en
 
 /** Protocol integration: only the external DingTalk search index and the model are simulated. */
 export async function verifyAllDirectDelayedIndex({
+  executorHome,
   database,
   rpc,
   root,
@@ -115,21 +136,7 @@ export async function verifyAllDirectDelayedIndex({
       item => item.role === 'assistant' && item.content?.includes(`Handled ${id}`)
     )
   const waitForReport = (taskId, id) =>
-    storyUntil(
-      () =>
-        rpc('runtime.tasks.transcript', {
-          taskId: `stand-in-chat-${userId}-role-${ROLE}`,
-          limit: 20,
-        }),
-      value =>
-        value.messages?.some(
-          item =>
-            item.role === 'assistant' &&
-            item.content?.includes(`任务 ${taskId}（done）：Handled ${id}`)
-        ),
-      timeoutMs ?? 20_000,
-      `The assistant must report ${id} while the source grant is still active`
-    )
+    assertAutomaticOutcome(rpc, executorHome, taskId, 'Handled ' + id, timeoutMs ?? 20_000)
 
   try {
     await publishIndex(path, [thanks])

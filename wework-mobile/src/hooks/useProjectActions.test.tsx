@@ -78,7 +78,6 @@ describe('PC project management parity', () => {
       deviceId: 'computer',
       projectKey: 'project-key',
       workspacePath: '/repo',
-      runtime: 'codex',
     }
     expect(api.renameWorkspace).toHaveBeenCalledExactlyOnceWith({ ...target, name: 'Renamed' })
     expect(api.removeWorkspace).toHaveBeenCalledExactlyOnceWith(target)
@@ -92,7 +91,6 @@ describe('PC project management parity', () => {
       deviceId: 'state-owner',
       projectKey: 'sidebar-key',
       workspacePath: '/repo',
-      runtime: 'codex',
     })
     expect(
       projectMetadataWorkspace({
@@ -136,14 +134,12 @@ describe('PC project management parity', () => {
         deviceId: 'computer',
         projectKey: 'owner-key',
         workspacePath: '/repo',
-        runtime: 'codex',
         name: 'Renamed',
       },
       {
         deviceId: 'state-owner',
         projectKey: 'wegent-remote:computer:owner-key',
         workspacePath: '/repo',
-        runtime: 'codex',
         name: 'Renamed',
       },
     ])
@@ -166,7 +162,6 @@ describe('PC project management parity', () => {
       deviceId: 'state-owner',
       projectKey: 'sidebar-key',
       workspacePath: '/repo',
-      runtime: 'codex',
     })
     expect(reloadWork).toHaveBeenCalledExactlyOnceWith('state-owner')
   })

@@ -13,11 +13,17 @@ export function registeredCloudDeviceIdentity(
 
 export async function registeredCloudDeviceId(
   deviceId: string,
-  identity: (deviceId: string) => Promise<{ backendDeviceId: string }>
+  identity: (deviceId: string) => Promise<{ backendDeviceId: string }>,
+  executionDeviceId?: string
 ): Promise<string> {
+  if (isRegisteredAppRoute(executionDeviceId)) return executionDeviceId
   const { backendDeviceId } = await identity(deviceId)
   if (!backendDeviceId?.trim()) throw new Error('Runtime has no registered cloud device identity')
   return backendDeviceId
+}
+
+function isRegisteredAppRoute(deviceId: string | undefined): deviceId is string {
+  return Boolean(deviceId && /^app-record-0*[1-9][0-9]*$/.test(deviceId))
 }
 
 /** Persist the Runtime's registered identity instead of a reusable desktop alias. */
@@ -34,7 +40,7 @@ export function canonicalCloudTaskPort(
   // Existing backend record routes identify persisted metadata even while offline.
   // Aliases still require attestation; authorization remains owned by the backend.
   const existingAddress = async (task: WorkspaceRuntimeTaskAddress) =>
-    /^app-record-0*[1-9][0-9]*$/.test(task.deviceId) ? task : address(task)
+    isRegisteredAppRoute(task.deviceId) ? task : address(task)
   return {
     ...port,
     async findIssueForTask(task) {
@@ -44,7 +50,9 @@ export function canonicalCloudTaskPort(
       return port.findCloudContextForTask(await existingAddress(task))
     },
     async bindTask(issueId, task, title, dispatch) {
-      return port.bindTask(issueId, await address(task), title, dispatch)
+      const bound = await address(task)
+      await port.bindTask(issueId, bound, title, dispatch)
+      return bound
     },
     async unbindTask(issueId, task) {
       return port.unbindTask(issueId, await existingAddress(task))

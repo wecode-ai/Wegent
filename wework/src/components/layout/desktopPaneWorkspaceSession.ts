@@ -20,7 +20,8 @@ import {
 import type { WorkbenchMessage } from '@/types/workbench'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { RuntimeTaskAddress } from '@/types/api'
-import { DEFAULT_EMBEDDED_BROWSER_LABEL, setEmbeddedBrowserActiveTab } from '@/lib/embedded-browser'
+import { setEmbeddedBrowserActiveTab } from '@/lib/embedded-browser'
+import type { BrowserOpenTarget } from '../../../electron/src/shared/browser-open-target'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
 import { resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
@@ -145,6 +146,33 @@ export function createDesktopPaneWorkspaceSession(
   let previousOwner: DesktopPaneWorkspaceInput | null = null
   let previousRetained = false
   let previousActiveBrowser: string | null = null
+  let browserTargetId: string | undefined
+  let browserTarget: BrowserOpenTarget | undefined
+  function syncBrowserTarget(
+    owner: DesktopPaneWorkspaceInput | null,
+    active = false,
+    visible = false
+  ) {
+    const send = window.weworkElectronLifecycle?.setBrowserOpenTarget
+    if (!send) return
+    if (!owner) {
+      if (browserTargetId && browserTarget) send(browserTargetId, null)
+      browserTarget = undefined
+      return
+    }
+    const surfaceId = owner.workspaceSource.browserSurfaceId
+    const baseLabel = owner.sourceBrowserLabel
+    if (
+      browserTarget?.surfaceId === surfaceId &&
+      browserTarget.baseLabel === baseLabel &&
+      browserTarget.active === active &&
+      browserTarget.visible === visible
+    )
+      return
+    browserTargetId ??= crypto.randomUUID()
+    browserTarget = { surfaceId, baseLabel, active, visible }
+    send(browserTargetId, browserTarget)
+  }
   let harnessServices: WorkbenchServices | null = null
   let previousHarnessScope: string | null = null
   const scopeSignature = (value: DesktopPaneWorkspaceInput) =>
@@ -244,6 +272,7 @@ export function createDesktopPaneWorkspaceSession(
   function retire(releaseResources: boolean) {
     if (retired) return
     retired = true
+    syncBrowserTarget(null)
     state.retire()
     resources.centralHarnessRequestIdRef.current += 1
     resources.reviewRequestSequence.current += 1
@@ -297,6 +326,7 @@ export function createDesktopPaneWorkspaceSession(
         ...snapshot,
         rightPanelView: 'launcher',
         rightPanelTabs: [],
+        closedBrowserTabs: [],
         rightPanelExpanded: false,
         selectedAssistantPlan: null,
         reviewState: { loading: false, diff: '' },
@@ -358,25 +388,21 @@ export function createDesktopPaneWorkspaceSession(
     }
     previousState = snapshot
     previousOwner = input
+    const foreground = input.paneActive && input.paneVisible && input.workbenchVisible
     const activeBrowser =
-      input.paneActive &&
-      input.paneVisible &&
-      input.workbenchVisible &&
-      snapshot.rightPanelOpen &&
-      isRightWorkspaceBrowserTab(snapshot.rightPanelView)
+      foreground && snapshot.rightPanelOpen && isRightWorkspaceBrowserTab(snapshot.rightPanelView)
         ? (snapshot.browserStates[snapshot.rightPanelView]?.label ?? null)
         : null
-    const activeBrowserKey = activeBrowser
+    const activeBrowserKey = foreground
       ? JSON.stringify([input.sourceBrowserLabel, activeBrowser])
       : null
     if (activeBrowserKey !== previousActiveBrowser) {
       previousActiveBrowser = activeBrowserKey
-      if (activeBrowser) {
-        const labels = new Set([input.sourceBrowserLabel, DEFAULT_EMBEDDED_BROWSER_LABEL])
-        for (const label of labels)
-          void setEmbeddedBrowserActiveTab(label, activeBrowser).catch(error =>
-            console.error('Failed to synchronize active embedded browser tab:', error)
-          )
+      if (foreground && isElectronRuntime()) {
+        // Keep the active task addressable even when its first tab is opened in the background.
+        void setEmbeddedBrowserActiveTab(input.sourceBrowserLabel, activeBrowser, true).catch(
+          error => console.error('Failed to synchronize the browser task and active tab:', error)
+        )
       }
     }
     if (
@@ -421,6 +447,11 @@ export function createDesktopPaneWorkspaceSession(
       input.tabs.getSessionSnapshot().state.activeTabId === input.workspaceTabId
     const active =
       input.paneActive && input.paneVisible && input.workbenchVisible && workspaceTabActive
+    syncBrowserTarget(
+      observers ? input : null,
+      active,
+      input.paneVisible && input.workbenchVisible && workspaceTabActive
+    )
     if (observers) sidebarService.reconcile({ ...input.sidebar, active })
     else sidebarService.suspend()
     canRegisterView = active && observers > 0
@@ -476,6 +507,15 @@ export function createDesktopPaneWorkspaceSession(
     closeWorkspaceTabs: browserService.closeWorkspaceTabs,
     removeRightPanelTab(tab: RightWorkspacePanelTab) {
       return state.removeRightPanelTab(tab, inputs().isRightPanelTabAvailable)
+    },
+    removeBrowserTabs(
+      anchor: RightWorkspaceBrowserTab,
+      scope: 'others' | 'right',
+      confirmDownload: () => Promise<boolean>
+    ) {
+      return state.removeBrowserTabs(anchor, scope, confirmDownload, tab =>
+        inputs().isRightPanelTabAvailable(tab)
+      )
     },
     isHeld,
     allocateBrowserTab(): RightWorkspaceBrowserTab {
@@ -603,6 +643,7 @@ export function createDesktopPaneWorkspaceSession(
             const closed = ++version
             queueMicrotask(() => {
               if (closed !== version || observers) return
+              syncBrowserTarget(null)
               subagents.suspend()
               canRegisterView = false
               reconcileInteractionView()

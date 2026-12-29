@@ -31,8 +31,9 @@ pub async fn project_agent_grant<M: Mysql>(
     agent_id: &str,
 ) -> MysqlResult<Option<MembershipRow>> {
     let agent_id = agent_id.replace('\\', "\\\\").replace('\'', "''");
+    let columns = MEMBERSHIP_COLUMNS;
     let sql = format!(
-        "SELECT {MEMBERSHIP_COLUMNS} \n\
+        "SELECT {columns} \n\
          FROM resource_members \n\
          WHERE resource_members.resource_type = 'Workspace' AND resource_members.resource_id = {workspace_id} AND resource_members.entity_type = 'project_agent' AND resource_members.entity_id = '{agent_id}' \n LIMIT 1"
     );
@@ -46,8 +47,9 @@ pub async fn team_grant<M: Mysql>(
     team_id: i64,
     workspace_id: i64,
 ) -> MysqlResult<Option<MembershipRow>> {
+    let columns = MEMBERSHIP_COLUMNS;
     let sql = format!(
-        "SELECT {MEMBERSHIP_COLUMNS} \n\
+        "SELECT {columns} \n\
          FROM resource_members \n\
          WHERE resource_members.resource_type = 'Team' AND resource_members.resource_id = {team_id} AND resource_members.entity_type = 'workspace' AND resource_members.entity_id = '{workspace_id}' \n LIMIT 1"
     );

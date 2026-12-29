@@ -7,6 +7,7 @@ Retriever service for managing RAG retrieval configurations
 """
 
 import logging
+from collections.abc import Callable
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -16,6 +17,7 @@ from app.models.kind import Kind
 from app.models.namespace import Namespace
 from app.models.user import User
 from app.schemas.kind import Retriever
+from app.schemas.namespace import GroupRole
 from app.services.base import BaseService
 from app.services.capability_reference_service import list_referenced_capabilities
 from app.services.group_permission import check_group_permission, get_user_groups
@@ -29,6 +31,17 @@ class RetrieverKindsService(BaseService[Kind, Dict, Dict]):
     """
     Retriever service class using kinds table
     """
+
+    def __init__(
+        self,
+        model: type[Kind],
+        *,
+        read_permission: Callable[
+            [Session, int, str, GroupRole], bool
+        ] = check_group_permission,
+    ):
+        super().__init__(model)
+        self._read_permission = read_permission
 
     def list_retrievers(
         self,
@@ -198,9 +211,7 @@ class RetrieverKindsService(BaseService[Kind, Dict, Dict]):
         # Check permissions for group resources
         # Skip permission check for organization namespace (visible to all users)
         if namespace != "default" and not is_organization_namespace(db, namespace):
-            if not check_group_permission(
-                db, user_id, namespace, required_role="Reporter"
-            ):
+            if not self._read_permission(db, user_id, namespace, GroupRole.Reporter):
                 raise HTTPException(
                     status_code=403, detail="Access denied to this group"
                 )

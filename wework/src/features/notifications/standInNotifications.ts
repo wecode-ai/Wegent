@@ -35,7 +35,6 @@ export type StandInNotification = Omit<WeworkNotification, 'payload'> & {
     standInLookupError?: string
   }
   runtimeItem?: RuntimeTaskReminderItem
-  synthetic?: boolean
 }
 
 function runtimeTimestamp(value: string | number | null | undefined): number {
@@ -133,22 +132,44 @@ export function matchesStandInVersion(
   return version === standInVersion(state) || version === `${state.status}:${state.updatedAt}`
 }
 
+export function assignmentKey(projectId: string, itemId: string, humanAssignmentId: unknown) {
+  return `${projectId}\0${itemId}\0${humanAssignmentId ?? ''}`
+}
+
+export function cloudAssignmentKey(origin: NonNullable<ReturnType<typeof standInOrigin>>) {
+  return origin.projectStore === 'local'
+    ? undefined
+    : assignmentKey(origin.cloudProjectId, origin.loopItemId, origin.humanAssignmentId)
+}
+
+// Each cloud notice can own at most one execution. Consume duplicate notices in inbox order.
+function assignmentIndexes(notifications: WeworkNotification[]) {
+  const indexes = new Map<string, number[]>()
+  for (let i = notifications.length - 1; i >= 0; i--) {
+    const { kind, payload } = notifications[i]
+    if (kind !== 'issue_dispatch_assignment' || !payload.projectId || !payload.itemId) continue
+    const key = assignmentKey(payload.projectId, payload.itemId, payload.humanAssignmentId)
+    const entries = indexes.get(key)
+    if (entries) entries.push(i)
+    else indexes.set(key, [i])
+  }
+  return indexes
+}
+
 export function mergeStandInNotifications(
   notifications: WeworkNotification[],
   items: RuntimeTaskReminderItem[]
 ): StandInNotification[] {
-  const result: StandInNotification[] = notifications.map(notification => ({ ...notification }))
+  const result: StandInNotification[] = [...notifications]
+  const indexes = assignmentIndexes(notifications)
+  const seen = new Set<string>()
   for (const item of items) {
+    if (seen.has(item.key)) continue
+    seen.add(item.key)
     const origin = standInOrigin(item)
     if (!origin) continue
-    const index = result.findIndex(
-      notification =>
-        notification.kind === 'issue_dispatch_assignment' &&
-        notification.payload.projectId === origin.cloudProjectId &&
-        notification.payload.itemId === origin.loopItemId &&
-        notification.payload.humanAssignmentId === origin.humanAssignmentId &&
-        (!notification.runtimeItem || notification.runtimeItem.key === item.key)
-    )
+    const key = cloudAssignmentKey(origin)
+    const index = key ? indexes.get(key)?.pop() : undefined
     const state = standInState(item)
     const url = weworkIssueScheme(
       origin.cloudProjectId,
@@ -156,7 +177,7 @@ export function mergeStandInNotifications(
       origin.projectStore === 'local' ? 'local' : 'backend'
     )
     const notification: StandInNotification =
-      index >= 0
+      index !== undefined
         ? result[index]
         : {
             id: `stand-in:${encodeURIComponent(item.key)}`,
@@ -173,7 +194,6 @@ export function mergeStandInNotifications(
               taskTitle: item.task.title,
               projectName: item.projectName,
             },
-            synthetic: true,
           }
     const merged = {
       ...notification,
@@ -185,8 +205,7 @@ export function mergeStandInNotifications(
         standIn: state,
       },
     }
-    if (index >= 0) result[index] = merged
-    else result.push(merged)
+    result[index ?? result.length] = merged
   }
   return result
 }

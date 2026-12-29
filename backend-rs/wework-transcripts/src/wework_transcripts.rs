@@ -202,9 +202,9 @@ pub(crate) const TRANSCRIPT_BY_ID_QUERY: &str = "SELECT wework_transcripts.id AS
      wework_transcripts.archived_at AS wework_transcripts_archived_at, \
      wework_transcripts.created_at AS wework_transcripts_created_at, \
      wework_transcripts.updated_at AS wework_transcripts_updated_at \
-     FROM wework_transcripts \
-     WHERE wework_transcripts.user_id = ? AND wework_transcripts.transcript_id = ? \
-     LIMIT 1";
+     \nFROM wework_transcripts \
+     \nWHERE wework_transcripts.user_id = ? AND wework_transcripts.transcript_id = ? \
+     \n LIMIT 1";
 
 /// The `wework_transcript_archives` retained-floor query
 /// (`wework_transcript_service._retained_archive_floor`): the two newest
@@ -403,7 +403,7 @@ async fn transcripts_list(
 /// FastAPI answers `POST` with `405 {"detail":"Method Not Allowed"}` plus
 /// `Allow: GET` before authentication runs. The recorded group exercises this
 /// method, so the target owns the `POST` request and reproduces the source
-/// framework response; `config/routes.toml` selects it for the Rust listener.
+/// framework response.
 #[brz_http_server::post(
     "/api/wework-transcripts/:transcript_id/turns",
     access = public
@@ -819,8 +819,7 @@ mod tests {
     #[test]
     fn transcript_by_id_query_filters_the_user_and_transcript_with_limit_one() {
         let expected_tail = "WHERE wework_transcripts.user_id = ? \
-             AND wework_transcripts.transcript_id = ? \
-             LIMIT 1";
+             AND wework_transcripts.transcript_id = ? \n LIMIT 1";
         assert!(
             TRANSCRIPT_BY_ID_QUERY
                 .trim()

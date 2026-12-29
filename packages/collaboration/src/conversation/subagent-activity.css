@@ -1,0 +1,354 @@
+.subagent-team {
+  container: subagent-team / inline-size;
+  --row-size: max(32px, 2em);
+}
+
+.subagent-members {
+  min-width: min(18rem, 100% - 2rem);
+}
+
+.subagent-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 1rem;
+}
+
+@media (min-width: 768px) {
+  .subagent-team[data-layout='inline'] {
+    --row-size: max(28px, 1.75em);
+  }
+}
+
+@media (max-width: 767px) {
+  .subagent-team {
+    --row-size: max(44px, 2em);
+  }
+}
+
+.subagent-row {
+  /* Spread the handoffs across at most 1.2s, even for a large team. */
+  --lag: calc(var(--member) * min(180ms, 1.2s / max(1, 2 * var(--team-center))));
+  height: var(--row-size);
+}
+
+@container subagent-team (width < 21rem) {
+  .subagent-members {
+    --row-size: max(44px, 3em);
+  }
+
+  .subagent-label {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+.subagent-route {
+  --reach: clamp(40px, 16cqi, 72px);
+  --rise: calc((var(--team-center) - var(--member)) * var(--row-size));
+  position: relative;
+  flex: none;
+  width: var(--reach);
+  height: 0;
+  pointer-events: none;
+}
+
+.subagent-wire {
+  position: absolute;
+  width: 100%;
+  height: max(1px, abs(var(--rise)));
+  overflow: visible;
+  opacity: 0.5;
+  transform-origin: top;
+  transform: scaleY(sign(var(--rise) + 1px));
+}
+
+.subagent-row[data-state='working'] .subagent-wire {
+  stroke-dasharray: 1 4;
+  stroke-linecap: round;
+  stroke-width: 1.5;
+}
+
+.subagent-delivery {
+  display: none;
+}
+
+@keyframes subagent-theme-work {
+  25% { transform: translateY(-6%) rotate(-4deg); }
+  75% { transform: translateY(2%) rotate(3deg); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .subagent-theme-frame[data-state='working'] {
+    animation: subagent-theme-work 2.4s ease-in-out calc(-420ms * var(--member, 0)) infinite;
+  }
+
+  /* A linear horizontal step and a smooth vertical step trace the wire's cubic. */
+  .subagent-delivery,
+  .subagent-parcel {
+    display: block;
+    transition: transform 600ms cubic-bezier(0.333, 0, 0.667, 1);
+  }
+
+  .subagent-delivery {
+    position: absolute;
+    z-index: 1;
+    top: -7px;
+    right: -7px;
+    opacity: 0;
+    transform: translateX(calc(-1 * var(--reach)));
+    transition:
+      transform 600ms linear,
+      opacity 600ms cubic-bezier(0.9, 0, 1, 0.35);
+  }
+
+  .subagent-parcel {
+    transform: translateY(var(--rise));
+  }
+
+  .subagent-row[data-state='working'] .subagent-delivery {
+    opacity: 1;
+    transform: none;
+    transition-delay: var(--lag);
+  }
+
+  .subagent-row[data-state='working'] .subagent-parcel {
+    transform: none;
+    transition-delay: var(--lag);
+    animation: subagent-handoff 600ms var(--lag) both;
+  }
+
+  @starting-style {
+    .subagent-row[data-state='working'] .subagent-delivery {
+      transform: translateX(calc(-1 * var(--reach)));
+    }
+    .subagent-row[data-state='working'] .subagent-parcel {
+      transform: translateY(var(--rise));
+    }
+  }
+
+  .subagent-row[data-state='done'] .subagent-delivery {
+    color: rgb(var(--color-success));
+  }
+
+  .subagent-row:is([data-state='interrupted'], [data-state='failed']) .subagent-delivery {
+    display: none;
+  }
+
+  .subagent-row[data-state='working'] .subagent-route::after {
+    content: '';
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: currentColor;
+    animation: subagent-signal 5s linear infinite;
+  }
+
+  .subagent-summary-faces [data-avatar-seed]:nth-child(2) {
+    --member: 1;
+  }
+
+  .subagent-summary-faces [data-avatar-seed]:nth-child(3) {
+    --member: 2;
+  }
+}
+
+@keyframes subagent-handoff {
+  0%,
+  8%,
+  100% {
+    opacity: 0;
+  }
+  23%,
+  77% {
+    opacity: 1;
+  }
+}
+
+@keyframes subagent-signal {
+  0%,
+  36% {
+    opacity: 0;
+    transform: translate(calc(-1 * var(--reach)), var(--rise));
+  }
+  40% {
+    opacity: 0.75;
+    transform: translate(calc(-0.75 * var(--reach)), calc(0.844 * var(--rise)));
+  }
+  48% {
+    opacity: 0.75;
+    transform: translate(calc(-0.25 * var(--reach)), calc(0.156 * var(--rise)));
+  }
+  52%,
+  100% {
+    opacity: 0;
+    transform: none;
+  }
+}
+
+.subagent-summary-faces {
+  display: flex;
+  --lag: 0ms;
+  height: 1.5rem;
+}
+
+.subagent-summary-faces .subagent-route {
+  --reach: 1.75rem;
+  --rise: 0px;
+  margin-right: 0.25rem;
+}
+
+.subagent-status-line {
+  container: subagent-status / inline-size;
+}
+
+.subagent-status-line .processing-toggle {
+  min-height: 1.75rem;
+}
+
+@container subagent-status (width < 30rem) {
+  .subagent-summary-faces {
+    display: none;
+  }
+}
+
+.subagent-error-count {
+  display: none;
+}
+
+@container subagent-status (width < 24rem) {
+  .subagent-progress-prefix {
+    display: none;
+  }
+
+  .subagent-error-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .subagent-error-count {
+    display: inline;
+  }
+}
+
+.subagent-sprite > * {
+  width: 800%;
+  height: var(--sprite-height);
+  transform: translate(var(--sprite-rest), var(--sprite-row));
+}
+
+@keyframes subagent-sprite-play {
+  from { transform: translate3d(0, var(--sprite-row), 0); }
+  to { transform: translate3d(var(--sprite-end), var(--sprite-row), 0); }
+}
+
+@keyframes subagent-sprite-intro {
+  from { transform: translate3d(0, var(--intro-row), 0); }
+  to { transform: translate3d(var(--intro-end), var(--intro-row), 0); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .subagent-sprite[data-animated] > * {
+    --sprite-play: subagent-sprite-play var(--sprite-duration) steps(var(--sprite-steps), jump-none)
+      var(--sprite-delay) var(--sprite-repeat);
+    animation: var(--sprite-play);
+  }
+
+  .subagent-sprite[data-intro] > * {
+    animation: var(--sprite-play, none),
+      subagent-sprite-intro var(--intro-duration) steps(var(--intro-steps), jump-none) var(--intro-delay);
+  }
+
+  .subagent-sprite[data-offscreen][data-state='idle'] > * {
+    animation: none;
+  }
+
+  .subagent-sprite[data-offscreen] > * {
+    animation-play-state: paused;
+  }
+}
+
+.subagent-map {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  height: clamp(21rem, 112cqi, 32rem);
+  padding: 4px 4px 40px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: radial-gradient(circle, rgb(var(--color-text-primary) / 0.09) 0.7px, transparent 0.9px) center / 16px 16px;
+}
+.subagent-map[data-compact] {
+  height: 10rem;
+}
+@media (max-width: 767px) {
+  .subagent-map {
+    padding-bottom: 56px;
+  }
+}
+.subagent-map-node {
+  cursor: pointer;
+}
+.subagent-map-edge {
+  opacity: 0.24;
+  stroke-width: 1.25;
+}
+.subagent-map-edge[data-state='working'] {
+  stroke-dasharray: 2 5;
+  stroke-linecap: round;
+  stroke-width: 1.6;
+  opacity: 0.55;
+}
+.subagent-map-node,
+.subagent-map-hub {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: translate(-50%, -50%);
+  width: 84px;
+  padding-block: 4px;
+}
+.subagent-map-hub {
+  gap: 4px;
+}
+.subagent-map-hub > .subagent-face {
+  box-sizing: content-box;
+  border: 1px solid rgb(var(--color-border));
+  padding: 8px;
+  border-radius: 50%;
+  background: rgb(var(--color-bg-base));
+  box-shadow: 0 0 0 4px rgb(var(--color-text-primary) / 0.04);
+}
+.subagent-map-delivery {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .subagent-map-delivery {
+    position: absolute;
+    display: block;
+    pointer-events: none;
+    top: 0;
+    left: 0;
+    offset-rotate: 0deg;
+    offset-anchor: center;
+    animation: subagent-map-send 4.4s linear infinite;
+  }
+}
+@keyframes subagent-map-send {
+  0%, 24%, 100% { opacity: 0; }
+  6%, 17% { opacity: 0.9; }
+  0% { offset-distance: 0%; }
+  24%, 100% { offset-distance: 100%; }
+}
+
+.subagent-map[data-offscreen] .subagent-map-delivery,
+.subagent-map[data-offscreen] .subagent-theme-frame {
+  animation-play-state: paused;
+}

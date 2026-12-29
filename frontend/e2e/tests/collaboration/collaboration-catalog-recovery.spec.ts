@@ -529,11 +529,7 @@ for (const outcome of ['success', 'failure'] as const) {
       })
     }
     const createdGroups: Record<string, Resource> = {}
-    // Group rosters use Team identity, not the project chat-agent binding id.
-    const rosterAgentIds = {
-      [a.project.id]: String(candidate.id),
-      [b.project.id]: String(secondCandidate.id),
-    }
+    const rosterAgentIds: Record<string, string> = {}
     for (const fixture of [a, b]) {
       const members = await webApi<Array<{ user_id: number; user_name: string }>>(
         page,
@@ -558,7 +554,7 @@ for (const outcome of ['success', 'failure'] as const) {
           },
         }
       )
-      await webApi<Resource>(page, agentPath(fixture.project.id), {
+      const agent = await webApi<Resource>(page, agentPath(fixture.project.id), {
         method: 'POST',
         body: {
           runtime: 'wegent',
@@ -566,7 +562,9 @@ for (const outcome of ['success', 'failure'] as const) {
           name: `Agent ${fixture === a ? 'A' : 'B'}`,
         },
       })
+      rosterAgentIds[fixture.project.id] = agent.id
     }
+    expect(rosterAgentIds[a.project.id]).not.toBe(rosterAgentIds[b.project.id])
     let release!: () => void
     const held = new Promise<void>(resolve => {
       release = resolve

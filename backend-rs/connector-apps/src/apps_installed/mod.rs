@@ -21,8 +21,11 @@
 /// each request the Target sends must carry it too.
 pub(crate) const SOURCE_USER_AGENT: &str = "python-httpx/0.28.1";
 
+pub(crate) mod admission;
 pub(crate) mod connection;
+pub(crate) mod coordination;
 pub mod db;
+pub(crate) mod directory;
 pub(crate) mod handler;
 pub(crate) mod http_tools;
 pub mod mcp;

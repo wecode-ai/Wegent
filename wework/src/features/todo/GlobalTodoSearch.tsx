@@ -1,3 +1,5 @@
+import { weworkIssueScheme } from '@/features/notifications/scheme'
+import { openWeworkScheme } from '@/features/notifications/schemeEvents'
 import { formatOperationError } from '@/lib/operation-error'
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { IssueReferenceResult, IssueReferenceLookup } from './resolveIssueReference'
@@ -61,6 +63,15 @@ export function GlobalTodoSearch({
     ? trimmedQuery.replace(/[a-z]/g, letter => letter.toUpperCase())
     : null
   const currentLookup = lookup?.query === query && lookup.scope === lookupScope ? lookup : null
+  function selectReference({ project, item }: IssueReferenceResult) {
+    if (project) return onSelectItem(project, item)
+    if (
+      item.invited_only &&
+      item.can_view_detail &&
+      openWeworkScheme(weworkIssueScheme(String(item.cloud_project_id), item.id))
+    )
+      onClose()
+  }
   async function openReference() {
     if (!fullReference || !onResolveReference || currentLookup?.busy) return
     const requestRevision = revision.current
@@ -73,7 +84,7 @@ export function GlobalTodoSearch({
         matches.length === 1 &&
         matches[0].item.can_view_detail !== false
       ) {
-        onSelectItem(matches[0].project, matches[0].item)
+        selectReference(matches[0])
       }
       const error =
         failures.length > 0
@@ -194,19 +205,19 @@ export function GlobalTodoSearch({
           {currentLookup?.matches?.map(({ project, item }) => (
             <ControlButton
               variant="unstyled"
-              key={projectKey(project)}
+              key={project ? projectKey(project) : item.id}
               type="button"
-              data-testid={`cloud-global-search-direct-${projectKey(project)}`}
+              data-testid={`cloud-global-search-direct-${project ? projectKey(project) : item.id}`}
               disabled={item.can_view_detail === false}
-              onClick={() => onSelectItem(project, item)}
+              onClick={() => selectReference({ project, item })}
               className="flex w-full gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-muted disabled:opacity-60"
             >
               {t(
-                project.location === 'local'
+                project?.location === 'local'
                   ? 'workbench.global_search_source_local'
                   : 'workbench.global_search_source_cloud'
               )}{' '}
-              · {project.name} · {item.id} · {item.title}
+              {project && <>· {project.name} </>}· {item.id} · {item.title}
             </ControlButton>
           ))}
           {!normalizedQuery || referenceOnly ? (

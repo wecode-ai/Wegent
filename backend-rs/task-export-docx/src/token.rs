@@ -10,7 +10,7 @@
 //! the session signing key, checks the token type, task id, message-ids
 //! digest, and user claims, and returns the bound user id.
 
-use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode};
+use jsonwebtoken::Algorithm;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -71,16 +71,11 @@ pub(crate) fn verify_download_token(
     task_id: i64,
     message_ids: Option<&str>,
 ) -> Option<i64> {
-    let mut validation = Validation::new(signing_algorithm(config));
-    validation.validate_aud = false;
-    validation.required_spec_claims.clear();
-    let decoded = decode::<DownloadTokenClaims>(
+    let claims = wegent_identity::jwt_compat::decode_pyjwt::<DownloadTokenClaims>(
         token,
-        &DecodingKey::from_secret(config.jwt_key.as_bytes()),
-        &validation,
-    )
-    .ok()?;
-    let claims = decoded.claims;
+        [config.jwt_key.as_bytes()],
+        signing_algorithm(config),
+    )?;
     if claims.token_type != DOCX_EXPORT_TOKEN_TYPE {
         return None;
     }
@@ -115,8 +110,9 @@ pub(crate) fn create_download_token(
     user_name: &str,
     message_ids: Option<&str>,
     expires_in_minutes: i64,
+    issued: chrono::DateTime<chrono::Utc>,
 ) -> Option<String> {
-    let exp = (chrono::Utc::now() + chrono::Duration::minutes(expires_in_minutes)).timestamp();
+    let exp = (issued + chrono::Duration::minutes(expires_in_minutes)).timestamp();
     let claims = NewDownloadTokenClaims {
         token_type: DOCX_EXPORT_TOKEN_TYPE,
         task_id,
@@ -125,10 +121,13 @@ pub(crate) fn create_download_token(
         message_ids_hash: message_ids_hash(message_ids),
         exp,
     };
-    jsonwebtoken::encode(
-        &Header::new(signing_algorithm(config)),
-        &claims,
-        &EncodingKey::from_secret(config.jwt_key.as_bytes()),
+    // PyJWT sorts header keys and ASCII-escapes the ordered claims before signing.
+    let payload =
+        wegent_python_compat::json_compat::python_json_compact(&serde_json::to_value(claims).ok()?);
+    wegent_identity::wework_auth_tokens::sign_ordered_jwt(
+        &config.jwt_key,
+        &config.algorithm,
+        &payload,
     )
     .ok()
 }
@@ -215,9 +214,34 @@ mod tests {
     }
 
     #[test]
+    fn matches_pyjwt_signed_segments() {
+        let issued = chrono::DateTime::from_timestamp(1700000000, 0).unwrap();
+        let token = create_download_token(&config(), 7, 2, "李", None, 5, issued).unwrap();
+        let mut parts = token.split('.');
+        let decode = |part: &str| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(part)
+                .unwrap()
+        };
+        assert_eq!(
+            decode(parts.next().unwrap()),
+            br#"{"alg":"HS256","typ":"JWT"}"#
+        );
+        assert_eq!(decode(parts.next().unwrap()), br#"{"type":"docx_export_download_token","task_id":7,"user_id":2,"user_name":"\u674e","message_ids_hash":null,"exp":1700000300}"#);
+    }
+
+    #[test]
     fn created_token_round_trips_through_the_verifier() {
-        let token = create_download_token(&config(), 21577915845327, 157, "sifang", Some("1,2"), 5)
-            .unwrap();
+        let token = create_download_token(
+            &config(),
+            21577915845327,
+            157,
+            "sifang",
+            Some("1,2"),
+            5,
+            chrono::Utc::now(),
+        )
+        .unwrap();
         assert_eq!(
             verify_download_token(&config(), &token, 21577915845327, Some("1,2")),
             Some(157)
@@ -234,9 +258,24 @@ mod tests {
     }
 
     #[test]
+    fn rejects_recently_expired_download_token() {
+        let issued = chrono::Utc::now() - chrono::Duration::seconds(301);
+        let token = create_download_token(&config(), 7, 2, "user", None, 5, issued).unwrap();
+        assert_eq!(verify_download_token(&config(), &token, 7, None), None);
+    }
+
+    #[test]
     fn created_payload_matches_the_source_claim_order_and_types() {
-        let token = create_download_token(&config(), 21577915845327, 157, "sifang", Some("1,2"), 5)
-            .unwrap();
+        let token = create_download_token(
+            &config(),
+            21577915845327,
+            157,
+            "sifang",
+            Some("1,2"),
+            5,
+            chrono::DateTime::from_timestamp(1_800_000_000, 987_000_000).unwrap(),
+        )
+        .unwrap();
         let payload = token.split('.').nth(1).unwrap();
         let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(payload)
@@ -250,7 +289,7 @@ mod tests {
                 "user_id": 157,
                 "user_name": "sifang",
                 "message_ids_hash": message_ids_hash(Some("1,2")),
-                "exp": value["exp"],
+                "exp": 1_800_000_300,
             })
         );
         assert!(value["exp"].is_i64());

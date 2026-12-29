@@ -1,0 +1,26 @@
+{
+  "revision": "c6286d1c45ab",
+  "parents": [
+    "b591ac08e2d4"
+  ],
+  "source": "20261225_c6286d1c45ab_oauth_model_sessions",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE TABLE oauth_model_sessions (\n  id BIGINT NOT NULL AUTO_INCREMENT COMMENT 'Session ID',\n  grant_id BIGINT NOT NULL DEFAULT 0 COMMENT 'Parent grant ID',\n  access_hash VARBINARY(64) NOT NULL DEFAULT '' COMMENT 'Access token digest',\n  refresh_hash VARBINARY(64) NOT NULL DEFAULT '' COMMENT 'Refresh token digest',\n  expires_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00' COMMENT 'Access expiration in UTC',\n  refresh_until DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00' COMMENT 'Refresh expiration in UTC',\n  PRIMARY KEY (id),\n  UNIQUE KEY uniq_access_hash (access_hash),\n  UNIQUE KEY uniq_refresh_hash (refresh_hash),\n  KEY idx_grant_refresh (grant_id, refresh_until),\n  KEY idx_refresh_until (refresh_until)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='OAuth model sessions'"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='oauth_model_sessions' AND (NON_UNIQUE=0 OR INDEX_NAME IN ('idx_grant_refresh','idx_refresh_until')) HAVING n=0 OR (n=6 AND SUM(IS_VISIBLE='YES' AND SUB_PART IS NULL AND COLLATION='A' AND INDEX_TYPE='BTREE' AND ((INDEX_NAME='PRIMARY' AND NON_UNIQUE=0 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'id')) OR (INDEX_NAME='uniq_access_hash' AND NON_UNIQUE=0 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'access_hash')) OR (INDEX_NAME='uniq_refresh_hash' AND NON_UNIQUE=0 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'refresh_hash')) OR (INDEX_NAME='idx_grant_refresh' AND NON_UNIQUE=1 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'grant_id','refresh_until')) OR (INDEX_NAME='idx_refresh_until' AND NON_UNIQUE=1 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'refresh_until'))))=6 AND (SELECT COUNT(*)=6 AND SUM(IS_NULLABLE='NO' AND EXTRA NOT LIKE '%on update%' AND ((COLUMN_NAME='id' AND COLUMN_TYPE='bigint' AND EXTRA='auto_increment') OR (COLUMN_NAME,COLUMN_TYPE,COLUMN_DEFAULT) IN (('grant_id','bigint','0'),('access_hash','varbinary(64)',''),('refresh_hash','varbinary(64)',''),('expires_at','datetime','1970-01-01 00:00:00'),('refresh_until','datetime','1970-01-01 00:00:00'))))=6 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='oauth_model_sessions'))",
+        "nonzero": false,
+        "precreated_table": "oauth_model_sessions"
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "DROP TABLE IF EXISTS oauth_model_sessions"
+      ]
+    }
+  ]
+}

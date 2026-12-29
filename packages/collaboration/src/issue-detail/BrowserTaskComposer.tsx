@@ -135,7 +135,11 @@ export function BrowserTaskComposer({
         runtime.composer.readCatalog,
         { deviceId: address.deviceId, taskId: address.taskId },
         t,
-        createComposerPluginAssetReader(runtime.readWorkspaceFile, address.deviceId)
+        createComposerPluginAssetReader(
+          runtime.readWorkspaceFile,
+          address.deviceId,
+          runtime.composer.readPluginImage
+        )
       ),
     }
   }, [runtime.composer, runtime.readWorkspaceFile, address.deviceId, address.taskId, t])

@@ -71,6 +71,9 @@ fn user_message_presentation(payload: &Value) -> Option<Value> {
         "references": references,
         "source": source,
     });
+    if let Some(rows) = payload.get("questionReplies").filter(|v| v.is_array()) {
+        presentation["questionReplies"] = rows.clone();
+    }
     if bool_field(payload, "restoreUserMessageContent") == Some(true) {
         presentation["restoreContent"] = json!(true);
     }
@@ -117,6 +120,9 @@ fn apply_guidance_correction_presentation(runtime_handle: &mut Value, payload: &
     }) else {
         return;
     };
+    if let Some(object) = presentation.as_object_mut() {
+        object.remove("questionReplies");
+    }
     presentation["content"] = json!(content);
     presentation["attachments"] = json!(attachments);
     presentation["restoreContent"] = json!(true);
@@ -160,24 +166,36 @@ fn native_page_user_presentations(mut presentations: Vec<Value>, thread: &Value)
 }
 
 fn bind_native_user_presentations(messages: &mut [Value], presentations: &[Value]) {
-    for index in 0..messages.len() {
-        let message = &messages[index];
-        if message["role"] != "user" || message.get("clientUserMessageId").is_some() {
+    // Native items may omit clientId. Only an unambiguous one-to-one turn
+    // binding can restore it, including when multiple prompts share the text.
+    let mut turns = HashMap::new();
+    for presentation in presentations {
+        let Some(turn) = presentation["turnId"].as_str().filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        turns
+            .entry(turn)
+            .and_modify(|binding| *binding = (None, None))
+            .or_insert((presentation.get("clientUserMessageId"), None));
+    }
+    if turns.is_empty() {
+        return;
+    }
+    for (index, message) in messages.iter().enumerate() {
+        if message["role"] != "user" {
             continue;
         }
-        let turn_id = &message["turnId"];
-        let users = messages
-            .iter()
-            .filter(|message| message["role"] == "user" && &message["turnId"] == turn_id)
-            .count();
-        let owners = presentations
-            .iter()
-            .filter(|presentation| &presentation["turnId"] == turn_id)
-            .collect::<Vec<_>>();
-        if users == 1 && owners.len() == 1 {
-            if let Some(id) = owners[0].get("clientUserMessageId") {
-                messages[index]["clientUserMessageId"] = id.clone();
-            }
+        let Some((client, row)) = message["turnId"].as_str().and_then(|id| turns.get_mut(id))
+        else {
+            continue;
+        };
+        if row.replace(index).is_some() || message.get("clientUserMessageId").is_some() {
+            *client = None;
+        }
+    }
+    for (client, row) in turns.into_values() {
+        if let (Some(id), Some(index)) = (client, row) {
+            messages[index]["clientUserMessageId"] = id.clone();
         }
     }
 }
@@ -320,6 +338,9 @@ fn attach_user_message_presentations_for_page(
             .map(|references| presentation_reference_ranges(references, &content))
             .unwrap_or_default();
         if let Some(message) = message.as_object_mut() {
+            if let Some(rows) = presentation.get("questionReplies") {
+                message.insert("questionReplies".to_owned(), rows.clone());
+            }
             if bool_field(&presentation, "runtimeGuidance") == Some(true) {
                 message.insert("runtimeGuidance".to_owned(), json!(true));
             }

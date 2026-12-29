@@ -1,3 +1,4 @@
+import { InlineBack } from './InlineBack'
 import { recordMobileDiagnosticFailure } from '@/services/mobileDiagnostics'
 import { ErrorNotice } from './errors/ErrorNotice'
 import Ionicons from '@expo/vector-icons/Ionicons'
@@ -16,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import {
   modelLabel,
+  modelSupportsPersistentMode,
   modelSupportsSpeed,
   reasoningEfforts,
   reasoningLabel,
@@ -23,7 +25,10 @@ import {
   selectableModels,
   speedLabel,
   SPEED_OPTIONS,
+  withPersistentMode,
+  withoutPersistentMode,
 } from '@/domain/modelSelection'
+import { mobileTokens } from '@/mobileTokens'
 import { modelControlAppearance } from '@/domain/modelControlPresentation'
 import type { ModelMenuAnchor } from '@/domain/modelPopoverLayout'
 import type { ModelOptions, UnifiedModel } from '@/types/runtime'
@@ -70,7 +75,11 @@ export function ModelPickerScreen(props: ModelPickerScreenProps) {
       .map(section => ({ ...section, groups: groupModelsByFamily(section.models) }))
       .filter(section => section.groups.length)
   }, [props.models])
-  const efforts = props.selectedModel ? reasoningEfforts(props.selectedModel) : []
+  const persistentSupported = modelSupportsPersistentMode(props.selectedModel)
+  const efforts = useMemo(() => {
+    const base = props.selectedModel ? reasoningEfforts(props.selectedModel) : []
+    return persistentSupported ? [...base, 'persistent'] : base
+  }, [persistentSupported, props.selectedModel])
   const selectedEffort = resolvedReasoningEffort(
     props.selectedModel,
     props.selectedOptions.reasoning
@@ -101,183 +110,193 @@ export function ModelPickerScreen(props: ModelPickerScreenProps) {
   }
   const selectOption = (key: 'reasoning' | 'speed', value: string) => {
     if (!props.selectedModel) return
-    props.onSelect(props.selectedModel, { ...props.selectedOptions, [key]: value })
+    if (key === 'reasoning') {
+      const nextOptions =
+        value === 'persistent'
+          ? withPersistentMode(props.selectedOptions, selectedEffort)
+          : { ...withoutPersistentMode(props.selectedOptions), reasoning: value }
+      props.onSelect(props.selectedModel, nextOptions)
+    } else {
+      props.onSelect(props.selectedModel, { ...props.selectedOptions, speed: value })
+    }
     closeMenu()
   }
 
   return (
-    <View
-      collapsable={false}
-      onLayout={event => {
-        const { width, height } = event.nativeEvent.layout
-        setViewport(current =>
-          current.width === width && current.height === height ? current : { width, height }
-        )
-      }}
-      ref={overlayRef}
-      style={styles.overlay}
-      testID="advanced-model-overlay"
-    >
+    <InlineBack onBack={menu ? closeMenu : props.onDismiss}>
       <View
-        accessibilityElementsHidden={Boolean(menu)}
-        importantForAccessibility={menu ? 'no-hide-descendants' : 'auto'}
+        collapsable={false}
+        onLayout={event => {
+          const { width, height } = event.nativeEvent.layout
+          setViewport(current =>
+            current.width === width && current.height === height ? current : { width, height }
+          )
+        }}
+        ref={overlayRef}
         style={styles.overlay}
+        testID="advanced-model-overlay"
       >
-        <Pressable
-          accessibilityLabel="关闭高级模型设置"
-          accessibilityRole="button"
-          onPress={props.onDismiss}
-          style={[styles.backdrop, { backgroundColor: appearance.backdropColor }]}
-          testID="advanced-model-backdrop"
-        />
-        <ModelControlSurface
-          style={[
-            styles.sheet,
-            {
-              height: Math.max(
-                viewport.height * 0.52,
-                Math.min(340, viewport.height - insets.top - 16)
-              ),
-              paddingBottom: Math.max(insets.bottom, 18),
-            },
-          ]}
-          testID="advanced-model-sheet"
+        <View
+          accessibilityElementsHidden={Boolean(menu)}
+          importantForAccessibility={menu ? 'no-hide-descendants' : 'auto'}
+          style={styles.overlay}
         >
           <Pressable
-            accessibilityLabel="关闭模型选择"
+            accessibilityLabel="关闭高级模型设置"
             accessibilityRole="button"
-            hitSlop={16}
             onPress={props.onDismiss}
-            style={styles.handleButton}
-            testID="advanced-model-close"
+            style={[styles.backdrop, { backgroundColor: appearance.backdropColor }]}
+            testID="advanced-model-backdrop"
+          />
+          <ModelControlSurface
+            style={[
+              styles.sheet,
+              {
+                height: Math.max(
+                  viewport.height * 0.52,
+                  Math.min(340, viewport.height - insets.top - 16)
+                ),
+                paddingBottom: Math.max(insets.bottom, 18),
+              },
+            ]}
+            testID="advanced-model-sheet"
           >
-            <View style={styles.handle} />
-          </Pressable>
-          <View style={styles.titleRow}>
-            <Text style={styles.title} variant="titleMedium">
-              高级
-            </Text>
-            <Ionicons color={theme.colors.onSurface} name="chevron-forward" size={21} />
-          </View>
-          {props.loading ? (
-            <ActivityIndicator
-              accessibilityLabel="正在加载设备模型"
-              testID="device-models-loading"
-            />
-          ) : null}
-          {props.error ? (
-            <ErrorNotice
-              error={props.error}
-              title="无法加载模型"
-              testID="device-models-error"
-              onRetry={() => props.onLoadModels(true)}
-            />
-          ) : null}
-          <ScrollView showsVerticalScrollIndicator={false} style={styles.sheetContent}>
-            <View style={styles.group}>
-              <AdvancedRow
-                label="模型"
-                onPress={target => openMenu('model', target)}
-                testID="advanced-model-row"
-                value={props.selectedModel ? modelLabel(props.selectedModel) : '选择模型'}
-              />
-              <View style={styles.rowDivider} />
-              <AdvancedRow
-                disabled={!props.selectedModel || efforts.length === 0}
-                label="智能"
-                onPress={target => openMenu('reasoning', target)}
-                testID="advanced-reasoning-row"
-                value={reasoningLabel(selectedEffort) || '默认'}
-              />
+            <Pressable
+              accessibilityLabel="关闭模型选择"
+              accessibilityRole="button"
+              hitSlop={16}
+              onPress={props.onDismiss}
+              style={styles.handleButton}
+              testID="advanced-model-close"
+            >
+              <View style={styles.handle} />
+            </Pressable>
+            <View style={styles.titleRow}>
+              <Text style={styles.title} variant="titleMedium">
+                高级
+              </Text>
+              <Ionicons color={theme.colors.onSurface} name="chevron-forward" size={21} />
             </View>
-            <View style={[styles.group, styles.speedGroup]}>
-              <AdvancedRow
-                disabled={!speedSupported}
-                label="速度"
-                onPress={target => openMenu('speed', target)}
-                testID="advanced-speed-row"
-                value={speedLabel(props.selectedOptions.speed)}
+            {props.loading ? (
+              <ActivityIndicator
+                accessibilityLabel="正在加载设备模型"
+                testID="device-models-loading"
               />
-            </View>
-          </ScrollView>
-        </ModelControlSurface>
-      </View>
-      {menu ? (
-        <ModelOptionPopover
-          anchor={menu.anchor}
-          key={menu.kind}
-          kind={menu.kind}
-          onDismiss={closeMenu}
-          viewport={{ ...viewport, topInset: insets.top, bottomInset: insets.bottom }}
-        >
-          {menu.kind === 'model' ? (
-            <>
-              {sections.map(section => (
-                <View key={section.label}>
-                  {sections.length > 1 ? (
-                    <Text style={styles.menuSection} variant="labelLarge">
-                      {section.label}
-                    </Text>
-                  ) : null}
-                  {section.groups.map(group => (
-                    <View
-                      key={group.config.id}
-                      testID={`model-group-${section.label}-${group.config.id}`}
-                    >
-                      <Text style={styles.menuSection} variant="bodySmall">
-                        {group.config.label}
+            ) : null}
+            {props.error ? (
+              <ErrorNotice
+                error={props.error}
+                title="无法加载模型"
+                testID="device-models-error"
+                onRetry={() => props.onLoadModels(true)}
+              />
+            ) : null}
+            <ScrollView showsVerticalScrollIndicator={false} style={styles.sheetContent}>
+              <View style={styles.group}>
+                <AdvancedRow
+                  label="模型"
+                  onPress={target => openMenu('model', target)}
+                  testID="advanced-model-row"
+                  value={props.selectedModel ? modelLabel(props.selectedModel) : '选择模型'}
+                />
+                <View style={styles.rowDivider} />
+                <AdvancedRow
+                  disabled={!props.selectedModel || efforts.length === 0}
+                  label="智能"
+                  onPress={target => openMenu('reasoning', target)}
+                  testID="advanced-reasoning-row"
+                  value={reasoningLabel(selectedEffort) || '默认'}
+                />
+              </View>
+              <View style={[styles.group, styles.speedGroup]}>
+                <AdvancedRow
+                  disabled={!speedSupported}
+                  label="速度"
+                  onPress={target => openMenu('speed', target)}
+                  testID="advanced-speed-row"
+                  value={speedLabel(props.selectedOptions.speed)}
+                />
+              </View>
+            </ScrollView>
+          </ModelControlSurface>
+        </View>
+        {menu ? (
+          <ModelOptionPopover
+            anchor={menu.anchor}
+            key={menu.kind}
+            kind={menu.kind}
+            onDismiss={closeMenu}
+            viewport={{ ...viewport, topInset: insets.top, bottomInset: insets.bottom }}
+          >
+            {menu.kind === 'model' ? (
+              <>
+                {sections.map(section => (
+                  <View key={section.label}>
+                    {sections.length > 1 ? (
+                      <Text style={styles.menuSection} variant="labelLarge">
+                        {section.label}
                       </Text>
-                      {group.models.map(model => (
-                        <OptionMenuItem
-                          key={modelSelectionKey(model)}
-                          selected={isSameModelSelection(model, props.selectedModel)}
-                          onPress={() => selectModel(model)}
-                          testID={`model-option-${model.type}-${model.name}`}
-                          title={modelLabel(model)}
-                        />
-                      ))}
-                    </View>
-                  ))}
-                </View>
-              ))}
-              {!sections.length ? (
-                <Text style={styles.empty} testID="model-menu-empty">
-                  {props.loading ? '正在加载模型…' : '暂无可用模型'}
-                </Text>
-              ) : null}
-              <View style={styles.rowDivider} />
-              <OptionMenuItem
-                disabled={props.loading}
-                icon="refresh-outline"
-                onPress={() => void props.onLoadModels(true)}
-                testID="refresh-device-models"
-                title="刷新模型"
-              />
-            </>
-          ) : menu.kind === 'reasoning' ? (
-            efforts.map(effort => (
-              <OptionMenuItem
-                key={effort}
-                selected={selectedEffort === effort}
-                onPress={() => selectOption('reasoning', effort)}
-                testID={`reasoning-option-${effort}`}
-                title={reasoningLabel(effort)}
-              />
-            ))
-          ) : (
-            SPEED_OPTIONS.map(speed => (
-              <OptionMenuItem
-                key={speed}
-                selected={(props.selectedOptions.speed ?? 'standard') === speed}
-                onPress={() => selectOption('speed', speed)}
-                testID={`speed-option-${speed}`}
-                title={speedLabel(speed)}
-              />
-            ))
-          )}
-        </ModelOptionPopover>
-      ) : null}
-    </View>
+                    ) : null}
+                    {section.groups.map(group => (
+                      <View
+                        key={group.config.id}
+                        testID={`model-group-${section.label}-${group.config.id}`}
+                      >
+                        <Text style={styles.menuSection} variant="bodySmall">
+                          {group.config.label}
+                        </Text>
+                        {group.models.map(model => (
+                          <OptionMenuItem
+                            key={modelSelectionKey(model)}
+                            selected={isSameModelSelection(model, props.selectedModel)}
+                            onPress={() => selectModel(model)}
+                            testID={`model-option-${model.type}-${model.name}`}
+                            title={modelLabel(model)}
+                          />
+                        ))}
+                      </View>
+                    ))}
+                  </View>
+                ))}
+                {!sections.length ? (
+                  <Text style={styles.empty} testID="model-menu-empty">
+                    {props.loading ? '正在加载模型…' : '暂无可用模型'}
+                  </Text>
+                ) : null}
+                <View style={[styles.rowDivider, styles.refreshDivider]} />
+                <OptionMenuItem
+                  disabled={props.loading}
+                  icon="refresh-outline"
+                  onPress={() => void props.onLoadModels(true)}
+                  testID="refresh-device-models"
+                  title="刷新模型"
+                />
+              </>
+            ) : menu.kind === 'reasoning' ? (
+              efforts.map(effort => (
+                <OptionMenuItem
+                  key={effort}
+                  selected={selectedEffort === effort}
+                  onPress={() => selectOption('reasoning', effort)}
+                  testID={`reasoning-option-${effort}`}
+                  title={reasoningLabel(effort)}
+                />
+              ))
+            ) : (
+              SPEED_OPTIONS.map(speed => (
+                <OptionMenuItem
+                  key={speed}
+                  selected={(props.selectedOptions.speed ?? 'standard') === speed}
+                  onPress={() => selectOption('speed', speed)}
+                  testID={`speed-option-${speed}`}
+                  title={speedLabel(speed)}
+                />
+              ))
+            )}
+          </ModelOptionPopover>
+        ) : null}
+      </View>
+    </InlineBack>
   )
 }
 
@@ -352,20 +371,19 @@ function OptionMenuItem({
       onPress={onPress}
       style={({ pressed }) => [
         rowStyles.option,
+        icon && rowStyles.optionAligned,
         pressed && rowStyles.pressed,
         disabled && rowStyles.disabled,
       ]}
       testID={testID}
     >
-      <View style={rowStyles.check}>
-        {selected || icon ? (
-          <Ionicons
-            color={theme.colors.onSurface}
-            name={selected ? 'checkmark' : icon!}
-            size={20}
-          />
-        ) : null}
-      </View>
+      {icon ? (
+        <Ionicons color={theme.colors.onSurface} name={icon} size={18} />
+      ) : (
+        <View style={rowStyles.check}>
+          {selected ? <Ionicons color={theme.colors.onSurface} name="checkmark" size={20} /> : null}
+        </View>
+      )}
       <Text style={rowStyles.optionLabel} variant="bodyLarge">
         {title}
       </Text>
@@ -374,44 +392,49 @@ function OptionMenuItem({
 }
 
 function createStyles(colors: MD3Theme['colors'], dark: boolean) {
+  const tokens = mobileTokens(dark)
   return StyleSheet.create({
     overlay: { position: 'absolute', inset: 0, justifyContent: 'flex-end' },
     backdrop: { position: 'absolute', inset: 0 },
     sheet: {
-      marginHorizontal: 8,
-      marginBottom: 8,
-      borderRadius: 42,
+      marginHorizontal: 10,
+      marginBottom: 10,
+      borderRadius: 34,
       paddingHorizontal: 16,
       overflow: 'hidden',
     },
-    handleButton: { height: 12, alignItems: 'center', justifyContent: 'center' },
+    handleButton: { height: 14, alignItems: 'center', justifyContent: 'center' },
     handle: {
-      width: 58,
-      height: 5,
-      borderRadius: 3,
-      backgroundColor: colors.onSurfaceVariant,
-      opacity: 0.55,
+      width: 36,
+      height: 4,
+      borderRadius: 2,
+      backgroundColor: tokens.sheetHandle,
     },
     titleRow: {
-      height: 52,
+      height: 50,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
       gap: 8,
     },
-    title: { color: colors.onSurface, fontWeight: '500' },
+    title: { color: colors.onSurface, fontWeight: '600' },
     sheetContent: { flex: 1 },
-    error: { color: colors.error, marginBottom: 12 },
+    error: { color: tokens.danger, marginBottom: 12 },
     group: {
-      borderRadius: 24,
+      borderRadius: 20,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: tokens.cardBorder,
       overflow: 'hidden',
-      backgroundColor: dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.065)',
+      backgroundColor: tokens.compactTagBg,
     },
-    speedGroup: { marginTop: 34 },
+    speedGroup: { marginTop: 18 },
     rowDivider: {
-      height: StyleSheet.hairlineWidth,
+      height: StyleSheet.hairlineWidth ?? 1,
       marginHorizontal: 16,
-      backgroundColor: dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.1)',
+      backgroundColor: tokens.separator,
+    },
+    refreshDivider: {
+      marginVertical: 6,
     },
     menuSection: { paddingHorizontal: 44, paddingVertical: 8, color: colors.onSurfaceVariant },
     empty: { paddingHorizontal: 24, paddingVertical: 16, color: colors.onSurfaceVariant },
@@ -431,6 +454,9 @@ const rowStyles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  optionAligned: {
+    paddingLeft: 44,
   },
   check: { width: 20, alignItems: 'center' },
   optionLabel: { flex: 1 },

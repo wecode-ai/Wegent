@@ -1,3 +1,4 @@
+import { getProcessingAnchor, type OpenSubagent } from './subagentPresentation'
 import { Fragment, memo, useCallback, useMemo, useState } from 'react'
 import { recordComponentRenderDiagnostic } from '../conversationDiagnostics'
 import { useConversationTranslation } from '../ConversationTranslation'
@@ -86,7 +87,8 @@ interface ToolBlocksDisplayProps {
   onOpenAssistantPlan?: (request: AssistantPlanOpenRequest) => void
   hideRequestUserInputBlocks?: boolean
   hiddenRequestUserInputIds?: ReadonlySet<string>
-  onOpenSubagent?: (block: SubagentBlock) => void
+  hideSubagents?: boolean
+  onOpenSubagent?: OpenSubagent
 }
 
 export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
@@ -108,6 +110,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
   onOpenAssistantPlan,
   hideRequestUserInputBlocks = false,
   hiddenRequestUserInputIds,
+  hideSubagents,
   onOpenSubagent,
 }: ToolBlocksDisplayProps) {
   recordComponentRenderDiagnostic('tool-blocks-display')
@@ -172,7 +175,8 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
         if (pendingSubagents.length === 0) return
         items.push({
           type: 'subagent_group',
-          id: `subagents:${pendingSubagents.map(block => block.id).join(':')}`,
+          // Appending a sibling must not remount agents that are already working.
+          id: `subagents:${getProcessingAnchor(pendingSubagents[0])}`,
           blocks: pendingSubagents,
         })
         pendingSubagents = []
@@ -191,6 +195,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
     }
 
     blocks.forEach(block => {
+      if (hideSubagents && block.type === 'subagent') return
       if (!isRequestUserInputBlock(block)) {
         pendingRegularBlocks.push(block)
         return
@@ -229,7 +234,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
 
     flushRegularBlocks()
     return { displayItems: items, toolApprovals }
-  }, [blocks, hiddenRequestUserInputIds, hideRequestUserInputBlocks])
+  }, [blocks, hiddenRequestUserInputIds, hideRequestUserInputBlocks, hideSubagents])
   const rows = useMemo(
     () =>
       displayItems.filter(
@@ -452,6 +457,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
   )
 
   if (blocks.length === 0 && !isStreaming) return null
+  if (hideSubagents && !showSummary && !displayItems.length) return null
 
   const processingBody = (
     <>

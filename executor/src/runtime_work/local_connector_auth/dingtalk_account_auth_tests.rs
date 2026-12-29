@@ -62,6 +62,19 @@ fn connection_auth_target_accepts_unique_account_auth_only_connectors_and_preser
 #[test]
 fn strips_dingtalk_profile_flags_and_detects_output_files_without_corrupting_text() {
     let args = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert!(!has_profile(&args(&[
+        "--text",
+        "--profile=example",
+        "--query",
+        "--profile"
+    ])));
+    assert!(has_profile(&args(&[
+        "--text",
+        "--profile=example",
+        "--profile",
+        "corp:user"
+    ])));
+    assert!(has_profile(&args(&["--profile=corp:user"])));
     let (account, stripped) = strip_dingtalk_profile_arg(&args(&[
         "chat",
         "message",
@@ -488,6 +501,35 @@ async fn dingtalk_account_auth_router_synthesizes_metadata_parses_business_and_h
     .unwrap_err();
     assert_eq!(reconnect_err.code, "connector_auth_required");
 
+    for command in [
+        args(&["auth", "status", "--profile", "corp:user"]),
+        args(&["chat", "search", "--profile=corp:user"]),
+        args(&[
+            "chat",
+            "message",
+            "download-media",
+            "--profile=corp:user",
+            "--output",
+            "out.png",
+        ]),
+    ] {
+        let result = run_dingtalk_account_auth_with(
+            root.path(),
+            &manifest,
+            "dingtalk",
+            42,
+            &command,
+            |_| async { Err(AuthError("plugin_auth_device_not_granted")) },
+            no_accounts,
+            || async { panic!("named profiles cannot run in the local CLI") },
+        )
+        .await;
+        if command[0] == "auth" {
+            assert_eq!(result.unwrap()["authenticated"], false);
+        } else {
+            assert!(result.is_err());
+        }
+    }
     let download_fallback = run_dingtalk_account_auth_with(
         root.path(),
         &manifest,
@@ -588,6 +630,50 @@ async fn broker_integration_supports_multi_account_list_explicit_profile_and_can
 #[tokio::test]
 async fn broker_integration_reads_source_images_with_the_access_only_connector() {
     check_managed_dingtalk("dingtalk-access", "bearer", "0.3.9").await;
+}
+
+async fn verify_source_cli() {
+    let mut request: crate::protocol::ExecutionRequest = serde_json::from_value(json!({
+        "origin": {"type": "connection_work", "initiatedBy": "stand_in"},
+        "verified_dingtalk_source": [9, "corp1:user1"]
+    }))
+    .unwrap();
+    let mut config = serde_json::Map::new();
+    assert!(crate::agents::bind_dingtalk_source(&request, &mut config).is_none());
+    request.verified_dingtalk_source = Some((9, "corp2:user2".into()));
+    let lease = crate::agents::bind_dingtalk_source(&request, &mut config).unwrap();
+    let env = |key: &str| {
+        config[format!("shell_environment_policy.set.{key}").as_str()]
+            .as_str()
+            .unwrap()
+    };
+    assert_eq!(env("WEGENT_PLUGIN_AUTH_MODE"), "cloud");
+    let client = reqwest::Client::new();
+    let args = json!(["contact", "user", "search", "--query", "example"]);
+    let call = async |slug: &str, account: Option<&str>| {
+        client
+            .post(env("WEGENT_PLUGIN_AUTH_BROKER"))
+            .bearer_auth(env("WEGENT_PLUGIN_AUTH_BROKER_TOKEN"))
+            .json(&json!({
+                "installed_plugin_id": 42, "connector_slug": slug,
+                "account_id": account, "args": args
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let response = call("dingtalk-access", None).await;
+    let result: Value = serde_json::from_str(response["stdout"].as_str().unwrap()).unwrap();
+    assert_eq!(result["account"], "corp2:user2");
+    assert_eq!(result["args"], args);
+    let denied = json!({"error": "plugin_auth_broker_unauthorized"});
+    assert_eq!(call("mail", None).await, denied);
+    assert_eq!(call("dingtalk-access", Some("corp1:user1")).await, denied);
+    drop(lease);
+    assert_eq!(call("dingtalk-access", None).await, denied);
 }
 
 #[allow(clippy::await_holding_lock)] // Isolate process env and global plugin auth broker.
@@ -717,7 +803,7 @@ adapter = AccountAuthAdapter(
     export=export,
     account_id=lambda credential: credential["account_id"],
     execute=execute,
-    allowed_commands=("account-status", "chat", "download-source-image"),
+    allowed_commands=("account-status", "chat", "contact", "download-source-image"),
 )
 raise SystemExit(adapter.main(sys.argv[1:]))
 "#,
@@ -862,6 +948,9 @@ raise SystemExit(adapter.main(sys.argv[1:]))
     .unwrap();
 
     let args = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    if slug == "dingtalk-access" {
+        verify_source_cli().await;
+    }
     let listed = super::super::run_connection_tool(
         &package,
         "dingtalk",
@@ -1280,4 +1369,185 @@ async fn dingtalk_account_auth_maps_managed_recovery_states_for_status_and_busin
         assert_eq!(business.code, "connection_cli_request_unavailable");
         assert_eq!(business.provider_code.as_deref(), Some(code));
     }
+}
+
+#[tokio::test]
+async fn structural_account_id_forwards_to_dingtalk_execution_and_rejects_profile_conflict() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = json!({"name": "dingtalk", "version": "1.0.0"});
+    let args = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let no_accounts = |_: u64, _: String| async { Ok(Vec::new()) };
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(None::<Option<String>>));
+
+    // Explicit structural accountId without --profile reaches ExecutionRequest.
+    let seen = std::sync::Arc::clone(&captured);
+    let result = run_dingtalk_account_auth_with_account(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        Some("corp-b:user-b".to_owned()),
+        &args(&["chat", "search", "--query", "ops", "--format", "json"]),
+        move |req| {
+            let seen = std::sync::Arc::clone(&seen);
+            async move {
+                *seen.lock().unwrap() = Some(req.account_id);
+                Ok(json!({"success": true, "items": []}).to_string())
+            }
+        },
+        no_accounts,
+        || async { None },
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["success"], true);
+    assert_eq!(
+        captured.lock().unwrap().as_ref().and_then(|v| v.as_deref()),
+        Some("corp-b:user-b")
+    );
+
+    // Matching explicit accountId and --profile succeeds.
+    let matched = run_dingtalk_account_auth_with_account(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        Some("corp-b:user-b".to_owned()),
+        &args(&[
+            "chat",
+            "search",
+            "--profile",
+            "corp-b:user-b",
+            "--format",
+            "json",
+        ]),
+        |req| async move {
+            assert_eq!(req.account_id.as_deref(), Some("corp-b:user-b"));
+            Ok(json!({"success": true}).to_string())
+        },
+        no_accounts,
+        || async { None },
+    )
+    .await
+    .unwrap();
+    assert_eq!(matched["success"], true);
+
+    // Conflicting explicit accountId and --profile is rejected before execution.
+    let conflict = run_dingtalk_account_auth_with_account(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        Some("corp-b:user-b".to_owned()),
+        &args(&[
+            "chat",
+            "search",
+            "--profile",
+            "corp-a:user-a",
+            "--format",
+            "json",
+        ]),
+        |_| async move { panic!("conflicting account selection must not execute") },
+        no_accounts,
+        || async { None },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(conflict.code, "connection_cli_request_failed");
+
+    // Explicit structural accountId never falls back to the unbound local CLI.
+    for command in [
+        args(&["chat", "search", "--query", "ops", "--format", "json"]),
+        args(&["chat", "message", "download-media", "--output", "out.png"]),
+    ] {
+        let err = run_dingtalk_account_auth_with_account(
+            root.path(),
+            &manifest,
+            "dingtalk",
+            42,
+            Some("corp-b:user-b".to_owned()),
+            &command,
+            |_| async { Err(AuthError("plugin_auth_device_not_granted")) },
+            no_accounts,
+            || async { panic!("explicit accountId must not fall back to local CLI") },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err.code.as_str(),
+            "connector_auth_required" | "connection_cli_request_failed"
+        ));
+    }
+}
+
+#[test]
+fn dingtalk_try_run_rejects_explicit_account_id_when_connector_missing_but_keeps_offline_fallback()
+{
+    let _lock = crate::test_env::lock();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            // Keep the broker owner stable across both installation lookups.
+            let _broker_lock = broker::test_lock().lock().await;
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let manifest = json!({
+                "name": "dingtalk",
+                "version": "1.0.0",
+                "connectors": [{
+                    "slug": "dingtalk-missing-connector",
+                    "accountAuth": {
+                        "protocolVersion": 1,
+                        "credentialType": "oauth2",
+                        "adapter": "scripts/account-auth.py"
+                    }
+                }]
+            });
+            fs::create_dir(root.join(".codex-plugin")).unwrap();
+            fs::write(root.join(".codex-plugin/plugin.json"), manifest.to_string()).unwrap();
+            assert_eq!(
+                local_lifecycle::installed_plugin_id_for_connector(
+                    root,
+                    "dingtalk-missing-connector"
+                )
+                .await,
+                Ok(None)
+            );
+            let args = vec!["chat".to_owned(), "search".to_owned()];
+
+            // Explicit accountId with no installed connector must fail closed (pre-delivery rejection).
+            let err = try_run(
+                root,
+                &manifest,
+                "dingtalk-missing-connector",
+                Some("corp-a:user-a".to_owned()),
+                &args,
+                &|| Ok(()),
+            )
+            .await
+            .expect("explicit accountId must not fall through to raw CLI")
+            .unwrap_err();
+            assert_eq!(err.code, "connector_auth_required");
+            assert!(
+                crate::runtime_work::connection_action_lease::is_pre_delivery_rejection(&err),
+                "missing connector for explicit accountId must be a pre-delivery rejection"
+            );
+
+            // Without explicit accountId, missing connector keeps offline/local dws fallback (Ok(None) -> None).
+            let fallback = try_run(
+                root,
+                &manifest,
+                "dingtalk-missing-connector",
+                None,
+                &args,
+                &|| Ok(()),
+            )
+            .await;
+            assert!(
+                fallback.is_none(),
+                "unbound offline DingTalk call should still fall back to local dws"
+            );
+        });
 }

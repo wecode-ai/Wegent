@@ -55,7 +55,7 @@ function parseGenerationEvent(
   const event = record(value)
   const type = requiredString(event.type, '事件类型')
   if (type === 'group') {
-    return { type, name: requiredString(event.name, '小组名称') }
+    return { type, name: requiredString(event.name, '分工名称') }
   }
   if (type === 'participant_started') {
     const id = requiredString(event.id, '成员 ID')

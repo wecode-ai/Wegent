@@ -13,7 +13,6 @@ import { notificationCommentFocus } from '@/features/notifications/notificationC
 import { isVersionConflict } from './taskActivityHelpers'
 import { isExecutionTerminal } from './executionStatus'
 import { TaskActivityMessages } from './taskActivityMessages'
-import { issueActivityTimestamp } from '@wegent/collaboration'
 import {
   mergeVerifiedProjectChatSource,
   type ProjectChatVerifiedMessageKind,
@@ -36,13 +35,13 @@ export interface TaskActivityInput {
 interface ActivitySnapshot {
   messages: ProjectChatMessage[]
   discussionStructureMessages: ProjectChatMessage[]
-  discussionOrderMessages: ProjectChatMessage[]
   projectChatAgents: ProjectChatAgent[]
   chatCurrentUserId: string | null
   loading: boolean
   sending: boolean
   loadedVersion: number | null
   error: string | null
+  badgeRefreshError: string | null
   refreshError: string | null
   readError: string | null
   notificationFocus: { requestId: string; commentId: string | null } | null
@@ -59,11 +58,7 @@ export function createTaskActivityState(
   const messageStore = new TaskActivityMessages()
   let messageView = messageStore.snapshot()
   let structureView = messageView
-  let orderView = messageView
-  type ActivityFields = Omit<
-    ActivitySnapshot,
-    'messages' | 'discussionStructureMessages' | 'discussionOrderMessages'
-  >
+  type ActivityFields = Omit<ActivitySnapshot, 'messages' | 'discussionStructureMessages'>
   let fields: ActivityFields = {
     projectChatAgents: [],
     chatCurrentUserId: null,
@@ -71,6 +66,7 @@ export function createTaskActivityState(
     loading: Boolean(client),
     loadedVersion: null,
     error: null,
+    badgeRefreshError: null,
     refreshError: null,
     readError: null,
     notificationFocus: null,
@@ -78,7 +74,6 @@ export function createTaskActivityState(
   const createSnapshot = (): ActivitySnapshot => {
     const messages = messageView
     const structure = structureView
-    const order = orderView
     return {
       ...fields,
       get messages() {
@@ -86,9 +81,6 @@ export function createTaskActivityState(
       },
       get discussionStructureMessages() {
         return structure()
-      },
-      get discussionOrderMessages() {
-        return order()
       },
     }
   }
@@ -105,6 +97,7 @@ export function createTaskActivityState(
   const pendingSends = new Set<object>()
   const seenTerminalMessages = new Set<string>()
   let pendingTerminalRefresh: ProjectChatMessage | undefined
+  let badgeRefreshAttempt = 0
   let terminalRefreshAttempt = 0
   let terminalRecoveryRequired = false
   const bindingAddressFirstSeen = new Map<string, number>()
@@ -309,10 +302,25 @@ export function createTaskActivityState(
       })
       .catch(() => requestedBindings.delete(key))
   }
+  const hasBody = new WeakMap<ProjectChatMessage, boolean>()
+  function changedBodyVisibility(previous: ProjectChatMessage, chunk: ProjectChatMessage) {
+    const current = messageStore.get(previous.messageId)
+    if (!current || current === previous) return false
+    const before = hasBody.get(previous) ?? /\S/.test(previous.content)
+    const after =
+      current.content === previous.content
+        ? before
+        : chunk.metadata.contentMode === 'snapshot'
+          ? /\S/.test(current.content)
+          : before || /\S/.test(chunk.content)
+    hasBody.set(current, after)
+    return before !== after
+  }
   function receiveMessages(
     incoming: ProjectChatMessage[],
     previousChunkMessage?: ProjectChatMessage,
-    verifiedKind?: ProjectChatVerifiedMessageKind
+    verifiedKind?: ProjectChatVerifiedMessageKind,
+    chunk?: ProjectChatMessage
   ) {
     if (!active()) return
     const previous = verifiedKind === 'source' ? messageStore.get(incoming[0].messageId) : undefined
@@ -326,14 +334,13 @@ export function createTaskActivityState(
         verifiedKind === 'page' ? new Set(incoming.map(message => message.messageId)) : undefined
       )
     messageView = messageStore.snapshot()
-    // Existing streaming content retains its discussion membership and
-    // invalidates ordering only when its displayed activity time changes.
-    if (previousChunkMessage?.status === 'streaming') {
-      if (issueActivityTimestamp(previousChunkMessage) !== issueActivityTimestamp(incoming[0]))
-        orderView = messageView
-    } else {
+    // A stream changes discussion membership only when its body becomes visible or empty.
+    if (
+      previousChunkMessage?.status !== 'streaming' ||
+      !chunk ||
+      changedBodyVisibility(previousChunkMessage, chunk)
+    ) {
       structureView = messageView
-      orderView = messageView
     }
     publish({})
     locateNotification()
@@ -343,6 +350,7 @@ export function createTaskActivityState(
     if (!client || !input || feedVersion === input.task.version) return
     feedVersion = input.task.version
     const version = feedVersion
+    messageStore.beginSubscription()
     const epoch = ++feedGeneration
     unsubscribeFeed?.()
     unsubscribeFeed = undefined
@@ -375,7 +383,9 @@ export function createTaskActivityState(
                   }
                 : chunk,
             ],
-            existing
+            existing,
+            undefined,
+            chunk
           )
         },
         {
@@ -404,7 +414,6 @@ export function createTaskActivityState(
         messageStore.merge(incoming, verifiedSourceIds)
         messageView = messageStore.snapshot()
         structureView = messageView
-        orderView = messageView
         publish({
           chatCurrentUserId: subscription.snapshot.currentUserId,
           loading: false,
@@ -540,6 +549,29 @@ export function createTaskActivityState(
     acceptTask: () => changeTask('accept'),
     approveTaskRun: () => changeTask('approve'),
     rejectTaskRun: (reason?: string) => changeTask('reject', reason),
+    async deleteComment(id: string) {
+      if (!client?.deleteComment) throw new Error('Comment deletion unavailable')
+      const { badges_changed } = await client.deleteComment(projectId, issueId, id)
+      messageStore.remove(id)
+      messageView = structureView = messageStore.snapshot()
+      publish({})
+      if (api && active() && badges_changed) {
+        const epoch = generation
+        const attempt = ++badgeRefreshAttempt
+        const current = () => active() && generation === epoch && attempt === badgeRefreshAttempt
+        void api
+          .getLoopItem(issueId)
+          .then(updated => {
+            if (!current()) return
+            if (snapshot.badgeRefreshError) publish({ badgeRefreshError: null })
+            if (updated.version >= (input?.task.version ?? 0)) input?.onTaskUpdated?.(updated)
+          })
+          .catch(() => {
+            if (current())
+              publish({ badgeRefreshError: input?.t('workbench.project_chat_load_failed') })
+          })
+      }
+    },
     receiveMessages,
     reportError,
     taskUpdated(updated: CloudLoopItem) {

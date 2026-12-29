@@ -21,6 +21,13 @@ use std::{
 
 const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 
+pub(crate) async fn dingtalk_installation(account: &Value) -> Option<(u64, String)> {
+    let plugins = ManagedPlugins::load(Some(account.clone())).await.ok()?;
+    let plugin = plugins.dingtalk_plugin().ok()??;
+    let installation = plugins.installation(&plugin).ok()?;
+    Some((installation.id, installation.checksum))
+}
+
 pub(super) struct ManagedPlugins {
     manifest: Arc<Value>,
     manifest_path: PathBuf,
@@ -131,23 +138,49 @@ impl ManagedPlugins {
     }
 
     /// DingTalk replies can only use the two exact sources declared by the connection.
+    #[cfg(test)]
     pub(super) fn dingtalk_reply_root(
         &self,
     ) -> Result<Option<(PathBuf, ManagedInstallation)>, AppIpcError> {
+        self.reply_root("dingtalk")
+    }
+
+    pub(super) fn reply_root(
+        &self,
+        plugin_key: &str,
+    ) -> Result<Option<(PathBuf, ManagedInstallation)>, AppIpcError> {
+        let Some(plugin) = self.reply_plugin(plugin_key)? else {
+            return Ok(None);
+        };
+        Ok(Some((self.resolve(&plugin)?, self.installation(&plugin)?)))
+    }
+
+    pub(super) fn reply_plugin(
+        &self,
+        plugin_key: &str,
+    ) -> Result<Option<ManagedPlugin<'_>>, AppIpcError> {
         let mut matches = ["wework", "wegent"].into_iter().filter_map(|marketplace| {
-            self.lookup(&json!({"marketplaceId": marketplace, "pluginId": format!("dingtalk@{marketplace}")}))
+            self.lookup(&json!({"marketplaceId": marketplace, "pluginId": format!("{plugin_key}@{marketplace}")}))
         });
         let Some(plugin) = matches.next() else {
             return Ok(None);
         };
         if matches.next().is_some() {
+            let label = if plugin_key == "dingtalk" {
+                "DingTalk"
+            } else {
+                plugin_key
+            };
             return Err(AppIpcError::new(
                 "dependency_unavailable",
-                "Multiple managed installations match the DingTalk connection",
+                format!("Multiple managed installations match the {label} connection"),
             ));
         }
-        let plugin = plugin?;
-        Ok(Some((self.resolve(&plugin)?, self.installation(&plugin)?)))
+        plugin.map(Some)
+    }
+
+    fn dingtalk_plugin(&self) -> Result<Option<ManagedPlugin<'_>>, AppIpcError> {
+        self.reply_plugin("dingtalk")
     }
 
     pub(super) fn installation(

@@ -340,6 +340,7 @@ async function createGroup(control, request, projectId, ownerId, uiTimeoutMs) {
     '协作小组规则保存后未持久化',
     uiTimeoutMs
   )
+  return group
 }
 
 async function createAndAssignIssue(control, request, projectId, uiTimeoutMs) {
@@ -706,7 +707,7 @@ export function createDesktopScenario({
         uiTimeoutMs,
         remoteDevice.id
       )
-      await createGroup(control, request, project.id, owner.id, uiTimeoutMs)
+      const group = await createGroup(control, request, project.id, owner.id, uiTimeoutMs)
       rootIssue = await createAndAssignIssue(control, request, project.id, uiTimeoutMs)
 
       humanAssignment = await waitForValue(
@@ -731,7 +732,7 @@ export function createDesktopScenario({
       })
       const assignedIssue = await request(`/api/v1/loop-items/${rootIssue.id}`)
       assert.equal(String(assignedIssue.assignee_user_id), String(owner.id))
-      assert.equal(assignedIssue.assignee_group_id, null)
+      assert.equal(assignedIssue.assignee_group_id, String(group.id))
       assert.ok(!assignedIssue.assignee_agent_id)
       await openIssueLinkedTasks(control, scoped)
       await control.command(
@@ -1019,9 +1020,6 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', '[data-testid="project-coordinator-open"]')
       const dialog = '[data-testid="project-coordinator-dialog"]'
       const chat = '[data-testid="project-coordinator-chat"]'
-      const groups = await request(`/api/v1/cloud-projects/${project.id}/collaboration-groups`)
-      const group = groups.items.find(row => row.name === GROUP)
-      assert.ok(group)
       const local = await cloudEnvironment.waitForConnectedAppDevice()
       const coordinatorBinding = () =>
         request(`/api/v1/cloud-projects/${project.id}/coordinator-bindings/${group.id}`)

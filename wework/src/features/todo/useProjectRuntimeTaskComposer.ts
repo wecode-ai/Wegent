@@ -1,4 +1,7 @@
-import type { ProjectRuntimeTaskDraft } from '@/features/workbench/workbenchContextTypes'
+import type {
+  ProjectRuntimeTaskDraft,
+  RuntimeTaskPreparation,
+} from '@/features/workbench/workbenchContextTypes'
 import { useMemo } from 'react'
 
 import type { RuntimeTaskComposerCreateOptions } from '@/types/workbench'
@@ -22,7 +25,7 @@ export interface UseProjectRuntimeTaskComposerOptions {
   prepareTask?: (
     address: RuntimeTaskAddress,
     project: ProjectWithTasks | null
-  ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>
+  ) => RuntimeTaskPreparation | Promise<RuntimeTaskPreparation>
   onTaskCreated?: (
     address: RuntimeTaskAddress,
     project: ProjectWithTasks | null,

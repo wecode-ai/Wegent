@@ -61,7 +61,8 @@ pub async fn publish_task_created<R: Redis>(
     task_id: i64,
     created: &CreatedTask,
 ) -> RedisResult<i64> {
-    let payload = task_created_payload(task_id, created);
+    let now = chrono::Local::now();
+    let payload = task_created_payload(task_id, created, now.naive_local());
     publish_emit_in_room(
         local,
         redis,
@@ -74,16 +75,17 @@ pub async fn publish_task_created<R: Redis>(
 
 /// The `task:created` payload: the task identity, the creator's team/title/
 /// project, and the emit's local timestamp.
-pub fn task_created_payload(task_id: i64, created: &CreatedTask) -> Value {
+fn task_created_payload(task_id: i64, created: &CreatedTask, now: chrono::NaiveDateTime) -> Value {
     json!({
         "task_id": task_id,
         "title": created.title,
         "team_id": created.team_id,
         "team_name": created.team_name,
-        "created_at": chrono::Local::now()
-            .naive_local()
-            .format("%Y-%m-%dT%H:%M:%S%.6f")
-            .to_string(),
+        "created_at": if now.and_utc().timestamp_subsec_micros() == 0 {
+            now.format("%Y-%m-%dT%H:%M:%S").to_string()
+        } else {
+            now.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()
+        },
         "is_group_chat": created.is_group_chat,
         "project_id": created.project_id,
     })

@@ -4,7 +4,11 @@ import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getDefaultModelOptions } from '@/lib/model-ui'
-import { isSelectableSupervisorModel } from '@/lib/supervisor-model-selection'
+import {
+  isSelectableSupervisorModel,
+  supervisorModelSelection,
+  modelSelectionKey,
+} from '@/lib/supervisor-model-selection'
 import { cn } from '@/lib/utils'
 import type {
   ModelOptions,
@@ -23,12 +27,12 @@ import {
   SelectTrigger,
 } from '@wegent/collaboration/controls/SelectParts'
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
-import { modelSelectionIdentityOptions } from '@wegent/collaboration/controls/runtimeModelSelection'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { AlertCircle, Check, Loader2, MessageSquareText, Play, ShieldCheck, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export interface TaskSupervisorConfig {
   mode: RuntimeSupervisorMode
@@ -159,22 +163,23 @@ export function TaskSupervisorStatusButton({
           onClick={onClick}
           className="flex min-w-0 flex-1 items-center gap-3 rounded-md py-2 text-left text-sm text-text-primary hover:bg-hover"
         >
-          <span
-            data-testid="task-supervisor-status-icon"
-            aria-label={statusLabel}
-            title={statusLabel}
-            className="flex h-[18px] w-[18px] shrink-0 items-center justify-center text-text-secondary"
-          >
-            {supervisor.status === 'error' ? (
-              <AlertCircle className="h-[18px] w-[18px] text-warning wework:text-amber-600" />
-            ) : supervisor.status === 'checking' ? (
-              <Loader2 className="h-[18px] w-[18px] animate-spin" />
-            ) : latestCheckFoundNoCorrection ? (
-              <Check className="h-[18px] w-[18px] text-success wework:text-green-500" />
-            ) : (
-              <ShieldCheck className="h-[18px] w-[18px]" />
-            )}
-          </span>
+          <Tooltip label={statusLabel ?? ''} onlyWhenTruncated="not-full">
+            <span
+              data-testid="task-supervisor-status-icon"
+              aria-label={statusLabel}
+              className="flex h-[18px] w-[18px] shrink-0 items-center justify-center text-text-secondary"
+            >
+              {supervisor.status === 'error' ? (
+                <AlertCircle className="h-[18px] w-[18px] text-warning wework:text-amber-600" />
+              ) : supervisor.status === 'checking' ? (
+                <Loader2 className="h-[18px] w-[18px] animate-spin" />
+              ) : latestCheckFoundNoCorrection ? (
+                <Check className="h-[18px] w-[18px] text-success wework:text-green-500" />
+              ) : (
+                <ShieldCheck className="h-[18px] w-[18px]" />
+              )}
+            </span>
+          </Tooltip>
           <span className="min-w-0 flex-1 truncate">{t('workbench.supervisor_title')}</span>
           <span
             data-testid="task-supervisor-status-next-check"
@@ -196,7 +201,6 @@ export function TaskSupervisorStatusButton({
             disabled={runningNow || supervisor.status === 'checking'}
             onClick={() => void runNow()}
             aria-label={t('workbench.supervisor_run_now')}
-            title={t('workbench.supervisor_run_now')}
             className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-text-primary hover:bg-hover disabled:cursor-not-allowed disabled:text-text-muted"
           >
             {runningNow ? (
@@ -279,17 +283,7 @@ function TaskSupervisorDialogContent({
     setSaving(true)
     setError(null)
     try {
-      const { codexProviderName, codexProviderType } = selectedModel.config ?? {}
-      const modelSelection = {
-        modelName: selectedModel.name,
-        modelType: selectedModel.type,
-        options: {
-          ...selectedModelOptions,
-          ...modelSelectionIdentityOptions(selectedModel, selectedModelOptions),
-          ...(typeof codexProviderName === 'string' ? { codexProviderName } : {}),
-          ...(typeof codexProviderType === 'string' ? { codexProviderType } : {}),
-        },
-      }
+      const modelSelection = supervisorModelSelection(selectedModel, selectedModelOptions)
       await onSet(mode, instructions, modelSelection, intervalSeconds)
       onOpenChange(false)
     } catch (saveError) {
@@ -549,24 +543,6 @@ function TaskSupervisorDialogContent({
     </div>,
     document.body
   )
-}
-
-function modelSelectionKey(model: UnifiedModel | undefined): string {
-  if (!model) return ''
-  let runtimeProviderId: string | undefined
-  for (const provider of listRuntimeProviders()) {
-    runtimeProviderId = provider.modelPolicy.resolveModelProviderId?.(model)
-    if (runtimeProviderId) break
-  }
-  if (model.type === 'runtime' && runtimeProviderId) {
-    return JSON.stringify([model.type, model.name, runtimeProviderId])
-  }
-  return [
-    model.type,
-    model.name,
-    model.namespace ?? '',
-    model.resourceUserId === undefined ? '' : String(model.resourceUserId),
-  ].join(':')
 }
 
 function modelMatchesSelection(

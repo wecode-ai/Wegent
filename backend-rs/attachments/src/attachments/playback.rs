@@ -175,6 +175,7 @@ pub(super) async fn attachment_playback(
                 &user.users_user_name,
                 download_token::PLAYBACK_PURPOSE,
             )
+            .await
             .ok_or_else(|| {
                 tracing::error!("attachment playback token mint failed");
                 internal_error()

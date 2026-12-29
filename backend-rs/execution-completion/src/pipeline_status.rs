@@ -22,6 +22,7 @@ pub struct CollaborationStatus {
 
 /// `CollaborationStrategyFactory.get_strategy_for_task` plus
 /// `get_task_status_on_subtask_complete` and `get_auto_advance_info`.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn collaboration_status<T: MysqlTransaction>(
     mysql: &mut T,
     task_table: &str,
@@ -30,6 +31,7 @@ pub(super) async fn collaboration_status<T: MysqlTransaction>(
     subtask: &MysqlRow,
     subtask_status: &str,
     cancelling: bool,
+    guarded: bool,
 ) -> MysqlResult<CollaborationStatus> {
     // A real terminal event settles cancellation without scheduling another stage.
     if cancelling {
@@ -37,18 +39,29 @@ pub(super) async fn collaboration_status<T: MysqlTransaction>(
     }
     // `get_regular_active_task`: the exact task read the factory issues. Its
     // outcome decides whether the factory reads the task's Team at all.
-    let regular_task_found = mysql
-        .fetch_optional::<_, _, MysqlRow>(
-            sql::regular_active_task_statement(task_table),
-            (task_id,),
+    let statement = if guarded {
+        let columns = wegent_task_store::task_store_statements::task_projection(task_table);
+        format!(
+            "SELECT {columns} FROM {task_table} WHERE {task_table}.id = ? AND {task_table}.kind = 'Task' AND {task_table}.namespace != 'system' AND {task_table}.is_active = 1 LIMIT 1"
         )
+    } else {
+        sql::regular_active_task_statement(task_table)
+    };
+    let regular_task_found = mysql
+        .fetch_optional::<_, _, MysqlRow>(statement, (task_id,))
         .await?
         .is_some();
 
-    if !regular_task_found || subtask_status != "COMPLETED" || !payload.contains_key("spec") {
+    if !regular_task_found
+        || (!guarded && subtask_status != "COMPLETED")
+        || !payload.contains_key("spec")
+    {
         return Ok(default_collaboration_status(subtask_status));
     }
     let team = strategy_team(mysql, regular_task_found, payload).await?;
+    if subtask_status != "COMPLETED" {
+        return Ok(default_collaboration_status(subtask_status));
+    }
     if team.is_none()
         && payload
             .get("spec")
@@ -138,7 +151,7 @@ async fn strategy_team<T: MysqlTransaction>(
         return Ok(None);
     };
     let team: Option<MysqlRow> = mysql
-        .fetch_optional(sql::team_by_owner(), (owner, namespace, name))
+        .fetch_optional(sql::team_by_owner(), (owner, name, namespace))
         .await?;
     Ok(team
         .and_then(|row| row.get::<Json<Value>>("kinds_json").ok().flatten())

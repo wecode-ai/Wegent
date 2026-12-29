@@ -79,15 +79,33 @@ impl<T> AcpSessions<T> {
             .expect("ACP bindings poisoned")
             .remove(&(instance.to_owned(), revision.to_owned()));
         if let Some(binding) = binding {
-            let retired = binding
-                .idle
-                .lock()
-                .expect("ACP idle sessions poisoned")
-                .take();
-            binding.revoked.send_replace(true);
-            // Child cleanup may call into the OS. Do it outside the cache locks.
-            drop(retired);
+            binding.revoke();
         }
+    }
+
+    pub(super) fn invalidate_instance(&self, instance: &str) {
+        // Tuple keys sort by instance first. Bound the range to that exact
+        // string, excluding other providers with the same prefix.
+        let start = (instance.to_owned(), String::new());
+        let end = (format!("{instance}\0"), String::new());
+        let bindings: Vec<_> = self
+            .by_binding
+            .lock()
+            .expect("ACP bindings poisoned")
+            .extract_if(start..end, |_, _| true)
+            .collect();
+        for (_, binding) in bindings {
+            binding.revoke();
+        }
+    }
+}
+
+impl<T> AcpBinding<T> {
+    fn revoke(&self) {
+        let retired = self.idle.lock().expect("ACP idle sessions poisoned").take();
+        self.revoked.send_replace(true);
+        // Child cleanup may call into the OS. Do it outside the cache locks.
+        drop(retired);
     }
 }
 

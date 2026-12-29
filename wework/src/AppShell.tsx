@@ -1,3 +1,4 @@
+import { WorkspaceAssignmentProvider } from '@/features/workspace-tabs/WorkspaceAssignmentProvider'
 import { useTelemetryEnabled } from '@/telemetry/client'
 import { useSessionTelemetryConsent } from '@/telemetry/sessionConsent'
 import { NotificationTaskSourceProvider } from '@/features/notifications/NotificationTaskSource'
@@ -6,7 +7,6 @@ import { RuntimeInteractionNotice } from '@/features/notifications/RuntimeIntera
 import { BrowserAgentApprovalNotice } from '@/features/notifications/BrowserAgentApprovalNotice'
 import { PluginPythonRuntimeNotice } from '@/components/plugins/PluginPythonRuntimeNotice'
 import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
-import { COLLABORATION_EXP_PATH, isCollaborationExpPath } from '../dsh/ui-collaboration-exp/routing'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useAuth } from '@/features/auth/useAuth'
 import { createModelLoadingTrace, logModelLoading } from '@/lib/model-loading-diagnostics'
@@ -34,7 +34,8 @@ import { KEYBINDINGS_CHANGED_EVENT } from '@/lib/keybindings'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { useTranslation } from '@/hooks/useTranslation'
 import { WorkspaceTabsProvider } from '@/features/workspace-tabs/WorkspaceTabsContext'
-import { createWorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
+import { createWorkspaceTab, workspaceTabParams } from '@/features/workspace-tabs/workspaceTabs'
+import { projectSpaceRefFromRoute } from '@/features/todo/projectSpaceRoute'
 import { harnessAppRoute } from '@/features/harness-apps/harnessAppTabs'
 import { useDshClientContext } from '@/features/dsh-runtime/DshClientContext'
 import { useAvailableDshRoutes } from '@/features/dsh-runtime/useAvailableDshRoutes'
@@ -45,7 +46,6 @@ import { AppRoutes } from './AppWorkspaceRoutes'
 import { isPopoutWindowRuntime } from './appWindowIdentity'
 import { useCurrentLocation } from './appLocation'
 import { WeworkDevInstanceBadge } from './WeworkDevInstanceBadge'
-const COLLABORATION_EXP_TAB_PATHS = [COLLABORATION_EXP_PATH] as const
 const BROWSER_WORKSPACE_SCOPE_PREFIX = 'wework-workspace-'
 
 function browserWorkspaceTabStorageScope(): string {
@@ -79,7 +79,6 @@ function AppShellContent() {
     : null
   const hasWorkbenchBackground = Boolean(workbenchBackground?.imagePath)
   const registeredRoutes = useAvailableDshRoutes()
-  const experienceAvailable = registeredRoutes.some(route => route.path === COLLABORATION_EXP_PATH)
   const appPreferences = useAppPreferencesState()
   const telemetryEnabled = useTelemetryEnabled()
   const sessionConsent = useSessionTelemetryConsent()
@@ -88,6 +87,26 @@ function AppShellContent() {
   const { user, isLoading } = useAuth()
   const cloudConnection = useCloudConnection()
   const { key: ownershipKey } = resolveWorkbenchOwnership(cloudConnection, user)
+  const [tabOwner, setTabOwner] = useState({
+    key: ownershipKey,
+    inheritedSearch: null as string | null,
+  })
+  if (tabOwner.key !== ownershipKey) {
+    setTabOwner({ key: ownershipKey, inheritedSearch: path === '/todo' ? search : null })
+  } else if (
+    tabOwner.inheritedSearch !== null &&
+    (path !== '/todo' || tabOwner.inheritedSearch !== search)
+  ) {
+    setTabOwner({ key: ownershipKey, inheritedSearch: null })
+  }
+  let tabSearch = search
+  if (tabOwner.inheritedSearch === search && path === '/todo') {
+    const params = new URLSearchParams(search)
+    if (params.get('projectStore') !== 'local') {
+      params.delete(workspaceTabParams.title)
+      tabSearch = params.toString()
+    }
+  }
   const { activeAppKey, navigateToApp } = useChromeTabs(path)
   const openWeworkForAppshot = useCallback(() => navigateToApp('wework'), [navigateToApp])
   const isElectron = isElectronRuntime()
@@ -104,6 +123,11 @@ function AppShellContent() {
             backendUrl: cloudConnection.backendUrl,
             socketBaseUrl: cloudConnection.socketBaseUrl,
             isConnected: cloudConnection.isConnected,
+            restorePluginScope:
+              cloudConnection.credentialMode === 'desktop_refresh' &&
+              (cloudConnection.status === 'restoring' ||
+                cloudConnection.status === 'error' ||
+                cloudConnection.status === 'connecting'),
             token: cloudConnection.token,
             user: cloudConnection.user,
             preferencesLoaded: appPreferences?.loaded ?? false,
@@ -116,6 +140,8 @@ function AppShellContent() {
       cloudConnection.backendUrl,
       cloudConnection.socketBaseUrl,
       cloudConnection.isConnected,
+      cloudConnection.credentialMode,
+      cloudConnection.status,
       cloudConnection.token,
       cloudConnection.user,
       appPreferences?.loaded,
@@ -134,7 +160,7 @@ function AppShellContent() {
     () => ({
       task: t('workbench.workspace_tab_task', '任务'),
       board: t('workbench.workspace_tab_board', '协作'),
-      agent: t('workbench.workspace_tab_agent', '智能体'),
+      agent: t('workbench.workspace_tab_agent', 'Wegent'),
       auxiliary: t('workbench.workspace_tab_auxiliary', '工作区'),
       auxiliaryRoutes: {
         ...Object.fromEntries(
@@ -175,7 +201,14 @@ function AppShellContent() {
             return [
               createWorkspaceTab(preference.kind, workspaceTabLabels, {
                 id: preference.id,
-                ...(preference.title ? { title: preference.title } : {}),
+                ...(preference.title &&
+                !(
+                  preference.kind === 'board' &&
+                  projectSpaceRefFromRoute(preference.contentRoute ?? '')?.projectStore ===
+                    'backend'
+                )
+                  ? { title: preference.title }
+                  : {}),
                 ...(preference.contentRoute ? { contentRoute: preference.contentRoute } : {}),
                 fixed: true,
               }),
@@ -186,14 +219,11 @@ function AppShellContent() {
   )
   const startupWorkspaceTabId = useMemo(() => {
     if (!isMainWindow || !appPreferences?.loaded) return undefined
-    const visibleFixedTabs = fixedWorkspaceTabs.filter(
-      tab => experienceAvailable || !isCollaborationExpPath(tab.contentRoute)
-    )
     const preferredId = appPreferences.preferences.startupWorkspaceTabId
-    return visibleFixedTabs.some(tab => tab.id === preferredId)
+    return fixedWorkspaceTabs.some(tab => tab.id === preferredId)
       ? preferredId
-      : visibleFixedTabs[0]?.id
-  }, [appPreferences, experienceAvailable, fixedWorkspaceTabs, isMainWindow])
+      : fixedWorkspaceTabs[0]?.id
+  }, [appPreferences, fixedWorkspaceTabs, isMainWindow])
   const updateImNotificationPresence = useMemo(() => {
     if (!cloudApiBaseUrl || !cloudToken) return undefined
     return createRuntimeWorkApi(
@@ -351,7 +381,7 @@ function AppShellContent() {
     <NotificationTaskSourceProvider key={ownershipKey}>
       <WorkspaceTabsProvider
         pathname={path}
-        search={search}
+        search={tabSearch}
         storageScope={
           isMainWindow ? `${workspaceTabStorageScope}:${ownershipKey}` : workspaceTabStorageScope
         }
@@ -359,47 +389,51 @@ function AppShellContent() {
         fixedTabs={fixedWorkspaceTabs}
         startupTabId={startupWorkspaceTabId}
         restoreSessionTabs={!isMainWindow}
-        retainedTabPaths={isMainWindow ? COLLABORATION_EXP_TAB_PATHS : undefined}
-        hiddenTabPaths={experienceAvailable ? undefined : COLLABORATION_EXP_TAB_PATHS}
       >
         <RuntimeInteractionsProvider accountKey={ownershipKey}>
-          <div
-            data-testid="app-shell"
-            className={cn(
-              isDesktop ? 'fixed inset-0' : 'h-dvh',
-              isPopoutWindow
-                ? 'overflow-visible bg-transparent'
-                : isWorkspaceWindow
-                  ? 'overflow-hidden bg-[rgb(var(--color-titlebar))]'
-                  : hasWorkbenchBackground
-                    ? 'overflow-hidden bg-transparent'
-                    : 'overflow-hidden bg-surface',
-              titlebarOverlaysContent ? 'relative' : 'flex flex-col'
-            )}
-          >
-            {showChromeTitlebar && (
-              <ChromeTitlebar showWorkspacePortals={activeAppKey !== 'wework'} />
-            )}
-            {isDesktop && !isPopoutWindow && !isWorkspaceWindow ? <RuntimeTaskCloseGuard /> : null}
-            <CloudModelCatalogSyncDialogHost />
+          <WorkspaceAssignmentProvider enabled={showChromeTitlebar}>
             <div
-              data-testid="app-route-host"
+              data-testid="app-shell"
               className={cn(
-                'relative min-h-0',
-                isPopoutWindow ? 'overflow-visible' : 'overflow-hidden',
-                titlebarOverlaysContent ? 'h-full' : 'flex-1'
+                isDesktop ? 'fixed inset-0' : 'h-dvh',
+                isPopoutWindow
+                  ? 'overflow-visible bg-transparent'
+                  : isWorkspaceWindow
+                    ? 'overflow-hidden bg-[rgb(var(--color-titlebar))]'
+                    : hasWorkbenchBackground
+                      ? 'overflow-hidden bg-transparent'
+                      : 'overflow-hidden bg-surface',
+                titlebarOverlaysContent ? 'relative' : 'flex flex-col'
               )}
             >
-              <AppRoutes
-                onWorkbenchStartupReadyChange={setWorkbenchStartupReady}
-                onOpenWeworkForAppshot={isDesktop ? openWeworkForAppshot : undefined}
-              />
+              {showChromeTitlebar && (
+                <ChromeTitlebar showWorkspacePortals={activeAppKey !== 'wework'} />
+              )}
+              {isDesktop && !isPopoutWindow && !isWorkspaceWindow ? (
+                <RuntimeTaskCloseGuard />
+              ) : null}
+              <CloudModelCatalogSyncDialogHost />
+              <div
+                data-testid="app-route-host"
+                className={cn(
+                  'workspace-route-host relative min-h-0',
+                  isPopoutWindow ? 'overflow-visible' : 'overflow-hidden',
+                  titlebarOverlaysContent ? 'h-full' : 'flex-1'
+                )}
+              >
+                <AppRoutes
+                  onWorkbenchStartupReadyChange={setWorkbenchStartupReady}
+                  onOpenWeworkForAppshot={isDesktop ? openWeworkForAppshot : undefined}
+                />
+              </div>
+              {!isPopoutWindow && <WeworkDevInstanceBadge />}
+              {!isPopoutWindow && !isWorkspaceWindow && <RuntimeInteractionNotice />}
+              {isElectron && !isPopoutWindow && !isWorkspaceWindow && (
+                <BrowserAgentApprovalNotice />
+              )}
+              {isElectron && !isPopoutWindow && !isWorkspaceWindow && <PluginPythonRuntimeNotice />}
             </div>
-            {!isPopoutWindow && <WeworkDevInstanceBadge />}
-            {!isPopoutWindow && !isWorkspaceWindow && <RuntimeInteractionNotice />}
-            {isElectron && !isPopoutWindow && !isWorkspaceWindow && <BrowserAgentApprovalNotice />}
-            {isElectron && !isPopoutWindow && !isWorkspaceWindow && <PluginPythonRuntimeNotice />}
-          </div>
+          </WorkspaceAssignmentProvider>
         </RuntimeInteractionsProvider>
       </WorkspaceTabsProvider>
     </NotificationTaskSourceProvider>

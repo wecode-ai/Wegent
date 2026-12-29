@@ -29,6 +29,7 @@ import {
   handleDismissAllModel,
   verifyDismissAll,
 } from '../modules/human-interaction-dismiss-all.mjs'
+import { verifyPendingPreview, verifyTaskNavigation } from '../modules/workbench-navigation.mjs'
 import { verifyPendingInteractionsTab } from '../modules/pending-interactions-tab.mjs'
 import { writeIssueInteractionIdentities } from '../modules/human-interaction-identity-diagnostics.mjs'
 import { verifyInteractionTime } from '../modules/human-interaction-time.mjs'
@@ -50,6 +51,7 @@ import {
 } from '../modules/human-interaction-issue.mjs'
 
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
+const TITLEBAR = '[data-testid="chrome-titlebar"]'
 const ORIGINAL = `${ACTIVE} [data-testid="desktop-workbench-surface"][aria-hidden="false"]`
 const COMPOSER = `${ACTIVE} [data-active-workbench-pane="true"] [data-testid="chat-message-input"][contenteditable="true"]`
 const PROMPT = 'HUMAN_INTERACTIONS_REVIEW'
@@ -113,19 +115,24 @@ async function verifyInputLayout(control, page) {
   })
   await waitForWidth(resized)
   await verifyAlignment()
+  const title = `${sidebar} [data-testid="interaction-list-title"]`
+  const lineHeight = parseFloat(
+    await control.command('getComputedStyleValue', title, { value: 'line-height' })
+  )
+  const titleBounds = await bounds(title)
+  assert.ok(
+    titleBounds.height > 0 && titleBounds.height <= lineHeight + 1,
+    'The queue title must stay on one line beside the timestamp after resizing'
+  )
   await control.command('nativePress', handle, { key: grow ? 'ArrowLeft' : 'ArrowRight' })
   await waitForWidth(initial)
   await control.command('nativePress', handle, {
     key: process.platform === 'win32' ? 'Control+B' : 'Meta+B',
   })
   await waitForWidth(0)
-  await control.command(
-    'clickWhenEnabled',
-    `${frame} [data-testid="interactions-expand-sidebar"]`,
-    {
-      timeoutMs: 3000,
-    }
-  )
+  await control.command('clickWhenEnabled', `${TITLEBAR} [data-testid="expand-sidebar-button"]`, {
+    timeoutMs: 3000,
+  })
   await waitForWidth(initial)
   await verifyAlignment()
 }
@@ -363,6 +370,7 @@ export function createDesktopScenario({
         )
         await control.command('click', '[data-testid="wework-notifications-button"]')
       }
+      if (checkpoint === 'human-interactions') await verifyTaskNavigation(control, uiTimeoutMs)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await captureScreenshot(control, '01-working-in-another-tab.png')
       await control.command('focusMainWindow', 'body')
@@ -433,6 +441,14 @@ export function createDesktopScenario({
       )
       await captureScreenshot(control, '03-expanded-quick-reply-draft.png')
       await control.command('click', '[data-testid="interaction-notice-dismiss"]')
+      if (checkpoint === 'human-interactions') {
+        await verifyPendingPreview(control, {
+          question: QUESTION,
+          context: CONTEXT,
+          draft: ANSWER,
+          timeoutMs: uiTimeoutMs,
+        })
+      }
       await control.command('click', '[data-testid="wework-notifications-button"]')
       await control.command('waitFor', '[data-testid="wework-notifications-pending"]', {
         text: QUESTION,
@@ -864,10 +880,22 @@ export function createDesktopScenario({
       )
       await captureScreenshot(control, '07-accepted-response-clears-pending.png')
       await verifyPendingInteractionsTab(control, 0, { expectedProjectCount: 0 })
+      const tabBounds = async () => {
+        const tabs = JSON.parse(
+          await control.command(
+            'getElementMetrics',
+            `${page} :is([data-testid="interactions-current"], [data-testid="interactions-history"])`
+          )
+        )
+        assert.equal(tabs.length, 2)
+        return tabs.map(({ left, top, width, height }) => ({ left, top, width, height }))
+      }
+      const beforeSwitch = await tabBounds()
       await control.command('click', `${page} [data-testid="interactions-history"]`)
       await control.command('waitFor', `${page} [data-testid="interactions-history-count"]`, {
         visible: true,
       })
+      assert.deepEqual(await tabBounds(), beforeSwitch, 'Switching tabs must not shift either tab')
       await control.command('waitFor', page, { text: QUESTION })
       const handledTime = await verifyInteractionTime(control, page)
       assert.ok(Date.parse(handledTime) >= Date.parse(questionTime))
@@ -998,7 +1026,7 @@ export function createDesktopScenario({
         )
       }
       if (checkpoint === 'human-interactions-hidden') {
-        await control.command('waitFor', `${ORIGINAL} [data-testid="workbench-pane-task-title"]`, {
+        await control.command('waitFor', `${TITLEBAR} [data-testid="workbench-pane-task-title"]`, {
           text: HIDDEN_TASK_TITLE,
           visible: true,
           timeoutMs: uiTimeoutMs,

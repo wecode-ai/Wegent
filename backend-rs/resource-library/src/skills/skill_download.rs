@@ -654,8 +654,16 @@ impl<'a> SkillDownloadRepository<'a> {
     /// task-authorized download path. The store resolves the row's table, so a
     /// deployment that shards task storage reads the migrated copy.
     pub async fn get_task_by_states(&self, task_id: i64) -> MysqlResult<Option<TaskRow>> {
-        let row = self.task_store.get_active_task(task_id).await?;
-        row.map(TaskRow::from_mysql_row).transpose()
+        // The physical shard prefixes every label. Mapper order is stable across shards.
+        let row = self.task_store.get_active_task_any_owner(task_id).await?;
+        row.map(|row| {
+            Ok(TaskRow {
+                id: row.get_at(0)?,
+                user_id: row.get_at(1)?,
+                json: row.get_at(5)?,
+            })
+        })
+        .transpose()
     }
 
     /// `task_member_service.is_member` -> `task_access_store.is_member`, whose
@@ -665,10 +673,15 @@ impl<'a> SkillDownloadRepository<'a> {
     /// owner match admits the user, otherwise an approved task resource
     /// membership does.
     pub async fn is_task_member(&self, task_id: i64, user_id: i32) -> MysqlResult<bool> {
-        let Some(task) = self.task_store.get_accessible_task(task_id).await? else {
+        let row = if self.task_store.task_lookup(task_id).is_some() {
+            self.task_store.get_accessible_task(task_id).await?
+        } else {
+            self.task_store.get_active_task_any_owner(task_id).await?
+        };
+        let Some(task) = row else {
             return Ok(false);
         };
-        if task.get_required::<i32>("user_id")? == user_id {
+        if task.get_at::<i32>(1)? == user_id {
             return Ok(true);
         }
         let member: Option<MemberRow> = self

@@ -1,3 +1,5 @@
+import { CapabilityTip } from '@/features/discovery/CapabilityTip'
+import { suggestedCapability } from '@/features/discovery/capabilitySuggestions'
 import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
 import { findRuntimeProvider, resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
@@ -14,7 +16,7 @@ import { findWorkbenchDevice } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronRight, Loader2, MessageCircle } from 'lucide-react'
-import { ScopedDraftChatInput } from './BufferedChatInput'
+import { BrowserMentionChatInput } from './BrowserMentionChatInput'
 import { CentralHarnessTerminal } from './CentralHarnessTerminal'
 import { DesktopConversationComposerContext } from './DesktopConversationComposerContext'
 import { DESKTOP_MESSAGE_LIST_CLASS, DESKTOP_MESSAGE_LIST_WIDTH_CLASS } from './desktopChatLayout'
@@ -123,6 +125,7 @@ function DesktopWorkbenchConversationSurface({
   model: DesktopWorkbenchPaneRenderModel
 }) {
   const issueShareRef = useRef<TaskIssueShareHandle>(null)
+  const conversationFindSurfaceRef = useRef<HTMLDivElement>(null)
   const [issueShareToolbarHost, setIssueShareToolbarHost] = useState<HTMLDivElement | null>(null)
   const {
     workbenchVisible,
@@ -177,7 +180,6 @@ function DesktopWorkbenchConversationSurface({
     runtimeTaskWorkspacePath,
     rightPanelExpanded,
     setRightPanelExpanded,
-    conversationSelectionInsertion,
     workbenchScrollRef,
     workbenchScrollbarRef,
     conversationSurfaceRef,
@@ -201,8 +203,11 @@ function DesktopWorkbenchConversationSurface({
     conversationTools,
     chooseConversationTool,
     nativeFallbackRuntimes,
+    conversationToolCatalogError,
+    retryConversationToolCatalog,
     setToolMenuOpen,
     requiresConversationToolSelection,
+    showToolRequiredModelOverride,
     selectedConversationToolUnavailable,
     activeHarnessDisplayError,
     submitWorkbenchInput,
@@ -312,13 +317,25 @@ function DesktopWorkbenchConversationSurface({
       pendingRequestUserInput?.questions?.[0]?.id === '__mcp_approval')
 
   const { messages: paneMessages, transcript } = paneSession
+  const suggestion =
+    paneActive &&
+    paneVisible &&
+    workbenchVisible &&
+    !rightPanelExpanded &&
+    !paneSession.status.isWaitingForAssistantIndicator
+      ? suggestedCapability(paneMessages.at(-1), { deviceCount: devices.length })
+      : undefined
   const hasTask = currentRuntimeTask !== null
   const newChatToolSelector = !hasTask && (
     <WorkbenchHarnessSelector
       conversationToolLabel={conversationToolLabel}
       conversationTools={conversationTools}
+      setup={model.toolSetup}
+      onError={paneSession.setError}
       selectedToolId={selectedToolId}
       nativeFallbackRuntimes={nativeFallbackRuntimes}
+      catalogError={conversationToolCatalogError}
+      onRetryCatalog={retryConversationToolCatalog}
       onConversationToolChange={chooseConversationTool}
       onOpenChange={setToolMenuOpen}
     />
@@ -367,6 +384,7 @@ function DesktopWorkbenchConversationSurface({
     <TaskDetailScrollArea
       viewportRef={workbenchScrollRef}
       scrollbarRef={workbenchScrollbarRef}
+      findSurfaceRef={conversationFindSurfaceRef}
       hasConversation={hasConversation}
       layoutResizing={chatContentResizing}
       viewportWidth={chatViewportLockedWidth}
@@ -478,7 +496,9 @@ function DesktopWorkbenchConversationSurface({
               <ScrollableMessageArea
                 trackAssistantMessageCopy={hasTask}
                 mcpApp={mcpAppConversationServices}
-                searchActive={paneActive && paneVisible && workbenchVisible}
+                searchActive={paneVisible && workbenchVisible && !rightPanelExpanded}
+                searchShortcutsActive={paneActive}
+                findSurfaceRef={conversationFindSurfaceRef}
                 imageTarget={conversationImageTarget}
                 messages={paneMessages}
                 transcript={transcript}
@@ -538,9 +558,14 @@ function DesktopWorkbenchConversationSurface({
                     <WorktreeCreationStatus className="py-8" />
                   ) : issueExecutionReadOnly ? null : (
                     <>
+                      {suggestion && currentRuntimeTask && (
+                        <CapabilityTip id={suggestion} source={currentRuntimeTask.taskId} />
+                      )}
                       <TemporaryConnectionApprovals
                         api={services.temporaryConnectionApprovalApi}
                         address={currentRuntimeTask}
+                        creating={paneSession.status.isCreatingTask}
+                        task={runtimeTaskSummary}
                         waiting={paneSession.status.isWaitingForAssistantIndicator}
                         latestMessage={paneMessages.at(-1)}
                       />
@@ -648,11 +673,12 @@ function DesktopWorkbenchConversationSurface({
                                     }
                                   />
                                 )}
-                                <ScopedDraftChatInput
+                                <BrowserMentionChatInput
+                                  browserStates={model.browserStates}
+                                  draftEditorReadyRef={model.bindDraftEditor}
                                   alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                   autoFocus
                                   nativeEmptyCaret
-                                  insertion={conversationSelectionInsertion}
                                   draftStore={paneSession.draftStore}
                                   draftScope={paneSession.scopeKey}
                                   writeDraft={paneSession.setInputForScope}
@@ -669,6 +695,11 @@ function DesktopWorkbenchConversationSurface({
                                   placeholder={t('workbench.follow_up_placeholder', '要求后续变更')}
                                   variant="desktop"
                                   projectChat={projectChatWithModelSelectorSignal}
+                                  runtimeTokenMetricsAddress={
+                                    paneVisible && workbenchVisible && currentRuntimeTask
+                                      ? currentRuntimeTask
+                                      : null
+                                  }
                                   projectWork={projectWork}
                                   showProjectWorkBar={false}
                                   queuedMessages={paneQueuedMessages}
@@ -722,6 +753,7 @@ function DesktopWorkbenchConversationSurface({
                                   onClearGoal={clearCurrentGoal}
                                   onCancelQueuedMessage={paneSession.cancelQueuedMessage}
                                   onForceStartQueuedMessage={paneSession.forceStartQueuedMessage}
+                                  onRetryQueuedMessage={paneSession.retryQueuedMessage}
                                   onReorderQueuedMessages={paneSession.reorderQueuedMessages}
                                   queuePaused={paneSession.queuedMessagesPaused}
                                   onResumeQueue={paneSession.resumeQueuedMessages}
@@ -767,7 +799,7 @@ function DesktopWorkbenchConversationSurface({
                   issueExecutionReadOnly ? undefined : paneSession.editLastUserMessage
                 }
                 canEditLastUserMessage={issueExecutionReadOnly ? false : canEditLastUserMessage}
-                hideRequestUserInputBlocks={Boolean(pendingRequestUserInput)}
+                hideRequestUserInputBlocks
                 hiddenRequestUserInputIds={paneSession.answeredRequestUserInputIds}
                 onAddSelectionToConversation={addSelectionToConversation}
                 onAskSelectionInSidebar={askSelectionInSidebar}
@@ -776,7 +808,9 @@ function DesktopWorkbenchConversationSurface({
             </div>
           ) : rightPanelExpanded ? null : (
             <DesktopEmptyTaskLauncher
-              searchActive={paneActive && paneVisible && workbenchVisible}
+              visible={paneVisible && workbenchVisible}
+              searchEnabled
+              searchShortcutsActive={paneActive}
               connectorAuthCard={connectorAuthCard}
               compact={presentation === 'popout'}
               projectName={currentProject?.name}
@@ -799,7 +833,9 @@ function DesktopWorkbenchConversationSurface({
                       hideAvailableUpdates
                       className="mb-3"
                     />
-                    <ScopedDraftChatInput
+                    <BrowserMentionChatInput
+                      browserStates={model.browserStates}
+                      draftEditorReadyRef={model.bindDraftEditor}
                       alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                       showProjectWorkBar={presentation !== 'popout'}
                       autoFocus
@@ -851,6 +887,9 @@ function DesktopWorkbenchConversationSurface({
                       }
                       variant="desktop"
                       projectChat={newTaskChat}
+                      runtimeTokenMetricsAddress={
+                        paneVisible && workbenchVisible ? currentRuntimeTask : null
+                      }
                       projectWork={emptyProjectWork}
                       projectWorkBarMiddleContext={projectSpaceContext}
                       projectWorkBarTrailingContext={newChatToolSelector}
@@ -858,7 +897,7 @@ function DesktopWorkbenchConversationSurface({
                         presentation === 'popout' ? newChatToolSelector : undefined
                       }
                       modelSelectorOverride={
-                        requiresConversationToolSelection ? (
+                        showToolRequiredModelOverride ? (
                           <ModelSelector
                             models={[]}
                             selectedModel={null}
@@ -943,6 +982,7 @@ function DesktopWorkbenchConversationSurface({
                       onClearGoal={clearCurrentGoal}
                       onCancelQueuedMessage={paneSession.cancelQueuedMessage}
                       onForceStartQueuedMessage={paneSession.forceStartQueuedMessage}
+                      onRetryQueuedMessage={paneSession.retryQueuedMessage}
                       onReorderQueuedMessages={paneSession.reorderQueuedMessages}
                       queuePaused={paneSession.queuedMessagesPaused}
                       onResumeQueue={paneSession.resumeQueuedMessages}

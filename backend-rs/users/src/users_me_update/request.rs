@@ -14,23 +14,17 @@
 use serde_json::{Map, Value};
 
 use crate::http_compat::FastApiError;
-use brz_http_server::StatusCode;
-
-/// The body field names of `UserUpdate`.
-const FIELD_USER_NAME: &str = "user_name";
-const FIELD_EMAIL: &str = "email";
-const FIELD_GIT_INFO: &str = "git_info";
-const FIELD_PREFERENCES: &str = "preferences";
-const FIELD_CREDENTIAL: &str = "password";
+mod validation;
 
 /// `UserUpdate` (`extra="ignore"`): the five updatable fields. Each field is
 /// `None` when absent or JSON `null`.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Deserialize)]
 pub(super) struct UserUpdate {
     pub(super) user_name: Option<String>,
     pub(super) email: Option<String>,
     pub(super) git_info: Option<Vec<Map<String, Value>>>,
     pub(super) preferences: Option<Map<String, Value>>,
+    #[serde(rename = "password")]
     pub(super) credential: Option<String>,
 }
 
@@ -38,20 +32,17 @@ impl UserUpdate {
     /// Decode and validate a `UserUpdate` body. A malformed field renders the
     /// FastAPI request-validation shape (422), which is what happens before the
     /// endpoint's own `try/except`.
+    #[cfg(test)]
     pub(super) fn decode(body: &Value) -> Result<Self, FastApiError> {
-        let Value::Object(object) = body else {
-            return Err(validation(
-                "body",
-                "Input should be a valid dictionary or object",
-            ));
-        };
-        Ok(Self {
-            user_name: optional_string(object, FIELD_USER_NAME)?,
-            email: optional_string(object, FIELD_EMAIL)?,
-            git_info: optional_git_info(object)?,
-            preferences: optional_preferences(object)?,
-            credential: optional_string(object, FIELD_CREDENTIAL)?,
-        })
+        Self::decode_with(body.clone(), &crate::user_profile::DefaultUserViewExtension)
+    }
+
+    pub(super) fn decode_with(
+        mut body: Value,
+        extension: &dyn crate::user_profile::UserViewExtension,
+    ) -> Result<Self, FastApiError> {
+        validation::check(&mut body, extension.preference_fields())?;
+        serde_json::from_value(body).map_err(|_| FastApiError::internal())
     }
 
     /// `UserPreferences.model_dump(exclude_unset=True)` for the request's
@@ -64,63 +55,6 @@ impl UserUpdate {
             .as_ref()
             .map(|input| extension.preference_update_dump(input, exclude_unset_dump(input)))
     }
-}
-
-fn optional_string(object: &Map<String, Value>, key: &str) -> Result<Option<String>, FastApiError> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(validation(key, "Input should be a valid string")),
-    }
-}
-
-/// `git_info: Optional[List[GitInfo]]`: every entry must be an object; the
-/// per-field validation happens in the merge step, matching `List[GitInfo]`
-/// accepting dicts and the service raising on the model's required fields.
-fn optional_git_info(
-    object: &Map<String, Value>,
-) -> Result<Option<Vec<Map<String, Value>>>, FastApiError> {
-    match object.get(FIELD_GIT_INFO) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Array(items)) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                let Value::Object(entry) = item else {
-                    return Err(validation(FIELD_GIT_INFO, "Input should be a valid list"));
-                };
-                out.push(entry.clone());
-            }
-            Ok(Some(out))
-        }
-        Some(_) => Err(validation(FIELD_GIT_INFO, "Input should be a valid list")),
-    }
-}
-
-fn optional_preferences(
-    object: &Map<String, Value>,
-) -> Result<Option<Map<String, Value>>, FastApiError> {
-    match object.get(FIELD_PREFERENCES) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Object(document)) => Ok(Some(document.clone())),
-        Some(_) => Err(validation(
-            FIELD_PREFERENCES,
-            "Input should be a valid dictionary or object",
-        )),
-    }
-}
-
-fn validation(field: &str, message: &str) -> FastApiError {
-    FastApiError::json_body(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        serde_json::json!({
-            "detail": [{
-                "type": "value_error",
-                "loc": ["body", field],
-                "msg": message,
-                "input": Value::Null,
-            }]
-        }),
-    )
 }
 
 /// One `UserPreferences` field and how `exclude_unset` keeps its present keys.

@@ -23,14 +23,14 @@
 //! 5. `_parse_cursor` then the compound-cursor page loop, which splits inside
 //!    a single over-budget unit so a giant tool output stays reachable.
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::ChatHistoryState;
 use crate::chat_history::parse_session_id;
-use crate::chat_repository::ChatHistoryRepository;
 use wegent_identity::internal_auth::http_error::HttpError;
 use wegent_python_compat::json_compat::{python_json_value_no_ascii, python_str, python_truthy};
 use wegent_task_store::task_store::subtask_column_index;
+use wegent_task_store::task_store_history::{history_task_owner, owned_history_subtask};
 
 /// `DEFAULT_READ_MAX_CHARS` (source `app/services/chat/subtask_history.py`).
 pub const DEFAULT_READ_MAX_CHARS: i64 = 14_000;
@@ -101,6 +101,21 @@ pub struct RenderingRow {
 }
 
 impl RenderingRow {
+    pub(super) fn from_row(
+        row: &brz_mysql::MysqlRow,
+        id: i64,
+        status: String,
+    ) -> Result<Self, HttpError> {
+        Ok(Self {
+            id,
+            role: decode_column(row, "role")?,
+            status,
+            prompt: decode_column(row, "prompt")?,
+            result: decode_column::<Option<brz_mysql::Json<Value>>>(row, "result")?
+                .map(|json| json.0),
+        })
+    }
+
     /// `result if isinstance(subtask.result, dict) else {}`.
     fn result_object(&self) -> Option<&serde_json::Map<String, Value>> {
         self.result.as_ref().and_then(Value::as_object)
@@ -109,7 +124,7 @@ impl RenderingRow {
 
 /// Decode one column of the labeled subtask projection by mapper position, so
 /// the caller never needs the resolved physical table name.
-fn decode_column<T: brz_mysql::FromMysqlCol>(
+pub(super) fn decode_column<T: brz_mysql::FromMysqlCol>(
     row: &brz_mysql::MysqlRow,
     column: &str,
 ) -> Result<T, HttpError> {
@@ -128,6 +143,17 @@ async fn read_history_subtask(
     #[auth] _service: wegent_identity::internal_auth::InternalService,
     query: brz_http_server::Query<SubtaskRecordQuery>,
 ) -> Result<SubtaskRecordResponse, wegent_http_compat::FastApiError> {
+    // FastAPI validates the `int` path parameter after the route's security
+    // dependency, so a non-integer id is the application's 422 validation
+    // envelope (`RequestValidationError`), never a 400.
+    let subtask_id: i64 = subtask_id.parse().map_err(|_| {
+        wegent_http_compat::FastApiError::request_validation(json!([{
+            "type": "int_parsing",
+            "loc": ["path", "subtask_id"],
+            "msg": "Input should be a valid integer, unable to parse string as an integer",
+            "input": subtask_id,
+        }]))
+    })?;
     read_history_subtask_value(state, session_id, subtask_id, &query)
         .await
         .map_err(wegent_http_compat::FastApiError::from)
@@ -137,7 +163,7 @@ async fn read_history_subtask(
 pub async fn read_history_subtask_value(
     app: &ChatHistoryState,
     session_id: &str,
-    subtask_id: &str,
+    subtask_id: i64,
     query: &SubtaskRecordQuery,
 ) -> Result<SubtaskRecordResponse, HttpError> {
     let (session_type, task_id) = parse_session_id(session_id)?;
@@ -146,53 +172,15 @@ pub async fn read_history_subtask_value(
             "Only task-based sessions are supported",
         ));
     }
-    // FastAPI's path parameter is `int`, so a non-integer id is a 422, not a
-    // 500; the router-level parse mirrors that before the handler runs.
-    let subtask_id = subtask_id
-        .parse::<i64>()
-        .map_err(|_| HttpError::bad_request("Invalid subtask_id"))?;
 
-    let repository = ChatHistoryRepository::new(&app.mysql, &*app.task_store);
-    // `task_store.get_by_id` renders the full task projection with no owner
-    // filter; only `user_id` is consumed here.
-    let task = repository
-        .get_task_by_id(task_id)
+    let owner = history_task_owner(&app.mysql, &*app.task_store, task_id)
         .await
         .map_err(HttpError::internal)?
         .ok_or_else(|| HttpError::not_found("Task not found"))?;
-
-    // `subtask_store.get_by_id(subtask_id, owner_user_id=task.user_id)`.
-    let Some(shard_row) = app
-        .task_store
-        .get_subtask_ref(subtask_id)
+    let row = owned_history_subtask(&app.mysql, &*app.task_store, subtask_id, owner)
         .await
         .map_err(HttpError::internal)?
-    else {
-        return Err(HttpError::not_found("Subtask not found in this session"));
-    };
-    let owner_task_id: i64 = decode_column(&shard_row, "task_id")?;
-    let owned = app
-        .task_store
-        .task_owner_matches(owner_task_id, i64::from(task.user_id))
-        .await
-        .map_err(HttpError::internal)?;
-    if !owned {
-        return Err(HttpError::not_found("Subtask not found in this session"));
-    }
-    let Some(row) = app
-        .task_store
-        .get_subtask(subtask_id)
-        .await
-        .map_err(HttpError::internal)?
-    else {
-        return Err(HttpError::not_found("Subtask not found in this session"));
-    };
-    // `subqueryload(Subtask.contexts)`: the batch context read runs whenever
-    // the row exists. The rendering consumes none of its rows.
-    let _contexts = repository
-        .list_contexts_by_subtask_ids(&[subtask_id])
-        .await
-        .map_err(HttpError::internal)?;
+        .ok_or_else(|| HttpError::not_found("Subtask not found in this session"))?;
 
     let row_task_id: i64 = decode_column(&row, "task_id")?;
     let status: String = decode_column(&row, "status")?;
@@ -201,13 +189,7 @@ pub async fn read_history_subtask_value(
         return Err(HttpError::not_found("Subtask not found in this session"));
     }
 
-    let rendering = RenderingRow {
-        id: subtask_id,
-        role: decode_column(&row, "role")?,
-        status,
-        prompt: decode_column(&row, "prompt")?,
-        result: decode_column::<Option<brz_mysql::Json<Value>>>(&row, "result")?.map(|json| json.0),
-    };
+    let rendering = RenderingRow::from_row(&row, subtask_id, status)?;
     Ok(read_subtask_record(
         &rendering,
         query.cursor.as_deref().unwrap_or("0:0"),
