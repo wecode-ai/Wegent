@@ -451,7 +451,11 @@ mod tests {
             }
             let persisted = store
                 .read_task("ready-000", |link| {
-                    persisted_runtime_handle(&link.runtime_handle, &link.runtime)
+                    persisted_runtime_handle(
+                        &link.runtime_handle,
+                        &link.runtime,
+                        link.handoff_count > 0,
+                    )
                 })
                 .unwrap();
             assert_eq!(persisted[PENDING_REPLIES], json!([["reply", 0, 0, 1]]));

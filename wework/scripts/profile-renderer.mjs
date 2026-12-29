@@ -63,6 +63,7 @@ import {
   cpuPercent,
   cpuSnapshot,
   peakTenSecondCpuWindow,
+  sampleInputThread,
 } from './profile-renderer-cpu.mjs'
 import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import {
@@ -111,7 +112,7 @@ const measuredReasoningPieces = 25
 const localProfileUserId = 0
 const limits = {
   idleCpuPercent: 3,
-  singleTaskCpuPercent: 15,
+  singleTaskCpuPercent: 10,
   tenTaskCpuPercent: 20,
   executorIdleCpuPercent: 1.5,
   executorSingleTaskCpuPercent: 5,
@@ -1303,6 +1304,7 @@ export function createDesktopScenario({
   let sampleCpu
   let readSingleTaskRendererMetrics
   let singleTaskStartMetrics
+  let inputThread
   let markSingleTask
   const warmupModelRequest = Promise.withResolvers()
   const releaseWarmup = Promise.withResolvers()
@@ -1491,6 +1493,7 @@ export function createDesktopScenario({
       singleModelRequest.resolve()
       if (markSingleTask) await markSingleTask('single-task-start')
       singleTaskStartMetrics = await readSingleTaskRendererMetrics?.()
+      inputThread?.stop?.()
       start = await sampleCpu()
       await emitStream(response, 'wework-benchmark-response', {
         beforeCompletion: singleStreamCompletion.promise,
@@ -2032,7 +2035,10 @@ export function createDesktopScenario({
           await prepareRendererHeap()
         }
         await singleTaskTrace?.start()
-        if (enforceBudgets) await mark('single-task-input')
+        if (enforceBudgets) {
+          inputThread = sampleInputThread(rendererTarget.pid, idleGcTrace.result)
+          await mark('single-task-input')
+        }
 
         const controller = new AbortController()
         const collect = async () => {
@@ -2237,6 +2243,7 @@ export function createDesktopScenario({
             start: { ...start, ...singleTaskStartMetrics },
             end: { ...end, ...endMetrics },
             trace: singleTaskTrace?.result,
+            inputThread: await inputThread?.completed,
           },
           concurrentCpuPercent,
           executorConcurrentCpuPercent,
@@ -2288,6 +2295,20 @@ export function createDesktopScenario({
             'utf8'
           ).catch(() => '')
           report.turnDeliveryTimings = readTurnDeliveryTimings(runtimeLog, turnUpdates)
+          // A slow first delivery can precede the streaming CPU window entirely.
+          const stalls = singleTaskTrace?.result?.turnStalls ?? []
+          const hotspots = stalls
+            .filter(stall => stall.bundle)
+            .map(({ taskStartUs, bundle, line, column }) => ({ taskStartUs, bundle, line, column }))
+          if (hotspots.length) {
+            report.turnStallSources = await resolveSingleTaskTraceSources(
+              { hotspots },
+              rendererOrigin
+            ).catch(error => {
+              console.warn('[renderer-profile] Turn source mapping unavailable:', error.name)
+              return []
+            })
+          }
           for (const update of turnUpdates) {
             if (update.longTaskMs < limits.maxTurnUpdateLongTaskMs) continue
             const { sequence, observedAt, probeEndedAt, afterDeliveryAt } = update
@@ -2385,6 +2406,7 @@ export function createDesktopScenario({
         verificationFailed = true
         throw error
       } finally {
+        inputThread?.stop?.()
         const concurrentNativeCompletion = Promise.all(
           concurrentNativeSamples.map(sample => sample.stop())
         )
@@ -2402,6 +2424,7 @@ export function createDesktopScenario({
               idleCpuWindow,
               idleTrace: idleGcTrace?.result,
               singleTaskTrace: singleTaskTrace?.result,
+              inputThread: await inputThread?.completed,
               concurrentTrace: concurrentTrace?.result,
               concurrentCpuSamples,
             }).catch(error =>

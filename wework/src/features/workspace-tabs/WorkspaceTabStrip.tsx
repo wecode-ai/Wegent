@@ -1,6 +1,6 @@
 import { WorkspaceTabContextMenu } from './WorkspaceTabContextMenu'
 import { DEFAULT_AVAILABLE_KINDS } from './workspaceDisplayTabs'
-import { WorkspaceLauncher, WorkspaceConnectionDialog } from './WorkspaceLauncher'
+import { NewTabMenu, WorkspaceConnectionDialog } from './NewTabMenu'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
 import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
@@ -33,8 +33,6 @@ import {
   useWorkspaceTabs,
   useWorkspaceTabsSession,
 } from './workspaceTabsContextValue'
-
-export { WorkspaceLauncher } from './WorkspaceLauncher'
 
 interface WorkspaceTabStripProps {
   unified?: boolean
@@ -410,8 +408,7 @@ export function WorkspaceTabStrip({
                 aria-label={t('workbench.workspace_tabs', '工作区标签页')}
                 className={cn(
                   'workspace-tab-strip-scrollbar flex h-full min-w-0 max-w-[calc(100%-3rem)] flex-none items-center gap-0.5 overflow-x-auto overflow-y-hidden md:max-w-[calc(100%-2rem)]',
-                  unified &&
-                    'max-w-full md:max-w-full [&>div]:min-w-24 [&>div>div]:w-full [&>div>div]:min-w-0',
+                  unified && '[&>div]:min-w-24 [&>div>div]:w-full [&>div>div]:min-w-0',
                   visibleTabs.length > 1 && 'max-md:w-full'
                 )}
                 onFocusCapture={event => {
@@ -471,7 +468,12 @@ export function WorkspaceTabStrip({
             </TabsRoot>
           )}
         </div>
-        {!unified && <WorkspaceLauncher availableKinds={availableKinds} compact />}
+        <NewTabMenu
+          availableKinds={availableKinds}
+          unified={unified}
+          agentAvailable={agentAvailable}
+          onUnavailableAgent={() => setCloudConnectionOpen(true)}
+        />
         <div className="electron-titlebar-drag-region min-w-0 flex-1 self-stretch" />
       </div>
       {cloudConnectionOpen && (

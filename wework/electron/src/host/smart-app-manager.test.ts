@@ -490,9 +490,13 @@ describe('SmartAppManager', () => {
     const manifestPath = join(created.packagePath, 'plugin-manifest.json')
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as WorkbenchAppManifest
     manifest.version = '0.2.0'
+    manifest.displayName = 'Revised title'
     await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
     await writeFile(join(created.packagePath, '.env.local'), 'TOKEN=development-only\n')
 
+    await expect(manager.listSummaries()).resolves.toEqual([
+      { id: created.id, displayName: 'Refresh App' },
+    ])
     await expect(manager.list()).resolves.toContainEqual(
       expect.objectContaining({
         id: created.id,
@@ -500,6 +504,11 @@ describe('SmartAppManager', () => {
         state: 'installed',
       })
     )
+    await expect(manager.listSummaries()).resolves.toEqual([
+      { id: created.id, displayName: 'Revised title' },
+    ])
+    await manager.delete(created.id, false)
+    await expect(manager.listSummaries()).resolves.toEqual([])
   })
 
   test('grants the decision capability from the manifest declaration alone', async () => {

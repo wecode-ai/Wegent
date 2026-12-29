@@ -28,6 +28,7 @@ export {
 import { isRecord } from "./runtime-transcript-blocks";
 import type {
   ChatStreamHandlers,
+  RuntimeTaskHandoffEventPayload,
   RuntimeTransportReplacedPayload,
   RuntimeWorkChangedPayload,
 } from "./runtime-stream-types";
@@ -54,7 +55,7 @@ import type {
   RuntimeConversationTurn,
 } from "./runtime-conversation";
 import { findHistoryTurn } from "./runtime-history-index";
-import { isTerminalTurnStatus } from "./runtime-turn-merge";
+import { isRuntimeReplySettled } from "./runtime-turn-merge";
 import { RUNTIME_RECONNECTING_TOOL_NAME } from "./runtime-turn-helpers";
 
 import {
@@ -174,6 +175,7 @@ export interface RuntimeTaskStreamHandlers {
   onRuntimeGoalUpdated?: (payload: RuntimeGoalEventPayload) => void;
   onRuntimeGoalCleared?: (payload: RuntimeGoalEventPayload) => void;
   onRuntimeSupervisorUpdated?: (payload: RuntimeSupervisorEventPayload) => void;
+  onRuntimeTaskHandoff?: (payload: RuntimeTaskHandoffEventPayload) => void;
   onRuntimeTurnUpdated?: (payload: RuntimeTurnUpdatedPayload) => void;
   onRuntimePlanUpdated?: (payload: RuntimePlanEventPayload) => void;
   onGuidanceApplied?: (payload: RuntimeGuidanceAppliedPayload) => void;
@@ -251,6 +253,10 @@ export interface RuntimeConversationStreamHandlers {
   onRuntimeSupervisorUpdated?: (
     address: RuntimeTaskAddress,
     payload: RuntimeSupervisorEventPayload,
+  ) => void;
+  onRuntimeTaskHandoff?: (
+    address: RuntimeTaskAddress,
+    payload: RuntimeTaskHandoffEventPayload,
   ) => void;
   onRuntimeTurnUpdated?: (
     address: RuntimeTaskAddress,
@@ -362,6 +368,8 @@ export function createRuntimeConversationStreamHandlers(
           handlers.onRuntimeGoalCleared?.(address, payload),
         onRuntimeSupervisorUpdated: (payload) =>
           handlers.onRuntimeSupervisorUpdated?.(address, payload),
+        onRuntimeTaskHandoff: (payload) =>
+          handlers.onRuntimeTaskHandoff?.(address, payload),
         onRuntimeTurnUpdated: (payload) =>
           handlers.onRuntimeTurnUpdated?.(address, payload),
         onRuntimePlanUpdated: (payload) =>
@@ -412,6 +420,8 @@ export function createRuntimeConversationStreamHandlers(
       forward(payload, (entry) => entry.onRuntimeGoalCleared?.(payload)),
     onRuntimeSupervisorUpdated: (payload) =>
       forward(payload, (entry) => entry.onRuntimeSupervisorUpdated?.(payload)),
+    onRuntimeTaskHandoff: (payload) =>
+      forward(payload, (entry) => entry.onRuntimeTaskHandoff?.(payload)),
     onRuntimeTurnUpdated: (payload) =>
       forward(payload, (entry) => entry.onRuntimeTurnUpdated?.(payload)),
     onRuntimePlanUpdated: (payload) =>
@@ -428,15 +438,7 @@ export function hasSettledRuntimeReply(
   turnId: string,
 ): boolean {
   const turn = turns?.[findHistoryTurn(turns, turnId)];
-  if (!turn || turn.orderOnly || !isTerminalTurnStatus(turn.status))
-    return false;
-  // Claude and ACP persist the submitted user row as done before queue admission.
-  // Its delivery status alone cannot settle the assistant's turn.
-  return (
-    turn.status !== "done" ||
-    turn.completedAt != null ||
-    turn.items.some((item) => item.type !== "user_message")
-  );
+  return turn !== undefined && isRuntimeReplySettled(turn);
 }
 
 export function createRuntimeTaskStreamHandlers(
@@ -683,6 +685,7 @@ export function createRuntimeTaskStreamHandlers(
             turnId: subtaskId,
             role: "user",
             content: user.message,
+            ...(user.attachments?.length ? { attachments: user.attachments } : {}),
             status: "done",
             source: user.source as MessageSource,
             createdAt: new Date(user.createdAt).toISOString(),
@@ -1332,6 +1335,10 @@ export function createRuntimeTaskStreamHandlers(
     onRuntimeSupervisorUpdated: (payload) => {
       if (!isRuntimeTaskStreamPayload(address, payload)) return;
       handlers.onRuntimeSupervisorUpdated?.(payload);
+    },
+    onRuntimeTaskHandoff: (payload) => {
+      if (!isRuntimeTaskStreamPayload(address, payload)) return;
+      handlers.onRuntimeTaskHandoff?.(payload);
     },
     onRuntimeTurnUpdated: (payload) => {
       if (!isRuntimeTaskStreamPayload(address, payload)) return;

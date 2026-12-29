@@ -16,6 +16,7 @@ export interface RuntimePaneStatus {
     running: boolean
     continuable: boolean
     status: string | null
+    interactionStatus: RuntimeTaskLifecycleSnapshot['interactionStatus']
   }
   isSubmitting: boolean
   isCreatingTask: boolean
@@ -140,6 +141,7 @@ export function deriveRuntimePaneStatus({
       running,
       continuable,
       status: cancelledIdleAdmission ? 'cancelled' : taskStatus,
+      interactionStatus: lifecycle?.interactionStatus ?? null,
     },
     isSubmitting,
     isCreatingTask: isCreatingRuntimeTask(lifecycle),

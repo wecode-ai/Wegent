@@ -47,7 +47,7 @@ import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environm
 import { useCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { cn } from '@/lib/utils'
 import { isSettingsRoute } from '@/lib/navigation'
-import { useExperimentalFeaturesState } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
+import { useResolvedAppPreferences } from '@/features/app-preferences/useAppPreferencesState'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { inferWorkspaceTabKind, type WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
@@ -234,7 +234,6 @@ interface WorkspaceTabSurfaceProps {
   cloudWebUrl: string | null | undefined
   lifecycleStore: RuntimeTaskLifecycleStore
   nativeWorkbenchKind?: 'task' | 'board'
-  smartAppsEnabled?: boolean
   onOpenWeworkForAppshot?: () => void
   onWorkbenchStartupReadyChange?: (ready: boolean) => void
   services: WorkbenchServices
@@ -248,7 +247,6 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   cloudWebUrl,
   lifecycleStore,
   nativeWorkbenchKind,
-  smartAppsEnabled = false,
   onOpenWeworkForAppshot,
   onWorkbenchStartupReadyChange,
   services,
@@ -278,7 +276,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   )
   const auxiliaryActive = Boolean(auxiliaryRoute || surfaceDshApp) || dshWorkspaceTabActive
   const harnessAppLaunchActive = Boolean(harnessAppLaunch)
-  const harnessAppRouteActive = smartAppsEnabled && Boolean(harnessAppInstallationId)
+  const harnessAppRouteActive = Boolean(harnessAppInstallationId)
   const nativeWorkbenchActive =
     nativeWorkbenchRoute && !iframe && !auxiliaryActive && !harnessAppLaunchActive
   // Only the destination composer can own both the draft and its in-memory trial guide.
@@ -421,7 +419,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
             user={user}
             onStartupReadyChange={active && !iframe ? onWorkbenchStartupReadyChange : undefined}
             harnessAppLaunch={
-              harnessAppInstallationId && smartAppsEnabled
+              harnessAppInstallationId
                 ? {
                     installationId: harnessAppInstallationId,
                   }
@@ -446,7 +444,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
             {workbenchContent}
           </WorkbenchProvider>
         ) : null}
-        {harnessAppInstallationId && (harnessAppLaunch || (harnessAppRouteActive && !iframe)) ? (
+        {harnessAppInstallationId && (harnessAppLaunch || !iframe) ? (
           <HarnessAppLaunchSurface
             installationId={harnessAppInstallationId}
             title={tab.title}
@@ -507,7 +505,7 @@ export function AppRoutes({
   const isPopoutWindow = isPopoutWindowRuntime()
   const { user, isLoading } = useAuth()
   const cloudConnection = useCloudConnection()
-  const experimentalFeatures = useExperimentalFeaturesState()
+  const { loaded: preferencesLoaded } = useResolvedAppPreferences()
   const workspaceTabs = useOptionalWorkspaceTabs()
   const tabsSession = useContext(WorkspaceTabsSessionContext)
   const { user: workbenchIdentity, key: ownershipKey } = resolveWorkbenchOwnership(
@@ -523,7 +521,7 @@ export function AppRoutes({
   const taskActivityEnabled =
     !isLoading &&
     Boolean(user) &&
-    experimentalFeatures.loaded &&
+    preferencesLoaded &&
     path !== '/login' &&
     path !== '/login/oidc' &&
     path !== '/auth/wework/authorize' &&
@@ -534,7 +532,7 @@ export function AppRoutes({
     getDesktopWindowLabel() === 'main' &&
     !isLoading &&
     Boolean(user) &&
-    experimentalFeatures.loaded &&
+    preferencesLoaded &&
     path !== '/login' &&
     path !== '/login/oidc' &&
     !deviceSurfaceExtension.isIsolatedSurface(path, search)
@@ -578,7 +576,7 @@ export function AppRoutes({
         workspaceTabs &&
           !isLoading &&
           user &&
-          (getDesktopWindowLabel() !== 'main' || experimentalFeatures.loaded) &&
+          (getDesktopWindowLabel() !== 'main' || preferencesLoaded) &&
           path !== '/login' &&
           path !== '/login/oidc' &&
           !deviceSurfaceExtension.isIsolatedSurface(path, search)
@@ -587,7 +585,7 @@ export function AppRoutes({
         workspaceTabs &&
           !isLoading &&
           user &&
-          (getDesktopWindowLabel() !== 'main' || experimentalFeatures.loaded) &&
+          (getDesktopWindowLabel() !== 'main' || preferencesLoaded) &&
           path !== '/login' &&
           path !== '/login/oidc' &&
           !deviceSurfaceExtension.isIsolatedSurface(path, search)
@@ -613,7 +611,7 @@ export function AppRoutes({
       workspaceTabs,
       isLoading,
       user,
-      experimentalFeatures.loaded,
+      preferencesLoaded,
       cloudConnection,
       t,
     ]
@@ -654,7 +652,7 @@ export function AppRoutes({
   // Route surfaces and their sidebars must read one resolved preference snapshot.
   // Mounting them before it is available makes experimental navigation items briefly
   // disappear when a route change creates a new sidebar instance.
-  if (!experimentalFeatures.loaded) {
+  if (!preferencesLoaded) {
     return null
   }
 
@@ -715,17 +713,15 @@ export function AppRoutes({
     : cloudConnection.webUrl
   return (
     <ReplyPredictionCoordinator services={services} store={lifecycleStore}>
-      {experimentalFeatures.enabled &&
-        isElectronRuntime() &&
-        getDesktopWindowLabel() === 'main' && (
-          <SmartAppControl
-            key={ownershipKey}
-            services={services}
-            connection={cloudConnection}
-            tabs={workspaceTabs}
-            t={t}
-          />
-        )}
+      {isElectronRuntime() && getDesktopWindowLabel() === 'main' && (
+        <SmartAppControl
+          key={ownershipKey}
+          services={services}
+          connection={cloudConnection}
+          tabs={workspaceTabs}
+          t={t}
+        />
+      )}
       <WorkspaceDirectory
         lifecycleStore={lifecycleStore}
         userId={workbenchIdentity?.id}
@@ -779,7 +775,6 @@ export function AppRoutes({
                 active={tab.id === workspaceTabs.activeTabId}
                 lifecycleStore={lifecycleStore}
                 nativeWorkbenchKind={nextNativeWorkbenchKinds.get(tab.id)}
-                smartAppsEnabled={experimentalFeatures.enabled}
                 services={services}
                 cloudWebUrl={cloudWebUrl}
                 onWorkbenchStartupReadyChange={onWorkbenchStartupReadyChange}

@@ -18,6 +18,11 @@ import { SidebarCountBadge } from '@/features/workspace-tabs/SidebarCountBadge'
 import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
 import { useWorkbenchSidebarReminders } from '@/features/workbench/runtimeTaskReminders'
 import { useTranslation } from '@/hooks/useTranslation'
+import { WORKBENCH_LAUNCHER_PORTAL_ID } from '@/components/topnav/TitlebarActionsPortal'
+import {
+  usePortalTargetRef,
+  useWorkspaceTabPortalTargetId,
+} from '@/components/topnav/workspaceTabPortalOwnership'
 import { SidebarTools } from './SidebarTools'
 
 interface Props {
@@ -106,6 +111,9 @@ const viewClass =
 export function DesktopViewNavigation({ view, action, searchAction, menuActions }: Props) {
   const { t } = useTranslation('common')
   const workspace = useWorkspaceTabs()
+  const launcherRef = usePortalTargetRef(
+    useWorkspaceTabPortalTargetId(WORKBENCH_LAUNCHER_PORTAL_ID)
+  )
   const navigation = useRef<HTMLDivElement>(null)
   const openQueue = useOpenPendingQueue()
   const task = primaryWorkspaceTab(workspace.tabs, 'task')
@@ -133,15 +141,16 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
       ref={navigation}
       data-testid="desktop-view-navigation"
     >
-      <div className="mx-1 flex min-h-8 items-center justify-between gap-2 pl-2 pr-0.5">
+      <div className="mx-1 flex min-h-8 items-center gap-1 pl-2 pr-0.5 [container-type:inline-size]">
         <span
           data-testid="workspace-rail-brand"
-          className="text-heading-sm font-semibold text-text-primary"
+          className="truncate text-heading-sm font-semibold text-text-primary [@container(width<232px)]:text-base"
         >
           {t('workbench.brand')}
         </span>
+        <span ref={launcherRef} className="contents" />
         <div
-          className="flex shrink-0 items-center gap-1"
+          className="ml-auto flex shrink-0 items-center gap-1"
           data-testid="desktop-sidebar-header-actions"
         >
           {searchAction}

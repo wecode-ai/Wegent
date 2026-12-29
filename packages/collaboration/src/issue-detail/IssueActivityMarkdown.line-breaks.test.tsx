@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, Profiler, StrictMode } from 'react'
 import type { Processor } from 'unified'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -105,6 +105,10 @@ it('keeps streamed list rows mounted when inline Markdown arrives', async () => 
   expect(first.querySelector('p')?.textContent).toBe('First item')
   expect(second.querySelector('p')?.textContent).toBe('Second item')
 
+  const listParses = parses.length
+  await render('- First item\n\n- Second item extended')
+  expect(second.querySelector('p')?.textContent).toBe('Second item extended')
+  expect(parses).toHaveLength(listParses)
   await render('- First item\n\n- Second item **continued**')
   expect(container.querySelectorAll('li')[0]).toBe(first)
   expect(container.querySelectorAll('li')[1]).toBe(second)
@@ -112,6 +116,8 @@ it('keeps streamed list rows mounted when inline Markdown arrives', async () => 
 
   await render('- First item\n- Second item')
   expect(first.querySelector('p')).toBeNull()
+  await render('- First item\n- Second item extended')
+  expect(second.textContent).toBe('Second item extended')
   await render('- First item\n\n- Second item')
   expect(first.querySelector('p')?.textContent).toBe('First item')
   await render('- First item\n\n- Revised item')
@@ -126,8 +132,17 @@ it('keeps streamed list rows mounted when inline Markdown arrives', async () => 
 })
 
 it('keeps a streamed list in its Markdown context across appends and rewrites', async () => {
+  const frames: string[] = []
   const render = (content: string) =>
-    act(async () => root.render(<AssistantMarkdown content={content} isStreaming />))
+    act(async () =>
+      root.render(
+        <StrictMode>
+          <Profiler id="list" onRender={() => frames.push(container.textContent ?? '')}>
+            <AssistantMarkdown content={content} isStreaming />
+          </Profiler>
+        </StrictMode>
+      )
+    )
 
   const list = '- First\n\n- Second'
   await render(`~~~text\nExample\n\n${list}`)
@@ -145,6 +160,23 @@ it('keeps a streamed list in its Markdown context across appends and rewrites', 
   await render(`${reply}\n\n- Third\n\nDone.`)
   expect(container.querySelector('li')).toBe(first)
   expect(container.querySelector('ul + p')?.textContent).toBe('Done.')
+
+  const repeated = `${list}\n\nFollow-up.\n\n${list}`
+  await render(repeated)
+  await render(`${repeated} extended`)
+  const items = () => Array.from(container.querySelectorAll('li'), item => item.textContent?.trim())
+  expect(items()).toEqual(['First', 'Second', 'First', 'Second extended'])
+  await render(`${repeated} extended\n\n- Third`)
+  expect(items()).toEqual(['First', 'Second', 'First', 'Second extended', 'Third'])
+  const extended = `${repeated} extended\n\n- Third item`
+  await render(`${extended}\n\n- Fourth`)
+  frames.length = 0
+  const revised = `${extended}\n\n- Revised`
+  await render(revised)
+  expect(items().at(-1)).toBe('Revised')
+  await render(`${revised}\n\n## Next`)
+  expect(container.querySelector('h2')?.textContent).toBe('Next')
+  for (const text of frames) expect(text).toContain('Third item')
 })
 
 it('opens workspace files at the lines linked in an assistant reply', async () => {

@@ -136,10 +136,10 @@ Use a 4px grid in the main sidebar. Reuse `DesktopSidebarNavItem` for destinatio
 
 ### Header and trailing actions
 
-Reserve space for native controls in the 48px window bar. The monochrome four-square icon just left of the upper-right bell opens Workbenches even with the sidebar collapsed.
+Reserve space for native controls in the 48px window bar. Place + (Open new tab) beside the title or tabs.
 
-- Show one pending preview beside the sidebar toggle. Use only a small source icon and a gray summary on a lightly tinted background, with no arrow. Show the source on hover. When the queue is empty or Pending is open, leave this space clear for dragging the window. Hide the preview when the sidebar is collapsed.
-- All four views share one row below the window bar. Place WeWork on the left and the magnifying glass followed by More tools (…) on the right. Search conversations in Task, Assistants and Pending. Search issues in Collaboration. Menu options depend on the current view.
+- Show one pending preview beside the sidebar toggle. Use only a small source icon and a gray summary on a lightly tinted background, with no arrow. Show the source on hover. With the sidebar expanded, leave this space clear for dragging when the queue is empty or Pending is open. Collapsing the sidebar hides the preview and moves Workbenches next to the toggle.
+- All four views share one row below the window bar. Place Workbenches immediately after WeWork on the left. Keep the label visible in a narrow sidebar. Only the custom workbench list scrolls. Keep Manage workbenches below a divider at the bottom of the menu. Place the magnifying glass followed by More tools (…) on the right. Search conversations in Task, Assistants and Pending. Search issues in Collaboration. Menu options depend on the current view.
 - Below the title, place Task, Assistants, Collaboration and Pending in a single 32px tab strip. Use a full-width bottom border and underline the selected tab. Move the underline to the new tab as the previous view fades out over 150ms. Switch immediately when reduced motion is enabled.
 - Use `SidebarCountBadge` for sidebar tabs and the assistant list. Use dark gray tabular digits on light gray in light mode and light digits on translucent light gray in dark mode. Keep column widths and font weight stable as counts change.
 - In wider windows, leave 8px between the tabs and the 32px action row. Keep the first two row centers 32px apart. Align New task and New issue with the list below. Center the icon 20px from the left edge of the sidebar, leave an 8px gap and start the label at 36px with weight 600. In Assistants, place Delegate work in the shared More tools menu. Switch tabs to leave Pending.

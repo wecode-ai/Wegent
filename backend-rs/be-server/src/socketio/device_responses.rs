@@ -322,8 +322,19 @@ async fn process_remote_event(
         };
     };
     if let Some(status) = status {
+        let subscription = !task.0["metadata"]["labels"]["subscriptionId"].is_null();
         return deliver_remote_terminal(
-            stream, hooks, runtime, user_id, device_id, event_name, data, &room, &mut event, status,
+            stream,
+            hooks,
+            runtime,
+            user_id,
+            device_id,
+            event_name,
+            data,
+            &room,
+            &mut event,
+            status,
+            subscription,
         )
         .await;
     }
@@ -354,6 +365,7 @@ async fn deliver_remote_terminal(
     room: &str,
     event: &mut crate::internal_callback::event::ExecutionEvent,
     status: &str,
+    subscription: bool,
 ) -> Result<(), String> {
     let views = &hooks.mutations.views;
     let redis = views.redis.as_ref().ok_or("Device Redis unavailable")?;
@@ -374,6 +386,18 @@ async fn deliver_remote_terminal(
     .await
     .map_err(|error| error.to_string())?
     else {
+        // If cancellation won the locked transition, the device's terminal
+        // event still confirms that this specific attempt stopped.
+        if subscription {
+            crate::background_jobs::subscription::stop::acknowledge(
+                redis,
+                task_id,
+                subtask_id,
+                stream.attempt,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        }
         return Ok(());
     };
     if let Some(error) = committed.replay_error {

@@ -232,6 +232,7 @@ export const HOST_CAPABILITIES = [
   'smartApps.install',
   'smartApps.linkDirectory',
   'smartApps.list',
+  'smartApps.listSummaries',
   'smartApps.preview',
   'smartApps.start',
   'smartApps.stop',

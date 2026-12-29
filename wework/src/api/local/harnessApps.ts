@@ -209,6 +209,13 @@ export const harnessAppsApi = {
   upload(archivePath: string, uploadUrl: string) {
     return invokeDesktopHost<void>('smartApps.upload', { archivePath, uploadUrl })
   },
+  listSummaries(signal: AbortSignal) {
+    return invokeDesktopHost<readonly { id: string; displayName: string }[]>(
+      'smartApps.listSummaries',
+      {},
+      signal
+    )
+  },
   list(installationId?: string) {
     return invokeDesktopHost<HarnessAppInstallation[]>(
       'smartApps.list',
