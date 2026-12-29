@@ -153,8 +153,13 @@ test('main pushes share a queue and let the active warmup publish before the nex
 })
 
 test('branch dispatches cannot populate shared caches', () => {
-  assert.equal(evaluate(warmup.jobs.changes.if, { ref: 'refs/heads/main' }), true)
-  assert.equal(evaluate(warmup.jobs.changes.if, { ref: 'refs/heads/topic', event_name: 'workflow_dispatch' }), false)
+  const guard = warmup.jobs.changes.if
+  const main = { ref: 'refs/heads/main', event_name: 'workflow_dispatch' }
+  const topic = { ...main, ref: 'refs/heads/topic' }
+  assert.equal(evaluate(guard, { ...main, event_name: 'push' }), true)
+  assert.equal(evaluate(guard, main, { prebuild: 'linux' }), true)
+  assert.equal(evaluate(guard, topic, { prebuild: 'linux' }), false)
+  assert.equal(evaluate(guard, topic), false)
 })
 
 test('replacement warmup includes inputs since the last successful push', t => {
