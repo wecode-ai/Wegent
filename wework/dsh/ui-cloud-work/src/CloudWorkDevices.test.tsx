@@ -1,5 +1,8 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
+import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
+import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
+import { SidebarDevicePopover } from './SidebarDevicePopover'
 import type { DeviceInfo } from '@/types/devices'
 import { requestCloudDevice } from './cloudDeviceNavigation'
 import { CloudWorkDevices } from './CloudWorkDevices'
@@ -50,7 +53,7 @@ it('keeps a late current registration visible and recovers after deleting the la
   expect(rows()[0]).toBe('macOS-Device-0')
 })
 
-it('reveals the requested registration once, after its account and page are ready', () => {
+it('reveals the requested registration once, after its account and page are ready', async () => {
   const records = Array.from(
     { length: 8 },
     (_, id): DeviceInfo => ({
@@ -65,34 +68,63 @@ it('reveals the requested registration once, after its account and page are read
       status: id === 7 ? 'offline' : 'online',
     })
   )
-  const view = (scope: string, registrations?: DeviceInfo[]) => (
-    <CloudWorkDevices
-      navigationScope={scope}
-      registrations={registrations}
-      cloud={[]}
-      pending={!registrations}
-      failed={false}
-      onComputerChanged={async () => {}}
-      onDeviceChanged={async () => {}}
-    />
-  )
-  requestCloudDevice('owner', {
+  const local: DeviceInfo = {
     ...records[7],
     device_type: 'local',
     device_id: 'native',
     execution_target_id: null,
-  })
+  }
+  function AccountList() {
+    const cloud = useOptionalCloudConnection()
+    return (
+      <CloudConnectionContext.Provider value={{ ...cloud, serviceKey: 'owner' }}>
+        <div data-testid="desktop-sidebar-account">
+          <SidebarDevicePopover
+            devices={[local, records[0], records[1]]}
+            count={2}
+            onAddDevice={() => {}}
+            onOpenCloudWork={() => {}}
+            renderEntry={() => null}
+          />
+        </div>
+      </CloudConnectionContext.Provider>
+    )
+  }
+  const view = (scope: string, registrations?: DeviceInfo[]) => (
+    <>
+      <AccountList />
+      <CloudWorkDevices
+        navigationScope={scope}
+        registrations={registrations}
+        cloud={[]}
+        pending={!registrations}
+        failed={false}
+        onComputerChanged={async () => {}}
+        onDeviceChanged={async () => {}}
+      />
+    </>
+  )
+  requestCloudDevice('owner', local)
   const { rerender } = render(view('other', records))
   expect(screen.queryByTestId('cloud-work-select-target-7')).toBeNull()
+  fireEvent.click(screen.getByTestId('sidebar-devices-button'))
+  const devices = await screen.findAllByTestId('sidebar-device-details')
+  expect(devices.every(button => !button.hasAttribute('aria-current'))).toBe(true)
   rerender(view('owner'))
   expect(screen.queryByRole('alert')).toBeNull()
   rerender(view('owner', records))
   expect(screen.getByTestId('cloud-work-select-target-7')).toHaveAttribute('aria-pressed', 'true')
-  act(() => requestCloudDevice('owner', records[0]))
+  expect(devices[0]).toHaveAttribute('aria-current', 'true')
+  fireEvent.click(devices[1])
   expect(screen.getByTestId('cloud-work-select-target-0')).toHaveAttribute('aria-pressed', 'true')
   fireEvent.click(screen.getByTestId('cloud-work-select-target-1'))
   rerender(view('owner', records.slice()))
   expect(screen.getByTestId('cloud-work-select-target-1')).toHaveAttribute('aria-pressed', 'true')
+  fireEvent.click(screen.getByTestId('sidebar-devices-button'))
+  expect((await screen.findAllByTestId('sidebar-device-details'))[2]).toHaveAttribute(
+    'aria-current',
+    'true'
+  )
 })
 
 it('cancels a stalled metrics read when the device leaves the results', async () => {

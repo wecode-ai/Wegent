@@ -411,22 +411,35 @@ priority and account layouts and native window safe areas.
 
 Align the sidebar controls with the right-hand title and action row. Fit
 the workspace tabs into that row when additional pages are open. Keep the
-window controls and the sidebar toggle accessible at every width. Collapse
-the launcher label before shrinking its hit target. Use secondary text for
-resting toolbar icons. Preserve hover, selection and focus feedback.
+window controls and the sidebar toggle accessible at every width. Place the
+monochrome four-square workspace launcher immediately left of the notification
+bell in the upper right, including when the sidebar is collapsed. Use secondary
+text for resting toolbar icons. Preserve hover, selection and focus feedback.
 
-Keep the current view's primary action above the horizontal view switcher.
-Center the native window buttons and toolbar icons within the same header.
-In a wide window, place the 36px primary action row directly below the 48px
-header. Leave 6px before the 32px view switcher so their centers are 40px
-apart. Leave 12px between the action icon and its semibold label and 8px
-between the trailing controls.
-Use a plain clock for scheduled work. Keep pinned tools in More tools too.
-Group the device count, upright puzzle and settings controls beside the account.
-Align the work and side panel headers with their respective pane boundaries.
-Use the neutral list selection treatment for the current view. Associate a
-single pending preview directly with the pending entry and omit it when the
-list is empty or already in view. Keep the preview actionable by keyboard.
+In the 48px left header, show one keyboard-accessible pending preview beside
+the sidebar toggle. Use a small source icon and a gray summary on a lightly
+tinted background. Aim a small pointer on the bottom edge at the center of
+the Pending tab below. Omit the duplicate Pending label and trailing arrow.
+Show the source on hover. Show Wework in place of the preview when the queue
+is empty or Pending is open. Hide both when the sidebar is collapsed.
+Below the header, place the 32px view switcher (Task, Assistants, Collaboration, Pending). Use the neutral list
+selection for the current view. In Task and Collaboration, leave a 6px gap
+before the 36px primary action row. In Assistants, place Delegate work only
+in More tools.
+Pending omits the return row. Switch views directly to leave the queue.
+Give the action label weight 600 and leave 12px between icon and label.
+Place Search on the right of the action. In Task, place the task view split
+button in More tools. In the main window, offer the clock and More tools →
+Scheduled only beside Personal assistants in Assistants. Keep the menu entry
+on narrow screens. To prevent accidental dismissal, place Dismiss all in More
+tools to the right of the Pending / Handled selector in the main window.
+Other windows retain the button above the list.
+
+Keep the header, navigation, tools and account controls fixed. In Collaboration,
+My work, Projects, Agents and groups share one scroll area. In narrow windows,
+manually opening the task sidebar floats it over the content. Keep pinned
+tools in More tools too. Group the device count, upright puzzle and settings
+controls beside the account. Align panel headers with their pane boundaries.
 
 - Center a `16px` icon in each `28px` square target. Leave `4px` between
   adjacent targets for a `16px` gap between SVG boxes and a `32px` center
@@ -436,10 +449,7 @@ list is empty or already in view. Keep the preview actionable by keyboard.
   inset for a standard icon. The `4px` rail gutter, `2px` optical inset and
   half of the `28px` button establish that axis. Keep it through hover,
   focus, selection and resizing.
-- Treat the view action and menu as one split button. Give each half a
-  separate `24px × 28px` target. Move the `16px` action icon and `12px`
-  chevron inward by `2px` each. Their centers are `20px` apart. Keep the
-  main icon `32px` from Search and the chevron on the trailing axis.
+- Give each half of the task view split button its own focus and click target.
 - Keep mobile targets at least `44px × 44px`.
 
 Reserve icon and trailing columns so labels stay aligned across mixed rows.
@@ -468,7 +478,7 @@ for wording, icon order, proportions, narrow widths and drill-down.
   distance between the expand and folder icons, matching panel toggles.
   Keep the last icon fixed when another panel action appears.
 - Measure the title group from its available leading edge after accounting
-  for native controls and the sidebar launcher. With a folder, inset its
+  for native controls and the sidebar toggle. With a folder, inset its
   icon by 12px and the title by 36px. Without a folder, start the title
   where the folder would be.
 - Share `workbench-icon-label` with the sidebar. Include button padding in

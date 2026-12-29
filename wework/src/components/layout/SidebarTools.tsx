@@ -1,5 +1,5 @@
 import { openWorkspaceTool } from '@/features/workspace-tabs/workspaceTools'
-import { useMemo, useState } from 'react'
+import { type ReactNode, useCallback, useState } from 'react'
 import { Ellipsis, Search } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
 import { controlPopup } from '@wegent/collaboration/controls/recipes'
@@ -15,6 +15,7 @@ import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from './paneHeaderStyles'
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
 import {
   prefetchDshSidebarNavigation,
+  type SidebarView,
   type WeworkDshSidebarNavigationItem,
 } from '@/features/dsh-runtime/dshSidebarNavigation'
 import { DshSidebarNavigationSurface } from '@/features/dsh-runtime/DshSidebarNavigationSurface'
@@ -91,7 +92,10 @@ function SidebarTool({
       <Button
         type="button"
         variant="unstyled"
-        className={SIDEBAR_HEADER_ICON_BUTTON_CLASS}
+        className={cn(
+          SIDEBAR_HEADER_ICON_BUTTON_CLASS,
+          placement === 'shortcut' && 'max-md:hidden'
+        )}
         data-testid={item.testId ?? item.id}
         aria-label={title}
         tooltip={title}
@@ -116,20 +120,24 @@ function SidebarTool({
   )
 }
 
-export function SidebarTools({ placement }: { placement: Placement }) {
+export function SidebarTools({
+  placement,
+  view,
+  menuActions,
+  searchVisible = false,
+}: {
+  placement: Placement
+  view?: SidebarView
+  searchVisible?: boolean
+  menuActions?: (close: () => void) => ReactNode
+}) {
   const { sidebarNavigation, onOpenSearch } = useSidebarServices()
   const { t } = useTranslation('common')
   const [open, setOpen] = useState(false)
   const theme = useCollaborationPortalTheme()
-  const entries = useMemo(() => {
-    if (placement === 'menu' || placement === 'list') return sidebarNavigation
-    const pinned = sidebarNavigation.filter(item => item.placement === placement)
-    if (placement === 'account')
-      pinned.sort((a, b) => (a.accountOrder ?? 100) - (b.accountOrder ?? 100))
-    return pinned
-  }, [sidebarNavigation, placement])
+  const entries = sidebarNavigation.entries(placement, view)
   const menu = placement === 'menu'
-  const close = () => setOpen(false)
+  const close = useCallback(() => setOpen(false), [])
   const actions =
     (!menu || open) &&
     entries.map(item => (
@@ -141,7 +149,7 @@ export function SidebarTools({ placement }: { placement: Placement }) {
       />
     ))
   if (!menu) return placement === 'list' ? <nav>{actions}</nav> : actions
-  if (!entries.length && !onOpenSearch) return null
+  if (!entries.length && (!onOpenSearch || searchVisible) && !menuActions) return null
   const label = t('workbench.more_tools')
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -169,7 +177,8 @@ export function SidebarTools({ placement }: { placement: Placement }) {
         className={cn(theme.className, controlPopup, 'w-56 p-1')}
       >
         <nav>
-          {onOpenSearch && (
+          {open && menuActions?.(close)}
+          {onOpenSearch && !searchVisible && (
             <DesktopSidebarNavItem
               icon={Search}
               label={t('workbench.search')}

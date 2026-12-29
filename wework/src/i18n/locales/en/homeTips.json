@@ -30,7 +30,7 @@
     {
       "id": "myWork",
       "module": "collab",
-      "text": "Open My work → Needs my action to see open issues assigned to you. By default, requests for a reply or approval come first."
+      "text": "Open Collaboration → My work → Assigned to me to see your open issues. Requests for a reply or approval come first by default."
     },
     {
       "id": "sideChat",

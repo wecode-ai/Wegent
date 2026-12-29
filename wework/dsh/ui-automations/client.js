@@ -21,6 +21,7 @@ window.__ModuleLoader__.load({
             id: 'automations.navigation',
             activeItem: 'automation',
             placement: 'shortcut',
+            view: 'assistant',
             icon: 'clock',
             labelKey: 'workbench.automation',
             label: '已安排',

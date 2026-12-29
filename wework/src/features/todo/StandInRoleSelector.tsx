@@ -11,7 +11,7 @@ import { StandInIcon, type CollaborationProject } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowLeft, Check, Plus, UserRound } from 'lucide-react'
 import { useMemo, type ComponentProps } from 'react'
-import { StandInDirectoryHeading } from './StandInDirectoryHeading'
+import { StandInDirectoryCreate } from './StandInDirectoryHeading'
 
 export function StandInNavigationButton({
   selected,
@@ -184,6 +184,7 @@ function StandInRoleSelector({
   onCreate(trigger: HTMLElement): void
 }) {
   const { t } = useTranslation('common')
+  const create = usePortalTarget(sidebar ? 'stand-in-sidebar-create' : null, false)
   const primaryName = t('standIn.personal.default_role')
   const unreadStatus = (name: string, role?: StandInRole) => {
     const count = unreadCount(role)
@@ -233,18 +234,16 @@ function StandInRoleSelector({
       )
     }
     return (
-      <nav
-        data-testid="stand-in-role-selector"
-        aria-label={t('standIn.workspace.switch_role')}
-        className="pt-2"
-      >
-        <StandInDirectoryHeading
-          createLabel={t('standIn.personal.create_title')}
-          createTestId="stand-in-create-role"
-          onCreate={onCreate}
-        >
-          {t('standIn.assignment.assistants')}
-        </StandInDirectoryHeading>
+      <nav data-testid="stand-in-role-selector" aria-label={t('standIn.workspace.switch_role')}>
+        {create &&
+          createPortal(
+            <StandInDirectoryCreate
+              createLabel={t('standIn.personal.create_title')}
+              createTestId="stand-in-create-role"
+              onCreate={onCreate}
+            />,
+            create
+          )}
         <div data-testid="stand-in-overview-status">
           {row(primaryName, !roleId)}
           {choices.map(({ value, label }) => {

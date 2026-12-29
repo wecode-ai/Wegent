@@ -214,50 +214,44 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
   } = model
 
   const unified = useUnifiedWorkspace()
-  const actions = (
-    <>
-      {' '}
-      {onOpenSearch && (
-        <Tooltip
-          label={t('workbench.search')}
-          side="bottom"
-          align="end"
-          testId="runtime-search-tooltip"
-        >
-          <ControlButton
-            variant="unstyled"
-            type="button"
-            data-testid="runtime-search-button"
-            onClick={onOpenSearch}
-            className={SIDEBAR_HEADER_ICON_BUTTON_CLASS}
-            aria-label={t('workbench.search')}
-          >
-            <Search className="h-4 w-4" />
-          </ControlButton>
-        </Tooltip>
-      )}
-      <DesktopSidebarTaskViewControlWithAttention
-        action={selectedTaskViewAction}
-        boardAvailable={Boolean(onToggleMyWork)}
-        boardActive={taskView === 'default-work-items'}
-        priorityActive={priorityFilterActive}
-        attentionIndex={priorityAttentionIndex}
-        unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
-        priorityShortcut={priorityFilterShortcut}
-        collapseReadShortcut={collapseReadShortcut}
-        hasCollapsedReadConversations={collapsedReadTaskKeys.size > 0}
-        onSelect={selectTaskViewAction}
-        onRun={
-          selectedTaskViewAction === 'collapse-read'
-            ? collapseReadTaskView
-            : selectedTaskViewAction === 'board'
-              ? () => onToggleMyWork?.()
-              : togglePriorityTaskView
-        }
-        onExpandReadConversations={expandReadTaskView}
-      />
-    </>
+  const search = onOpenSearch && (
+    <Tooltip
+      label={t('workbench.search')}
+      side="bottom"
+      align="end"
+      testId="runtime-search-tooltip"
+    >
+      <ControlButton
+        variant="unstyled"
+        type="button"
+        data-testid="runtime-search-button"
+        onClick={onOpenSearch}
+        className={SIDEBAR_HEADER_ICON_BUTTON_CLASS}
+        aria-label={t('workbench.search')}
+      >
+        <Search className="h-4 w-4" />
+      </ControlButton>
+    </Tooltip>
   )
+  const taskViewProps = {
+    action: selectedTaskViewAction,
+    boardAvailable: Boolean(onToggleMyWork),
+    boardActive: taskView === 'default-work-items',
+    priorityActive: priorityFilterActive,
+    attentionIndex: priorityAttentionIndex,
+    unreadTaskKeys: visibleUnreadRuntimeTaskKeys,
+    priorityShortcut: priorityFilterShortcut,
+    collapseReadShortcut,
+    hasCollapsedReadConversations: collapsedReadTaskKeys.size > 0,
+    onSelect: selectTaskViewAction,
+    onRun:
+      selectedTaskViewAction === 'collapse-read'
+        ? collapseReadTaskView
+        : selectedTaskViewAction === 'board'
+          ? () => onToggleMyWork?.()
+          : togglePriorityTaskView,
+    onExpandReadConversations: expandReadTaskView,
+  }
   const newTask = (
     <DesktopSidebarNavItem
       icon={Plus}
@@ -392,12 +386,17 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
             <>
               {unified ? (
                 !collapsed && (
-                  <DesktopViewNavigation
-                    view={activeItem === 'chat' ? 'task' : null}
-                    assistantBadge={unreadBadge}
-                    headerActions={actions}
-                    action={newTask}
-                  />
+                  <DesktopSidebarTaskViewControlWithAttention {...taskViewProps}>
+                    {menuActions => (
+                      <DesktopViewNavigation
+                        view={activeItem === 'chat' ? 'task' : null}
+                        assistantBadge={unreadBadge}
+                        headerActions={search}
+                        menuActions={menuActions}
+                        action={newTask}
+                      />
+                    )}
+                  </DesktopSidebarTaskViewControlWithAttention>
                 )
               ) : (
                 <>
@@ -412,7 +411,8 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                             buttonClassName={SIDEBAR_HEADER_ICON_BUTTON_CLASS}
                           />
                         )}
-                        {actions}
+                        {search}
+                        <DesktopSidebarTaskViewControlWithAttention {...taskViewProps} />
                       </>
                     }
                   />

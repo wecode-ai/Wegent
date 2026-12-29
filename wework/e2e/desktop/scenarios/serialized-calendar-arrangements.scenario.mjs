@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { createDesktopScenario as createExistingScenario } from './coordination-arrangements.scenario.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
+import { openAssistantSchedules } from '../modules/workbench-navigation.mjs'
 import {
   assistantMessage,
   createSse,
@@ -202,7 +203,7 @@ export function createDesktopScenario(options) {
         const scheduledItem = `[data-testid="automation-open-${PERSONAL_AUTOMATION}"]`
         const projectPicker = '[data-testid="automation-project-select"]'
         const saveButton = '[data-testid="automation-save-button"]'
-        await control.command('clickWhenEnabled', '[data-testid="automation-button"]')
+        await openAssistantSchedules(control, options.uiTimeoutMs)
         await control.command('clickWhenEnabled', scheduledItem)
         const interruptedStatus = `[data-testid="automation-run-status-${interruptedRunId}"]`
         await control.command('waitFor', interruptedStatus, { text: '需要关注' })

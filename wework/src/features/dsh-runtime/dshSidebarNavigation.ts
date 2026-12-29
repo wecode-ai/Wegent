@@ -6,8 +6,12 @@ import type { CloudWorkStatus } from '@/types/workbench'
 import { importDshUiModule } from './dshUiModules'
 import { getDshSlotEntries, WEWORK_DSH_SLOTS, type WeworkDshSlotEntry } from './dshUiSlots'
 
+export const SIDEBAR_VIEWS = ['task', 'assistant', 'board', 'pending'] as const
+export type SidebarView = (typeof SIDEBAR_VIEWS)[number]
+
 interface WeworkDshSidebarNavigationItemBase extends WeworkDshSlotEntry {
   activeItem?: string
+  view?: SidebarView
   placement?: 'shortcut' | 'account' | 'menu'
   accountOrder?: number
   experimental?: boolean

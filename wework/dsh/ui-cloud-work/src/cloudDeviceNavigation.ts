@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 import type { DeviceInfo } from '@/types/api'
 
 // One transient handoff per window, including while the route is lazy-loading.
@@ -10,11 +10,39 @@ interface DeviceRequest {
 }
 
 let pending: DeviceRequest | undefined
-const inactive = () => () => {}
-const listeners = new Set<() => void>()
+// Only the foreground Cloud Work page registers a selection. Paginating or
+// filtering that page updates the open device list without touching task state.
+type ActivePage = {
+  serviceKey: string
+  deviceId?: string
+  instance?: string | null
+  notify: () => void
+}
+let activePage: ActivePage | undefined
+const observers = new Set<() => void>()
 function subscribe(listener: () => void) {
-  listeners.add(listener)
-  return () => listeners.delete(listener)
+  observers.add(listener)
+  return () => observers.delete(listener)
+}
+function publish(page?: ActivePage) {
+  activePage = page
+  for (const observer of observers) observer()
+}
+
+export function useActiveCloudDevice(serviceKey: string) {
+  return useSyncExternalStore(subscribe, () =>
+    activePage?.serviceKey === serviceKey ? activePage : undefined
+  )
+}
+
+export function matchesCloudDevice(device: DeviceInfo, current?: ActivePage) {
+  if (!current?.deviceId) return false
+  if (device.device_id === current.deviceId) return true
+  if (device.device_type !== 'app' && device.device_type !== 'local') return false
+  return (
+    device.execution_target_id === current.deviceId ||
+    Boolean(current.instance && current.instance === device.runtime_instance_id)
+  )
 }
 
 export function requestCloudDevice(serviceKey: string, device: DeviceInfo) {
@@ -29,11 +57,24 @@ export function requestCloudDevice(serviceKey: string, device: DeviceInfo) {
         ? device.runtime_instance_id
         : undefined,
   }
-  for (const listener of listeners) listener()
+  activePage?.notify()
 }
 
-export function useCloudDeviceRequest(serviceKey?: string) {
-  return useSyncExternalStore(serviceKey ? subscribe : inactive, () =>
+export function useCloudDeviceRequest(serviceKey?: string, selected?: DeviceInfo) {
+  const deviceId = selected?.device_id
+  const instance = selected?.runtime_instance_id
+  const register = useCallback(
+    (notify: () => void) => {
+      if (!serviceKey) return () => {}
+      const page = { serviceKey, deviceId, instance, notify }
+      publish(page)
+      return () => {
+        if (activePage === page) publish()
+      }
+    },
+    [serviceKey, deviceId, instance]
+  )
+  return useSyncExternalStore(register, () =>
     pending?.serviceKey === serviceKey ? pending : undefined
   )
 }
@@ -41,5 +82,5 @@ export function useCloudDeviceRequest(serviceKey?: string) {
 export function finishCloudDeviceRequest(request: DeviceRequest) {
   if (request !== pending) return
   pending = undefined
-  for (const listener of listeners) listener()
+  activePage?.notify()
 }

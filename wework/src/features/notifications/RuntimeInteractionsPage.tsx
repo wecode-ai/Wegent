@@ -1,13 +1,13 @@
 import { usePortalTarget } from '@/components/topnav/workspaceTabPortalOwnership'
 import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBoundary'
 import { DesktopWorkbenchSplitLayout } from '@/components/layout/DesktopWorkbenchSplitLayout'
-import { WorkspaceSidebarAccount } from '@/components/layout/SidebarTools'
+import { SidebarTools, WorkspaceSidebarAccount } from '@/components/layout/SidebarTools'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { cn } from '@/lib/utils'
-import { DesktopViewNavigation } from '@/components/layout/DesktopViewNavigation'
 import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimitives'
+import { DesktopViewNavigation } from '@/components/layout/DesktopViewNavigation'
 import {
   WorkbenchMainHeaderPortal,
   WORKBENCH_MAIN_HEADER_PORTAL_ID,
@@ -190,7 +190,7 @@ export function RuntimeInteractionsPage({
   const projectIssues = interactions?.projectIssues
   const pendingQueue = usePendingWorkRows(interactions)
   const { t } = useTranslation('common')
-  const { originId, returnName, returnToWork, focusedWindow } = usePendingReturn(active)
+  const { originId, returnToWork, focusedWindow } = usePendingReturn(active)
   const discussion = useQuestionDiscussion()
   const twoPanes = useIsDesktop()
   const unified = useUnifiedWorkspace() && !focusedWindow
@@ -357,6 +357,8 @@ export function RuntimeInteractionsPage({
   const dismissedLabel = t('interactions.dismissed')
   const emptyLabel = t(history ? 'interactions.history_empty' : 'interactions.empty')
   const listLoading = !history && loading
+  const canDismissAll = !history && rows.length > 0
+  const dismissDisabled = dismissing || interactions.busy.size > 0
   const refresh = (
     <ControlButton
       variant="ghost"
@@ -365,7 +367,7 @@ export function RuntimeInteractionsPage({
       disabled={loading}
       aria-label={t('notifications.refresh')}
       onClick={() => void interactions.refresh()}
-      className="shrink-0 text-text-secondary"
+      className="size-7 shrink-0 text-text-secondary"
     >
       <RefreshCw aria-hidden="true" className={cn('h-4 w-4', loading && 'animate-spin')} />
     </ControlButton>
@@ -438,20 +440,7 @@ export function RuntimeInteractionsPage({
           {unified ? (
             <div className="shrink-0 px-1">
               <h1 className="sr-only">{t('interactions.title')}</h1>
-              <DesktopViewNavigation
-                view="pending"
-                headerActions={refresh}
-                action={
-                  returnName && (
-                    <DesktopSidebarNavItem
-                      icon={ArrowLeft}
-                      testId="interactions-return"
-                      label={t('interactions.return_to', { name: returnName })}
-                      onClick={returnToWork}
-                    />
-                  )
-                }
-              />
+              <DesktopViewNavigation view="pending" />
             </div>
           ) : (
             <header className="flex shrink-0 items-center justify-between gap-3 pb-2 pl-5 pr-3 pt-3">
@@ -459,7 +448,12 @@ export function RuntimeInteractionsPage({
               {refresh}
             </header>
           )}
-          <div className="mx-3 mb-2 mt-2 flex shrink-0 items-center gap-1 border-b border-border">
+          <div
+            className={cn(
+              'mx-3 mb-2 flex shrink-0 items-center gap-1 border-b border-border [container-type:inline-size]',
+              !unified && 'mt-2'
+            )}
+          >
             <TabsRoot
               value={history ? 'history' : 'pending'}
               onValueChange={value => {
@@ -471,7 +465,7 @@ export function RuntimeInteractionsPage({
             >
               <TabsList
                 aria-label={t('interactions.title')}
-                className="min-w-0 flex-1 gap-3 border-0"
+                className="min-w-0 flex-1 gap-3 border-0 [@container(width<270px)]:gap-1"
               >
                 {(
                   [
@@ -487,7 +481,10 @@ export function RuntimeInteractionsPage({
                       data-testid={current ? 'interactions-current' : 'interactions-history'}
                       className="-mb-px flex min-w-0 shrink items-center gap-1.5 px-0.5"
                     >
-                      <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                      <Icon
+                        className="size-3.5 shrink-0 [@container(width<270px)]:hidden"
+                        aria-hidden="true"
+                      />
                       <span className="truncate">{label}</span>
                       <span
                         className="text-xs font-normal tabular-nums text-text-secondary"
@@ -500,20 +497,43 @@ export function RuntimeInteractionsPage({
                 })}
               </TabsList>
             </TabsRoot>
-            <ControlButton
-              variant="ghost"
-              type="button"
-              data-testid="interactions-dismiss-all"
-              disabled={history || dismissing || !rows.length || interactions.busy.size > 0}
-              size="sm"
-              className={cn(
-                'shrink-0 px-1 text-xs font-normal text-text-secondary',
-                (history || !rows.length) && 'hidden'
-              )}
-              onClick={() => void dismissRows(rows)}
-            >
-              {t('interactions.dismiss_all')}
-            </ControlButton>
+            {unified ? (
+              <>
+                {refresh}
+                <SidebarTools
+                  placement="menu"
+                  view="pending"
+                  menuActions={close =>
+                    canDismissAll && (
+                      <DesktopSidebarNavItem
+                        icon={CircleMinus}
+                        testId="interactions-dismiss-all"
+                        label={t('interactions.dismiss_all')}
+                        disabled={dismissDisabled}
+                        onClick={() => {
+                          close()
+                          void dismissRows(rows)
+                        }}
+                      />
+                    )
+                  }
+                />
+              </>
+            ) : (
+              canDismissAll && (
+                <ControlButton
+                  variant="ghost"
+                  type="button"
+                  data-testid="interactions-dismiss-all"
+                  disabled={dismissDisabled}
+                  size="sm"
+                  className="shrink-0 px-1 text-xs font-normal text-text-secondary"
+                  onClick={() => void dismissRows(rows)}
+                >
+                  {t('interactions.dismiss_all')}
+                </ControlButton>
+              )
+            )}
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
             <InteractionDraftRecovery />

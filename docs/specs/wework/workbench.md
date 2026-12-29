@@ -24,12 +24,11 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   Single-line rows use a `32px` box with no extra gap, a `10px` radius,
   `14px` text and a `16px` icon box. Sortable and static rows share the
   same stride, including at the boundary between pinned tasks and projects.
-- Align the title with the leading icon column. Keep the view menu chevron
-  on the same trailing axis as section and project actions. Follow the
+- Align the title with the leading icon column. Follow the
   [header alignment rules](../../../wework/DESIGN.md#header-and-trailing-action-alignment).
-  The main view button runs the selected action. Its adjacent chevron opens
-  the menu. Preserve separate focus and pointer targets. Check the rendered
-  controls and their SVG centers on hover, focus, selection and expansion.
+  Keep Search beside the primary action.
+  Place the task view split button in More tools with separate focus and
+  pointer targets for the selected action and its menu.
 - Reserve a leading icon column for optional project badges. Sibling labels
   must start on the same vertical line with or without a badge.
 - Leading status icons may occupy reserved indentation only when their negative
@@ -55,20 +54,37 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   keyboard sorting on the sortable container.
 - Separate sections with whitespace. Keep the first project directly below its device row.
 - Align the sidebar and work area from the top edge. Give each pane a 48px header on its own surface, separated by the same vertical rule as the body. Keep resize handles and transient menus above the frame. Mobile layouts and popout windows retain their own chrome.
-- 桌面主窗口左上角保留系统窗口按钮的安全区，放置侧栏开关、工作台入口和当前视图工具。右侧标题或标签与操作按钮共用一行。
-- Leave native window controls clear. Group the sidebar toggle, workspace
-  launcher and view tools at the upper left. Use a single row on the right
-  for the title or open tabs, current actions, notifications and feedback.
-  Opening an extra page exposes tabs. Returning to the main workspace alone
-  restores the title. Keep the launcher available with the sidebar collapsed.
+- 桌面主窗口左上角保留系统窗口按钮的安全区，侧栏开关旁显示一项待办。提示条用浅色底、小来源图标和灰色摘要，下沿的小尖角对准下方「待处理」页签的中心。条内不重复「待处理」字样，也不加尾部箭头。悬停时显示来源详情。侧栏展开时，若没有待办或已进入待处理视图，原位置显示 Wework。收起侧栏时两者均隐藏。工作台用单色四格图标，位于右上角铃铛左侧。
+- Leave native window controls clear. Show a single pending preview beside
+  the sidebar toggle. Use a small source icon and a gray summary on a lightly
+  tinted background. Aim a small pointer on the bottom edge at the center of
+  the Pending tab below. Omit the duplicate Pending label and trailing arrow.
+  Show the source on hover.
+  Show Wework in its place when Pending is open or the queue is empty.
+  Hide both when the sidebar is collapsed. Place the monochrome four-square
+  workspace launcher immediately left of the upper-right bell. Keep it
+  accessible when the sidebar is collapsed. The right header shares one row
+  between the title or tabs, page tools, launcher, notifications and feedback.
+  Opening another page shows tabs. Closing the last extra page restores the title.
 - 打开右栏时，标题区与正文的分隔线随栏宽同步移动。协作单页模式将「我的工作」和右侧「助理」放进各自顶栏，避免重复显示页面名称。
 - Keep each open side panel aligned with its header through resizes. Show the online device count and Plugins beside the account. Pinned tools stay available in More tools.
-- 任务、助理、协作和待处理在左侧切换。新建任务、新建事项和交办工作随视图切换，在右侧填写。待处理入口旁的数字只统计仍需处理的工作。
-- Keep the action for the current view above the sidebar switcher. Show
-  one pending item below it when available outside the pending list. Hover
-  can expose a quick response. Activation opens the selected item in the
-  pending view with its source context. Keep pending counts independent
-  from notification read state. Preserve the lists and account actions below.
+- 左侧栏第一行依次为任务、助理、协作、待处理。任务和协作视图的第二行分别显示新建任务和新建事项。助理视图不设常驻主操作，交办工作放在更多工具中。待处理视图省去返回行，直接切换视图即可离开。新建任务、交办工作和新建事项在右侧打开。待处理入口旁的数字只统计仍需处理的工作。
+- 主窗口仅在「助理」的「个人助理」标题行提供时钟和「更多工具 → 已安排」，窄屏时从菜单进入。主窗口的「全部忽略」收进「待处理 / 已处理」选择器右侧的「更多工具」，其他窗口保留列表顶部的按钮。
+- Use a 32px switcher for Task, Assistants, Collaboration and Pending. In Task
+  and Collaboration, leave 6px before the 36px primary action row. Use weight
+  600 and a 12px gap between the action icon and label. In Assistants, place
+  Delegate work only in More tools. Hovering the pending preview can expose
+  a quick response. Activating it opens the source context in Pending.
+  Omit the return row in Pending. Use the switcher to leave the queue.
+  Pending counts are independent of notification read state.
+- In the main window, offer the clock and More tools → Scheduled only beside
+  Personal assistants in Assistants. Keep the menu entry on narrow screens.
+  Place Dismiss all in More tools to the right of the Pending / Handled selector.
+  Other windows retain the button above the list.
+- 协作视图中的我的工作、项目、智能体和各分组共用一个滚动区。顶部导航、操作和底部账户固定。窄窗口手动展开任务侧栏时使用浮层。
+- Scroll My work, Projects, Agents and all collaboration groups together.
+  Keep navigation, actions and the account fixed. In narrow windows, manually
+  opening the task sidebar floats it over the content.
 - Secondary row actions can appear on hover/focus but must not steal the row's
   primary click and must have a keyboard path. While task actions are visible,
   hide the trailing status and metadata in place. Restore them when the pointer

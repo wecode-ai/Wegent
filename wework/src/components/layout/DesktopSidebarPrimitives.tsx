@@ -36,6 +36,7 @@ interface DesktopSidebarNavItemProps {
   tooltip?: string
   badge?: ReactNode
   onClick: MouseEventHandler<HTMLButtonElement>
+  disabled?: boolean
   selected?: boolean
   testId?: string
   onPointerEnter?: () => void
@@ -49,6 +50,7 @@ export function DesktopSidebarNavItem({
   tooltip,
   badge,
   onClick,
+  disabled,
   selected,
   testId,
   onPointerEnter,
@@ -60,6 +62,7 @@ export function DesktopSidebarNavItem({
       type="button"
       {...(tooltip && { tooltip })}
       data-testid={testId}
+      disabled={disabled}
       aria-current={selected ? 'page' : undefined}
       onClick={onClick}
       onPointerEnter={onPointerEnter}

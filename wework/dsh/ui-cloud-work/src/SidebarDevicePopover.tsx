@@ -2,20 +2,38 @@ import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/c
 import { controlMenuOption, controlPopup } from '@wegent/collaboration/controls/recipes'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { Cloud, Plus } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useTranslation } from '@/hooks/useTranslation'
+import { isDeviceRunningTask } from '@/lib/device-capabilities'
 import { cn } from '@/lib/utils'
 import { getWorkbenchDeviceDisplayName } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/api'
 import type { CloudWorkStatus } from '@/types/workbench'
-import { requestCloudDevice } from './cloudDeviceNavigation'
+import {
+  matchesCloudDevice,
+  requestCloudDevice,
+  useActiveCloudDevice,
+} from './cloudDeviceNavigation'
 import { CloudWorkPagination } from './CloudWorkPagination'
 import { pageFor } from './cloudWorkInventory'
 
 type OpenDevice = (device: DeviceInfo) => void
 
-function DeviceStatusRow({ device, onOpen }: { device: DeviceInfo; onOpen?: OpenDevice }) {
+const rowClass = cn(
+  controlMenuOption,
+  'sidebar-row flex w-full items-center gap-2.5 rounded-[10px] px-2.5 text-base max-md:h-11'
+)
+
+function DeviceStatusRow({
+  device,
+  selected,
+  onOpen,
+}: {
+  device: DeviceInfo
+  selected: boolean
+  onOpen?: OpenDevice
+}) {
   const { t } = useTranslation('common')
   const [expanded, setExpanded] = useState(false)
   const name = getWorkbenchDeviceDisplayName(
@@ -31,35 +49,35 @@ function DeviceStatusRow({ device, onOpen }: { device: DeviceInfo; onOpen?: Open
         : device.device_type === 'cloud'
           ? t('workbench.environment_cloud_device')
           : t('workbench.cloud_work_computer_short')
-  const status = {
-    online: t('workbench.connection_status_online'),
-    busy: t('workbench.connection_status_busy'),
-    offline: t('workbench.connection_status_offline'),
-  }[device.status]
+  const offline = device.status === 'offline'
+  const running = device.status === 'busy' || isDeviceRunningTask(device)
+  const status = offline
+    ? t('workbench.connection_status_offline')
+    : running
+      ? t('workbench.queue_state_running')
+      : device.device_type === 'local'
+        ? t('workbench.runtime_config_current_device_source')
+        : t('workbench.runtime_task_idle')
   return (
     <div>
       <Button
         variant="unstyled"
         type="button"
-        className={cn(controlMenuOption, 'flex w-full items-center gap-2 px-2')}
+        className={cn(rowClass, selected && 'bg-sidebar-active')}
+        aria-current={selected || undefined}
         data-testid="sidebar-device-details"
         aria-expanded={onOpen ? undefined : expanded}
         onClick={() => (onOpen ? onOpen(device) : setExpanded(!expanded))}
       >
-        <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
-          <span
-            className={cn(
-              'size-1.5 rounded-full',
-              device.status === 'busy'
-                ? 'bg-warning'
-                : device.status === 'online'
-                  ? 'bg-success'
-                  : 'bg-text-muted'
-            )}
-          />
-        </span>
+        <span
+          aria-hidden="true"
+          className={cn(
+            'size-[7px] shrink-0 rounded-full',
+            offline ? 'bg-text-muted' : running ? 'bg-warning' : 'bg-success'
+          )}
+        />
         <span className="min-w-0 flex-1 truncate text-left">
-          {!name || name === device.device_id ? kind : name}
+          {!name || name === device.device_id || name === status ? kind : name}
         </span>
         <span className="shrink-0 text-xs text-text-secondary">{status}</span>
       </Button>
@@ -77,7 +95,16 @@ function DeviceStatusRow({ device, onOpen }: { device: DeviceInfo; onOpen?: Open
   )
 }
 
-function DeviceList({ devices, onOpen }: { devices: DeviceInfo[]; onOpen?: OpenDevice }) {
+function DeviceList({
+  devices,
+  serviceKey,
+  onOpen,
+}: {
+  devices: DeviceInfo[]
+  serviceKey: string
+  onOpen?: OpenDevice
+}) {
+  const current = useActiveCloudDevice(serviceKey)
   const { t } = useTranslation('common')
   const [requested, setPage] = useState(0)
   const { page, pages, rows } = pageFor(requested, devices)
@@ -85,7 +112,12 @@ function DeviceList({ devices, onOpen }: { devices: DeviceInfo[]; onOpen?: OpenD
   return (
     <>
       {rows.map(device => (
-        <DeviceStatusRow key={device.device_id} device={device} onOpen={onOpen} />
+        <DeviceStatusRow
+          key={device.device_id}
+          device={device}
+          selected={!!onOpen && matchesCloudDevice(device, current)}
+          onOpen={onOpen}
+        />
       ))}
       {!rows.length && (
         <p className="px-2 py-1 text-sm text-text-secondary">
@@ -120,6 +152,17 @@ export function SidebarDevicePopover({
   const { t } = useTranslation('common')
   const cloud = useOptionalCloudConnection()
   const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  // The account sits inside the 4px rail gutters. Anchor to its full width so
+  // the list follows sidebar resizes independently of the online count.
+  const toggle = (next: boolean) => {
+    if (next)
+      setAnchor(
+        trigger.current?.closest<HTMLElement>('[data-testid="desktop-sidebar-account"]') ?? null
+      )
+    setOpen(next)
+  }
   const label = t('workbench.sidebar_devices_online', { count })
   const unavailable =
     cloud.status === 'expired' ||
@@ -137,16 +180,17 @@ export function SidebarDevicePopover({
       ? label + ' · ' + t('workbench.cloud_work_syncing')
       : label
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover modal="trap-focus" open={open} onOpenChange={toggle}>
       <PopoverTrigger
         render={
           <Button
             type="button"
             variant="unstyled"
+            ref={trigger}
             data-testid="sidebar-devices-button"
-            className="flex h-11 min-w-11 items-center justify-center gap-1 rounded-lg px-1 text-sm tabular-nums text-text-secondary hover:bg-sidebar-hover hover:text-text-primary aria-expanded:bg-sidebar-hover keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus md:h-7"
+            className="flex h-11 min-w-11 items-center justify-center gap-1 rounded-lg px-1 text-sm tabular-nums text-text-secondary hover:bg-sidebar-hover hover:text-text-primary aria-expanded:bg-sidebar-hover keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus md:h-8 md:min-w-8 md:px-1.5"
             aria-label={title}
-            tooltip={title}
+            tooltip={open ? undefined : title}
           />
         }
       >
@@ -162,15 +206,21 @@ export function SidebarDevicePopover({
       </PopoverTrigger>
       <PopoverContent
         side="top"
-        align="center"
+        anchor={anchor}
+        align="start"
+        alignOffset={5}
+        sideOffset={2}
         aria-label={label}
         data-testid="sidebar-devices-popover"
-        className={cn(controlPopup, 'w-72 p-2')}
+        className={cn(controlPopup, 'w-[min(292px,calc((var(--anchor-width)_+_8px)*0.94))] p-2')}
       >
-        <h2 className="px-2 pb-1 pt-1 text-xs font-medium text-text-secondary">{label}</h2>
+        <h2 className="px-[9px] pb-1.5 pt-[9px] text-xs font-medium text-text-secondary">
+          {label}
+        </h2>
         {open && (
           <DeviceList
             devices={devices}
+            serviceKey={cloud.serviceKey}
             onOpen={cloud.isConnected && !unavailable ? openDevice : undefined}
           />
         )}
@@ -179,7 +229,7 @@ export function SidebarDevicePopover({
           variant="unstyled"
           type="button"
           data-testid="sidebar-devices-add"
-          className={cn(controlMenuOption, 'flex w-full items-center justify-start gap-2 px-2')}
+          className={cn(rowClass, 'justify-start')}
           onClick={() => {
             setOpen(false)
             onAddDevice()

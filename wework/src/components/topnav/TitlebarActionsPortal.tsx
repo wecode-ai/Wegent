@@ -7,7 +7,6 @@ import {
   WorkspaceTabPortalOwnerContext,
 } from './workspaceTabPortalOwnership'
 
-export const SIDEBAR_ACTIONS_TARGET = 'desktop-view-actions'
 export const TITLEBAR_ACTIONS_PORTAL_ID = 'titlebar-actions-portal'
 export const TITLEBAR_RIGHT_PANEL_PORTAL_ID = 'titlebar-right-panel-portal'
 export const WORKBENCH_MAIN_HEADER_PORTAL_ID = 'workbench-main-header-portal'

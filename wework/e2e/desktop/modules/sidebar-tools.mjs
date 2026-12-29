@@ -31,3 +31,27 @@ export async function withSidebarTools(control, check, required) {
     if (shouldOpen) await closeSidebarTools(control)
   }
 }
+
+const taskViewMenu = '[data-testid="runtime-task-view-menu-button"]'
+const taskViewPrimary = '[data-testid="runtime-priority-filter-button"]'
+
+export async function openTaskViewMenu(control) {
+  await openSidebarTools(control)
+  await control.command('clickWhenEnabled', taskViewMenu, { visible: true })
+  await control.command('waitFor', '[data-testid="runtime-task-view-menu"]', { visible: true })
+}
+
+export async function clickTaskViewAction(control, selector) {
+  await control.command('clickWhenEnabled', selector, { visible: true })
+  await control.command('waitFor', moreTools + ':not([data-open])', { visible: true })
+}
+
+export async function selectTaskViewAction(control, action) {
+  await openTaskViewMenu(control)
+  await clickTaskViewAction(control, `[data-testid="runtime-task-view-${action}"]`)
+}
+
+export async function runPrimaryTaskViewAction(control, constraint = '') {
+  await openSidebarTools(control)
+  await clickTaskViewAction(control, taskViewPrimary + constraint)
+}

@@ -11,6 +11,7 @@ export default function CloudWorkSidebarNavigation(props: WeworkDshSidebarNaviga
       deviceSummary={deviceSummary}
       cloudWorkStatus={cloudWorkStatus}
       selected={selected}
+      deviceMenuRoute={close ? item.path : undefined}
       onOpenCloudWork={() => props.onNavigate(item.path)}
       onOpenDialog={props.onOpenDialog}
       onOpenSettings={() => props.onOpenSettings('connections')}

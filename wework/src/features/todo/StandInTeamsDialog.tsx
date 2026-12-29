@@ -17,7 +17,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
-import { StandInDirectoryHeading } from './StandInDirectoryHeading'
+import { StandInDirectoryCreate, StandInDirectoryHeading } from './StandInDirectoryHeading'
 import { StandInReviewDialog } from './StandInReviewDialog'
 import { UsersRound } from 'lucide-react'
 import { StandInToolbarAction } from './StandInToolbarAction'
@@ -53,9 +53,13 @@ export function StandInTeamControl({
         createPortal(
           <section className="pt-2">
             <StandInDirectoryHeading
-              createLabel={t('standIn.teams.create')}
-              createTestId="stand-in-sidebar-create-team"
-              onCreate={() => beforeOpen(() => setDialog({ draft: newTeam() }))}
+              actions={
+                <StandInDirectoryCreate
+                  createLabel={t('standIn.teams.create')}
+                  createTestId="stand-in-sidebar-create-team"
+                  onCreate={() => beforeOpen(() => setDialog({ draft: newTeam() }))}
+                />
+              }
             >
               <ControlButton
                 variant="unstyled"

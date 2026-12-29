@@ -1,3 +1,4 @@
+import { openSidebarTools } from '../modules/sidebar-tools.mjs'
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import {
   openStandInSettings,
@@ -391,7 +392,16 @@ export function createDesktopScenario({
       const assignmentRecipient =
         selector('stand-in-assignment-recipient') + '[data-value="@primary"]'
       const draft = 'Review the release plan before Friday'
-      await control.command('clickWhenEnabled', selector('stand-in-assign-work'))
+      const assignWork = selector('stand-in-assign-work')
+      await control.command('waitFor', assignWork, { visible: false })
+      await openSidebarTools(control)
+      await control.command('clickWhenEnabled', assignWork, { visible: true })
+      await control.command(
+        'waitFor',
+        `${CONTENT} [data-testid="sidebar-more-tools"]:not([data-open])`,
+        { visible: true }
+      )
+      await control.command('waitFor', assignWork, { visible: false })
       await control.command('waitFor', assignmentRecipient, {
         visible: true,
         timeoutMs: uiTimeoutMs,

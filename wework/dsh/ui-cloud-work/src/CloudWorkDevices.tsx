@@ -217,7 +217,7 @@ export function CloudWorkDevices({
   if (page !== requested) setPage(page)
 
   // Wait for registrations before computing the offset of remote devices.
-  const request = useCloudDeviceRequest(navigationScope)
+  const request = useCloudDeviceRequest(navigationScope, selected)
   const [applied, setApplied] = useState<typeof request>()
   const [missing, setMissing] = useState(false)
   const list = useRef<HTMLDivElement>(null)

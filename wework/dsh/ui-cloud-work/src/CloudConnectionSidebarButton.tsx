@@ -1,11 +1,13 @@
 import type { WeworkDshSidebarNavigationModuleProps } from '@/features/dsh-runtime/dshSidebarNavigation'
 import { CloudConnectionDialog } from '@/features/cloud-connection/CloudConnectionDialog'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
+import { workspaceTabForRoute } from '@/features/workspace-tabs/workspaceDisplayTabs'
+import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import type { CloudWorkCheckStatus, CloudWorkStatus } from '@/types/workbench'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { AlertCircle, Cloud, Loader2, Settings } from 'lucide-react'
+import { AlertCircle, Check, Cloud, Loader2, Settings } from 'lucide-react'
 import { useState } from 'react'
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
 import { controlPopup } from '@wegent/collaboration/controls/recipes'
@@ -15,6 +17,7 @@ interface CloudConnectionSidebarButtonProps {
   deviceSummary: WeworkDshSidebarNavigationModuleProps['deviceSummary']
   cloudWorkStatus?: CloudWorkStatus
   selected?: boolean
+  deviceMenuRoute?: string
   onOpenDialog: WeworkDshSidebarNavigationModuleProps['onOpenDialog']
   onOpenCloudWork: () => void
   onOpenSettings: () => void
@@ -36,6 +39,7 @@ export function CloudConnectionSidebarButton({
   deviceSummary,
   cloudWorkStatus,
   selected = false,
+  deviceMenuRoute,
   onOpenDialog,
   onOpenCloudWork,
   onOpenSettings,
@@ -45,6 +49,14 @@ export function CloudConnectionSidebarButton({
 }: CloudConnectionSidebarButtonProps) {
   const { t } = useTranslation('common')
   const cloud = useOptionalCloudConnection()
+  const workspace = useOptionalWorkspaceTabs()
+  const current =
+    selected || Boolean(deviceMenuRoute && workspace?.activeTab.contentRoute === deviceMenuRoute)
+  const opened =
+    !current &&
+    deviceMenuRoute &&
+    workspace &&
+    workspaceTabForRoute(workspace.tabs, deviceMenuRoute)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [anchor, setAnchor] = useState<HTMLDivElement | null>(null)
   const theme = useCollaborationPortalTheme()
@@ -122,13 +134,14 @@ export function CloudConnectionSidebarButton({
         ref={setAnchor}
         className={cn(
           'group/cloud relative flex items-center rounded-[10px] hover:bg-[rgb(var(--color-sidebar-hover))]',
-          selected && 'bg-[rgb(var(--color-sidebar-active))]'
+          selected && !deviceMenuRoute && 'bg-[rgb(var(--color-sidebar-active))]'
         )}
       >
         <ControlButton
           variant="unstyled"
           type="button"
           data-testid="sidebar-cloud-connection-button"
+          aria-current={current ? 'page' : undefined}
           onClick={() => {
             if (connected && errorDetail) {
               setDetailsOpen(true)
@@ -136,7 +149,7 @@ export function CloudConnectionSidebarButton({
             }
             onLeave?.()
             if (connected) {
-              if (cloudWorkAvailable) {
+              if (deviceMenuRoute || cloudWorkAvailable) {
                 onOpenCloudWork()
                 return
               }
@@ -160,6 +173,7 @@ export function CloudConnectionSidebarButton({
           tooltip={statusTitle}
           className={cn(
             'sidebar-row workbench-icon-label w-full rounded-[10px] px-2 text-left text-base leading-5 max-md:h-11 text-[rgb(var(--color-sidebar-text-primary))]',
+            deviceMenuRoute && 'gap-2.5 px-2.5',
             (needsAttention || cloudWorkUnavailable) && 'text-red-500'
           )}
         >
@@ -170,24 +184,43 @@ export function CloudConnectionSidebarButton({
           ) : (
             <Cloud
               aria-hidden
-              className={cn('size-4 shrink-0', connected && !cloudWorkEmpty && 'text-primary')}
+              className={cn(
+                'size-4 shrink-0',
+                connected && !cloudWorkEmpty && !deviceMenuRoute && 'text-primary'
+              )}
             />
           )}
           <span className="min-w-0 flex-1 truncate">{label}</span>
-          {connected && statusLabel && (
-            <span
-              data-testid="sidebar-cloud-status-label"
-              className={cn(
-                'ml-auto shrink-0 rounded-full px-2 text-xs font-semibold leading-5 group-hover/cloud:invisible group-focus-within/cloud:invisible',
-                cloudWorkAvailable && 'bg-primary/10 text-primary',
-                cloudWorkSyncing && 'bg-primary/10 text-primary',
-                cloudWorkEmpty &&
-                  'bg-[rgb(var(--color-bg-surface))] text-[rgb(var(--color-sidebar-text-secondary))]',
-                (needsAttention || cloudWorkUnavailable) && 'bg-red-500/10 text-red-500'
+          {deviceMenuRoute && connected && !hasErrorDetail && !cloudWorkSyncing ? (
+            <span className="ml-auto shrink-0 text-xs text-text-secondary group-hover/cloud:invisible group-focus-within/cloud:invisible">
+              {current ? (
+                <Check aria-hidden className="size-4" />
+              ) : opened ? (
+                t('workbench.sidebar_devices_opened')
+              ) : null}
+              {statusLabel && (
+                <span data-testid="sidebar-cloud-status-label" className="sr-only">
+                  {statusLabel}
+                </span>
               )}
-            >
-              {statusLabel}
             </span>
+          ) : (
+            connected &&
+            statusLabel && (
+              <span
+                data-testid="sidebar-cloud-status-label"
+                className={cn(
+                  'ml-auto shrink-0 rounded-full px-2 text-xs font-semibold leading-5 group-hover/cloud:invisible group-focus-within/cloud:invisible',
+                  cloudWorkAvailable && 'bg-primary/10 text-primary',
+                  cloudWorkSyncing && 'bg-primary/10 text-primary',
+                  cloudWorkEmpty &&
+                    'bg-[rgb(var(--color-bg-surface))] text-[rgb(var(--color-sidebar-text-secondary))]',
+                  (needsAttention || cloudWorkUnavailable) && 'bg-red-500/10 text-red-500'
+                )}
+              >
+                {statusLabel}
+              </span>
+            )
           )}
         </ControlButton>
         {hasErrorDetail && (

@@ -1,10 +1,6 @@
 import { type ReactNode } from 'react'
+import type { SidebarView } from '@/features/dsh-runtime/dshSidebarNavigation'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
-import {
-  SIDEBAR_ACTIONS_TARGET,
-  WorkbenchPaneHeaderActionsPortal,
-} from '@/components/topnav/TitlebarActionsPortal'
-import { PendingPreview } from '@/features/notifications/PendingPreview'
 import { useOpenPendingQueue, usePendingSummary } from '@/features/notifications/usePendingQueue'
 import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
 import {
@@ -19,12 +15,11 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { SidebarTools } from './SidebarTools'
 
-type View = 'task' | 'board' | 'assistant' | 'pending'
-
 interface Props {
-  view: View | null
-  action: ReactNode
+  view: SidebarView | null
+  action?: ReactNode
   headerActions?: ReactNode
+  menuActions?: (close: () => void) => ReactNode
   assistantBadge?: ReactNode
 }
 
@@ -55,7 +50,7 @@ function PendingViewTab({ selected, tabId }: { selected: boolean; tabId?: string
               ? 'unknown'
               : 'known'
       }
-      className={cn(viewClass(selected), !known && '[anchor-name:--pending-target]')}
+      className={cn(viewClass(selected), '[anchor-name:--pending-tab]')}
       aria-label={title}
       title={title}
       data-tooltip-label={title}
@@ -65,7 +60,7 @@ function PendingViewTab({ selected, tabId }: { selected: boolean; tabId?: string
         <span
           data-testid={`workspace-tab-pending-count-${INTERACTIONS_TAB_ID}`}
           className={cn(
-            'shrink-0 rounded-full px-1.5 text-xs tabular-nums [anchor-name:--pending-target]',
+            'shrink-0 rounded-full px-1.5 text-xs tabular-nums',
             count ? 'bg-text-primary text-background' : 'bg-text-primary/[0.07] text-text-secondary'
           )}
         >
@@ -85,7 +80,13 @@ function viewClass(selected: boolean) {
   )
 }
 
-export function DesktopViewNavigation({ view, action, headerActions, assistantBadge }: Props) {
+export function DesktopViewNavigation({
+  view,
+  action,
+  headerActions,
+  menuActions,
+  assistantBadge,
+}: Props) {
   const { t } = useTranslation('common')
   const workspace = useWorkspaceTabs()
   const openQueue = useOpenPendingQueue()
@@ -104,21 +105,9 @@ export function DesktopViewNavigation({ view, action, headerActions, assistantBa
   ]
   return (
     <div
-      className="relative flex shrink-0 flex-col gap-1 px-1 pb-1 [anchor-scope:--pending-target]"
+      className="flex shrink-0 flex-col gap-1 px-1 pb-1 pt-0.5 md:gap-1.5"
       data-testid="desktop-view-navigation"
     >
-      {headerActions && (
-        <WorkbenchPaneHeaderActionsPortal targetId={SIDEBAR_ACTIONS_TARGET}>
-          <div className="sidebar-actions" data-testid="desktop-sidebar-header-actions">
-            {headerActions}
-          </div>
-        </WorkbenchPaneHeaderActionsPortal>
-      )}
-      <div className="flex min-h-8 min-w-0 items-center justify-end gap-2 pl-1 pr-1.5 text-text-primary md:mb-0.5 md:min-h-9 [&_.sidebar-row]:gap-3 [&_.sidebar-row]:font-semibold [&>button]:text-inherit">
-        {action}
-        {(view === 'task' || view === null) && <SidebarTools placement="shortcut" />}
-        <SidebarTools placement="menu" />
-      </div>
       <TabsRoot
         value={view}
         activation="manual"
@@ -175,7 +164,24 @@ export function DesktopViewNavigation({ view, action, headerActions, assistantBa
           />
         </TabsList>
       </TabsRoot>
-      {view !== 'pending' && <PendingPreview />}
+      {(action || headerActions || menuActions) && (
+        <div className="flex min-h-9 min-w-0 items-center justify-end gap-1 pl-1 pr-0.5 text-text-primary [&_.sidebar-row]:gap-3 [&_.sidebar-row]:font-semibold">
+          {action}
+          <div
+            className="flex shrink-0 items-center gap-1"
+            data-testid="desktop-sidebar-header-actions"
+          >
+            {headerActions}
+            <SidebarTools placement="shortcut" view={view ?? 'task'} />
+            <SidebarTools
+              placement="menu"
+              view={view ?? 'task'}
+              searchVisible={view === 'task' || view === null}
+              menuActions={menuActions}
+            />
+          </div>
+        </div>
+      )}
     </div>
   )
 }

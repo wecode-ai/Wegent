@@ -136,18 +136,20 @@ Use a 4px grid in the main sidebar. Reuse `DesktopSidebarNavItem` for destinatio
 
 ### Header and trailing actions
 
-Start the desktop sidebar header directly under the tab strip to align its controls with the conversation toolbar. Measure visible alignment using the SVG boxes. Check the hit areas separately.
+Leave room for native controls in the upper left of the main desktop window. Show one pending preview beside the sidebar toggle. Use a small source icon and a gray summary on a lightly tinted background. Aim a small pointer on the bottom edge at the center of the Pending tab below. Omit the duplicate Pending label and trailing arrow. Show the source on hover. Show Wework in its place when the queue is empty or Pending is open. Hide both when the sidebar is collapsed. The monochrome four-square icon just left of the upper-right bell opens Workbenches even with the sidebar collapsed.
 
-- Align the product title with the left edge of the leading icon column at 12px. Keep at least 16px between the title and the action group. Truncate the title before the actions shrink.
+- The first row is the 32px switcher for Task, Assistants, Collaboration and Pending. In Task and Collaboration, leave 6px before the 36px primary action row. Use weight 600 and a 12px icon-to-label gap. In Assistants, place Delegate work only in More tools. Omit the return row in Pending. Users leave through the switcher.
 - Use `sidebar-actions` for trailing groups, `sidebar-icon-action` for ordinary icon buttons and `dense` menu triggers. Center a 16px icon in a 28px square target. A 4px gap places the centers 32px apart.
-- Align the header chevron, section add buttons, last project action and last account action on an axis 20px from the right edge. Standard icon boxes end 12px from that edge.
-- The task view split button has two adjacent 24 × 28px targets. Move the 16px main icon and 12px chevron 2px each toward the seam for a 20px center distance. Check that running the action and opening its menu each have an independent keyboard focus indicator.
+- Align More tools, section add buttons, last project action and last account action on an axis 20px from the right edge. Standard icon boxes end 12px from that edge.
+- Place Search to the right of the primary action. Put the task view split button in More tools. Check keyboard focus for both the action and the menu trigger.
+- In the main window, offer the Scheduled clock and More tools → Scheduled only beside Personal assistants in Assistants. Keep the menu entry on narrow screens.
+- To avoid accidental dismissal, place Dismiss all in More tools to the right of the Pending / Handled selector in the main window. Other windows retain the button above the list.
 
 ### Conversation title bar
 
 Use `text-lg` (16px by default) for the sidebar brand and `text-base` (14px by default) for desktop conversation titles, both at weight 500. Use `text-text-secondary` for the folder and resting toolbar icons on both sides. Keep the title in the primary text color. Preserve hover, selected, menu-open and keyboard focus feedback.
 
-- Center a 16px icon in each 28px square target. Inset the outer icon boxes 12px from the pane edges. Leave 4px between adjacent targets for a 16px icon gap and 32px center distance. This includes the expand and folder buttons. The task view split button keeps its own geometry above.
+- Center a 16px icon in each 28px square target. Inset the outer icon boxes 12px from the pane edges. Leave 4px between adjacent targets for a 16px icon gap and 32px center distance. This includes the expand and folder buttons.
 - Conversation titles and sidebar rows share `workbench-icon-label`. Include button padding in the 8px gap from the folder icon box to the first character. Keep project details and rename targets separate even when the title truncates.
 - Measure the following offsets from the left edge of the conversation pane. The expand icon starts at 12px when the sidebar is collapsed. Keep the trailing icon fixed as right panel controls appear or disappear.
 

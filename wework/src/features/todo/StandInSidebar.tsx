@@ -1,22 +1,58 @@
-import type { ReactNode } from 'react'
+import { useCallback, type ReactNode } from 'react'
+import { SidebarTools } from '@/components/layout/SidebarTools'
+import { useTranslation } from '@/hooks/useTranslation'
+import { StandInDirectoryHeading } from './StandInDirectoryHeading'
 import { DesktopViewNavigation } from '@/components/layout/DesktopViewNavigation'
 import {
   usePortalTargetRef,
   useWorkspaceTabPortalTargetId,
 } from '@/components/topnav/workspaceTabPortalOwnership'
 
+function StandInMenuActions({ close }: { close: () => void }) {
+  const target = usePortalTargetRef(useWorkspaceTabPortalTargetId('stand-in-sidebar-action'))
+  // A portal bubbles through the owning page's React tree. Listen on its DOM
+  // parent so the item handles the click before the popover is dismissed.
+  const parent = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (!node) return
+      node.addEventListener('click', close)
+      return () => node.removeEventListener('click', close)
+    },
+    [close]
+  )
+  return (
+    <div ref={parent}>
+      <div ref={target} />
+    </div>
+  )
+}
+
 /** The overview owns the directory, including device and account selection. */
 export function StandInSidebar({ assistantBadge }: { assistantBadge?: ReactNode }) {
-  const action = usePortalTargetRef(useWorkspaceTabPortalTargetId('stand-in-sidebar-action'))
+  const { t } = useTranslation('common')
+  const create = usePortalTargetRef(useWorkspaceTabPortalTargetId('stand-in-sidebar-create'))
   const list = usePortalTargetRef(useWorkspaceTabPortalTargetId('stand-in-sidebar-list'))
   const teams = usePortalTargetRef(useWorkspaceTabPortalTargetId('stand-in-sidebar-teams'))
   return (
     <>
-      <DesktopViewNavigation
-        view="assistant"
-        assistantBadge={assistantBadge}
-        action={<div className="min-w-0 flex-1 empty:hidden" ref={action} />}
-      />
+      <DesktopViewNavigation view="assistant" assistantBadge={assistantBadge} />
+      <div className="px-1 pt-2">
+        <StandInDirectoryHeading
+          actions={
+            <>
+              <SidebarTools placement="shortcut" view="assistant" />
+              <SidebarTools
+                placement="menu"
+                view="assistant"
+                menuActions={close => <StandInMenuActions close={close} />}
+              />
+              <div className="empty:hidden" ref={create} />
+            </>
+          }
+        >
+          {t('standIn.assignment.assistants')}
+        </StandInDirectoryHeading>
+      </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-1">
         <div ref={list} />
         <div ref={teams} />

@@ -8,6 +8,8 @@ import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from '@/components/layout/paneHeader
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { useWorkspaceDisplayTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { WorkspaceLauncher } from '@/features/workspace-tabs/WorkspaceLauncher'
+import { PendingPreview } from '@/features/notifications/PendingPreview'
+import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
 import { NotificationCenter } from '@/features/notifications/NotificationCenter'
 import { cn } from '@/lib/utils'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
@@ -15,7 +17,6 @@ import { getPlatform } from '@/lib/platform'
 import {
   WORKBENCH_MAIN_HEADER_PORTAL_ID,
   WORKBENCH_SIDE_HEADER_PORTAL_ID,
-  SIDEBAR_ACTIONS_TARGET,
   TITLEBAR_ACTIONS_PORTAL_ID,
   TITLEBAR_RIGHT_PANEL_PORTAL_ID,
 } from './TitlebarActionsPortal'
@@ -226,9 +227,10 @@ function WorkspaceTitlebar({
             data-testid="titlebar-notifications"
             className={cn(
               'electron-titlebar-interactive-region flex h-full shrink-0 items-center justify-center',
-              unified && 'ml-1 h-5 border-l border-border pl-1'
+              unified && 'ml-1 h-5 border-l border-border pl-1 md:gap-1'
             )}
           >
+            {unified && <WorkspaceLauncher availableKinds={availableWorkspaceTabKinds} />}
             <NotificationCenter />
           </div>
           {isDesktop && (
@@ -259,7 +261,6 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
       false
     )
   )
-  const actions = usePortalTargetRef(SIDEBAR_ACTIONS_TARGET)
   return (
     <div
       className={cn(
@@ -277,16 +278,8 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
           if (!requestDesktopSidebarToggle()) setSidebarCollapsed(!sidebarCollapsed)
         }}
       />
-      <MacOSTitleBarDragRegion className="h-full min-w-1 flex-1" />
-      <WorkspaceLauncher />
-      <div
-        ref={actions}
-        id={SIDEBAR_ACTIONS_TARGET}
-        className={cn(
-          'electron-titlebar-interactive-region shrink-0 empty:hidden',
-          sidebarCollapsed && 'hidden'
-        )}
-      />
+      <MacOSTitleBarDragRegion className="h-full min-w-2 flex-1" />
+      {!sidebarCollapsed && <PendingPreview enabled={activeTabId !== INTERACTIONS_TAB_ID} />}
     </div>
   )
 }

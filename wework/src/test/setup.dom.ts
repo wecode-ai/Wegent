@@ -83,6 +83,8 @@ const testSidebarNavigation = [
   {
     id: 'automations.navigation',
     activeItem: 'automation',
+    view: 'assistant',
+    placement: 'shortcut',
     icon: 'clock',
     labelKey: 'workbench.automation',
     label: '已安排',

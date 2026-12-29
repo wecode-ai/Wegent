@@ -1,4 +1,4 @@
-import { memo, useMemo, useSyncExternalStore } from 'react'
+import { memo, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { TitlebarTooltip } from '@/components/topnav/TitlebarTooltip'
 import { useRuntimeTaskLifecycleReadStore } from '@/features/workbench/runtimeTaskLifecycle'
@@ -16,6 +16,7 @@ import {
 export type DesktopSidebarTaskViewAction = 'priority' | 'board' | 'collapse-read'
 
 export interface DesktopSidebarTaskViewControlProps {
+  closeMenu?: () => void
   action: DesktopSidebarTaskViewAction
   boardAvailable: boolean
   boardActive: boolean
@@ -30,6 +31,7 @@ export interface DesktopSidebarTaskViewControlProps {
 }
 
 export function DesktopSidebarTaskViewControl({
+  closeMenu,
   action,
   boardAvailable,
   boardActive,
@@ -56,11 +58,19 @@ export function DesktopSidebarTaskViewControl({
   const active = action === 'board' ? boardActive : action === 'priority' && priorityActive
   const needsAttention = action === 'priority' && priorityNeedsAttention && !priorityActive
   const Icon = action === 'collapse-read' ? RotateCw : action === 'board' ? Columns3 : ListTodo
+  const withMenuClose = (run: () => void) => () => {
+    run()
+    closeMenu?.()
+  }
 
   return (
     <span
       data-testid="runtime-task-view-control"
-      className="sidebar-view-split inline-flex shrink-0 items-center rounded-lg"
+      className={
+        closeMenu
+          ? 'flex w-full items-center'
+          : 'sidebar-view-split inline-flex shrink-0 items-center rounded-lg'
+      }
     >
       <TitlebarTooltip
         label={label}
@@ -78,10 +88,13 @@ export function DesktopSidebarTaskViewControl({
           variant="unstyled"
           type="button"
           data-testid="runtime-priority-filter-button"
-          onClick={onRun}
+          onClick={withMenuClose(onRun)}
           aria-pressed={action === 'collapse-read' ? undefined : active}
           className={cn(
-            'relative flex h-7 shrink-0 items-center justify-center rounded-l-lg text-text-secondary hover:bg-sidebar-hover hover:text-sidebar-text-primary focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus wework:keyboard:focus-visible:ring-blue-500',
+            'relative rounded-l-lg hover:bg-sidebar-hover hover:text-sidebar-text-primary focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus wework:keyboard:focus-visible:ring-blue-500',
+            closeMenu
+              ? 'sidebar-row workbench-icon-label flex-1 px-2 text-left text-base leading-5 text-sidebar-text-primary max-md:h-11'
+              : 'flex h-7 shrink-0 items-center justify-center text-text-secondary',
             active && 'bg-sidebar-active text-sidebar-text-primary'
           )}
           aria-label={
@@ -90,12 +103,19 @@ export function DesktopSidebarTaskViewControl({
               : label
           }
         >
-          <Icon className="size-4 translate-x-0.5" aria-hidden="true" />
+          <Icon
+            className={cn('size-4 shrink-0', !closeMenu && 'translate-x-0.5')}
+            aria-hidden="true"
+          />
+          {closeMenu && <span className="truncate">{label}</span>}
           {needsAttention && (
             <span
               data-testid="runtime-priority-filter-attention-dot"
               aria-hidden="true"
-              className="absolute right-0.5 top-1 h-1.5 w-1.5 rounded-full bg-primary"
+              className={cn(
+                'size-1.5 shrink-0 rounded-full bg-primary',
+                !closeMenu && 'absolute right-0.5 top-1'
+              )}
             />
           )}
         </ControlButton>
@@ -113,14 +133,14 @@ export function DesktopSidebarTaskViewControl({
             icon: ListTodo,
             testId: 'runtime-task-view-priority',
             shortcut: priorityShortcut ?? undefined,
-            onSelect: () => onSelect('priority'),
+            onSelect: withMenuClose(() => onSelect('priority')),
           },
           {
             label: collapseReadLabel,
             icon: RotateCw,
             testId: 'runtime-task-view-collapse-read',
             shortcut: collapseReadShortcut ?? undefined,
-            onSelect: () => onSelect('collapse-read'),
+            onSelect: withMenuClose(() => onSelect('collapse-read')),
           },
           ...(boardAvailable
             ? [
@@ -128,7 +148,7 @@ export function DesktopSidebarTaskViewControl({
                   label: t('workbench.work_item_create_title', '看板'),
                   icon: Columns3,
                   testId: 'runtime-task-view-board',
-                  onSelect: () => onSelect('board'),
+                  onSelect: withMenuClose(() => onSelect('board')),
                 },
               ]
             : []),
@@ -137,14 +157,17 @@ export function DesktopSidebarTaskViewControl({
                 {
                   label: t('workbench.expand_read_conversations', '展开已读会话'),
                   testId: 'runtime-task-view-expand-read',
-                  onSelect: onExpandReadConversations,
+                  onSelect: withMenuClose(onExpandReadConversations),
                 },
               ]
             : []),
         ]}
-        density="dense"
+        density={closeMenu ? 'compact' : 'dense'}
         unstyledTrigger
-        triggerClassName="flex shrink-0 items-center justify-center rounded-r-lg text-text-secondary hover:bg-sidebar-hover hover:text-sidebar-text-primary aria-expanded:text-sidebar-text-primary focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus [&_svg]:size-3 [&_svg]:-translate-x-0.5 wework:keyboard:focus-visible:ring-blue-500"
+        triggerClassName={cn(
+          'flex shrink-0 items-center justify-center rounded-r-lg text-text-secondary hover:bg-sidebar-hover hover:text-sidebar-text-primary aria-expanded:text-sidebar-text-primary focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus wework:keyboard:focus-visible:ring-blue-500',
+          !closeMenu && '[&_svg]:size-3 [&_svg]:-translate-x-0.5'
+        )}
       />
     </span>
   )
@@ -152,15 +175,17 @@ export function DesktopSidebarTaskViewControl({
 
 const returnFalse = () => false
 
-// Keep sidebar lifecycle attention subscription scoped to this control instead of the full sidebar.
+// Keep the incremental attention index alive across menu openings without updating the worklist.
 export const DesktopSidebarTaskViewControlWithAttention = memo(
   function DesktopSidebarTaskViewControlWithAttention({
     attentionIndex,
     unreadTaskKeys,
+    children,
     ...props
-  }: Omit<DesktopSidebarTaskViewControlProps, 'priorityNeedsAttention'> & {
+  }: Omit<DesktopSidebarTaskViewControlProps, 'priorityNeedsAttention' | 'closeMenu'> & {
     attentionIndex: DesktopSidebarPriorityAttentionIndex
     unreadTaskKeys: ReadonlySet<string>
+    children?: (renderControl: (closeMenu: () => void) => ReactNode) => ReactNode
   }) {
     const lifecycleStore = useRuntimeTaskLifecycleReadStore()
     const canShowAttention = props.action === 'priority' && !props.priorityActive
@@ -185,11 +210,13 @@ export const DesktopSidebarTaskViewControlWithAttention = memo(
       lifecycleAttentionSource ? lifecycleAttentionSource.getNeedsAttention : returnFalse,
       lifecycleAttentionSource ? lifecycleAttentionSource.getNeedsAttention : returnFalse
     )
-    return (
+    const renderControl = (closeMenu?: () => void) => (
       <DesktopSidebarTaskViewControl
         {...props}
+        closeMenu={closeMenu}
         priorityNeedsAttention={staticNeedsAttention || lifecycleNeedsAttention}
       />
     )
+    return children ? children(renderControl) : renderControl()
   }
 )
