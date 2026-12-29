@@ -189,9 +189,10 @@ else
   [[ "$*" == *"--config profile.release.package.wegent-executor.opt-level=$EXPECTED_LEVEL"* ]]
   if [[ "$EXPECTED_LEVEL" == 3 ]]; then
     test -z "${CARGO_INCREMENTAL+x}"
-    [[ "$*" == *"--config profile.release.package.wegent-executor.incremental=true"* ]]
+    [[ "$*" == *"--config build.incremental=true"* ]]
   else
     test "$CARGO_INCREMENTAL" = 0
+    [[ "$*" != *"--config build.incremental=true"* ]]
   fi
   if [[ "$WARM_EXECUTOR_TARGET" == true || "$EXPECTED_LEVEL" != 0 ]]; then
     test -z "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}"
@@ -240,7 +241,7 @@ verify_build() {
     PATH="$repo/bin:$PATH" TEST_RUNTIME_ROOT="$temp_dir/runtime-$case_id" \
       BUILD_EVENTS="$events" INCLUDE_BACKEND="$include_backend" GITHUB_OUTPUT="$temp_dir/output-$case_id" \
       EXECUTOR_OPT_LEVEL="$opt_level" WARM_EXECUTOR_TARGET="$warm" \
-      CARGO_INCREMENTAL=0 EXPECTED_LEVEL="$expected_level" \
+      CI=true CARGO_INCREMENTAL=0 EXPECTED_LEVEL="$expected_level" \
       WEWORK_BACKEND_RS_TARGET_DIR="$temp_dir/backend-$case_id" \
       WEWORK_EXECUTOR_TARGET_DIR="$temp_dir/target-$case_id" \
       FAIL_RUNTIME_BUILD="$fail_runtime" FAIL_DEPENDENCIES="$fail_install" \

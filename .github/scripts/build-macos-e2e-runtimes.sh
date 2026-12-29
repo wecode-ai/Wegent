@@ -42,10 +42,11 @@ if [[ ! -x "$executor_destination" ]]; then
         --config "profile.release.package.wegent-executor.opt-level=$level"
       )
       if [[ "$level" == 3 ]]; then
-        # Override the shared sccache default only for this package and process.
+        # Cargo disables profile-level incremental settings on CI. Override
+        # it for local crates in this build only, keeping registry crates on sccache.
         unset CARGO_INCREMENTAL
         args+=(
-          --config profile.release.package.wegent-executor.incremental=true
+          --config build.incremental=true
           --config profile.release.package.wegent-executor.codegen-units=1024
         )
       elif [[ "$level" == 0 && "${WARM_EXECUTOR_TARGET:-}" != true ]]; then
