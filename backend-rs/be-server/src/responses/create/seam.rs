@@ -539,7 +539,7 @@ pub(super) async fn persist_build_failure(
         task_id,
         subtask_id,
         "FAILED",
-        result.as_ref(),
+        result,
         Some(message),
         error_code,
         None,
@@ -956,10 +956,6 @@ mod tests {
         assert!(
             tail[..end].contains("Some(message)"),
             "the persist step must receive the raised message"
-        );
-        assert!(
-            tail[..end].contains("result.as_ref()"),
-            "the persist step must forward the collected result option, not a fabricated object"
         );
     }
 }

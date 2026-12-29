@@ -5,13 +5,17 @@
 use std::future::Future;
 use std::time::Duration;
 
-use brz_mysql::{Mysql, MysqlResult};
+use brz_mysql::{Json, Mysql, MysqlResult, MysqlTransaction};
 use brz_redis::{
     ErrorKind, Redis, RedisError, RedisResult, RedisService, SetExpiration, SetOptions,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
+use wegent_python_compat::py_json::python_dumps;
 
-use super::{CompletionStore, LeaseReceipt, lease_receipt::accepted_owner, persist};
+use super::{
+    CompletionStore, LeaseReceipt, lease_receipt::accepted_owner,
+    persist::persist_status::lock_task, task_column,
+};
 
 #[derive(Clone, Copy)]
 pub struct DeviceStream<'a> {
@@ -65,6 +69,28 @@ impl Delivery<'_> {
 
 pub use wegent_execution_runtime::delivery::{notification_key, publish_once};
 
+pub(super) struct PendingDelivery<'a> {
+    pub(super) delivery: Delivery<'a>,
+    pub(super) source: Option<&'a Value>,
+    pub(super) snapshot: Option<&'a str>,
+}
+
+impl PendingDelivery<'_> {
+    pub(super) fn marker(&self, advance: bool) -> Value {
+        let kind = if advance { "advance" } else { "notify" };
+        match self.source {
+            Some(source) => json!({"kind": kind, "event": source}).to_string().into(),
+            None => json!(kind),
+        }
+    }
+}
+
+impl Delivery<'_> {
+    pub(super) fn snapshot_label(self, subtask_id: i64) -> String {
+        format!("{}-snapshot", self.label(subtask_id))
+    }
+}
+
 pub(super) fn labels(task: &mut Value) -> &mut Value {
     &mut task["metadata"]["labels"]
 }
@@ -75,7 +101,45 @@ pub async fn acknowledge_delivery<M: Mysql, R: brz_redis::Redis>(
     subtask_id: i64,
     delivery: Delivery<'_>,
 ) -> MysqlResult<()> {
-    persist::acknowledge_delivery(ctx, task_id, subtask_id, delivery).await
+    let (task_table, _) = super::resolve_tables(ctx.task_store, ctx.tables, task_id).await?;
+    let mysql = ctx
+        .mysql
+        .route(wegent_backend_persistence::task_routing::ByTaskId(
+            task_id as u64,
+        ));
+    mysql
+        .with_transaction(async |transaction| {
+            let Some(task) = lock_task(transaction, &task_table, task_id).await? else {
+                return Ok(());
+            };
+            let Some(Json(mut task)) = task_column::<Json<Value>>(&task, "json") else {
+                return Ok(());
+            };
+            if let Delivery::Device(stream) = delivery
+                && stream.attempt != device_attempt_id(&task, subtask_id)
+            {
+                return Ok(());
+            }
+            let labels = labels(&mut task);
+            if let Some(labels) = labels.as_object_mut()
+                && labels.shift_remove(&delivery.label(subtask_id)).is_some()
+            {
+                if let Some(snapshot) = labels.shift_remove(&delivery.snapshot_label(subtask_id))
+                    && let Some(snapshot) = snapshot.as_str()
+                {
+                    super::delivery_snapshot::remove(transaction, snapshot, task_id, subtask_id)
+                        .await?;
+                }
+                transaction
+                    .execute(
+                        format!("UPDATE {task_table} SET json=? WHERE id=?"),
+                        (python_dumps(&task), task_id),
+                    )
+                    .await?;
+            }
+            Ok(())
+        })
+        .await
 }
 
 /// One worker at a time delivers an attempt. The database marker survives a

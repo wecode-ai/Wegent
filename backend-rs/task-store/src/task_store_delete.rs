@@ -5,8 +5,11 @@
 //! Task deletion uses the same physical task/subtask pair as message edits.
 //! The subtask status change and the task soft delete commit together.
 
-use brz_mysql::{MysqlError, MysqlResult, MysqlRow, MysqlService, MysqlTransaction};
+use std::collections::BTreeSet;
+
+use brz_mysql::{Json, MysqlError, MysqlResult, MysqlRow, MysqlService, MysqlTransaction};
 use chrono::{DateTime, Local};
+use serde_json::Value;
 
 use crate::sql_support::{
     StatementArg::{Int, Str},
@@ -16,7 +19,21 @@ use crate::task_store::{
     DeletedSubtasks, MessageEditOwnership, MessageEditTables, failed_assistant_subtasks_statement,
     mark_subtasks_deleted_statement, soft_delete_task_statement,
 };
-use crate::task_store_edit::owner_matches_task_id;
+use crate::task_store_edit::{
+    edit_sql, edit_task_column, owner_matches_task_id, task_for_update_statement,
+};
+
+const SNAPSHOT_KIND: &str = "TerminalDeliverySnapshot";
+const SNAPSHOT_GUIDANCE_NS: &str = "terminal-guidance";
+const SNAPSHOT_SOURCE_NS: &str = "terminal-source";
+
+/// Task deletion outcome after re-reading the locked task row post-cleanup.
+pub enum OwnedTaskDelete {
+    Deleted(DeletedSubtasks),
+    AlreadyDeleted,
+    NotFound,
+    InProgress,
+}
 
 fn subtask_update(
     table: &str,
@@ -39,6 +56,92 @@ fn task_update(table: &str, task_id: i64, json: String, updated_at: String) -> M
         &soft_delete_task_statement(table),
         &[Str(json), Int(0), Str(updated_at), Int(task_id)],
     )
+}
+
+fn delivery_snapshot_names(task_id: i64, payload: &Value) -> Vec<String> {
+    let Some(labels) = payload
+        .get("metadata")
+        .and_then(|metadata| metadata.get("labels"))
+        .and_then(Value::as_object)
+    else {
+        return Vec::new();
+    };
+    let prefix = format!("{task_id}:");
+    let names: BTreeSet<String> = labels
+        .iter()
+        .filter_map(|(label, value)| {
+            let is_snapshot = (label.starts_with("terminal-delivery-callback-")
+                || label.starts_with("terminal-delivery-device-"))
+                && label.ends_with("-snapshot");
+            let name = value.as_str()?;
+            (is_snapshot && name.starts_with(&prefix)).then(|| name.to_owned())
+        })
+        .collect();
+    names.into_iter().collect()
+}
+
+fn snapshot_delete_sql(names: &[String]) -> MysqlResult<String> {
+    let placeholders = vec!["?"; names.len()].join(", ");
+    let template = format!(
+        "DELETE FROM kinds WHERE kind = ? AND is_active = false AND name IN ({placeholders}) \
+         AND namespace IN (?, ?)"
+    );
+    let mut args = Vec::with_capacity(names.len() + 3);
+    args.push(Str(SNAPSHOT_KIND.to_owned()));
+    for name in names {
+        args.push(Str(name.clone()));
+    }
+    args.push(Str(SNAPSHOT_GUIDANCE_NS.to_owned()));
+    args.push(Str(SNAPSHOT_SOURCE_NS.to_owned()));
+    render_source_text(&template, &args)
+}
+
+/// Retire inactive `TerminalDeliverySnapshot` Kind rows referenced by the task.
+async fn retire_delivery_snapshots(
+    tx: &mut impl MysqlTransaction,
+    task_id: i64,
+    payload: &Value,
+) -> MysqlResult<()> {
+    let names = delivery_snapshot_names(task_id, payload);
+    if names.is_empty() {
+        return Ok(());
+    }
+    tx.execute(snapshot_delete_sql(&names)?, ()).await?;
+    Ok(())
+}
+
+async fn lock_owned_task_for_delete(
+    tx: &mut impl MysqlTransaction,
+    table: &str,
+    task_id: i64,
+    owner: i64,
+    client_origin: Option<&str>,
+) -> MysqlResult<Result<Value, OwnedTaskDelete>> {
+    let Some(row) = tx
+        .fetch_optional(edit_sql(task_for_update_statement(table), &[task_id])?, ())
+        .await?
+    else {
+        return Ok(Err(OwnedTaskDelete::NotFound));
+    };
+    let row_owner: i64 = edit_task_column(&row, "user_id")?;
+    let kind: String = edit_task_column(&row, "kind")?;
+    let origin: Option<String> = edit_task_column(&row, "client_origin")?;
+    if row_owner != owner
+        || kind != "Task"
+        || client_origin.is_some_and(|expected| origin.as_deref() != Some(expected))
+    {
+        return Ok(Err(OwnedTaskDelete::NotFound));
+    }
+    let is_active: i64 = edit_task_column(&row, "is_active")?;
+    match is_active {
+        0 => Ok(Err(OwnedTaskDelete::AlreadyDeleted)),
+        1 | 3 => {
+            let payload = edit_task_column::<Option<Json<Value>>>(&row, "json")?
+                .map_or_else(|| Value::Object(Default::default()), |json| json.0);
+            Ok(Ok(payload))
+        }
+        _ => Ok(Err(OwnedTaskDelete::InProgress)),
+    }
 }
 
 async fn delete_subtasks(
@@ -68,16 +171,40 @@ async fn delete_subtasks(
 
 /// Resolve legacy owner and copy again after external executor cleanup. An
 /// index mismatch must abort both writes, even if the old shard still exists.
+/// Reload the task under its writer lock so concurrent terminal delivery
+/// snapshots committed during runtime cleanup are retired in the same
+/// transaction as the soft delete.
 pub async fn delete_owned_task(
     mysql: &MysqlService,
     store: &dyn crate::task_store::TaskStore,
     task_id: i64,
     owner: i64,
-    payload: impl FnOnce(DateTime<Local>) -> String + Send,
-) -> MysqlResult<DeletedSubtasks> {
+    client_origin: Option<&str>,
+    payload: impl FnOnce(&Value, DateTime<Local>) -> String + Send,
+) -> MysqlResult<OwnedTaskDelete> {
     let Some(lookup) = store.task_lookup(task_id) else {
         let tables = store.message_edit_tables(task_id).await?;
-        return commit_task_delete(mysql, &tables, task_id, owner, payload).await;
+        return mysql
+            .with_transaction(async move |tx| {
+                let current = match lock_owned_task_for_delete(
+                    tx,
+                    &tables.tasks,
+                    task_id,
+                    owner,
+                    client_origin,
+                )
+                .await?
+                {
+                    Ok(current) => current,
+                    Err(status) => return Ok(status),
+                };
+                let deleted = finish_task_delete(tx, &tables, task_id, owner, &current, |at| {
+                    payload(&current, at)
+                })
+                .await?;
+                Ok(OwnedTaskDelete::Deleted(deleted))
+            })
+            .await;
     };
     mysql
         .with_transaction(async move |tx| {
@@ -88,8 +215,24 @@ pub async fn delete_owned_task(
                     .ok_or_else(|| MysqlError::InvalidQuery {
                         reason: "task owner changed during cleanup".into(),
                     })?;
+            let current = match lock_owned_task_for_delete(
+                tx,
+                &tasks,
+                task_id,
+                owner,
+                client_origin,
+            )
+            .await?
+            {
+                Ok(current) => current,
+                Err(status) => return Ok(status),
+            };
             let filter = (tasks == crate::task_store::TASKS_TABLE).then_some(owner);
-            write_delete(tx, &tasks, &subtasks, task_id, filter, payload).await
+            let deleted = write_delete(tx, &tasks, &subtasks, task_id, filter, &current, |at| {
+                payload(&current, at)
+            })
+            .await?;
+            Ok(OwnedTaskDelete::Deleted(deleted))
         })
         .await
 }
@@ -166,11 +309,12 @@ pub async fn commit_task_delete(
     tables: &MessageEditTables,
     task_id: i64,
     owner: i64,
+    task_json: &Value,
     payload: impl FnOnce(DateTime<Local>) -> String + Send,
 ) -> MysqlResult<DeletedSubtasks> {
     mysql
         .with_transaction(async move |tx| {
-            finish_task_delete(tx, tables, task_id, owner, payload).await
+            finish_task_delete(tx, tables, task_id, owner, task_json, payload).await
         })
         .await
 }
@@ -181,6 +325,7 @@ pub async fn finish_task_delete(
     tables: &MessageEditTables,
     task_id: i64,
     owner: i64,
+    task_json: &Value,
     payload: impl FnOnce(DateTime<Local>) -> String + Send,
 ) -> MysqlResult<DeletedSubtasks> {
     let filter = match tables.ownership {
@@ -198,6 +343,7 @@ pub async fn finish_task_delete(
         &tables.subtasks,
         task_id,
         filter,
+        task_json,
         payload,
     )
     .await
@@ -209,9 +355,11 @@ async fn write_delete(
     subtasks: &str,
     task_id: i64,
     filter: Option<i64>,
+    task_json: &Value,
     payload: impl FnOnce(DateTime<Local>) -> String + Send,
 ) -> MysqlResult<DeletedSubtasks> {
     let deleted = delete_subtasks(tx, subtasks, task_id, filter).await?;
+    retire_delivery_snapshots(tx, task_id, task_json).await?;
     let status_at = Local::now();
     let json = payload(status_at);
     let updated_at = Local::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string();
@@ -498,9 +646,16 @@ mod tests {
             ownership: MessageEditOwnership::StatementFilter,
         };
         let before = Local::now().naive_local();
-        let deleted = commit_task_delete(&database.mysql, &tables, 8, 9, |_| "{}".into())
-            .await
-            .unwrap();
+        let deleted = commit_task_delete(
+            &database.mysql,
+            &tables,
+            8,
+            9,
+            &serde_json::json!({}),
+            |_| "{}".into(),
+        )
+        .await
+        .unwrap();
         assert_eq!(deleted.failed_assistant.len(), 1);
         assert_eq!(
             deleted.failed_assistant[0]
@@ -510,6 +665,129 @@ mod tests {
         );
         assert!((before..=Local::now().naive_local()).contains(&deleted.queued_at));
         assert!(database.requests().iter().any(|q| q.sql == "COMMIT"));
+    }
+
+    #[tokio::test]
+    async fn delete_retires_only_this_tasks_terminal_delivery_snapshots() {
+        use serde_json::json;
+        use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Col};
+
+        let database = MysqlRows::start_results_with_text_updates(|sql| {
+            if sql.starts_with("UPDATE") || sql.starts_with("DELETE") {
+                return (vec![], vec![]);
+            }
+            let row = vec![("id", Col::I64(7))];
+            (row.clone(), vec![row])
+        })
+        .await;
+        let tables = MessageEditTables {
+            tasks: "tasks".into(),
+            subtasks: "subtasks".into(),
+            ownership: MessageEditOwnership::StatementFilter,
+        };
+        let payload = json!({
+            "metadata": {
+                "labels": {
+                    "terminal-delivery-callback-43-snapshot": "8:43:abc",
+                    "terminal-delivery-device-44-snapshot": "8:44:def",
+                    "terminal-delivery-callback-45-snapshot": "99:45:foreign",
+                    "terminal-delivery-callback-43": "notify",
+                    "other": "8:99:ignored"
+                }
+            }
+        });
+        commit_task_delete(&database.mysql, &tables, 8, 9, &payload, |_| "{}".into())
+            .await
+            .unwrap();
+        let deletes: Vec<String> = database
+            .requests()
+            .into_iter()
+            .map(|q| q.sql)
+            .filter(|sql| sql.starts_with("DELETE FROM kinds"))
+            .collect();
+        assert_eq!(deletes.len(), 1);
+        assert_eq!(
+            deletes[0],
+            "DELETE FROM kinds WHERE kind = 'TerminalDeliverySnapshot' AND is_active = false \
+             AND name IN ('8:43:abc', '8:44:def') \
+             AND namespace IN ('terminal-guidance', 'terminal-source')"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_owned_task_locks_and_retires_snapshots_committed_during_cleanup() {
+        use serde_json::json;
+        use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Col};
+
+        let fresh_payload = json!({
+            "metadata": {
+                "labels": {
+                    "terminal-delivery-callback-43-snapshot": "42:43:late"
+                }
+            },
+            "status": {"status": "COMPLETED"}
+        });
+        let fresh_text = fresh_payload.to_string();
+        let database = MysqlRows::start_results_with_text_updates(move |sql| {
+            if sql.starts_with("UPDATE") || sql.starts_with("DELETE") {
+                return (vec![], vec![]);
+            }
+            if sql.contains("FOR UPDATE") {
+                let row = vec![
+                    ("tasks_id", Col::I64(42)),
+                    ("tasks_user_id", Col::I64(7)),
+                    ("tasks_kind", Col::Text("Task".into())),
+                    ("tasks_name", Col::Text("task-42".into())),
+                    ("tasks_namespace", Col::Text("default".into())),
+                    ("tasks_json", Col::Text(fresh_text.clone())),
+                    ("tasks_is_active", Col::I64(1)),
+                    ("tasks_created_at", Col::DateTime),
+                    ("tasks_updated_at", Col::DateTime),
+                    ("tasks_project_id", Col::I64(0)),
+                    ("tasks_client_origin", Col::Text("web".into())),
+                    ("tasks_is_group_chat", Col::I8(0)),
+                ];
+                return (row.clone(), vec![row]);
+            }
+            let row = vec![("id", Col::I64(43))];
+            (row.clone(), vec![row])
+        })
+        .await;
+        let store = crate::task_store::DefaultTaskStore::new(database.mysql.clone());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None::<Value>));
+        let captured = seen.clone();
+        let outcome = delete_owned_task(
+            &database.mysql,
+            &store,
+            42,
+            7,
+            Some("web"),
+            move |current, _| {
+                *captured.lock().unwrap() = Some(current.clone());
+                "{}".into()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, OwnedTaskDelete::Deleted(_)));
+        assert_eq!(seen.lock().unwrap().as_ref(), Some(&fresh_payload));
+        let requests: Vec<String> = database.requests().into_iter().map(|q| q.sql).collect();
+        let lock_pos = requests
+            .iter()
+            .position(|sql| sql.contains("WHERE tasks.id = 42 FOR UPDATE"))
+            .expect("locked reload");
+        let delete_pos = requests
+            .iter()
+            .position(|sql| {
+                sql.starts_with("DELETE FROM kinds WHERE kind = 'TerminalDeliverySnapshot'")
+                    && sql.contains("42:43:late")
+            })
+            .expect("snapshot retirement");
+        let update_pos = requests
+            .iter()
+            .position(|sql| sql.starts_with("UPDATE tasks SET json="))
+            .expect("task soft delete");
+        assert!(lock_pos < delete_pos && delete_pos < update_pos);
     }
 
     #[test]

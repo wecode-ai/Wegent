@@ -458,7 +458,7 @@ async fn delete_one(
             let can_restore = task.release(&lease.token)?;
             let updated = Local::now();
             if matches!(outcome, Outcome::Deleted) {
-                finish_task_delete(tx, &tables, id, owner, |at| {
+                finish_task_delete(tx, &tables, id, owner, &task.payload, |at| {
                     mark_task_deleted_payload(&task.payload, at)
                 })
                 .await

@@ -21,6 +21,7 @@ pub enum Value {
 
 pub type Row = Vec<(&'static str, Value)>;
 type Rows = Arc<dyn Fn(&str) -> (Row, Vec<Row>) + Send + Sync>;
+type Update = Arc<dyn Fn(&str, &[u8]) -> Option<u16> + Send + Sync>;
 type TextWrites = Arc<dyn Fn(&str) -> Option<TextWriteReply> + Send + Sync>;
 const EOF: &[u8] = &[0xfe, 0, 0, 2, 0];
 
@@ -126,6 +127,7 @@ async fn result(
 async fn connection(
     mut stream: TcpStream,
     rows: Rows,
+    update: Update,
     queries: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<Vec<super::Query>>>,
     text_updates: bool,
@@ -177,7 +179,14 @@ async fn connection(
                     // A single inserted row with generated primary key 1.
                     packet(&mut stream, 1, &[0, 1, 1, status, 0, 0, 0]).await;
                 } else if columns.is_empty() && query.starts_with("UPDATE ") {
-                    packet(&mut stream, 1, &[0, 1, 0, status, 0, 0, 0]).await;
+                    if let Some(code) = update(query, &request) {
+                        let mut error = vec![0xff];
+                        error.extend_from_slice(&code.to_le_bytes());
+                        error.extend_from_slice(b"#HY000fixture write rejected");
+                        packet(&mut stream, 1, &error).await;
+                    } else {
+                        packet(&mut stream, 1, &[0, 1, 0, status, 0, 0, 0]).await;
+                    }
                 } else {
                     result(&mut stream, columns, results, status, binary_row).await;
                 }
@@ -253,14 +262,22 @@ impl MysqlRows {
     pub async fn start_results(
         rows: impl Fn(&str) -> (Row, Vec<Row>) + Send + Sync + 'static,
     ) -> Self {
-        Self::serve(Arc::new(rows), false, None).await
+        Self::serve(Arc::new(rows), Arc::new(|_, _| None), false, None).await
+    }
+
+    /// Capture the bound UPDATE and optionally reject it with a MySQL error code.
+    pub async fn start_with_update_hook(
+        rows: impl Fn(&str) -> (Row, Vec<Row>) + Send + Sync + 'static,
+        update: impl Fn(&str, &[u8]) -> Option<u16> + Send + Sync + 'static,
+    ) -> Self {
+        Self::serve(Arc::new(rows), Arc::new(update), false, None).await
     }
 
     /// Also dispatch text UPDATEs to the fixture and honor their affected-row count.
     pub async fn start_results_with_text_updates(
         rows: impl Fn(&str) -> (Row, Vec<Row>) + Send + Sync + 'static,
     ) -> Self {
-        Self::serve(Arc::new(rows), true, None).await
+        Self::serve(Arc::new(rows), Arc::new(|_, _| None), true, None).await
     }
 
     /// Opt into text write replies; other statements keep their normal behavior.
@@ -268,10 +285,21 @@ impl MysqlRows {
         rows: impl Fn(&str) -> (Row, Vec<Row>) + Send + Sync + 'static,
         writes: impl Fn(&str) -> Option<TextWriteReply> + Send + Sync + 'static,
     ) -> Self {
-        Self::serve(Arc::new(rows), false, Some(Arc::new(writes))).await
+        Self::serve(
+            Arc::new(rows),
+            Arc::new(|_, _| None),
+            false,
+            Some(Arc::new(writes)),
+        )
+        .await
     }
 
-    async fn serve(rows: Rows, text_updates: bool, text_writes: Option<TextWrites>) -> Self {
+    async fn serve(
+        rows: Rows,
+        update: Update,
+        text_updates: bool,
+        text_writes: Option<TextWrites>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("mysql://test:test@{}/test", listener.local_addr().unwrap());
         let queries = Arc::new(Mutex::new(Vec::new()));
@@ -284,8 +312,13 @@ impl MysqlRows {
                 tokio::select! {
                     accepted = listener.accept() => {
                         connections.spawn(connection(
-                            accepted.unwrap().0, rows.clone(), captured.clone(), captured_requests.clone(),
-                            text_updates, text_writes.clone(),
+                            accepted.unwrap().0,
+                            rows.clone(),
+                            update.clone(),
+                            captured.clone(),
+                            captured_requests.clone(),
+                            text_updates,
+                            text_writes.clone(),
                         ));
                     }
                     completed = connections.join_next(), if !connections.is_empty() => {

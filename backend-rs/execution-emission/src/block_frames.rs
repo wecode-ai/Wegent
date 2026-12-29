@@ -179,11 +179,7 @@ pub(crate) fn direct_updated_payload(event: &ExecutionEvent) -> Option<Value> {
 
 /// `_emit_result_guidance_blocks` (`websocket.py:413-427`): every completed
 /// guidance block in the final result, in result order.
-pub(crate) fn guidance_created_payloads(
-    task_id: i64,
-    subtask_id: i64,
-    result: &Value,
-) -> Vec<Value> {
+pub fn guidance_created_payloads(task_id: i64, subtask_id: i64, result: &Value) -> Vec<Value> {
     let Some(Value::Array(blocks)) = result.get("blocks") else {
         return Vec::new();
     };

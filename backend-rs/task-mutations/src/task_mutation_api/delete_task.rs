@@ -49,18 +49,12 @@ const REJECT_MEMBER_QUERY: &str = "UPDATE resource_members SET status='rejected'
 /// The task fields the delete path reads from its first row.
 struct TaskRow {
     user_id: i64,
-    json: Value,
 }
 
 fn decode_task_row(row: &brz_mysql::MysqlRow) -> brz_mysql::MysqlResult<TaskRow> {
     Ok(TaskRow {
         user_id: row
             .get_at(wegent_task_store::task_store::task_column_index("user_id").unwrap())?,
-        json: row
-            .get_at::<Json<Value>>(
-                wegent_task_store::task_store::task_column_index("json").unwrap(),
-            )?
-            .0,
     })
 }
 
@@ -248,7 +242,8 @@ pub async fn delete_task(
         state.views.task_store.as_ref(),
         task_id,
         task.user_id,
-        |now| mark_task_deleted_payload(&task.json, now),
+        origin,
+        mark_task_deleted_payload,
     );
     // Python schedules device notifications on the event loop while the
     // request worker deletes the task. Keep both futures in this request.
@@ -256,8 +251,21 @@ pub async fn delete_task(
         deletion,
         close_device_sessions(state, task_id, user_id, &device_ids)
     );
-    let deleted = deleted.map_err(|error| internal(&error))?;
-    publish_delete_metrics(state, deleted).await;
+    match deleted.map_err(|error| internal(&error))? {
+        wegent_task_store::task_store_delete::OwnedTaskDelete::Deleted(deleted) => {
+            publish_delete_metrics(state, deleted).await;
+        }
+        wegent_task_store::task_store_delete::OwnedTaskDelete::AlreadyDeleted => {}
+        wegent_task_store::task_store_delete::OwnedTaskDelete::NotFound => {
+            return Err(not_found());
+        }
+        wegent_task_store::task_store_delete::OwnedTaskDelete::InProgress => {
+            return Err(FastApiError::detail(
+                StatusCode::CONFLICT,
+                "Task deletion is already in progress",
+            ));
+        }
+    }
     Ok(())
 }
 

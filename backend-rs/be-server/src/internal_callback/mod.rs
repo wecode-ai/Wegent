@@ -319,6 +319,7 @@ async fn deliver_terminal(
     .map_err(|_| FastApiError::internal())?;
     let Some(completion::TerminalCompletion {
         result: final_result,
+        guidance,
         user_id,
         mut task,
         replay_error,
@@ -408,6 +409,7 @@ async fn deliver_terminal(
         &task,
         contexts.as_ref(),
         None,
+        guidance,
     )
     .await
     .map_err(|error| {

@@ -36,6 +36,8 @@ mod tests;
 #[cfg(test)]
 mod persist_running_tests;
 
+use std::sync::Arc;
+
 use brz_mysql::{Mysql, MysqlResult};
 use brz_redis::Redis;
 use serde_json::Value;
@@ -129,6 +131,7 @@ pub(crate) async fn settle_executor_failure<M: Mysql, R: Redis>(
     .inspect_err(|error| {
         tracing::warn!(%error, task_id, subtask_id, "executor failure table read failed");
     })?;
+    let result = result.map(Arc::new);
     let Some((row, metrics_message, labels)) = persist::persist_executor_failure(
         mysql,
         &task_table,
@@ -150,7 +153,7 @@ pub(crate) async fn settle_executor_failure<M: Mysql, R: Redis>(
         "FAILED",
         Some(code),
         Some(message),
-        result.as_ref(),
+        result.as_deref(),
         labels,
     );
     if let Some(ctx) = ctx {
@@ -172,13 +175,13 @@ pub(crate) async fn settle_executor_failure<M: Mysql, R: Redis>(
             task_id,
             subtask_id,
             "FAILED",
-            result.as_ref(),
+            result.as_deref(),
             Some(message),
             false,
         )
         .await;
     }
-    Ok(result)
+    Ok(result.map(Arc::unwrap_or_clone))
 }
 
 /// The deployment inputs one completion flow renders.
@@ -253,7 +256,8 @@ pub(crate) async fn reject_dispatch<M: Mysql, R: Redis>(
         Some(message),
         None,
     )
-    .await?;
+    .await?
+    .map(Arc::new);
     let committed = Box::pin(persist::persist_terminal_transition(
         &storage,
         task_id,
@@ -268,7 +272,7 @@ pub(crate) async fn reject_dispatch<M: Mysql, R: Redis>(
         None,
     ))
     .await?;
-    if matches!(committed, Some(persist::Transition::Committed(_))) {
+    if matches!(committed, Some(persist::Transition::Committed { .. })) {
         let (table, _) = resolve_tables(ctx.storage().task_store, ctx.tables, task_id).await?;
         if let Some(user_id) = events::resolve_owner_user_id(ctx.mysql, &table, task_id).await {
             events::dispatch(
@@ -279,7 +283,7 @@ pub(crate) async fn reject_dispatch<M: Mysql, R: Redis>(
                     user_id,
                     subtask_id,
                     status: "FAILED",
-                    result: result.as_ref(),
+                    result: result.as_deref(),
                     error: Some(message),
                 },
                 false,
@@ -293,6 +297,7 @@ pub(crate) async fn reject_dispatch<M: Mysql, R: Redis>(
 /// A terminal state that was committed and can be delivered to callers.
 pub(crate) struct TerminalCompletion {
     pub(crate) result: Option<Value>,
+    pub(crate) guidance: Option<Vec<Value>>,
     pub(crate) user_id: Option<i64>,
     pub(crate) task: CollaborationStatus,
     pub(crate) replay_error: Option<Option<String>>,
@@ -460,17 +465,18 @@ pub(crate) fn finish_terminal_event<'a, M: Mysql, R: Redis>(
             subscription_stream,
             ..ctx.storage()
         };
-        let final_result = collect::collect_completed_result(
+        let collected_result = collect::collect_completed_result(
             &storage, task_id, subtask_id, status, result, error, error_code,
         )
-        .await?;
+        .await?
+        .map(Arc::new);
 
         let committed = persist::persist_terminal_transition(
             &storage,
             task_id,
             subtask_id,
             status,
-            final_result.as_ref(),
+            collected_result.as_ref(),
             error,
             error_code,
             executor_name,
@@ -492,30 +498,42 @@ pub(crate) fn finish_terminal_event<'a, M: Mysql, R: Redis>(
             return Ok(None);
         };
 
-        let (task, final_result, replay_error, replay_source) = match transition {
-            persist::Transition::Committed(task) => (task, final_result, None, None),
+        let (task, final_result, guidance, replay_error, replay_source) = match transition {
+            persist::Transition::Committed {
+                task,
+                reduced_result,
+                guidance,
+            } => {
+                events::publish_task_completed(
+                    ctx,
+                    task_id,
+                    subtask_id,
+                    status,
+                    collected_result.as_deref(),
+                    error,
+                    subscription_stream,
+                )
+                .await;
+                (
+                    task,
+                    reduced_result.or_else(|| collected_result.map(Arc::unwrap_or_clone)),
+                    guidance,
+                    None,
+                    None,
+                )
+            }
             persist::Transition::Replay {
                 task,
                 result,
                 error,
                 source,
-            } => (task, result, Some(error), source),
+                guidance,
+            } => (task, result, guidance, Some(error), source),
         };
-        if replay_error.is_none() {
-            events::publish_task_completed(
-                ctx,
-                task_id,
-                subtask_id,
-                status,
-                final_result.as_ref(),
-                error,
-                subscription_stream,
-            )
-            .await;
-        }
 
         Ok(Some(TerminalCompletion {
             result: final_result,
+            guidance,
             user_id: None,
             task,
             replay_error,

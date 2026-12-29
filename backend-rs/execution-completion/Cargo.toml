@@ -12,7 +12,7 @@ brz-redis = { workspace = true, features = ["metrics", "slow-log"] }
 chrono = { workspace = true, features = ["clock"] }
 futures-util = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
-tokio = { workspace = true, features = ["macros", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
 tracing.workspace = true
 wegent-backend-persistence.workspace = true
 wegent-execution-runtime.workspace = true
