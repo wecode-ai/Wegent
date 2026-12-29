@@ -455,7 +455,7 @@ export function ModelSelector({
   }
 
   function focusAdvancedChoice() {
-    return (
+    const choice =
       advancedPanelRef.current?.querySelector<HTMLElement>(
         '[role="listbox"], [role="checkbox"]:not([disabled]), [role="radio"][aria-checked="true"]',
       ) ??
@@ -463,7 +463,10 @@ export function ModelSelector({
         '[role="radio"]:not([disabled])',
       ) ??
       undefined
-    )
+    // Popover focus restoration prevents native scrolling. Reveal the whole
+    // choice, including its focus ring, above the fixed menu actions.
+    choice?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    return choice
   }
 
   function focusPrimaryModelControl() {
