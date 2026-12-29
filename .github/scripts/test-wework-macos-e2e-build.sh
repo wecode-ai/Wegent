@@ -82,11 +82,13 @@ cmp "$backend_rs" "$artifact_dir/wework-macos-e2e-build/wegent-backend-rs"
 
 repo="$temp_dir/repo"
 mkdir -p \
+  "$repo/.github/actions/build-wework-macos-e2e" \
   "$repo/.github/scripts" \
   "$repo/packages/chat-core" \
   "$repo/packages/collaboration" \
   "$repo/wework/e2e" \
   "$repo/wework/src"
+cp "$script_dir/../actions/build-wework-macos-e2e/rustc.sh" "$repo/.github/actions/build-wework-macos-e2e/"
 cp \
   "$script_dir/archive-wework-macos-e2e-build.sh" \
   "$script_dir/build-macos-e2e-runtimes.sh" \
@@ -187,12 +189,17 @@ else
   [[ "$*" == *"--features antigravity-desktop-e2e"* ]]
   [[ "$*" == *'--config profile.release.lto="off"'* ]]
   [[ "$*" == *"--config profile.release.package.wegent-executor.opt-level=$EXPECTED_LEVEL"* ]]
+  test "$CARGO_INCREMENTAL" = 0
   if [[ "$EXPECTED_LEVEL" == 3 ]]; then
-    test -z "${CARGO_INCREMENTAL+x}"
-    [[ "$*" == *"--config build.incremental=true"* ]]
+    # The parent wrapper echoes the arguments it would pass to rustc.
+    export CARGO_PRIMARY_PACKAGE=1
+    primary="$(CARGO_PKG_NAME=wegent-executor "$RUSTC_WRAPPER" rustc)"
+    test "$primary" = "rustc -C incremental=$CARGO_TARGET_DIR/aarch64-apple-darwin/release/incremental"
+    test "$(CARGO_PKG_NAME=dependency "$RUSTC_WRAPPER" rustc)" = rustc
+    unset CARGO_PRIMARY_PACKAGE
+    test "$(CARGO_PKG_NAME=wegent-executor "$RUSTC_WRAPPER" rustc)" = rustc
   else
-    test "$CARGO_INCREMENTAL" = 0
-    [[ "$*" != *"--config build.incremental=true"* ]]
+    test "$RUSTC_WRAPPER" = /bin/echo
   fi
   if [[ "$WARM_EXECUTOR_TARGET" == true || "$EXPECTED_LEVEL" != 0 ]]; then
     test -z "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}"
@@ -244,7 +251,7 @@ verify_build() {
     PATH="$repo/bin:$PATH" TEST_RUNTIME_ROOT="$temp_dir/runtime-$case_id" \
       BUILD_EVENTS="$events" INCLUDE_BACKEND="$include_backend" GITHUB_OUTPUT="$temp_dir/output-$case_id" \
       EXECUTOR_OPT_LEVEL="$opt_level" WARM_EXECUTOR_TARGET="$warm" WARM_EXECUTOR_INCREMENTAL="$incremental" \
-      CI=true CARGO_INCREMENTAL=0 EXPECTED_LEVEL="$expected_level" \
+      CI=true CARGO_INCREMENTAL=0 RUSTC_WRAPPER=/bin/echo EXPECTED_LEVEL="$expected_level" \
       WEWORK_BACKEND_RS_TARGET_DIR="$temp_dir/backend-$case_id" \
       WEWORK_EXECUTOR_TARGET_DIR="$temp_dir/target-$case_id" \
       FAIL_RUNTIME_BUILD="$fail_runtime" FAIL_DEPENDENCIES="$fail_install" \

@@ -73,6 +73,7 @@ for (const component of Object.keys(incompleteDigests)) {
         ".github/scripts/build-macos-e2e-runtimes.sh": "cargo build --locked\n",
         ...(component === "executor"
           ? {
+              ".github/actions/build-wework-macos-e2e/rustc.sh": "exec rustc\n",
               "sdk/plugin-auth/auth.ts": "export const auth = true\n",
               "sdk/plugin-creator/README.md": "Embedded SDK guide\n",
               "shared/assets/instructions.md": "Embedded instructions\n",

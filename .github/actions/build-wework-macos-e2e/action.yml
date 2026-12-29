@@ -60,7 +60,7 @@ runs:
       id: macos-source
       env:
         EXECUTOR_OPT_LEVEL: ${{ inputs.include-backend == 'true' && '3' || inputs.optimized-executor == 'true' && '1' || '0' }}
-        EXECUTOR_TARGET_PREFIX: ${{ runner.os }}-${{ runner.arch }}-wework-executor-release-target-v1-${{ hashFiles('.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml', '.github/scripts/build-macos-e2e-runtimes.sh') }}-
+        EXECUTOR_TARGET_PREFIX: ${{ runner.os }}-${{ runner.arch }}-wework-executor-release-target-v1-${{ hashFiles('.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml', '.github/scripts/build-macos-e2e-runtimes.sh', '.github/actions/build-wework-macos-e2e/rustc.sh') }}-
       run: |
         echo "Minimum Executor optimization level on a cache miss: $EXECUTOR_OPT_LEVEL"
         echo "executor-opt-level=$EXECUTOR_OPT_LEVEL" >> "$GITHUB_OUTPUT"

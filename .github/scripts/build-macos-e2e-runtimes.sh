@@ -42,13 +42,10 @@ if [[ ! -x "$executor_destination" ]]; then
         --config "profile.release.package.wegent-executor.opt-level=$level"
       )
       if [[ "$level" == 3 ]]; then
-        # Cargo disables profile-level incremental settings on CI. Override
-        # it for local crates in this build only, keeping registry crates on sccache.
-        unset CARGO_INCREMENTAL
-        args+=(
-          --config build.incremental=true
-          --config profile.release.package.wegent-executor.codegen-units=1024
-        )
+        export WEWORK_PARENT_RUSTC_WRAPPER="${RUSTC_WRAPPER:-}"
+        export WEWORK_EXECUTOR_INCREMENTAL_DIR="$executor_target_dir/aarch64-apple-darwin/release/incremental"
+        export RUSTC_WRAPPER="$PWD/.github/actions/build-wework-macos-e2e/rustc.sh"
+        args+=(--config profile.release.package.wegent-executor.codegen-units=1024)
       elif [[ "$level" == 0 && "${WARM_EXECUTOR_TARGET:-}" != true ]]; then
         export CARGO_PROFILE_RELEASE_OPT_LEVEL=0
       fi

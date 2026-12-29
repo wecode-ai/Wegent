@@ -16,6 +16,7 @@ const groups = [
   `${component}/Cargo.lock`,
   ...(component === "executor"
     ? [
+        ".github/actions/build-wework-macos-e2e/rustc.sh",
         "executor/src",
         "shared/rust",
         "executor/crates",
