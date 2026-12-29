@@ -374,6 +374,58 @@ describe('useModelSelection', () => {
     expect(result.current.forceOverride).toBe(false)
   })
 
+  it('restores the bound video model when task-detail team reports the wrong bind_model_type', async () => {
+    const seedance20: Model = {
+      name: 'Seedance-2.0',
+      displayName: 'Seedance 2.0',
+      provider: 'seedance',
+      modelId: 'doubao-seedance-2-0-260128',
+      type: 'public',
+      namespace: 'default',
+    }
+    const seedance26: Model = {
+      name: 'Seedance-2.6',
+      displayName: 'Seedance 2.6',
+      provider: 'seedance',
+      modelId: 'Doubao-Seedance-2.6-261215',
+      type: 'public',
+      namespace: 'default',
+    }
+    ;(getModelFromConfig as jest.Mock).mockReturnValue(seedance26.name)
+    ;(getModelTypeFromConfig as jest.Mock).mockReturnValue('user')
+    const teamWithMislabelledPublicModel: TeamWithBotDetails = {
+      ...mockTeam,
+      bots: [
+        {
+          bot_id: 1,
+          bot_prompt: '',
+          bot: {
+            agent_config: {
+              bind_model: seedance26.name,
+              bind_model_type: 'user',
+            },
+          },
+        },
+      ],
+    }
+    const modelLoad = mockDeferredModelsLoad([seedance20, seedance26])
+
+    const { result } = renderHook(() =>
+      useModelSelection({
+        teamId: teamWithMislabelledPublicModel.id,
+        taskId: 100,
+        selectedTeam: teamWithMislabelledPublicModel,
+        modelCategoryType: 'video',
+      })
+    )
+
+    await modelLoad.resolve()
+
+    await waitFor(() => {
+      expect(result.current.selectedModel).toEqual(expect.objectContaining(seedance26))
+    })
+  })
+
   it('selects the first available image model instead of the chat default option', async () => {
     const imageModel: Model = {
       name: 'gpt-image-2',

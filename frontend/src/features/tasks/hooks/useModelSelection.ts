@@ -181,6 +181,24 @@ function modelMatchesConfiguredRef(
   return true
 }
 
+function findConfiguredModel(models: Model[], config: Record<string, unknown>): Model | undefined {
+  const modelName = getModelFromConfig(config)
+  if (!modelName) return undefined
+  const modelType = getModelTypeFromConfig(config)
+  const modelNamespace = getModelNamespaceFromConfig(config)
+  return (
+    models.find(model => modelMatchesConfiguredRef(model, modelName, modelType, modelNamespace)) ??
+    // Older task-detail payloads can report a public model as bind_model_type
+    // "user"; still honor the configured reference by name when the strict
+    // type match is unavailable.
+    models.find(
+      model =>
+        (model.name === modelName || model.displayName === modelName) &&
+        (!modelNamespace || modelNamespace === 'default' || model.namespace === modelNamespace)
+    )
+  )
+}
+
 function isTransientNetworkError(error: unknown): boolean {
   return (
     error instanceof TypeError &&
@@ -275,18 +293,7 @@ export function useModelSelection({
     const configuredModels = (selectedTeam?.bots ?? [])
       .map(botInfo => botInfo.bot?.agent_config as Record<string, unknown> | undefined)
       .filter((config): config is Record<string, unknown> => Boolean(config))
-      .map(config => {
-        const modelName = getModelFromConfig(config)
-        if (!modelName) return null
-        return models.find(model =>
-          modelMatchesConfiguredRef(
-            model,
-            modelName,
-            getModelTypeFromConfig(config),
-            getModelNamespaceFromConfig(config)
-          )
-        )
-      })
+      .map(config => findConfiguredModel(models, config))
       .filter((model): model is Model => Boolean(model))
 
     const uniqueKeys = new Set(configuredModels.map(model => `${model.name}:${model.type || ''}`))
@@ -353,18 +360,8 @@ export function useModelSelection({
     const firstBot = selectedTeam.bots[0]
     const botConfig = firstBot.bot?.agent_config as Record<string, unknown> | undefined
     if (botConfig) {
-      const bindModel = getModelFromConfig(botConfig)
-      if (bindModel) {
-        const foundModel = selectableModels.find(model =>
-          modelMatchesConfiguredRef(
-            model,
-            bindModel,
-            getModelTypeFromConfig(botConfig),
-            getModelNamespaceFromConfig(botConfig)
-          )
-        )
-        return foundModel || null
-      }
+      const foundModel = findConfiguredModel(selectableModels, botConfig)
+      return foundModel || null
     }
     return null
   }, [selectedTeam?.bots, selectableModels])

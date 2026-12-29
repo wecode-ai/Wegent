@@ -425,7 +425,7 @@ function ChatAreaContent({
   const usesVideoModel = taskType === 'video' || isModeSpecVideo
   const taskVideoModelId = useMemo(() => {
     const messages = taskState?.messages
-    if (!messages) return null
+    if (!messages) return selectedTaskDetail?.model_id ?? null
     const userMessages = Array.from(messages.values()).filter(message => message.type === 'user')
     for (let index = userMessages.length - 1; index >= 0; index -= 1) {
       const result = userMessages[index].result as { video_config?: { model?: string } } | undefined
@@ -433,8 +433,8 @@ function ChatAreaContent({
         return result.video_config.model
       }
     }
-    return null
-  }, [taskState?.messages])
+    return selectedTaskDetail?.model_id ?? null
+  }, [taskState?.messages, selectedTaskDetail?.model_id])
 
   // A Chat Team with video mode selects the Bot's video model while the
   // backend runs planning on the Bot's secondary LLM.
