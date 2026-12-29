@@ -111,12 +111,15 @@ export function ProjectDialog(props: ProjectDialogProps) {
   const wasVisibleRef = useRef(false)
   const onBrowseDirectoriesRef = useRef(props.onBrowseDirectories)
   onBrowseDirectoriesRef.current = props.onBrowseDirectories
+  const visibleDevices = props.visible ? props.devices : null
   const onlineDevices = useMemo(
     () =>
       new Map(
-        mobileProjectCreatableDevices(props.devices).map(device => [device.device_id, device])
+        visibleDevices
+          ? mobileProjectCreatableDevices(visibleDevices).map(device => [device.device_id, device])
+          : []
       ),
-    [props.devices]
+    [visibleDevices]
   )
   const deviceSheet = useMemo(
     () => (
