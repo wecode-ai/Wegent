@@ -6,7 +6,7 @@ import { useIssueActivityHistory } from './useIssueActivityHistory'
 import { isPublicStandInMessage } from './issueActivityRole'
 import { useActivityExecutionBinding } from './useActivityExecutionStatus'
 import {
-  ShowDiscussionContext,
+  ReplyDestinationContext,
   useNotificationEntity,
 } from '@/features/notifications/NotificationEntityContext'
 import { useIssueActivityScroll } from '@wegent/collaboration/issue-detail/useIssueActivityScroll'
@@ -543,9 +543,9 @@ export function useTaskActivityController({
     notificationEntity?.projectId === project.id &&
     notificationEntity?.issueId === task.id &&
     notificationEntity?.store === project.project_store
-  const showDiscussion = useContext(ShowDiscussionContext)
+  const replyDestination = useContext(ReplyDestinationContext)
   const openDiscussion =
-    ownsNotification && showDiscussion ? () => showDiscussion(notificationEntity.id) : null
+    ownsNotification && replyDestination?.showPrivateReply ? replyDestination.toggle : null
   const filterScope = ownsNotification ? (notificationEntity?.id ?? null) : focusedCommentRequestKey
   const [filters, setFilters] = useState<{
     scope: typeof filterScope

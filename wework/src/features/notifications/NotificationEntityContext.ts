@@ -13,9 +13,10 @@ export const NotificationEntityContext = createContext<{
 } | null>(null)
 
 // Switching composers must not invalidate the Issue activity subscription.
-export const ShowDiscussionContext = createContext<((interactionId: string) => void) | undefined>(
-  undefined
-)
+export const ReplyDestinationContext = createContext<{
+  showPrivateReply: boolean
+  toggle: () => void
+} | null>(null)
 
 export function useNotificationEntity() {
   return useContext(NotificationEntityContext)

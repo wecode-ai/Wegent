@@ -1,7 +1,7 @@
 import { useCallback, useMemo, type ContextType, type ReactNode } from 'react'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { ProjectIssueContextPanel } from '@/features/todo/ProjectIssueContextPanel'
-import { NotificationEntityContext, ShowDiscussionContext } from './NotificationEntityContext'
+import { NotificationEntityContext } from './NotificationEntityContext'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { parseWeworkScheme, weworkIssueScheme, weworkTaskScheme } from './scheme'
@@ -19,7 +19,6 @@ export function NotificationEntitySurface({
   onOriginalUrlChange,
   focusedRequest,
   issueHeaderActions,
-  onShowDiscussion,
 }: {
   url: string
   address?: RuntimeTaskAddress
@@ -29,7 +28,6 @@ export function NotificationEntitySurface({
   onOriginalUrlChange?: (interactionId: string, url: string) => void
   focusedRequest?: RequestUserInputPayload | null
   issueHeaderActions?: ReactNode
-  onShowDiscussion?: (interactionId: string) => void
 }) {
   const { state } = useWorkbench()
   const { t } = useTranslation('common')
@@ -101,19 +99,17 @@ export function NotificationEntitySurface({
   if (destination?.kind === 'board' && destination.itemId && state.user) {
     return (
       <NotificationEntityContext.Provider value={issueContext}>
-        <ShowDiscussionContext.Provider value={onShowDiscussion}>
-          <ProjectIssueContextPanel
-            key={url}
-            projectId={destination.projectId}
-            issueId={destination.itemId}
-            store={destination.projectStore ?? 'backend'}
-            commentId={destination.commentId}
-            url={url}
-            address={address}
-            active={active}
-            headerActions={issueHeaderActions}
-          />
-        </ShowDiscussionContext.Provider>
+        <ProjectIssueContextPanel
+          key={url}
+          projectId={destination.projectId}
+          issueId={destination.itemId}
+          store={destination.projectStore ?? 'backend'}
+          commentId={destination.commentId}
+          url={url}
+          address={address}
+          active={active}
+          headerActions={issueHeaderActions}
+        />
       </NotificationEntityContext.Provider>
     )
   }

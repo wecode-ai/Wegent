@@ -35,12 +35,22 @@ import {
   ScrollText,
   X,
 } from 'lucide-react'
-import { memo, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  memo,
+  useCallback,
+  useContext,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { InteractionDraftRecovery } from './InteractionDraftRecovery'
 import { InteractionTime } from './InteractionTime'
 import { RuntimeInteractionReply } from './RuntimeInteractionReply'
 import { InteractionActionSummary } from './InteractionActionSummary'
 import { IssueWaitingTime } from './IssueWaitingTime'
+import { ReplyDestinationContext } from './NotificationEntityContext'
 import { NotificationEntitySurface } from './NotificationEntitySurface'
 import { canDiscussQuestion, useQuestionDiscussion } from './questionDiscussion'
 import { interactionReplyTarget, interactionSource } from './runtimeInteractions'
@@ -59,6 +69,26 @@ const sourceIcons = {
 
 function originalUrl(row: PendingWorkRow): string {
   return row.originalUrl || (row.address ? weworkTaskScheme(row.address) : '')
+}
+
+function ReplyDestinationButton() {
+  const { t } = useTranslation('common')
+  const destination = useContext(ReplyDestinationContext)
+  if (!destination) return null
+  const { showPrivateReply, toggle } = destination
+  return (
+    <ControlButton
+      type="button"
+      variant="ghost"
+      size="sm"
+      data-testid={showPrivateReply ? 'interaction-show-discussion' : 'interaction-show-pending'}
+      className="shrink-0 gap-1.5 px-2 font-normal text-text-secondary"
+      onClick={toggle}
+    >
+      {showPrivateReply ? <MessageCircle aria-hidden="true" /> : <ArrowLeft aria-hidden="true" />}
+      {t(showPrivateReply ? 'interactions.join_discussion' : 'interactions.back_to_question')}
+    </ControlButton>
+  )
 }
 
 function HistoryStatus({ dismissed, label }: { dismissed?: boolean; label: string }) {
@@ -315,6 +345,16 @@ export function RuntimeInteractionsPage({
   const rowId = row?.id
   const privateReply = replyTarget === 'owner'
   const showPrivateReply = privateReply && contextRowId !== rowId
+  const replyDestination = useMemo(
+    () =>
+      privateReply && rowId
+        ? {
+            showPrivateReply,
+            toggle: () => setContextRowId(showPrivateReply ? rowId : null),
+          }
+        : null,
+    [privateReply, rowId, showPrivateReply]
+  )
   const showProcessing = Boolean(
     !originId && pendingQuestion && !actionItem && !pendingQuestion.project && !approval
   )
@@ -356,24 +396,8 @@ export function RuntimeInteractionsPage({
   )
   const issueHeaderActions = useMemo(
     () =>
-      privateReply && rowId ? (
-        <ControlButton
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-testid={
-            showPrivateReply ? 'interaction-show-discussion' : 'interaction-show-pending'
-          }
-          className="shrink-0 gap-1.5 px-2 font-normal text-text-secondary"
-          onClick={() => setContextRowId(showPrivateReply ? rowId : null)}
-        >
-          {showPrivateReply ? (
-            <MessageCircle aria-hidden="true" />
-          ) : (
-            <ArrowLeft aria-hidden="true" />
-          )}
-          {t(showPrivateReply ? 'interactions.join_discussion' : 'interactions.back_to_question')}
-        </ControlButton>
+      privateReply ? (
+        <ReplyDestinationButton />
       ) : (
         !portalHeader &&
         projectPreview && (
@@ -383,16 +407,7 @@ export function RuntimeInteractionsPage({
           </div>
         )
       ),
-    [
-      privateReply,
-      rowId,
-      showPrivateReply,
-      t,
-      portalHeader,
-      projectPreview,
-      detailTime,
-      openOriginal,
-    ]
+    [privateReply, portalHeader, projectPreview, detailTime, openOriginal]
   )
   if (!interactions) return null
   const { errors } = interactions
@@ -860,17 +875,18 @@ export function RuntimeInteractionsPage({
                   data-testid="interaction-entity-container"
                 >
                   <WorkbenchErrorBoundary key={originalUrl(row)}>
-                    <NotificationEntitySurface
-                      interactionId={row.id}
-                      sourceMessageIds={row.sourceMessageIds}
-                      focusedRequest={liveQuestion?.payload ?? null}
-                      onOriginalUrlChange={onOriginalUrlChange}
-                      url={originalUrl(row)}
-                      address={row.address}
-                      active={active && showContext}
-                      issueHeaderActions={issueHeaderActions}
-                      onShowDiscussion={showPrivateReply ? setContextRowId : undefined}
-                    />
+                    <ReplyDestinationContext.Provider value={replyDestination}>
+                      <NotificationEntitySurface
+                        interactionId={row.id}
+                        sourceMessageIds={row.sourceMessageIds}
+                        focusedRequest={liveQuestion?.payload ?? null}
+                        onOriginalUrlChange={onOriginalUrlChange}
+                        url={originalUrl(row)}
+                        address={row.address}
+                        active={active && showContext}
+                        issueHeaderActions={issueHeaderActions}
+                      />
+                    </ReplyDestinationContext.Provider>
                   </WorkbenchErrorBoundary>
                 </div>
               )}
