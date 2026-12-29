@@ -416,6 +416,9 @@ the launcher label before shrinking its hit target. Use secondary text for
 resting toolbar icons. Preserve hover, selection and focus feedback.
 
 Keep the current view's primary action above the horizontal view switcher.
+In a wide window, center the primary action in a 36px row. Leave 12px
+between its icon and semibold label and 8px between the trailing controls.
+Use a plain clock for scheduled work.
 Use the neutral list selection treatment for the current view. Associate a
 single pending preview directly with the pending entry and omit it when the
 list is empty or already in view. Keep the preview actionable by keyboard.

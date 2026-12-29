@@ -110,7 +110,7 @@ export function DesktopViewNavigation({ view, action, headerActions, assistantBa
           </div>
         </WorkbenchPaneHeaderActionsPortal>
       )}
-      <div className="flex h-8 min-w-0 items-center gap-1 empty:hidden has-[>div:only-child:empty]:hidden">
+      <div className="flex min-h-8 min-w-0 items-center gap-2 pl-1 pr-1.5 text-text-primary md:mb-1 md:min-h-9 empty:hidden [&_.sidebar-row]:gap-3 [&_.sidebar-row]:font-semibold [&>button]:text-inherit has-[>div:only-child:empty]:hidden">
         {action}
       </div>
       <TabsRoot

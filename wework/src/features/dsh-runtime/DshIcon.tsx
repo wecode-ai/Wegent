@@ -1,5 +1,5 @@
 import {
-  AlarmClock,
+  Clock,
   Cloud,
   Download,
   Grid3X3,
@@ -11,7 +11,7 @@ import { DynamicIcon, iconNames, type IconName } from 'lucide-react/dynamic.js'
 
 const DSH_ICON_NAMES = new Set<string>(iconNames)
 const DSH_ICON_ALIASES: Record<string, LucideIcon> = {
-  'alarm-clock': AlarmClock,
+  clock: Clock,
   applications: Grid3X3,
   cloud: Cloud,
   download: Download,

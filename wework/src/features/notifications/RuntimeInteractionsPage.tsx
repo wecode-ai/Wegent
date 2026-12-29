@@ -436,7 +436,7 @@ export function RuntimeInteractionsPage({
         >
           {unified ? (
             <>
-              <header className="absolute right-2 top-0 z-10 flex h-8 items-center">
+              <header className="absolute right-2 top-0 z-10 flex h-8 items-center md:h-9">
                 <h1 className="sr-only">{t('interactions.title')}</h1>
                 {refresh}
               </header>
