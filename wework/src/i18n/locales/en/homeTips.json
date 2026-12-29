@@ -1321,6 +1321,11 @@
       "id": "openCustomWorkbench",
       "module": "workbench",
       "text": "Select Workbenches next to WeWork at the upper left of the main window. Choose a local workbench or select Manage workbenches at the bottom to open the marketplace."
+    },
+    {
+      "id": "messageGroupAssistant",
+      "module": "assistants",
+      "text": "If you own a group, ask your assistant in private to say hello to a member’s default assistant. You can read the reply and follow up in the same chat."
     }
   ]
 }

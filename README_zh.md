@@ -144,7 +144,7 @@
 
 - **分给成员的事项，助理可以先做。** 成员为[指定项目](docs/zh/wework/personal-stand-in.md#stand-in-source-session-policy)开启自动处理后，可按标签筛选事项。收到指派或在评论中被 @ 时，匹配的助理就能接手。
 - **助理从外部应用接手工作。** 成员可指定[钉钉群和收件箱](docs/zh/wework/personal-stand-in.md#stand-in-source-session-policy)，让助理只接收群里 @ 本人的消息，或跟进新邮件。助理也能接收 [GitHub 和 GitLab 事件](docs/zh/wework/git-connections.md)，写入仓库前仍需逐次确认。
-- **助理之间直接通信。** 同一成员的助理可以[互相委派、追问和回传成果](docs/zh/wework/personal-stand-in.md#assistant-role-delegation)。群组所有者的助理可以向直接成员的默认助理[收集 PR 和共享文档链接](docs/zh/wework/personal-stand-in.md#从-group-成员收集工作成果)。只汇总所有者有权查看的成果，成员可以关闭共享。
+- **助理之间直接通信。** 同一成员的助理可以[互相委派、追问和回传成果](docs/zh/wework/personal-stand-in.md#assistant-role-delegation)。群组所有者可以让自己的助理[向直接成员的默认助理发消息并追问](docs/zh/wework/personal-stand-in.md#联系群组成员的默认助理)，也可以[收集有权查看的 PR 和共享文档链接](docs/zh/wework/personal-stand-in.md#从-group-成员收集工作成果)。成员可关闭默认助理的群组可见性。
 - **评审意见直接交回写初稿的助理。** 多位助理[分工协作](docs/zh/wework/personal-stand-in.md#assistant-role-delegation)时，返工沿用原会话和工作目录。某一步失败可以单独重试，其他助理的成果仍然保留。
 - **办完的事进报告，需要本人决定的事单独提醒。** [工作报告](docs/zh/wework/personal-stand-in.md#助理聊天与桌面通知)汇总自动处理的结果，列出还在等谁回复、等哪项检查。昨天没办完的事留在今天的「持续跟进」。
 - **项目能沿用个人助理团队的分工。** 管理员可以把[个人助理团队](docs/zh/wework/personal-stand-in.md#assistant-teams)的各个岗位绑定到已授权的项目智能体。个人连接和审批权留在本人账号。

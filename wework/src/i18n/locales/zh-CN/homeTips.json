@@ -1321,6 +1321,11 @@
       "id": "openCustomWorkbench",
       "module": "workbench",
       "text": "点主窗口左上角 WeWork 旁的「工作台」，选择名称即可打开本机工作台。点菜单底部的「管理工作台」可进入市场。"
+    },
+    {
+      "id": "messageGroupAssistant",
+      "module": "assistants",
+      "text": "如果你是群组所有者，在助理私聊中说「请向研发组林青的默认助理打个招呼」。对方助理的回复会出现在原对话里，你可以接着追问。"
     }
   ]
 }
