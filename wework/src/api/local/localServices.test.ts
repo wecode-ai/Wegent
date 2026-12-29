@@ -5855,7 +5855,7 @@ describe('createLocalAppServices', () => {
     }
   )
 
-  test('preserves question attachment records while model preparation is stalled', async () => {
+  test('preserves question attachments and private delivery while model preparation is stalled', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
     const prepareLocalModelCatalog = vi.fn(() => new Promise<void>(() => {}))
     const api = createRuntimeWorkApiFromIpc(request, async () => 'device-uuid', {
@@ -5883,6 +5883,8 @@ describe('createLocalAppServices', () => {
       address: { deviceId: 'local-device', taskId: 'task-1' },
       message: 'Review the brief',
       requestUserInputResponse: response,
+      conversationContext: 'private_discussion',
+      queueIfBusy: true,
       attachmentIds: [81],
       attachments: [attachment],
     })
@@ -5895,6 +5897,8 @@ describe('createLocalAppServices', () => {
           address: { deviceId: 'device-uuid', taskId: 'task-1' },
           message: 'Review the brief',
           requestUserInputResponse: response,
+          conversationContext: 'private_discussion',
+          queueIfBusy: true,
           attachmentIds: [81],
           attachments: [attachment],
         },

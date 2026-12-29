@@ -25,21 +25,21 @@ use crate::task_store_statements::StatementArg;
 /// The core task columns of the summary query are labeled
 /// `<table>_<column>` so every source can be decoded independently of the
 /// physical table name.
-fn summary_projection(table: &str) -> String {
+fn summary_projection(table: &str, data: &str) -> String {
     format!(
-        "{table}.id AS {table}_id, {table}.name AS {table}_name, \
-         {table}.project_id AS {table}_project_id, \
-         {table}.created_at AS {table}_created_at, \
-         {table}.updated_at AS {table}_updated_at, \
-         {table}.is_active AS task_active_state, \
-         JSON_EXTRACT({table}.json, '$.\"spec\".\"title\"') AS title, \
-         JSON_EXTRACT({table}.json, '$.\"spec\".\"device_id\"') AS device_id, \
-         JSON_EXTRACT({table}.json, '$.\"spec\".\"is_group_chat\"') AS is_group_chat, \
-         JSON_EXTRACT({table}.json, \
+        "{table}.id AS {table}_id, {data}.name AS {table}_name, \
+         {data}.project_id AS {table}_project_id, \
+         {data}.created_at AS {table}_created_at, \
+         {data}.updated_at AS {table}_updated_at, \
+         {data}.is_active AS task_active_state, \
+         JSON_EXTRACT({data}.json, '$.\"spec\".\"title\"') AS title, \
+         JSON_EXTRACT({data}.json, '$.\"spec\".\"device_id\"') AS device_id, \
+         JSON_EXTRACT({data}.json, '$.\"spec\".\"is_group_chat\"') AS is_group_chat, \
+         JSON_EXTRACT({data}.json, \
          '$.\"spec\".\"execution\".\"workspace\".\"source\"') AS workspace_source, \
-         JSON_EXTRACT({table}.json, \
+         JSON_EXTRACT({data}.json, \
          '$.\"spec\".\"execution\".\"workspace\".\"path\"') AS workspace_path, \
-         JSON_EXTRACT({table}.json, '$.\"status\".\"status\"') AS status"
+         JSON_EXTRACT({data}.json, '$.\"status\".\"status\"') AS status"
     )
 }
 
@@ -90,11 +90,22 @@ impl ProjectTaskSummaryQuery<'_> {
     #[must_use]
     pub fn select_statement(&self) -> String {
         let table = self.table;
+        // MySQL filesort can carry the entire JSON column even when it is only
+        // used in a predicate. Sort the narrow driving table and read JSON by
+        // primary key, keeping status and title checks before LIMIT.
+        let (data, join) = if self.limit.is_some() {
+            (
+                "task_data",
+                format!(" STRAIGHT_JOIN {table} AS task_data ON task_data.id = {table}.id"),
+            )
+        } else {
+            (table, String::new())
+        };
         let mut sql = format!(
-            "SELECT {} \nFROM {table} \nWHERE ",
-            summary_projection(table)
+            "SELECT {} FROM {table}{join} WHERE ",
+            summary_projection(table, data)
         );
-        self.push_filters(&mut sql);
+        self.push_filters(&mut sql, data);
         sql.push_str(&format!(" AND {table}.project_id = ?"));
         if self.limit.is_none() {
             sql.push_str(&format!(
@@ -122,7 +133,7 @@ impl ProjectTaskSummaryQuery<'_> {
     pub fn count_statement(&self) -> String {
         let table = self.table;
         let mut sql = format!("SELECT count({table}.id) AS count_1 \nFROM {table} \nWHERE ");
-        self.push_filters(&mut sql);
+        self.push_filters(&mut sql, table);
         sql.push_str(&format!(" AND {table}.project_id = ?"));
         sql
     }
@@ -174,7 +185,7 @@ impl ProjectTaskSummaryQuery<'_> {
         args
     }
 
-    fn push_filters(&self, sql: &mut String) {
+    fn push_filters(&self, sql: &mut String, data: &str) {
         let table = self.table;
         if let Some(predicate) = self.source_predicate {
             sql.push_str(predicate);
@@ -187,7 +198,7 @@ impl ProjectTaskSummaryQuery<'_> {
         };
         sql.push_str(&format!(
             "{table}.kind = 'Task' AND {table}.is_active {active} AND {}",
-            active_task_status_predicate(table)
+            active_task_status_predicate(data)
         ));
         if self.owner_user_id.is_some() {
             sql.push_str(&format!(" AND {table}.user_id = ?"));
@@ -197,7 +208,7 @@ impl ProjectTaskSummaryQuery<'_> {
         }
         if self.title.is_some() {
             sql.push_str(" AND ");
-            sql.push_str(&title_predicate(table));
+            sql.push_str(&title_predicate(data));
         }
     }
 }
@@ -223,7 +234,7 @@ pub struct ProjectTaskSummary {
 }
 
 impl ProjectTaskSummary {
-    /// Decode one row of `summary_projection(table)`.
+    /// Decode one row of `summary_projection`.
     pub fn from_row(row: &MysqlRow, table: &str) -> MysqlResult<Self> {
         Ok(Self {
             id: row.get_required(&format!("{table}_id"))?,
@@ -415,23 +426,23 @@ mod tests {
             limit: Some(51),
             offset: 0,
         };
-        let expected = "SELECT tasks.id AS tasks_id, tasks.name AS tasks_name, \
-            tasks.project_id AS tasks_project_id, tasks.created_at AS tasks_created_at, \
-            tasks.updated_at AS tasks_updated_at, tasks.is_active AS task_active_state, \
-            JSON_EXTRACT(tasks.json, '$.\"spec\".\"title\"') AS title, \
-            JSON_EXTRACT(tasks.json, '$.\"spec\".\"device_id\"') AS device_id, \
-            JSON_EXTRACT(tasks.json, '$.\"spec\".\"is_group_chat\"') AS is_group_chat, \
-            JSON_EXTRACT(tasks.json, '$.\"spec\".\"execution\".\"workspace\".\"source\"') \
+        let expected = "SELECT tasks.id AS tasks_id, task_data.name AS tasks_name, \
+            task_data.project_id AS tasks_project_id, task_data.created_at AS tasks_created_at, \
+            task_data.updated_at AS tasks_updated_at, task_data.is_active AS task_active_state, \
+            JSON_EXTRACT(task_data.json, '$.\"spec\".\"title\"') AS title, \
+            JSON_EXTRACT(task_data.json, '$.\"spec\".\"device_id\"') AS device_id, \
+            JSON_EXTRACT(task_data.json, '$.\"spec\".\"is_group_chat\"') AS is_group_chat, \
+            JSON_EXTRACT(task_data.json, '$.\"spec\".\"execution\".\"workspace\".\"source\"') \
             AS workspace_source, \
-            JSON_EXTRACT(tasks.json, '$.\"spec\".\"execution\".\"workspace\".\"path\"') \
+            JSON_EXTRACT(task_data.json, '$.\"spec\".\"execution\".\"workspace\".\"path\"') \
             AS workspace_path, \
-            JSON_EXTRACT(tasks.json, '$.\"status\".\"status\"') AS status \
-            FROM tasks WHERE tasks.user_id IN (?) AND NOT (EXISTS (SELECT * \
+            JSON_EXTRACT(task_data.json, '$.\"status\".\"status\"') AS status \
+            FROM tasks STRAIGHT_JOIN tasks AS task_data ON task_data.id = tasks.id WHERE tasks.user_id IN (?) AND NOT (EXISTS (SELECT * \
             FROM tasks_0772 WHERE tasks_0772.id = tasks.id)) AND tasks.kind = 'Task' \
             AND tasks.is_active = 1 AND coalesce(CASE \
-            JSON_EXTRACT(JSON_EXTRACT(tasks.json, '$.\"status\"'), '$.\"status\"') \
+            JSON_EXTRACT(JSON_EXTRACT(task_data.json, '$.\"status\"'), '$.\"status\"') \
             WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(\
-            JSON_EXTRACT(tasks.json, '$.\"status\"'), '$.\"status\"')) END, '') != 'DELETE' \
+            JSON_EXTRACT(task_data.json, '$.\"status\"'), '$.\"status\"')) END, '') != 'DELETE' \
             AND tasks.user_id = ? AND tasks.client_origin = ? \
             AND tasks.project_id = ? ORDER BY tasks.created_at DESC, tasks.id DESC LIMIT ?";
         assert_eq!(normalize(&query.select_statement()), normalize(expected));
@@ -494,9 +505,9 @@ mod tests {
         };
         let sql = normalize(&query.select_statement());
         assert!(sql.contains(
-            "AND (lower(coalesce(coalesce(nullif(CASE JSON_EXTRACT(tasks.json, \
+            "AND (lower(coalesce(coalesce(nullif(CASE JSON_EXTRACT(task_data.json, \
              '$.\"spec\".\"title\"') WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(\
-             JSON_EXTRACT(tasks.json, '$.\"spec\".\"title\"')) END, ''), tasks.name), '')) \
+             JSON_EXTRACT(task_data.json, '$.\"spec\".\"title\"')) END, ''), task_data.name), '')) \
              LIKE concat('%', ?, '%') ESCAPE '/'"
         ));
         assert!(

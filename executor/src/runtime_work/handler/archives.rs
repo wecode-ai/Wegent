@@ -366,7 +366,9 @@ impl RuntimeWorkRpcHandler {
         if let Err(error) = self.mark_archived_link_deleted(link) {
             return task_action_failure(link, error.to_string());
         }
-        self.store.delete_task(&link.local_task_id);
+        if self.store.delete_task(&link.local_task_id).is_some() {
+            self.remove_merge_receipts(&link.local_task_id).await;
+        }
         self.history_maintenance_wakeup.notify_one();
         let mut response = task_action_success(link);
         response["cleaned"] = json!(true);
@@ -1164,7 +1166,9 @@ impl RuntimeWorkRpcHandler {
             }
         }
         if errors.is_empty() {
-            self.store.finish_archived_task_deletion(&link);
+            if self.store.finish_archived_task_deletion(&link).is_some() {
+                self.remove_merge_receipts(&link.local_task_id).await;
+            }
             self.history_maintenance_wakeup.notify_one();
         } else {
             log_executor_event(

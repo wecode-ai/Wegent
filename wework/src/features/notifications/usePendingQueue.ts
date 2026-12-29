@@ -25,7 +25,7 @@ export function useOpenPendingQueue() {
   }
 }
 
-export function usePendingReturn(active: boolean) {
+export function usePendingReturn(active: boolean, backdropId?: string) {
   const tabs = useWorkspaceTabs()
   const { t } = useTranslation('common')
   const route = tabs.activeTab.contentRoute
@@ -35,9 +35,9 @@ export function usePendingReturn(active: boolean) {
   )
   const returnTab = useMemo(
     () =>
-      tabs.tabs.find(tab => tab.id === originId && tab.id !== tabs.activeTabId) ??
+      tabs.tabs.find(tab => tab.id === (backdropId ?? originId) && tab.id !== tabs.activeTabId) ??
       tabs.tabs.find(tab => tab.id !== tabs.activeTabId),
-    [originId, tabs.tabs, tabs.activeTabId]
+    [backdropId, originId, tabs.tabs, tabs.activeTabId]
   )
   const returnName =
     returnTab?.contentRoute.split('?')[0] === '/stand-in'

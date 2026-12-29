@@ -242,6 +242,11 @@ describe('SearchableSelect', () => {
                 label: `协作小组 ${index + 1}`,
                 group: '协作小组',
               })),
+              ...Array.from({ length: 4 }, (_, index) => ({
+                value: `agent:${index + 1}`,
+                label: `智能体 ${index + 1}`,
+                group: '智能体',
+              })),
               { value: 'user:1', label: '我', group: '成员' },
             ]}
             onChange={onChange}
@@ -267,6 +272,10 @@ describe('SearchableSelect', () => {
 
   function portalByTestId(testId: string) {
     return document.body.querySelector<HTMLElement>(`[data-testid="${testId}"]`)
+  }
+
+  function isBefore(first: Element, second: Element) {
+    return Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING)
   }
 
   it('recovers failed project reads and prevents choosing restricted sub-issues', async () => {
@@ -344,12 +353,35 @@ describe('SearchableSelect', () => {
     expect(portalByTestId('assignee-option-group:1')).not.toBeNull()
     expect(portalByTestId('assignee-option-group:3')).not.toBeNull()
     expect(portalByTestId('assignee-option-group:4')).toBeNull()
+    expect(portalByTestId('assignee-option-agent:1')).not.toBeNull()
+    expect(portalByTestId('assignee-option-agent:3')).not.toBeNull()
+    expect(portalByTestId('assignee-option-agent:4')).toBeNull()
     expect(portalByTestId('assignee-option-user:1')).not.toBeNull()
 
-    await click(portalByTestId('assignee-show-all-协作小组')!)
+    const firstExpand = portalByTestId('assignee-show-all-协作小组')!
+    const secondExpand = portalByTestId('assignee-show-all-智能体')!
+    expect(isBefore(portalByTestId('assignee-option-group:3')!, firstExpand)).toBe(true)
+    expect(isBefore(firstExpand, portalByTestId('assignee-option-agent:1')!)).toBe(true)
+    expect(isBefore(portalByTestId('assignee-option-agent:3')!, secondExpand)).toBe(true)
+    expect(isBefore(secondExpand, portalByTestId('assignee-option-user:1')!)).toBe(true)
+
+    await click(firstExpand)
 
     expect(portalByTestId('assignee-option-group:7')).not.toBeNull()
     expect(portalByTestId('assignee-show-all-协作小组')).toBeNull()
+    expect(
+      isBefore(
+        portalByTestId('assignee-option-group:7')!,
+        portalByTestId('assignee-option-agent:1')!
+      )
+    ).toBe(true)
+    expect(portalByTestId('assignee-show-all-智能体')).not.toBeNull()
+
+    await click(portalByTestId('assignee-show-all-智能体')!)
+
+    expect(portalByTestId('assignee-option-agent:4')).not.toBeNull()
+    expect(portalByTestId('assignee-show-all-智能体')).toBeNull()
+    expect(portalByTestId('assignee-option-user:1')).not.toBeNull()
   })
 
   it('searches all candidates even when their group is initially limited', async () => {

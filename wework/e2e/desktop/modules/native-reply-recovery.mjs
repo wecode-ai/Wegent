@@ -258,6 +258,13 @@ export async function answerWithNativeReplyStorageFailure(
 
 async function assertRecovered(control, recovery, projectCount) {
   await verifyNoPendingQuestionsOnPage(control, projectCount)
+  assert.equal(Number(await control.command('getElementCount', TEXT)), 0)
+  await control.command('clickWhenEnabled', '[data-testid="interactions-history"]')
+  const row = `[data-testid="interaction-list-item"][data-interaction-id=${JSON.stringify(recovery.interactionId)}]`
+  await control.command('clickWhenEnabled', `${row}:has([data-testid="interaction-draft-label"])`, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command('waitFor', TEXT, { visible: true })
   assert.equal(await control.command('getValue', TEXT), NATIVE_RECOVERY_TEXT)
   const queue = JSON.parse(

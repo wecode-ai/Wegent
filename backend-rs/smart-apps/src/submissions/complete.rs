@@ -6,12 +6,26 @@
 use super::*;
 use crate::smart_apps_marketplace::{
     models::{PublishedSmartAppRow, object_or_empty, pydantic_datetime},
-    service::item,
+    service::{ItemRelease, item_for_release},
 };
-use crate::sql_support::quote_sql_literal as quote;
+use crate::sql_support::{StatementArg, quote_sql_literal as quote};
 use chrono::{Local, NaiveDateTime, Utc};
 use wegent_python_compat::json_compat::python_json_value;
 use wegent_storage::plugin_package::Storage;
+
+#[derive(FromMysqlRow)]
+struct Submission {
+    id: i64,
+    smart_app_id: i64,
+    owner_user_id: i64,
+    version: String,
+    staging_storage_key: String,
+    sha256: String,
+    size_bytes: i64,
+    metadata_json: Json<Value>,
+    error_message: String,
+    created_at: chrono::NaiveDateTime,
+}
 
 fn bad(msg: &str) -> FastApiError {
     FastApiError::detail(StatusCode::BAD_REQUEST, msg.to_owned())
@@ -70,38 +84,6 @@ fn validate_manifest(doc: &Value) -> Result<(), FastApiError> {
     Ok(())
 }
 
-async fn transition(
-    tx: &mut impl MysqlTransaction,
-    id: i64,
-    status: &str,
-    error: Option<&str>,
-) -> Result<(), FastApiError> {
-    let now = Local::now().naive_local();
-    let message = error
-        .map(|e| {
-            format!(
-                "error_message={}, ",
-                quote(&e.chars().take(1000).collect::<String>())
-            )
-        })
-        .unwrap_or_default();
-    tx.execute(format!("UPDATE smart_app_submissions SET status={}, {message}updated_at=? WHERE smart_app_submissions.id = {id}",quote(status)),(now,)).await.map_err(db)?;
-    Ok(())
-}
-async fn submission(state: &SmartAppsState, id: i64) -> Result<MysqlRow, FastApiError> {
-    state
-        .mysql
-        .fetch_one(
-            format!(
-                "SELECT {} FROM smart_app_submissions WHERE smart_app_submissions.id = {id}",
-                columns("smart_app_submissions", FIELDS, true)
-            ),
-            (),
-        )
-        .await
-        .map_err(db)
-}
-
 #[brz_http_server::post("/api/smart-apps/submissions/:submission_id/complete")]
 async fn complete(
     #[inject(state)] state: &SmartAppsState,
@@ -110,144 +92,301 @@ async fn complete(
 ) -> Result<Value, FastApiError> {
     let uid = i64::from(user.id);
     let id = submission_id;
+    let row = start_scan(state, id, uid).await?;
+    let (app, release) = finish_scan(state, &row).await?;
+    let response = json!({
+        "id": id, "smartAppId": app.id, "version": release.version, "status": "published",
+        "error": row.error_message, "createdAt": pydantic_datetime(row.created_at)
+    });
+    let projected = item_for_release(&app, release, "owner", user.0.user_name)
+        .await
+        .map_err(db)?;
+    Ok(json!({"submission":response,"item":projected}))
+}
+
+async fn start_scan(state: &SmartAppsState, id: i64, uid: i64) -> Result<Submission, FastApiError> {
     transaction_outcome::run(
         &state.mysql,
         async |tx| {
-            lock_submission(tx, id, uid).await?;
-            transition(tx, id, "scanning", None).await?;
-            Ok(Completion::Commit(()))
+            let row: Submission = lock_submission(
+                tx,
+                id,
+                uid,
+                "id, smart_app_id, owner_user_id, version, staging_storage_key, \
+                 sha256, size_bytes, metadata_json, error_message, created_at",
+            )
+            .await?;
+            tx.execute(
+                "UPDATE smart_app_submissions SET status='scanning', updated_at=? WHERE id=?",
+                (Local::now().naive_local(), id),
+            )
+            .await
+            .map_err(db)?;
+            Ok(Completion::Commit(row))
         },
         FastApiError::unhandled,
     )
-    .await?;
-    let (app_id, storage, key) = match publish(state, id, uid).await {
-        Ok(result) => result,
-        Err(error) => {
-            let row = submission(state, id).await?;
-            if row.get_at::<String>(4).map_err(db)? == "scanning" {
-                transaction_outcome::run(
-                    &state.mysql,
-                    async |tx| {
-                        transition(
-                            tx,
-                            id,
-                            "rejected",
-                            Some(
-                                error
-                                    .detail_message()
-                                    .unwrap_or("Smart app publication failed"),
-                            ),
-                        )
-                        .await?;
-                        Ok(Completion::Commit(()))
-                    },
-                    FastApiError::unhandled,
+    .await
+}
+
+// A commit can succeed on MySQL even when its acknowledgement is lost.
+// Serialize rejection with that commit before removing any release objects.
+async fn reject(
+    state: &SmartAppsState,
+    row: &Submission,
+    error: &FastApiError,
+) -> Result<bool, FastApiError> {
+    transaction_outcome::run(
+        &state.mysql,
+        async |tx| {
+            let status: String = tx
+                .fetch_one(
+                    "SELECT status FROM smart_app_submissions \
+                     WHERE id=? AND owner_user_id=? FOR UPDATE",
+                    (row.id, row.owner_user_id),
                 )
-                .await?;
+                .await
+                .map_err(db)?;
+            if status != "scanning" {
+                return Ok(Completion::Commit(matches!(
+                    status.as_str(),
+                    "cancelled" | "rejected"
+                )));
             }
+            let message: String = error
+                .detail_message()
+                .unwrap_or("Smart app publication failed")
+                .chars()
+                .take(1000)
+                .collect();
+            tx.execute(
+                "UPDATE smart_app_submissions SET status='rejected', error_message=?, \
+                 updated_at=? WHERE id=?",
+                (message, Local::now().naive_local(), row.id),
+            )
+            .await
+            .map_err(db)?;
+            Ok(Completion::Commit(true))
+        },
+        FastApiError::unhandled,
+    )
+    .await
+}
+
+async fn finish_scan(
+    state: &SmartAppsState,
+    row: &Submission,
+) -> Result<(PublishedSmartAppRow, ItemRelease), FastApiError> {
+    let storage = match Storage::new() {
+        Ok(storage) => storage,
+        Err(error) => {
+            let error = storage_error(error);
+            reject(state, row, &error).await?;
             return Err(error);
         }
     };
-    let refreshed: MysqlRow = state
-        .mysql
-        .fetch_one(crate::smart_apps_download::db::FIND_SMART_APP, (app_id,))
-        .await
-        .map_err(db)?;
-    let app = from_refresh(&refreshed)?;
-    let row = submission(state, id).await?;
-    let _ = storage.delete(&key).await;
-    let Json(metadata): Json<Value> = row.get_at(8).map_err(db)?;
-    if let Some((prefix, _)) = key.rsplit_once('/') {
-        let prefix = format!("{prefix}/");
-        for asset in metadata
-            .get("icon")
-            .into_iter()
-            .chain(metadata["screenshots"].as_array().into_iter().flatten())
-        {
-            if let Some(key) = asset["key"]
-                .as_str()
-                .filter(|key| key.starts_with(&prefix) && !key.contains(".."))
-            {
-                let _ = storage.delete(key).await;
-            }
+    let mut objects = assets::ReleaseObjects {
+        storage: &storage,
+        app_id: row.smart_app_id,
+        submission_id: row.id,
+        created: vec![],
+    };
+    let result = publish(state, row, &mut objects).await;
+    let mut discard = vec![];
+    if let Err(error) = &result {
+        if !reject(state, row, error).await? {
+            return result;
+        }
+        discard = objects.created;
+    }
+    discard.extend(staging_keys(row));
+    if storage.delete_batch(discard).await.is_err() {
+        tracing::warn!(
+            submission_id = row.id,
+            "Failed to clean up Smart app upload objects"
+        );
+    }
+    result
+}
+
+fn staging_keys(row: &Submission) -> Vec<String> {
+    let key = &row.staging_storage_key;
+    let Some((prefix, _)) = key.rsplit_once('/') else {
+        return vec![];
+    };
+    if !prefix.starts_with(&format!("smart-apps/staging/{}/", row.owner_user_id))
+        || key.split('/').any(|part| matches!(part, "." | ".."))
+    {
+        return vec![];
+    }
+    let meta = &row.metadata_json.0;
+    let mut keys = vec![key.clone()];
+    for asset in meta
+        .get("icon")
+        .into_iter()
+        .chain(meta["screenshots"].as_array().into_iter().flatten())
+    {
+        if let Some(key) = asset["key"].as_str().filter(|k| {
+            !k.contains("..") && k.rsplit_once('/').is_some_and(|(dir, _)| dir == prefix)
+        }) {
+            keys.push(key.to_owned());
         }
     }
-    let response = json!({"id":id,"smartAppId":app_id,"version":row.get_at::<String>(3).map_err(db)?,"status":row.get_at::<String>(4).map_err(db)?,"error":row.get_at::<String>(9).map_err(db)?,"createdAt":pydantic_datetime(row.get_at(10).map_err(db)?)});
-    let projected = item(&state.mysql, &app, "owner", None).await.map_err(db)?;
-    Ok(json!({"submission":response,"item":projected}))
+    keys
 }
-fn from_refresh(row: &MysqlRow) -> Result<PublishedSmartAppRow, FastApiError> {
-    Ok(PublishedSmartAppRow {
-        id: row.get_at(0).map_err(db)?,
-        owner_user_id: row.get_at(1).map_err(db)?,
-        name: row.get_at(2).map_err(db)?,
-        display_name: row.get_at(3).map_err(db)?,
-        summary: row.get_at(4).map_err(db)?,
-        description_md: row.get_at(5).map_err(db)?,
-        source_type: row.get_at(6).map_err(db)?,
-        visibility: row.get_at(7).map_err(db)?,
-        status: row.get_at(8).map_err(db)?,
-        tags_json: row.get_at(9).map_err(db)?,
-        icon_storage_key: row.get_at(10).map_err(db)?,
-        screenshots_json: row.get_at(11).map_err(db)?,
-        extensions_json: row.get_at(12).map_err(db)?,
-        latest_release_id: row.get_at(13).map_err(db)?,
-        featured_rank: row.get_at(14).map_err(db)?,
-        is_listed: row.get_at(15).map_err(db)?,
-        created_at: row.get_at(16).map_err(db)?,
-        updated_at: row.get_at(17).map_err(db)?,
-        published_at: row.get_at(18).map_err(db)?,
-    })
+
+async fn checked_app(
+    state: &SmartAppsState,
+    row: &Submission,
+    manifest: &Value,
+) -> Result<PublishedSmartAppRow, FastApiError> {
+    let app_id = row.smart_app_id;
+    let version = &row.version;
+    // A newly created draft may not exist on the reader yet.
+    transaction_outcome::run(
+        &state.mysql,
+        async |tx| {
+            let app: Option<PublishedSmartAppRow> = tx
+                .fetch_optional(format!("{SMART_APP_SELECT}smart_apps.id = ?"), (app_id,))
+                .await
+                .map_err(db)?;
+            let app = app
+                .filter(|app| {
+                    app.owner_user_id == row.owner_user_id
+                        && app.name == text(manifest, "name")
+                        && version == text(manifest, "version")
+                })
+                .ok_or_else(|| bad("Uploaded Smart app identity does not match the submission"))?;
+            init::newer(tx, app_id, app.latest_release_id, version).await?;
+            // Older submissions materialized inherited grants without a base revision.
+            // Only a first publication can safely apply an unbound explicit scope.
+            let meta = &row.metadata_json.0;
+            if !meta["scope"].is_null()
+                && meta["baseReleaseId"].as_i64().unwrap_or(0) != app.latest_release_id
+            {
+                return Err(conflict("Smart app release changed during publication"));
+            }
+            Ok(Completion::Commit(app))
+        },
+        FastApiError::unhandled,
+    )
+    .await
 }
+
 async fn publish(
     state: &SmartAppsState,
-    id: i64,
-    uid: i64,
-) -> Result<(i64, Storage, String), FastApiError> {
-    let row = submission(state, id).await?;
-    let app_id: i64 = row.get_at(1).map_err(db)?;
-    let version: String = row.get_at(3).map_err(db)?;
-    let key: String = row.get_at(5).map_err(db)?;
-    let digest: String = row.get_at(6).map_err(db)?;
-    let size: i64 = row.get_at(7).map_err(db)?;
-    let Json(meta): Json<Value> = row.get_at(8).map_err(db)?;
-    let storage = Storage::new().map_err(storage_error)?;
-    let bytes = storage.get(&key).await.map_err(storage_error)?;
-    verify_package(&bytes, size, &digest)?;
+    row: &Submission,
+    objects: &mut assets::ReleaseObjects<'_>,
+) -> Result<(PublishedSmartAppRow, ItemRelease), FastApiError> {
+    let key = &row.staging_storage_key;
+    let bytes = objects.storage.get(key).await.map_err(storage_error)?;
+    verify_package(&bytes, row.size_bytes, &row.sha256)?;
     let (manifest, report) = parse(&bytes)?;
-    let app: PublishedSmartAppRow = state
-        .mysql
-        .fetch_optional(format!("{SMART_APP_SELECT}smart_apps.id = {app_id}"), ())
-        .await
-        .map_err(db)?
-        .ok_or_else(|| bad("Uploaded Smart app identity does not match the submission"))?;
-    if app.owner_user_id != uid
-        || app.name != text(&manifest, "name")
-        || version != text(&manifest, "version")
-    {
-        return Err(bad(
-            "Uploaded Smart app identity does not match the submission",
-        ));
-    }
-    init::newer(state, app_id, &version).await?;
+    let app = checked_app(state, row, &manifest).await?;
+    let release_key = objects.package(&row.version, &row.sha256, &bytes).await?;
+    drop(bytes);
+    let activated = objects.activate(key, &row.metadata_json.0, &app).await?;
+    transaction_outcome::run(
+        &state.mysql,
+        async |tx| {
+            let result =
+                promote(tx, row, &app, &manifest, &report, &release_key, &activated).await?;
+            Ok(Completion::Commit(result))
+        },
+        FastApiError::unhandled,
+    )
+    .await
+}
 
-    let release_key = format!("smart-apps/releases/{app_id}/{version}/{digest}.zip");
-    storage
-        .put(&release_key, &bytes)
+async fn insert_release(
+    tx: &mut impl MysqlTransaction,
+    row: &Submission,
+    manifest: &Value,
+    report: &Value,
+    release_key: &str,
+) -> Result<ItemRelease, FastApiError> {
+    let meta = &row.metadata_json.0;
+    let published_at = Local::now().naive_local();
+    let notes = meta["releaseNotes"].as_str().unwrap_or_default();
+    let sql = "INSERT INTO smart_app_releases (smart_app_id, version, manifest_json, release_notes, \
+        storage_key, sha256, size_bytes, scan_status, scan_report_json, extensions_json, \
+        created_by_user_id, created_at, published_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'passed', ?, ?, ?, ?, ?)";
+    let release_id = tx
+        .execute(
+            sql,
+            (
+                row.smart_app_id,
+                row.version.as_str(),
+                python_json_value(manifest),
+                notes,
+                release_key,
+                row.sha256.as_str(),
+                row.size_bytes,
+                python_json_value(report),
+                python_json_value(&meta["releaseExtensions"]),
+                row.owner_user_id,
+                published_at,
+                published_at,
+            ),
+        )
         .await
-        .map_err(storage_error)?;
-    let activated = assets::activate(&storage, &key, app_id, &meta).await?;
-    transaction_outcome::run(&state.mysql,async |tx|{
- let created=Local::now().naive_local();
- let published=Local::now().naive_local();
- let sql="INSERT INTO smart_app_releases (smart_app_id, version, manifest_json, release_notes, storage_key, sha256, size_bytes, scan_status, scan_report_json, extensions_json, created_by_user_id, created_at, published_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'passed', ?, ?, ?, ?, ?)";
- let release=tx.execute(sql,(app_id,version.as_str(),python_json_value(&manifest),meta["releaseNotes"].as_str().unwrap_or_default(),release_key.as_str(),digest.as_str(),size,python_json_value(&report),python_json_value(&meta["releaseExtensions"]),uid,created,published)).await.map_err(db)?.last_insert_id;
- replace_grants(tx,app_id,uid,&meta).await?;
- update_app(tx,&app,&manifest,&meta,release as i64,&activated).await?;
- transition(tx,id,"published",None).await?;
- Ok(Completion::Commit(()))
- },FastApiError::unhandled).await?;
-    Ok((app_id, storage, key))
+        .map_err(|error| {
+            if error.is_duplicate_key() {
+                conflict("Smart app version already exists")
+            } else {
+                db(error)
+            }
+        })?
+        .last_insert_id as i64;
+    Ok(ItemRelease {
+        id: release_id,
+        version: row.version.clone(),
+        release_notes: notes.to_owned(),
+        size_bytes: row.size_bytes,
+        requirements: manifest["requirements"].clone(),
+        extensions: meta["releaseExtensions"].clone(),
+        published_at,
+    })
+}
+
+async fn promote(
+    tx: &mut impl MysqlTransaction,
+    row: &Submission,
+    app: &PublishedSmartAppRow,
+    manifest: &Value,
+    report: &Value,
+    release_key: &str,
+    activated: &assets::Activated,
+) -> Result<(PublishedSmartAppRow, ItemRelease), FastApiError> {
+    let meta = &row.metadata_json.0;
+    let inherit = meta["scope"].is_null();
+    let release = insert_release(tx, row, manifest, report, release_key).await?;
+    update_app(tx, app, manifest, meta, release.id, activated).await?;
+
+    // If the owner cancelled during the scan, roll back the entire promotion.
+    let result = tx
+        .execute(
+            "UPDATE smart_app_submissions SET status='published', updated_at=? \
+             WHERE id=? AND owner_user_id=? AND status='scanning'",
+            (Local::now().naive_local(), row.id, row.owner_user_id),
+        )
+        .await
+        .map_err(db)?;
+    if result.rows_affected != 1 {
+        return Err(conflict("Submission is not scanning"));
+    }
+
+    // Read back the updated app while its release pointer still belongs to this transaction.
+    let published: PublishedSmartAppRow = tx
+        .fetch_one(format!("{SMART_APP_SELECT}smart_apps.id = ?"), (app.id,))
+        .await
+        .map_err(db)?;
+    if inherit {
+        init::validate_inherited_access(tx, app.id, &published.visibility).await?;
+    } else {
+        replace_grants(tx, app.id, row.owner_user_id, meta).await?;
+    }
+    Ok((published, release))
 }
 
 async fn replace_grants(
@@ -256,31 +395,50 @@ async fn replace_grants(
     uid: i64,
     meta: &Value,
 ) -> Result<(), FastApiError> {
-    tx.execute("DELETE FROM resource_members WHERE resource_members.resource_type IN ('SmartApp', 'SMART_APP') AND resource_members.resource_id = ?",(id,)).await.map_err(db)?;
+    use StatementArg::{DateTime, Int, Str};
+    tx.execute(
+        "DELETE FROM resource_members WHERE resource_type IN ('SmartApp', 'SMART_APP') AND resource_id = ?",
+        (id,),
+    ).await.map_err(db)?;
     if meta["scope"] != "restricted" {
         return Ok(());
     }
-    let reviewed = Local::now().naive_local();
     let targets = meta["targets"]
         .as_array()
         .ok_or_else(FastApiError::internal)?;
-    for target in targets {
-        let kind = text(target, "entityType");
-        let entity = text(target, "entityId");
-        let name = target["displayName"].as_str().unwrap_or_default();
-        let user = if kind == "user" {
-            entity.parse::<i64>().map_err(db)?
-        } else {
-            0
-        };
-        let requested = Utc::now().naive_utc();
-        let sql = "INSERT INTO resource_members (resource_type, resource_id, entity_type, entity_id, entity_display_name, user_id, `role`, status, invited_by_user_id, share_link_id, reviewed_by_user_id, reviewed_at, copied_resource_id, requested_at, created_at, updated_at) VALUES ('SmartApp', ?, ?, ?, ?, ?, 'Reporter', 'approved', ?, 0, ?, ?, 0, ?, now(), now())";
-        tx.execute(
-            sql,
-            (id, kind, entity, name, user, uid, uid, reviewed, requested),
-        )
-        .await
-        .map_err(db)?;
+    let reviewed = Local::now().naive_local();
+    let requested = Utc::now().naive_utc();
+    const INSERT: &str = "INSERT INTO resource_members (resource_type, resource_id, entity_type, \
+        entity_id, entity_display_name, user_id, `role`, status, invited_by_user_id, share_link_id, \
+        reviewed_by_user_id, reviewed_at, copied_resource_id, requested_at, created_at, updated_at) VALUES ";
+    const VALUES: &str =
+        "('SmartApp', ?, ?, ?, ?, ?, 'Reporter', 'approved', ?, 0, ?, ?, 0, ?, now(), now())";
+    // Bound statement size without one database round trip per recipient.
+    for batch in targets.chunks(128) {
+        let mut args = Vec::with_capacity(9 * batch.len());
+        for target in batch {
+            let kind = text(target, "entityType");
+            let entity = text(target, "entityId");
+            let name = target["displayName"].as_str().unwrap_or_default();
+            let user = if kind == "user" {
+                entity.parse::<i64>().map_err(db)?
+            } else {
+                0
+            };
+            args.extend([
+                Int(id),
+                Str(kind.into()),
+                Str(entity.into()),
+                Str(name.into()),
+                Int(user),
+                Int(uid),
+                Int(uid),
+                DateTime(reviewed),
+                DateTime(requested),
+            ]);
+        }
+        let sql = format!("{INSERT}{}", vec![VALUES; batch.len()].join(", "));
+        tx.execute(sql, args).await.map_err(db)?;
     }
     Ok(())
 }
@@ -377,16 +535,15 @@ async fn update_app(
     if let Some(date) = published {
         changes.push(format!("published_at='{date}'"));
     }
-    tx.execute(
-        format!(
-            "UPDATE smart_apps SET {} WHERE smart_apps.id = {}",
-            changes.join(", "),
-            app.id
-        ),
-        (now,),
-    )
-    .await
-    .map_err(db)?;
+    // Another release may have been committed while this package was in storage.
+    let changed = tx.execute(
+        format!("UPDATE smart_apps SET {} WHERE id = ? AND owner_user_id = ? AND latest_release_id = ?",
+            changes.join(", ")),
+        (now, app.id, app.owner_user_id, app.latest_release_id),
+    ).await.map_err(db)?;
+    if changed.rows_affected != 1 {
+        return Err(conflict("Smart app release changed during publication"));
+    }
     Ok(())
 }
 
@@ -397,3 +554,6 @@ fn check_manifest_before_release() {
     manifest["entry"]["installPackage"] = json!("../outside");
     assert!(validate_manifest(&manifest).is_err());
 }
+
+#[cfg(test)]
+mod mysql_tests;

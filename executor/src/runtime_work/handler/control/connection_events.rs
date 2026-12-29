@@ -13,6 +13,7 @@ mod goal_reconciliation;
 mod guidance;
 mod inquiries;
 pub(in crate::runtime_work::handler) use inquiries::InquiryIntake;
+mod merge_failure;
 mod observations;
 mod observers;
 mod poll_schedule;
@@ -476,6 +477,16 @@ impl RuntimeWorkRpcHandler {
             &self.event_subscription_path(),
             scope,
             |transaction, state| {
+                // A delayed admission cannot recreate a receipt after conversation deletion.
+                if matches!(
+                    persisted["status"].as_str(),
+                    Some("preparing" | "armed" | "pending" | "resuming_goal" | "delivered")
+                ) && state["operations"][id]["status"] != persisted["status"]
+                    && merge_failure::is_merge_wait(&persisted)
+                    && self.store.read_loaded_task(task, |_| ()).is_none()
+                {
+                    return Err(invalid("Conversation no longer exists"));
+                }
                 let mut delta = None;
                 for old_id in superseded {
                     let old = state["operations"]

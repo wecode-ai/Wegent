@@ -1,3 +1,4 @@
+import { RestoredPageContext } from '@/hooks/transcriptPresentation'
 import { useMarkdownStyle } from './useMarkdownStyle'
 import { useDiagramParts } from './useDiagramParts'
 import { MermaidDiagram } from './MermaidDiagram'
@@ -7,7 +8,7 @@ import { mobileTokens } from '@/mobileTokens'
 import { showErrorAlert } from '@/services/errorAlerts'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import * as Clipboard from 'expo-clipboard'
-import { memo, useCallback, useMemo, useRef } from 'react'
+import { memo, use, useCallback, useLayoutEffect, useMemo, useRef } from 'react'
 import {
   EnrichedMarkdownText,
   type AccessibilityLabels,
@@ -122,11 +123,12 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
   muted = false,
   streaming = false,
 }: AssistantMarkdownProps) {
+  const restored = streaming && use(RestoredPageContext)
   const latestContent = useRef(children)
   latestContent.current = children
   const content = useBufferedStreamingText(
     children,
-    streaming,
+    streaming && !restored,
     children.length < 4_000 ? 48 : children.length < 32_000 ? 96 : 160
   )
   const hasDefinitions = useMemo(() => hasMarkdownReferenceDefinitions(content), [content])
@@ -324,7 +326,7 @@ const MarkdownPart = memo(function MarkdownPart({
   diagram,
   markdownStyle,
   trailingMargin,
-  streaming,
+  streaming: live,
   onCopyMessage,
   onCodeCopied,
 }: {
@@ -353,6 +355,16 @@ const MarkdownPart = memo(function MarkdownPart({
     },
     [filePreview]
   )
+  // Native views animate from zero on mount. Establish a baseline before enabling tail fades.
+  const previousLength = useRef<number | null>(null)
+  const streaming =
+    live &&
+    !use(RestoredPageContext) &&
+    previousLength.current !== null &&
+    markdown.length > previousLength.current
+  useLayoutEffect(() => {
+    previousLength.current = markdown.length
+  }, [markdown.length])
   const text = (
     <EnrichedMarkdownText
       accessibilityLabels={ACCESSIBILITY_LABELS}
