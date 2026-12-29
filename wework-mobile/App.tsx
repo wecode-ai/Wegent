@@ -202,9 +202,9 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
     [setProjectPinned, renameProject, removeProject, archiveConversation]
   )
   const createConversation = useCallback<ListProps['onNewConversation']>(
-    workspace => {
+    (workspace, project) => {
       pendingComposerFocus.current = enterConversation()
-      startNewConversation(workspace)
+      startNewConversation(workspace, project)
     },
     [enterConversation, startNewConversation]
   )
@@ -230,10 +230,15 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
     () =>
       workspaces.find(
         item =>
+          (!runtime.selectedProject ||
+            (item.projectWork.project.key === runtime.selectedProject.key &&
+              item.projectWork.project.stateDeviceId === runtime.selectedProject.stateDeviceId)) &&
           item.workspace.deviceId === runtime.selectedWorkspace?.deviceId &&
           item.workspace.workspacePath === runtime.selectedWorkspace.workspacePath
-      )?.projectWork.project ?? null,
-    [runtime.selectedWorkspace, workspaces]
+      )?.projectWork.project ??
+      runtime.selectedProject ??
+      null,
+    [runtime.selectedProject, runtime.selectedWorkspace, workspaces]
   )
   const handleBrowseProjectDirectories = useCallback(
     (deviceId: string, path?: string, showHidden?: boolean) =>
@@ -499,7 +504,10 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                     }}
                     onNewConversation={() => {
                       const request = enterConversation()
-                      runtime.startNewConversation(runtime.selectedWorkspace ?? undefined)
+                      runtime.startNewConversation(
+                        runtime.selectedWorkspace ?? undefined,
+                        runtime.selectedProject ?? undefined
+                      )
                       setComposerFocusRequest(request)
                     }}
                     onOpenAdvancedModel={() => navigation.navigate('modelPicker')}
@@ -793,8 +801,8 @@ const RuntimeConversationList = memo(function RuntimeConversationList({
       {...props}
       onSettings={() => openSettings(navigation)}
       onArchives={() => navigation.navigate('archives')}
-      onNewConversation={workspace => {
-        onNewConversation(workspace)
+      onNewConversation={(workspace, project) => {
+        onNewConversation(workspace, project)
         navigation.navigate('conversation')
       }}
       conversationActions={actions}

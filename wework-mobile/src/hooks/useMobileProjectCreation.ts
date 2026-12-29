@@ -4,7 +4,12 @@ import * as Crypto from 'expo-crypto'
 import { useCallback, type RefObject } from 'react'
 import { mobileExecutionTargetId, mobileProjectCreatableDevices } from '@/domain/deviceOrdering'
 import type { RuntimeApi } from '@/services/runtimeApi'
-import type { DeviceInfo, RuntimeDeviceWorkspace, RuntimeWorkListResponse } from '@/types/runtime'
+import type {
+  DeviceInfo,
+  RuntimeDeviceWorkspace,
+  RuntimeProjectRef,
+  RuntimeWorkListResponse,
+} from '@/types/runtime'
 import { messageFrom } from './mobileRuntimeHelpers'
 
 export function useMobileProjectCreation({
@@ -26,7 +31,7 @@ export function useMobileProjectCreation({
   workRef: RefObject<RuntimeWorkListResponse>
   publishSelectedDevice: (deviceId: string) => unknown
   reloadWork: (deviceId: string) => Promise<RuntimeWorkListResponse>
-  startNewConversation: (workspace: RuntimeDeviceWorkspace, projectKey: string) => void
+  startNewConversation: (workspace: RuntimeDeviceWorkspace, project: RuntimeProjectRef) => void
   setLoading: (loading: boolean) => void
   setError: (error: string | null) => void
 }) {
@@ -79,16 +84,15 @@ export function useMobileProjectCreation({
         }
         // A superseded list request returns its own result without publishing it.
         if (work !== workRef.current || !canContinue(input.deviceId)) return created
-        const workspace = work.projects
-          .find(group => group.project.key === projectKey)
-          ?.deviceWorkspaces.find(
-            candidate =>
-              candidate.available &&
-              candidate.deviceId === input.deviceId &&
-              worktreeWorkspaceDeviceId(candidate) === input.deviceId &&
-              candidate.workspacePath === result.roots[0]
-          )
-        if (workspace) startNewConversation(workspace, projectKey)
+        const group = work.projects.find(group => group.project.key === projectKey)
+        const workspace = group?.deviceWorkspaces.find(
+          candidate =>
+            candidate.available &&
+            candidate.deviceId === input.deviceId &&
+            worktreeWorkspaceDeviceId(candidate) === input.deviceId &&
+            candidate.workspacePath === result.roots[0]
+        )
+        if (workspace && group) startNewConversation(workspace, group.project)
         return { name: result.name, ready: Boolean(workspace) }
       } catch (cause) {
         setError(messageFrom(cause))

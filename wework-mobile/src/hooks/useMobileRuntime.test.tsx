@@ -1585,12 +1585,21 @@ describe('creating a conversation on the only computer', () => {
     const workspace = { ...workFor(deviceId).chats[0]!, tasks: [] }
     state.api.upsertLocalProject = async input => ({ ...input, accepted: true })
     mocks.randomUUID.mockReturnValueOnce('new-project')
+    const projects = ['existing-project', 'new-project'].map(key => ({
+      project: {
+        key,
+        name: key,
+        source: 'local_project',
+        roots: (key === 'existing-project'
+          ? [workspace.workspacePath, '/extra']
+          : [workspace.workspacePath]
+        ).map(path => ({ kind: 'local', path })),
+      },
+      deviceWorkspaces: [{ ...workspace }],
+    }))
     mocks.listWork.mockResolvedValue({
       ...emptyWork,
-      projects: ['existing-project', 'new-project'].map(key => ({
-        project: { key, name: key },
-        deviceWorkspaces: [{ ...workspace }],
-      })),
+      projects,
     })
     await act(async () => {
       const created = await state.createProject(
@@ -1599,6 +1608,11 @@ describe('creating a conversation on the only computer', () => {
       )
       expect(created.ready).toBe(true)
     })
+    expect(state.selectedProject?.key).toBe('new-project')
+    for (const group of [...projects, ...projects]) {
+      await act(() => state.selectWorkspace(group.deviceWorkspaces[0]!, group.project))
+      expect(state.selectedProject?.key).toBe(group.project.key)
+    }
     await act(async () => {
       expect(await state.send('Inspect this project')).toBe(true)
     })

@@ -1,4 +1,8 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
+import {
+  runtimeProjectUiId,
+  runtimeProjectWorkKey,
+} from '../../../packages/chat-core/src/runtime-project'
 import { useKeyboardChatComposerInset } from '@legendapp/list/keyboard'
 import type { LegendListRef } from '@legendapp/list/react-native'
 import { useFocusEffect, useIsFocused, useNavigation } from '@react-navigation/native'
@@ -50,6 +54,8 @@ import type {
   RuntimeAttachment,
   RuntimeComposerApp,
   RuntimeDeviceWorkspace,
+  RuntimeProjectRef,
+  RuntimeProjectWork,
   RuntimeTaskAddress,
   RuntimeUploadAsset,
   UnifiedModel,
@@ -85,6 +91,7 @@ import { groupModelsByFamily } from '../../../packages/collaboration/src/control
 
 export interface ConversationWorkspaceChoice {
   projectName: string
+  projectWork?: RuntimeProjectWork
   workspace: RuntimeDeviceWorkspace
 }
 
@@ -139,7 +146,7 @@ interface ConversationScreenProps {
     commandApproval?: RuntimeCommandApprovalMode
   ) => void
   onSelectCommandApproval?: (mode: RuntimeCommandApprovalMode) => void
-  onSelectWorkspace: (workspace: RuntimeDeviceWorkspace | null) => void
+  onSelectWorkspace: (workspace: RuntimeDeviceWorkspace | null, project?: RuntimeProjectRef) => void
   followUp?: import('@/hooks/mobileRuntimeTypes').MobileRuntimeState['followUp']
   onSend: (message: string, options?: NewConversationOptions) => Promise<boolean>
   onStop: () => Promise<boolean>
@@ -300,14 +307,20 @@ export function ConversationScreen(props: ConversationScreenProps) {
                   worktreeWorkspaceDeviceId(item.workspace) === configurationDevice?.device_id
               )
               .map(item => ({
-                id: `${item.workspace.deviceId}:${item.workspace.workspacePath}`,
+                id: JSON.stringify([
+                  item.projectWork && runtimeProjectWorkKey(item.projectWork),
+                  item.workspace.deviceId,
+                  item.workspace.workspacePath,
+                ]),
                 label: item.projectName,
                 detail: item.workspace.workspacePath,
                 icon: 'folder-outline' as const,
                 selected:
+                  (!item.projectWork ||
+                    runtimeProjectUiId(item.projectWork.project) === props.selectedProjectId) &&
                   item.workspace.workspacePath === props.selectedWorkspace?.workspacePath &&
                   item.workspace.deviceId === props.selectedWorkspace.deviceId,
-                onPress: () => props.onSelectWorkspace(item.workspace),
+                onPress: () => props.onSelectWorkspace(item.workspace, item.projectWork?.project),
               })),
           ]
         : selector === 'workMode'

@@ -111,7 +111,10 @@ describe('mobile uses PC atomic project creation', () => {
       roots: ['/repo'],
       name: 'Project',
     })
-    expect(state.startNewConversation).toHaveBeenCalledWith(state.workspace, 'project-uuid')
+    expect(state.startNewConversation).toHaveBeenCalledWith(
+      state.workspace,
+      state.workRef.current.projects[0]!.project
+    )
     expect(result).toEqual({ name: 'Project', ready: true })
   })
   it.each([
@@ -216,7 +219,10 @@ describe('mobile uses PC atomic project creation', () => {
     const device = state.devices.current[0]!
     state.devices.current = [{ ...device, execution_target_id: 'app-record-22' }, device]
     await expect(created).resolves.toEqual({ name: 'Project', ready: true })
-    expect(state.startNewConversation).toHaveBeenCalledWith(state.workspace, 'project-uuid')
+    expect(state.startNewConversation).toHaveBeenCalledWith(
+      state.workspace,
+      state.workRef.current.projects[0]!.project
+    )
   })
   it.each([
     ['/home/a\\b', 'a\\b'],

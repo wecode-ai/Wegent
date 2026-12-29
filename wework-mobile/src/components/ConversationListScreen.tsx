@@ -94,7 +94,10 @@ interface ConversationListScreenProps {
   onSearch: (value: string) => void
   onRefresh: () => Promise<void>
   onSelectConversation: (item: ConversationItem) => void
-  onNewConversation: (workspace?: RuntimeDeviceWorkspace) => void
+  onNewConversation: (
+    workspace?: RuntimeDeviceWorkspace,
+    project?: RuntimeProjectWork['project']
+  ) => void
   onNewProject: () => void
   onSettings: () => void
   onArchives?: () => void

@@ -64,6 +64,7 @@ import type {
   ConversationItem,
   DeviceInfo,
   RuntimeDeviceWorkspace,
+  RuntimeProjectRef,
   RuntimeTaskAddress,
   RuntimeWorkListResponse,
   UnifiedModel,
@@ -108,7 +109,7 @@ export function useMobileRuntime(
   const [currentTitle, setCurrentTitle] = useState('新会话')
   const [workspaceSelection, setWorkspaceSelection] = useState<{
     workspace: RuntimeDeviceWorkspace
-    projectKey?: string
+    project?: RuntimeProjectRef
   } | null>(null)
   const workspaceChoice = workspaceSelection?.workspace ?? null
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null)
@@ -119,6 +120,7 @@ export function useMobileRuntime(
     (currentAddress && workspaceChoice?.deviceId === currentAddress.deviceId)
       ? workspaceChoice
       : null
+  const selectedProject = selectedWorkspace ? (workspaceSelection?.project ?? null) : null
   const [allDevicesSelected, setAllDevicesSelected] = useState(false)
   const [cloudModels, setCloudModels] = useState<UnifiedModel[]>([])
   const visibleDevices = useMemo(
@@ -759,7 +761,7 @@ export function useMobileRuntime(
   )
 
   const startNewConversation = useCallback(
-    (workspace?: RuntimeDeviceWorkspace, projectKey?: string) => {
+    (workspace?: RuntimeDeviceWorkspace, project?: RuntimeProjectRef) => {
       selectionRevisionRef.current += 1
       unsubscribeRef.current?.()
       unsubscribeRef.current = null
@@ -777,7 +779,7 @@ export function useMobileRuntime(
       if (deviceId) {
         publishSelectedDevice(deviceId)
       }
-      setWorkspaceSelection(workspace ? { workspace, projectKey } : null)
+      setWorkspaceSelection(workspace ? { workspace, project } : null)
     },
     [publishSelectedDevice, resetTranscript]
   )
@@ -908,15 +910,21 @@ export function useMobileRuntime(
         await subscription.ready
         subscription.requireCurrent()
 
+        // Pin single-root projects even when another project shares their path.
+        // Never replay a cached name or sibling roots into the project registry.
+        const singleRootProject =
+          selectedProject?.source === 'local_project' &&
+          selectedProject.key &&
+          selectedWorkspace?.deviceId === deviceId &&
+          selectedProject.roots?.length === 1 &&
+          selectedProject.roots[0]?.path === selectedWorkspace.workspacePath
         const creation = api.createConversation({
           schemaVersion: 2,
           deviceId,
           ...(workspacePath ? { workspacePath } : {}),
-          // The new project has one root. Path lookup alone can add roots from a
-          // different project. Sending the name too would upsert stale metadata.
-          ...(selectedWorkspace && workspaceSelection?.projectKey
+          ...(singleRootProject
             ? {
-                runtimeProjectKey: workspaceSelection.projectKey,
+                runtimeProjectKey: selectedProject.key,
                 runtimeWorkspaceRoots: [selectedWorkspace.workspacePath],
               }
             : {}),
@@ -1039,7 +1047,7 @@ export function useMobileRuntime(
       modelSelection,
       deviceModels.deviceId,
       selectedWorkspace,
-      workspaceSelection,
+      selectedProject,
       sending,
       subscribe,
       stream,
@@ -1085,7 +1093,7 @@ export function useMobileRuntime(
     onRemoved: project => {
       setWorkspaceSelection(current =>
         current &&
-        (!current.projectKey || current.projectKey === project.project.key) &&
+        (!current.project || current.project.key === project.project.key) &&
         project.deviceWorkspaces.some(
           workspace =>
             workspace.deviceId === current.workspace.deviceId &&
@@ -1180,6 +1188,7 @@ export function useMobileRuntime(
     currentAddress,
     currentTitle,
     selectedWorkspace,
+    selectedProject,
     selectedDeviceId,
     allDevicesSelected,
     models,
@@ -1210,7 +1219,7 @@ export function useMobileRuntime(
     startNewConversation,
     selectDevice,
     selectAllDevices,
-    selectWorkspace: workspace => {
+    selectWorkspace: (workspace, project) => {
       selectionRevisionRef.current += 1
       const deviceId = worktreeWorkspaceDeviceId(workspace)
       if (
@@ -1218,7 +1227,7 @@ export function useMobileRuntime(
         (deviceId !== preferredDeviceIdRef.current || deviceId !== selectedDeviceIdRef.current)
       )
         publishSelectedDevice(deviceId)
-      setWorkspaceSelection(workspace ? { workspace } : null)
+      setWorkspaceSelection(workspace ? { workspace, project } : null)
     },
     selectModel: deviceModels.selectModel,
     loadModels: deviceModels.loadModels,

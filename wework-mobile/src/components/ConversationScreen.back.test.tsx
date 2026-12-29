@@ -224,6 +224,35 @@ describe('conversation keyboard layout and model navigation', () => {
     selectedProjectName: 'Repository',
   })
 
+  it('selects only the current project when two projects share a directory', async () => {
+    const handlers = projectProps()
+    const workspaces = [6, 7].map(id => ({
+      projectName: 'Project ' + id,
+      projectWork: {
+        project: { id, key: 'project-' + id, name: 'Project ' + id },
+        deviceWorkspaces: [handlers.selectedWorkspace],
+      },
+      workspace: handlers.selectedWorkspace,
+    }))
+    await act(() => {
+      renderer = create(<ConversationScreen {...handlers} workspaces={workspaces} />)
+    })
+    await press('new-chat-project')
+    const rows = renderer.root.findAll(
+      item =>
+        item.props.accessibilityRole === 'button' &&
+        item.props.testID?.startsWith('new-chat-choice-') &&
+        item.props.testID !== 'new-chat-choice-standalone-chat' &&
+        item.props.accessibilityState?.selected !== undefined
+    )
+    expect(rows.map(row => row.props.accessibilityState.selected)).toEqual([false, true])
+    await act(() => rows[1]!.props.onPress())
+    expect(handlers.onSelectWorkspace).toHaveBeenCalledWith(
+      handlers.selectedWorkspace,
+      workspaces[1]!.projectWork.project
+    )
+  })
+
   it('shows the original failed worktree check in its selector and permits an explicit retry', async () => {
     const handlers = projectProps()
     const failure = new Error('Remote control is disabled for this app device')
