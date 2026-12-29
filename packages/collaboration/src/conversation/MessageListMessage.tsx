@@ -1,9 +1,19 @@
-import { memo, use, type ComponentProps, type Dispatch, type SetStateAction } from 'react'
+import {
+  memo,
+  use,
+  useCallback,
+  useMemo,
+  type ComponentProps,
+  type Dispatch,
+  type SetStateAction,
+} from 'react'
 import type {
   RuntimeConversationTurn,
   WorkbenchMessage,
 } from '@wegent/chat-core/runtime-conversation'
-import { AssistantMessage, BatchedAssistantMessageContext } from './AssistantMessage'
+import { AssistantRow, BatchedAssistantMessageContext } from './AssistantMessage'
+import { isOversizedAtomicMarkdownChunk } from '../markdown/assistantMarkdownWindowing'
+import { getAssistantContentPresentation } from './assistantMessagePresentation'
 import { UserMessage } from './UserMessage'
 import type { MessageListProps } from './MessageList'
 
@@ -44,6 +54,22 @@ type MessageListMessageProps = Pick<
   editSubmitting: boolean
   setEditingMessageId: Dispatch<SetStateAction<string | null>>
   setSubmittingEditMessageId: Dispatch<SetStateAction<string | null>>
+}
+
+// The transcript retains a layout row across text-only batches. Limit extra
+// projection work to a single bounded text item without a timeline or gallery.
+function plainProse(message: WorkbenchMessage) {
+  const items = message.runtimeDisplayItems
+  if (
+    message.status !== 'streaming' ||
+    message.blocks?.length ||
+    (items?.length && (items.length !== 1 || items[0].type !== 'assistant_text')) ||
+    isOversizedAtomicMarkdownChunk(message.content) ||
+    message.content.includes('![')
+  )
+    return
+  const { content } = getAssistantContentPresentation(message)
+  return content.trim() && !content.includes('![') ? content : undefined
 }
 
 // Virtual coordinates change independently of message content. Keep scroll commits
@@ -88,8 +114,27 @@ export const MessageListMessage = memo(function MessageListMessage({
   const batch = isActiveTurn ? use(BatchedAssistantMessageContext) : null
   const live = batch?.message.id === row.id ? batch : null
   const latest = live?.message ?? row
-  const message = latest.blocks === row.blocks ? latest : { ...latest, blocks: row.blocks }
-  const runtimeTurn = rowTurn && live?.turn?.id === rowTurn.id ? live.turn : rowTurn
+  const batched = Boolean(live) && !isHistoricalTurn
+  const retained = useMemo(() => (batched ? plainProse(row) : undefined), [batched, row])
+  const prose =
+    retained &&
+    latest !== row &&
+    latest.runtimeStatus === row.runtimeStatus &&
+    latest.fileChanges === row.fileChanges &&
+    latest.source?.source === row.source?.source &&
+    latest.runtimeDisplayItems?.[0]?.id === row.runtimeDisplayItems?.[0]?.id &&
+    latest.content.startsWith(row.content)
+      ? plainProse(latest)
+      : undefined
+  const message =
+    prose !== undefined
+      ? row
+      : latest.blocks === row.blocks
+        ? latest
+        : { ...latest, blocks: row.blocks }
+  const runtimeTurn =
+    prose === undefined && rowTurn && live?.turn?.id === rowTurn.id ? live.turn : rowTurn
+  const fork = useCallback(() => onForkMessage?.(message), [onForkMessage, message])
   return message.role === 'user' ? (
     <UserMessage
       services={userMessageServices}
@@ -117,7 +162,8 @@ export const MessageListMessage = memo(function MessageListMessage({
       }}
     />
   ) : (
-    <AssistantMessage
+    <AssistantRow
+      prose={prose}
       textBatched={Boolean(live)}
       showProcessingStatus={showProcessingStatus}
       forceExpanded={forceExpanded}
@@ -143,7 +189,7 @@ export const MessageListMessage = memo(function MessageListMessage({
       onOpenSubagent={onOpenSubagent}
       hideRequestUserInputBlocks={hideRequestUserInputBlocks}
       hiddenRequestUserInputIds={hiddenRequestUserInputIds}
-      onFork={onForkMessage && message.turnId ? () => onForkMessage(message) : undefined}
+      onFork={onForkMessage && message.turnId ? fork : undefined}
     />
   )
 })
