@@ -60,8 +60,8 @@ pub use crate::task_store_edit::*;
 pub use crate::task_store_executor_reference::{
     AssistantExecutor, SubtaskPairInsert, consume_executor_reference,
     create_subtask_pair_with_executor_reference, create_subtask_pair_with_resolved_executor,
-    latest_assistant_executor_statement, resolve_executor_reference_on,
-    task_for_update_first_statement,
+    latest_assistant_executor_since_statement, latest_assistant_executor_statement,
+    resolve_executor_reference_on, task_for_update_first_statement,
 };
 pub use crate::task_store_project_count::{
     TaskStoreProjectCount, active_task_status_predicate, count_active_project_tasks_read,

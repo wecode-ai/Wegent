@@ -142,7 +142,7 @@ export function AutomationListPane({
           <section className="flex flex-col gap-1" data-testid="automation-list">
             {automations.map(automation => (
               <AutomationRow
-                key={automation.id}
+                key={JSON.stringify([automation.sourceDeviceId, automation.id])}
                 ownerLabel={ownerLabel?.(automation)}
                 automation={automation}
                 locale={locale}

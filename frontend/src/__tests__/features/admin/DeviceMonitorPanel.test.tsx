@@ -7,7 +7,7 @@ import React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import DeviceMonitorPanel from '@/features/admin/components/DeviceMonitorPanel'
 import { adminApis, type AdminDeviceInfo } from '@/apis/admin'
-import { ApiError } from '@/apis/client'
+import { ApiError, apiClient } from '@/apis/client'
 import { toast } from 'sonner'
 
 const mockAdminTranslations: Record<string, string> = {
@@ -522,6 +522,38 @@ describe('DeviceMonitorPanel', () => {
     } finally {
       unmount?.()
       jest.useRealTimers()
+    }
+  })
+
+  it('requests remote devices and clears the type filter when all types are selected', async () => {
+    const { adminApis: realAdminApis } =
+      jest.requireActual<typeof import('@/apis/admin')>('@/apis/admin')
+    mockedAdminApis.getDevices.mockImplementation(realAdminApis.getDevices)
+    const remote = {
+      ...offlineDevice,
+      id: 43,
+      device_id: 'remote-1',
+      name: 'Remote workstation',
+      device_type: 'remote',
+    }
+    const get = jest.spyOn(apiClient, 'get').mockImplementation(async endpoint => {
+      const type = new URL(endpoint, 'http://localhost').searchParams.get('device_type')
+      const items = [offlineDevice, remote].filter(
+        device => type === null || device.device_type === type
+      )
+      return { items, total: items.length }
+    })
+    try {
+      render(<DeviceMonitorPanel />)
+      expect(await screen.findByText(offlineDevice.name)).toBeInTheDocument()
+      const filter = screen.getByTestId('device-type-filter-select')
+      fireEvent.change(filter, { target: { value: 'remote' } })
+      await waitFor(() => expect(screen.queryByText(offlineDevice.name)).not.toBeInTheDocument())
+      expect(screen.getByText(remote.name)).toBeInTheDocument()
+      fireEvent.change(filter, { target: { value: 'all' } })
+      expect(await screen.findByText(offlineDevice.name)).toBeInTheDocument()
+    } finally {
+      get.mockRestore()
     }
   })
 

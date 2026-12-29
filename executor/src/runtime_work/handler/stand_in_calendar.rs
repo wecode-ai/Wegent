@@ -63,11 +63,7 @@ impl RuntimeWorkRpcHandler {
                 return Ok(());
             }
         };
-        if !self
-            .automation_store
-            .allow_dispatch(&current, run, chrono::Utc::now())
-            .map_err(|error| AppIpcError::new("calendar_store_error", error))?
-        {
+        if !self.allow_arrangement_dispatch(&current, run)? {
             return Ok(());
         }
         let owner = &current.task_request["standInOwner"];
