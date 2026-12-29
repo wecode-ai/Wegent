@@ -2685,6 +2685,154 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
     }
   })
 
+  test('Responses rejects a missing or invalid code workspace before creating a task', async ({
+    request,
+  }) => {
+    const user = await getCurrentUser(request)
+    const latestResource = () =>
+      runIsolatedDatabasePython(
+        '-c',
+        { user_id: user.id },
+        15_000,
+        `import json, os
+from app.db.session import SessionLocal
+from app.models.task import TaskResource
+payload = json.loads(os.environ["WEGENT_ISOLATED_DATABASE_REQUEST"])
+with SessionLocal() as db:
+    latest = (db.query(TaskResource.id)
+              .filter(TaskResource.user_id == payload["user_id"],
+                      TaskResource.kind.in_(["Task", "Workspace"]))
+              .order_by(TaskResource.id.desc()).first())
+    print(latest[0] if latest else 0)`
+      )
+    const before = await latestResource()
+    for (const [tool, status] of [
+      [{ type: 'wegent_code_bot' }, 400],
+      [
+        {
+          type: 'wegent_code_bot',
+          workspace: { git_url: 'https://example.test/repo.git', branch: ' ' },
+        },
+        422,
+      ],
+    ] as const) {
+      const rejected = await request.post(`${API_BASE_URL}/api/v1/responses`, {
+        headers: authHeaders(),
+        data: {
+          model: `default#${deviceTeam.name}`,
+          input: 'Reject invalid workspace',
+          tools: [tool],
+        },
+        timeout: 10_000,
+      })
+      expect(rejected.status(), await rejected.text()).toBe(status)
+    }
+    expect(await latestResource()).toBe(before)
+  })
+
+  for (const stream of [true, false]) {
+    test(`Responses code bot checks out develop and reuses it on follow-up (stream=${stream})`, async ({
+      request,
+    }) => {
+      const git = await createGitHttpFixture({ withDevelop: true })
+      const marker = makeContextToken('responses_checkout')
+      const stateFile = '.wegent-e2e-checkout'
+      const turn = async (previous?: string) => {
+        const input = `Verify ${previous ? 'the resumed' : 'initial'} checkout for ${marker}`
+        const reply = `Verified ${input}`
+        const outputs = await configureCodingGitTurn(
+          request,
+          'ClaudeCode',
+          input,
+          [
+            `test "$(git remote get-url origin)" = '${git.url}'`,
+            'test "$(git branch --show-current)" = develop',
+            'grep -Fx "# Device Git E2E on develop" README.md',
+            previous
+              ? `test "$(cat '${stateFile}')" = '${marker}:'"$(pwd -P)"`
+              : `echo '${marker}:'"$(pwd -P)" > '${stateFile}'`,
+          ],
+          reply
+        )
+        const data = previous
+          ? { input, previous_response_id: previous }
+          : {
+              input,
+              execution: { type: 'wegent', device_id: TRADITIONAL_DEVICE_ID },
+              tools: [
+                { type: 'wegent_code_bot', workspace: { git_url: git.url, branch: 'develop' } },
+              ],
+            }
+        const response = stream
+          ? await createTraditionalDeviceStream(request, data)
+          : await queueCodeResponse(request, data)
+        if (previous) expect(response.id).toBe(previous)
+        if (stream) expect(deviceResponseText(response)).toBe(reply)
+        await assertCodingCommandOutputs(request, 'ClaudeCode', outputs)
+        await waitForBackendTerminal(request, Number(response.id.slice(5)), 30_000)
+        const persisted = await readDeviceResponse(request, response.id)
+        expect(persisted.status).toBe('completed')
+        expect(deviceResponseText(persisted)).toContain(reply)
+        return response.id
+      }
+      try {
+        const id = await test.step('Check initial clone and answer', () => turn(), {
+          timeout: 60_000,
+        })
+        const taskId = id.slice(5)
+        // Standalone tasks use a managed checkout. Explicit paths use the plain event.
+        const log = await readFile(
+          join(__dirname, '../../../../executor/compaction-executor.log'),
+          'utf8'
+        )
+        expect(
+          log.includes(`git clone finished task_id=${taskId} `),
+          'Executor cloned the task repository'
+        ).toBe(true)
+        expect(
+          ['git workspace prepared', 'git managed workspace prepared'].some(event =>
+            log.includes(`${event} task_id=${taskId} `)
+          ),
+          'Executor prepared the task workspace'
+        ).toBe(true)
+        await test.step(
+          'Reuse the checkout without sending tools or execution again',
+          () => turn(id),
+          { timeout: 60_000 }
+        )
+        const detail = await request.get(`${API_BASE_URL}/api/tasks/${taskId}`, {
+          headers: authHeaders(),
+          timeout: 10_000,
+        })
+        expect(detail.status()).toBe(200)
+        expect(await detail.json()).toMatchObject({
+          git_url: git.url,
+          branch_name: 'develop',
+          device_id: TRADITIONAL_DEVICE_ID,
+        })
+      } finally {
+        await git.close()
+      }
+    })
+  }
+
+  async function queueCodeResponse(
+    request: APIRequestContext,
+    data: Record<string, unknown>
+  ): Promise<DeviceResponseObject> {
+    const response = await request.post(`${API_BASE_URL}/api/v1/responses`, {
+      headers: authHeaders(),
+      data: { model: `default#${deviceTeam.name}`, stream: false, background: false, ...data },
+      timeout: 15_000,
+    })
+    expect(response.status(), await response.text()).toBe(200)
+    const queued = (await response.json()) as DeviceResponseObject
+    expect(queued.id).toMatch(/^resp_\d+$/)
+    createdTaskIds.add(Number(queued.id.slice(5)))
+    expect(queued.status).toBe('queued')
+    return queued
+  }
+
   test('device Git project runs without server AES keys on the executor', async ({ request }) => {
     const gitFixture = await createGitHttpFixture()
     const gitAccountId = `${TEST_PREFIX}-device-git-account`
