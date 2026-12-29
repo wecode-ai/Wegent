@@ -27,6 +27,8 @@ contextBridge.exposeInMainWorld('weworkElectronClipboard', {
 })
 
 contextBridge.exposeInMainWorld('weworkElectronLifecycle', {
+  setBrowserOpenTarget: (id: string, target: unknown) =>
+    ipcRenderer.send('window:browser-open-target', id, target),
   getWorkbenchActivity: () => ipcRenderer.invoke('window:get-workbench-activity'),
   onWorkbenchActivityChanged: (listener: (activity: unknown) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, activity: unknown) => listener(activity)

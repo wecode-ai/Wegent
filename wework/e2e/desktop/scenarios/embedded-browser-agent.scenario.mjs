@@ -542,7 +542,7 @@ function browserDataCacheFixtureHtml() {
 </html>`
 }
 
-async function waitForBridgeIdentity(executorHome, timeoutMs) {
+export async function waitForBridgeIdentity(executorHome, timeoutMs) {
   const runtimePath = join(executorHome, 'runtime', BRIDGE_RUNTIME_FILE)
   const startedAt = Date.now()
   while (Date.now() - startedAt < timeoutMs) {
@@ -588,7 +588,7 @@ async function startForeignBridgeRuntime(runtimePath) {
   return () => new Promise(resolvePromise => server.close(resolvePromise))
 }
 
-async function callBridge(identity, payload, label = BROWSER_LABEL) {
+export async function callBridge(identity, payload, label = BROWSER_LABEL) {
   const body = await callBridgeResponse(identity, payload, label)
   assert.equal(body.ok, true, `Bridge action failed: ${JSON.stringify(body)}`)
   return body.data
