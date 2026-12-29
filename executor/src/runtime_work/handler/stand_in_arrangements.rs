@@ -95,11 +95,14 @@ impl RuntimeWorkRpcHandler {
             .into_iter()
             .collect();
         let mut runs = self.automation_store.list_matching_runs(active);
-        self.automation_store
-            .coalesce_calendar_runs(&mut runs, chrono::Utc::now(), |run| {
-                self.has_arrangement_receipt(run)
-            })
-            .map_err(arrangement_error)?;
+        if let Err(error) =
+            self.automation_store
+                .coalesce_calendar_runs(&mut runs, chrono::Utc::now(), |run| {
+                    self.has_arrangement_receipt(run)
+                })
+        {
+            log_executor_event("Calendar backlog cleanup deferred", &[("error", error)]);
+        }
         for run in runs.iter().filter(|run| active(run)) {
             if let Some(automation) = self.automation_store.get(&run.automation_id) {
                 if memory_review(&automation)

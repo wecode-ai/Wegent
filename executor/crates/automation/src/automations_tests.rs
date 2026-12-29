@@ -739,6 +739,8 @@ fn calendar_restart_skips_only_unclaimed_backlog_and_keeps_one_offline_catch_up(
     // A failed bulk write must leave the original queue discoverable.
     let temp = path.with_extension("json.tmp");
     fs::create_dir(&temp).unwrap();
+    // Receipt recovery must not depend on persisting the rest of the backlog.
+    assert!(admit(&runs[1]).unwrap());
     assert!(admit(&runs[2]).is_err());
     assert_eq!(
         store.get_run(&runs[2].id).unwrap().status,

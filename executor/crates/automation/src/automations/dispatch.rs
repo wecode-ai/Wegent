@@ -43,6 +43,10 @@ impl AutomationStore {
         has_receipt: impl Fn(&AutomationRun) -> bool,
     ) -> Result<bool, String> {
         if automation.supersedes(run, now) {
+            // Recover an accepted command independently of other pending writes.
+            if has_receipt(run) {
+                return Ok(true);
+            }
             let mut active: Vec<_> = self
                 .lock_state()?
                 .active_calendar_runs(&automation.id)
@@ -106,19 +110,25 @@ impl AutomationStore {
         if previous.is_empty() {
             return Ok(());
         }
-        if let Err(error) = self.write_state(&state) {
-            for (position, updated_at, _) in previous {
-                let run = &mut state.runs[position].run;
-                run.status = AutomationRunStatus::Pending;
-                run.updated_at = updated_at;
-            }
-            return Err(error);
-        }
+        let persisted = self.write_state(&state);
         let AutomationState {
             calendar_index,
             runs,
             ..
         } = &mut *state;
+        if let Err(error) = persisted {
+            // Keep the queue head for retry without attempting another write for
+            // each affected calendar during the same discovery pass.
+            for (position, updated_at, _) in previous {
+                let run = &mut runs[position].run;
+                run.status = AutomationRunStatus::Pending;
+                run.updated_at = updated_at;
+                if let Some(binding) = &run.coordination {
+                    calendar_index.defer_intake(binding.user_id, run);
+                }
+            }
+            return Err(error);
+        }
         for (position, _, snapshot) in previous {
             let run = &runs[position].run;
             calendar_index.update_active_run(run);
