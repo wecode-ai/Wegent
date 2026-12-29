@@ -63,7 +63,7 @@ import {
   useIssueTaskExecutionStates,
   useIssueTaskLifecycleLookup,
 } from './issueTaskExecutionStates'
-import { TodoEditor } from './TodoEditor'
+import { TodoEditor } from './IssueEditorViews'
 
 import { workItemComposerReference } from './workItemTaskInput'
 import {

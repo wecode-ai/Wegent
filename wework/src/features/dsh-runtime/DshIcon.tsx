@@ -3,6 +3,7 @@ import {
   Cloud,
   Download,
   Grid3X3,
+  MessageSquareWarning,
   createLucideIcon,
   type LucideIcon,
   type LucideProps,
@@ -20,11 +21,13 @@ const PluginIcon = createLucideIcon('Plugin', [
     },
   ],
 ])
+// Keep persistent shell actions independent of the optional plugin icon catalog.
 const DSH_ICON_ALIASES: Record<string, LucideIcon> = {
   clock: Clock,
   applications: Grid3X3,
   cloud: Cloud,
   download: Download,
+  'message-square-warning': MessageSquareWarning,
   puzzle: PluginIcon,
 }
 

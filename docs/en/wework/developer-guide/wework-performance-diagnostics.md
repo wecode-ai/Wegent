@@ -78,7 +78,7 @@ Concurrent task reads in the hybrid workbench share an in-flight local device di
 
 ### macOS Renderer and Executor CPU Gates
 
-`node wework/scripts/profile-renderer.mjs --check` measures process CPU while idle, during one task, and during ten concurrent tasks. The Renderer limits are 3%, 15%, and 20%. The Executor limits for the same phases are 1.5%, 5%, and 10%.
+`node wework/scripts/profile-renderer.mjs --check` measures process CPU while idle, during one task, and during ten concurrent tasks. Renderer CPU usage must stay below 3%, 10%, and 20%, respectively. The Executor limits for the same phases are 1.5%, 5%, and 10%.
 
 If a later phase fails after idle sampling completes, `renderer-threshold-measurements.json` retains the starting and ending process CPU counters and timestamps in `idleCpuWindow`. A report with `incomplete: true` provides diagnostic evidence only and cannot establish a passing result.
 

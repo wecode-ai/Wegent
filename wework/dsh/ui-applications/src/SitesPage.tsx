@@ -10,7 +10,6 @@ import { createSmartAppsApi } from '@/api/smartApps'
 import { SitesWorkspace } from './SitesWorkspace'
 import { getRuntimeConfig } from '@/config/runtime'
 import { useCloudConnection } from '@/features/cloud-connection/useCloudConnection'
-import { useExperimentalFeaturesState } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
@@ -29,7 +28,6 @@ interface SitesPageProps {
 export function SitesPage({ onNavigate, search = window.location.search }: SitesPageProps) {
   const { t } = useTranslation('sites')
   const cloudConnection = useCloudConnection()
-  const experimentalFeatures = useExperimentalFeaturesState()
   const isDesktop = isElectronRuntime()
   const searchParams = new URLSearchParams(search)
   const smartAppsView = searchParams.get('view')
@@ -144,9 +142,8 @@ export function SitesPage({ onNavigate, search = window.location.search }: Sites
   )
   const pageView = useMemo(() => pageSource.observe(owner), [pageSource, owner])
   const subscribe = useCallback(
-    (listener: () => void) =>
-      pageView.subscribe(listener, { t, isDesktop, search, experimentalFeatures, openRuntimeTask }),
-    [pageView, t, isDesktop, search, experimentalFeatures, openRuntimeTask]
+    (listener: () => void) => pageView.subscribe(listener, { t, isDesktop, openRuntimeTask }),
+    [pageView, t, isDesktop, openRuntimeTask]
   )
   const { createError, createNotice, creatingType, continuingSiteId } = useSyncExternalStore(
     subscribe,
@@ -170,18 +167,11 @@ export function SitesPage({ onNavigate, search = window.location.search }: Sites
             continuingSiteId={continuingSiteId}
             createError={createError}
             createNotice={createNotice}
-            smartAppsEnabled={experimentalFeatures.enabled}
             smartAppsContent={
-              smartAppsView === 'owned' ? (
+              isDesktop && (
                 <SmartAppsMarketplacePage
                   api={smartAppsApi}
-                  mode="owned"
-                  onNavigate={onNavigate}
-                  targetSmartAppId={targetSmartAppId}
-                />
-              ) : (
-                <SmartAppsMarketplacePage
-                  api={smartAppsApi}
+                  mode={smartAppsView === 'owned' ? 'owned' : 'marketplace'}
                   onNavigate={onNavigate}
                   targetSmartAppId={targetSmartAppId}
                 />

@@ -1,5 +1,5 @@
 import { withSidebarTools } from './sidebar-tools.mjs'
-import { assertTaskViewSplit } from './workbench-navigation.mjs'
+import { assertTaskViewSplit, assertWorkbenchLauncher } from './workbench-navigation.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
@@ -131,7 +131,7 @@ async function assertSidebarGrid(control, deviceId, projectId) {
   const controls = [
     rail,
     rail + ' [data-testid="collapse-sidebar-button"]',
-    '[data-testid="titlebar-notifications"] [data-testid="workspace-tab-add"]',
+    '[data-testid="workspace-tab-strip-container"] [data-testid="workspace-tab-add"]',
     '[data-testid="titlebar-notifications"] [data-testid="wework-notifications-button"]',
   ]
   const navigation = '[data-testid="desktop-view-navigation"]'
@@ -142,6 +142,7 @@ async function assertSidebarGrid(control, deviceId, projectId) {
   const menu = split + ' [data-testid="runtime-task-view-menu-button"]'
   const children = [
     brandSelector,
+    navigation + ' [data-testid="workbench-launcher"]',
     tools + ' [data-testid="runtime-search-button"]',
     tools + ' [data-testid="sidebar-more-tools"]',
     navigation + ' [data-testid="desktop-views"]',
@@ -166,10 +167,11 @@ async function assertSidebarGrid(control, deviceId, projectId) {
   const [
     header,
     toggle,
-    launcher,
+    addTab,
     bell,
     sidebar,
     brand,
+    launcher,
     search,
     more,
     views,
@@ -185,7 +187,7 @@ async function assertSidebarGrid(control, deviceId, projectId) {
     title,
   ] = metrics
   const center = item => item.left + item.width / 2
-  for (const button of [toggle, launcher, search, more]) {
+  for (const button of [toggle, addTab, search, more]) {
     assert.equal(button.width, 28, 'Toolbar controls must be 28px wide')
     assert.equal(button.height, 28, 'Toolbar controls must be 28px tall')
     assert.ok(button.hitTestVisible, 'Toolbar controls must be unobstructed')
@@ -196,8 +198,22 @@ async function assertSidebarGrid(control, deviceId, projectId) {
     header.top + header.height / 2,
     'Center the toggle in the titlebar'
   )
-  assert.equal(launcher.top, toggle.top, 'Align the launcher with the sidebar toggle')
-  assert.equal(bell.left - launcher.right, 4, 'Keep the launcher immediately before notifications')
+  assert.equal(addTab.top, toggle.top, 'Align New tab with the sidebar toggle')
+  assert.ok(
+    header.right <= addTab.left && addTab.right + 4 <= bell.left,
+    'Keep New tab in the content header'
+  )
+  assertWorkbenchLauncher(launcher, brand, search)
+  assert.equal(
+    Number(
+      await control.command(
+        'getElementCount',
+        '[data-testid="titlebar-notifications"] :is([data-testid="workbench-launcher"], [data-testid="workspace-tab-add"])'
+      )
+    ),
+    0,
+    'The notification area must not contain a second launcher'
+  )
   assert.equal(
     await control.command('getText', `${root} ${brandSelector}`, { visible: true }),
     'WeWork',

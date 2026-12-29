@@ -1318,6 +1318,11 @@
       "text": "点侧栏「待处理」查看等你回答的问题和项目事项。点左上角侧栏开关旁的待办摘要，能直接打开对应的会话或事项。"
     },
     {
+      "id": "openCustomWorkbench",
+      "module": "workbench",
+      "text": "点主窗口左上角 WeWork 旁的「工作台」，选择名称即可打开本机工作台。点菜单底部的「管理工作台」可进入市场。"
+    },
+    {
       "id": "manageBrowserPasswords",
       "module": "browser",
       "text": "在内置浏览器右上角选择「更多 → 密码管理器」，可以搜索、修改或删除本机保存的账号密码。"

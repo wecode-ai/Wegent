@@ -75,6 +75,58 @@ export async function setExperimentalFeatures(control, enabled, uiTimeoutMs) {
   )
 }
 
+export async function openWorkbenchMenu(control, timeoutMs) {
+  const options = { visible: true, timeoutMs }
+  await control.command('clickWhenEnabled', '[data-testid="workbench-launcher"]', options)
+  await control.command(
+    'waitFor',
+    '[data-testid="workbench-launcher-menu"] [data-testid="workspace-tab-add-smart-app"]',
+    { ...options, text: '管理工作台' }
+  )
+  assert.equal(
+    Number(
+      await control.command(
+        'getElementCount',
+        '[data-testid="workspace-tab-add-smart-app-experimental-badge"]'
+      )
+    ),
+    0,
+    'Workbench management must not be marked experimental'
+  )
+}
+
+export async function verifyInstalledWorkbenchMenu(control, timeoutMs) {
+  await openWorkbenchMenu(control, timeoutMs)
+  const menu = '[data-testid="workbench-launcher-menu"]'
+  const installed = `workspace-tab-add-smart-app-${INSTALLATION_ID}`
+  await control.command('waitFor', `${menu} [data-testid="${installed}"]`, {
+    visible: true,
+    stableMs: 300,
+    timeoutMs,
+  })
+  const [list, ...entries] = JSON.parse(
+    await control.command(
+      'getElementMetrics',
+      `${menu} :is([data-testid="workbench-launcher-list"], [role="menuitem"], [role="separator"])`,
+      { value: JSON.stringify({ includeText: true, attributeNames: ['role'] }) }
+    )
+  )
+  const manage = entries.pop()
+  const separator = entries.pop()
+  assert.equal(list.testId, 'workbench-launcher-list')
+  assert.equal(separator?.attributes.role, 'separator')
+  assert.equal(manage?.testId, 'workspace-tab-add-smart-app', 'Manage workbenches must be last')
+  assert.ok(list.bottom <= separator.top && separator.bottom <= manage.top)
+  assert.ok(manage.hitTestVisible, 'Management must be reachable below the workbenches')
+  assert.ok(
+    entries.some(item => item.testId === installed),
+    'Expected the installed workbench'
+  )
+  for (const item of entries) {
+    assert.match(item.testId, /^workspace-tab-add-smart-app-/, 'Only show custom workbenches')
+  }
+}
+
 export async function waitForElementCount(control, selector, expected, timeoutMs, message) {
   const startedAt = Date.now()
   while (Date.now() - startedAt < timeoutMs) {

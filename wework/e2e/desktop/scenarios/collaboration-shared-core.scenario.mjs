@@ -179,6 +179,7 @@ async function verifySharedDesktopLayout(control) {
   const navigation = `${boardSidebar} [data-testid="desktop-view-navigation"]`
   const rowIds = [
     'workspace-rail-brand',
+    'workbench-launcher',
     'collaboration-issue-search-open',
     'sidebar-more-tools',
     'desktop-views',
@@ -186,7 +187,7 @@ async function verifySharedDesktopLayout(control) {
   ]
   const rowSelectors = rowIds.map(id => `${navigation} [data-testid="${id}"]`)
   rowSelectors.push(`${rowSelectors.at(-1)} > span`)
-  const [, boardSearch] = rowSelectors
+  const [, , boardSearch] = rowSelectors
   const verifyBoardAlignment = async () => {
     await control.command('waitFor', boardCollapse, { visible: true, timeoutMs: 3000 })
     await control.command('waitFor', boardSearch, { visible: true, timeoutMs: 3000 })
@@ -203,8 +204,8 @@ async function verifySharedDesktopLayout(control) {
       rowIds,
       'Expected one ordered Collaboration sidebar header, view strip and create action'
     )
-    const [brand, search, more, views, create, label] = controls
-    assertSidebarNavigation(brand, search, more, views, create, label)
+    const [brand, launcher, search, more, views, create, label] = controls
+    assertSidebarNavigation(brand, launcher, search, more, views, create, label)
     const homeBounds = await metrics(`${boardSidebar} [data-testid="collaboration-primary-home"]`)
     assert.equal(create.left, homeBounds.left, 'Align New issue with My work')
     assert.equal(homeBounds.top, create.bottom, 'Place My work directly below New issue')

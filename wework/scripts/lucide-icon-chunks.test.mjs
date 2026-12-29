@@ -20,7 +20,7 @@ test(
       `
     import { AlarmClock } from 'lucide-react'
     import { dynamicIconImports, iconNames } from 'lucide-react/dynamic.js'
-    export { iconNames }
+    export { dynamicIconImports, iconNames }
     export const load = name => dynamicIconImports[name]()
     export const matchesStatic = icon => icon.default === AlarmClock
   `
@@ -49,7 +49,21 @@ test(
       'The control must reproduce per-icon chunks'
     )
 
-    const optimized = await build({ ...config, plugins: [lucideIconChunks()] })
+    const preloads = []
+    const optimized = await build({
+      ...config,
+      plugins: [lucideIconChunks()],
+      build: {
+        ...config.build,
+        modulePreload: {
+          resolveDependencies(file) {
+            preloads.push(file)
+            // Import the fixture in Node without a DOM preload link.
+            return []
+          },
+        },
+      },
+    })
     const chunks = optimized.output.filter(item => item.type === 'chunk')
     assert.ok(
       chunks.length <= 8,
@@ -57,6 +71,7 @@ test(
     )
     const dynamic = new Set(chunks.flatMap(chunk => chunk.dynamicImports))
     assert.equal(dynamic.size, 1)
+    assert.deepEqual(preloads, [...dynamic], 'Emit one dependency list for the lazy catalog')
     const byName = new Map(chunks.map(chunk => [chunk.fileName, chunk]))
     const loaded = new Set()
     const visit = name => {
@@ -69,6 +84,10 @@ test(
 
     const actual = await import(pathToFileURL(join(config.build.outDir, 'entry.mjs')).href)
     assert.deepEqual(actual.iconNames, iconNames)
+    assert.equal(actual.dynamicIconImports['missing-icon'], undefined)
+    const loadAlarm = actual.dynamicIconImports['alarm-clock']
+    assert.equal(loadAlarm, actual.dynamicIconImports['alarm-clock'])
+    assert.equal(await loadAlarm(), await actual.load('alarm-clock'))
     assert.equal(actual.matchesStatic(await actual.load('alarm-clock')), true)
     for (const name of iconNames) {
       const expected = await dynamicIconImports[name]()

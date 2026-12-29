@@ -747,7 +747,10 @@ export function createWorkbenchPaneSessionSource(
       if (readScopeChanged) {
         const targetContext = bind()
         if (targetContext.frame.runtimeTaskLoadTarget) {
-          hydrateRuntimePaneTranscript(targetContext, readerController.signal)
+          hydrateRuntimePaneTranscript(targetContext, readerController.signal, changes => {
+            state = { ...state, ...changes }
+            publish()
+          })
         } else {
           live.loadedRuntimeTranscriptKey = null
           state = {

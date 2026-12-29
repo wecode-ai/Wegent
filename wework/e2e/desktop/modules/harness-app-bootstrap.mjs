@@ -1,6 +1,7 @@
 import {
   LEGACY_INSTALLATION_ID,
   MODEL_LABEL,
+  openWorkbenchMenu,
   setExperimentalFeatures,
   waitForElementCount,
   ZIP_BACKPRESSURE_CONTENT,
@@ -21,36 +22,29 @@ export async function prepareHarnessAppUi(
   { uiTimeoutMs, captureScreenshot, electronUserDataDirectory, resultDir, legacyPackagePath }
 ) {
   const observe = createPreparationObserver({ checkpoint: SELECTED_DESKTOP_SEGMENT })
-  await setExperimentalFeatures(control, false, uiTimeoutMs)
-  await control.command('navigate', 'body', { value: '/' })
-  await control.command('waitFor', '[data-testid="workspace-tab-add"]', {
-    timeoutMs: uiTimeoutMs,
-  })
-  await control.command('click', '[data-testid="workspace-tab-add"]')
-  await control.command('waitFor', '[data-testid="workspace-tab-add-menu"]', {
-    timeoutMs: uiTimeoutMs,
-  })
-  assert.equal(
-    Number(await control.command('getElementCount', '[data-testid="workspace-tab-add-smart-app"]')),
-    0,
-    'Smart apps were visible before experimental features were enabled'
-  )
-  await captureScreenshot(control, 'harness-apps-00-experimental-hidden.png', 'body')
-  await control.command('click', '[data-testid="workspace-tab-add"]')
+  const showTaskSidebar = async experiments => {
+    await setExperimentalFeatures(control, experiments, uiTimeoutMs)
+    await control.command('navigate', 'body', { value: '/' })
+    await control.command(
+      'waitFor',
+      '[data-testid="desktop-view-navigation"] [data-testid="workbench-launcher"]',
+      { visible: true, timeoutMs: uiTimeoutMs }
+    )
+  }
+  await showTaskSidebar(true)
+  await openWorkbenchMenu(control, uiTimeoutMs)
+  await captureScreenshot(control, 'harness-apps-00-experiments-on.png', 'body')
+  await control.command('click', '[data-testid="workbench-launcher"]')
 
-  await setExperimentalFeatures(control, true, uiTimeoutMs)
-  await captureScreenshot(control, 'harness-apps-01-experimental-enabled.png', 'body')
-
-  await control.command('navigate', 'body', { value: '/' })
-  await control.command('waitFor', '[data-testid="workspace-tab-add"]', {
+  await showTaskSidebar(false)
+  await captureScreenshot(control, 'harness-apps-01-sidebar-entry.png', 'body')
+  await openWorkbenchMenu(control, uiTimeoutMs)
+  await control.command('waitFor', '[data-testid="workbench-launcher-list"] [role="status"]', {
+    visible: true,
+    text: '还没有自定义工作台',
     timeoutMs: uiTimeoutMs,
   })
-  await control.command('click', '[data-testid="workspace-tab-add"]')
-  await control.command('waitFor', '[data-testid="workspace-tab-add-smart-app"]', {
-    text: '智能工作台',
-    timeoutMs: uiTimeoutMs,
-  })
-  await captureScreenshot(control, 'harness-apps-02-top-tab-entry.png', 'body')
+  await captureScreenshot(control, 'harness-apps-02-workbench-menu.png', 'body')
   await control.command('click', '[data-testid="workspace-tab-add-smart-app"]')
   await control.command(
     'waitFor',
@@ -62,6 +56,16 @@ export async function prepareHarnessAppUi(
   await control.command('waitFor', '[data-testid="smart-apps-marketplace-page"]', {
     timeoutMs: uiTimeoutMs,
   })
+  assert.equal(
+    Number(
+      await control.command(
+        'getElementCount',
+        '[data-testid="applications-smart-app-experimental-badge"]'
+      )
+    ),
+    0,
+    'The workbench tab must not be marked experimental'
+  )
   const marketplaceRequest = await control.awaitTelemetryEvent('smart_app_marketplace_opened')
   const marketplaceEvent = telemetryEvents(marketplaceRequest.payload).find(
     event => event.event === 'smart_app_marketplace_opened'
@@ -78,7 +82,7 @@ export async function prepareHarnessAppUi(
   const marketplaceSnapshot = JSON.parse(await control.command('snapshot', 'body'))
   assert.ok(
     marketplaceSnapshot.location.includes('/sites?app_type=smart_app'),
-    `Smart app marketplace did not open from the top tab add menu: ${marketplaceSnapshot.location}`
+    `Smart app marketplace did not open from the workbench menu: ${marketplaceSnapshot.location}`
   )
   const marketplaceText = await control.command(
     'getText',

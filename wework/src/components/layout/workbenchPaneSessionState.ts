@@ -16,23 +16,34 @@ import {
   runtimeTaskLoadAddressKey,
 } from './workbenchPaneSessionHelpers'
 
-export interface PaneSessionState {
-  codeCommentContexts: CodeCommentContext[]
-  browserAnnotationCommand: BrowserAnnotationCommand | null
-  localError: string | null
-  answeredRequestUserInputIds: ReadonlySet<string>
+export interface PaneTranscriptState {
   transcriptLoadingKey: string | null
   transcriptError: unknown
-  transcriptReloadVersion: number
   transcriptHasMoreBefore: boolean
   transcriptBeforeCursor: string | null
   transcriptLoadingMoreBeforeKey: string | null
   transcriptFullContent: boolean
   loadedTranscriptRanges: LoadedTranscriptRange[]
   turnNavigation: RuntimeTurnNavigationItem[]
+}
+export interface PaneSessionState extends PaneTranscriptState {
+  codeCommentContexts: CodeCommentContext[]
+  browserAnnotationCommand: BrowserAnnotationCommand | null
+  localError: string | null
+  answeredRequestUserInputIds: ReadonlySet<string>
+  transcriptReloadVersion: number
   pendingGoalState: PendingRuntimeGoalState | null
   retainedRuntimeTaskLoadTarget: RuntimeTaskLoadTarget | null
   draftMessages: WorkbenchMessage[]
+}
+export function emptyTranscriptPage() {
+  return {
+    transcriptHasMoreBefore: false,
+    transcriptBeforeCursor: null,
+    transcriptFullContent: false,
+    loadedTranscriptRanges: [],
+    turnNavigation: [],
+  }
 }
 export type PaneSessionStateActions = {
   [Key in keyof PaneSessionState as `set${Capitalize<Key>}`]: (
@@ -51,12 +62,8 @@ export function createPaneSessionState(
       currentRuntimeTask ? runtimeTaskLoadAddressKey(currentRuntimeTask) : null)(),
     transcriptError: null,
     transcriptReloadVersion: 0,
-    transcriptHasMoreBefore: false,
-    transcriptBeforeCursor: null,
+    ...emptyTranscriptPage(),
     transcriptLoadingMoreBeforeKey: null,
-    transcriptFullContent: false,
-    loadedTranscriptRanges: [],
-    turnNavigation: [],
     pendingGoalState: null,
     retainedRuntimeTaskLoadTarget: (() =>
       currentRuntimeTask ? runtimeTaskLoadTargetFromAddress(currentRuntimeTask) : null)(),

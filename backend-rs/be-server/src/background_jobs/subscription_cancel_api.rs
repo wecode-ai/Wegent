@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-//! User-initiated cancellation commits the execution before stopping its task.
-use super::{execution, model, state};
-use crate::task_store::TaskStore;
+//! Cancel the execution and its current task in one writer transaction.
+use super::execution::cancel::{CancellationScope, CancellationTarget, send_stop};
+use super::{model, state};
 use crate::{auth::SessionUser, http_compat::FastApiError};
+use crate::{background_jobs::BackgroundJobsClient, task_store::TaskStore};
 use brz_http_server::{Response, StatusCode};
 use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, MysqlRow, MysqlTransaction};
@@ -41,6 +42,7 @@ async fn cancel_execution(
     #[inject(mysql)] mysql: &MysqlService,
     #[inject(redis)] redis: &Option<RedisService>,
     #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    #[inject(background_jobs)] jobs: &BackgroundJobsClient,
     execution_id: i64,
     #[auth] user: SessionUser,
     #[header("origin")] origin: Option<&str>,
@@ -49,6 +51,7 @@ async fn cancel_execution(
         mysql,
         redis.as_ref(),
         task_store,
+        jobs,
         execution_id,
         i64::from(user.id),
         origin,
@@ -56,70 +59,92 @@ async fn cancel_execution(
     .await
 }
 
-async fn cancel_owned(
+pub(super) async fn cancel_owned(
     mysql: &MysqlService,
     optional_redis: Option<&RedisService>,
     task_store: &Arc<dyn TaskStore>,
+    jobs: &BackgroundJobsClient,
     execution_id: i64,
     uid: i64,
     origin: Option<&str>,
 ) -> Result<Response, FastApiError> {
-    let query = format!(
-        "{} AND background_executions.user_id = {uid} LIMIT 1",
-        model::execution_by_id().replace('?', &execution_id.to_string())
-    );
-    let id = execution_id.to_string();
-    crate::transaction_outcome::run(
+    let task: Option<i64> = mysql
+        .with_transaction(async |tx| {
+            tx.fetch_optional(
+                "SELECT task_id FROM background_executions WHERE id=? AND user_id=?",
+                (execution_id, uid),
+            )
+            .await
+        })
+        .await
+        .map_err(unavailable)?;
+    let task = task.ok_or_else(|| FastApiError::not_found("Execution not found"))?;
+    let target = if task > 0 {
+        Some(
+            CancellationTarget::resolve(task_store.as_ref(), task, uid)
+                .await
+                .map_err(unavailable)?,
+        )
+    } else {
+        None
+    };
+    let stop = crate::transaction_outcome::run(
         mysql,
         async |tx| {
-            let current: model::Execution = tx
-                .fetch_optional(format!("{query} FOR UPDATE"), ())
+            // Match the continuation's lock order: task before execution.
+            let locked_task = if let Some(target) = &target {
+                target.lock_on(tx, CancellationScope::Execution(execution_id))
+                    .await.map_err(unavailable)?
+            } else {
+                None
+            };
+            let (current_task, status): (i64, String) = tx
+                .fetch_optional(
+                    "SELECT task_id,status FROM background_executions WHERE id=? AND user_id=? FOR UPDATE",
+                    (execution_id, uid),
+                )
                 .await
                 .map_err(unavailable)?
                 .ok_or_else(|| FastApiError::not_found("Execution not found"))?;
-            validate(&current.status)?;
+            validate(&status)?;
+            if current_task != task {
+                return Err(FastApiError::detail(
+                    StatusCode::CONFLICT,
+                    "Execution task changed during cancellation. Retry cancellation.",
+                ));
+            }
+            let stop = if let (Some(target), Some(task)) = (&target, locked_task) {
+                target.cancel_locked(tx, task).await.map_err(unavailable)?
+            } else {
+                None
+            };
             tx.execute(
-                format!(
-                    "UPDATE background_executions SET status='CANCELLED', \
-                         error_message='Cancelled by user', version=version+1, \
-                         completed_at=UTC_TIMESTAMP(), updated_at=UTC_TIMESTAMP() \
-                         WHERE background_executions.id = {execution_id}"
-                ),
-                (),
+                "UPDATE background_executions SET status='CANCELLED', \
+                 error_message='Cancelled by user', version=version+1, \
+                 completed_at=UTC_TIMESTAMP(), updated_at=UTC_TIMESTAMP() WHERE id=?",
+                (execution_id,),
             )
             .await
             .map_err(unavailable)?;
-            Ok(crate::transaction_outcome::Completion::Commit(()))
+            if let Some(stop) = &stop {
+                stop.schedule(jobs).await.map_err(unavailable)?;
+            }
+            Ok(crate::transaction_outcome::Completion::Commit(stop))
         },
         FastApiError::unhandled,
     )
     .await?;
-    let mut row: MysqlRow = mysql
+    send_stop(stop, optional_redis).await;
+    let row: MysqlRow = mysql
         .with_transaction(async |tx| {
-            tx.fetch_one(model::execution_refresh().replace('?', &id), ())
-                .await
+            tx.fetch_one(
+                model::execution_refresh().replace('?', &execution_id.to_string()),
+                (),
+            )
+            .await
         })
         .await
         .map_err(unavailable)?;
-    let task: i64 = row.get_required("task_id").map_err(unavailable)?;
-    if task > 0 {
-        match execution::cancel_task(mysql, optional_redis, task_store, task, uid).await {
-            // The task transaction expires the refreshed execution in the Source session.
-            Ok(true) => {
-                row = mysql
-                    .with_transaction(async |tx| {
-                        tx.fetch_one(model::execution_by_id().replace('?', &id), ())
-                            .await
-                    })
-                    .await
-                    .map_err(unavailable)?
-            }
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(%error,task,"could not cancel associated subscription task")
-            }
-        }
-    }
     let detail = ExecutionRow::from_entity(&row).map_err(unavailable)?;
     if let Some(redis) = optional_redis {
         let event = model::Execution::from_mysql_row(row).map_err(unavailable)?;
@@ -154,17 +179,21 @@ mod tests {
         use crate::internal_callback::completion::subscription::boundary_tests::execution_row;
         use crate::sql_test_support::mysql_rows::{MysqlRows, Value::*};
         let fixture = MysqlRows::start_results_with_text_updates(|sql| {
+            if sql.starts_with("SELECT task_id FROM background_executions") {
+                let row = vec![("task_id", I64(0))];
+                return (row.clone(), vec![row]);
+            }
+            if sql.starts_with("SELECT task_id,status FROM background_executions") {
+                let row = vec![("task_id", I64(0)), ("status", Text("RUNNING".into()))];
+                return (row.clone(), vec![row]);
+            }
             if sql.starts_with("UPDATE") {
                 return (vec![], vec![]);
             }
             if sql.contains("FROM kinds") {
                 return (vec![("kinds_id", I32(1))], vec![]);
             }
-            let mut row = execution_row(if sql.contains("AND background_executions.user_id") {
-                "RUNNING"
-            } else {
-                "CANCELLED"
-            });
+            let mut row = execution_row("CANCELLED");
             row[3].1 = I64(0);
             row[5].1 = Text("manual".into());
             row.insert(11, ("retry_attempt", I32(2)));
@@ -178,6 +207,7 @@ mod tests {
             &app.mysql,
             app.redis.as_ref(),
             &app.task_store,
+            &app.background_jobs,
             2539501,
             3650,
             None,
@@ -201,7 +231,7 @@ mod tests {
         assert!(
             queries
                 .iter()
-                .any(|q| q.contains("AND background_executions.user_id = 3650"))
+                .any(|q| q.contains("AND user_id=?") || q.contains("AND user_id=3650"))
         );
         let update = queries
             .iter()
