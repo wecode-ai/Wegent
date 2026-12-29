@@ -105,6 +105,8 @@ export function upgradeCredentials() {
       const domain = result.storageMode === 'isolated-copy-once' ? 'isolated' : 'shared'
       if (result.writeAuthenticated) expectedSecrets[domain] = authenticationSecrets[domain]
       protectedFormats[domain] = Math.max(protectedFormats[domain], result.format)
+      if (result.deviceIdentityPreserved)
+        console.log(`[upgrade-e2e] ${stage}: protected device identity verified`)
       stages.push({
         stage,
         format: result.format,
@@ -112,6 +114,7 @@ export function upgradeCredentials() {
         storageMode: result.storageMode,
         modelAuthenticated: true,
         cloudDeviceSignature: true,
+        ...(result.deviceIdentityPreserved ? { deviceIdentityPreserved: true } : {}),
         ...(result.writeAuthenticated ? { writeAuthenticated: true } : {}),
         ...(result.legacyFilesPreserved ? { legacyFilesPreserved: true } : {}),
         ...(result.legacyModelBindingsPreserved ? { legacyModelBindingsPreserved: true } : {}),
@@ -165,7 +168,21 @@ export function credentialAssertionScript(input) {
     assert.ok(response.ok && (await response.json()).authenticated, 'Stored model credential could not authenticate')
     mark('model-authenticated')
     const credentials = new CloudCredentialService(directory)
-    const publicKey = await (${readCloudDevicePublicKey.toString()})(credentials, 'https://upgrade-credential.invalid/api')
+    const apiBaseUrl = 'https://upgrade-credential.invalid/api'
+    // Historical packages have no separate device identity or disconnect operation.
+    const checkIdentity = typeof credentials.disconnect === 'function' &&
+      ['upgraded', 're-upgraded'].includes(input.stage)
+    const readIdentity = async () => {
+      const name = crypto.createHash('sha256').update(apiBaseUrl).digest('hex') + '.json'
+      const file = path.join(storageDirectory, 'device-identities', name)
+      const envelope = JSON.parse(await fs.readFile(file, 'utf8'))
+      assert.ok(envelope.version === 3 && envelope.ciphertext, 'Device identity is not protected')
+      const decrypted = await safeStorage.decryptStringAsync(Buffer.from(envelope.ciphertext, 'base64'))
+      return JSON.parse(decrypted.result)
+    }
+    // Check the rollback result before a fresh session read could repair a missing key.
+    const retained = checkIdentity && input.stage === 're-upgraded' ? await readIdentity() : null
+    const publicKey = await (${readCloudDevicePublicKey.toString()})(credentials, apiBaseUrl)
     mark('cloud-read')
     assert.ok(publicKey.x === input.expectedPublicKey.x && publicKey.y === input.expectedPublicKey.y,
       'Cloud credential reader lost the authorized device identity')
@@ -178,6 +195,19 @@ export function credentialAssertionScript(input) {
     const signature = crypto.sign('sha256', challenge, cloud.privateKey)
     assert.ok(crypto.verify('sha256', challenge, crypto.createPublicKey({key: input.expectedPublicKey, format: 'jwk'}), signature),
       'The retained cloud private key cannot authenticate the device')
+    if (checkIdentity) {
+      const identity = retained ?? await readIdentity()
+      assert.ok(identity.apiBaseUrl === apiBaseUrl && identity.privateKey === cloud.privateKey &&
+        !('refreshToken' in identity), 'Device identity must retain only the authorized key for this cloud')
+      if (input.stage === 're-upgraded') {
+        await credentials.disconnect()
+        const session = JSON.parse(await fs.readFile(path.join(storageDirectory, 'cloud-credentials.json'), 'utf8'))
+        assert.ok(session.version === 3 && session.ciphertext === null, 'Disconnect retained the cloud session')
+        const next = await new CloudCredentialService(directory).prepareAuthorization(apiBaseUrl)
+        assert.ok(next.publicKey.x === publicKey.x && next.publicKey.y === publicKey.y,
+          'Reauthorization after rollback and re-upgrade lost the device identity')
+      }
+    }
     const values = JSON.parse(await fs.readFile(path.join(storageDirectory, 'secure-values.json'), 'utf8'))
     const storageVersion = metadata.weworkCredentialStorageVersion ?? 2
     assert.ok([2, 3].includes(storageVersion), 'Unknown packaged credential storage version')
@@ -204,6 +234,7 @@ export function credentialAssertionScript(input) {
     )) : undefined
     return {
       format: expectedFormat, storageVersion, storageMode, writeAuthenticated: write,
+      deviceIdentityPreserved: checkIdentity,
       legacyDigests,
       legacyModelBindingsPreserved,
       legacyFilesPreserved: isolated && input.stage === 'upgraded',

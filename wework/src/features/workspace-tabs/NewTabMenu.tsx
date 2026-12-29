@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { memo, useSyncExternalStore } from 'react'
 import { Bot, Boxes, CheckSquare2, CloudOff, Columns3, Plus } from 'lucide-react'
 import {
   Menu,
@@ -48,7 +48,7 @@ interface NewTabMenuProps {
   onUnavailableAgent: () => void
 }
 
-export function NewTabMenu(props: NewTabMenuProps) {
+export const NewTabMenu = memo(function NewTabMenu(props: NewTabMenuProps) {
   const { t } = useTranslation('common')
   const label = t('workbench.workspace_tab_new')
   return (
@@ -74,7 +74,7 @@ export function NewTabMenu(props: NewTabMenuProps) {
       </MenuContent>
     </Menu>
   )
-}
+})
 
 function NewTabItems({
   availableKinds,

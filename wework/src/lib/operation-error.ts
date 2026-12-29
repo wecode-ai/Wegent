@@ -13,6 +13,9 @@ const reasonByCode = new Map([
   ['device_disconnected', 'device'],
   ['executor_disconnected', 'device'],
   ['protocol_mismatch', 'update'],
+  ['background_queue_timeout', 'queue_timeout'],
+  ['transport_timeout', 'timeout'],
+  ['request_timeout', 'timeout'],
   ['runtime_rpc_timeout', 'timeout'],
   ['runtime_rpc_response_too_large', 'response_too_large'],
   ['app_ipc_response_too_large', 'response_too_large'],
@@ -63,6 +66,22 @@ const reasonByStatus = new Map([
   [504, 'timeout'],
 ])
 
+export function operationErrorReason(error: unknown): string | undefined {
+  const { code, errorCode, status, name } = (error && typeof error === 'object' ? error : {}) as {
+    code?: unknown
+    errorCode?: unknown
+    status?: unknown
+    name?: unknown
+  }
+  return (
+    (typeof errorCode === 'string' ? reasonByCode.get(errorCode) : undefined) ??
+    (typeof code === 'string' ? reasonByCode.get(code) : undefined) ??
+    (typeof status === 'number' ? reasonByStatus.get(status) : undefined) ??
+    (name === 'TimeoutError' ? 'timeout' : undefined) ??
+    reasonByCode.get(getErrorMessage(error, '').slice(0, 64).split(':', 1)[0])
+  )
+}
+
 /** Translate transport failures at the presentation boundary. The caller supplies
  * the localized recovery message for its operation when the cause is unknown. */
 export function formatOperationError(
@@ -71,18 +90,7 @@ export function formatOperationError(
   translate: (key: string, values?: Record<string, string>) => string = (key, values) =>
     i18n.t(key, values)
 ): string {
-  const { code, errorCode, status, messageValues } = (
-    error && typeof error === 'object' ? error : {}
-  ) as {
-    code?: unknown
-    errorCode?: unknown
-    status?: unknown
-    messageValues?: Record<string, string>
-  }
-  const reason =
-    (typeof errorCode === 'string' ? reasonByCode.get(errorCode) : undefined) ??
-    (typeof code === 'string' ? reasonByCode.get(code) : undefined) ??
-    (typeof status === 'number' ? reasonByStatus.get(status) : undefined) ??
-    reasonByCode.get(getErrorMessage(error, '').slice(0, 64).split(':', 1)[0])
+  const reason = operationErrorReason(error)
+  const messageValues = (error as { messageValues?: Record<string, string> } | null)?.messageValues
   return reason ? translate(`common:operation_errors.${reason}`, messageValues) : fallback
 }
