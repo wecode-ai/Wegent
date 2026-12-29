@@ -406,9 +406,45 @@ fn expired_deadline_reports_the_acknowledgement_timeout_message() {
     let result = snapshot_failure("app-record-273921", &None, error_text(&RpcError::Timeout));
     assert!(!result.success);
     assert_eq!(
-        reconciliation_failure_detail(&result),
+        reconciliation_failure_detail(&result, None),
         "Plugin reconciliation failed: Device capability sync acknowledgement timed out"
     );
+}
+
+#[test]
+fn versioned_rejection_is_distinct_from_dispatch_failure_without_confirming_a_snapshot() {
+    use super::sync_device_reconcile::failure_reason;
+    let payload = json!({"plugin_sync": {"version": 2}, "plugins": []});
+    let capability_error = "Device plugin sync capability changed; retry synchronization";
+    // Even a device message identical to a local error must not determine the category.
+    let ack = json!({"success": false, "error": capability_error});
+    let rejected = versioned_ack_failure("device", &None, &payload, &ack).unwrap();
+    assert!(!rejected.acknowledged);
+    assert_eq!(failure_reason(&rejected, None), "device_rejected");
+    let changed = snapshot_failure("device", &None, capability_error);
+    assert_eq!(failure_reason(&changed, None), "capability_changed");
+}
+
+#[test]
+fn reconciliation_diagnostics_allow_only_known_device_codes() {
+    use super::sync_device_reconcile::failure_reason;
+    let mut result = SyncResult::from_ack(
+        "device",
+        &serde_json::json!({
+            "success": false, "error": "private detail",
+            "plugins": [{"status": "failed", "error_code": "private code"}]
+        }),
+    );
+    assert_eq!(
+        failure_reason(&result, result.plugins.first()),
+        "plugin_failed"
+    );
+    result.plugins[0].error_code = "PLUGIN_DOWNLOAD_FAILED".into();
+    assert_eq!(
+        failure_reason(&result, result.plugins.first()),
+        "PLUGIN_DOWNLOAD_FAILED"
+    );
+    assert_eq!(failure_reason(&result, None), "device_rejected");
 }
 
 #[test]
