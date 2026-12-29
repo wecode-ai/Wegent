@@ -3,6 +3,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type MouseEvent,
   type PointerEventHandler,
 } from 'react'
@@ -179,6 +180,54 @@ export function DesktopWorkbenchLayoutView({
   const toggleSidebar = useCallback(
     () => updateSidebarCollapsed(!effectiveSidebarCollapsed),
     [effectiveSidebarCollapsed, updateSidebarCollapsed]
+  )
+  const { user, devices } = state
+  const assistantSurface = useMemo<ComponentProps<typeof DesktopWorkbenchMain>['assistantSurface']>(
+    () =>
+      standInRetention.visited
+        ? {
+            active: standInOpen,
+            render: rightWorkspaceAction => (
+              <div
+                ref={standInSurface}
+                className="flex min-h-0 min-w-0 flex-1 flex-col"
+                tabIndex={-1}
+              >
+                {standInActive && effectiveSidebarCollapsed && !unified && (
+                  <DesktopWindowControls
+                    sidebarCollapsed
+                    onToggleSidebar={toggleSidebar}
+                    className="shrink-0"
+                    toggleTestId="stand-in-sidebar-toggle"
+                  />
+                )}
+                <PersonalStandInWorkspace
+                  rightWorkspaceAction={rightWorkspaceAction}
+                  contentRoute={standInRetention.contentRoute}
+                  entryRequestKey={standInRetention.entryKey}
+                  services={services}
+                  user={user ?? LOCAL_USER}
+                  devices={devices}
+                  active={standInActive}
+                  onClose={() => navigateTo('/')}
+                  onOpenTask={openRuntimeTaskOutsideHarness}
+                />
+              </div>
+            ),
+          }
+        : undefined,
+    [
+      standInRetention,
+      standInOpen,
+      standInActive,
+      effectiveSidebarCollapsed,
+      unified,
+      toggleSidebar,
+      services,
+      user,
+      devices,
+      openRuntimeTaskOutsideHarness,
+    ]
   )
   const expandSidebar = useCallback(() => updateSidebarCollapsed(false), [updateSidebarCollapsed])
   const openSearch = useCallback(() => setSearchOpen(true), [setSearchOpen])
@@ -526,40 +575,7 @@ export function DesktopWorkbenchLayoutView({
                 presentation={focused ? 'focused' : 'workbench'}
                 retainTaskPanes={!routeWorkItemsOpen}
                 visible={routeActive && !settingsOpen && !taskBoardOpen && !routeWorkItemsOpen}
-                assistantSurface={
-                  standInRetention.visited
-                    ? {
-                        active: standInOpen,
-                        render: rightWorkspaceAction => (
-                          <div
-                            ref={standInSurface}
-                            className="flex min-h-0 min-w-0 flex-1 flex-col"
-                            tabIndex={-1}
-                          >
-                            {standInActive && effectiveSidebarCollapsed && !unified && (
-                              <DesktopWindowControls
-                                sidebarCollapsed
-                                onToggleSidebar={toggleSidebar}
-                                className="shrink-0"
-                                toggleTestId="stand-in-sidebar-toggle"
-                              />
-                            )}
-                            <PersonalStandInWorkspace
-                              rightWorkspaceAction={rightWorkspaceAction}
-                              contentRoute={standInRetention.contentRoute}
-                              entryRequestKey={standInRetention.entryKey}
-                              services={services}
-                              user={state.user ?? LOCAL_USER}
-                              devices={state.devices}
-                              active={standInActive}
-                              onClose={() => navigateTo('/')}
-                              onOpenTask={openRuntimeTaskOutsideHarness}
-                            />
-                          </div>
-                        ),
-                      }
-                    : undefined
-                }
+                assistantSurface={assistantSurface}
                 sidebarCollapsed={effectiveSidebarCollapsed}
                 sidebarResizing={sidebarResizing}
                 onSidebarCollapsedChange={updateSidebarCollapsed}

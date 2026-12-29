@@ -52,6 +52,7 @@ import {
 } from './desktopWorkbenchMainHelpers'
 
 interface Input {
+  renderAssistantContent?: DesktopWorkbenchPaneProps['renderAssistantContent']
   pane: DesktopWorkbenchPaneProps['pane']
   workbenchVisible: DesktopWorkbenchPaneProps['workbenchVisible']
   presentation: DesktopWorkbenchPaneProps['presentation']
@@ -60,6 +61,7 @@ interface Input {
   activeLocalHarnessSession: DesktopWorkbenchPaneProps['activeLocalHarnessSession']
 }
 export function useDesktopPaneContext({
+  renderAssistantContent,
   pane,
   workbenchVisible,
   presentation,
@@ -67,6 +69,8 @@ export function useDesktopPaneContext({
   initialWorkspaceState,
   activeLocalHarnessSession,
 }: Input) {
+  // A custom surface supplies its own content and does not mount the task composer.
+  const ownsConversation = renderAssistantContent === undefined
   const paneActive = useWorkbenchPaneActive()
   const showComposerProjectMenuAction = presentation === 'popout'
   const alwaysShowComposerToolbar = presentation === 'popout'
@@ -473,7 +477,7 @@ export function useDesktopPaneContext({
     todoBindingError,
     visibleCloudMentionCandidates,
   } = useWorkbenchCloudProjectContext({
-    active: paneActive && workbenchVisible,
+    active: ownsConversation && paneActive && workbenchVisible,
     currentRuntimeTask: currentProjectSpaceRuntimeTask,
     runtimeTaskCreationPending: paneSession.status.isCreatingTask,
     devices: state.devices,
@@ -654,6 +658,7 @@ export function useDesktopPaneContext({
     )
   }, [currentRuntimeTask, runtimeWork])
   return {
+    ownsConversation,
     paneActive,
     showComposerProjectMenuAction,
     alwaysShowComposerToolbar,
