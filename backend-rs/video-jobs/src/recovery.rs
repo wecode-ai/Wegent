@@ -116,6 +116,7 @@ async fn recover(state: &Arc<VideoJobs>, context: &JobContext) -> Result<Value> 
                 intent_result: job.get("intent_result").cloned(),
                 poll_count: job["poll_count"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32,
                 last_progress: job["progress"].as_i64().unwrap_or(0),
+                provider_failures: 0,
                 card_context: has_card.then(|| {
                     json!({
                         "query_url": job["query_url"],

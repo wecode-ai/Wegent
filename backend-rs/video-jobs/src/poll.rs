@@ -109,10 +109,45 @@ async fn poll_claimed(state: &Arc<VideoJobs>, poll: &mut Poll) -> Result<Complet
     if poll.provider_protocol != "seedance" {
         return fail_provider(state, poll).await;
     }
-    let Ok(data) = request(poll).await else {
-        return fail_provider(state, poll).await;
+    let data = match request(poll).await {
+        Ok(data) => data,
+        Err(error) => return provider_request_failed(state, poll, error).await,
     };
     poll_provider(state, poll, &data).await
+}
+
+fn provider_failure_budget_spent(poll: &Poll) -> bool {
+    poll.provider_failures >= super::maximum_provider_failures()
+}
+
+async fn provider_request_failed(
+    state: &Arc<VideoJobs>,
+    poll: &mut Poll,
+    error: anyhow::Error,
+) -> Result<Completion> {
+    poll.provider_failures = poll.provider_failures.saturating_add(1);
+    tracing::warn!(
+        %error,
+        subtask_id = poll.subtask_id,
+        job_id = %poll.job_id,
+        failures = poll.provider_failures,
+        "Video provider request failed"
+    );
+    if poll.poll_count >= super::maximum() {
+        return terminal(
+            state,
+            poll,
+            "FAILED",
+            Some("Video generation timed out"),
+            None,
+        )
+        .await;
+    }
+    if provider_failure_budget_spent(poll) {
+        let message = format!("Video provider request failed: {error}");
+        return terminal(state, poll, "FAILED", Some(&message), None).await;
+    }
+    continuation(poll)
 }
 
 async fn fail_provider(state: &Arc<VideoJobs>, poll: &Poll) -> Result<Completion> {
@@ -164,6 +199,7 @@ async fn poll_provider(
         )
         .await;
     }
+    poll.provider_failures = 0;
     emit_chunk(state, poll, "streaming", true).await?;
     if poll.poll_count >= super::maximum() {
         return terminal(
@@ -219,11 +255,17 @@ async fn request_with_timeout(poll: &Poll, timeout: Duration) -> Result<Value> {
         }
     }
     let response = request.send().await?.into_reqwest();
-    if !response.status().is_success() {
-        bail!("Video provider returned an error")
-    }
+    let status = response.status();
     let bytes =
         wegent_network_policy::public_download::bounded_body(response, 10 * 1024 * 1024).await?;
+    if !status.is_success() {
+        let preview: String = String::from_utf8_lossy(&bytes).chars().take(300).collect();
+        bail!(
+            "Video provider returned HTTP {}: {}",
+            status.as_u16(),
+            preview
+        );
+    }
     Ok(serde_json::from_slice(&bytes)?)
 }
 
@@ -250,20 +292,17 @@ fn estimate(provider: i64, count: u32, last: i64) -> i64 {
     next.max(last).min(99)
 }
 
-async fn complete_video(state: &Arc<VideoJobs>, poll: &Poll) -> Result<Completion> {
+async fn complete_video(state: &Arc<VideoJobs>, poll: &mut Poll) -> Result<Completion> {
     let mut progress = poll.clone();
     progress.last_progress = 99;
     emit_chunk(state, &progress, "streaming", true).await?;
     // The provider can return fresh signed URLs when the finished result is fetched.
-    // A failed result fetch is terminal for this attempt: retrying would replay a
-    // cursor that the progress write above already advanced.
+    // Retry transient failures on the next poll; the saved cursor still admits it.
     let data = match request_result(poll).await {
         Ok(data) => data,
-        Err(error) => {
-            tracing::warn!(%error, job_id = %poll.job_id, "Video result fetch failed");
-            return fail_provider(state, poll).await;
-        }
+        Err(error) => return provider_request_failed(state, poll, error).await,
     };
+    poll.provider_failures = 0;
     let result = state.video_extensions.parse_result(
         &data,
         VideoResult {

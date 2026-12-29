@@ -159,3 +159,29 @@ fn unexpected_errors_retry_only_for_cards_with_budget() {
     poll.poll_count = super::super::maximum();
     assert!(!retry_card(&poll));
 }
+
+#[test]
+fn provider_request_failures_retry_until_the_budget_is_spent() {
+    let mut poll = input();
+    poll.provider_failures = 0;
+    assert!(!provider_failure_budget_spent(&poll));
+    poll.provider_failures = super::super::maximum_provider_failures() - 1;
+    assert!(!provider_failure_budget_spent(&poll));
+    poll.provider_failures = super::super::maximum_provider_failures();
+    assert!(provider_failure_budget_spent(&poll));
+}
+
+#[test]
+fn legacy_poll_payloads_default_provider_failures_to_zero() {
+    let poll = input();
+    assert_eq!(poll.provider_failures, 0);
+    let encoded = serde_json::to_value(&poll).unwrap();
+    assert_eq!(encoded["provider_failures"], 0);
+    let decoded: Poll = serde_json::from_value(json!({
+        "subtask_id":42,"task_id":7,"user_id":3,"job_id":"generation-1",
+        "provider_protocol":"seedance","video_block_id":"block-1",
+        "model_config":{},"message_id":null,"poll_count":8,"last_progress":60
+    }))
+    .unwrap();
+    assert_eq!(decoded.provider_failures, 0);
+}
