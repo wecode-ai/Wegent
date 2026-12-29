@@ -1,4 +1,4 @@
-import { ProjectBridge } from './ProjectControl'
+import { useStableEvent } from './useStableEvent'
 import { useProgramAccount } from '@/features/todo/programAccount'
 import { recoverPrograms } from '@/features/todo/programRecovery'
 import { useHarnessAppLaunchInput } from '@/features/harness-apps/useHarnessAppLaunchInput'
@@ -289,6 +289,8 @@ export function OwnedWorkbenchProvider({
       return listLocalApps
     },
   })
+  // Child leases follow the session. The provider subscription commits each new observation.
+  const retainOwner = useStableEvent(observation.retain, session)
   const { state, currentContextUsage, projectExecutionMode, projectWorktreeBranch } =
     useSyncExternalStore(
       observation.subscribe,
@@ -1097,15 +1099,15 @@ export function OwnedWorkbenchProvider({
   }
   return (
     <WorkbenchContextProviders
+      syncRuntimeTaskLifecycle={syncRuntimeTaskLifecycle}
       value={value}
-      retainOwner={observation.retain}
+      retainOwner={retainOwner}
       publishTaskReminders={session.publishTaskReminders}
       paneValue={paneValue}
       sharedLifecycleStore={sharedLifecycleStore}
       lifecycleStore={lifecycleStore}
       refreshDevicesAfterRestart={session.operations.refreshDevicesAfterRestart}
     >
-      {syncRuntimeTaskLifecycle && <ProjectBridge />}
       {children}
     </WorkbenchContextProviders>
   )
