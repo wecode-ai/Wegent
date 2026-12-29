@@ -24,6 +24,14 @@ public static class DownloadDialogInput {
   [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr dialog, int id);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
   [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+  [StructLayout(LayoutKind.Sequential)] struct GuiThreadInfo {
+    public int Size, Flags;
+    public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+    public Rect CaretRect;
+  }
+  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(
+    IntPtr window, uint message, UIntPtr size, StringBuilder text, uint flags, uint timeout, out UIntPtr result);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
   [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
@@ -75,6 +83,37 @@ public static class DownloadDialogInput {
       return buttons.Count < 12;
     }, IntPtr.Zero);
     return String.Join("; ", buttons);
+  }
+  // The shell focuses its filename edit when Save As opens. UI Automation IDs
+  // are provider-specific. Check the real keyboard target and its expected text.
+  public static string CheckFileName(IntPtr dialog, int pid, string expected, bool suggested) {
+    if (String.IsNullOrEmpty(expected)) throw new ArgumentException("Missing expected filename");
+    if (GetForegroundWindow() != dialog) return "not foreground";
+    int owner;
+    var thread = GetWindowThreadProcessId(dialog, out owner);
+    if (thread == 0 || owner != pid) return "different dialog owner";
+    var info = new GuiThreadInfo { Size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
+    if (!GetGUIThreadInfo(thread, ref info) || info.Active != dialog || info.Focus == IntPtr.Zero)
+      return "no focused control";
+    var edit = info.Focus;
+    GetWindowThreadProcessId(edit, out owner);
+    if (owner != pid || GetAncestor(edit, 2) != dialog) return "different focus owner";
+    var name = new StringBuilder(256);
+    GetClassName(edit, name, name.Capacity);
+    if (name.ToString() != "Edit") return "focused class " + name;
+    if (!IsWindowVisible(edit) || !IsWindowEnabled(edit)) return "inactive edit";
+    var value = new StringBuilder(Math.Max(1024, expected.Length + 2));
+    UIntPtr count;
+    const uint WM_GETTEXT = 0x000D, SMTO_ABORTIFHUNG = 2;
+    if (SendMessageTimeout(edit, WM_GETTEXT, (UIntPtr)(uint)value.Capacity, value,
+        SMTO_ABORTIFHUNG, 250, out count) == IntPtr.Zero) return "edit not responding";
+    var text = value.ToString();
+    if (!String.Equals(text, expected, StringComparison.OrdinalIgnoreCase) &&
+        !(suggested && String.Equals(text, System.IO.Path.GetFileNameWithoutExtension(expected),
+          StringComparison.OrdinalIgnoreCase))) return "unexpected edit value (length=" + text.Length + ")";
+    if (GetForegroundWindow() != dialog || !GetGUIThreadInfo(thread, ref info) || info.Focus != edit)
+      return "focus changed";
+    return null;
   }
   // IDOK and IDCANCEL are dialog control IDs. UI Automation need not expose
   // them as AutomationIds, and unrelated file-list items can reuse those IDs.
@@ -157,44 +196,22 @@ function Find-SaveDialogs {
     }
 }
 
-function Find-ById($Window, [string]$Id, [System.Windows.Automation.ControlType]$ControlType) {
-    $condition = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
-    if ($null -ne $ControlType) {
-        $typeCondition = [System.Windows.Automation.PropertyCondition]::new(
-            [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $ControlType)
-        $condition = [System.Windows.Automation.AndCondition]::new(
-            [System.Windows.Automation.Condition[]]@($condition, $typeCondition))
+function Wait-FileName([IntPtr]$Window, [string]$Expected, [bool]$Suggested, [DateTime]$Deadline) {
+    while ([DateTime]::UtcNow -lt $Deadline) {
+        $reason = [DownloadDialogInput]::CheckFileName($Window, $AppProcessId, $Expected, $Suggested)
+        if (-not $reason) { return }
+        Start-Sleep -Milliseconds 80
     }
-    return $Window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    $stage = if ($Suggested) { 'suggested name' } else { 'chosen path' }
+    throw "Native Save As did not focus the expected filename edit ($stage, $reason)"
 }
 
-function Set-SaveFilePath($Dialog, [string]$Path, [DateTime]$Deadline) {
-    $editor = Find-ById $Dialog '1001' ([System.Windows.Automation.ControlType]::Edit)
-    if ($null -eq $editor) { throw 'Could not find the native Save As filename edit control' }
-    $value = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-    $handle = [IntPtr]$Dialog.Current.NativeWindowHandle
-    $editor.SetFocus()
-    do {
-        $focused = $editor.Equals([System.Windows.Automation.AutomationElement]::FocusedElement)
-        if ($focused -and [DownloadDialogInput]::GetForegroundWindow() -eq $handle) { break }
-        Start-Sleep -Milliseconds 80
-    } while ([DateTime]::UtcNow -lt $Deadline)
-    if ([DateTime]::UtcNow -ge $Deadline -or
-        -not $editor.Equals([System.Windows.Automation.AutomationElement]::FocusedElement) -or
-        [DownloadDialogInput]::GetForegroundWindow() -ne $handle) {
-        throw 'Could not focus the native Save As filename edit control in the foreground dialog'
-    }
-    # Enter the path through the dialog's keyboard handling so the shell
-    # processes the edit before the Save button is clicked.
+function Set-SaveFilePath([IntPtr]$Window, [string]$Path, [DateTime]$Deadline) {
+    # Send real keystrokes only after the shell has populated its focused edit.
     $keys = [regex]::Replace($Path, '[+^%~(){}\[\]]', '{$0}')
+    Wait-FileName $Window $env:WEWORK_E2E_DOWNLOAD_SUGGESTED_NAME $true $Deadline
     [System.Windows.Forms.SendKeys]::SendWait('{HOME}+{END}' + $keys)
-    do {
-        $current = $value.Current.Value
-        if ($current -eq $Path) { return }
-        Start-Sleep -Milliseconds 80
-    } while ([DateTime]::UtcNow -lt $Deadline)
-    throw "Native Save As did not accept the requested filename (observed=$([IO.Path]::GetFileName($current)))"
+    Wait-FileName $Window $Path $false $Deadline
 }
 
 if ($Action -eq 'save') { Add-Type -AssemblyName System.Windows.Forms }
@@ -243,7 +260,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
         $dialogState = "window=$handle control=$buttonId blocker=$blocker"
         if (-not $blocker) {
             if ($Action -eq 'save') {
-                Set-SaveFilePath $dialog $env:WEWORK_E2E_DOWNLOAD_SAVE_PATH $deadline
+                Set-SaveFilePath $handle $env:WEWORK_E2E_DOWNLOAD_SAVE_PATH $deadline
             }
             $receipt = @{ windowId = [string]$dialog.Current.NativeWindowHandle; title = $dialog.Current.Name }
             $changed = [DownloadDialogInput]::CheckDialogButton($handle, $AppProcessId, $buttonId, $true)

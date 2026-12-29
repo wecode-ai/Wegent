@@ -575,7 +575,7 @@ async function handleNativeSaveDialogWindow({
 export async function withNativeSaveDialog(
   control,
   triggerDownload,
-  { action, savePath = null, resultDir = null, stepName, timeoutMs = 10_000 }
+  { action, savePath = null, suggestedName, resultDir = null, stepName, timeoutMs = 10_000 }
 ) {
   assert.ok(
     ['linux', 'win32'].includes(process.platform),
@@ -583,6 +583,9 @@ export async function withNativeSaveDialog(
   )
   const pid = control.applicationProcessId
   assert.ok(Number.isSafeInteger(pid) && pid > 0, 'An isolated Electron PID is required')
+  if (process.platform === 'win32' && action === 'save') {
+    assert.ok(suggestedName && savePath, 'Expected the suggested name and the chosen path')
+  }
 
   const existingDialogIds = new Set(
     (await downloadDialogsForApp(control)).map(dialog => dialog.windowId)
@@ -595,6 +598,7 @@ export async function withNativeSaveDialog(
           signal: abort.signal,
           env: {
             WEWORK_E2E_DOWNLOAD_EXISTING_DIALOGS: JSON.stringify([...existingDialogIds]),
+            WEWORK_E2E_DOWNLOAD_SUGGESTED_NAME: suggestedName ?? '',
             WEWORK_E2E_DOWNLOAD_SAVE_PATH: savePath ?? '',
           },
         })
