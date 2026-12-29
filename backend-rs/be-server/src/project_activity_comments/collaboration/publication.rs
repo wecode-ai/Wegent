@@ -215,7 +215,7 @@ impl Publication<'_> {
         // over a stale start even when both timestamps have the same precision.
         tx.execute(
             "UPDATE project_chat_messages SET metadata=JSON_SET(metadata,\
-             '$.collaboration_turn_status',?,'$.runtime_event_sequence','1'), updated_at=UTC_TIMESTAMP(6) WHERE id=?",
+             '$.collaboration_turn_status',?,'$.runtime_event_sequence','1'), updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",
             (status, start.id),
         ).await?;
         Ok(start.id)

@@ -127,6 +127,12 @@ export function managerEventStory(projectId, issueId, reviewerId) {
       timeoutMs
     )
     assert.notEqual(turns[0].messageId, turns[1].messageId)
+    for (const turn of turns) {
+      assert.ok(
+        Date.parse(turn.updatedAt) >= Date.parse(turn.createdAt),
+        'A terminal receipt must not predate its start message'
+      )
+    }
     const form = scoped('[data-testid="task-comment-form"]')
     await control.command('fill', `${form} [data-testid="cloud-task-activity-composer"]`, {
       value: followup,
