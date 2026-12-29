@@ -23,23 +23,8 @@ export function isPlainMarkdownProse(source: string): boolean {
   return plainProseLines(source) !== undefined
 }
 
-/** Keep the parsed list mounted while only literal text grows in its last item. */
-export function createPlainBlockProjection() {
-  let list: { content: string; tailStart: number } | undefined
-  return (source: string) => {
-    if (list && source.startsWith(list.content)) {
-      const tail = source.slice(list.tailStart)
-      if (plainLine.test(tail)) return { content: list.content, tail: tail.trimEnd() }
-    }
-    list = undefined
-    const lines = plainProseLines(source)
-    if (!lines) return
-    if (!lines[0].startsWith('- ')) return { content: source }
-    const content = source.trimEnd()
-    const tail = lines.at(-1)!.slice(2)
-    list = { content, tailStart: content.length - tail.length }
-    return { content, tail }
-  }
+export function isPlainLine(value: string) {
+  return plainLine.test(value)
 }
 
 function parsePlainProse(source: string): Root | undefined {

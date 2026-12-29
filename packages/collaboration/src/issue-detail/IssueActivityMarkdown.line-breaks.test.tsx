@@ -151,6 +151,14 @@ it('keeps a streamed list in its Markdown context across appends and rewrites', 
   await render(`${reply}\n\n- Third\n\nDone.`)
   expect(container.querySelector('li')).toBe(first)
   expect(container.querySelector('ul + p')?.textContent).toBe('Done.')
+
+  const repeated = `${list}\n\nFollow-up.\n\n${list}`
+  await render(repeated)
+  await render(`${repeated} extended`)
+  const items = () => Array.from(container.querySelectorAll('li'), item => item.textContent?.trim())
+  expect(items()).toEqual(['First', 'Second', 'First', 'Second extended'])
+  await render(`${repeated} extended\n\n- Third`)
+  expect(items()).toEqual(['First', 'Second', 'First', 'Second extended', 'Third'])
 })
 
 it('opens workspace files at the lines linked in an assistant reply', async () => {
