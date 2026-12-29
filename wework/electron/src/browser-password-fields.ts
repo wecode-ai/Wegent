@@ -40,8 +40,8 @@ export function createPasswordFieldGuard() {
   }
 }
 
-// Same-origin preloads share the top document's isolated world. Keep only
-// field identities there, never values, DOM attributes or page-facing APIs.
+// Share identities for nodes moved between same-origin documents. An origin
+// boundary starts a separate guard in the frame's own isolated world.
 const guardKey = Symbol.for('wework.browser.passwordFieldGuard')
 type GuardDocument = Document & { [guardKey]?: ReturnType<typeof createPasswordFieldGuard> }
 
@@ -52,13 +52,11 @@ export function passwordGuardFor(page: GuardDocument) {
 // Electron runs this preload again for each new frame document. Input events
 // do not bubble from frames to the parent, even when both are same-origin.
 export function trackFramePasswords(frame: Window) {
-  let page: Document
+  let page = frame.document
   try {
-    if (!frame.top || frame === frame.top) return
-    page = frame.top.document
+    if (frame.top) page = frame.top.document
   } catch {
-    // Cross-origin frames are not readable by the top document.
-    return
+    // The local document is still checked even when the parent cannot read it.
   }
   const guard = passwordGuardFor(page)
   const remember = (event: Event) => {
@@ -71,10 +69,10 @@ export function trackFramePasswords(frame: Window) {
   }
   frame.addEventListener('focusin', remember, true)
   frame.addEventListener('input', remember, true)
+  return guard
 }
 
-// Match the document boundaries readable by embedded_browser_inspect.js.
-// Walk only on explicit handoff, without materializing a list of all elements.
+// Each live frame checks its own document exactly once per handoff.
 export function hasPopulatedPassword(
   page: Document,
   sensitive: ReturnType<typeof createPasswordFieldGuard>
@@ -88,10 +86,6 @@ export function hasPopulatedPassword(
       const element = node as Element
       if (element.localName === 'input' && sensitive.isPopulated(element as HTMLInputElement))
         return true
-      if (element.localName === 'iframe' || element.localName === 'frame') {
-        const child = (element as HTMLIFrameElement).contentDocument
-        if (child) roots.push(child)
-      }
       const nested = shadow.call(element)
       if (nested) roots.push(nested)
     }

@@ -127,15 +127,24 @@ test('keeps a revealed replacement private until cleared without blocking unrela
 
 test('refuses subframes, stale prompts, unconfirmed HTTP fills and resume with a populated password', async () => {
   const host = { mainFrame: {}, isDestroyed: () => false, send: vi.fn() }
-  const frame = { send: vi.fn(), ipc: new EventEmitter() }
+  const frame = {
+    send: vi.fn(),
+    isDestroyed: () => false,
+    get framesInSubtree() {
+      return [this, child]
+    },
+  }
+  const child = { send: vi.fn(), isDestroyed: () => false, detached: false }
+  const replies = new EventEmitter()
   let canResume = false
   frame.send.mockImplementation((channel, nonce) => {
     if (channel === 'browser-password:check')
-      frame.ipc.emit('browser-password:checked:' + nonce, { senderFrame: frame }, canResume)
+      replies.emit('browser-password:checked:' + nonce, { senderFrame: frame }, canResume)
   })
   let url = origin
   const guest = Object.assign(new EventEmitter(), {
     mainFrame: frame,
+    ipc: replies,
     hostWebContents: host,
     getURL: () => url,
     isLoadingMainFrame: () => false,
@@ -231,9 +240,48 @@ test('refuses subframes, stale prompts, unconfirmed HTTP fills and resume with a
   guest.emit('did-navigate', {}, url, 200)
   expect(await request({ ...fill, confirmed: true })).toEqual({ error: 'stale' })
   canResume = true
+  const resumeTab = () => guard.resume('tab', guest as unknown as WebContents, resume)
+  const answer = (senderFrame: typeof frame | typeof child, safe: boolean) =>
+    child.send.mockImplementationOnce((channel, nonce) => {
+      expect(channel).toBe('browser-password:check')
+      replies.emit('browser-password:checked:' + nonce, { senderFrame }, safe)
+    })
+  answer(child, false)
+  await resumeTab()
+  expect(resume).not.toHaveBeenCalled()
+  answer(frame, true)
+  await resumeTab()
+  expect(resume).not.toHaveBeenCalled()
+  const navigating = resumeTab()
+  guest.emit('did-start-navigation')
+  await navigating
+  expect(resume).not.toHaveBeenCalled()
+  child.detached = true
+  answer(child, true)
+  await resumeTab()
+  expect(resume).not.toHaveBeenCalled()
+  child.detached = false
+  const checking = resumeTab()
+  const [channel] = replies.eventNames()
+  await resumeTab()
+  expect(replies.eventNames()).toEqual([channel])
+  guard.release(guest as unknown as WebContents)
+  expect(replies.eventNames()).toEqual([])
+  replies.emit(channel, { senderFrame: child }, true)
+  await checking
+  expect(resume).not.toHaveBeenCalled()
+  const changingProfile = resumeTab()
+  const [oldProfileChannel] = replies.eventNames()
+  guard.reset()
+  expect(replies.eventNames()).toEqual([])
+  replies.emit(oldProfileChannel, { senderFrame: child }, true)
+  await changingProfile
+  expect(resume).not.toHaveBeenCalled()
+  answer(child, true)
   await guard.resume('tab', guest as unknown as WebContents, resume)
   expect(resume).toHaveBeenCalledOnce()
-  expect(frame.ipc.eventNames()).toEqual([])
+  expect(replies.eventNames()).toEqual([])
+  expect(guest.listenerCount('frame-created')).toBe(0)
   expect(JSON.stringify(events())).not.toContain(login.password)
   guard.reset()
 })

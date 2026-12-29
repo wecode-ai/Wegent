@@ -190,6 +190,53 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
       assert.equal(blocked.ok, false)
       assert.equal(blocked.handoff, 'waiting')
       await submit()
+      // The signed-in document is clear. Only an opaque-origin child now
+      // contains a revealed field, visible to screenshots but not parent JS.
+      await read(
+        target,
+        `(() => {
+        const frame = document.createElement('iframe')
+        frame.id = 'private-frame'
+        frame.setAttribute('sandbox', 'allow-scripts')
+        window.addEventListener('message', event => {
+          if (event.source === frame.contentWindow && event.origin === 'null')
+            frame.dataset.state = event.data
+        })
+        frame.srcdoc = '<input name="entry" type="password" style="position:fixed;inset:0;width:100%;height:100%">' +
+          '<script>const field = document.querySelector("input");' +
+          'field.onfocus = () => parent.postMessage("focused", "*");' +
+          'field.oninput = () => { field.type = "text"; if (field.value) parent.postMessage("revealed", "*") };' +
+          'window.onmessage = () => { field.value = ""; parent.postMessage("cleared", "*") };' +
+          'parent.postMessage("ready", "*")</script>'
+        document.body.append(frame)
+      })()`
+      )
+      const frameState = state =>
+        wait(
+          target,
+          `document.querySelector('#private-frame')?.dataset.state === "${state}"`,
+          'Expected private frame to be ' + state
+        )
+      await frameState('ready')
+      assert.equal(
+        await read(target, 'document.querySelector("#private-frame").contentDocument === null'),
+        true
+      )
+      await click(target, '#private-frame')
+      await frameState('focused')
+      await send(target, 'Input.insertText', { text: password })
+      await frameState('revealed')
+      const alert =
+        'document.querySelector(\'[data-testid="browser-password-prompt"] [role="alert"]\')'
+      await wait(host, '!' + alert, 'Previous block did not close after sign-in')
+      await click(host, resume)
+      await wait(host, '!!' + alert, 'A revealed cross-origin password must block AI')
+      assert.equal((await bridgeCall({ action: 'inspect' })).handoff, 'waiting')
+      await read(
+        target,
+        'document.querySelector("#private-frame").contentWindow.postMessage("clear", "*")'
+      )
+      await frameState('cleared')
       await click(host, resume)
       await wait(
         host,

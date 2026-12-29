@@ -5,7 +5,6 @@ import { createWorkspaceBrowserSession } from '@/components/layout/workspace-pan
 import { createDesktopWorkbenchWorkspaceSource } from '@/components/layout/desktopWorkbenchWorkspaceSource'
 import { BrowserOpenTargets } from '../../electron/src/host/browser-open-targets'
 import {
-  createPasswordFieldGuard,
   hasPopulatedPassword,
   passwordGuardFor,
   trackFramePasswords,
@@ -53,7 +52,7 @@ import {
 } from './embedded-browser'
 
 test('handoff checks revealed fields moved into open shadow trees and same-origin frames', () => {
-  const guard = createPasswordFieldGuard()
+  const guard = passwordGuardFor(document)
   const host = document.createElement('div')
   const frame = document.createElement('iframe')
   document.body.append(host, frame)
@@ -68,17 +67,19 @@ test('handoff checks revealed fields moved into open shadow trees and same-origi
     host.attachShadow({ mode: 'open' }).append(nested)
     nested.attachShadow({ mode: 'open' }).append(input)
     expect(hasPopulatedPassword(document, guard)).toBe(true)
-    frame.contentDocument!.body.append(input)
-    expect(hasPopulatedPassword(document, guard)).toBe(true)
+    const child = frame.contentDocument!
+    const frameGuard = trackFramePasswords(frame.contentWindow!)
+    child.body.append(input)
+    expect(hasPopulatedPassword(child, frameGuard)).toBe(true)
     input.value = ''
-    expect(hasPopulatedPassword(document, guard)).toBe(false)
+    expect(hasPopulatedPassword(child, frameGuard)).toBe(false)
     const otp = frame.contentDocument!.createElement('input')
     otp.autocomplete = 'one-time-code'
     otp.value = '123456'
     frame.contentDocument!.body.attachShadow({ mode: 'open' }).append(otp)
-    expect(hasPopulatedPassword(document, guard)).toBe(true)
+    expect(hasPopulatedPassword(child, frameGuard)).toBe(true)
     otp.remove()
-    expect(hasPopulatedPassword(document, guard)).toBe(false)
+    expect(hasPopulatedPassword(child, frameGuard)).toBe(false)
   } finally {
     host.remove()
     frame.remove()
@@ -86,25 +87,24 @@ test('handoff checks revealed fields moved into open shadow trees and same-origi
 })
 
 test('handoff protects frame-local revealed passwords without carrying IDs across navigation', () => {
-  const guard = passwordGuardFor(document)
   const frame = document.createElement('iframe')
   document.body.append(frame)
   try {
     for (let navigation = 0; navigation < 2; navigation++) {
       if (navigation) frame.src = 'about:blank'
-      trackFramePasswords(frame.contentWindow!)
+      const frameGuard = trackFramePasswords(frame.contentWindow!)
       const child = frame.contentDocument!
       const input = child.createElement('input')
       input.id = input.name = 'entry'
       input.value = 'synthetic-only'
       child.body.append(input)
-      expect(hasPopulatedPassword(document, guard)).toBe(false)
+      expect(hasPopulatedPassword(child, frameGuard)).toBe(false)
       input.type = 'password'
       input.focus()
       input.type = 'text'
-      expect(hasPopulatedPassword(document, guard)).toBe(true)
+      expect(hasPopulatedPassword(child, frameGuard)).toBe(true)
       input.value = ''
-      expect(hasPopulatedPassword(document, guard)).toBe(false)
+      expect(hasPopulatedPassword(child, frameGuard)).toBe(false)
     }
   } finally {
     frame.remove()

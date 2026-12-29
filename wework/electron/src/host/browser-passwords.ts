@@ -45,6 +45,7 @@ export class BrowserPasswords {
   private sites = new Map<string, Set<State>>()
   private searches = new WeakMap<WebContents, number>()
   private observed = new WeakSet<WebContents>()
+  private resumeChecks = new Map<WebContents, AbortController>()
 
   constructor(
     private browser: EmbeddedBrowserManager,
@@ -116,6 +117,9 @@ export class BrowserPasswords {
 
   reset() {
     this.generation++
+    // A private step can have subframes without a top-level password prompt.
+    for (const check of this.resumeChecks.values()) check.abort()
+    this.resumeChecks.clear()
     this.opening = undefined
     this.store?.close()
     this.store = undefined
@@ -139,6 +143,8 @@ export class BrowserPasswords {
     this.emit(state, { closed: state.prompt.label })
   }
   release(guest: WebContents) {
+    this.resumeChecks.get(guest)?.abort()
+    this.resumeChecks.delete(guest)
     this.drop(guest)
     if (!guest.isDestroyed()) guest.send('browser-password:command', { kind: 'reset' })
   }
@@ -451,28 +457,48 @@ export class BrowserPasswords {
     return {}
   }
 
-  private safeToResume(guest: WebContents) {
-    const frame = guest.mainFrame
+  private safeToResume(guest: WebContents, signal: AbortSignal) {
     const nonce = randomUUID()
     const channel = 'browser-password:checked:' + nonce
-    const ipc = frame.ipc
+    const ipc = guest.ipc
+    const frames = guest.mainFrame.framesInSubtree
+    if (!frames.includes(guest.mainFrame)) return false
+    const pending = new Set(frames)
     return new Promise<boolean>(resolve => {
       const finish = (safe: boolean) => {
         clearTimeout(timeout)
+        signal.removeEventListener('abort', cancel)
         ipc.removeListener(channel, receive)
         guest.removeListener('destroyed', cancel)
+        guest.removeListener('frame-created', cancel)
         guest.removeListener('did-start-navigation', cancel)
+        guest.removeListener('did-frame-navigate', cancel)
         resolve(safe)
       }
       const cancel = () => finish(false)
-      const receive = (event: Electron.IpcMainEvent, safe: unknown) =>
-        finish(event.senderFrame === frame && safe === true)
+      const receive = (event: Electron.IpcMainEvent, safe: unknown) => {
+        const sender = event.senderFrame
+        if (!sender || !pending.delete(sender) || safe !== true) return cancel()
+        if (pending.size) return
+        // Screenshots include cross-origin pixels. Every frame must still be
+        // the same live frame that answered this particular request.
+        const current = guest.mainFrame.framesInSubtree
+        finish(
+          current.length === frames.length &&
+            frames.every(
+              (frame, i) => current[i] === frame && !frame.isDestroyed() && !frame.detached
+            )
+        )
+      }
       const timeout = setTimeout(cancel, 2000)
+      signal.addEventListener('abort', cancel)
       guest.once('destroyed', cancel)
+      guest.once('frame-created', cancel)
       guest.once('did-start-navigation', cancel)
-      ipc.once(channel, receive)
+      guest.once('did-frame-navigate', cancel)
+      ipc.on(channel, receive)
       try {
-        frame.send('browser-password:check', nonce)
+        for (const frame of frames) frame.send('browser-password:check', nonce)
       } catch {
         cancel()
       }
@@ -480,6 +506,7 @@ export class BrowserPasswords {
   }
 
   async resume(label: string, guest: WebContents, complete: () => void) {
+    if (this.resumeChecks.has(guest)) return
     const state = this.states.get(guest)
     if (state?.filling) {
       this.emit(state, { blocked: label })
@@ -487,8 +514,15 @@ export class BrowserPasswords {
     }
     const url = guest.getURL()
     const revision = this.browser.privacyRevision(label)
-    const safe = await this.safeToResume(guest)
-    if (guest.isDestroyed()) return
+    const check = new AbortController()
+    this.resumeChecks.set(guest, check)
+    let safe: boolean
+    try {
+      safe = await this.safeToResume(guest, check.signal)
+    } finally {
+      if (this.resumeChecks.get(guest) === check) this.resumeChecks.delete(guest)
+    }
+    if (guest.isDestroyed() || check.signal.aborted) return
     if (
       !safe ||
       state?.filling ||

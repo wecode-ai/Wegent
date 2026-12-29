@@ -1,4 +1,8 @@
-import { passwordGuardFor, hasPopulatedPassword } from './browser-password-fields.js'
+import {
+  passwordGuardFor,
+  hasPopulatedPassword,
+  trackFramePasswords,
+} from './browser-password-fields.js'
 import { ipcRenderer } from 'electron'
 import type { Login } from './shared/browser-passwords.js'
 
@@ -64,17 +68,20 @@ function setValue(field: HTMLInputElement, value: string) {
   field.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
-// This module runs only in the sandboxed top-frame preload. No API is exposed to page scripts.
+// Subframes can only answer a private-step safety check. No credential IPC
+// or page-facing API is installed there.
 export function installBrowserPasswords() {
-  if (!['https:', 'http:'].includes(location.protocol)) return
-  const documentKey = crypto.getRandomValues(new Uint32Array(4)).join('-')
-  const send = (kind: string, data: Record<string, unknown> = {}) =>
-    ipcRenderer.send('browser-password:guest', { kind, documentKey, ...data })
-  const sensitive = passwordGuardFor(document)
+  const main = window.top === window
+  const sensitive = main ? passwordGuardFor(document) : trackFramePasswords(window)
   ipcRenderer.on('browser-password:check', (_, nonce: string) => {
     const populated = hasPopulatedPassword(document, sensitive)
     ipcRenderer.send('browser-password:checked:' + nonce, !populated)
   })
+  if (!main) return
+  if (!['https:', 'http:'].includes(location.protocol)) return
+  const documentKey = crypto.getRandomValues(new Uint32Array(4)).join('-')
+  const send = (kind: string, data: Record<string, unknown> = {}) =>
+    ipcRenderer.send('browser-password:guest', { kind, documentKey, ...data })
   let active: ReturnType<typeof fields>
   let selection = 0
   let hidden = false

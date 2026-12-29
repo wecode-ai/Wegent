@@ -14,7 +14,6 @@ import {
 } from './browser-annotation/marker-scroll.js'
 import { ipcRenderer } from 'electron'
 import { installBrowserPasswords } from './browser-password-preload.js'
-import { trackFramePasswords } from './browser-password-fields.js'
 import {
   AnnotationPreview,
   DESIGN_ATTRIBUTE,
@@ -719,10 +718,8 @@ function selectElement(element: Element, point?: { x: number; y: number }) {
   })
 }
 
-if (window.top !== window) {
-  trackFramePasswords(window)
-} else {
-  installBrowserPasswords()
+installBrowserPasswords()
+if (window.top === window) {
   document.addEventListener(
     'keydown',
     event => {
