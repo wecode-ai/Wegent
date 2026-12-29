@@ -550,6 +550,7 @@ async fn personal_issue_creation_retains_links_and_only_unlinks_the_requested_ta
     assert_eq!(result_value(read().await)["item_id"], second["id"]);
     assert_eq!((count(&first), count(&second)), (0, 1));
     assert_eq!(result_value(unlink(&second).await)["state"], "unlinked");
+    assert!(events.try_recv().unwrap()["payload"]["selectedProject"].is_null());
     assert_eq!(result_value(read().await)["bound"], false);
     assert_eq!(
         runtime.find_system_task_binding("mac", "mine").unwrap().id,
@@ -580,6 +581,25 @@ async fn personal_issue_creation_retains_links_and_only_unlinks_the_requested_ta
             false
         );
     }
+
+    // The first session stays cleared while the other session selects an Issue.
+    // Removing a retained link must still publish the task's actual selection.
+    result_value(call(task_link::NAME, target(&first)).await);
+    result_value(call(task_link::NAME, target(&second)).await);
+    result_value(unlink(&first).await);
+    let removed = events.try_recv().unwrap();
+    assert_eq!(removed["event"], "project.task.unlinked");
+    assert_eq!(removed["payload"]["itemId"], first["id"]);
+    assert_eq!(
+        removed["payload"]["selectedProject"],
+        json!({"projectId":project.id,"projectStore":"local"})
+    );
+    assert_eq!(result_value(read().await)["bound"], false);
+    assert_eq!(
+        result_value(call("get_current_context", json!({})).await)["item_id"],
+        second["id"]
+    );
+    assert_eq!((count(&first), count(&second)), (0, 1));
 }
 
 #[tokio::test]

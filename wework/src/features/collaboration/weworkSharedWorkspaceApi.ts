@@ -833,6 +833,7 @@ export function createWeworkWorkspaceRuntimePort(
       return {
         project: toProject(context.project),
         issueId: context.loop_item_id,
+        linkedAt: context.linked_at,
       }
     },
     bindTask(issueId, task, taskTitle, dispatch) {

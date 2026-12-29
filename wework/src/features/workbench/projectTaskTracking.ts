@@ -14,12 +14,18 @@ export class ProjectSpaceTaskContextIncompleteError extends Error {
 }
 
 export interface ProjectTaskRuntimeContext {
+  linked_at?: string | null
   project: CloudProject
   loop_item: CloudLoopItem | null
 }
 
+export type CheckTaskBinding = (projectId: string, linkedAt?: string | null) => void
+
 export interface ProjectTaskRuntimeApi {
-  findCloudContextForTask(task: RuntimeTaskAddress): Promise<ProjectTaskRuntimeContext>
+  findCloudContextForTask(
+    task: RuntimeTaskAddress,
+    check?: CheckTaskBinding
+  ): Promise<ProjectTaskRuntimeContext>
   bindTask(issueId: string, task: RuntimeTaskAddress, taskTitle?: string | null): Promise<void>
   unbindCloudContext(
     task: RuntimeTaskAddress,
@@ -67,9 +73,10 @@ export function createCloudProjectTaskRuntimeApi(
   const existing = cloudRuntimeApis.get(port)
   if (existing) return existing
   const api: ProjectTaskRuntimeApi = {
-    async findCloudContextForTask(task) {
+    async findCloudContextForTask(task, check) {
       const sharedTask = toWorkspaceRuntimeTaskAddress(task)
       const context = await port.findCloudContextForTask(sharedTask)
+      check?.(context.project.id, context.linkedAt)
       let issue: Awaited<ReturnType<WeworkWorkspaceRuntimePort['findIssueForTask']>> | null = null
       if (context.issueId) {
         try {
@@ -88,6 +95,7 @@ export function createCloudProjectTaskRuntimeApi(
       }
       return {
         project: toCloudProject(context.project),
+        linked_at: context.linkedAt,
         loop_item: issue ? toCloudLoopItem(issue) : null,
       }
     },

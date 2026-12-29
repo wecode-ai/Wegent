@@ -551,7 +551,7 @@ async fn change_inner(
     } else {
         next
     };
-    let (selection, already_linked) = {
+    let (event_selection, already_linked) = {
         let mut selected = task.linked.lock().map_err(|_| "Task binding unavailable")?;
         *pending = None;
         selected.pending_delete = None;
@@ -574,21 +574,24 @@ async fn change_inner(
             Change::Cleared => false,
         };
         let already_linked = same && matches_selection && (local || previous_local.is_none());
-        if !unlink
-            || same
-            || matches_selection
-            || (next.is_some() && !matches!(selected.change, Change::Cleared))
-        {
-            selected.change = next.map_or(Change::Cleared, Change::Linked);
-        }
-        (selected.change.clone(), already_linked)
+        let event_selection = if unlink && matches!(selected.change, Change::Cleared) {
+            // Another session may have selected a surviving link. Report it to
+            // the desktop without adopting it in this cleared session.
+            next.map_or(Change::Cleared, Change::Linked)
+        } else {
+            if !unlink || same || matches_selection || next.is_some() {
+                selected.change = next.map_or(Change::Cleared, Change::Linked);
+            }
+            selected.change.clone()
+        };
+        (event_selection, already_linked)
     };
     if let Some(sender) = context
         .event_sender
         .as_ref()
         .filter(|_| unlink || !already_linked)
     {
-        let selected_project = match selection {
+        let selected_project = match event_selection {
             Change::Linked(row) => Some(json!({"projectId":row.cloud_project_id,
                 "projectStore":if row.local {"local"} else {"backend"}})),
             Change::Original => context

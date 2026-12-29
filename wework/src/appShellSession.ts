@@ -1,3 +1,4 @@
+import { setProjectSelectionOwner } from '@/features/todo/projectTaskSelectionState'
 import { createTelemetrySession, type TelemetrySessionInput } from '@/telemetry/telemetrySession'
 import {
   startAwayImNotificationPresence,
@@ -206,6 +207,7 @@ export function createAppShellSession() {
       listeners.add(listener)
       if (next.telemetry) telemetry.update(next.telemetry)
       const ownershipChanged = snapshot.ownershipKey !== next.ownershipKey
+      if (!started || ownershipChanged) setProjectSelectionOwner(next.ownershipKey)
       if (ownershipChanged) {
         idleMaintenance?.dispose()
         idleMaintenance = undefined
@@ -263,6 +265,7 @@ export function createAppShellSession() {
         queueMicrotask(() => {
           if (listeners.size) return
           started = false
+          setProjectSelectionOwner(undefined)
           telemetry.stop()
           presenceOwner?.stop()
           presenceOwner = undefined

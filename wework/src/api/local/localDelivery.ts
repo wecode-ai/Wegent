@@ -36,6 +36,7 @@ import {
   type DeliveryFinalizeInput,
   type LoopItemTaskBinding,
 } from '@/api/deliveries'
+import type { CheckTaskBinding } from '@/features/workbench/projectTaskTracking'
 import type { LocalProjectSpaceApi } from '@/features/workbench/workbenchServices'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
 import { LOCAL_USER } from './localSession'
@@ -1672,13 +1673,17 @@ export function createLocalDeliveryApi(
       taskProjects.set(binding.loop_item_id, binding.cloud_project_id)
       return api.getLoopItem(binding.loop_item_id)
     },
-    async findCloudContextForTask(task: RuntimeTaskAddress) {
+    async findCloudContextForTask(task: RuntimeTaskAddress, check?: CheckTaskBinding) {
       const binding = await request<LocalTaskBindingRecord>('runtime_tasks.context', {
         device_id: task.deviceId,
         task_id: task.taskId,
       })
-      const projectRecords = await loadProjectRecords()
-      const projectRecord = projectRecords.find(record => record.id === binding.cloud_project_id)
+      check?.(binding.cloud_project_id, binding.linked_at)
+      const projectRecord = check
+        ? await request<LocalLoopItemRecord>('projects.get', {
+            project_id: binding.cloud_project_id,
+          })
+        : (await loadProjectRecords()).find(record => record.id === binding.cloud_project_id)
       if (!projectRecord) throw new Error('Local project not found')
       if (binding.loop_item_id) taskProjects.set(binding.loop_item_id, binding.cloud_project_id)
       const loopItem = binding.loop_item_id ? await api.getLoopItem(binding.loop_item_id) : null

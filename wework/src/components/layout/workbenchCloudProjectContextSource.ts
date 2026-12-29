@@ -13,6 +13,7 @@ import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/worksp
 import { navigateTo } from '@/lib/navigation'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import { truncateRuntimeTaskTitle } from '@/features/workbench/workbenchRuntimeHelpers'
+import { selectionClearedAt } from '@/features/todo/projectTaskSelectionState'
 import { hydrateLocalWorkItems, type LocalWorkItem } from '@/features/todo/todoModel'
 import {
   createCloudProjectTaskRuntimeApi,
@@ -292,6 +293,7 @@ export function createWorkbenchCloudProjectContextSource(
         } catch (error) {
           if (
             retry ||
+            selectionClearedAt(address) !== undefined ||
             attempt === 50 ||
             error instanceof ProjectSpaceTaskContextUnavailableError ||
             !valid() ||
@@ -301,7 +303,10 @@ export function createWorkbenchCloudProjectContextSource(
           await new Promise(done => setTimeout(done, 100))
         }
       }
-      if (!context) return clearBound()
+      if (!context) {
+        if (valid()) clearBound()
+        return
+      }
       logRuntimeTaskCreateStage('project-space-context-resolved', {
         taskId: address.taskId,
         deviceId: address.deviceId,

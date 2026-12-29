@@ -6,12 +6,14 @@ import {
   type CloudTaskContext,
 } from '@/api/deliveries'
 import { canEditCollaborationIssue } from '@wegent/collaboration'
+import { parseBackendUTCDate } from '@/lib/utc-date'
 import { ApiError } from '@/api/http'
 import { isUncertainUnlink, UncertainCloudUnlink } from '@/api/cloudTaskUnlink'
 import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import {
   ProjectSpaceTaskContextIncompleteError,
   type ProjectTaskRuntimeApi,
+  type CheckTaskBinding,
 } from '@/features/workbench/projectTaskTracking'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { RuntimeProjectSpaceRef, RuntimeTaskAddress } from '@/types/api'
@@ -21,7 +23,7 @@ import {
   cancelPendingUnlinks,
   clearedTaskSelections,
   setSelectionCleared,
-  isTaskSelectionCleared,
+  selectionClearedAt,
   pendingUnlinks,
   uncertainUnlinks,
   projectSpaceByRuntimeTask,
@@ -30,8 +32,12 @@ import {
 
 export type ProjectSpaceApi = NonNullable<WorkbenchServices['deliveryApi']>
 export interface ProjectSpaceTaskContextApi {
-  findCloudContextForTask(task: RuntimeTaskAddress): Promise<{
+  findCloudContextForTask(
+    task: RuntimeTaskAddress,
+    check?: CheckTaskBinding
+  ): Promise<{
     project: CloudProject
+    linked_at?: string | null
     loop_item: CloudLoopItem | null
     modelSelection?: CloudTaskContext['modelSelection']
     executionContext?: CloudTaskContext['executionContext']
@@ -161,6 +167,45 @@ function isMissingProjectTaskContext(error: unknown): boolean {
   )
 }
 
+async function findSelectionAfterClear(
+  task: RuntimeTaskAddress,
+  apis: ProjectSpaceTaskContextApi[],
+  clearedAt: number
+) {
+  // An offline clear cannot deselect an older cloud binding. A newer
+  // explicit link may arrive in either store while the pane is closed.
+  if (!Number.isFinite(clearedAt)) return null
+  const stale = new Error('Task binding predates the cleared selection')
+  const check: CheckTaskBinding = (projectId, linkedAt) => {
+    if (
+      projectId === DEFAULT_WORK_ITEM_PROJECT_ID ||
+      !linkedAt ||
+      !(parseBackendUTCDate(linkedAt).getTime() > clearedAt)
+    )
+      throw stale
+  }
+  const candidates = apis.map(api => ({
+    async findCloudContextForTask(address: RuntimeTaskAddress) {
+      // Adapters can reject a stale binding before fetching Issue details.
+      const context = await api.findCloudContextForTask(address, check)
+      check(context.project.id, context.linked_at)
+      return context
+    },
+  }))
+  try {
+    return await findProjectSpaceContextForTask(candidates, task, 5_000, {
+      waitForLateResult: false,
+    })
+  } catch (error) {
+    if (
+      error instanceof AggregateError &&
+      error.errors.every(reason => reason === stale || isMissingProjectTaskContext(reason))
+    )
+      return null
+    throw error
+  }
+}
+
 export async function findProjectSpaceContextForTaskInStores<
   TApi extends ProjectSpaceTaskContextApi,
 >(
@@ -168,7 +213,14 @@ export async function findProjectSpaceContextForTaskInStores<
   local: TApi | undefined,
   backend: TApi | undefined
 ): Promise<Awaited<ReturnType<ProjectSpaceTaskContextApi['findCloudContextForTask']>> | null> {
-  if (isTaskSelectionCleared(task)) return null
+  const clearedAt = selectionClearedAt(task)
+  if (clearedAt !== undefined) {
+    return findSelectionAfterClear(
+      task,
+      projectSpaceTaskContextApisForTask(null, local, backend),
+      clearedAt
+    )
+  }
   const expected = task.projectSession ? undefined : rememberedUserProjectSpace(task)
   const store = task.projectSession ? 'backend' : expected?.projectStore
   const apis = projectSpaceTaskContextApisForTask(task, local, backend)

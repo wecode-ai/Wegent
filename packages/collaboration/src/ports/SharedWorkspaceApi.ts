@@ -1316,6 +1316,7 @@ export interface WeworkWorkspaceRuntimePort {
   findCloudContextForTask(task: WorkspaceRuntimeTaskAddress): Promise<{
     project: CollaborationProject;
     issueId: string | null;
+    linkedAt?: string | null;
   }>;
   bindTask(
     issueId: string,

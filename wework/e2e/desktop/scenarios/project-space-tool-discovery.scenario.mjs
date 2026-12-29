@@ -494,9 +494,16 @@ export function createDesktopScenario(options) {
             assert.equal(linked.loop_item_id, String(second.id))
             assert.notEqual(linked.id, binding.id)
             const receipt = await backend(path, { ...task, expectedBindingId: linked.id }, 'DELETE')
-            assert.equal(receipt.current.id, binding.id)
-            assert.equal(receipt.current.cloud_project_id, projectId)
-            assert.equal(receipt.current.loop_item_id, issue.id)
+            assert.equal(receipt.current, null)
+            // Only an explicit selection can reuse the first link for the follow-up.
+            const selected = await backend('/api/v1/loop-items/' + issue.id + '/tasks', {
+              ...task,
+              expectedBindingId: '',
+              executionContext: { workspacePath: address.workspacePath },
+            })
+            assert.equal(selected.id, binding.id)
+            assert.equal(selected.cloud_project_id, projectId)
+            assert.equal(selected.loop_item_id, issue.id)
             const gates = runtimeTransportGates(control)
             await control.command('clickWhenEnabled', BOARD_TAB)
             await gates.arm({

@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import {
   clearTaskProjectSelection,
-  useProjectSelectionOwner,
+  setProjectSelectionOwner,
   clearSessionProjectSelections,
 } from '@/features/todo/projectTaskSelectionState'
 import { createDeliveryApi, type CloudProject } from '@/api/deliveries'
@@ -184,7 +184,7 @@ test('unlinking an older Issue preserves the store selected by the executor', ()
 })
 
 test('a committed unlink clears the composer without a fallback and lost receipts only verify the writer', async () => {
-  const owner = renderHook(() => useProjectSelectionOwner('example-owner'))
+  setProjectSelectionOwner('example-owner')
   const task = { deviceId: 'device', taskId: 'unlink' }
   const cloud = { projectStore: 'backend', projectId: 'cloud' } as const
   const local = { projectStore: 'local', projectId: 'local' } as const
@@ -194,6 +194,7 @@ test('a committed unlink clears the composer without a fallback and lost receipt
   const readCloud = vi.fn(async () => ({
     project: context(cloud).project,
     issueId: cloudItem,
+    linkedAt: '2020-01-01T00:00:00',
   }))
   const context = (ref: typeof cloud | typeof local) => ({
     project: { id: ref.projectId, project_store: ref.projectStore, name: 'Project' },
@@ -276,7 +277,11 @@ test('a committed unlink clears the composer without a fallback and lost receipt
     readCloud.mockReturnValueOnce(late.promise)
     publishProjectSpaceTaskBindingChanged(change)
     publishProjectSpaceTaskBindingChanged({ type: 'unbound', task, project: cloud, itemId: 'C' })
-    late.resolve({ project: context(cloud).project, issueId: cloudItem })
+    late.resolve({
+      project: context(cloud).project,
+      issueId: cloudItem,
+      linkedAt: '2020-01-01T00:00:00',
+    })
     await act(async () => {
       await late.promise
     })
@@ -344,17 +349,39 @@ test('a committed unlink clears the composer without a fallback and lost receipt
     publishProjectSpaceTaskBindingChanged({ type: 'unbound', task, project: local, itemId: 'A' })
     readCloud.mockClear()
     readLocal.mockClear()
+    readIssue.mockClear()
     for (const restart of [false, true]) {
       release()
       await Promise.resolve()
       if (restart) clearSessionProjectSelections()
       reconcileProjectSpaceTaskBindings(cloud, [task])
       source = createSource()
-      release = source.subscribe(input, vi.fn())
-      expect(source.prepareSubmission('reopened').additionalContext).toBeUndefined()
-      expect(readCloud).not.toHaveBeenCalled()
-      expect(readLocal).not.toHaveBeenCalled()
+      await act(async () => {
+        release = source.subscribe(input, vi.fn())
+        expect(source.prepareSubmission('reopened').additionalContext).toBeUndefined()
+      })
+      expect(readIssue).not.toHaveBeenCalled()
+      expect(source.prepareSubmission('still cleared').origin).toBeUndefined()
+      expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
     }
+    expect(readLocal).toHaveBeenCalledTimes(2)
+    expect(readCloud).toHaveBeenCalledTimes(2)
+    // An explicit cloud selection made while the renderer was closed wins
+    // even when the stale local lookup finishes first.
+    release()
+    await Promise.resolve()
+    clearSessionProjectSelections()
+    cloudItem = 'E'
+    readCloud.mockResolvedValueOnce({
+      project: context(cloud).project,
+      issueId: cloudItem,
+      linkedAt: new Date(Date.now() + 1000).toISOString().slice(0, -1),
+    })
+    source = createSource()
+    release = source.subscribe(input, vi.fn())
+    await waitFor(() => expect(source.prepareSubmission('newer').origin?.loopItemId).toBe('E'))
+    expect(projectSpaceForRuntimeTask(task)).toEqual(cloud)
+    publishProjectSpaceTaskBindingChanged({ type: 'unbound', task, project: cloud, itemId: 'E' })
     // The write can finish after the pane has gone away.
     const reselect = async () => {
       const receipt = Promise.withResolvers<void>()
@@ -377,12 +404,21 @@ test('a committed unlink clears the composer without a fallback and lost receipt
     source = createSource()
     release = source.subscribe(input, vi.fn())
     const current = await reselect()
+    // Reopen before the bind finishes. The old empty lookup must not clear
+    // the binding receipt while its follow-up read is still pending.
+    const oldLookup = Promise.withResolvers<Awaited<ReturnType<typeof readLocal>>>()
+    const refresh = Promise.withResolvers<Awaited<ReturnType<typeof readLocal>>>()
+    readLocal.mockReturnValueOnce(oldLookup.promise).mockReturnValueOnce(refresh.promise)
+    source = createSource()
+    release = source.subscribe(input, vi.fn())
     current.resolve()
     await current.promise
     expect(projectSpaceForRuntimeTask(task)).toEqual(local)
-    source = createSource()
-    release = source.subscribe(input, vi.fn())
-    await waitFor(() => expect(source.prepareSubmission('reselected').origin?.loopItemId).toBe('A'))
+    expect(source.prepareSubmission('reselected').origin?.loopItemId).toBe('A')
+    await act(async () => oldLookup.resolve(context(local)))
+    expect(source.prepareSubmission('after stale read').origin?.loopItemId).toBe('A')
+    await act(async () => refresh.resolve(context(local)))
+    cloudItem = 'D'
     publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: cloud, itemId: 'D' })
     await waitFor(() => expect(source.prepareSubmission('explicit').origin?.loopItemId).toBe('D'))
   } finally {
@@ -390,7 +426,7 @@ test('a committed unlink clears the composer without a fallback and lost receipt
     unsubscribe()
     release()
     clearTaskProjectSelection(task)
-    owner.unmount()
+    setProjectSelectionOwner(undefined)
   }
 })
 
