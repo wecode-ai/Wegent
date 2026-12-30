@@ -78,6 +78,12 @@ export function primaryWorkspaceTab(tabs: readonly WorkspaceTab[], kind: MainKin
   return indexTabs(tabs).primary[kind]
 }
 
+export function workspaceContentTab(
+  tabs: Pick<WorkspaceTabsContextValue, 'activeTab' | 'backdrop'>
+) {
+  return tabs.backdrop ?? tabs.activeTab
+}
+
 // Sidebar-only destinations keep the current content surface until it closes.
 export function workspaceBackdropId(
   previous: { activeTabId: string; backdropId?: string },

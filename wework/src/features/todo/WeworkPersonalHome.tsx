@@ -181,8 +181,8 @@ export function WeworkPersonalHome({
   const [activeTab, setActiveTab] = useState('stand-in')
   const viewport = useRef<HTMLDivElement>(null)
   const sidebar = useRef<HTMLElement>(null)
-  const desktopSidebarActive = active && isDesktop && !sidebarCollapsed
-  const setSidebarRef = useRightPanelTitlebarRef(sidebar, desktopSidebarActive)
+  const sideHeaderVisible = headerVisible && isDesktop && !sidebarCollapsed
+  const setSidebarRef = useRightPanelTitlebarRef(sidebar, sideHeaderVisible)
   const [viewportWidth, measureViewportWidth] = useElementWidth<HTMLDivElement>(isDesktop, {
     ignoreZero: true,
   })
@@ -226,7 +226,7 @@ export function WeworkPersonalHome({
     storageKey: PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_STORAGE_KEY,
     syncEventName: PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_EVENT,
     expanded: sidebarExpanded,
-    enabled: desktopSidebarActive,
+    enabled: active && sideHeaderVisible,
     onCollapse: () => setSidebarCollapsed(true),
   })
   const isXlViewport = (typeof window !== 'undefined' ? window.innerWidth : viewportWidth) >= 1280
@@ -570,7 +570,7 @@ export function WeworkPersonalHome({
               {t('personalHome.backToIssues')}
             </ControlButton>
           )}
-          <WorkbenchSideHeaderPortal active={headerVisible && isDesktop && !sidebarCollapsed}>
+          <WorkbenchSideHeaderPortal active={sideHeaderVisible}>
             <TabsRoot
               value={`${panelId}-${activeTab}-tab`}
               onValueChange={next => {

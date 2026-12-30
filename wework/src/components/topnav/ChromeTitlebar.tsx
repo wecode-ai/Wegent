@@ -1,3 +1,4 @@
+import { workspaceContentTab } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { useSidebarWidth } from '@/components/layout/useResizableSidebar'
 import { DesktopWindowControls } from '@/components/layout/DesktopWindowControls'
 import {
@@ -334,8 +335,8 @@ function WorkspaceContentHeader({
 }
 
 function WorkspaceTitle({ multiple }: { multiple: boolean }) {
-  const { activeTab, backdrop } = useWorkspaceTabs()
-  const content = backdrop ?? activeTab
+  const tabs = useWorkspaceTabs()
+  const content = workspaceContentTab(tabs)
   const { t } = useTranslation('common')
   const id = getWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID, content.id)
   const headerRef = usePortalTargetRef(id)
@@ -345,7 +346,7 @@ function WorkspaceTitle({ multiple }: { multiple: boolean }) {
     <>
       <div
         ref={headerRef}
-        inert={Boolean(backdrop)}
+        inert={Boolean(tabs.backdrop)}
         id={id}
         data-testid="workbench-main-header"
         className={cn(
@@ -366,7 +367,7 @@ function WorkspaceTitle({ multiple }: { multiple: boolean }) {
       )}
       <div
         ref={sideHeaderRef}
-        inert={Boolean(backdrop)}
+        inert={Boolean(tabs.backdrop)}
         id={sideId}
         data-testid="workbench-side-header"
         className="electron-titlebar-drag-region flex h-full min-w-0 shrink-0 items-center overflow-hidden border-l border-border empty:hidden"
