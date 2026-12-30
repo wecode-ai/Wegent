@@ -62,17 +62,27 @@ impl HistoryCandidate {
 }
 
 pub fn history_ids_statement(table: &str, window: SubtaskHistoryWindow) -> String {
-    let mut statement = format!("SELECT id FROM {table} WHERE task_id = ?");
+    history_statement(table, window, false)
+}
+
+fn history_statement(table: &str, window: SubtaskHistoryWindow, include_keys: bool) -> String {
+    let keys = if window.summary_checkpoint_only {
+        "id, task_id, message_id, created_at"
+    } else {
+        "id, message_id, created_at"
+    };
+    let mut candidates = format!("SELECT {keys} FROM {table} WHERE task_id = ?");
     match window.selection {
+        _ if window.summary_checkpoint_only => candidates.push_str(" AND `role` = 'ASSISTANT'"),
         HistorySelection::Ready => {
-            statement.push_str(" AND status IN ('COMPLETED', 'CANCELLED', 'FAILED')");
+            candidates.push_str(" AND status IN ('COMPLETED', 'CANCELLED', 'FAILED')");
         }
         HistorySelection::All => {}
         HistorySelection::Memory => {
-            statement.push_str(" AND status IN ('COMPLETED') AND `role` IN ('USER', 'ASSISTANT')")
+            candidates.push_str(" AND status IN ('COMPLETED') AND `role` IN ('USER', 'ASSISTANT')")
         }
         HistorySelection::Cache => {
-            statement.push_str(
+            candidates.push_str(
                 " AND status = 'COMPLETED' AND \
                  ((role = 'USER' AND OCTET_LENGTH(prompt) > 0) OR \
                  (role = 'ASSISTANT' AND JSON_TYPE(JSON_EXTRACT(result, '$.value')) = 'STRING' \
@@ -81,21 +91,21 @@ pub fn history_ids_statement(table: &str, window: SubtaskHistoryWindow) -> Strin
         }
     }
     if window.before_message_id.is_some() {
-        statement.push_str(" AND message_id < ?");
+        candidates.push_str(" AND message_id < ?");
     }
     if window.summary_checkpoint_only {
-        statement.push_str(&summary_checkpoint_predicate(table));
+        return checkpoint_statement(table, &candidates, window.selection, include_keys);
     }
     // Materialize only ordering keys before sorting: MySQL can otherwise carry
     // unprojected JSON eligibility payloads into its filesort. NO_MERGE keeps
     // those payloads out while retaining the DB-side candidate bound.
-    let candidates = statement.replacen(
-        "SELECT id FROM",
-        "SELECT id, message_id, created_at FROM",
-        1,
-    );
+    let columns = if include_keys {
+        "id, message_id, created_at"
+    } else {
+        "id"
+    };
     format!(
-        "SELECT /*+ NO_MERGE(history_candidates) */ id FROM ({candidates}) \
+        "SELECT /*+ NO_MERGE(history_candidates) */ {columns} FROM ({candidates}) \
          AS history_candidates ORDER BY message_id DESC, created_at DESC, id DESC LIMIT ?"
     )
 }
@@ -122,11 +132,7 @@ pub async fn history_candidates_on(
     {
         memory_candidate_statement(tables.subtasks)
     } else {
-        history_ids_statement(tables.subtasks, window).replacen(
-            "*/ id FROM",
-            "*/ id, message_id, created_at FROM",
-            1,
-        )
+        history_statement(tables.subtasks, window, true)
     };
     let mut args = vec![StatementArg::Int(task_id)];
     if let Some(owner_user_id) = owner_user_id {
@@ -206,30 +212,37 @@ pub async fn history_payloads_on(
     Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
 }
 
-fn summary_checkpoint_predicate(table: &str) -> String {
-    // A scalar lookup keeps JSON_TABLE out of MySQL's semijoin rewrite:
-    // that rewrite can sort full payloads or lose correlated summary markers.
-    let result = format!("{table}.result");
-    let message =
-        format!("JSON_EXTRACT({result}, CONCAT('$.messages_chain[', marker_index - 1, ']'))");
-    let kwargs = format!(
-        "JSON_EXTRACT({result}, CONCAT('$.messages_chain[', marker_index - 1, \
-         '].additional_kwargs'))"
-    );
-    let marker = format!(
-        "JSON_EXTRACT({result}, CONCAT('$.messages_chain[', marker_index - 1, \
-         '].additional_kwargs.summary_compacted'))"
-    );
+/// Keep the JSON payload out of the ordering keys. A candidate-first plan
+/// can stop testing markers at the requested match without truncating
+/// the search to a recent page. The wildcard returns an array of matches, so
+/// JSON_OVERLAPS compares only direct, typed booleans (including later turns).
+fn checkpoint_statement(
+    table: &str,
+    candidates: &str,
+    selection: HistorySelection,
+    include_keys: bool,
+) -> String {
+    let columns = if include_keys {
+        "candidate.id, candidate.message_id, candidate.created_at"
+    } else {
+        "candidate.id"
+    };
+    // A completed assistant satisfies Ready, All and Memory. Cache additionally
+    // requires a non-empty string value on the same turn.
+    let cache = if matches!(selection, HistorySelection::Cache) {
+        " AND JSON_TYPE(JSON_EXTRACT(marker.result, '$.value')) = 'STRING' \
+         AND OCTET_LENGTH(JSON_UNQUOTE(JSON_EXTRACT(marker.result, '$.value'))) > 0"
+    } else {
+        ""
+    };
     format!(
-        " AND role = 'ASSISTANT' AND status = 'COMPLETED' \
-         AND (SELECT 1 FROM JSON_TABLE(\
-         CASE WHEN JSON_TYPE({result}) = 'OBJECT' \
-         AND JSON_TYPE(JSON_EXTRACT({result}, '$.messages_chain')) = 'ARRAY' \
-         THEN {result} ELSE JSON_OBJECT('messages_chain', JSON_ARRAY()) END, \
-         '$.messages_chain[*]' COLUMNS(marker_index FOR ORDINALITY)) AS checkpoint_markers \
-         WHERE JSON_TYPE({message}) = 'OBJECT' AND JSON_TYPE({kwargs}) = 'OBJECT' \
-         AND JSON_TYPE({marker}) = 'BOOLEAN' \
-         AND JSON_UNQUOTE({marker}) = 'true' LIMIT 1) = 1"
+        "SELECT {columns} FROM ({candidates}) AS candidate \
+         JOIN {table} AS marker ON marker.id = candidate.id AND marker.task_id = candidate.task_id \
+         WHERE marker.status = 'COMPLETED'{cache} \
+         AND JSON_OVERLAPS(JSON_EXTRACT(marker.result, \
+         '$.messages_chain[*].additional_kwargs.summary_compacted'), CAST('[true]' AS JSON)) \
+         AND JSON_TYPE(JSON_EXTRACT(marker.result, '$.messages_chain')) = 'ARRAY' \
+         ORDER BY candidate.message_id DESC, candidate.created_at DESC, candidate.id DESC LIMIT ?"
     )
 }
 
@@ -348,16 +361,20 @@ mod tests {
             queries.push(history_ids_statement("subtasks_0001", window));
         }
         for query in &queries {
-            assert!(query.contains("SELECT id, message_id, created_at FROM subtasks_0001"));
+            assert!(query.contains("FROM subtasks_0001 WHERE task_id = ?"));
             assert!(query.contains("AND message_id < ?"));
-            assert!(query.starts_with("SELECT /*+ NO_MERGE(history_candidates) */ id FROM ("));
-            assert!(query.ends_with("ORDER BY message_id DESC, created_at DESC, id DESC LIMIT ?"));
             assert!(!query.split("FROM").next().unwrap().contains("result"));
         }
-        assert!(queries[1].contains("JSON_TYPE"));
-        assert!(queries[1].contains("= 'BOOLEAN'"));
-        assert!(queries[1].contains("'true' LIMIT 1) = 1"));
-        assert!(!queries[1].contains("EXISTS"));
+        assert!(queries[0].starts_with("SELECT /*+ NO_MERGE(history_candidates) */ id FROM ("));
+        assert!(queries[0].ends_with("ORDER BY message_id DESC, created_at DESC, id DESC LIMIT ?"));
+        let checkpoint = &queries[1];
+        assert!(checkpoint.contains("JOIN subtasks_0001 AS marker ON marker.id = candidate.id"));
+        assert!(checkpoint.contains("marker.task_id = candidate.task_id"));
+        assert!(checkpoint.contains("marker.status = 'COMPLETED'"));
+        assert!(checkpoint.contains("JSON_OVERLAPS"));
+        assert!(checkpoint.contains("= 'ARRAY'"));
+        assert!(!checkpoint.contains("JSON_TABLE"));
+        assert!(checkpoint.ends_with("ORDER BY candidate.message_id DESC, candidate.created_at DESC, candidate.id DESC LIMIT ?"));
     }
 
     #[test]
