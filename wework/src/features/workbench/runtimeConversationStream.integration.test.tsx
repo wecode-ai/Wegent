@@ -545,20 +545,51 @@ test('a committed unlink clears the composer without a fallback and lost receipt
     // A local selection made offline must survive even if the old cloud
     // context is still available when the same account reconnects.
     for (const cycle of [1, 2]) {
+      publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: cloud, itemId: 'E' })
+      await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('E'))
+      if (cycle === 1) {
+        remove.mockRejectedValueOnce(new TypeError('lost receipt'))
+        await expect(unlinkProjectTaskContext(api, task, cloud, 'E')).rejects.toThrow(
+          'Missing cloud unlink receipt'
+        )
+      }
       setProjectSelectionOwner('offline', 'example-owner')
       publishProjectSpaceTaskBindingChanged({ type: 'unbound', task, project: local, itemId: 'A' })
+      if (cycle === 2) setProjectSelectionOwner('example-owner')
       readLocal.mockResolvedValue({ ...context(local), linked_at: `2026-01-01T00:00:0${cycle}Z` })
       publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: local, itemId: 'A' })
       await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('A'))
       release()
       await Promise.resolve()
       setProjectSelectionOwner('example-owner')
+      clearSessionProjectSelections()
       reconcileProjectSpaceTaskBindings(cloud, [task])
+      readLocal.mockClear()
+      readLocal.mockRejectedValueOnce(new Error('Local writer unavailable'))
       source = createSource()
       await act(async () => {
         release = source.subscribe(input, vi.fn())
       })
+      expect(source.getSnapshot().contextAvailabilityError).toBeTruthy()
+      expect(readLocal).toHaveBeenCalledOnce()
+      if (cycle === 1) {
+        expect(needsCloudUnlinkVerification(task)).toBe(true)
+        get.mockResolvedValueOnce({ current: null })
+      }
+      await act(async () => source.retryProjectSpaceContext())
+      expect(needsCloudUnlinkVerification(task)).toBe(false)
       expect(source.prepareSubmission('reconnected').origin?.loopItemId).toBe('A')
+      await act(async () => publishProjectSpaceTaskBindingChanged(change))
+      expect(source.prepareSubmission('retained cloud link').origin?.loopItemId).toBe('A')
+      readCloud.mockClear()
+      for (const active of [false, true, false, true]) {
+        release()
+        await act(async () => {
+          release = source.subscribe({ ...input, active }, vi.fn())
+        })
+      }
+      expect(readCloud).not.toHaveBeenCalled()
+      expect(source.prepareSubmission('reactivated').origin?.loopItemId).toBe('A')
     }
   } finally {
     vi.restoreAllMocks()

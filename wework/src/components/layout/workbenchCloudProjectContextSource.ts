@@ -13,7 +13,7 @@ import { navigateTo } from '@/lib/navigation'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import { truncateRuntimeTaskTitle } from '@/features/workbench/workbenchRuntimeHelpers'
 import {
-  isSelectionCleared,
+  selectionIntent,
   observeSelection,
   projectSelectionSession,
 } from '@/features/todo/projectTaskSelectionState'
@@ -288,7 +288,7 @@ export function createWorkbenchCloudProjectContextSource(
         } catch (error) {
           if (
             retry ||
-            isSelectionCleared(address) ||
+            selectionIntent(address) ||
             attempt === 50 ||
             error instanceof ProjectSpaceTaskContextUnavailableError ||
             !valid() ||

@@ -75,7 +75,11 @@ function storageKey(key: string, scope = owner) {
   return 'wework:unbound:' + JSON.stringify([scope, key])
 }
 
-export function setSelectionIntent(key: string, intent: Store | 'cleared' | 'reset') {
+export function setSelectionIntent(
+  key: string,
+  intent: Store | 'cleared' | 'reset',
+  explicit = false
+) {
   if (intent === 'cleared') clearedTaskSelections.add(key)
   else clearedTaskSelections.delete(key)
   if (!owner) return
@@ -88,8 +92,9 @@ export function setSelectionIntent(key: string, intent: Store | 'cleared' | 'res
     // A local reselect supersedes the clear, but the cloud may still
     // return the old Issue first. Keep its revision guard across reopens.
     if (intent === 'local') {
-      if (reconnectOwner) localStorage.setItem(storageKey(key, reconnectOwner), 'local')
-      if (localStorage.getItem(storageKey(key)) === 'local') return
+      if (explicit && reconnectOwner) recordLocalReselection(key, reconnectOwner)
+      if (explicit && recordLocalReselection(key, owner)) return
+      if (!explicit && localStorage.getItem(storageKey(key)) === 'local') return
     }
     if (intent === 'reset' && reconnectOwner)
       localStorage.removeItem(storageKey(key, reconnectOwner))
@@ -97,6 +102,16 @@ export function setSelectionIntent(key: string, intent: Store | 'cleared' | 'res
   } catch (error) {
     console.warn('[Wework] Task selection could only be updated in memory', error)
   }
+}
+
+function recordLocalReselection(key: string, scope: string) {
+  const name = storageKey(key, scope)
+  const previous = localStorage.getItem(name)
+  const pending = scope === owner ? uncertainUnlinks.get(key) : readUnlink(key, scope)
+  if (!previous && !pending) return false
+  if (pending && !pending.superseded) saveUnlink(key, { ...pending, superseded: true }, scope)
+  if (previous !== 'local') localStorage.setItem(name, 'local')
+  return true
 }
 
 export function selectionIntent(task: RuntimeTaskAddress) {
@@ -180,16 +195,16 @@ export function selectionRevision(task: RuntimeTaskAddress, store: Store, resele
   }
 }
 
-function pendingKey(key: string) {
-  return 'wework:verify-unlink:' + JSON.stringify([owner, key])
+function pendingKey(key: string, scope = owner) {
+  return 'wework:verify-unlink:' + JSON.stringify([scope, key])
 }
 
 // Persist only the target before the request can leave the device. After a
 // session change the current owner's client can verify it, never replay DELETE.
-function saveUnlink(key: string, { project, itemId, superseded }: PendingUnlink) {
-  if (owner)
+function saveUnlink(key: string, { project, itemId, superseded }: PendingUnlink, scope = owner) {
+  if (scope)
     localStorage.setItem(
-      pendingKey(key),
+      pendingKey(key, scope),
       JSON.stringify({ projectId: project.projectId, itemId, superseded })
     )
 }
@@ -223,7 +238,13 @@ export function pendingVerification(key: string) {
   const active = uncertainUnlinks.get(key)
   if (active?.sending) return
   if (active || !owner || pendingUnlinks.has(key)) return active
-  const stored = localStorage.getItem(pendingKey(key))
+  const pending = readUnlink(key, owner)
+  if (pending) uncertainUnlinks.set(key, pending)
+  return pending
+}
+
+function readUnlink(key: string, scope: string): PendingUnlink | undefined {
+  const stored = localStorage.getItem(pendingKey(key, scope))
   if (stored === null) return
   const value = JSON.parse(stored)
   if (
@@ -233,10 +254,9 @@ export function pendingVerification(key: string) {
     (value.superseded !== undefined && typeof value.superseded !== 'boolean')
   )
     throw new Error('Invalid pending unlink target')
-  uncertainUnlinks.set(key, {
+  return {
     project: { projectStore: 'backend', projectId: value.projectId },
     itemId: value.itemId,
     superseded: value.superseded,
-  })
-  return uncertainUnlinks.get(key)
+  }
 }

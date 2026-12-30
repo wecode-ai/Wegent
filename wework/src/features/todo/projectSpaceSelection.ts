@@ -100,7 +100,8 @@ export function rememberProjectSpaceTaskBinding(
   project: RuntimeProjectSpaceRef
 ): boolean {
   const key = runtimeTaskKey(task)
-  if (pendingUnlinks.has(key) || uncertainUnlinks.has(key)) return false
+  const pending = uncertainUnlinks.get(key)
+  if (pendingUnlinks.has(key) || (pending && !pending.superseded)) return false
   if (sameProjectSpace(projectSpaceByRuntimeTask.get(key), project)) return false
   projectSpaceByRuntimeTask.set(key, project)
   return true
@@ -226,9 +227,12 @@ export async function findProjectSpaceContextForTaskInStores<
 ): Promise<Awaited<ReturnType<ProjectSpaceTaskContextApi['findCloudContextForTask']>> | null> {
   const intent = selectionIntent(task)
   if (intent) {
+    const localConfirmed =
+      intent === 'local' && rememberedUserProjectSpace(task)?.projectStore === 'local'
+    if (localConfirmed && !local) throw new ProjectSpaceTaskContextUnavailableError('local')
     return findSelectionAfterClear(
       task,
-      projectSpaceTaskContextApisForTask(null, local, backend),
+      projectSpaceTaskContextApisForTask(null, local, localConfirmed ? undefined : backend),
       local,
       intent
     )
@@ -462,17 +466,17 @@ export function publishProjectSpaceTaskBindingChanged(
     cancelPendingUnlinks(key)
     supersedeUnlink(key)
   }
-  applyBindingChange(change)
+  applyBindingChange(change, source === 'write' && change.type === 'bound')
 }
 
-function applyBindingChange(change: ProjectSpaceTaskBindingChange) {
+function applyBindingChange(change: ProjectSpaceTaskBindingChange, explicit = false) {
   const key = runtimeTaskKey(change.task)
   const selected = change.type === 'bound' ? change.project : change.selectedProject
   if (selected) {
     // A surviving cloud link may predate a local clear. Let the context
     // lookup verify its linked_at before accepting an unlink receipt.
-    if (change.type === 'bound' || !isSelectionCleared(change.task)) {
-      setSelectionIntent(key, selected.projectStore)
+    if (change.type === 'bound' || !selectionIntent(change.task)) {
+      setSelectionIntent(key, selected.projectStore, explicit)
       projectSpaceByRuntimeTask.set(key, selected)
     }
   } else if (
