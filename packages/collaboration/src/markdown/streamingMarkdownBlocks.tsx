@@ -12,7 +12,7 @@ import {
   isPlainLine,
   isPlainContinuation,
   isPlainMarkdownProse,
-  plainProseLines,
+  plainListContinuation,
   remarkPlainProse,
 } from './remarkPlainProse'
 import type { AssistantMarkdownProps } from './AssistantMarkdown'
@@ -133,26 +133,31 @@ export function createStreamingBlockParser(
     }
     // A rewrite can still share the parsed block even if it replaces a projected row.
     const tail = projected && source.startsWith(projected.source) ? projected : undefined
-    if (streaming && base && !/\s$/.test(source) && (tail || source.startsWith(base.source))) {
+    if (streaming && base && (tail || source.startsWith(base.source))) {
       const { target, start } = base
       const block = tail?.layout.block ?? target.block
       const lastItem = tail?.lastItem ?? start
       const validated = tail?.source ?? base.source
-      if (isPlainContinuation(source.slice(validated.length))) {
+      const delta = source.slice(validated.length)
+      if (isPlainContinuation(delta)) {
+        // Markdown hides trailing spaces until another word arrives. Keep
+        // them in the source so a later hard break still gets parsed.
         const text = source.slice(lastItem + (base.list ? 2 : 0))
         const layout = tail?.layout ?? { target, block }
-        projected = { source, layout, lastItem, text }
+        projected = { source, layout, lastItem, text: text.trimEnd() }
         return { content: base.source, tail: projected }
       }
-      const lines = base.list && plainProseLines(source.slice(lastItem))
+      const lines = base.list && plainListContinuation(delta)
       if (lines) {
+        // Validate only the suffix before closing the previously checked item.
+        lines[0] = source.slice(lastItem, validated.length + lines[0].length)
         const next = source.slice(base.source.length - target.block.length)
         const extension = extendList(ListItem, block, next, lines, tail?.layout.extension)
         projected = {
           source,
           layout: { target, block: extension ? block : next, extension },
           lastItem: source.lastIndexOf('- '),
-          text: lines.at(-1)!.slice(2),
+          text: lines.at(-1)!.slice(2).trimEnd(),
         }
         return { content: base.source, tail: projected }
       }

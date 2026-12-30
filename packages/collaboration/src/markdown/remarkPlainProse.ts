@@ -13,15 +13,25 @@ function paragraph(value: string): Paragraph {
   return { type: 'paragraph', children: [{ type: 'text', value }] }
 }
 
-export function plainProseLines(source: string): string[] | undefined {
+function isPlainListLine(line: string) {
+  return !line || (line.startsWith('- ') && plainLine.test(line.slice(2)))
+}
+
+export function plainListContinuation(delta: string) {
+  if (!delta.includes('\n') || delta.endsWith('\n')) return
+  const lines = delta.split('\n')
+  if (lines.every((line, i) => (i === 0 ? isPlainContinuation(line) : isPlainListLine(line))))
+    return lines
+}
+
+function plainProseLines(source: string): string[] | undefined {
   const text = source.trimEnd()
   if (/[^ \n]/.test(source.slice(text.length))) return
   if (plainLine.test(text)) return [text]
   if (!text.startsWith('- ')) return
 
   const lines = text.split('\n')
-  if (lines.every(line => line === '' || (line.startsWith('- ') && plainLine.test(line.slice(2)))))
-    return lines
+  if (lines.every(isPlainListLine)) return lines
 }
 
 export function isPlainMarkdownProse(source: string): boolean {

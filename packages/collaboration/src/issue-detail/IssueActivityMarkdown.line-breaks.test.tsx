@@ -106,6 +106,10 @@ it('retains plain paragraphs and list rows until inline Markdown arrives', async
   await render('First paragraph 中文追加')
   expect(container.querySelector('p')?.textContent).toBe('First paragraph 中文追加')
   expect(parses).toHaveLength(paragraphParses)
+  await render('First paragraph 中文追加  ')
+  expect(parses).toHaveLength(paragraphParses)
+  await render('First paragraph 中文追加  \nnext')
+  expect(container.querySelectorAll('p br')).toHaveLength(1)
   await render('First paragraph 中文追加 **continued**')
   expect(container.querySelector('p')).toBe(original)
   expect(container.querySelector('strong')?.textContent).toBe('continued')
@@ -148,16 +152,18 @@ it.each(['\n', '\n\n'])('retains appended rows when a plain list gains markup (%
   await render(initial)
   const count = parses.length
   const extended = `${initial} line${gap}- Third${gap}- Fourth`
-  await render(extended)
+  await render(extended + ' ')
   const rows = () => container.querySelectorAll('li')
   const third = rows()[2]
   const fourth = rows()[3]
-  await render(extended + ' extended')
+  await render(extended + '  ')
+  expect(fourth.textContent?.trim()).toBe('Fourth')
+  await render(extended + '  extended')
   expect(Array.from(rows(), item => item.textContent?.trim())).toEqual([
     'First',
     'Second line',
     'Third',
-    'Fourth extended',
+    'Fourth  extended',
   ])
   expect(parses).toHaveLength(count)
   const rich = extended + ' **bold** [link](https://example.com) [unsafe](javascript%3Abad)'
