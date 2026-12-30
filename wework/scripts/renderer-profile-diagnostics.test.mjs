@@ -5,6 +5,7 @@ import { link, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
+import { summarizeRendererGcMetadata } from './renderer-idle-gc-trace.mjs'
 import {
   resolveRendererSingleTaskHotspots,
   summarizeTurnStalls,
@@ -17,7 +18,6 @@ import {
   readRendererCatalogActivity,
   summarizeIdleIpcMethods,
   summarizeRendererPhaseTrace,
-  summarizeRendererGcMetadata,
 } from './renderer-profile-diagnostics.mjs'
 import {
   createConcurrentMarkerClock,
@@ -52,6 +52,8 @@ test('retains bounded native GC reasons and heap sizes without exporting private
   const result = summarizeRendererGcMetadata(trace, [10])
   expect(result).toEqual({
     events: 2,
+    cycles: [],
+    omittedCycles: 0,
     reasons: { 'memory reducer': 1, other: 1 },
     flags: { 32: 1 },
     forcedEvents: 1,
@@ -61,6 +63,29 @@ test('retains bounded native GC reasons and heap sizes without exporting private
   expect(JSON.stringify(result)).not.toMatch(/private-canary|authorization|args/)
   const idle = { traceEvents: [{ ...event, ts: 1, dur: 5 }, ...trace.traceEvents] }
   expect(summarizeRendererGcMetadata(idle, [10], { start: 10, end: 20 })).toEqual(result)
+  const cycle = { ...event, ph: 'X', dur: 3 }
+  const samples = summarizeRendererGcMetadata(
+    {
+      traceEvents: [
+        ...Array(33).fill(cycle),
+        { ...cycle, name: 'V8.GCMark' },
+        { ...cycle, ts: 21 },
+      ],
+    },
+    [10],
+    { start: 10, end: 20 }
+  )
+  expect(samples.cycles).toHaveLength(32)
+  expect(samples.omittedCycles).toBe(1)
+  expect(samples.cycles[0]).toEqual({
+    type: 'MajorGC',
+    offsetUs: 2,
+    durationUs: 3,
+    reason: 'memory reducer',
+    beforeBytes: 100,
+    afterBytes: 60,
+  })
+  expect(JSON.stringify(samples)).not.toContain('private-canary')
 })
 
 test('bounds existing concurrent marker calls and isolates a diagnostic marker failure', async () => {

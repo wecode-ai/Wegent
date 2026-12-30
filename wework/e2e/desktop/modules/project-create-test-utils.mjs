@@ -74,20 +74,35 @@ async function collectProjectCreateFocusEvidence(name, selector) {
   })
 }
 
-export async function withProjectRenderer(inspect) {
+export async function withProjectRenderer(inspect, windowLabel) {
   const client = await createDevtoolsClient(resultDir, DEFAULT_STEP_TIMEOUT_MS)
-  const target = (await client({ action: 'targets' })).find(
+  const windows = (await client({ action: 'targets' })).filter(
     entry =>
       entry.type === 'window' &&
       entry.url.includes('/wework/app/') &&
       !entry.url.includes('startup-splash')
-  )?.id
-  assert.ok(target, 'The isolated renderer must be available for project diagnostics')
-  try {
-    return await inspect(client, target)
-  } finally {
-    await client({ action: 'detach', target })
+  )
+  for (const { id: target } of windows) {
+    try {
+      if (windowLabel) {
+        const { result } = await client({
+          action: 'command',
+          target,
+          method: 'Runtime.evaluate',
+          params: {
+            expression: 'window.__WEWORK_RUNTIME_CONFIG__?.desktopWindowLabel',
+            returnByValue: true,
+          },
+        })
+        console.info('[desktop-e2e] renderer target', { target, windowLabel: result.value })
+        if (result.value !== windowLabel) continue
+      }
+      return await inspect(client, target)
+    } finally {
+      await client({ action: 'detach', target })
+    }
   }
+  assert.fail('No isolated project renderer for ' + (windowLabel ?? 'the active window'))
 }
 
 /** The dialog interprets a pointer press and release, so drive both in Electron. */
