@@ -28,8 +28,9 @@ if (!args.includes('app-server')) {
     const response = JSON.parse(line)
     // Executor logs the relay PID. Identify the actual app-server for this turn.
     if (response.method === 'turn/started' && existsSync(join(directory, 'track-pid'))) {
-      const turn = encodeURIComponent(response.params.turn.id)
-      writeFileSync(join(directory, turn + '.pid'), String(child.pid))
+      const path = join(directory, encodeURIComponent(response.params.turn.id) + '.pid')
+      writeFileSync(path + '.tmp', String(child.pid))
+      renameSync(path + '.tmp', path)
     }
     const method = pending.get(String(response.id))
     pending.delete(String(response.id))
