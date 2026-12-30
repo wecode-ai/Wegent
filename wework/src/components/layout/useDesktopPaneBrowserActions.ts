@@ -14,11 +14,7 @@ import {
   type EmbeddedBrowserOpenRequest,
 } from '@/lib/embedded-browser'
 import { findBrowserTabByPopupParent } from '@/features/browser-tabs/browserPopupRouting'
-import {
-  restartHarnessAppDevelopmentRuntime,
-  startHarnessAppDevelopmentRuntime,
-  stopHarnessAppDevelopmentRuntime,
-} from '@/features/harness-apps/harnessAppDevelopmentRuntime'
+import { startHarnessAppDevelopmentRuntime } from '@/features/harness-apps/harnessAppDevelopmentRuntime'
 import { harnessAppsApi } from '@/api/local/harnessApps'
 import { getErrorMessage } from '@/lib/error-message'
 import {
@@ -242,13 +238,20 @@ export function useDesktopPaneBrowserActions({
       reload: boolean,
       initialDisplayName?: string
     ): Promise<void> => {
+      const preview = browserStatesRef.current[tab]?.developmentPreview
+      if (!preview || preview.installationId !== installationId) return
       const requestId = (smartAppDevelopmentPreviewRequestsRef.current.get(tab) ?? 0) + 1
       smartAppDevelopmentPreviewRequestsRef.current.set(tab, requestId)
+      const isCurrent = () =>
+        smartAppDevelopmentPreviewRequestsRef.current.get(tab) === requestId &&
+        browserStatesRef.current[tab]?.developmentPreview?.viewId === preview.viewId
       if (reload) {
         await closeSmartAppDevelopmentPreviewBrowser(tab)
+        if (!isCurrent()) return
       }
       updateBrowserState(tab, {
         developmentPreview: {
+          viewId: preview.viewId,
           installationId,
           displayName:
             initialDisplayName ??
@@ -261,51 +264,30 @@ export function useDesktopPaneBrowserActions({
         },
       })
       try {
-        const installations = await harnessAppsApi.list()
-        const installation = installations.find(item => item.id === installationId)
-        if (!installation) {
-          throw new Error(t('workbench.smart_app_preview_not_found', '找不到要预览的智能工作台'))
-        }
         const modelOptions = getHarnessModelOptions('opencode')
         const missingWebUrlMessage = t(
           'workbench.smart_apps_missing_web_url',
           '智能工作台没有返回可用地址'
         )
-        const running = reload
-          ? await restartHarnessAppDevelopmentRuntime(
-              installation,
-              modelOptions,
-              services.localHarnessModelApi,
-              missingWebUrlMessage,
-              services.localDecisionRouterApi
-            )
-          : await startHarnessAppDevelopmentRuntime({
-              installation,
-              modelOptions,
-              localHarnessModelApi: services.localHarnessModelApi,
-              localDecisionRouterApi: services.localDecisionRouterApi,
-              missingWebUrlMessage,
-            })
-        if (
-          smartAppDevelopmentPreviewRequestsRef.current.get(tab) !== requestId ||
-          !browserStatesRef.current[tab]
-        ) {
-          await stopHarnessAppDevelopmentRuntime(
-            installationId,
-            services.localHarnessModelApi,
-            services.localDecisionRouterApi
-          ).catch(error => {
-            console.error('Failed to stop closed Smart app development preview:', error)
-          })
-          return
-        }
+        const running = await startHarnessAppDevelopmentRuntime({
+          installationId,
+          viewId: preview.viewId,
+          isCurrent,
+          reload,
+          modelOptions,
+          localHarnessModelApi: services.localHarnessModelApi,
+          localDecisionRouterApi: services.localDecisionRouterApi,
+          missingWebUrlMessage,
+          notFoundMessage: t('workbench.smart_app_preview_not_found', '找不到要预览的智能工作台'),
+        })
+        if (!running || !isCurrent()) return
         const verificationReport = await harnessAppsApi
           .inspectVerification(installationId)
           .catch(error => {
             console.error('Failed to inspect Smart app verification report:', error)
             return null
           })
-        if (smartAppDevelopmentPreviewRequestsRef.current.get(tab) !== requestId) return
+        if (!isCurrent()) return
         updateBrowserState(tab, {
           openRequest: {
             id: `smart-app-development-preview-${installationId}-${Date.now()}`,
@@ -318,6 +300,7 @@ export function useDesktopPaneBrowserActions({
             browserSessionId: browserStatesRef.current[tab]?.browserSessionId,
           },
           developmentPreview: {
+            viewId: preview.viewId,
             installationId,
             displayName: running.manifest.displayName,
             workspaceTabId:
@@ -328,9 +311,10 @@ export function useDesktopPaneBrowserActions({
           },
         })
       } catch (error) {
-        if (smartAppDevelopmentPreviewRequestsRef.current.get(tab) !== requestId) return
+        if (!isCurrent()) return
         updateBrowserState(tab, {
           developmentPreview: {
+            viewId: preview.viewId,
             installationId,
             displayName:
               initialDisplayName ??

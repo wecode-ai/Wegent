@@ -5,8 +5,18 @@ declare global {
     weworkElectronLifecycle?: {
       restoreSmartAppWindows?(ids: string[]): Promise<void>
       smartAppWindow?(
-        action: 'retain' | 'release' | 'unused' | 'stopped' | 'confirm-stop',
-        installationId: string
+        action:
+          | 'retain'
+          | 'release'
+          | 'unused'
+          | 'cleaned'
+          | 'stopped'
+          | 'confirm-stop'
+          | 'can-start'
+          | 'retain-preview'
+          | 'release-preview',
+        installationId: string,
+        previewId?: string
       ): Promise<boolean>
       onSmartAppsUnused?(listener: (ids: string[]) => void): () => void
       onSmartAppStopped?(listener: (id: string) => void): () => void

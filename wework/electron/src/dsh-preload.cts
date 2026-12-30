@@ -45,8 +45,8 @@ contextBridge.exposeInMainWorld('weworkElectronClipboard', {
 
 contextBridge.exposeInMainWorld('weworkElectronLifecycle', {
   restoreSmartAppWindows: (ids: string[]) => ipcRenderer.invoke('window:smart-app', 'restore', ids),
-  smartAppWindow: (action: string, installationId: string) =>
-    ipcRenderer.invoke('window:smart-app', action, installationId),
+  smartAppWindow: (action: string, installationId: string, previewId?: string) =>
+    ipcRenderer.invoke('window:smart-app', action, installationId, previewId),
   onSmartAppStopped: (listener: (id: string) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, id: string) => listener(id)
     ipcRenderer.on('window:smart-app-stopped', handler)

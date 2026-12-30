@@ -343,7 +343,20 @@ async function verifyPendingOverSmartApp(control, { panel, appTabId, app, guest,
 
 async function verifySmartAppSidebar(control) {
   const panel = '[data-workspace-tab-content][aria-hidden="false"]'
-  const toggle = '[data-testid="workspace-rail-header"] [data-sidebar-toggle]'
+  const rail = '[data-testid="workspace-rail-header"]'
+  const toggle = `${rail} [data-sidebar-toggle]`
+  const verifyFullWidthHeader = async () => {
+    const [background, divider] = await Promise.all([
+      control.command('getComputedStyleValue', rail, { value: 'background-color' }),
+      control.command('getComputedStyleValue', `${rail} + *`, { value: 'box-shadow' }),
+    ])
+    assert.equal(
+      background,
+      'rgba(0, 0, 0, 0)',
+      'The full-width app must share the tab strip background'
+    )
+    assert.equal(divider, 'none', 'A collapsed app sidebar must not leave a header divider')
+  }
   const guest = `[data-wework-browser-webview="smart-app:${INSTALLED_APP_ID}"]:not([aria-hidden="true"])`
   const [bounds] = JSON.parse(await control.command('getElementMetrics', panel))
   const fullWidth = width => Math.abs(width - bounds.width) <= 1
@@ -358,6 +371,7 @@ async function verifySmartAppSidebar(control) {
     'Smart app with the sidebar initially closed'
   )
   const initialLeft = await tabLeft()
+  await verifyFullWidthHeader()
   await control.command('click', '[data-testid="workspace-rail-search"]')
   await control.command('waitFor', '[data-testid="workbench-search-input"]', { visible: true })
   await control.command('click', '[data-testid="workbench-search-close-button"]')
@@ -411,6 +425,7 @@ async function verifySmartAppSidebar(control) {
   await control.command('waitFor', `${tab}[aria-selected="true"]`, { visible: true })
   await control.command('waitFor', `${toggle}[aria-expanded="false"]`)
   await waitForElementWidth(control, guest, fullWidth, 'Smart app after returning from a new task')
+  await verifyFullWidthHeader()
   assert.equal(
     await tabLeft(),
     initialLeft,

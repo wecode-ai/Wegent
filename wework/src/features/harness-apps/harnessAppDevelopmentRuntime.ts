@@ -1,4 +1,8 @@
-import { harnessAppsApi, type HarnessAppInstallation } from '@/api/local/harnessApps'
+import {
+  harnessAppsApi,
+  type HarnessAppInstallation,
+  UnconfirmedSmartAppStart,
+} from '@/api/local/harnessApps'
 import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import {
@@ -14,43 +18,66 @@ type LocalHarnessModelApi = NonNullable<WorkbenchServices['localHarnessModelApi'
 type LocalDecisionRouterApi = NonNullable<WorkbenchServices['localDecisionRouterApi']>
 
 interface StartHarnessAppDevelopmentRuntimeInput {
-  installation: HarnessAppInstallation
+  installationId: string
+  viewId: string
+  isCurrent(): boolean
+  reload: boolean
+  notFoundMessage: string
   modelOptions: LocalHarnessModelOption[]
   localHarnessModelApi?: LocalHarnessModelApi
   localDecisionRouterApi?: LocalDecisionRouterApi
   missingWebUrlMessage: string
 }
 
-export async function stopHarnessAppDevelopmentRuntime(
+async function stopPreviewRuntime(
   installationId: string,
   localHarnessModelApi?: LocalHarnessModelApi,
   localDecisionRouterApi?: LocalDecisionRouterApi
 ): Promise<void> {
-  return runHarnessAppRuntimeOperation(installationId, async () => {
-    try {
-      await harnessAppsApi.stop(installationId)
-    } finally {
-      unregisterHarnessAppTab(installationId)
-      await releaseHarnessAppRoutes(installationId, localHarnessModelApi, localDecisionRouterApi)
-    }
-  })
+  await harnessAppsApi.stop(installationId)
+  unregisterHarnessAppTab(installationId)
+  await releaseHarnessAppRoutes(installationId, localHarnessModelApi, localDecisionRouterApi)
+}
+
+export function stopHarnessAppDevelopmentRuntime(
+  installationId: string,
+  localHarnessModelApi?: LocalHarnessModelApi,
+  localDecisionRouterApi?: LocalDecisionRouterApi
+) {
+  return runHarnessAppRuntimeOperation(installationId, () =>
+    stopPreviewRuntime(installationId, localHarnessModelApi, localDecisionRouterApi)
+  )
 }
 
 export async function startHarnessAppDevelopmentRuntime({
-  installation,
+  installationId,
+  viewId,
+  isCurrent,
+  reload,
+  notFoundMessage,
   modelOptions,
   localHarnessModelApi,
   localDecisionRouterApi,
   missingWebUrlMessage,
-}: StartHarnessAppDevelopmentRuntimeInput): Promise<HarnessAppInstallation> {
-  return runHarnessAppRuntimeOperation(installation.id, async () => {
+}: StartHarnessAppDevelopmentRuntimeInput): Promise<HarnessAppInstallation | null> {
+  return runHarnessAppRuntimeOperation(installationId, async () => {
+    if (!isCurrent()) return null
     // A different window can start or stop the installation while we wait.
-    const [current] = await harnessAppsApi.list(installation.id)
-    if (!current) throw new Error('The Smart app installation no longer exists')
-    installation = current
+    const [installation] = await harnessAppsApi.list(installationId)
+    if (!installation) throw new Error(notFoundMessage)
+    const update = window.weworkElectronLifecycle?.smartAppWindow
+    if (!update) throw new Error('Smart app window tracking is unavailable')
+    if (!isCurrent()) return null
+    const exclusive = await update('retain-preview', installationId, viewId)
+    if (!isCurrent()) return null
     if (installation.state === 'running' && installation.webUrl) {
-      registerHarnessAppTab(installation)
-      return installation
+      // Reload the page, not the shared process, while another view uses it.
+      if (!reload || !exclusive) {
+        registerHarnessAppTab(installation)
+        return installation
+      }
+      await stopPreviewRuntime(installationId, localHarnessModelApi, localDecisionRouterApi)
+      if (!isCurrent()) return null
     }
 
     const model =
@@ -100,8 +127,9 @@ export async function startHarnessAppDevelopmentRuntime({
       registerHarnessAppTab(running)
       return running
     } catch (error) {
+      if (error instanceof UnconfirmedSmartAppStart) throw error
       if (started) {
-        await harnessAppsApi.stop(installation.id).catch(() => undefined)
+        await harnessAppsApi.stop(installation.id)
         unregisterHarnessAppTab(installation.id)
       }
       await releaseHarnessAppRoutes(installation.id, localHarnessModelApi, localDecisionRouterApi, {
@@ -112,33 +140,5 @@ export async function startHarnessAppDevelopmentRuntime({
       })
       throw error
     }
-  })
-}
-
-export async function restartHarnessAppDevelopmentRuntime(
-  installation: HarnessAppInstallation,
-  modelOptions: LocalHarnessModelOption[],
-  localHarnessModelApi: LocalHarnessModelApi | undefined,
-  missingWebUrlMessage: string,
-  localDecisionRouterApi?: LocalDecisionRouterApi
-): Promise<HarnessAppInstallation> {
-  if (installation.state === 'running') {
-    await stopHarnessAppDevelopmentRuntime(
-      installation.id,
-      localHarnessModelApi,
-      localDecisionRouterApi
-    )
-  }
-  return startHarnessAppDevelopmentRuntime({
-    installation: {
-      ...installation,
-      state: 'installed',
-      webUrl: null,
-      error: null,
-    },
-    modelOptions,
-    localHarnessModelApi,
-    localDecisionRouterApi,
-    missingWebUrlMessage,
   })
 }

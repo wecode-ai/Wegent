@@ -1,4 +1,4 @@
-import { harnessAppsApi } from '@/api/local/harnessApps'
+import { harnessAppsApi, UnconfirmedSmartAppStart } from '@/api/local/harnessApps'
 import {
   beginHarnessAppLaunch,
   completeHarnessAppLaunch,
@@ -58,7 +58,7 @@ export function createHarnessAppLaunchActor(installationId: string) {
     void runHarnessAppRuntimeOperation(installationId, async () => {
       if (stopped()) return
       const [installation] = await harnessAppsApi.list(installationId)
-      if (closed) return
+      if (stopped()) return
       if (!installation) {
         unregisterHarnessAppTab(installationId)
         if (registered) beginHarnessAppLaunch(installationId, retry)
@@ -74,6 +74,9 @@ export function createHarnessAppLaunchActor(installationId: string) {
         })
         return
       }
+      const windowState = window.weworkElectronLifecycle?.smartAppWindow
+      if (windowState && !(await windowState('can-start', installationId))) return
+      if (stopped()) return
       // A sibling may still be loading its catalog when the first tab closes.
       // Use only a ready catalog for the already accepted launch.
       const launchModelOptions = current?.projectChat.isModelCatalogReady
@@ -173,8 +176,9 @@ export function createHarnessAppLaunchActor(installationId: string) {
             errorName: error instanceof Error ? error.name : 'unknown',
           })}`
         )
+        if (error instanceof UnconfirmedSmartAppStart) throw error
         if (started) {
-          await harnessAppsApi.stop(installationId).catch(() => undefined)
+          await harnessAppsApi.stop(installationId)
           unregisterHarnessAppTab(installationId)
         }
         await releaseHarnessAppRoutes(installationId, modelApi, decisionApi, {

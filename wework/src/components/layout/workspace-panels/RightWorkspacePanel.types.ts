@@ -87,6 +87,7 @@ export interface RightWorkspaceBrowserState {
   openRequest: EmbeddedBrowserOpenRequest | null
   developmentPreview?: {
     installationId: string
+    viewId: string
     displayName: string
     workspaceTabId?: string
     status: 'starting' | 'ready' | 'reloading' | 'error'

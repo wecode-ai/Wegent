@@ -39,6 +39,7 @@ import { closeEmbeddedBrowser, closeEmbeddedBrowsers } from '@/lib/embedded-brow
 import { type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { stopHarnessAppDevelopmentRuntime } from '@/features/harness-apps/harnessAppDevelopmentRuntime'
+import { releaseHarnessAppPreview } from '@/features/harness-apps/synchronizeHarnessAppTabs'
 import { harnessAppsApi } from '@/api/local/harnessApps'
 import {
   CONVERSATION_COMPOSER_FOCUS_EXCLUSION_SELECTOR,
@@ -299,14 +300,17 @@ export function useDesktopPanePanelActions({
   )
   const addSmartAppDevelopmentPlugin = useCallback(
     async (tab: RightWorkspaceBrowserTab, installationId: string, pluginSpec: string) => {
-      const installations = await harnessAppsApi.list()
-      const installation = installations.find(item => item.id === installationId)
+      const preview = browserStatesRef.current[tab]?.developmentPreview
+      if (!preview || preview.installationId !== installationId) return
+      const [installation] = await harnessAppsApi.list(installationId)
       if (!installation) {
         throw new Error(t('workbench.smart_app_preview_not_found', '找不到要预览的智能工作台'))
       }
       await closeSmartAppDevelopmentPreviewBrowser(tab)
+      if (browserStatesRef.current[tab]?.developmentPreview?.viewId !== preview.viewId) return
       updateBrowserState(tab, {
         developmentPreview: {
+          viewId: preview.viewId,
           installationId,
           displayName: installation.manifest.displayName,
           workspaceTabId:
@@ -328,6 +332,7 @@ export function useDesktopPanePanelActions({
       } catch (error) {
         updateBrowserState(tab, {
           developmentPreview: {
+            viewId: preview.viewId,
             installationId,
             displayName: installation.manifest.displayName,
             workspaceTabId:
@@ -479,13 +484,7 @@ export function useDesktopPanePanelActions({
           browserTab,
           (smartAppDevelopmentPreviewRequestsRef.current.get(browserTab) ?? 0) + 1
         )
-        void stopHarnessAppDevelopmentRuntime(
-          browserState.developmentPreview.installationId,
-          services.localHarnessModelApi,
-          services.localDecisionRouterApi
-        ).catch(error => {
-          console.error('Failed to stop closed Smart app development preview:', error)
-        })
+        void releaseHarnessAppPreview(browserState.developmentPreview)
       }
       if (browserState && !closedNativeLabel) closeNativeBrowser(browserState)
       if (extensionState) {

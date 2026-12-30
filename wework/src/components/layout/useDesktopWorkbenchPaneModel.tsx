@@ -293,7 +293,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
           ? JSON.stringify(paneContext.currentRuntimeTask)
           : null,
         pendingBrowserOpenRequest: props.pendingBrowserOpenRequest,
-        services: paneContext.services,
         routeBrowserOpenRequest: browserActions.routeEmbeddedBrowserOpenRequest,
         openBrowserTab: browserActions.openBrowserTab,
         onBrowserPanelShortcut: (action, tab) => {

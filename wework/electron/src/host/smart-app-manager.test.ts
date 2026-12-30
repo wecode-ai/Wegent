@@ -41,6 +41,50 @@ afterEach(async () => {
 })
 
 describe('SmartAppManager', () => {
+  test('coalesces concurrent closes, isolates failures and preserves intervening reads', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'workbench-close-'))
+    roots.push(root)
+    const directory = join(root, 'data', 'harness-apps')
+    await mkdir(directory, { recursive: true })
+    const apps = Array.from({ length: 64 }, (_, index) => ({
+      id: 'canvas-' + index,
+      state: 'running',
+      webUrl: 'https://example.test/',
+      error: null,
+    }))
+    const registry = join(directory, 'installations.json')
+    await writeFile(registry, JSON.stringify(apps))
+    const manager = createManager(
+      root,
+      undefined,
+      {},
+      {
+        open: vi.fn(),
+        close: async id => {
+          if (id === 'smart-app:canvas-1') throw new Error('Close interrupted')
+        },
+        runningTabIds: () => new Set(),
+      }
+    )
+    const pending = Promise.allSettled(apps.slice(0, -1).map(app => manager.stop(app.id)))
+    const middle = manager.readSettings(undefined, 0, 64)
+    const last = manager.stop('canvas-63')
+    const outcomes = await pending
+    expect(outcomes.filter(item => item.status === 'rejected')).toHaveLength(1)
+    expect(outcomes[1]).toMatchObject({
+      status: 'rejected',
+      reason: new Error('Close interrupted'),
+    })
+    expect((await middle).filter(app => app.state === 'running').map(app => app.id)).toEqual([
+      'canvas-1',
+      'canvas-63',
+    ])
+    await last
+    expect((await manager.readSettings(undefined, 0, 64)).filter(app => app.webUrl)).toEqual([
+      apps[1],
+    ])
+  })
+
   test('starts on an OS-assigned port and persists the runtime listening URL', async ({
     onTestFinished,
   }) => {
@@ -91,6 +135,7 @@ describe('SmartAppManager', () => {
       const installation = await manager.install({ archivePath, expectedSha256: preview.sha256 })
       const startup = manager.start({
         installationId: installation.id,
+        startupId: 'first-launch',
         modelBaseUrl: 'http://127.0.0.1:9000/v1/harness-router/default-model',
         proxyToken: 'default-model',
         additionalModels: [
@@ -118,6 +163,10 @@ describe('SmartAppManager', () => {
       expect(await (await fetch(started.webUrl!)).text()).toBe('ready')
       // No follow-up renderer message is required to own or release these routes.
       await manager.start({ installationId: installation.id, proxyToken: 'stale-launch' })
+      await expect(manager.startResult(installation.id, 'stale-launch')).rejects.toThrow(
+        'A different Smart app launch is running'
+      )
+      await expect(manager.startResult(installation.id, 'first-launch')).resolves.toEqual(started)
       expect(manager.takeProxyToken(installation.id)).toBe('default-model')
       expect(manager.takeAdditionalProxyTokens(installation.id)).toEqual(['extra-model'])
       expect(manager.takeAdditionalProxyTokens(installation.id)).toEqual([])
@@ -128,6 +177,8 @@ describe('SmartAppManager', () => {
           webUrl: started.webUrl,
         })
       )
+      await manager.stop(installation.id)
+      await expect(manager.startResult(installation.id, 'first-launch')).resolves.toBeNull()
     } finally {
       await runtimes.stop()
       launch.mockRestore()

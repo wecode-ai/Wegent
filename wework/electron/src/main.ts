@@ -1144,7 +1144,7 @@ function registerDshWindowLabel(contents: WebContents, label: string): void {
   contents.once('destroyed', () => {
     clearWindowBrowserState()
     dshWindowLabels.delete(contents.id)
-    if (label === 'main') smartAppWindows.close(contents.id)
+    if (label === 'main') notifyUnusedSmartApps(smartAppWindows.close(contents.id))
   })
 }
 
@@ -2621,48 +2621,83 @@ function installIpc(): void {
     }
     embeddedBrowser?.openTargets.update(label, id, target)
   })
-  ipcMain.handle('window:smart-app', (event, action: unknown, installationId: unknown) => {
-    const label = dshWindowLabels.get(event.sender.id)
-    if (
-      !desktopRuntime ||
-      !label ||
-      (label !== 'main' && !label.startsWith('workspace-')) ||
-      labeledWindow(label)?.webContents !== event.sender ||
-      event.senderFrame !== event.sender.mainFrame ||
-      new URL(event.senderFrame.url).origin !== new URL(desktopRuntime.coreDshUrl()).origin
-    )
-      throw new Error('Invalid Smart app window operation')
-    if (action === 'restore') {
+  ipcMain.handle(
+    'window:smart-app',
+    (event, action: unknown, installationId: unknown, previewId: unknown) => {
+      const label = dshWindowLabels.get(event.sender.id)
       if (
-        !Array.isArray(installationId) ||
-        !installationId.every(id => typeof id === 'string' && id.trim())
+        !desktopRuntime ||
+        !label ||
+        (label !== 'main' && !label.startsWith('workspace-')) ||
+        labeledWindow(label)?.webContents !== event.sender ||
+        event.senderFrame !== event.sender.mainFrame ||
+        new URL(event.senderFrame.url).origin !== new URL(desktopRuntime.coreDshUrl()).origin
       )
-        throw new Error('Invalid Smart app window snapshot')
-      if (label === 'main') smartAppWindows.setMainReady(true)
-      notifyUnusedSmartApps(smartAppWindows.restore(event.sender.id, new Set(installationId)))
-      return
-    }
-    if (typeof installationId !== 'string' || !installationId.trim())
-      throw new Error('Invalid Smart app ID')
-    if (action === 'retain') {
-      smartAppWindows.retain(event.sender.id, installationId)
-      return true
-    }
-    if (action === 'release') return smartAppWindows.release(event.sender.id, installationId)
-    if (action === 'unused' && label === 'main') return smartAppWindows.unused(installationId)
-    if (action === 'stopped' || action === 'confirm-stop') {
-      const owners = smartAppWindows.owners(installationId)
-      if (!owners || desktopRuntime.workbenchRuntime(`smart-app:${installationId}`)) return false
-      if (action === 'confirm-stop') return owners.has(event.sender.id)
-      for (const owner of owners) {
-        if (owner === event.sender.id) continue
-        const target = webContents.fromId(owner)
-        if (target && !target.isDestroyed()) target.send('window:smart-app-stopped', installationId)
+        throw new Error('Invalid Smart app window operation')
+      if (action === 'restore') {
+        if (
+          !Array.isArray(installationId) ||
+          !installationId.every(id => typeof id === 'string' && id.trim())
+        )
+          throw new Error('Invalid Smart app window snapshot')
+        if (label === 'main') smartAppWindows.setMainReady(true)
+        notifyUnusedSmartApps(smartAppWindows.restore(event.sender.id, new Set(installationId)))
+        return
       }
-      return true
+      if (typeof installationId !== 'string' || !installationId.trim())
+        throw new Error('Invalid Smart app ID')
+      if (action === 'retain') {
+        smartAppWindows.retain(event.sender.id, installationId)
+        return true
+      }
+      if (action === 'retain-preview' || action === 'release-preview') {
+        if (typeof previewId !== 'string' || !previewId.trim())
+          throw new Error('Invalid preview ID')
+        if (action === 'retain-preview') {
+          smartAppWindows.retainPreview(event.sender.id, installationId, previewId)
+          return smartAppWindows.exclusivePreview(event.sender.id, installationId, previewId)
+        }
+        if (!smartAppWindows.releasePreview(event.sender.id, installationId, previewId))
+          return false
+      } else if (
+        action === 'release' &&
+        !smartAppWindows.release(event.sender.id, installationId)
+      ) {
+        return false
+      }
+      if (action === 'release' || action === 'release-preview') {
+        // Keep close/reopen ordered in the primary renderer's current Web Lock.
+        // A detached renderer can disappear as soon as it closes the last tab.
+        if (label === 'main' && smartAppWindows.claimCleanup(installationId)) return true
+        notifyUnusedSmartApps([installationId])
+        return false
+      }
+      if (action === 'unused' && label === 'main')
+        return smartAppWindows.cleaningUnused(installationId)
+      if (action === 'cleaned' && label === 'main') return smartAppWindows.cleaned(installationId)
+      if (action === 'can-start') return smartAppWindows.canStart(event.sender.id, installationId)
+      if (action === 'stopped' || action === 'confirm-stop') {
+        if (
+          action === 'confirm-stop' &&
+          !smartAppWindows.confirmStop(event.sender.id, installationId)
+        )
+          return false
+        const owners = smartAppWindows.owners(installationId)
+        if (!owners || desktopRuntime.workbenchRuntime(`smart-app:${installationId}`)) return false
+        if (action === 'confirm-stop') return owners.has(event.sender.id)
+        for (const owner of owners) {
+          if (owner === event.sender.id) continue
+          const target = webContents.fromId(owner)
+          if (target && !target.isDestroyed()) {
+            smartAppWindows.markStopped(owner, installationId)
+            target.send('window:smart-app-stopped', installationId)
+          }
+        }
+        return true
+      }
+      throw new Error('Unknown Smart app window operation')
     }
-    throw new Error('Unknown Smart app window operation')
-  })
+  )
   ipcMain.handle('window:get-workbench-activity', event => {
     if (!dshWindowLabels.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame)
       throw new Error('Workbench activity requires a Wework main frame')

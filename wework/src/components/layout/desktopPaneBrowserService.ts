@@ -13,7 +13,7 @@ import {
   isDuplicateBrowserPopupRequest,
 } from '@/features/browser-tabs/browserPopupRouting'
 import { consumeSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
-import { stopHarnessAppDevelopmentRuntime } from '@/features/harness-apps/harnessAppDevelopmentRuntime'
+import { releaseHarnessAppPreview } from '@/features/harness-apps/synchronizeHarnessAppTabs'
 import type { WorkbenchPaneWorkspaceState } from './desktopWorkbenchMainHelpers'
 import {
   browserLabelForRightWorkspaceTab,
@@ -25,7 +25,6 @@ import type {
   RightWorkspaceBrowserState,
   RightWorkspaceBrowserTab,
 } from './workspace-panels/RightWorkspacePanel'
-import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 
 export type DesktopPaneBrowserPanelShortcut =
   | 'toggle'
@@ -65,7 +64,6 @@ export interface DesktopPaneBrowserInput {
   initialBlankWorkspaceState: WorkbenchPaneWorkspaceState | null
   currentTaskKey: string | null
   pendingBrowserOpenRequest: EmbeddedBrowserOpenRequest | null
-  services: WorkbenchServices
   routeBrowserOpenRequest(request: EmbeddedBrowserOpenRequest, assignedToPane?: boolean): void
   openBrowserTab(
     request?: EmbeddedBrowserOpenRequest | null,
@@ -262,6 +260,7 @@ export function createDesktopPaneBrowserService(
             label: preview.displayName,
             developmentPreview: {
               installationId: preview.installationId,
+              viewId: crypto.randomUUID(),
               displayName: preview.displayName,
               workspaceTabId: next.workspaceTabId,
               status: 'starting',
@@ -285,13 +284,12 @@ export function createDesktopPaneBrowserService(
       })
       if (!removed.length) return
       const next = { ...states }
-      const installations = new Set<string>()
       for (const [tab, browser] of removed) {
         resources.smartAppDevelopmentPreviewRequestsRef.current.set(
           tab,
           (resources.smartAppDevelopmentPreviewRequestsRef.current.get(tab) ?? 0) + 1
         )
-        if (browser.developmentPreview) installations.add(browser.developmentPreview.installationId)
+        if (browser.developmentPreview) void releaseHarnessAppPreview(browser.developmentPreview)
         delete next[tab]
       }
       void closeEmbeddedBrowsers(removed.map(([, browser]) => browser)).catch(error =>
@@ -315,14 +313,6 @@ export function createDesktopPaneBrowserService(
             ? tabs[tabs.length - 1]
             : snapshot.rightPanelView,
       })
-      for (const id of installations)
-        void stopHarnessAppDevelopmentRuntime(
-          id,
-          input.services.localHarnessModelApi,
-          input.services.localDecisionRouterApi
-        ).catch(error =>
-          console.error('Failed to stop Smart app runtime with its workspace tab:', error)
-        )
     },
     suspend() {
       running = false
@@ -335,11 +325,10 @@ export function createDesktopPaneBrowserService(
     },
     disposePreviews() {
       if (!input) return
-      const ids = new Set<string>()
       const previews: RightWorkspaceBrowserState[] = []
       for (const [tab, browser] of Object.entries(state.getSnapshot().browserStates)) {
         if (!browser?.developmentPreview) continue
-        ids.add(browser.developmentPreview.installationId)
+        void releaseHarnessAppPreview(browser.developmentPreview)
         const key = tab as RightWorkspaceBrowserTab
         resources.smartAppDevelopmentPreviewRequestsRef.current.set(
           key,
@@ -350,14 +339,6 @@ export function createDesktopPaneBrowserService(
       void closeEmbeddedBrowsers(previews).catch(error =>
         console.error('Failed to close Smart app browsers during workbench disposal:', error)
       )
-      for (const id of ids)
-        void stopHarnessAppDevelopmentRuntime(
-          id,
-          input.services.localHarnessModelApi,
-          input.services.localDecisionRouterApi
-        ).catch(error =>
-          console.error('Failed to stop Smart app development runtime during disposal:', error)
-        )
     },
   }
 }

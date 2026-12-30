@@ -177,8 +177,10 @@ export class SmartAppManager {
   private readonly additionalProxyTokens = new Map<string, string[]>()
   private readonly contextTokens = new Map<string, string>()
   private readonly decisionTokens = new Map<string, string>()
+  private readonly startupIds = new Map<string, string>()
   private readonly verificationService: SmartAppVerificationService
   private operation = Promise.resolve()
+  private pendingStops?: { ids: Set<string>; result: Promise<Map<string, unknown>> }
   private summaries?: Promise<readonly { id: string; displayName: string }[]>
 
   constructor(private readonly options: SmartAppManagerOptions) {
@@ -532,6 +534,7 @@ export class SmartAppManager {
 
   async start(input: {
     installationId: string
+    startupId?: string
     proxyToken?: string | null
     additionalProxyTokens?: string[]
     decisionToken?: string | null
@@ -566,6 +569,7 @@ export class SmartAppManager {
       if (runtimeHost.runningTabIds().has(id)) {
         return installation
       }
+      this.startupIds.delete(installation.id)
       // Validate every handle before starting. A native close can destroy the
       // requesting renderer before it receives the response, so the host must
       // already own the registrations when the runtime becomes observable.
@@ -612,6 +616,7 @@ export class SmartAppManager {
         installation.runtimeVersion = prepared.version
         installation.error = null
         await this.writeRegistry(installations)
+        if (input.startupId) this.startupIds.set(installation.id, input.startupId)
         return installation
       } catch (error) {
         if (opened) await runtimeHost.close(id)
@@ -624,21 +629,59 @@ export class SmartAppManager {
     })
   }
 
-  async stop(installationId: string): Promise<void> {
+  // Resolve a lost response behind the same serial boundary as the original
+  // start. A different running instance must never be mistaken for this one.
+  startResult(installationId: string, startupId: string) {
     return this.serial(async () => {
-      await this.options.runtimeHost()?.close(tabId(installationId))
-      const installations = await this.readRegistry()
-      const installation = installations.find(item => item.id === installationId)
+      if (!this.requiredRuntimeHost().runningTabIds().has(tabId(installationId))) return null
+      if (this.startupIds.get(installationId) !== startupId)
+        throw new Error('A different Smart app launch is running')
+      return requiredInstallation(await this.readRegistry(), installationId)
+    })
+  }
+
+  async stop(installationId: string): Promise<void> {
+    // One window may release many installations at once. Adjacent stops can
+    // share the registry transaction, but cannot cross another operation.
+    if (!this.pendingStops) {
+      const ids = new Set<string>()
+      this.pendingStops = { ids, result: this.serial(() => this.closeApps(ids)) }
+    }
+    const batch = this.pendingStops
+    batch.ids.add(installationId)
+    const failures = await batch.result
+    if (failures.has(installationId)) throw failures.get(installationId)
+  }
+
+  private async closeApps(ids: Set<string>) {
+    const failures = new Map<string, unknown>()
+    // Seal the batch before starting I/O. Later arrivals form the next batch.
+    if (this.pendingStops?.ids === ids) this.pendingStops = undefined
+    for (const id of ids) {
+      try {
+        await this.options.runtimeHost()?.close(tabId(id))
+        this.startupIds.delete(id)
+      } catch (error) {
+        failures.set(id, error)
+      }
+    }
+    if (failures.size === ids.size) return failures
+    const installations = await this.readRegistry()
+    let changed = false
+    for (const installation of installations) {
       if (
-        !installation ||
+        !ids.has(installation.id) ||
+        failures.has(installation.id) ||
         (installation.state === 'installed' && !installation.webUrl && !installation.error)
       )
-        return
+        continue
       installation.state = 'installed'
       installation.webUrl = null
       installation.error = null
-      await this.writeRegistry(installations)
-    })
+      changed = true
+    }
+    if (changed) await this.writeRegistry(installations)
+    return failures
   }
 
   // Settings reads need only the persisted configuration. Avoid refreshing every linked package.
@@ -693,6 +736,7 @@ export class SmartAppManager {
       )
         throw new Error('Installation changed during confirmation')
       await this.options.runtimeHost()?.close(tabId(installationId))
+      this.startupIds.delete(installationId)
       if (installation.source !== 'linked') {
         await rm(dirname(installation.packagePath), { recursive: true, force: true })
       }
@@ -947,6 +991,7 @@ export class SmartAppManager {
   }
 
   private serial<Result>(operation: () => Promise<Result>): Promise<Result> {
+    this.pendingStops = undefined
     const result = this.operation.then(operation, operation)
     this.operation = result.then(
       () => undefined,

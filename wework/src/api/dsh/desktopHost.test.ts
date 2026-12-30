@@ -253,6 +253,51 @@ describe('desktop host events', () => {
     }
   })
 
+  test('recovers a lost Smart app launch response only for the original attempt', async () => {
+    vi.stubEnv('VITE_WEWORK_E2E', 'true')
+    const gates = await import('@/e2e/runtime-transport-gates')
+    const { harnessAppsApi, UnconfirmedSmartAppStart } = await import('@/api/local/harnessApps')
+    const running = { id: 'canvas', state: 'running', webUrl: 'https://example.test/' }
+    let startId: string | undefined
+    let confirmed = true
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof globalThis.fetch>(async (_, init) => {
+        const { capability, params } = JSON.parse(String(init?.body))
+        if (capability === 'smartApps.start') {
+          startId = params.startupId
+          return Response.json({ ok: true, result: running })
+        }
+        if (
+          capability === 'smartApps.startResult' &&
+          startId &&
+          params.startupId === startId &&
+          params.installationId === running.id &&
+          confirmed
+        )
+          return Response.json({ ok: true, result: running })
+        throw new Error('Unknown launch')
+      })
+    )
+    try {
+      for (confirmed of [true, false]) {
+        gates.armRuntimeTransportGate({
+          id: 'lost-start',
+          kind: 'response',
+          name: 'smartApps.start',
+          drop: true,
+        })
+        const attempt = harnessAppsApi.start({ installationId: running.id })
+        if (confirmed) await expect(attempt).resolves.toEqual(running)
+        else await expect(attempt).rejects.toBeInstanceOf(UnconfirmedSmartAppStart)
+        expect(gates.readRuntimeTransportGate('lost-start')).toMatchObject({ dropped: true })
+        gates.resetRuntimeTransportGates()
+      }
+    } finally {
+      gates.resetRuntimeTransportGates()
+    }
+  })
+
   test('E2E can drop a completed real host response as a transport failure', async () => {
     vi.stubEnv('VITE_WEWORK_E2E', 'true')
     const gates = await import('@/e2e/runtime-transport-gates')

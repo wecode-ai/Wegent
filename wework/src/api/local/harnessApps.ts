@@ -1,6 +1,27 @@
 import { observeOperation } from '@/telemetry/observeOperation'
 import { trackBusinessEvent } from '@/telemetry/businessEvents'
-import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import { DesktopHostTransportError, invokeDesktopHost } from '@/api/dsh/desktopHost'
+
+// The runtime may already be using its routes. Only a confirmed failed start
+// or last-owner cleanup can release them.
+export class UnconfirmedSmartAppStart extends Error {}
+
+async function recoverStart(error: unknown, installationId: string, startupId: string) {
+  if (!(error instanceof DesktopHostTransportError)) throw error
+  let running: HarnessAppInstallation | null
+  try {
+    running = await invokeDesktopHost<HarnessAppInstallation | null>('smartApps.startResult', {
+      installationId,
+      startupId,
+    })
+  } catch (cause) {
+    throw new UnconfirmedSmartAppStart(error.message, { cause })
+  }
+  if (running === null) throw error
+  if (running?.id !== installationId || running.state !== 'running' || !running.webUrl)
+    throw new UnconfirmedSmartAppStart(error.message, { cause: error })
+  return running
+}
 
 export interface HarnessAppRouteTokens {
   proxyToken?: string | null
@@ -244,6 +265,7 @@ export const harnessAppsApi = {
       () =>
         invokeDesktopHost<HarnessAppInstallation>('smartApps.start', {
           installationId: options.installationId,
+          startupId,
           proxyToken: options.proxyToken,
           additionalProxyTokens: options.additionalProxyTokens,
           decisionToken: options.decisionToken,
@@ -255,7 +277,7 @@ export const harnessAppsApi = {
           contextToken: options.contextToken ?? null,
           decisionBaseUrl: options.decisionBaseUrl ?? null,
           decisionProtocolVersion: options.decisionProtocolVersion ?? null,
-        }),
+        }).catch(error => recoverStart(error, options.installationId, startupId)),
       result => result.state === 'running',
       { properties: { startup_id: startupId } }
     )

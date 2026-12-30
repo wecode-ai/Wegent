@@ -235,6 +235,7 @@ export const HOST_CAPABILITIES = [
   'smartApps.listSummaries',
   'smartApps.preview',
   'smartApps.start',
+  'smartApps.startResult',
   'smartApps.stop',
   'smartApps.takeAdditionalProxyTokens',
   'smartApps.takeContextToken',

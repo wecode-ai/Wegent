@@ -5,14 +5,19 @@ import { harnessAppInstallationIdFromPath } from '../shared/smart-app-route.js'
 export class SmartAppWindows {
   private readonly windows = new Map<string, Set<number>>()
   private readonly apps = new Map<number, Set<string>>()
+  // Development previews share a process, but are not canvas capture targets.
+  private readonly previews = new Map<number, Map<string, Set<string>>>()
+  private readonly previewCounts = new Map<string, number>()
   private readonly pending = new Set<string>()
+  private readonly cleaning = new Set<string>()
+  private readonly stopped = new Map<number, Set<string>>()
   private mainReady = false
   private restoringWindows = false
 
   // The primary renderer is the cleanup consumer. During a Core restart it
   // can subscribe either before or after the pinned windows are recreated.
   beginRestore(): void {
-    this.mainReady = false
+    this.setMainReady(false)
     this.restoringWindows = true
   }
 
@@ -22,14 +27,53 @@ export class SmartAppWindows {
 
   setMainReady(ready: boolean): void {
     this.mainReady = ready
+    if (!ready) {
+      // An interrupted renderer may have received the event without finishing it.
+      for (const id of this.cleaning) this.pending.add(id)
+      this.cleaning.clear()
+    }
   }
 
   takeUnused(ids: readonly string[]): string[] {
-    for (const id of ids) this.pending.add(id)
+    for (const id of ids) if (this.unused(id)) this.pending.add(id)
     if (!this.mainReady || this.restoringWindows || !this.pending.size) return []
     const unused = [...this.pending]
+    for (const id of unused) this.cleaning.add(id)
     this.pending.clear()
     return unused
+  }
+
+  cleaningUnused(id: string): boolean {
+    return this.cleaning.has(id) && this.unused(id)
+  }
+
+  claimCleanup(id: string): boolean {
+    if (!this.mainReady || this.restoringWindows || !this.unused(id)) return false
+    this.cleaning.add(id)
+    return true
+  }
+
+  cleaned(id: string): boolean {
+    return this.cleaning.delete(id)
+  }
+
+  // A catalog refresh may already be waiting for the Web Lock when the stop
+  // event is sent. Block that launch until the receiving tab handles the stop.
+  markStopped(windowId: number, id: string): void {
+    const ids = this.stopped.get(windowId) ?? new Set<string>()
+    ids.add(id)
+    this.stopped.set(windowId, ids)
+  }
+
+  canStart(windowId: number, id: string): boolean {
+    return !this.stopped.get(windowId)?.has(id)
+  }
+
+  confirmStop(windowId: number, id: string): boolean {
+    const ids = this.stopped.get(windowId)
+    if (!ids?.delete(id)) return false
+    if (!ids.size) this.stopped.delete(windowId)
+    return true
   }
 
   owners(id: string): ReadonlySet<number> | undefined {
@@ -56,6 +100,7 @@ export class SmartAppWindows {
 
   retain(windowId: number, installationId: string): void {
     this.pending.delete(installationId)
+    this.cleaning.delete(installationId)
     const owners = this.windows.get(installationId) ?? new Set<number>()
     owners.add(windowId)
     this.windows.set(installationId, owners)
@@ -65,16 +110,52 @@ export class SmartAppWindows {
   }
 
   unused(installationId: string): boolean {
-    return !this.windows.has(installationId)
+    return !this.windows.has(installationId) && !this.previewCounts.has(installationId)
+  }
+
+  retainPreview(windowId: number, id: string, view: string): void {
+    const apps = this.previews.get(windowId) ?? new Map<string, Set<string>>()
+    const views = apps.get(id) ?? new Set<string>()
+    if (views.has(view)) return
+    views.add(view)
+    apps.set(id, views)
+    this.previews.set(windowId, apps)
+    this.previewCounts.set(id, (this.previewCounts.get(id) ?? 0) + 1)
+    this.pending.delete(id)
+    this.cleaning.delete(id)
+  }
+
+  releasePreview(windowId: number, id: string, view: string): boolean {
+    const apps = this.previews.get(windowId)
+    const views = apps?.get(id)
+    if (!apps || !views?.delete(view)) return false
+    if (!views.size) apps.delete(id)
+    if (!apps.size) this.previews.delete(windowId)
+    const count = this.previewCounts.get(id)!
+    if (count > 1) this.previewCounts.set(id, count - 1)
+    else this.previewCounts.delete(id)
+    return this.unused(id)
+  }
+
+  exclusivePreview(windowId: number, id: string, view: string): boolean {
+    return (
+      !this.windows.has(id) &&
+      this.previewCounts.get(id) === 1 &&
+      this.previews.get(windowId)?.get(id)?.has(view) === true
+    )
   }
 
   // A reloaded renderer keeps its WebContents ID but may restore a different
   // set of tabs. Keep surviving leases throughout the handoff.
   restore(windowId: number, ids: ReadonlySet<string>): string[] {
+    this.stopped.delete(windowId)
     for (const id of ids) this.retain(windowId, id)
     const unused: string[] = []
     for (const id of this.apps.get(windowId) ?? []) {
       if (!ids.has(id) && this.release(windowId, id)) unused.push(id)
+    }
+    for (const [id, views] of this.previews.get(windowId) ?? []) {
+      for (const view of views) if (this.releasePreview(windowId, id, view)) unused.push(id)
     }
     return unused
   }
@@ -82,12 +163,13 @@ export class SmartAppWindows {
   release(windowId: number, installationId: string): boolean {
     const owners = this.windows.get(installationId)
     if (!owners?.delete(windowId)) return false
+    this.confirmStop(windowId, installationId)
     const ids = this.apps.get(windowId)
     ids?.delete(installationId)
     if (!ids?.size) this.apps.delete(windowId)
     if (owners.size) return false
     this.windows.delete(installationId)
-    return true
+    return this.unused(installationId)
   }
 
   close(windowId: number): string[] {

@@ -1969,6 +1969,7 @@ export function createElectronCapabilityRouter(
   router.register('smartApps.start', params =>
     requiredSmartApps(smartApps).start({
       installationId: stringParam(params, 'installationId'),
+      startupId: optionalStringParam(params, 'startupId'),
       proxyToken: nullableStringParam(params, 'proxyToken'),
       additionalProxyTokens: stringArrayParam(params, 'additionalProxyTokens'),
       decisionToken: nullableStringParam(params, 'decisionToken'),
@@ -1979,6 +1980,12 @@ export function createElectronCapabilityRouter(
       decisionBaseUrl: nullableStringParam(params, 'decisionBaseUrl'),
       decisionProtocolVersion: nullableNumberParam(params, 'decisionProtocolVersion'),
     })
+  )
+  router.register('smartApps.startResult', params =>
+    requiredSmartApps(smartApps).startResult(
+      stringParam(params, 'installationId'),
+      stringParam(params, 'startupId')
+    )
   )
   router.register('smartApps.stop', params =>
     requiredSmartApps(smartApps).stop(stringParam(params, 'installationId'))
