@@ -18,7 +18,7 @@ import {
 
 import { committedRuntimeTranscriptSource } from '@/features/workbench/runtimeConversationCacheStore'
 import type { PaneCommandContext } from './workbenchPaneCommandContext'
-import { emptyTranscriptPage, type PaneTranscriptState } from './workbenchPaneSessionState'
+import { EMPTY_TRANSCRIPT_PAGE, type PaneTranscriptState } from './workbenchPaneSessionState'
 import {
   runtimeTaskLoadAddressKey,
   runtimeTranscriptHasMoreBefore,
@@ -125,7 +125,7 @@ export function hydrateRuntimePaneTranscript(
     seededMessages: summarizeWorkbenchMessages(seededMessages),
   }))
   publishTranscript({
-    ...emptyTranscriptPage(),
+    ...EMPTY_TRANSCRIPT_PAGE,
     transcriptLoadingKey: loadKey,
     transcriptError: null,
     transcriptLoadingMoreBeforeKey: null,
@@ -171,7 +171,9 @@ export function hydrateRuntimePaneTranscript(
           transcriptHasMoreBefore: hasMoreBefore,
           transcriptBeforeCursor: transcript.beforeCursor ?? null,
           loadedTranscriptRanges: transcriptRangeFromPage(transcript),
-          turnNavigation: transcript.turnNavigation ?? [],
+          turnNavigation: transcript.turnNavigation?.length
+            ? transcript.turnNavigation
+            : EMPTY_TRANSCRIPT_PAGE.turnNavigation,
         })
         debugRuntimePaneMessageFlow('transcript-load-resolved', () => {
           const nextMessages = getRuntimeConversationSnapshot(address).messages
@@ -209,7 +211,7 @@ export function hydrateRuntimePaneTranscript(
         if (error instanceof SupersededConversationRead) return clearLoading()
         context.live.loadedRuntimeTranscript = null
         publishTranscript({
-          ...emptyTranscriptPage(),
+          ...EMPTY_TRANSCRIPT_PAGE,
           transcriptLoadingKey: null,
           transcriptError: error,
         })

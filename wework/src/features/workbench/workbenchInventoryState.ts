@@ -4,6 +4,7 @@ import {
 } from '@wegent/chat-core/runtime-task-lookup'
 import { getDefaultRuntimeProvider, taskAddressRuntimeField } from '@/providers'
 import { dequal } from 'dequal'
+import { reuseListedIssueIndex } from '@/features/notifications/projectIssueMembership'
 import type {
   DeviceWorkspaceResponse,
   DeviceInfo,
@@ -466,14 +467,15 @@ export function upsertOptimisticRuntimeTask(
     chats: [],
     totalTasks: 0,
   }
+  const publish = (next: RuntimeWorkListResponse) => {
+    next.totalTasks = countRuntimeWorkTasks(next)
+    reuseListedIssueIndex(currentRuntimeWork, next, [runtimeTaskKey(workspace.deviceId, task)])
+    return next
+  }
   if (!project) {
     const chats = upsertRuntimeWorkspace(currentRuntimeWork.chats, workspace, task)
     if (chats === currentRuntimeWork.chats) return currentRuntimeWork
-    const nextRuntimeWork = { ...currentRuntimeWork, chats }
-    return {
-      ...nextRuntimeWork,
-      totalTasks: countRuntimeWorkTasks(nextRuntimeWork),
-    }
+    return publish({ ...currentRuntimeWork, chats })
   }
 
   let matchedProject = false
@@ -506,14 +508,7 @@ export function upsertOptimisticRuntimeTask(
     })
   }
 
-  const nextRuntimeWork = {
-    ...currentRuntimeWork,
-    projects,
-  }
-  return {
-    ...nextRuntimeWork,
-    totalTasks: countRuntimeWorkTasks(nextRuntimeWork),
-  }
+  return publish({ ...currentRuntimeWork, projects })
 }
 
 export function removeOptimisticRuntimeTask(
@@ -553,7 +548,9 @@ export function removeOptimisticRuntimeTask(
   })
   const chats = mapChanged(current.chats, removeFromWorkspace)
   if (projects === current.projects && chats === current.chats) return current
-  return { ...current, projects, chats, totalTasks }
+  const next = { ...current, projects, chats, totalTasks }
+  reuseListedIssueIndex(current, next, [runtimeTaskKey(address.deviceId, address)])
+  return next
 }
 
 export function reconcileCurrentRuntimeTaskAddress(
