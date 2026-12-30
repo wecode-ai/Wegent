@@ -797,7 +797,7 @@ mod tests {
 
     #[test]
     fn native_queries_preserve_arguments_and_environment() {
-        for key in ["home_dir", "ls_skills"] {
+        for key in ["home_dir", "project_home", "ls_skills"] {
             let mut req = request();
             req.command_key = key.into();
             let build = |r: &DeviceCommandRequest| command_payload(r, "sh", &[], 10, 4096, false);

@@ -84,9 +84,12 @@ export function useDesktopPaneLayout({
   const workbenchScrollRef = useRef<HTMLDivElement | null>(null)
   const workbenchScrollbarRef = useRef<HTMLDivElement | null>(null)
   const conversationSurfaceRef = useRef<HTMLDivElement | null>(null)
-  const [workbenchContentWidth, measureWorkbenchWidth] = useElementWidth<HTMLElement>(
-    paneActive && paneVisible && workbenchVisible
-  )
+  // Pause observation offscreen without switching the retained pane to its
+  // unmeasured layout. Reattaching measures the current width before paint.
+  const [measuredWidth, observeWidth] = useElementWidth<HTMLElement>()
+  const visible = paneVisible && workbenchVisible
+  const measureWorkbenchWidth = paneActive && visible ? observeWidth : undefined
+  const workbenchContentWidth = measureWorkbenchWidth ? measuredWidth : 0
   const restoreSurfaceScope = useMemo(
     () =>
       createDesktopPaneSurfacePort(
@@ -99,7 +102,7 @@ export function useDesktopPaneLayout({
     (element: HTMLElement | null) => {
       workbenchMainRef.current = element
       restoreSurfaceScope(element)
-      const stopMeasuring = measureWorkbenchWidth(element)
+      const stopMeasuring = measureWorkbenchWidth?.(element)
       return () => {
         stopMeasuring?.()
         workbenchMainRef.current = null
@@ -274,12 +277,11 @@ export function useDesktopPaneLayout({
     !rightPanelSettled &&
     !rightPanelTransitionDisabled &&
     !rightPanelLayoutExpanded
+  // Only panel geometry can reuse a hidden measurement. Docking requires a live width.
+  const panelLayoutWidth = !visible && !rightPanelPresent ? measuredWidth : workbenchContentWidth
   const rightPanelTargetPx =
-    workbenchContentWidth > 0 && !rightPanelLayoutExpanded
-      ? Math.max(
-          RIGHT_SPLIT_PANEL_MIN_WIDTH,
-          Math.round(workbenchContentWidth - rightSplitChatWidth)
-        )
+    panelLayoutWidth > 0 && !rightPanelLayoutExpanded
+      ? Math.max(RIGHT_SPLIT_PANEL_MIN_WIDTH, Math.round(panelLayoutWidth - rightSplitChatWidth))
       : null
   const chatColumnWidth =
     rightPanelPresent && !rightPanelLayoutExpanded && !rightPanelTargetPx

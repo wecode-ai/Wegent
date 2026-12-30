@@ -117,6 +117,10 @@ Select an online cloud device when creating a project or task. Its files, termin
 
 To add a self-managed machine, open **Settings → Connections → Add device**, choose a remote Docker device, and run the generated command on the target host. Treat the generated command as a credential.
 
+New blank projects and Git clones default to `/home/wegent/.wegent/workspace/projects`. The generated Docker command mounts `/home/wegent/.wegent` and `/home/wegent/.wecode/wegent-executor`. Reuse those volumes when recreating the container. Outside those directories, Wework reminds you to check custom mounts and still lets you create or open the project.
+
+If the project terminal reports a missing folder, open a terminal from the device details and check the mounts and project path. Restore files from the original volume, old container or backup, or clone the repository again and open the restored project. Creating an empty directory cannot recover uncommitted changes.
+
 ### Device-side backend address resolution
 
 The startup command writes the backend address into the device's environment (`WEGENT_BACKEND_URL`, `WEGENT_SOCKET_URL`). At runtime the Executor only reads the device's own configuration and never consults the backend's configuration. The `backend_url` resolution order is:
