@@ -47,12 +47,40 @@ describe('local transcript startup ordering', () => {
       request,
       subscribe: vi.fn(),
     })
-    await expect(
-      services.replyPredictionApi!.predict({
+    for (const input of [
+      {
         address: { deviceId: status.deviceId, taskId: 'acp-task', runtime: 'acp' },
-        modelSelection: { modelType: 'user', modelName: 'model-without-a-cloud-gateway' },
+        modelSelection: { modelType: 'user' as const, modelName: 'model-without-a-cloud-gateway' },
+      },
+      {
+        address: {
+          deviceId: status.deviceId,
+          taskId: 'opencode-task',
+          runtime: 'acp',
+          runtimeHandle: { providerInstanceId: 'acp-opencode' },
+        },
+      },
+      {
+        address: {
+          deviceId: status.deviceId,
+          taskId: 'managed-agy-task',
+          runtime: 'acp',
+          runtimeHandle: {
+            providerInstanceId: 'antigravity',
+            providerRevision: 'antigravity-wework-v1',
+          },
+        },
+        modelSelection: {
+          modelType: 'public' as const,
+          modelName: 'acp:["antigravity","managed"]',
+          options: { providerInstanceId: 'antigravity', weworkAntigravityModel: 'shared-model' },
+        },
+      },
+    ]) {
+      await expect(services.replyPredictionApi!.predict(input)).resolves.toEqual({
+        suggestion: null,
       })
-    ).resolves.toEqual({ suggestion: null })
+    }
     expect(request).not.toHaveBeenCalled()
   })
 
@@ -116,6 +144,49 @@ describe('local transcript startup ordering', () => {
       status.deviceId
     )
   })
+
+  test.each(['antigravity', 'antigravity_app'])(
+    'sends reply prediction for native %s sessions without preparing Codex',
+    async providerInstanceId => {
+      const ensure = vi.fn().mockRejectedValue(new Error('Codex executable is unavailable'))
+      const request = vi.fn().mockResolvedValue({ suggestion: '继续检查' })
+      const services = createLocalAppServices({
+        available: async () => status,
+        ensure,
+        request,
+        subscribe: vi.fn(),
+      })
+
+      await expect(
+        services.replyPredictionApi!.predict({
+          address: {
+            deviceId: status.deviceId,
+            taskId: `${providerInstanceId}-task`,
+            runtime: 'acp',
+            runtimeHandle: { providerInstanceId, providerRevision: 'native-rev' },
+          },
+          latestTurnId: 'turn-1',
+          modelSelection: {
+            modelType: 'runtime',
+            modelName: `acp:["${providerInstanceId}","gemini-4-neon"]`,
+            options: { providerInstanceId, nativeModelId: 'gemini-4-neon' },
+          },
+        })
+      ).resolves.toEqual({ suggestion: '继续检查' })
+
+      expect(ensure).not.toHaveBeenCalled()
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        'runtime.text.predict_reply',
+        expect.objectContaining({
+          deviceId: status.deviceId,
+          taskId: `${providerInstanceId}-task`,
+          latestTurnId: 'turn-1',
+          requestId: expect.stringMatching(/^reply-prediction-/),
+        })
+      )
+      expect(request.mock.calls[0]?.[1]).not.toHaveProperty('modelConfig')
+    }
+  )
 
   test('configures a supervisor with a local API model without preparing Codex', async () => {
     const config = saveLocalModelConfig({

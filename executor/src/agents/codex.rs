@@ -127,6 +127,7 @@ mod external_work;
 #[cfg(test)]
 mod native_event_tests;
 mod reply_prediction;
+pub(crate) use reply_prediction::{parse_prediction_text, REPLY_PREDICTION_PROMPT};
 mod request_recovery;
 use request_recovery::CodexTurnRequestContext;
 mod text_generation;

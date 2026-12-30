@@ -4,7 +4,12 @@ import {
   providerExecutionToolId,
 } from '@wegent/chat-core/runtime-model-selection'
 import { modelInterfaceProviderId } from '../../../electron/src/host/model-interface-runtime'
-import type { RuntimeTaskAddress, RuntimeTaskSummary, UnifiedModel } from '@/types/api'
+import type {
+  ModelSelectionConfig,
+  RuntimeTaskAddress,
+  RuntimeTaskSummary,
+  UnifiedModel,
+} from '@/types/api'
 import type {
   ConversationToolInstance,
   RuntimeConversationReplacementContext,
@@ -152,6 +157,26 @@ export const acpModelPolicy: RuntimeProviderModelPolicy = {
 
   supportsSupervisorModel(): boolean {
     return false
+  },
+
+  supportsTaskReplyPrediction(
+    address: RuntimeTaskAddress,
+    modelSelection?: ModelSelectionConfig | null
+  ): boolean {
+    const handle = address.runtimeHandle
+    const providerInstanceId =
+      (typeof handle?.providerInstanceId === 'string' && handle.providerInstanceId) ||
+      modelSelection?.options?.providerInstanceId
+    if (providerInstanceId !== 'antigravity' && providerInstanceId !== 'antigravity_app') {
+      return false
+    }
+    if (
+      handle?.providerRevision === 'antigravity-wework-v1' ||
+      Boolean(modelSelection?.options?.weworkAntigravityModel)
+    ) {
+      return false
+    }
+    return true
   },
 
   resolveTextGenerationDecision(input: RuntimeTextGenerationInput): RuntimeTextGenerationDecision {

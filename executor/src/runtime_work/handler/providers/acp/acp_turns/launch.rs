@@ -3,16 +3,16 @@
 
 use super::*;
 
-pub(super) struct Resolved {
-    pub launch: Launch,
-    pub app_generation: Option<String>,
-    pub sign_in: Option<(String, String)>,
-    pub active_lease: Option<AcpSessionLease<ParkedSession>>,
-    pub billing: Option<app_key::turn::Billing>,
+pub(in crate::runtime_work::handler) struct Resolved {
+    pub(in crate::runtime_work::handler) launch: Launch,
+    pub(in crate::runtime_work::handler) app_generation: Option<String>,
+    pub(in crate::runtime_work::handler) sign_in: Option<(String, String)>,
+    pub(in crate::runtime_work::handler) active_lease: Option<AcpSessionLease<ParkedSession>>,
+    pub(in crate::runtime_work::handler) billing: Option<app_key::turn::Billing>,
 }
 
 impl RuntimeWorkRpcHandler {
-    pub(super) fn resolve_turn_launch(
+    pub(in crate::runtime_work::handler) fn resolve_turn_launch(
         &self,
         instance: &str,
         revision: &str,

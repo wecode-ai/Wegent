@@ -1,6 +1,7 @@
 import type { ModelSelectionConfig, RuntimeTaskAddress } from '@/types/api'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { RuntimeTaskLifecycleSnapshot } from '@/features/workbench/runtimeTaskLifecycle/types'
+import { findRuntimeProvider } from '@/providers'
 import { flushDesktopLocalStoragePersistence } from '@/desktop/localStoragePersistence'
 import {
   readReplyPrediction,
@@ -38,8 +39,28 @@ export function runtimeReplyPredictionSource(
     return null
   const busy = Boolean(lifecycle.derived.isBusy || lifecycle.interactionStatus)
   // A turn start and response.created can publish successive snapshots. Busy
-  // scopes invalidate candidates and only need model options once they settle.
+  // scopes invalidate candidates and only need runtime/model metadata once settled.
   const modelSelection = busy ? undefined : lifecycle.task?.modelSelection
+  const runtime = busy ? address.runtime : (lifecycle.task?.runtime ?? address.runtime)
+  const runtimeHandle = busy
+    ? address.runtimeHandle
+    : (lifecycle.task?.runtimeHandle ?? address.runtimeHandle)
+  const resolvedAddress: RuntimeTaskAddress = {
+    ...address,
+    ...(runtime ? { runtime } : {}),
+    ...(runtimeHandle ? { runtimeHandle } : {}),
+    workspacePath,
+    workspaceKind,
+  }
+  if (!busy && typeof runtime === 'string' && runtime) {
+    const provider = findRuntimeProvider(runtime)
+    if (
+      !provider?.capabilities.supportsReplyPrediction ||
+      provider.modelPolicy.supportsTaskReplyPrediction?.(resolvedAddress, modelSelection) === false
+    ) {
+      return null
+    }
+  }
   if (
     previous &&
     previous.latestTurnId === latestTurnId &&
@@ -47,6 +68,9 @@ export function runtimeReplyPredictionSource(
     previous.modelSelection === modelSelection &&
     previous.address.deviceId === address.deviceId &&
     previous.address.taskId === address.taskId &&
+    previous.address.runtime === runtime &&
+    previous.address.runtimeHandle?.providerInstanceId === runtimeHandle?.providerInstanceId &&
+    previous.address.runtimeHandle?.providerRevision === runtimeHandle?.providerRevision &&
     previous.address.projectSession === address.projectSession &&
     previous.address.workspaceKind === workspaceKind &&
     previous.address.workspacePath === workspacePath
@@ -61,7 +85,7 @@ export function runtimeReplyPredictionSource(
     revision: latestTurnId,
     latestTurnId,
     busy,
-    address: { ...address, workspacePath, workspaceKind },
+    address: resolvedAddress,
     modelSelection,
   }
 }

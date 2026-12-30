@@ -1054,6 +1054,9 @@ impl RuntimeWorkRpcHandler {
                 |link| super::personal_pipeline::current_pipeline_stage(link, request),
                 |link| {
                     super::lifecycle::clear_preparation_failure(link);
+                    if sink.runtime == "acp" {
+                        link.runtime_handle["lastTurnId"] = json!(request.subtask_id);
+                    }
                     if let Some(launched) = native_launch.as_deref() {
                         let previous = &mut link.runtime_handle["executorSession"];
                         if previous["runtimeTaskId"] == id.as_str()
@@ -1159,6 +1162,9 @@ impl RuntimeWorkRpcHandler {
         let business =
             crate::runtime_work::handler::stand_in_outcome::Outcome::from_execution(&outcome);
         let cancelled = matches!(outcome, ExecutionOutcome::Cancelled { .. });
+        if matches!(outcome, ExecutionOutcome::Completed { .. }) {
+            self.mark_active_local_execution_native_turn_settled(id, sink.execution_id);
+        }
         if let Some(event) = crate::runner::result_event(builder, outcome) {
             let _ = sink.send(event).await;
         }

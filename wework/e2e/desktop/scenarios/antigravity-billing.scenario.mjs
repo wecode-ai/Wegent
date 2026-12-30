@@ -8,7 +8,7 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { testId } from '../modules/plugin-regression-fixture.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
-import { readRequestBody } from '../modules/response-protocol.mjs'
+import { readRequestBody, REPLY_PREDICTION_PROMPT } from '../modules/response-protocol.mjs'
 import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import { ACTIVE_COMPOSER_SELECTOR } from '../modules/shared.mjs'
 import {
@@ -38,6 +38,33 @@ function billingModel() {
       const app = url.pathname === '/v1beta/models/' + upstreamModel + ':streamGenerateContent'
       if (!app && url.pathname !== '/billing/v1/chat/completions') return false
       const body = await readRequestBody(request)
+      const lastEntry = app ? body.contents?.at(-1) : body.messages?.at(-1)
+      const latestTurnText = app
+        ? (lastEntry?.parts ?? []).map(part => part.text ?? '').join('\n')
+        : typeof lastEntry?.content === 'string'
+          ? lastEntry.content
+          : (lastEntry?.content ?? []).map(part => part.text ?? '').join('\n')
+      if (latestTurnText.includes(REPLY_PREDICTION_PROMPT)) {
+        const predictionJson = JSON.stringify({ suggestion: null })
+        if (!app) {
+          writeCompletion(response, body, { content: predictionJson }, 'stop')
+          return true
+        }
+        assert.ok(request.headers['x-goog-api-key'] === fixtureKey)
+        const data = {
+          candidates: [
+            {
+              content: { role: 'model', parts: [{ text: predictionJson }] },
+              finishReason: 'STOP',
+              index: 0,
+            },
+          ],
+          usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 1, totalTokenCount: 3 },
+        }
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        response.end('data: ' + JSON.stringify(data) + '\n\n')
+        return true
+      }
       const history = JSON.stringify(app ? body.contents : body.messages)
       // One prompt can trigger several requests. Only the rendered reply continues the chat.
       const turn = current && history.includes(current.prompt) ? current : undefined

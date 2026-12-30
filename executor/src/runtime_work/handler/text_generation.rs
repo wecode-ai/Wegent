@@ -59,10 +59,36 @@ pub(super) fn app_prediction_request(
 struct TextGenerationGuard {
     requests: Arc<Mutex<HashMap<String, Option<oneshot::Sender<()>>>>>,
     task_id: String,
+    prediction_task: Option<(Arc<Mutex<HashMap<String, HashSet<String>>>>, String)>,
+}
+
+impl TextGenerationGuard {
+    fn bind_prediction_task(
+        &mut self,
+        predictions: &Arc<Mutex<HashMap<String, HashSet<String>>>>,
+        local_task_id: &str,
+    ) {
+        if let Ok(mut map) = predictions.lock() {
+            map.entry(local_task_id.to_owned())
+                .or_default()
+                .insert(self.task_id.clone());
+            self.prediction_task = Some((predictions.clone(), local_task_id.to_owned()));
+        }
+    }
 }
 
 impl Drop for TextGenerationGuard {
     fn drop(&mut self) {
+        if let Some((predictions, local_task_id)) = self.prediction_task.take() {
+            if let Ok(mut map) = predictions.lock() {
+                if let Some(entries) = map.get_mut(&local_task_id) {
+                    entries.remove(&self.task_id);
+                    if entries.is_empty() {
+                        map.remove(&local_task_id);
+                    }
+                }
+            }
+        }
         if let Ok(mut requests) = self.requests.lock() {
             requests.remove(&self.task_id);
         }
@@ -89,9 +115,35 @@ impl RuntimeWorkRpcHandler {
             TextGenerationGuard {
                 requests: self.active_text_generations.clone(),
                 task_id,
+                prediction_task: None,
             },
             cancel_rx,
         ))
+    }
+
+    pub(super) fn cancel_predictions_for_task(&self, local_task_id: &str) {
+        let request_ids = self
+            .active_task_predictions
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(local_task_id));
+        let Some(request_ids) = request_ids else {
+            return;
+        };
+        let senders: Vec<_> = self
+            .active_text_generations
+            .lock()
+            .ok()
+            .map(|mut active| {
+                request_ids
+                    .iter()
+                    .filter_map(|id| active.get_mut(id).and_then(Option::take))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for sender in senders {
+            let _ = sender.send(());
+        }
     }
 
     async fn wait_for_settling_local_task_for_prediction(
@@ -118,21 +170,43 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| AppIpcError::new("bad_request", "requestId is required"))?;
         let remote_app =
             request_id.starts_with(super::super::remote_task_access::APP_PREDICTION_PREFIX);
-        let (_guard, mut cancellation) = self.register_text_generation(request_id)?;
-        let task_id = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
-        self.require_device_task_address(
-            &task_id,
-            runtime_session_id_from_payload(&payload).as_deref(),
-        )?;
-        let local_task_id = self.canonical_local_task_id(&task_id);
+        let (_guard, cancellation) = {
+            let (mut guard, cancellation) = self.register_text_generation(request_id)?;
+            let task_id = runtime_task_id(&payload)
+                .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            self.require_device_task_address(
+                &task_id,
+                runtime_session_id_from_payload(&payload).as_deref(),
+            )?;
+            let local_task_id = self.canonical_local_task_id(&task_id);
+            guard.bind_prediction_task(&self.active_task_predictions, &local_task_id);
+            (guard, (local_task_id, cancellation))
+        };
+        let (local_task_id, mut cancellation) = cancellation;
         if !self
             .wait_for_settling_local_task_for_prediction(&local_task_id, &mut cancellation)
             .await
         {
             return Ok(json!({"suggestion": null}));
         }
+        enum PredictionPlan {
+            Codex {
+                thread_id: String,
+                expected_turn_id: Option<String>,
+                request: ExecutionRequest,
+                scoped: bool,
+            },
+            Antigravity(
+                super::providers::antigravity::reply_prediction::AntigravityPredictionSource,
+            ),
+        }
         let prediction = self.store.read_loaded_task(&local_task_id, |source| {
+            if source.runtime == "acp" {
+                return super::providers::antigravity::reply_prediction::extract_source(
+                    source, &payload,
+                )
+                .map(|plan| Ok(PredictionPlan::Antigravity(plan)));
+            }
             // Prediction needs a persisted, idle Codex rollout. Missing links are
             // not discovered here because prediction does not create conversations.
             if source.status == "archived"
@@ -161,12 +235,28 @@ impl RuntimeWorkRpcHandler {
             } else {
                 runtime_model_request(source, &payload)
             };
-            Some(request.map(|request| (thread_id, expected_turn_id, request, scoped)))
+            Some(request.map(|request| PredictionPlan::Codex {
+                thread_id,
+                expected_turn_id,
+                request,
+                scoped,
+            }))
         });
         let Some(prediction) = prediction.flatten() else {
             return Ok(json!({"suggestion": null}));
         };
-        let (thread_id, expected_turn_id, mut request, scoped) = prediction?;
+        let (thread_id, expected_turn_id, mut request, scoped) = match prediction? {
+            PredictionPlan::Antigravity(source) => {
+                self.require_device_task_address(&local_task_id, Some(&source.parent_session_id))?;
+                return self.predict_antigravity_reply(source, cancellation).await;
+            }
+            PredictionPlan::Codex {
+                thread_id,
+                expected_turn_id,
+                request,
+                scoped,
+            } => (thread_id, expected_turn_id, request, scoped),
+        };
         self.require_device_task_address(&local_task_id, Some(&thread_id))?;
         self.apply_backend_connection(&mut request);
         // Concurrent windows can request suggestions for the same source.
