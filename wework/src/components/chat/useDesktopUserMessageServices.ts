@@ -39,50 +39,52 @@ export function useDesktopUserMessageServices(hasSkillReferences = false): UserM
   const listSkills = catalog.listSkills ?? pane?.projectChat.listLocalSkills
   const getHomeDirectory = pane?.getDeviceHomeDirectory
   const catalogEvent = catalog.catalogEvents.catalogChanged
-  const localDeviceId = resolveLocalWorkbenchDeviceId(
-    pane?.state.devices.filter(device => device.device_type === 'local') ?? [],
-    LOCAL_WORKBENCH_DEVICE_ALIAS
-  )!
-  const skillsResource = useMemo(
-    () =>
-      createAsyncResource<LocalDeviceSkill[]>(
-        `message-skills/${localDeviceId}/${catalogEvent ?? ''}`,
-        () => (listSkills ? listSkills() : Promise.resolve([])),
-        { refreshOnSubscribe: true }
-      ),
-    [listSkills, localDeviceId, catalogEvent]
-  )
-  const homeResource = useMemo(
-    () =>
-      createAsyncResource(
-        `message-skill-home/${localDeviceId}`,
-        () =>
-          getHomeDirectory
-            ? resolveHomeRelativeWorkspacePath('~/', localDeviceId, getHomeDirectory)
-            : Promise.resolve(undefined),
-        { refreshOnSubscribe: true }
-      ),
-    [getHomeDirectory, localDeviceId]
-  )
   const active = hasSkillReferences && !!listSkills
+  const devices = pane?.state.devices
+  const localDeviceId = useMemo(
+    () =>
+      active
+        ? resolveLocalWorkbenchDeviceId(
+            devices?.filter(device => device.device_type === 'local') ?? [],
+            LOCAL_WORKBENCH_DEVICE_ALIAS
+          )
+        : null,
+    [active, devices]
+  )
+  const skillsResource = useMemo(() => {
+    if (localDeviceId === null || !listSkills) return
+    return createAsyncResource<LocalDeviceSkill[]>(
+      `message-skills/${localDeviceId}/${catalogEvent ?? ''}`,
+      () => listSkills(),
+      { refreshOnSubscribe: true }
+    )
+  }, [listSkills, localDeviceId, catalogEvent])
+  const homeResource = useMemo(() => {
+    if (localDeviceId === null || !getHomeDirectory) return
+    return createAsyncResource(
+      `message-skill-home/${localDeviceId}`,
+      () => resolveHomeRelativeWorkspacePath('~/', localDeviceId, getHomeDirectory),
+      { refreshOnSubscribe: true }
+    )
+  }, [getHomeDirectory, localDeviceId])
   const skillsQuery = useSyncExternalStore(
-    active ? skillsResource.subscribe : subscribeIdleResource,
-    skillsResource.getSnapshot,
+    skillsResource?.subscribe ?? subscribeIdleResource,
+    skillsResource?.getSnapshot ?? getIdleResourceSnapshot,
     getIdleResourceSnapshot
   )
   const homeQuery = useSyncExternalStore(
-    active && getHomeDirectory ? homeResource.subscribe : subscribeIdleResource,
-    homeResource.getSnapshot,
+    homeResource?.subscribe ?? subscribeIdleResource,
+    homeResource?.getSnapshot ?? getIdleResourceSnapshot,
     getIdleResourceSnapshot
   )
   useDOMEvent(
     'window',
     catalogEvent ?? '',
     () => {
-      void skillsResource.reload()
-      if (getHomeDirectory) void homeResource.reload()
+      void skillsResource?.reload()
+      void homeResource?.reload()
     },
-    { enabled: active && !!catalogEvent }
+    { enabled: !!skillsResource && !!catalogEvent }
   )
   const localSkills =
     skillsQuery.data ?? (skillsQuery.status === 'error' ? EMPTY_SKILLS : undefined)
