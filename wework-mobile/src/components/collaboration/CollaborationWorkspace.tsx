@@ -16,6 +16,7 @@ import { WorkbenchGlassButton, WorkbenchMenuGlyph } from '../WorkbenchGlassContr
 import { useDrawer, useWorkspace } from '../workspaceContext'
 import {
   Context,
+  projectInCatalog,
   type CollaborationProps,
   type Routes,
   type Screen,
@@ -23,7 +24,7 @@ import {
   useCollaborationService,
   useResource,
 } from './context'
-import { Action, ResourceState, styles, usePalette } from './controls'
+import { Action, Hint, ResourceState, styles, usePalette } from './controls'
 import { SearchField } from './FormControls'
 import { MyWork, ProjectPage, Projects } from './MyWork'
 import { Agents } from './Agents'
@@ -47,17 +48,19 @@ export default function CollaborationWorkspace(
   }
 ) {
   const service = useCollaborationService()
+  const localReady = service.hasPhone && props.phone?.status.state === 'running'
+  const cloudReady = !!service.personal && props.runtime.cloudConnected
   const target = props.initialIssue
   const active = useWorkspace()?.active
   const [catalog, setCatalog] = useState(active === 'collaboration')
   if (active === 'collaboration' && !catalog) setCatalog(true)
   const cloud = useResource(
     service.cloudProjects,
-    !!service.personal && (target ? !!target.projectId && !target.local : catalog)
+    cloudReady && (target ? !!target.projectId && !target.local : catalog)
   )
   const local = useResource(
     service.localProjects,
-    service.hasPhone && (target ? !!target.local : catalog)
+    localReady && (target ? !!target.local : catalog)
   )
   const projects = useMemo<Project[]>(
     () => [...(local.data ?? []), ...(cloud.data ?? [])],
@@ -65,11 +68,16 @@ export default function CollaborationWorkspace(
   )
   const { changed, onChange } = service
   const { colors, accent } = usePalette()
-  const project = useMemo(
-    () => (target?.projectId ? (projects.find(p => p.id === target.projectId) ?? null) : null),
-    [target, projects]
-  )
   const source = target?.local ? local : cloud
+  // Keep a mounted report route alive across disconnects. The detail owns its draft.
+  const targetProjects =
+    target?.projectId && source.status === 'idle'
+      ? (target.local ? service.localProjects : service.cloudProjects).getSnapshot().data
+      : source.data
+  const project = useMemo(
+    () => (target?.projectId ? projectInCatalog(targetProjects, target.projectId) : null),
+    [target, targetProjects]
+  )
   if (target?.projectId && !project) {
     const retry = target.local ? service.localProjects.reload : service.cloudProjects.reload
     return (
@@ -81,7 +89,9 @@ export default function CollaborationWorkspace(
         >
           <Ionicons name="chevron-back" size={24} color={colors.onSurface} />
         </WorkbenchGlassButton>
-        {source.status === 'ready' || source.status === 'idle' ? (
+        {!(target.local ? localReady : cloudReady) ? (
+          <Hint text={target.local ? '本机执行环境尚未就绪' : '云端连接恢复后可查看项目'} />
+        ) : source.status === 'ready' ? (
           <ErrorNotice
             title="项目不可用"
             error={new Error('项目已移除或无权访问')}
@@ -94,7 +104,9 @@ export default function CollaborationWorkspace(
     )
   }
   return (
-    <Context.Provider value={{ ...props, service, projects, changed, onChange }}>
+    <Context.Provider
+      value={{ ...props, localReady, cloudReady, service, projects, changed, onChange }}
+    >
       <Stack.Navigator
         initialRouteName={target ? 'issue' : 'overview'}
         screenLayout={({ route, children }) =>
@@ -185,7 +197,7 @@ function WorkspaceOverview(props: Screen<'overview'>) {
 }
 
 function Overview({ navigation }: Screen<'overview'>) {
-  const { service, onLogin } = useCollaboration()
+  const { service, localReady, cloudReady, onLogin } = useCollaboration()
   const drawer = useDrawer()
   const [search, setSearch] = useState(false)
   const [query, setQuery] = useState('')
@@ -194,14 +206,15 @@ function Overview({ navigation }: Screen<'overview'>) {
   const [showAgents, setShowAgents] = useState(false)
   const { top, bottom } = useSafeAreaInsets()
   const focused = useIsFocused()
+  const inCollaboration = useWorkspace()?.active === 'collaboration'
   const keyboardVisible = useKeyboardState(s => s.isVisible)
   const keyboard = focused && search && keyboardVisible
   const { colors, dark } = usePalette()
   const layout = floatingTabLayout(bottom, true)
   const bottomInset = (page: Tab) =>
     Platform.OS === 'ios' && !(page === tab && keyboard) ? layout.contentInset : 0
-  const cloud = useResource(service.cloudProjects, !!service.personal)
-  const local = useResource(service.localProjects, service.hasPhone)
+  const cloud = useResource(service.cloudProjects, cloudReady)
+  const local = useResource(service.localProjects, localReady)
   function select(key: Tab) {
     if (key === tab) return
     Keyboard.dismiss()
@@ -301,6 +314,7 @@ function Overview({ navigation }: Screen<'overview'>) {
       {showAgents && (
         <View style={{ flex: 1, display: tab === 'agents' ? 'flex' : 'none' }}>
           <Agents
+            visible={focused && inCollaboration && tab === 'agents'}
             toolbar={tab === 'agents' ? toolbar : null}
             bottomInset={bottomInset('agents')}
             navigation={navigation}

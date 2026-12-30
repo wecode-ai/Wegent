@@ -236,4 +236,31 @@ export async function verifyCollaborationLocalProjectImport(
       )
     }
   }
+  await verifyPersonalWorkspaceGroup(control, projectId)
+}
+
+async function verifyPersonalWorkspaceGroup(control, id) {
+  const project = '[data-testid="collaboration-workspace-project-' + id + '"]'
+  const original = inCollaborationSidebar('[data-testid="collaboration-project-tree"] ' + project)
+  const custom = inCollaborationSidebar('[data-testid^="workspace-section-category:"] ' + project)
+  const row = inCollaborationSidebar('.collaboration-workspace-group:has(' + project + ')')
+  const click = testId =>
+    control.command('clickWhenEnabled', '[data-testid="' + testId + '"]', { timeoutMs: 5000 })
+  const heading = row + ' .collaboration-workspace-identity'
+  await revealCollaborationSidebarElement(control, heading)
+  await control.command('hover', heading)
+  await control.command('clickWhenEnabled', row + ' .collaboration-workspace-action-trigger')
+  await click('workspace-move')
+  await click('workspace-create-and-move')
+  await control.command('fill', '[data-testid="workspace-group-name"]', { value: 'Personal ' + id })
+  await click('workspace-group-save')
+  await control.command('waitFor', custom, { timeoutMs: 5000 })
+  assert.equal(Number(await control.command('getElementCount', original)), 0)
+  const menu = inCollaborationSidebar('[data-testid^="workspace-group-menu-category:"]')
+  await revealCollaborationSidebarElement(control, menu)
+  await control.command('clickWhenEnabled', menu)
+  await click('workspace-group-remove')
+  await click('workspace-group-delete-confirm')
+  await control.command('waitFor', original, { timeoutMs: 5000 })
+  assert.equal(Number(await control.command('getElementCount', inCollaborationSidebar(project))), 1)
 }

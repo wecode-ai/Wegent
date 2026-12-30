@@ -87,6 +87,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 打开协作看板 / 项目空间 / Issue | 左侧栏 → 协作 → 项目 → 选择项目 | 标题下方显示状态和优先级，展开「全部属性」可查看创建人、父事项、看板位置等信息。描述顶栏提供编辑、附件与「创建子事项」入口。讨论区支持「标为已读」与悬浮未读跳转。窄窗口关闭详情后恢复项目导航，见[编辑 Issue 属性](./projects.md#issue-properties)。 |
 | 将其他项目的 Issue 关联为子事项 | 协作 → 项目 → 打开父事项 → 描述顶栏 → 关联已有子事项 | 适用于云端原生项目之间或同一设备上的本地原生项目之间。需能查看父事项、编辑子事项。见[关联、更换和解除父子关系](./projects.md#link-sub-issues)。 |
 | 返回全部协作项目 | 协作 → 打开项目 → 顶部项目名前的「项目」 | 返回本地与云端项目列表，见[项目入口](./projects.md#workspace-resource-controls)。 |
+| 整理个人侧栏分组 | 协作 → 协作分组旁的 ＋，或项目组行的 … → 移动到分组 | 自建分组与协作分组平级，仅本机当前账号可见。见[项目入口](./projects.md#workspace-resource-controls)。 |
 | 置顶或取消置顶协作项目 | 协作 → 项目行右侧的 … → 置顶项目 / 取消置顶项目 | 置顶项目显示在侧栏上方，见[项目入口](./projects.md#workspace-resource-controls)。 |
 | 分派给成员 | 协作 → 项目 → 云端项目 → 看板顶部 → 分派给成员 | 内置事项服务的开发者及以上成员可用。见[分派给成员](./projects.md#member-dispatch) |
 | 切换基础看板与协作视图 | 协作 → 选择项目 → 看板右侧视图菜单 | 基础看板按状态顺序展示；默认自定义视图带“默认”标记，见[保存和切换看板视图](./projects.md#board-views) |
@@ -323,6 +324,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 历史搜索、多选删除、日期折叠、重试                   | [浏览历史操作](./browser.md#browser-history-controls)           |
 | 通知铃铛、全部已读、通知渠道、IM 接收目标            | [通知中心](./workbench.md#notification-controls)                |
 | 进程资源占用、筛选、启动详情与置顶                   | [进程查看器](./troubleshooting.md#process-explorer-controls)    |
+| 预测下一条回复、学习我的回复风格、学习周期与风格报告 | [自动回复建议](./user-guide/reply-suggestions.md)               |
 
 ## 设置入口速查
 
@@ -332,7 +334,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 
 | 分组 → 页面         | 查找什么 / 显示条件                                                                   | 内部路由                                |
 | ------------------- | ------------------------------------------------------------------------------------- | --------------------------------------- |
-| 个人 → 通用         | 语言、功能模式、实验性功能、启动行为、任务运行、上报诊断细节、存储清理                              | `/settings`                             |
+| 个人 → 通用         | 语言、功能模式、实验性功能、启动行为、任务运行、AI 辅助（预测下一条回复与[学习我的回复风格](./user-guide/reply-suggestions.md)）、上报诊断细节、存储清理 | `/settings`                             |
 | 个人 → 云端连接     | Wegent 登录、连接与设备、[恢复设备身份](./devices.md#cloud-device-identity)及[个人默认执行环境](./devices.md#collaboration-device-defaults) | `/settings/connections`                 |
 | 个人 → 外观         | 主题、子智能体头像切换、桌面端「主题包」菜单（导入、导出与模板）、背景                                                                        | `/settings/appearance`                  |
 | 个人 → 上下文       | 个性与任务上下文偏好                                                                  | `/settings/personal/context`            |
@@ -344,7 +346,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 个人 → 关于         | 应用版本与信息                                                                        | `/settings/about`                       |
 | 集成 → 外部系统 | 为管理员发布的应用添加或更换凭据、授权或断开连接，见[应用连接](./plugins-and-skills.md#app-connections) | `/settings/external-systems` |
 | 集成 → 应用快照     | 应用快照配置；仅桌面                                                                  | `/settings/appshots`                    |
-| 集成 → 电脑操控     | 电脑操控配置；仅桌面                                                                  | `/settings/computer-use`                |
+| 集成 → 电脑操控     | [Mac 设置权限与授权引导、Windows 能力检测、主窗口授权卡片、已允许的应用、操作确认、后台操作、画中画与接管](./settings.md#computer-use-controls)；仅桌面 | `/settings/computer-use`                |
 | 集成 → 插件         | Codex 插件运行配置，见[插件与 Skills](./plugins-and-skills.md)                        | `/settings/plugins`                     |
 | 集成 → 浏览器       | 链接目标、下载记录、浏览历史、权限、书签、导入、扩展与后台休眠                                                            | `/settings/browser`                     |
 | 编码 → 执行环境     | Node.js 等执行环境配置，见[设置与数据](./settings.md)                                 | `/settings/execution-environments`      |

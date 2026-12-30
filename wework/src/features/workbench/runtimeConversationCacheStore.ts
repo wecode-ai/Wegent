@@ -272,13 +272,14 @@ export function syncRuntimeConversationDeviceAliases(devices: DeviceInfo[]): voi
 
 function canonicalRuntimeConversationDeviceId(deviceId: string): string {
   let current = deviceId.trim()
+  let canonical = canonicalDeviceIdByAlias.get(current)
+  if (!canonical || canonical === current) return current
   const visited = new Set<string>()
-  while (!visited.has(current)) {
+  do {
     visited.add(current)
-    const canonical = canonicalDeviceIdByAlias.get(current)
-    if (!canonical || canonical === current) break
     current = canonical
-  }
+    canonical = canonicalDeviceIdByAlias.get(current)
+  } while (canonical && canonical !== current && !visited.has(current))
   return current
 }
 
@@ -700,7 +701,10 @@ export function markRuntimeConversationArchived(key: string): void {
 }
 
 export function isRuntimeConversationArchived(address: RuntimeTaskAddress): boolean {
-  return archivedConversationKeys.has(runtimeConversationKey(address))
+  return (
+    archivedConversationKeys.size > 0 &&
+    archivedConversationKeys.has(runtimeConversationKey(address))
+  )
 }
 
 export function unmarkRuntimeConversationArchived(key: string): void {

@@ -3,7 +3,9 @@ export function normalizePath(path: string): string {
   if (!trimmed || trimmed === '/') return trimmed || '/'
   const windowsRoot = trimmed.match(/^([a-zA-Z]:)[\\/]*$/)
   if (windowsRoot) return `${windowsRoot[1]}\\`
-  return trimmed.replace(/[\\/]+$/, '')
+  let end = trimmed.length
+  while (end > 0 && (trimmed[end - 1] === '/' || trimmed[end - 1] === '\\')) end--
+  return trimmed.slice(0, end) || '/'
 }
 
 export function joinPath(parent: string, child: string): string {

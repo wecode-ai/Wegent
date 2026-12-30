@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict'
 import { access, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { waitForValue } from '../modules/wait.mjs'
 import { verifyComputerUseHostMenu } from '../modules/computer-use-host-menu.mjs'
 import { verifyComputerUseCancellation } from '../modules/computer-use-cancellation.mjs'
 import { createComputerUseLateEnable } from '../modules/computer-use-late-enable.mjs'
 import { verifyComputerUseScriptState } from '../modules/computer-use-script-state.mjs'
+import {
+  revokeComputerUseApp,
+  verifyComputerUseAppAccess,
+  verifyComputerUsePreview,
+} from '../modules/computer-use-preview.mjs'
 
 const PAGE_SELECTOR = '[data-testid="computer-use-settings-page"]'
 const TOGGLE_SELECTOR = '[data-testid="computer-use-enabled-toggle"]'
@@ -31,6 +37,103 @@ async function readRuntimeRecord(executorHome, timeoutMs) {
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   return null
+}
+
+/** Exercise the live permission state without asking the OS to change any grants. */
+async function verifyPermissionGuide(control, timeoutMs) {
+  const guide = async value =>
+    JSON.parse(await control.command('computerUsePanel', 'body', { value }))
+  const trigger = '[data-testid="computer-use-permission-guide-toggle"]'
+  const request = '[data-testid="computer-use-request-permissions"]'
+  await control.command('scrollIntoView', trigger)
+  await control.command('waitFor', trigger, { visible: true, timeoutMs })
+  const missing = Number(await control.command('getElementCount', request)) > 0
+  await waitForAttribute(control, trigger, 'aria-expanded', String(missing), timeoutMs)
+  if (missing) {
+    await control.command('waitFor', request, { enabled: true, visible: true, timeoutMs })
+    const setup = '[data-testid="computer-use-setup"]'
+    const dialog = '[data-testid="computer-use-setup-dialog"]'
+    await control.command('clickWhenEnabled', setup)
+    await control.command('waitFor', dialog, { visible: true, timeoutMs })
+    for (const permission of ['control', 'recording']) {
+      await control.command('waitFor', `[data-testid="computer-use-setup-${permission}"]`, {
+        visible: true,
+        timeoutMs,
+      })
+    }
+    const allowControl = '[data-testid="computer-use-setup-allow-control"]'
+    const controlMissing = Number(await control.command('getElementCount', allowControl)) > 0
+    const allow = controlMissing
+      ? allowControl
+      : '[data-testid="computer-use-setup-allow-recording"]'
+    await control.command('focusMainWindow', 'body')
+    await control.command('clickWhenEnabled', allow)
+    const panel = await waitForValue(
+      () => guide('inspect-guide'),
+      state => state.visible && state.draggable,
+      'Allow did not open the guide',
+      5000
+    )
+    assert.equal(panel.permission, controlMissing ? 'accessibility' : 'screenRecording')
+    assert.equal(panel.stepCount, 5)
+    assert.equal(panel.highlighted, '3')
+    assert.equal(panel.granted, false)
+    assert.equal(panel.focused, false)
+    await guide('select-guide-step')
+    const selected = await waitForValue(
+      () => guide('inspect-guide'),
+      state => state.highlighted === '1',
+      'The selected step did not highlight',
+      1500
+    )
+    assert.equal(selected.granted, false, 'Selecting a step must not change permission')
+    await guide('close-guide')
+    await waitForValue(
+      async () => JSON.parse(await control.command('getWindowFocusSnapshot', 'body')),
+      state => state.mainFocused,
+      'Back did not return focus to setup',
+      2000
+    )
+    await control.command('waitFor', allow, { enabled: true, visible: true, timeoutMs })
+    await control.command('click', '[data-testid="computer-use-setup-close"]')
+    await control.command('waitFor', dialog, { visible: false, timeoutMs })
+  }
+  const reveal = '[data-testid="computer-use-reveal-permission-app"]'
+  for (const open of [!missing, missing, !missing, missing]) {
+    await control.command('scrollIntoView', trigger)
+    await control.command('click', trigger)
+    await waitForAttribute(control, trigger, 'aria-expanded', String(open), timeoutMs)
+    await control.command('waitFor', reveal, { visible: open, timeoutMs })
+    if (open) {
+      for (const kind of ['accessibility', 'screen-recording']) {
+        const button = `[data-testid="computer-use-open-${kind}-settings-button"]`
+        await control.command('scrollIntoView', button)
+        await control.command('waitFor', button, { visible: true, enabled: true, timeoutMs })
+        await control.command('focusMainWindow', 'body')
+        await control.command('click', button)
+        const panel = await waitForValue(
+          () => guide('inspect-guide'),
+          state => state.visible && state.draggable,
+          'Missing ' + kind + ' guide or its app icon',
+          5000
+        )
+        assert.equal(panel.permission, kind === 'accessibility' ? kind : 'screenRecording')
+        assert.equal(panel.canReveal, true, 'The app row must offer a clickable Finder action')
+        assert.equal(panel.canCopyPath, true, 'The guide must support the system file picker')
+        assert.equal(panel.canFinish, panel.granted, 'Done must be available only after access')
+        assert.equal(panel.focused, false, 'The guide took focus from System Settings')
+        assert.equal(panel.fits, true, 'The guide content overflowed the panel')
+        await guide('close-guide')
+        await waitForValue(
+          () => guide('inspect-guide'),
+          state => !state.visible,
+          'Guide did not close',
+          1500
+        )
+        await control.command('focusMainWindow', 'body')
+      }
+    }
+  }
 }
 
 async function verifyBridge(record) {
@@ -158,12 +261,15 @@ export function createDesktopScenario(options) {
       await control.command('waitFor', TOGGLE_SELECTOR, { timeoutMs: uiTimeoutMs })
       await waitForAttribute(control, TOGGLE_SELECTOR, 'aria-checked', 'true', uiTimeoutMs)
 
+      if (nativeState.platform === 'darwin') await verifyPermissionGuide(control, uiTimeoutMs)
       let runtime = await readRuntimeRecord(
         executorHome,
         nativeState.platform === 'darwin' ? 1_000 : uiTimeoutMs
       )
+      const appAccess = ['darwin', 'win32'].includes(nativeState.platform)
       if (runtime) {
         await verifyBridge(runtime)
+        if (appAccess) await verifyComputerUseAppAccess(control, runtime, uiTimeoutMs)
         await verifyComputerUseScriptState({
           executorBinary,
           recordPath: join(executorHome, 'runtime', RUNTIME_FILE),
@@ -175,12 +281,14 @@ export function createDesktopScenario(options) {
         await lateEnable.verify(control, runtime, true)
       }
       if (runtime && nativeState.platform === 'darwin') {
-        await verifyComputerUseHostMenu(control, runtime, uiTimeoutMs)
+        await verifyComputerUseHostMenu(control, runtime, uiTimeoutMs, captureScreenshot)
       }
       if (runtime) await verifyComputerUseCancellation(control, runtime, uiTimeoutMs)
       if (nativeState.platform !== 'darwin') {
         assert.ok(runtime, 'Enabled computer use did not publish its private bridge')
       }
+      await verifyComputerUsePreview(control, runtime, uiTimeoutMs, nativeState.platform)
+      if (runtime && appAccess) await revokeComputerUseApp(control, uiTimeoutMs)
 
       await captureScreenshot(control, 'computer-use-settings.png', PAGE_SELECTOR)
       await control.command('click', TOGGLE_SELECTOR)

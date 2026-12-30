@@ -126,6 +126,10 @@ Wework 启动后会管理本机执行环境。本地项目、会话、Codex 和�
 
 启动命令包含设备凭证，应通过安全渠道保存和使用。
 
+新建空项目和 Git 克隆默认使用 `/home/wegent/.wegent/workspace/projects`。生成的 Docker 命令会挂载 `/home/wegent/.wegent` 和 `/home/wegent/.wecode/wegent-executor`。重建容器时请复用原来的卷。选择这两个目录以外的位置时，Wework 会提醒你检查自定义挂载，仍可继续创建或打开项目。
+
+如果项目终端提示目录不存在，请从设备详情打开终端，核对挂载和项目路径。先从原卷、旧容器或备份恢复文件，也可以重新克隆仓库并打开恢复后的项目。重新创建空目录无法恢复未提交的改动。
+
 ### 设备侧 Backend 地址解析
 
 启动命令会把 Backend 地址写入设备的环境变量（`WEGENT_BACKEND_URL`、`WEGENT_SOCKET_URL`）。Executor 运行时只读取设备自己的配置，不再访问 Backend 的配置。`backend_url` 的解析优先级为：

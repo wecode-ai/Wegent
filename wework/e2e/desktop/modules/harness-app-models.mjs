@@ -345,7 +345,9 @@ async function verifySmartAppSidebar(control) {
   const panel = '[data-workspace-tab-content][aria-hidden="false"]'
   const rail = '[data-testid="workspace-rail-header"]'
   const toggle = `${rail} [data-sidebar-toggle]`
+  const surface = `${rail} .workspace-rail-surface`
   const verifyFullWidthHeader = async () => {
+    await waitForElementWidth(control, surface, width => width === 0, 'Collapsed titlebar surface')
     const [background, divider] = await Promise.all([
       control.command('getComputedStyleValue', rail, { value: 'background-color' }),
       control.command('getComputedStyleValue', `${rail} + *`, { value: 'box-shadow' }),
@@ -391,6 +393,12 @@ async function verifySmartAppSidebar(control) {
     'Smart app resized beside the open sidebar'
   )
   assert.ok(Math.abs(app.left - sidebar.right) <= 1, 'The Smart app must start at the sidebar edge')
+  await waitForElementWidth(
+    control,
+    surface,
+    width => Math.abs(width - sidebar.width) <= 1,
+    'Titlebar surface aligned with the open sidebar'
+  )
   await verifySplitFrame(control, guest)
   assert.equal(await tabLeft(), initialLeft, 'Expanding the sidebar must keep the tab in place')
   await verifyPendingOverSmartApp(control, { panel, appTabId, app, guest, toggle })

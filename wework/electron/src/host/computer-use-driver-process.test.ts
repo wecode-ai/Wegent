@@ -25,7 +25,7 @@ describe('ComputerUseDriverProcess', () => {
   beforeEach(() => {
     Object.defineProperty(process, 'helperExecPath', {
       configurable: true,
-      value: process.execPath,
+      value: 'nested-electron-helper',
     })
     child = new DriverChild()
     fork.mockReturnValue(child)
@@ -45,9 +45,12 @@ describe('ComputerUseDriverProcess', () => {
       expect.stringMatching(/computer-use-driver-worker\.js$/),
       [],
       expect.objectContaining({
-        execPath: process.execPath,
+        execPath: process.platform === 'darwin' ? process.execPath : 'nested-electron-helper',
         execArgv: [],
-        env: expect.objectContaining({ ELECTRON_RUN_AS_NODE: '1' }),
+        env: expect.objectContaining({
+          ELECTRON_RUN_AS_NODE: '1',
+          CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT: '0',
+        }),
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       })
     )
@@ -66,6 +69,33 @@ describe('ComputerUseDriverProcess', () => {
     expect(onExit).not.toHaveBeenCalled()
   })
 
+  test('disposes the isolated consent worker even when the frame is refused', async () => {
+    const probe = ComputerUseDriverProcess.verifyPreview(
+      () => ({ pid: process.pid, window_id: 9 }),
+      new AbortController().signal
+    )
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalledTimes(2))
+    expect(fork.mock.lastCall![2].env.CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT).toBe('1')
+    const request = child.send.mock.lastCall![0]
+    expect(request).toMatchObject({ method: 'preview', target: { pid: process.pid, window_id: 9 } })
+    child.emit('message', { id: request.id, ok: true })
+    await expect(probe).rejects.toThrow('preview unavailable')
+    expect(child.kill).toHaveBeenCalledOnce()
+  })
+
+  test('cancels a pending Settings probe before its worker finishes startup', async () => {
+    vi.useFakeTimers()
+    child.send.mockImplementation(() => true)
+    const controller = new AbortController()
+    const target = vi.fn(() => ({ pid: process.pid, window_id: 9 }))
+    const pending = ComputerUseDriverProcess.verifyPreview(target, controller.signal)
+    controller.abort()
+    await expect(pending).rejects.toThrow('exited')
+    expect(child.kill).toHaveBeenCalledOnce()
+    expect(target).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   test('passes cancellation to the same in-flight native call', async () => {
     const driver = await ComputerUseDriverProcess.create(vi.fn())
     const controller = new AbortController()
@@ -82,7 +112,7 @@ describe('ComputerUseDriverProcess', () => {
     await driver.shutdown()
   })
 
-  test.each(['callTool', 'listTools'] as const)(
+  test.each(['callTool', 'listTools', 'preview'] as const)(
     'terminates an unresponsive worker when %s cancellation is not acknowledged',
     async method => {
       vi.useFakeTimers()
@@ -92,7 +122,9 @@ describe('ComputerUseDriverProcess', () => {
       const action =
         method === 'callTool'
           ? driver.callTool('start_session', '{}', { signal: controller.signal })
-          : driver.listToolsJson({ signal: controller.signal })
+          : method === 'preview'
+            ? driver.preview({ pid: process.pid, window_id: 9 }, controller.signal)
+            : driver.listToolsJson({ signal: controller.signal })
       const rejected = expect(action).rejects.toThrow(
         'cancellation timed out; action outcome is unknown'
       )
