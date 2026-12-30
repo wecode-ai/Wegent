@@ -65,6 +65,7 @@ export function checkpointScenarioEnv(env, checkpoint) {
     checkpoint === 'window-lifecycle' ||
     checkpoint === 'core-task-flow' ||
     checkpoint === 'task-completion-notifications' ||
+    checkpoint === 'question-discussion' ||
     checkpoint === 'project-assignment-notification' ||
     checkpoint === 'collaboration-milestones' ||
     checkpoint === 'collaboration-personal-issues' ||

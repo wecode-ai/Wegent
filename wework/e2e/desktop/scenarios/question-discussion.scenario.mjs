@@ -321,10 +321,9 @@ export function createDesktopScenario({
         'click',
         `${ACTIVE} [data-testid="workspace-tab-select-pending-interactions"]`
       )
-      // Entering from the sidebar puts the active queue actions in the main header.
       await control.command(
         'clickWhenEnabled',
-        '[data-testid="workbench-main-header"] [data-testid="interaction-open-original"]',
+        `${PAGE} [data-testid="interaction-popover"] [data-testid="interaction-open-original"]`,
         { visible: true }
       )
       await control.command('waitFor', CARD, { text: QUESTION, visible: true })
