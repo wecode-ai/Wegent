@@ -184,7 +184,7 @@ mod tests {
         }
     }
 
-    async fn fixture(locked_status: &'static str) -> MysqlRows {
+    async fn fixture(locked_status: &'static str, assistant_task_id: i64) -> MysqlRows {
         MysqlRows::start_results_with_text_updates(move |sql| {
             if sql.starts_with("UPDATE ") {
                 return (vec![], vec![vec![]]);
@@ -212,7 +212,7 @@ mod tests {
                 let mut row = vec![("unused", Cell::Null); 16];
                 for (name, value) in [
                     ("id", Cell::I64(11)),
-                    ("task_id", Cell::I64(42)),
+                    ("task_id", Cell::I64(assistant_task_id)),
                     ("user_id", Cell::I64(7)),
                     ("role", Cell::Text("ASSISTANT".into())),
                     ("status", Cell::Text(status.into())),
@@ -230,7 +230,7 @@ mod tests {
 
     #[tokio::test]
     async fn binding_locks_task_then_rechecks_owner_and_current_assistant() {
-        let db = fixture("PENDING").await;
+        let db = fixture("PENDING", TURN.task).await;
         let tables = tables();
         assert!(
             db.mysql
@@ -256,8 +256,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancellation_or_foreign_device_prevents_delivery() {
-        let db = fixture("CANCELLED").await;
+    async fn cancellation_or_foreign_binding_prevents_delivery() {
+        let pending = fixture("PENDING", 99).await;
+        assert!(
+            !pending
+                .mysql
+                .with_transaction(async |tx| TURN.bind(tx, &tables(), "local").await)
+                .await
+                .unwrap()
+        );
+        assert!(!pending.queries().iter().any(|q| q.starts_with("UPDATE ")));
+        let db = fixture("CANCELLED", TURN.task).await;
         let tables = tables();
         assert!(
             !db.mysql
