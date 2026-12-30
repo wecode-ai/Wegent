@@ -177,7 +177,7 @@ async fn create_project(
     } else {
         0
     };
-    response(project, count, StatusCode::CREATED)
+    response(project, Some(count), StatusCode::CREATED)
 }
 
 #[cfg(test)]

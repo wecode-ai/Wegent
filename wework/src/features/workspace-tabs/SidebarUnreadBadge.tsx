@@ -16,7 +16,7 @@ export const SidebarUnreadBadge = memo(function SidebarUnreadBadge({
   const { t } = useTranslation('common')
   return (
     <SidebarCountBadge
-      count={count > 99 ? '99+' : count}
+      count={count}
       data-testid={testId}
       aria-label={t(
         unit === 'tasks' ? 'workbench.project_hover_unread_count' : 'notifications.total_unread',

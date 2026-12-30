@@ -18,7 +18,7 @@ export async function verifyPendingInteractionsTab(
   const counter = '[data-testid="workspace-tab-pending-count-pending-interactions"]'
   const metrics = JSON.parse(
     await control.command('getElementMetrics', `${readyTab}, ${readyTab} ${counter}`, {
-      text: '待处理',
+      text: '待办',
       timeoutMs,
       value: JSON.stringify({
         includeText: true,
@@ -56,7 +56,7 @@ export async function verifyPendingInteractionsTab(
   )
   if (total === null || total === 0) {
     assert.equal(counters.length, 0)
-    assert.equal(tab.text, '待处理')
+    assert.equal(tab.text, '待办')
   } else {
     assert.equal(counters.length, 1)
     const counterMetrics = counters[0]

@@ -147,6 +147,10 @@ const SAFE_DETAIL_KEYS = new Set([
 const MAX_RENDER_OFFSETS = 64
 const COMPONENT_RENDER_LABELS = [
   'desktop-workbench-pane-model',
+  'desktop-sidebar-content',
+  'sidebar-task-row',
+  'sidebar-task-row-content',
+  'sidebar-runtime-task-status',
   'workbench-context-providers',
   'workbench-reminder-provider',
   'message-list',

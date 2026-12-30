@@ -571,6 +571,30 @@ describe('runtimeConversationCache', () => {
     vi.useRealTimers()
   })
 
+  test('preserves a paused queue across idle transcript eviction until explicit removal', () => {
+    vi.useFakeTimers()
+    try {
+      startAssistant('turn-1')
+      finishAssistant('turn-1')
+      cacheRuntimeConversationQueuePaused(address, true)
+      const stopSummary = subscribeRuntimeConversation(address, () => undefined, {
+        retainWhileSubscribed: false,
+      })
+
+      vi.advanceTimersByTime(4 * 60 * 1000)
+      expect(getRuntimeConversationTurns(address)).toHaveLength(1)
+      stopSummary()
+      vi.advanceTimersByTime(60 * 1000)
+
+      expect(getRuntimeConversationTurns(address)).toEqual([])
+      expect(getRuntimeConversationQueuePaused(address)).toBe(true)
+      evictRuntimeConversation(address)
+      expect(getRuntimeConversationQueuePaused(address)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   test('expires a terminal conversation observed only by a board summary', () => {
     vi.useFakeTimers()
     const listener = vi.fn()

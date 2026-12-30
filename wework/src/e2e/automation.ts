@@ -3937,6 +3937,16 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       // Probe the next task after that update, without waiting for animation or data.
       const transition = document.activeViewTransition
       if (transition && transition !== previous) await transition.updateCallbackDone
+      // Sidebar slides defer selection without a View Transition. Synchronize only
+      // with the selected tab, never with the target or the end of the animation.
+      if (element.matches('.workspace-view-tab')) {
+        await waitForDesktopControlElement({
+          ...command,
+          selector: command.selector + '[aria-selected="true"]',
+          target: undefined,
+          visible: true,
+        })
+      }
       await new Promise(resolve => window.setTimeout(resolve, 0))
 
       const target = findDesktopControlElements(targetSelector)[0]

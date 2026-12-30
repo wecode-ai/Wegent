@@ -282,81 +282,64 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   color: color-mix(in srgb, rgb(var(--color-focus)) 80%, rgb(var(--color-text-primary)) 20%);
 }
 
-.workspace-view-navigation [role='tab'][data-tab-kind] {
-  position: relative;
-  border-bottom-color: transparent;
+.workspace-view-strip {
+  box-shadow: inset 0 -1px rgb(var(--color-sidebar-text-primary) / 0.1);
 }
 
-.workspace-view-underline {
-  position: absolute;
-  inset: auto 0 -2px;
-  width: 2em;
-  height: 2px;
-  margin-inline: auto;
+.workspace-view-tab > svg {
+  @apply hidden size-4 shrink-0;
 }
 
-.workspace-view-navigation [aria-selected='true'] > .workspace-view-underline {
-  background: currentColor;
+.workspace-view-tab > .sidebar-count-badge {
+  @apply min-w-0 px-1 leading-[18px];
 }
 
-/* Crossfade only the route. The live destination stays opaque under the outgoing
-   snapshot, and a single underline travels between the two measured tab bounds. */
-@media (prefers-reduced-motion: no-preference) {
-  :root:active-view-transition-type(workspace-view) {
-    view-transition-name: none;
+/* The route host owns the moving line across panel changes. */
+.workspace-view-indicator {
+  @apply pointer-events-none absolute z-popover hidden h-0.5;
+}
+
+.workspace-route-host[data-view-sliding] > .workspace-view-indicator {
+  @apply flex justify-center;
+}
+
+.workspace-view-indicator::after,
+.workspace-view-tab[aria-selected='true']::after {
+  @apply h-0.5 w-8 bg-sidebar-text-primary;
+  content: '';
+}
+
+.workspace-view-tab[aria-selected='true']::after {
+  @apply pointer-events-none absolute bottom-0;
+}
+
+.workspace-route-host[data-view-sliding] .workspace-view-tab[aria-selected='true']::after {
+  display: none;
+}
+
+.workspace-view-tab[aria-selected='false']:hover::before {
+  @apply pointer-events-none absolute inset-1 -z-10 rounded-lg bg-sidebar-text-primary/[0.03];
+  content: '';
+}
+
+/* Four equal columns must each fit a label and the widest count (99+). */
+@container sidebar-tabs (width < 20em) {
+  .workspace-view-label {
+    @apply sr-only;
   }
 
-  .workspace-route-host[data-workspace-outgoing] {
-    view-transition-name: workspace-body;
-  }
-
-  .workspace-view-navigation [aria-selected='true'] > .workspace-view-underline {
-    view-transition-name: workspace-underline;
-  }
-
-  /* A retained backdrop also has a selected tab. Only the active rail owns the snapshot. */
-  [inert] .workspace-view-navigation .workspace-view-underline {
-    view-transition-name: none;
-  }
-
-  :root:active-view-transition-type(workspace-view)::view-transition {
-    pointer-events: none;
-  }
-
-  /* The outgoing route only fades. Its bounds stay fixed. */
-  ::view-transition-group(workspace-body) {
-    animation: none;
-  }
-
-  /* Move one underline instead of blending two identical snapshots. */
-  ::view-transition-old(workspace-underline) {
-    display: none;
-  }
-
-  ::view-transition-new(workspace-underline) {
-    animation: none;
-    mix-blend-mode: normal;
-  }
-
-  ::view-transition-image-pair(workspace-underline) {
-    animation: none;
-    isolation: auto;
-  }
-
-  ::view-transition-group(workspace-underline) {
-    animation-duration: 150ms;
-    animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
-  }
-
-  ::view-transition-old(workspace-body) {
-    mix-blend-mode: normal;
-    animation: workspace-view-leave 150ms ease-out both;
+  .workspace-view-tab > svg {
+    @apply block;
   }
 }
 
-@keyframes workspace-view-leave {
-  to {
-    opacity: 0;
+@container sidebar-tabs (width < 32em) {
+  .workspace-view-label:lang(en) {
+    @apply sr-only;
+  }
+
+  .workspace-view-tab:lang(en) > svg {
+    @apply block;
   }
 }
 
