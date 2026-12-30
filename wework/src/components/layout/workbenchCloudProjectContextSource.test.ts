@@ -7,10 +7,7 @@ import {
 } from './workbenchCloudProjectContextSource'
 import { workbenchCloudProjectPendingBindings } from './workbenchCloudProjectPendingBindings'
 
-test.each([
-  ['before', true],
-  ['after', false],
-])('keeps the selected work item when input returns %s the pane updates', (_, restoreFirst) => {
+function selectedItem() {
   const project = { id: 'project-1', name: 'Launch', project_store: 'backend' } as CloudProject
   const item = { id: 'item-1', cloud_project_id: project.id, title: 'Report' } as CloudLoopItem
   const task: RuntimeTaskAddress = { deviceId: 'cloud-device', taskId: 'task-1' }
@@ -28,6 +25,14 @@ test.each([
     t: (key: string) => key,
     tabs: null,
   } as unknown as CloudProjectContextObservation
+  return { project, item, task, registry, observation }
+}
+
+test.each([
+  ['before', true],
+  ['after', false],
+])('keeps the selected work item when input returns %s the pane updates', (_, restoreFirst) => {
+  const { item, task, registry, observation } = selectedItem()
   const listener = vi.fn()
   const source = createWorkbenchCloudProjectContextSource(observation, registry)
   const show = (currentRuntimeTask: RuntimeTaskAddress | null) =>
@@ -56,4 +61,38 @@ test.each([
     type: 'board_task',
     loopItemId: item.id,
   })
+})
+
+test('returns the selected work item to a blank pane that mounted before the input returned', () => {
+  const { item, task, registry, observation } = selectedItem()
+  const submitting = createWorkbenchCloudProjectContextSource(observation, registry)
+  const leave = submitting.subscribe(observation, vi.fn())
+  const submission = submitting.prepareSubmission('Summarize')
+  submission.onRuntimeTaskCreated(task)
+  leave()
+
+  submission.onRuntimeTaskCreationAbandoned?.(task)
+  const visible = createWorkbenchCloudProjectContextSource(observation, registry)
+  const listener = vi.fn()
+  visible.subscribe(observation, listener)
+  submission.onRuntimeTaskSubmissionRestored?.()
+
+  expect(visible.getSnapshot().pendingTodoItem).toBe(item)
+  expect(listener).toHaveBeenCalled()
+  expect(visible.prepareSubmission('Summarize').origin).toMatchObject({ loopItemId: item.id })
+})
+
+test('links the task to its work item again when a failed launch is repeated', () => {
+  const { item, task, registry, observation } = selectedItem()
+  const source = createWorkbenchCloudProjectContextSource(observation, registry)
+  source.subscribe(observation, vi.fn())
+
+  const submission = source.prepareSubmission('Summarize')
+  submission.onRuntimeTaskCreated(task)
+  submission.onRuntimeTaskCreationAbandoned?.(task)
+  expect(registry.has(task)).toBe(false)
+
+  submission.onRuntimeTaskCreated(task)
+
+  expect(registry.get(task, 'blank')).toMatchObject({ item, target: task })
 })

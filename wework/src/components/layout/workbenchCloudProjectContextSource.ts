@@ -681,6 +681,7 @@ export function createWorkbenchCloudProjectContextSource(
       preparedBinding = registry.store({ ...preparedBinding, description }, preparedBinding)
     const lateDefault = pendingAutoJoin
     let createdBinding: PendingTodoBinding | null = null
+    let abandoned = false
     const awaitingDefault = (pending: PendingAutoJoinResolution) =>
       pending.binding === undefined &&
       (pendingAutoJoin === pending ||
@@ -743,21 +744,21 @@ export function createWorkbenchCloudProjectContextSource(
       onRuntimeTaskCreationAbandoned(address) {
         if (createdBinding && registry.get(address, frame.paneKey) === createdBinding)
           registry.clear(createdBinding)
+        abandoned = true
         if (lateDefault && registry.getDeferredAutoJoin(address) === lateDefault)
           registry.discardDeferredAutoJoin(address)
       },
       onRuntimeTaskSubmissionRestored() {
-        if (!createdBinding) return
-        const { project, item } = createdBinding
-        if (!task() && input.paneKey === frame.paneKey) setPending(project, item)
-        else registry.store({ ...createdBinding, target: null, description: '' })
+        if (createdBinding) registry.restore(createdBinding)
       },
       onRuntimeTaskCreated(address) {
         const selected = preparedBinding ?? lateDefault?.binding
         if (
           selected &&
           (registry.get(null, frame.paneKey) === selected ||
-            registry.get(address, frame.paneKey) === selected)
+            registry.get(address, frame.paneKey) === selected ||
+            // A repeated launch still belongs to the project it was sent with.
+            (abandoned && !registry.get(address, frame.paneKey)))
         )
           createdBinding = registry.store({ ...selected, target: address }, selected)
         if (
@@ -954,6 +955,10 @@ export function createWorkbenchCloudProjectContextSource(
             apply(update.task, update.project, update.item)
             clearPending(update.task)
             void resolve()
+          }),
+          registry.subscribeRestored(({ paneKey, project, item }) => {
+            if (!task() && paneKey === input.paneKey)
+              publish({ pendingCloudProject: project, pendingTodoItem: item })
           }),
           subscribeProjectSpaceTaskContextChanged(
             ({ task: address, manualRetry }) => {
